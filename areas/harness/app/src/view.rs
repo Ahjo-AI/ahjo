@@ -423,7 +423,7 @@ impl HarnessPage {
                 t,
                 "Command",
                 match &tl.path {
-                    Some(p) => div().child(p.clone()),
+                    Some(p) => div().child(ahjo_app_kit::widgets::select::words(p.clone())),
                     None => div()
                         .text_color(t.dim)
                         .child(format!("{} is not installed", tl.command)),
@@ -433,7 +433,9 @@ impl HarnessPage {
                 lines = lines.child(pane::line(
                     t,
                     "Version",
-                    div().child(tl.version.clone().unwrap_or_else(|| "unknown".into())),
+                    div().child(ahjo_app_kit::widgets::select::words(
+                        tl.version.clone().unwrap_or_else(|| "unknown".into()),
+                    )),
                 ));
                 // Said only when the harness tells: most do not.
                 if let Some(signed_in) = tl.signed_in {
@@ -472,7 +474,10 @@ impl HarnessPage {
                 lines = lines.child(pane::line(
                     t,
                     "Skills",
-                    div().child(format!("{} in {path}", agents::skills(linked))),
+                    div().child(ahjo_app_kit::widgets::select::words(format!(
+                        "{} in {path}",
+                        agents::skills(linked)
+                    ))),
                 ));
             }
             if !tl.settings.is_empty() {
@@ -543,30 +548,40 @@ impl HarnessPage {
             let mut lines = div()
                 .flex()
                 .flex_col()
-                .child(pane::line(t, "Path", div().child(c.path.clone())))
+                .child(pane::line(
+                    t,
+                    "Path",
+                    div().child(ahjo_app_kit::widgets::select::words(c.path.clone())),
+                ))
                 .child(pane::line(
                     t,
                     "At",
                     div()
                         .flex()
                         .gap(px(size::HEAD_GAP))
-                        .child(format!(
+                        .child(ahjo_app_kit::widgets::select::words(format!(
                             "{} {}",
                             c.branch.as_deref().unwrap_or("detached"),
                             c.commit.as_deref().unwrap_or("")
-                        ))
+                        )))
                         .children(c.subject.clone().map(|s| pane::cell(s).text_color(t.text2))),
                 ))
                 .child(pane::line(
                     t,
                     "Upstream",
-                    div().child(agents::upstream_words(c)),
+                    div().child(ahjo_app_kit::widgets::select::words(
+                        agents::upstream_words(c),
+                    )),
                 ));
             if c.dirty {
                 lines = lines.child(pane::line(t, "Local changes", div().child("yes")));
             }
             if let Some(s) = &c.setup {
-                lines = lines.child(pane::line(t, "Setup", div().child(format!("./{s}"))));
+                lines = lines.child(pane::line(
+                    t,
+                    "Setup",
+                    div().child(ahjo_app_kit::widgets::select::words(format!("./{s}"))),
+                ));
             }
             lines = lines.child(pane::line(
                 t,

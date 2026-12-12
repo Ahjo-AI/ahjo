@@ -366,7 +366,11 @@ impl RelaysPage {
         }
         for (index, value) in run.inputs.iter().enumerate() {
             if !matches!(value.kind.as_str(), "file" | "folder") {
-                out = out.child(pane::line(t, value.name.clone(), value.value.clone()));
+                out = out.child(pane::line(
+                    t,
+                    value.name.clone(),
+                    ahjo_app_kit::widgets::select::words(value.value.clone()),
+                ));
                 continue;
             }
             let (owner, open) = (node.to_owned(), value.value.clone());
@@ -423,14 +427,26 @@ impl RelaysPage {
             ));
         }
         if let Some(branch) = words::run_branch(run) {
-            out = out.child(pane::line(t, "Branch", branch));
+            out = out.child(pane::line(
+                t,
+                "Branch",
+                ahjo_app_kit::widgets::select::words(branch),
+            ));
         }
         // Where a stopped step's work was kept, whole on a line of its own.
         for branch in run_state::kept_branches(&run.events) {
-            out = out.child(pane::line(t, "Kept work", branch));
+            out = out.child(pane::line(
+                t,
+                "Kept work",
+                ahjo_app_kit::widgets::select::words(branch),
+            ));
         }
         if !run.issue.is_empty() {
-            out = out.child(pane::line(t, "Issue", words::issue_label(&run.issue)));
+            out = out.child(pane::line(
+                t,
+                "Issue",
+                ahjo_app_kit::widgets::select::words(words::issue_label(&run.issue)),
+            ));
         }
         out
     }

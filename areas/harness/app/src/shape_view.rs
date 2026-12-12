@@ -1347,7 +1347,11 @@ impl HarnessPage {
                     body =
                         body.child(self.file_choice(t, &hook_files(shape), &file, shape, true, cx));
                 } else {
-                    body = body.child(pane::line(t, "In", div().child(short(&file))));
+                    body = body.child(pane::line(
+                        t,
+                        "In",
+                        div().child(ahjo_app_kit::widgets::select::words(short(&file))),
+                    ));
                 }
                 let events = sh::events(&shape.harness).join(", ");
                 for (label, field, hint) in [
@@ -1436,7 +1440,11 @@ impl HarnessPage {
                         cx,
                     ));
                 } else {
-                    body = body.child(pane::line(t, "In", div().child(short(&file))));
+                    body = body.child(pane::line(
+                        t,
+                        "In",
+                        div().child(ahjo_app_kit::widgets::select::words(short(&file))),
+                    ));
                 }
                 for (label, field) in [("Key", &i.key), ("Value", &i.value)] {
                     let selector = format!("shape-setting-field-{label}");

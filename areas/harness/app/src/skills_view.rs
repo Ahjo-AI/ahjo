@@ -263,13 +263,17 @@ impl HarnessPage {
         lines = lines.child(pane::line(
             t,
             "File",
-            div().child(sh::short(&e.path, None, &home)),
+            div().child(ahjo_app_kit::widgets::select::words(sh::short(
+                &e.path, None, &home,
+            ))),
         ));
         for w in &e.why {
             lines = lines.child(pane::line(
                 t,
                 "Not used",
-                div().text_color(t.needs).child(w.clone()),
+                div()
+                    .text_color(t.needs)
+                    .child(ahjo_app_kit::widgets::select::words(w.clone())),
             ));
         }
         facts = facts.child(lines);

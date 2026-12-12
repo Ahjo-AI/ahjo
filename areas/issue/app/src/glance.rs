@@ -137,7 +137,11 @@ impl Issue {
             .gap(px(size::HEAD_PAD))
             .child(div().text_color(t.text2).child(what.join(" · ")))
             .when(!r.assignees.is_empty(), |d| {
-                d.child(pane::line(&t, "Who", r.assignees.join(", ")))
+                d.child(pane::line(
+                    &t,
+                    "Who",
+                    ahjo_app_kit::widgets::select::words(r.assignees.join(", ")),
+                ))
             })
             .children(parent.map(|p| pane::line(&t, "Part of", p)))
             .when(!r.family.children.is_empty(), |d| {

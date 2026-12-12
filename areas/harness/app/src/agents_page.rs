@@ -438,27 +438,35 @@ impl Render for AgentsPage {
                     .child(pane::line(
                         &t,
                         "Name",
-                        div()
-                            .debug_selector(|| "agents-name".into())
-                            .child(detail.agent.name.clone()),
+                        div().debug_selector(|| "agents-name".into()).child(
+                            ahjo_app_kit::widgets::select::words(detail.agent.name.clone()),
+                        ),
                     ))
-                    .child(pane::line(&t, "Harness", detail.agent.harness.to_string()))
+                    .child(pane::line(
+                        &t,
+                        "Harness",
+                        ahjo_app_kit::widgets::select::words(detail.agent.harness.to_string()),
+                    ))
                     .child(pane::line(
                         &t,
                         "Model",
-                        if detail.agent.model.is_empty() {
+                        ahjo_app_kit::widgets::select::words(if detail.agent.model.is_empty() {
                             "Harness default".to_string()
                         } else {
                             detail.agent.model.clone()
-                        },
+                        }),
                     ))
-                    .child(pane::line(&t, "Effort", detail.agent.effort.to_string()))
+                    .child(pane::line(
+                        &t,
+                        "Effort",
+                        ahjo_app_kit::widgets::select::words(detail.agent.effort.to_string()),
+                    ))
                     .child(pane::line(
                         &t,
                         "Instructions",
-                        div()
-                            .debug_selector(|| "agents-instructions".into())
-                            .child(detail.agent.instructions.clone()),
+                        div().debug_selector(|| "agents-instructions".into()).child(
+                            ahjo_app_kit::widgets::select::words(detail.agent.instructions.clone()),
+                        ),
                     ));
             }
             body = body.child(pane::section(&t, "Used in"));

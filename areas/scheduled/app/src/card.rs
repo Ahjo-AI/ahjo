@@ -84,7 +84,13 @@ impl ScheduledPage {
                     "State",
                     state.when(
                         !op.status.is_empty() && op.status != state_word(op.state),
-                        |d| d.child(div().text_color(t.text2).child(op.status.clone())),
+                        |d| {
+                            d.child(
+                                div()
+                                    .text_color(t.text2)
+                                    .child(ahjo_app_kit::widgets::select::words(op.status.clone())),
+                            )
+                        },
                     ),
                 ))
             });
@@ -158,7 +164,7 @@ impl ScheduledPage {
                         .debug_selector(|| "card-pressed".into())
                         .whitespace_normal()
                         .text_color(state_colour(t, o.state))
-                        .child(words),
+                        .child(ahjo_app_kit::widgets::select::words(words)),
                 ))
             }
             Pressed::Day(from) => {
@@ -170,7 +176,10 @@ impl ScheduledPage {
                     div()
                         .debug_selector(|| "card-pressed".into())
                         .whitespace_normal()
-                        .child(format!("{day} · {}", band.words)),
+                        .child(ahjo_app_kit::widgets::select::words(format!(
+                            "{day} · {}",
+                            band.words
+                        ))),
                 ))
             }
         }
@@ -307,8 +316,16 @@ impl ScheduledPage {
                 "Sends to",
                 self.sends_to(t, node, prompt, cx),
             ))
-            .child(pane::line(t, "Schedule", div().child(when)))
-            .child(pane::line(t, "Next", div().child(next)));
+            .child(pane::line(
+                t,
+                "Schedule",
+                div().child(ahjo_app_kit::widgets::select::words(when)),
+            ))
+            .child(pane::line(
+                t,
+                "Next",
+                div().child(ahjo_app_kit::widgets::select::words(next)),
+            ));
         if !prompt.held.is_empty() {
             lines = lines.child(pane::line(
                 t,
@@ -316,7 +333,7 @@ impl ScheduledPage {
                 div()
                     .debug_selector(|| "card-held".into())
                     .text_color(t.needs)
-                    .child(prompt.held.clone()),
+                    .child(ahjo_app_kit::widgets::select::words(prompt.held.clone())),
             ));
         }
         let sends: Vec<AnyElement> = prompt
@@ -418,7 +435,11 @@ impl ScheduledPage {
             .children(timer.triggers.iter().map(|tr| div().child(tr.clone())));
         let lines = lines
             .child(pane::line(t, "Starts", service))
-            .child(pane::line(t, "Run by", div().child(manager)))
+            .child(pane::line(
+                t,
+                "Run by",
+                div().child(ahjo_app_kit::widgets::select::words(manager)),
+            ))
             .child(pane::line(t, "Triggers", triggers))
             .child(pane::line(
                 t,

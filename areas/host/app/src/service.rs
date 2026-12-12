@@ -141,7 +141,9 @@ impl HostPage {
             lines = lines.child(pane::line(
                 t,
                 "Last action",
-                div().text_color(t.text2).child(note.clone()),
+                div()
+                    .text_color(t.text2)
+                    .child(ahjo_app_kit::widgets::select::words(note.clone())),
             ));
         }
         if !s.link.is_empty() {
@@ -183,7 +185,9 @@ impl HostPage {
             lines = lines.child(pane::line(
                 t,
                 "What",
-                div().text_color(t.text2).child(s.description.clone()),
+                div()
+                    .text_color(t.text2)
+                    .child(ahjo_app_kit::widgets::select::words(s.description.clone())),
             ));
         }
         if !s.components.is_empty() {

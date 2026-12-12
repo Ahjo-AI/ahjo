@@ -145,12 +145,12 @@ impl RelaysPage {
             lines = lines.child(pane::line(
                 t,
                 "Asks for",
-                if asks.is_empty() {
+                ahjo_app_kit::widgets::select::words(if asks.is_empty() {
                     // A run of a relay that declares no inputs is given a brief.
                     "a brief".to_owned()
                 } else {
                     asks.join("; ")
-                },
+                }),
             ));
             let gives = card
                 .outputs
@@ -172,11 +172,11 @@ impl RelaysPage {
             lines = lines.child(pane::line(
                 t,
                 "Gives back",
-                if gives.is_empty() {
+                ahjo_app_kit::widgets::select::words(if gives.is_empty() {
                     "nothing declared".to_owned()
                 } else {
                     gives.join("; ")
-                },
+                }),
             ));
             if super::canvas::asks_you(relay) {
                 lines = lines.child(pane::line(t, "Asks you", "at its gates"));

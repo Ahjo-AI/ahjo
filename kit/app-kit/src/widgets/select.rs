@@ -463,7 +463,9 @@ pub fn copy_loose(cx: &mut App) -> bool {
 /// a double press a word, a triple press all), Ctrl+C copies them
 /// ([`copy_loose`]), a right click opens [`copy_menu`], and a press
 /// anywhere else lets them go. `id` keeps the selection from one frame to
-/// the next, so it is unique among its siblings. The words take the colour
+/// the next: it is unique among the labels under the same nearest element
+/// with an id, or two labels share one selection (a list's index, or the
+/// words themselves, makes it so). The words take the colour
 /// and size of what holds them; use it where a page drew the text as a
 /// plain child, never on a control.
 pub fn label(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Label {
@@ -471,6 +473,14 @@ pub fn label(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Label {
         id: id.into(),
         text: text.into(),
     }
+}
+
+/// A [`label`] keyed by its own words: for a value whose text is what it
+/// is (a path, an id, a version, a state), where nothing else names it.
+/// Two equal words under one element with an id share their selection.
+pub fn words(text: impl Into<SharedString>) -> Label {
+    let text: SharedString = text.into();
+    label(text.clone(), text)
 }
 
 /// See [`label`].

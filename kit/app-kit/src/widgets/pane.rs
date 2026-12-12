@@ -731,7 +731,8 @@ pub fn list_head(t: &Theme, filter: Option<AnyElement>) -> Div {
 }
 
 /// A thing's name in a head: weighted, shortened at its end when it does
-/// not fit, the actions after it pushed to the right.
+/// not fit, the actions after it pushed to the right. Its words select and
+/// copy as a [`select::label`](crate::widgets::select::label)'s do.
 pub fn title(t: &Theme, text: impl Into<SharedString>) -> Div {
     let text: SharedString = text.into();
     let selector = format!("pane-title-{text}");
@@ -745,7 +746,7 @@ pub fn title(t: &Theme, text: impl Into<SharedString>) -> Div {
         .text_size(px(ty::TITLE))
         .font_weight(FontWeight::BOLD)
         .text_color(t.text)
-        .child(text)
+        .child(crate::widgets::select::words(text))
 }
 
 /// An action in a head or on a row: words, quiet until hovered. The one
@@ -1114,7 +1115,7 @@ pub fn empty(t: &Theme, words: impl Into<SharedString>, action: Option<AnyElemen
                 .font_family(t.ty.reading)
                 .text_size(px(t.ty.read))
                 .text_color(t.text2)
-                .child(crate::widgets::select::label("words", words)),
+                .child(crate::widgets::select::label(words.clone(), words)),
         )
         .children(action)
 }
@@ -1148,7 +1149,7 @@ pub fn vacant(t: &Theme, words: impl Into<SharedString>, action: Option<AnyEleme
                 .font_family(t.ty.reading)
                 .text_size(px(ty::EMPTY))
                 .text_color(t.text2)
-                .child(crate::widgets::select::label("words", words)),
+                .child(crate::widgets::select::label(words.clone(), words)),
         )
         .children(action)
 }
