@@ -165,16 +165,26 @@ impl Reports {
     }
 }
 
+/// The longest title a report gives its issue, in characters. Beads refuses
+/// a title over 500, and a title is read in a list.
+const TITLE: usize = 100;
+
 /// The issue a report becomes: its title, and its description naming the
-/// folder and the picture so an agent on the node opens them.
+/// folder and the picture so an agent on the node opens them. Nothing the
+/// user wrote is lost: when the title is cut from the first line, the
+/// description holds the whole text.
 pub fn issue(report: &Report) -> (String, String) {
-    let (first, rest) = report.text.split_once('\n').unwrap_or((&report.text, ""));
-    let title = match first.trim() {
+    let text = report.text.trim();
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let first = first.trim();
+    let title = match first {
         "" => format!("Report {}", report.at),
-        first => first.to_owned(),
+        first => short_title(first),
     };
     let mut parts = Vec::new();
-    if !rest.trim().is_empty() {
+    if title != first {
+        parts.push(text.to_owned());
+    } else if !rest.trim().is_empty() {
         parts.push(rest.trim().to_owned());
     }
     let mut kept = vec![format!("Report: {}", report.folder)];
@@ -194,6 +204,24 @@ pub fn issue(report: &Report) -> (String, String) {
         parts.push(report.evidence.clone());
     }
     (title, parts.join("\n\n"))
+}
+
+/// A title from a report's first line: its first sentence, cut at a word
+/// with an ellipsis when that is longer than [`TITLE`].
+fn short_title(line: &str) -> String {
+    let sentence = line
+        .char_indices()
+        .find(|&(i, c)| matches!(c, '.' | '?' | '!') && line[i + 1..].starts_with(' '))
+        .map_or(line, |(i, _)| &line[..=i]);
+    if sentence.chars().count() <= TITLE {
+        return sentence.to_owned();
+    }
+    let cut: String = sentence.chars().take(TITLE - 1).collect();
+    let cut = match cut.rfind(' ') {
+        Some(at) if at > TITLE / 2 => &cut[..at],
+        _ => cut.as_str(),
+    };
+    format!("{}…", cut.trim_end())
 }
 
 /// The file of pin `index`'s close picture, counted from 0.
@@ -285,6 +313,23 @@ mod tests {
             issue(&bare).0.starts_with("Report 2"),
             "a title from the time"
         );
+        // A title is the first sentence, and a cut one leaves the whole text
+        // in the description.
+        assert_eq!(short_title("Copy fails. Also the tab."), "Copy fails.");
+        assert_eq!(
+            short_title("Copy fails in v1.2 here"),
+            "Copy fails in v1.2 here"
+        );
+        let long = Report {
+            text: format!("{}\nmore", "äö word ".repeat(80)),
+            ..kept.clone()
+        };
+        let (cut, whole) = issue(&long);
+        assert!(
+            cut.chars().count() <= TITLE && cut.ends_with("äö…"),
+            "{cut}"
+        );
+        assert!(whole.starts_with(long.text.trim()), "{whole}");
 
         let facts = std::fs::read(Path::new(&kept.folder).join(FACTS)).unwrap();
         let filed = reports.filed(&kept.id, "korpi", "korpi-1").unwrap();

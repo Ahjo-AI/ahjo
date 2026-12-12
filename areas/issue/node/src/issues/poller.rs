@@ -1039,7 +1039,7 @@ mod create_tests {
     async fn creates_github_and_reports_tracker_and_project_errors() {
         let fake = Fake::new(
             "create",
-            "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"; echo https://github.com/o/r/issues/42",
+            "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"; cat > \"$(dirname \"$0\")/body\"; echo https://github.com/o/r/issues/42",
             "echo database-broken >&2; exit 1",
         );
         let work = fake.work(vec![
@@ -1060,8 +1060,9 @@ mod create_tests {
         assert_eq!(work.create(&request).await.unwrap(), "gh:o/r#42");
         assert_eq!(
             std::fs::read_to_string(fake.dir.join("args")).unwrap(),
-            "issue\ncreate\n--repo\no/r\n--title\nT\n--body\nD\n"
+            "issue\ncreate\n--repo\no/r\n--title\nT\n--body-file\n-\n"
         );
+        assert_eq!(std::fs::read_to_string(fake.dir.join("body")).unwrap(), "D");
         request.project = "missing".into();
         assert_eq!(
             work.create(&request).await.unwrap_err().code,

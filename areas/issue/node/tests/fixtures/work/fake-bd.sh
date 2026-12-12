@@ -72,10 +72,11 @@ case "$1" in
     ;;
   create)
     title=$2
-    [ "$3" = --description ]
-    description=$4
-    [ "$5" = -t ]
-    kind=$6
+    [ "$3" = --stdin ]
+    description=$(cat; printf x)
+    description=${description%x}
+    [ "$4" = -t ]
+    kind=$5
     count=$(cat .beads/count 2>/dev/null || printf 0)
     count=$((count + 1))
     printf '%s' "$count" > .beads/count

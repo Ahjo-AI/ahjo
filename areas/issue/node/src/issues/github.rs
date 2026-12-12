@@ -106,14 +106,16 @@ impl Gh {
             &repo.name,
             "--title",
             title,
-            "--body",
-            description,
+            "--body-file",
+            "-",
         ]);
-        command.stdin(std::process::Stdio::null());
-        let output = tokio::time::timeout(TIMEOUT, tree::output(&mut command))
-            .await
-            .context("gh took too long")?
-            .with_context(|| format!("running {}", self.program))?;
+        let output = tokio::time::timeout(
+            TIMEOUT,
+            tree::output_with(&mut command, description.as_bytes()),
+        )
+        .await
+        .context("gh took too long")?
+        .with_context(|| format!("running {}", self.program))?;
         if !output.status.success() {
             bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
         }

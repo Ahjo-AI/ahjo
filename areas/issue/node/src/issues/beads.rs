@@ -44,10 +44,13 @@ impl Bd {
         description: &str,
         kind: &str,
     ) -> Result<String> {
+        // The description goes on stdin: a report has no length limit, and
+        // a long one would not fit in a command's arguments.
         let output = self
-            .run(
+            .run_with(
                 folder,
-                &["create", title, "--description", description, "-t", kind],
+                &["create", title, "--stdin", "-t", kind],
+                Some(description.as_bytes()),
             )
             .await?;
         let value: serde_json::Value =
@@ -93,6 +96,11 @@ impl Bd {
     /// own: bd would otherwise find a parent folder's. The environment's
     /// store overrides are dropped for the same reason.
     async fn run(&self, folder: &str, args: &[&str]) -> Result<String> {
+        self.run_with(folder, args, None).await
+    }
+
+    /// As [`Bd::run`], with `input` on bd's stdin when given.
+    async fn run_with(&self, folder: &str, args: &[&str], input: Option<&[u8]>) -> Result<String> {
         if !Path::new(folder).join(".beads").is_dir() {
             return Err(super::NoStore(format!("no Beads store in {folder}")).into());
         }
@@ -105,8 +113,13 @@ impl Bd {
             .env_remove("BEADS_DB")
             .env_remove("BD_DB")
             .stdin(std::process::Stdio::null());
-        let output = tokio::time::timeout(TIMEOUT, tree::output(&mut command))
-            .await
+        let output = match input {
+            Some(input) => {
+                tokio::time::timeout(TIMEOUT, tree::output_with(&mut command, input)).await
+            }
+            None => tokio::time::timeout(TIMEOUT, tree::output(&mut command)).await,
+        };
+        let output = output
             .context("bd took too long")?
             .with_context(|| format!("running {}", self.program))?;
         let stdout = String::from_utf8_lossy(&output.stdout);

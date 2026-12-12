@@ -224,6 +224,40 @@ async fn cli_lists_shows_and_creates_a_work_item() {
     let shown = String::from_utf8(out).unwrap();
     assert!(shown.contains("T") && shown.contains(id));
 
+    // A report has no length limit: a first line far over Beads' 500 for a
+    // title, and more text than fits in a command's arguments, file whole.
+    let first = "the answered tab lists every ask ".repeat(30);
+    let text = format!(
+        "{}\n{}",
+        first.trim(),
+        "and what became of it, ".repeat(10_000)
+    );
+    let report = node
+        .call(
+            "report_create",
+            json!({"text": text, "project": dir.display().to_string()}),
+        )
+        .await
+        .unwrap();
+    let long = report["reference"]
+        .as_str()
+        .unwrap()
+        .rsplit('#')
+        .next()
+        .unwrap();
+    let long = dir.join(".beads").join(long);
+    let title = std::fs::read_to_string(long.join("title")).unwrap();
+    assert!(
+        title.chars().count() <= 100
+            && title.starts_with("the answered tab")
+            && title.ends_with('…'),
+        "{title}"
+    );
+    let description = std::fs::read_to_string(long.join("description")).unwrap();
+    assert!(
+        description.starts_with(text.trim()),
+        "the whole text, first"
+    );
     node.stop().await;
     std::fs::remove_dir_all(dir).unwrap();
 }

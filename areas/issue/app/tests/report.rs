@@ -82,7 +82,7 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
     ahjo_testkit::tmux::write_script(
         &gh,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = issue ]; then printf '%s\\n' \"$@\" > '{}'; echo https://github.com/o/r/issues/51; else case \"$*\" in *number=51*) cat '{}';; *) cat '{}';; esac; fi\n",
+            "#!/bin/sh\nif [ \"$1\" = issue ]; then printf '%s\\n' \"$@\" > '{0}'; cat >> '{0}'; echo https://github.com/o/r/issues/51; else case \"$*\" in *number=51*) cat '{1}';; *) cat '{2}';; esac; fi\n",
             args.display(),
             item.display(),
             fixture.display()
@@ -225,7 +225,7 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
     let args = std::fs::read_to_string(&args).unwrap();
     assert!(
         args.starts_with(
-            "issue\ncreate\n--repo\no/r\n--title\nGitHub title\n--body\nGitHub body\n\nReport: "
+            "issue\ncreate\n--repo\no/r\n--title\nGitHub title\n--body-file\n-\nGitHub body\n\nReport: "
         ),
         "{args}"
     );

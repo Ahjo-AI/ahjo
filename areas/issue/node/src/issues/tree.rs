@@ -26,6 +26,37 @@ pub(super) async fn output(command: &mut Command) -> io::Result<Output> {
     Ok(output)
 }
 
+/// As [`output`], with `input` written to the command's stdin: text that
+/// may be too long for its arguments.
+pub(super) async fn output_with(command: &mut Command, input: &[u8]) -> io::Result<Output> {
+    use tokio::io::AsyncWriteExt;
+    prepare(command);
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let tree = Tree::adopt(&mut child)
+        .map_err(|error| io::Error::new(error.kind(), format!("holding its processes: {error}")))?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    // Written while its output is read, so neither side waits on the other.
+    let write = async move {
+        stdin.write_all(input).await?;
+        stdin.shutdown().await
+    };
+    let (written, output) = tokio::join!(write, child.wait_with_output());
+    tree.finished();
+    let output = output?;
+    // A program that exits without reading all of it has answered anyway.
+    if let Err(e) = written
+        && output.status.success()
+    {
+        return Err(e);
+    }
+    Ok(output)
+}
+
 /// Sets `command` up to be held once spawned.
 fn prepare(command: &mut Command) {
     #[cfg(unix)]
