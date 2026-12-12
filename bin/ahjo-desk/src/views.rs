@@ -15,7 +15,7 @@ use crate::icons::Icon;
 use crate::marks;
 use crate::menus::Target;
 use crate::model::{self, Ask, Form, MediaKind};
-use crate::panel::{BLOCK, readable};
+use crate::panel::{BLOCK, LINE, readable};
 use crate::tokens::{self, CAP_TEXT, GAP, GAP_SMALL, META};
 use ahjo_app_kit::frame::{self, Cover};
 use ahjo_app_kit::panel::EdgeColumn;
@@ -1636,8 +1636,13 @@ impl DeskApp {
     }
 }
 
-/// How a hands job's check came out, or that it runs.
-pub(crate) fn check_block(t: &Theme, c: &model::Check) -> Div {
+/// How a hands job's check came out, or that it runs: its words are the
+/// conversation's, selected and copied as they are.
+pub(crate) fn check_block(
+    sel: &std::cell::RefCell<Selectable>,
+    t: &Theme,
+    c: &model::Check,
+) -> Div {
     let (head, ink) = match (c.running, c.ok) {
         (true, _) => ("Checking out/… up to a minute".to_string(), t.text2),
         (_, true) => (format!("Check passed · {}", c.summary), t.done),
@@ -1651,13 +1656,19 @@ pub(crate) fn check_block(t: &Theme, c: &model::Check) -> Div {
         .rounded(px(tokens::RADIUS))
         .border_1()
         .border_color(alpha(ink, 0.5))
-        .child(div().text_size(px(META)).text_color(ink).child(head))
+        .child(
+            div()
+                .text_size(px(META))
+                .text_color(ink)
+                .child(readable(sel, t, head, LINE)),
+        )
         .when(!c.running, |d| {
             d.children(c.lines.iter().map(|l| {
+                let line = format!("{} {}", if l.ok { "✓" } else { "✗" }, l.text);
                 div()
                     .text_size(px(META))
                     .text_color(if l.ok { t.text2 } else { t.error })
-                    .child(format!("{} {}", if l.ok { "✓" } else { "✗" }, l.text))
+                    .child(readable(sel, t, line, LINE))
             }))
         })
 }
@@ -1721,7 +1732,7 @@ fn his_turn(
                 .check
                 .as_ref()
                 .filter(|c| !c.running)
-                .map(|c| check_block(t, c)),
+                .map(|c| check_block(sel, t, c)),
         )
         .children(
             marks

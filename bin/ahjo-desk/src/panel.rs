@@ -697,7 +697,7 @@ impl DeskApp {
             .when(!links.is_empty(), |d| {
                 d.child(div().flex().flex_wrap().gap(px(GAP_SMALL)).children(links))
             })
-            .children(ask.check.as_ref().map(|c| check_block(t, c)))
+            .children(ask.check.as_ref().map(|c| check_block(&self.prose, t, c)))
             .child(
                 div()
                     .flex()
