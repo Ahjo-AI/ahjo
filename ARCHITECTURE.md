@@ -37,8 +37,12 @@ These boundaries hold across them:
   their own. Swarm's tool sets forward the brain's own MCP tools, or leave
   the brain to its own connector, and define no brain tool of their own, so
   every MCP client sees one brain interface.
-- **Desk talks only to the decision desks' HTTP API** (`/srv/desk`), never to
-  a node. It keeps marks in the desk's one format, which the desk owns.
+- **Desk talks to the decision desks' HTTP API** (`/srv/desk`), and to a
+  node only for the session an answer is for: it tells that session, and
+  when the session is gone it sends the answer to the live session that
+  works on the ask's project, or starts one there (ahjo-vr6w). The desk
+  owns its store: Desk keeps marks in the desk's one format and moves an
+  ask's tie to a session through the desk, never writing the store.
 - **Sessions survive the node.** tmux holds terminal sessions on Linux and
   WSL, and the session holder (`engine/holder`) holds them on Windows.
   Installing, upgrading or restarting Ahjo never stops a session.

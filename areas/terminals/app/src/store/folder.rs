@@ -664,6 +664,7 @@ mod tests {
             name: "Paja".into(),
             status: None,
             about: None,
+            prefix: None,
             git: true,
             unreadable: None,
         };
@@ -691,6 +692,7 @@ mod tests {
             name: String::new(),
             status: None,
             about: None,
+            prefix: None,
             git: false,
             unreadable: None,
         };

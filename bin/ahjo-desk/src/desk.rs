@@ -543,37 +543,167 @@ pub fn attachment_path(ask: &str, id: &str) -> String {
     format!("/attachment/{ask}/{id}")
 }
 
-/// Types `note` into session `session` through the node at `node` and
-/// presses Enter (the node's `session_send`).
-pub async fn tell(node: String, session: String, note: String) -> Result<(), Error> {
+/// Calls `tool` on the node at `node` (its MCP) and answers with what the
+/// tool gave, or the node's words for why not.
+async fn call(
+    node: &str,
+    tool: &str,
+    arguments: serde_json::Value,
+    within: Duration,
+) -> Result<serde_json::Value, Error> {
     const NODE: &str = "Ahjo Swarm's node";
     let body = serde_json::json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "session_send", "arguments": {"session": session, "text": note, "enter": true}},
+        "params": {"name": tool, "arguments": arguments},
     });
-    let bytes = request(
-        NODE,
-        &node,
-        "POST",
-        "/mcp",
-        Some(json(&body)),
-        Duration::from_secs(10),
-    )
-    .await?;
+    let bytes = request(NODE, node, "POST", "/mcp", Some(json(&body)), within).await?;
     let v: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|e| unreadable(NODE, "answer", e))?;
     if let Some(e) = v.get("error") {
         let words = e["message"].as_str().unwrap_or("the node refused");
         return Err(Error::new("refused", words));
     }
-    // A tool that failed answers with its words as the result.
+    // A tool that failed answers with its error, as JSON, for its words.
+    let text = v["result"]["content"][0]["text"].as_str().unwrap_or("");
     if v["result"]["isError"].as_bool() == Some(true) {
-        let words = v["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or("the send failed");
-        return Err(Error::new("not_told", words));
+        let said: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+        let code = said["code"].as_str().unwrap_or("not_done");
+        let words = said["message"].as_str().unwrap_or(text);
+        let words = if words.is_empty() {
+            "the node did not do it"
+        } else {
+            words
+        };
+        return Err(Error::new(code, words));
     }
+    match v["result"].get("structuredContent") {
+        Some(value) => Ok(value.clone()),
+        None => serde_json::from_str(text).map_err(|e| unreadable(NODE, tool, e)),
+    }
+}
+
+/// Types `note` into session `session` through the node at `node` and
+/// presses Enter (the node's `session_send`).
+pub async fn tell(node: String, session: String, note: String) -> Result<(), Error> {
+    let arguments = serde_json::json!({"session": session, "text": note, "enter": true});
+    call(&node, "session_send", arguments, Duration::from_secs(10)).await?;
     Ok(())
+}
+
+/// The names of the sessions running on the node at `node`.
+pub async fn sessions(node: String) -> Result<Vec<String>, Error> {
+    let listed = call(
+        &node,
+        "session_list",
+        serde_json::json!({}),
+        Duration::from_secs(10),
+    )
+    .await?;
+    Ok(listed["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["name"].as_str().map(str::to_owned))
+        .collect())
+}
+
+/// A project on the node: its folder, its name and the prefix of its
+/// issues' ids, as its Beads store says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Project {
+    pub path: String,
+    pub name: String,
+    pub prefix: String,
+}
+
+/// The node's projects whose stores name their issues' prefix.
+pub async fn projects(node: String) -> Result<Vec<Project>, Error> {
+    let listed = call(
+        &node,
+        "project_list",
+        serde_json::json!({}),
+        Duration::from_secs(30),
+    )
+    .await?;
+    Ok(listed["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            Some(Project {
+                path: p["path"].as_str()?.to_owned(),
+                name: p["name"].as_str()?.to_owned(),
+                prefix: p["prefix"].as_str()?.to_owned(),
+            })
+        })
+        .collect())
+}
+
+/// The project `issue` belongs to: the one whose prefix its id starts
+/// with (`ctx` for `ctx-rhn`), the longest where two would.
+pub fn project_of<'a>(issue: &str, projects: &'a [Project]) -> Option<&'a Project> {
+    projects
+        .iter()
+        .filter(|p| !p.prefix.is_empty())
+        .filter(|p| {
+            issue
+                .strip_prefix(&p.prefix)
+                .is_some_and(|rest| rest.starts_with('-'))
+        })
+        .max_by_key(|p| p.prefix.len())
+}
+
+/// The live session that works on the asks of the project with `prefix`,
+/// other than `gone`: the one tied to its most lately changed ask. One
+/// session per project, so that is where its answers go.
+pub fn owner(asks: &[Ask], prefix: &str, gone: &str, live: &[String]) -> Option<String> {
+    let of_project = |bead: &str| {
+        bead.strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('-'))
+    };
+    asks.iter()
+        .filter(|a| of_project(&a.bead) && !a.session.is_empty() && a.session != gone)
+        .filter(|a| live.contains(&a.session))
+        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+        .map(|a| a.session.clone())
+}
+
+/// Starts a coding agent in `folder` on the node at `node` with `brief`,
+/// owning `issue`, and answers with its session's name. `key` makes a
+/// second press start nothing more: the node answers it with the first.
+pub async fn launch(
+    node: String,
+    folder: String,
+    brief: String,
+    issue: String,
+    key: String,
+) -> Result<String, Error> {
+    let mut arguments =
+        serde_json::json!({"folder": folder, "brief": brief, "idempotency_key": key});
+    if !issue.trim().is_empty() {
+        arguments["issue"] = issue.into();
+    }
+    let launched = call(&node, "session_launch", arguments, Duration::from_secs(120)).await?;
+    launched["name"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| unreadable("Ahjo Swarm's node", "launch", "it named no session"))
+}
+
+/// Ties an ask to `session`: the one its agent works in now. The desk
+/// answers with the ask as it now is.
+pub async fn tie(base: String, id: String, session: String) -> Result<Ask, Error> {
+    let body = json(&serde_json::json!({"session": session}));
+    let bytes = request(
+        DESK,
+        &base,
+        "POST",
+        &format!("/api/asks/{id}/session"),
+        Some(body),
+        Duration::from_secs(15),
+    )
+    .await?;
+    serde_json::from_slice(&bytes).map_err(|e| unreadable(DESK, "answer", e))
 }
 
 /// Whether the node at `node` is there: the device it runs on.
@@ -598,8 +728,38 @@ pub async fn node_health(node: String) -> Result<String, Error> {
 
 /// The note an agent's session gets when he answers its ask.
 pub fn note(ask: &Ask) -> String {
-    let said = ask
-        .answer
+    format!(
+        "Desk: WisQi answered {} ({}). Read it with: desk show {}",
+        ask.id,
+        said(ask),
+        ask.id
+    )
+}
+
+/// What a session that takes over an answered ask is told: by a note,
+/// when it already works on the ask's project, else as its brief. Its
+/// session `gone` is no more, so this one owns the ask now.
+pub fn handover(ask: &Ask, gone: &str) -> String {
+    let mut words = format!(
+        "Desk: WisQi answered {} \"{}\" ({}). The session that asked it, {gone}, is gone, so the ask is yours now.",
+        ask.id,
+        ask.title,
+        said(ask)
+    );
+    let comment = ask.answer.as_ref().map(|a| a.comment.trim()).unwrap_or("");
+    if !comment.is_empty() {
+        words.push_str(&format!("\n\nHis answer: {comment}"));
+    }
+    words.push_str(&format!(
+        "\n\nRead the ask and his whole answer with `desk show {id}`, run `desk take {id}` here so the desk ties it to this session, then carry on with the work it was for.",
+        id = ask.id
+    ));
+    words
+}
+
+/// His answer in a few words.
+fn said(ask: &Ask) -> String {
+    ask.answer
         .as_ref()
         .map(|a| match a.verdict.as_str() {
             "pick" => format!("picked {}", a.options.join(", ")),
@@ -614,11 +774,7 @@ pub fn note(ask: &Ask) -> String {
             ),
             _ => "answered in his words".into(),
         })
-        .unwrap_or_else(|| "answered".into());
-    format!(
-        "Desk: WisQi answered {} ({said}). Read it with: desk show {}",
-        ask.id, ask.id
-    )
+        .unwrap_or_else(|| "answered".into())
 }
 
 /// Puts his marks on an ask (the whole list), refused when the ask moved
@@ -866,5 +1022,96 @@ mod size_tests {
         assert!(matches!(read(serve(garbled)), Err(Unread::Wrong(_))));
         let fine = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n[]";
         assert_eq!(read(serve(fine)).unwrap().len(), 0);
+    }
+}
+
+#[cfg(test)]
+mod handover_tests {
+    use super::*;
+
+    fn project(prefix: &str, path: &str) -> Project {
+        Project {
+            path: path.into(),
+            name: path.rsplit('/').next().unwrap().into(),
+            prefix: prefix.into(),
+        }
+    }
+
+    fn ask(id: &str, bead: &str, session: &str, updated: &str) -> Ask {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "bead": bead, "session": session, "updated_at": updated,
+        }))
+        .unwrap()
+    }
+
+    /// An ask from another store on this desk (AH93 is `ctx-rhn`) goes to
+    /// that store's project, not the desk's.
+    #[test]
+    fn an_issue_finds_its_project_by_its_prefix() {
+        let projects = [
+            project("ahjo", "/srv/ahjo"),
+            project("ctx", "/srv/context-citadel"),
+            project("ctx-x", "/srv/longer"),
+            project("", "/srv/none"),
+        ];
+        let of = |issue| project_of(issue, &projects).map(|p| p.path.as_str());
+        assert_eq!(of("ctx-rhn"), Some("/srv/context-citadel"));
+        assert_eq!(of("ahjo-ndec.13"), Some("/srv/ahjo"));
+        assert_eq!(of("ctx-x-1"), Some("/srv/longer"));
+        assert_eq!(of("ctxrhn"), None);
+        assert_eq!(of("srv-1"), None);
+        assert_eq!(of(""), None);
+    }
+
+    /// One session per project: a live session tied to the project's
+    /// latest ask owns its answers; the gone one, a dead one and another
+    /// project's do not.
+    #[test]
+    fn the_owner_is_the_live_session_on_the_project_s_latest_ask() {
+        let asks = [
+            ask("AH1", "ctx-a", "ctx-old", "2026-12-01"),
+            ask("AH2", "ctx-b", "ctx-new", "2026-12-05"),
+            ask("AH3", "ctx-c", "gone", "2026-12-09"),
+            ask("AH4", "ctx-d", "dead", "2026-12-08"),
+            ask("AH5", "ahjo-e", "ahjo-1", "2026-12-10"),
+        ];
+        let live: Vec<String> = ["ctx-old", "ctx-new", "ahjo-1"].map(String::from).into();
+        assert_eq!(
+            owner(&asks, "ctx", "gone", &live).as_deref(),
+            Some("ctx-new")
+        );
+        assert_eq!(
+            owner(&asks, "ctx", "gone", &live[..1]).as_deref(),
+            Some("ctx-old")
+        );
+        assert_eq!(owner(&asks, "ctx", "gone", &[]), None);
+        assert_eq!(owner(&asks, "srv", "gone", &live), None);
+    }
+
+    /// The fresh session hears his answer and the ask, and how to take it.
+    #[test]
+    fn a_handover_brief_carries_the_answer_and_how_to_take_the_ask() {
+        let mut a = ask("AH93", "ctx-rhn", "brain-retrieval-quality", "2026-12-10");
+        a.title = "Retrieval quality".into();
+        a.answer = Some(
+            serde_json::from_value(serde_json::json!({
+                "verdict": "words", "comment": "Use the smaller index."
+            }))
+            .unwrap(),
+        );
+        let brief = handover(&a, &a.session);
+        assert!(brief.contains("AH93 \"Retrieval quality\""), "{brief}");
+        assert!(
+            brief.contains("brain-retrieval-quality, is gone"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("His answer: Use the smaller index."),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("`desk show AH93`") && brief.contains("`desk take AH93`"),
+            "{brief}"
+        );
     }
 }

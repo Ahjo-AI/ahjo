@@ -110,6 +110,15 @@ impl DeskState {
 /// An ask: its desk and its number.
 pub type Key = (usize, String);
 
+/// Where an answer whose session is gone goes instead.
+#[derive(Clone, Debug)]
+pub enum Handing {
+    /// The live session that works on the ask's project's asks.
+    Owner(String),
+    /// A fresh session in the ask's project's folder.
+    Start(desk::Project),
+}
+
 /// An answer made and not yet posted: what goes to the desk, and the ask
 /// to open after.
 pub struct PendingAnswer {
@@ -305,6 +314,9 @@ pub struct DeskApp {
     pub pasting: usize,
     /// Hands jobs he pressed Done on, until their check comes out.
     pub checking: std::collections::HashSet<Key>,
+    /// The asks whose answer is on its way to another session, once
+    /// pressed: a second press starts nothing more.
+    pub handing: std::collections::HashSet<Key>,
     /// The selected mark's words.
     pub mark_note: Entity<TextField>,
     pub selected: Option<String>,
@@ -522,6 +534,7 @@ impl DeskApp {
             node_check: None,
             pasting: 0,
             checking: Default::default(),
+            handing: Default::default(),
             mark_note,
             selected: None,
             tool: Tool::Look,
@@ -2002,7 +2015,7 @@ impl DeskApp {
                         app.drafts_changed = true;
                         app.toast(format!("Sent · {title}"), cx);
                         if let Some(a) = app.ask(&key).cloned() {
-                            app.tell(&a, cx);
+                            app.tell(key.0, &a, cx);
                         }
                         if app.current.as_ref() == Some(&key) {
                             app.open(next.filter(|n| app.ask(n).is_some_and(|a| a.is_open())), cx);
@@ -2365,7 +2378,7 @@ impl DeskApp {
                 Some(c) if c.ok || !ask.is_open() => {
                     self.checking.remove(&key);
                     self.toast(format!("Done · {} · {}", ask.title, c.summary), cx);
-                    self.tell(&ask, cx);
+                    self.tell(d, &ask, cx);
                 }
                 Some(c) => {
                     self.checking.remove(&key);
@@ -2378,27 +2391,170 @@ impl DeskApp {
 
     // ---- Telling the agent ----
 
-    /// He answered `ask`: its session hears so through Ahjo Swarm, when
-    /// he wants that and the ask says where it came from. A note that does
-    /// not arrive is said, not hidden.
-    pub fn tell(&mut self, ask: &Ask, cx: &mut Context<Self>) {
+    /// He answered `ask` on desk `d`: its session hears so through Ahjo
+    /// Swarm, when he wants that and the ask says where it came from. A
+    /// note that does not arrive is said, not hidden; when its session is
+    /// gone, the failure offers where the answer can go instead.
+    pub fn tell(&mut self, d: usize, ask: &Ask, cx: &mut Context<Self>) {
         if !self.config.tell_session || ask.session.trim().is_empty() {
             return;
         }
         let (node, session, note) = (self.config.node(), ask.session.clone(), desk::note(ask));
+        let ask = ask.clone();
         cx.spawn(async move |this, cx| {
-            let got = desk::off(desk::tell(node, session.clone(), note)).await;
-            let _ = this.update(cx, |app, cx| match got {
+            let got = desk::off(desk::tell(node.clone(), session.clone(), note)).await;
+            let error = match got {
                 Ok(()) => {
-                    let said = app.frame.read(cx).toast.as_ref().map(|t| t.text.clone());
-                    if let Some(words) = said {
-                        app.toast(format!("{words} · {session} told"), cx);
+                    let _ = this.update(cx, |app, cx| {
+                        let said = app.frame.read(cx).toast.as_ref().map(|t| t.text.clone());
+                        if let Some(words) = said {
+                            app.toast(format!("{words} · {session} told"), cx);
+                        }
+                    });
+                    return;
+                }
+                Err(e) => e,
+            };
+            // Gone, or there and not reached: only the node can say.
+            let looked = desk::off(async move {
+                let live = desk::sessions(node.clone()).await?;
+                if live.contains(&session) {
+                    return Ok(None);
+                }
+                Ok::<_, ahjo_app_kit::Error>(Some((live, desk::projects(node).await?)))
+            })
+            .await;
+            let _ = this.update(cx, |app, cx| {
+                let words = format!("Sent, but {} was not told: {}", ask.session, error.message);
+                match looked {
+                    Ok(Some((live, projects))) => app.offer(d, &ask, &live, &projects, cx),
+                    Ok(None) => app.fail(words, cx),
+                    Err(e) => app.fail(
+                        format!(
+                            "{words}; and the node could not say where it went: {}",
+                            e.message
+                        ),
+                        cx,
+                    ),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// `ask`'s session is not among the node's `live` ones: the failure
+    /// offers to send his answer to the live session that works on the
+    /// ask's project's asks, or else to start one in the project's folder.
+    /// One session per project: a live owner is offered first.
+    fn offer(
+        &mut self,
+        d: usize,
+        ask: &Ask,
+        live: &[String],
+        projects: &[desk::Project],
+        cx: &mut Context<Self>,
+    ) {
+        let gone = ask.session.clone();
+        let Some(project) = desk::project_of(&ask.bead, projects) else {
+            let words = format!(
+                "{} sent, but {gone} is gone, and no project on this node keeps {}: start its session by hand",
+                ask.id,
+                if ask.bead.is_empty() {
+                    "an issue it names"
+                } else {
+                    &ask.bead
+                }
+            );
+            return self.fail(words, cx);
+        };
+        let owner = desk::owner(&self.desks[d].asks, &project.prefix, &gone, live);
+        let me = cx.weak_entity();
+        let key: Key = (d, ask.id.clone());
+        let to = match &owner {
+            Some(owner) => Handing::Owner(owner.clone()),
+            None => Handing::Start(project.clone()),
+        };
+        let (words, act) = match &to {
+            Handing::Owner(owner) => (
+                format!(
+                    "{} sent, but {gone} is gone. {owner} works on {}'s asks now",
+                    ask.id, project.name
+                ),
+                format!("Send to {owner}"),
+            ),
+            Handing::Start(project) => (
+                format!(
+                    "{} sent, but {gone} is gone, and no session works on {}'s asks",
+                    ask.id, project.name
+                ),
+                format!("Start a session in {}", project.name),
+            ),
+        };
+        let status = Status::failure(words).action(act, move |_, cx| {
+            let (key, to) = (key.clone(), to.clone());
+            let _ = me.update(cx, |app, cx| app.hand(key, to, cx));
+        });
+        self.frame.update(cx, |f, cx| f.report(status, cx));
+    }
+
+    /// Hands his answer to `key`'s ask to another session, and ties the
+    /// ask to it on its desk: the desk keeps the tie; the session is
+    /// Ahjo Swarm's to start.
+    fn hand(&mut self, key: Key, to: Handing, cx: &mut Context<Self>) {
+        let Some(ask) = self.ask(&key).cloned() else {
+            return;
+        };
+        if !self.handing.insert(key.clone()) {
+            return;
+        }
+        let node = self.config.node();
+        let desk = self.desks[key.0].place.clone();
+        let brief = desk::handover(&ask, &ask.session);
+        let doing = match &to {
+            Handing::Owner(owner) => format!("Sending {} to {owner}…", ask.id),
+            Handing::Start(project) => {
+                format!("Starting a session in {} for {}…", project.name, ask.id)
+            }
+        };
+        let doing = Status::new(doing);
+        let said = doing.at;
+        self.frame.update(cx, |f, cx| f.report(doing, cx));
+        cx.spawn(async move |this, cx| {
+            let id = ask.id.clone();
+            let base = desk.url.clone();
+            let done = desk::off(async move {
+                let session = match to {
+                    Handing::Owner(owner) => {
+                        desk::tell(node, owner.clone(), brief).await?;
+                        owner
                     }
+                    Handing::Start(project) => {
+                        // One start per ask and round, however often pressed.
+                        let once = format!("desk {} {} r{}", desk.url, ask.id, ask.round);
+                        desk::launch(node, project.path, brief, ask.bead.clone(), once).await?
+                    }
+                };
+                let tied = desk::tie(base, id, session.clone()).await;
+                Ok::<_, ahjo_app_kit::Error>((session, tied))
+            })
+            .await;
+            let _ = this.update(cx, |app, cx| {
+                app.handing.remove(&key);
+                app.frame.update(cx, |f, cx| f.withdraw(said, cx));
+                match done {
+                    Ok((session, Ok(now))) => {
+                        if let Some(a) = app.desks[key.0].asks.iter_mut().find(|a| a.id == now.id) {
+                            *a = now;
+                        }
+                        app.toast(format!("{} · {session} has it", key.1), cx);
+                    }
+                    Ok((session, Err(e))) => app.fail(
+                        format!("{session} has {}, but the desk still ties it to the session that is gone: {}", key.1, e.message),
+                        cx,
+                    ),
+                    Err(e) => app.fail(format!("{} went nowhere: {}", key.1, e.message), cx),
                 }
-                Err(e) => {
-                    let words = format!("Sent, but {session} was not told: {}", e.message);
-                    app.fail(words, cx)
-                }
+                cx.notify();
             });
         })
         .detach();

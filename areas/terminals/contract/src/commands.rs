@@ -389,6 +389,10 @@ pub struct ProjectSummary {
     /// (`custom.project.about`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
+    /// The prefix of its issues' ids (`issue_prefix`, `ctx` for
+    /// `ctx-rhn`), as its store says: how an issue finds its project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
     /// The folder is a Git repository too.
     pub git: bool,
     /// Why its store could not be read: its name and status are unknown,

@@ -478,6 +478,7 @@ mod tests {
             name: String::new(),
             status,
             about: None,
+            prefix: None,
             git: false,
             unreadable: unreadable.map(Into::into),
         };

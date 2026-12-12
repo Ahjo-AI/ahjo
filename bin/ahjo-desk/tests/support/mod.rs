@@ -151,6 +151,8 @@ fn route(method: &str, path: &str, body: &[u8], state: &Mutex<State>) -> (&'stat
                     });
                     ask["status"] = json!("answered");
                 }
+                // The desk keeps the tie by name (desk-enl).
+                "session" => ask["session"] = payload["session"].clone(),
                 _ => return ("400 Bad Request", json!({"error": "Unknown action"})),
             }
             let revision = ask["revision"].as_u64().unwrap_or(1) + 1;
@@ -251,6 +253,26 @@ pub fn open_desks<'a>(
     dir: &std::path::Path,
     cx: &'a mut TestAppContext,
 ) -> (Entity<DeskApp>, &'a mut VisualTestContext) {
+    open_with(desks, None, dir, cx)
+}
+
+/// The Desk on `desk`, telling sessions through `node`, as it does when
+/// he answers.
+pub fn open_told<'a>(
+    desk: &FakeDesk,
+    node: &FakeNode,
+    dir: &std::path::Path,
+    cx: &'a mut TestAppContext,
+) -> (Entity<DeskApp>, &'a mut VisualTestContext) {
+    open_with(&[("Test", desk)], Some(node), dir, cx)
+}
+
+fn open_with<'a>(
+    desks: &[(&str, &FakeDesk)],
+    node: Option<&FakeNode>,
+    dir: &std::path::Path,
+    cx: &'a mut TestAppContext,
+) -> (Entity<DeskApp>, &'a mut VisualTestContext) {
     cx.executor().allow_parking();
     cx.update(|cx| {
         cx.set_global(ahjo_app_kit::theme::Theme::default());
@@ -258,7 +280,10 @@ pub fn open_desks<'a>(
     });
     let (mut config, notice) = SettingsFile::<Config>::load(Some(dir.join("desk.json")));
     assert!(notice.is_none(), "{notice:?}");
-    config.tell_session = false;
+    config.tell_session = node.is_some();
+    if let Some(node) = node {
+        config.node = node.url.clone();
+    }
     let loaded = Loaded {
         config,
         places: desks
@@ -300,4 +325,133 @@ pub fn wheel(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, lines: f
         ..Default::default()
     });
     cx.run_until_parked();
+}
+
+/// What the fake node was asked to do.
+#[derive(Default)]
+pub struct NodeState {
+    /// The sessions running: a send to another fails as the node's does.
+    pub live: Vec<String>,
+    /// Its projects: path, name and prefix.
+    pub projects: Vec<(String, String, String)>,
+    /// Sessions listed whose sends fail all the same.
+    pub deaf: Vec<String>,
+    /// Every send: the session and its text.
+    pub sent: Vec<(String, String)>,
+    /// Every launch's arguments.
+    pub launched: Vec<Value>,
+}
+
+/// Ahjo Swarm's node as the Desk reaches it: its MCP's session and
+/// project tools, answering from what the test gives it.
+pub struct FakeNode {
+    pub url: String,
+    pub state: Arc<Mutex<NodeState>>,
+}
+
+impl FakeNode {
+    pub fn start(live: &[&str], projects: &[(&str, &str, &str)]) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let url = format!("http://{}", listener.local_addr().expect("its address"));
+        let state = Arc::new(Mutex::new(NodeState {
+            live: live.iter().map(|s| s.to_string()).collect(),
+            projects: projects
+                .iter()
+                .map(|(p, n, x)| (p.to_string(), n.to_string(), x.to_string()))
+                .collect(),
+            ..Default::default()
+        }));
+        let shared = state.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let state = shared.clone();
+                std::thread::spawn(move || {
+                    let Some(body) = read_body(&stream) else {
+                        return;
+                    };
+                    let call: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    let reply = node_call(&call["params"], &state);
+                    let bytes = json!({"jsonrpc": "2.0", "id": 1, "result": reply}).to_string();
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{bytes}",
+                        bytes.len()
+                    );
+                });
+            }
+        });
+        Self { url, state }
+    }
+
+    pub fn sent(&self) -> Vec<(String, String)> {
+        self.state.lock().unwrap().sent.clone()
+    }
+
+    pub fn launched(&self) -> Vec<Value> {
+        self.state.lock().unwrap().launched.clone()
+    }
+}
+
+/// A request's body, its head read past.
+fn read_body(stream: &std::net::TcpStream) -> Option<Vec<u8>> {
+    let mut reader = BufReader::new(stream.try_clone().ok()?);
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':')
+            && k.eq_ignore_ascii_case("content-length")
+        {
+            length = v.trim().parse().unwrap_or(0);
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).ok()?;
+    Some(body)
+}
+
+/// A tool's result as the node's MCP gives it.
+fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
+    let mut s = state.lock().unwrap();
+    let args = &params["arguments"];
+    let done = |value: Value| json!({"content": [{"type": "text", "text": value.to_string()}], "isError": false, "structuredContent": value});
+    let failed = |code: &str, message: String| {
+        let text = json!({"code": code, "message": message}).to_string();
+        json!({"content": [{"type": "text", "text": text}], "isError": true})
+    };
+    match params["name"].as_str().unwrap_or("") {
+        "session_send" => {
+            let session = args["session"].as_str().unwrap_or("").to_string();
+            if !s.live.contains(&session) {
+                return failed("session_failed", format!("no session named {session}"));
+            }
+            if s.deaf.contains(&session) {
+                return failed("session_failed", format!("{session} did not take the text"));
+            }
+            s.sent
+                .push((session, args["text"].as_str().unwrap_or("").to_string()));
+            done(json!({"sent": true}))
+        }
+        "session_list" => done(
+            json!({"node": "test", "sessions": s.live.iter().map(|n| json!({"id": n, "name": n})).collect::<Vec<_>>()}),
+        ),
+        "project_list" => done(
+            json!({"projects": s.projects.iter().map(|(p, n, x)| json!({"path": p, "name": n, "prefix": x, "git": true})).collect::<Vec<_>>()}),
+        ),
+        "session_launch" => {
+            // A repeat of the same key gets the first launch, as the node's does.
+            let key = &args["idempotency_key"];
+            if let Some(first) = s.launched.iter().position(|l| &l["idempotency_key"] == key) {
+                return done(json!({"name": format!("fresh-{first}")}));
+            }
+            let name = format!("fresh-{}", s.launched.len());
+            s.launched.push(args.clone());
+            s.live.push(name.clone());
+            done(json!({"node": "test", "session": name, "name": name, "folder": args["folder"]}))
+        }
+        other => failed("unknown_tool", format!("no tool {other}")),
+    }
 }

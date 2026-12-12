@@ -47,7 +47,13 @@ usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm
             Keys with Alt or Ctrl cannot be sent to a window that is not in
             front: run a chord from the Keys panel (click Keys, then its row).
             The fake desk's asks: a choice (try-pick), a document (try-doc)
-            and a published HTML page (try-page). The scratch files hold two
+            and a published HTML page (try-page), and two whose sessions
+            are gone (ahjo-vr6w): try-owned, of the project try, whose
+            asks the session 'agent' also works on (answering it offers
+            Send to agent), and try-lone, of the project lone, which no
+            session works on (it offers Start a session in lone; pressing
+            that starts the launcher's first agent in the scratch folder
+            $S/projects/lone). It keeps answers and ties for the run. The scratch files hold two
             HTML prototypes, protos/counter (its own css, js, an asset in
             'my assets', a <dialog>, a custom note Escape hides) and
             protos/cdn (lodash from a CDN), each
@@ -330,6 +336,15 @@ HOME=$S "$TMUX_BIN" -S "$S/tmux.sock" new-session -d -s media -c "$S/files/media
   "printf '%s\\n' 'Media:' '' $(for f in big.mp4 clip.webm voice.mp3 paper.pdf odd.avi letter.docx bundle.zip; do printf "'%s' '' " "$S/files/media/$f"; done); exec bash --norc"
 HOME=$S "$TMUX_BIN" -S "$S/tmux.sock" new-session -d -s models -c "$S/files/models" \
   "printf '%s\\n' 'Models:' '' $(for f in cube.glb textured/scene.gltf crate.obj cube.fbx part.stl missing/scene.gltf; do printf "'%s' '' " "$S/files/models/$f"; done); exec bash --norc"
+# Two projects, each a Beads store of its own, for the asks whose sessions
+# are gone: the node finds an ask's project by its issue's prefix.
+for project in try lone; do
+  mkdir -p "$S/projects/$project"
+  (cd "$S/projects/$project" && env -u BEADS_DIR -u BEADS_DB -u BD_DB HOME=$S \
+    bd init --prefix $project --remote="" --skip-agents --non-interactive >/dev/null 2>&1 &&
+    env -u BEADS_DIR -u BEADS_DB -u BD_DB HOME=$S bd config set custom.project.name $project >/dev/null 2>&1) ||
+    say "no Beads store for $S/projects/$project: its ask offers nothing"
+done
 HOME=$S XDG_CONFIG_HOME=$S/xdg "$AHJO" serve > "$out/node.log" 2>&1 &
 pids+=($!)
 for i in $(seq 1 100); do "$AHJO" version --node $node >/dev/null 2>&1 && break; sleep 0.2; done
@@ -357,6 +372,17 @@ asks = [
         doc={"name": "try.md", "text": "# Try it on Windows\n\nThe lead runs it and looks before every upgrade.\n"}),
     ask("try-page", "look", "A published page", "Mark what should change on the page.",
         media=[{"id": "p1", "path": "/try/prototype.html", "caption": "The prototype"}]),
+    # Asks whose sessions are gone (ahjo-vr6w): answering one offers where
+    # the answer goes instead, by its issue's project.
+    ask("try-owned", "decide", "Keep the old index?", "The session that asked this is gone.",
+        bead="try-2", session="gone-after-restart",
+        options=[{"name": "Keep", "why": "It works"}, {"name": "Rebuild", "why": "It is slow"}]),
+    ask("try-lone", "decide", "Ship the lone fix?", "Nobody works on this project now.",
+        bead="lone-1", session="lone-gone",
+        options=[{"name": "Ship", "why": "It is ready"}, {"name": "Wait", "why": "One more look"}]),
+    # What makes 'agent' the session that works on the project try's asks.
+    ask("try-agent", "look", "The agent's own ask", "Its session is alive.",
+        bead="try-1", session="agent", updated_at="2026-11-24T09:00:00+00:00"),
 ]
 page = b"""<!doctype html><html><head><meta charset="utf-8"><title>Try page</title>
 <style>body{font:16px system-ui,sans-serif;margin:0;background:#f4f1ea;color:#222}
@@ -388,13 +414,22 @@ class Desk(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("content-length") or 0))
         path = self.path.split("?")[0]
-        # Marks are kept for the run, so a mark made on the Desk stays.
+        # Marks, answers and ties are kept for the run, as the desk keeps them.
         for a in asks:
+            sent = json.loads(body or b"{}")
             if path == f"/api/asks/{a['id']}/marks":
-                a["marks"] = json.loads(body)["marks"]
-                a["revision"] += 1
-                return self.reply(200, a)
-        self.reply(503, {"error": "This is try-windows' fake desk; it keeps only marks"})
+                a["marks"] = sent["marks"]
+            elif path == f"/api/asks/{a['id']}/answer":
+                a["answer"] = {"verdict": sent.get("verdict", ""), "options": sent.get("options", []),
+                               "comment": sent.get("comment", ""), "at": at}
+                a["status"] = "answered"
+            elif path == f"/api/asks/{a['id']}/session":
+                a["session"] = sent.get("session", "")
+            else:
+                continue
+            a["revision"] += 1
+            return self.reply(200, a)
+        self.reply(503, {"error": "This is try-windows' fake desk; it keeps marks, answers and ties"})
 class Server(ThreadingHTTPServer):
     def handle_error(self, request, address):
         pass  # the Desk stopping mid-request

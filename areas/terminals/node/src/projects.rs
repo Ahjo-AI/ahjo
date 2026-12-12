@@ -4,7 +4,8 @@
 //! `/srv/games/korpi`). The stores are the register: each may give its
 //! project a name, a one-line about and a status (`custom.project.name`,
 //! `custom.project.about`, and `custom.project.status` paused or retired),
-//! which `bd` reads from it.
+//! which `bd` reads from it, with the prefix of its issues' ids
+//! (`issue_prefix`), by which an issue finds its project.
 //!
 //! Walked when asked, never on a timer: the first ask walks; a later one
 //! answers the last walk at once and, if it is older than [`FRESH`], walks
@@ -119,6 +120,7 @@ pub fn find(roots: &[PathBuf]) -> Vec<String> {
 struct Register {
     name: Option<String>,
     about: Option<String>,
+    prefix: Option<String>,
     status: Option<ProjectStatus>,
 }
 
@@ -178,6 +180,7 @@ async fn register(bd: &str, folder: &str) -> Result<Register, String> {
     Ok(Register {
         name: value("custom.project.name"),
         about: value("custom.project.about"),
+        prefix: value("issue_prefix"),
         status: value("custom.project.status")
             .map(|word| word.parse())
             .transpose()?,
@@ -335,6 +338,7 @@ impl Projects {
                 .unwrap_or_else(|| folder_name(&path).to_owned()),
             status: register.status,
             about: register.about,
+            prefix: register.prefix,
             git: Path::new(&path).join(".git").symlink_metadata().is_ok(),
             unreadable,
             path,
@@ -438,6 +442,7 @@ mod tests {
             name: name.unwrap_or(folder_name(path)).into(),
             status,
             about: None,
+            prefix: None,
             git: false,
             unreadable: None,
         }
@@ -519,11 +524,12 @@ mod tests {
 
         store(
             "1",
-            r#"{"custom.project.name": "Store", "custom.project.about": " What it is. "}"#,
+            r#"{"custom.project.name": "Store", "custom.project.about": " What it is. ", "issue_prefix": "st"}"#,
         );
         let first = projects.project(path.clone()).await;
         assert_eq!((first.name.as_str(), first.status), ("Store", None));
         assert_eq!(first.about.as_deref(), Some("What it is."));
+        assert_eq!(first.prefix.as_deref(), Some("st"));
         assert_eq!(projects.project(path.clone()).await, first);
         assert_eq!(reads(), 1, "an unchanged store is not read again");
 
