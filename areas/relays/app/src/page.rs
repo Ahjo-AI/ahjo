@@ -2075,9 +2075,12 @@ impl RelaysPage {
                             move || format!("step-error-{error}")
                         })
                         .text_color(t.error)
-                        .child(crate::store::validation::plain_error(
-                            self.state.relay.as_ref(),
-                            &error,
+                        .child(ahjo_app_kit::widgets::select::label(
+                            format!("step-error-{error}"),
+                            crate::store::validation::plain_error(
+                                self.state.relay.as_ref(),
+                                &error,
+                            ),
                         )),
                 )
             });
@@ -2330,10 +2333,10 @@ impl Render for RelaysPage {
                 .flex()
                 .flex_col()
                 .text_color(t.error)
-                .children(errors.map(|error| {
-                    div().child(crate::store::validation::plain_error(
-                        self.state.relay.as_ref(),
-                        error,
+                .children(errors.enumerate().map(|(i, error)| {
+                    div().child(ahjo_app_kit::widgets::select::label(
+                        ("relay-error", i),
+                        crate::store::validation::plain_error(self.state.relay.as_ref(), error),
                     ))
                 }))
         });

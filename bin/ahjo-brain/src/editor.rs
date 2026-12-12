@@ -1155,7 +1155,10 @@ impl Render for Editor {
                     .border_color(alpha(t.error, 0.3))
                     .text_size(px(size::TEXT))
                     .text_color(t.error)
-                    .child(format!("Not saved. {why}")),
+                    .child(ahjo_app_kit::widgets::select::label(
+                        "not-saved",
+                        format!("Not saved. {why}"),
+                    )),
             ),
             _ => None,
         };

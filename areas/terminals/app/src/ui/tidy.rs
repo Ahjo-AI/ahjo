@@ -392,14 +392,17 @@ impl Terminals {
                 None,
             ));
         } else {
-            for f in &self.tidy_list.failed {
+            for (i, f) in self.tidy_list.failed.iter().enumerate() {
                 body = body.child(
                     div()
                         .px(px(size::ROW_PAD))
                         .py(px(4.))
                         .text_size(px(size::SMALL))
                         .text_color(t.error)
-                        .child(format!("Could not read {f}.")),
+                        .child(ahjo_app_kit::widgets::select::label(
+                            ("unread", i),
+                            format!("Could not read {f}."),
+                        )),
                 );
             }
             let can: Vec<&Row> = tidy.can_end().collect();

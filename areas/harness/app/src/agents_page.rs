@@ -349,13 +349,13 @@ impl Render for AgentsPage {
                         })),
                 );
             }
-            for unreadable in &list.unreadable {
-                rows = rows.child(
-                    div()
-                        .px(px(size::ROW_PAD))
-                        .text_color(t.error)
-                        .child(format!("{}: {}", unreadable.name, unreadable.reason)),
-                );
+            for (i, unreadable) in list.unreadable.iter().enumerate() {
+                rows = rows.child(div().px(px(size::ROW_PAD)).text_color(t.error).child(
+                    ahjo_app_kit::widgets::select::label(
+                        ("unreadable", i),
+                        format!("{}: {}", unreadable.name, unreadable.reason),
+                    ),
+                ));
             }
         }
         let head = pane::list_head(&t, None).child(
@@ -371,7 +371,9 @@ impl Render for AgentsPage {
         let list = pane::list(&t, "agents-list", head, rows);
         let mut body = div().flex().flex_col().gap(px(size::HEAD_GAP));
         if let Some(error) = &self.error {
-            body = body.child(div().text_color(t.error).child(error.clone()));
+            body = body.child(div().text_color(t.error).child(
+                ahjo_app_kit::widgets::select::label("agents-error", error.clone()),
+            ));
         }
         let mut head = pane::head(&t);
         if let Some(detail) = &self.detail {

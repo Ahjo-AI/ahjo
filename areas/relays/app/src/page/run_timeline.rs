@@ -111,7 +111,7 @@ impl RelaysPage {
                 .debug_selector(|| "run-timeline-unreadable".into())
                 .text_size(px(size::SMALL))
                 .text_color(t.error)
-                .child(words)
+                .child(ahjo_app_kit::widgets::select::label("unreadable", words))
         };
         let Some(scale) = scale else {
             return notice(format!(

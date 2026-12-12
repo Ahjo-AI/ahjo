@@ -134,7 +134,10 @@ impl RelaysPage {
                 div()
                     .debug_selector(|| "run-details-error".into())
                     .text_color(t.error)
-                    .child(error)
+                    .child(ahjo_app_kit::widgets::select::label(
+                        "run-details-error",
+                        error,
+                    ))
             }))
             .child(body);
         Some(

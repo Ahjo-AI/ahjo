@@ -151,7 +151,10 @@ impl Issue {
                 div()
                     .debug_selector(|| "issue-glance-text-failed".into())
                     .text_color(t.error)
-                    .child(format!("Its text did not read: {why}"))
+                    .child(ahjo_app_kit::widgets::select::label(
+                        "text-failed",
+                        format!("Its text did not read: {why}"),
+                    ))
             }))
             .children(gist.map(|g| {
                 div()

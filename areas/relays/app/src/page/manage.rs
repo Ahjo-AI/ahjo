@@ -586,7 +586,7 @@ impl RelaysPage {
                     div()
                         .debug_selector(|| "relay-form-error".into())
                         .text_color(t.error)
-                        .child(problem),
+                        .child(ahjo_app_kit::widgets::select::label("form-error", problem)),
                 )
             });
         let actions = div()
@@ -641,7 +641,7 @@ impl RelaysPage {
                         .min_w_0()
                         .truncate()
                         .text_color(t.error)
-                        .child(problem),
+                        .child(ahjo_app_kit::widgets::select::label("form-error", problem)),
                 )
             })
     }

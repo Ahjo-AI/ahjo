@@ -407,13 +407,12 @@ impl BrainApp {
                             .gap(px(12.))
                             // However long the error, it wraps in the bar
                             // and leaves the close control in reach.
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_color(t.error)
-                                    .child(e.message.clone()),
-                            )
+                            .child(div().flex_1().min_w_0().text_color(t.error).child(
+                                ahjo_app_kit::widgets::select::label(
+                                    "bar-error",
+                                    e.message.clone(),
+                                ),
+                            ))
                             .child(close.flex_none()),
                     )
                     .into_any_element(),

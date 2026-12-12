@@ -132,7 +132,10 @@ impl HostPage {
                 div()
                     .debug_selector(move || selector)
                     .text_color(t.error)
-                    .child(failure.clone()),
+                    .child(ahjo_app_kit::widgets::select::label(
+                        format!("failure-{node}-{}", s.id),
+                        failure.clone(),
+                    )),
             ));
         } else if let Some(note) = n.unsettled.get(&s.id) {
             lines = lines.child(pane::line(

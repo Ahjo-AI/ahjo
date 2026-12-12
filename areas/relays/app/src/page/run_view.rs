@@ -101,7 +101,10 @@ impl RelaysPage {
                 div()
                     .debug_selector(|| "run-timeline-error".into())
                     .text_color(t.error)
-                    .child(format!("The run's timeline could not be read: {error}"))
+                    .child(ahjo_app_kit::widgets::select::label(
+                        "timeline-error",
+                        format!("The run's timeline could not be read: {error}"),
+                    ))
             }),
         };
         body = body.child(self.run_standing(t, &run, &name_of, &node, timeline, cx));
@@ -110,7 +113,10 @@ impl RelaysPage {
                 div()
                     .debug_selector(|| "run-error".into())
                     .text_color(t.error)
-                    .child(error.clone()),
+                    .child(ahjo_app_kit::widgets::select::label(
+                        "run-error",
+                        error.clone(),
+                    )),
             );
         }
         if self.run.frozen.is_none() && self.run.error.is_some() {
@@ -1299,12 +1305,13 @@ impl RelaysPage {
                 }
             } else if let Some((_, Err(error))) = self.run.gates.get(&gate_id) {
                 let retry_gate = gate_id.clone();
-                row = row
-                    .child(
-                        div()
-                            .text_color(t.error)
-                            .child(format!("Could not load gate input: {error}")),
-                    )
+                row =
+                    row.child(div().text_color(t.error).child(
+                        ahjo_app_kit::widgets::select::label(
+                            format!("gate-error-{gate_id}"),
+                            format!("Could not load gate input: {error}"),
+                        ),
+                    ))
                     .child(
                         div().flex().child(
                             pane::act(

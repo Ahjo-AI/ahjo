@@ -180,7 +180,10 @@ impl HostPage {
                     .flex()
                     .items_center()
                     .text_color(t.error)
-                    .child(trouble.text.clone()),
+                    .child(ahjo_app_kit::widgets::select::label(
+                        format!("trouble-{}", trouble.text),
+                        trouble.text.clone(),
+                    )),
             );
         }
         for text in unread
@@ -196,7 +199,10 @@ impl HostPage {
                     .min_w_0()
                     .whitespace_normal()
                     .text_color(t.error)
-                    .child(text),
+                    .child(ahjo_app_kit::widgets::select::label(
+                        format!("unread-{text}"),
+                        text.clone(),
+                    )),
             );
         }
         for service in failed {

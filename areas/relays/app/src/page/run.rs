@@ -1316,7 +1316,10 @@ impl RelaysPage {
                         div()
                             .text_color(t.error)
                             .debug_selector(move || error_selector.clone())
-                            .child(format!("{name} is required.")),
+                            .child(ahjo_app_kit::widgets::select::label(
+                                format!("required-{name}"),
+                                format!("{name} is required."),
+                            )),
                     );
                 }
                 form = form.child(
@@ -1442,7 +1445,11 @@ impl RelaysPage {
                     .as_ref()
                     .map(|(relay, _)| crate::store::validation::readable_message(relay, &e))
                     .unwrap_or(e);
-                d.child(div().text_color(t.error).child(message))
+                d.child(
+                    div()
+                        .text_color(t.error)
+                        .child(ahjo_app_kit::widgets::select::label("start-error", message)),
+                )
             });
             for (i, finding) in self.run.findings.iter().enumerate() {
                 let selector = format!("run-finding-{i}-{finding}");

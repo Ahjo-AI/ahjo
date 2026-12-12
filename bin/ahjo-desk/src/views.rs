@@ -303,9 +303,12 @@ impl DeskApp {
                 _ => None,
             })
             .collect();
-        let trouble = failed
-            .into_iter()
-            .map(|f| div().text_color(t.error).child(f).into_any_element());
+        let trouble = failed.into_iter().enumerate().map(|(i, f)| {
+            div()
+                .text_color(t.error)
+                .child(ahjo_app_kit::widgets::select::label(("desk-failed", i), f))
+                .into_any_element()
+        });
         let lines = |d: Div| {
             d.flex()
                 .flex_col()
@@ -631,12 +634,16 @@ impl DeskApp {
                     .border_t_1()
                     .border_color(t.divider)
                     .text_size(px(CAP_TEXT))
-                    .children(failed.into_iter().map(|(name, e)| {
+                    .children(failed.into_iter().enumerate().map(|(i, (name, e))| {
                         div()
                             .flex()
                             .gap(px(GAP_SMALL))
                             .child(div().flex_none().text_color(t.error).child(name))
-                            .child(div().min_w_0().truncate().text_color(t.text2).child(e))
+                            .child(
+                                div().min_w_0().truncate().text_color(t.text2).child(
+                                    ahjo_app_kit::widgets::select::label(("failed-why", i), e),
+                                ),
+                            )
                     }))
             }))
             // The list's head has no room to spare at its narrowest.

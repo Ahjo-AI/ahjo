@@ -732,7 +732,10 @@ impl Render for Reader {
             None => div().text_color(t.dim).child("…").into_any_element(),
             Some(Err(e)) => div()
                 .text_color(t.error)
-                .child(format!("This page did not read: {}", e.message))
+                .child(ahjo_app_kit::widgets::select::label(
+                    "page-error",
+                    format!("This page did not read: {}", e.message),
+                ))
                 .into_any_element(),
             Some(Ok(blocks)) if blocks.is_empty() => div()
                 .text_color(t.dim)

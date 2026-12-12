@@ -56,12 +56,16 @@ impl HarnessPage {
             .state
             .frame_errors
             .iter()
-            .map(|((node, _), error)| {
+            .enumerate()
+            .map(|(i, ((node, _), error))| {
                 div()
                     .debug_selector(|| "agents-frame-error".into())
                     .pb(px(size::HEAD_GAP))
                     .text_color(t.error)
-                    .child(format!("{}: {error}", self.node_name(node)))
+                    .child(ahjo_app_kit::widgets::select::label(
+                        ("frame-error", i),
+                        format!("{}: {error}", self.node_name(node)),
+                    ))
             })
             .collect();
         if !reports.is_empty() {

@@ -79,14 +79,17 @@ impl Render for Issue {
             .size_full()
             .flex()
             .flex_col()
-            .children(self.frame_errors.values().map(|error| {
+            .children(self.frame_errors.values().enumerate().map(|(i, error)| {
                 div()
                     .debug_selector(|| "issue-frame-error".into())
                     .flex_none()
                     .px(px(size::ROW_PAD))
                     .py(px(size::HEAD_GAP))
                     .text_color(t.error)
-                    .child(error.clone())
+                    .child(ahjo_app_kit::widgets::select::label(
+                        ("frame-error", i),
+                        error.clone(),
+                    ))
             }))
             .child(div().flex_1().min_h_0().child(page))
             .id("issue")

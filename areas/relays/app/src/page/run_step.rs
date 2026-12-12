@@ -567,7 +567,10 @@ fn screen_view(t: &Theme, seat: &str, screen: &SeatScreen) -> pane::Scroll {
         None => div().text_color(t.dim).child("Reading its screen…"),
         Some(Err(error)) => div()
             .text_color(t.error)
-            .child(format!("Its screen did not read: {error}")),
+            .child(ahjo_app_kit::widgets::select::label(
+                "screen-error",
+                format!("Its screen did not read: {error}"),
+            )),
         Some(Ok(text)) => {
             let mut lines = div().flex().flex_col();
             for line in text.trim_end().lines() {

@@ -1114,7 +1114,7 @@ pub fn empty(t: &Theme, words: impl Into<SharedString>, action: Option<AnyElemen
                 .font_family(t.ty.reading)
                 .text_size(px(t.ty.read))
                 .text_color(t.text2)
-                .child(words),
+                .child(crate::widgets::select::label("words", words)),
         )
         .children(action)
 }
@@ -1148,7 +1148,7 @@ pub fn vacant(t: &Theme, words: impl Into<SharedString>, action: Option<AnyEleme
                 .font_family(t.ty.reading)
                 .text_size(px(ty::EMPTY))
                 .text_color(t.text2)
-                .child(words),
+                .child(crate::widgets::select::label("words", words)),
         )
         .children(action)
 }

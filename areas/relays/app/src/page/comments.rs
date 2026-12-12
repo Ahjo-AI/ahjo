@@ -394,7 +394,10 @@ impl RelaysPage {
                         div()
                             .debug_selector(|| "canvas-comments-error".into())
                             .text_color(t.error)
-                            .child(format!("Reading comments failed: {error}")),
+                            .child(ahjo_app_kit::widgets::select::label(
+                                "comments-error",
+                                format!("Reading comments failed: {error}"),
+                            )),
                     )
                     .child(
                         kit::button(t, "canvas-comments-retry", "Try again", Kind::Quiet)
@@ -665,7 +668,7 @@ impl RelaysPage {
                 div()
                     .debug_selector(|| "canvas-comment-error".into())
                     .text_color(t.error)
-                    .child(error),
+                    .child(ahjo_app_kit::widgets::select::label("comment-error", error)),
             )
         })
         .into_any_element()

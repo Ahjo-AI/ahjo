@@ -151,11 +151,12 @@ impl RelaysPage {
             list = list.child(self.activity_entry(t, entry, now, cx));
         }
         if let Some(error) = &self.activity.error {
-            list = list.child(
-                div()
-                    .text_color(t.error)
-                    .child(format!("Reading its history failed: {error}")),
-            );
+            list = list.child(div().text_color(t.error).child(
+                ahjo_app_kit::widgets::select::label(
+                    "history-error",
+                    format!("Reading its history failed: {error}"),
+                ),
+            ));
         }
         body.child(list)
     }

@@ -111,11 +111,11 @@ impl Render for ScheduledPage {
                         .border_color(t.divider)
                         .flex()
                         .flex_col()
-                        .children(problems.into_iter().map(|p| {
+                        .children(problems.into_iter().enumerate().map(|(i, p)| {
                             div()
                                 .debug_selector(|| "operations-problem".into())
                                 .text_color(t.error)
-                                .child(p)
+                                .child(ahjo_app_kit::widgets::select::label(("problem", i), p))
                         })),
                 )
             })
