@@ -847,7 +847,6 @@ fn paint_line_background(
                             *background_color,
                         ));
                         if glyph.index < run_end {
-                            background_origin.x = origin.x;
                             background_origin.y += line_height;
                         } else {
                             current_background = None;
@@ -863,6 +862,12 @@ fn paint_line_background(
                         wraps.peek(),
                     );
                     glyph_origin.y += line_height;
+                    // Ahjo: a background carried over a wrap starts where
+                    // the next line's words do, not at the box's left
+                    // edge: a selection in centred words stays on them.
+                    if let Some((background_origin, _)) = current_background.as_mut() {
+                        background_origin.x = glyph_origin.x;
+                    }
                 }
                 prev_glyph_position = glyph.position;
 
