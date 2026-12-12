@@ -11,11 +11,12 @@
 //! a triple press the whole text. A text drawn with [`Selectable::linked`]
 //! shows its web addresses as links that open in the browser.
 
+use crate::menu::MenuRow;
 use crate::text::text_select::{self, Piece, Selection, Spot};
 use gpui::{
     AnyElement, App, ClipboardItem, ElementId, EntityId, HighlightStyle, Hsla, InteractiveElement,
     InteractiveText, IntoElement, MouseButton, Pixels, Point, StyledText, TextLayout,
-    UnderlineStyle, point, px,
+    UnderlineStyle, Window, point, px,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -36,6 +37,10 @@ pub struct Selectable {
     pub on_text_only: bool,
     /// What a link's own listeners read between frames.
     shared: Rc<Shared>,
+    /// The texts of the frame before, in order: a selected text that
+    /// comes back with other words lets its selection go, as its places
+    /// no longer hold them.
+    before: Vec<String>,
 }
 
 /// One of the column's texts as drawn this frame.
@@ -66,7 +71,7 @@ impl Selectable {
 
     /// A new frame: its texts follow, each found once it is drawn.
     pub fn begin(&mut self) {
-        self.texts.clear();
+        self.before = self.texts.drain(..).map(|l| l.piece.text).collect();
     }
 
     /// The column's next text, `sep` after the one before it when copied,
@@ -138,6 +143,10 @@ impl Selectable {
         mark: Hsla,
     ) -> StyledText {
         let i = self.texts.len();
+        if self.selection.within(i, &text).is_some() && self.before.get(i) != Some(&text) {
+            self.selection.clear();
+            self.sync();
+        }
         let styles = match self.selection.within(i, &text) {
             Some(r) if !r.is_empty() => text_select::overlay(&styles, r, |s| HighlightStyle {
                 background_color: Some(mark),
@@ -221,6 +230,12 @@ impl Selectable {
     pub fn copied(&self) -> Option<String> {
         let pieces: Vec<Piece> = self.texts.iter().map(|l| l.piece.clone()).collect();
         self.selection.copied(&pieces)
+    }
+
+    /// The whole of the text under `p`, if one is there.
+    pub fn text_at(&self, p: Point<Pixels>) -> Option<String> {
+        let at = self.on_text(p)?;
+        Some(self.texts[at.text].piece.text.clone())
     }
 
     /// The web address under `p`, if a link is there.
@@ -366,6 +381,34 @@ pub fn track<E: InteractiveElement>(
     })
     .on_mouse_up(MouseButton::Left, move |_, _, cx| released(&up, cx))
     .on_mouse_up_out(MouseButton::Left, move |_, _, cx| released_out(&out, cx))
+}
+
+/// The right-click menu of selectable words, as Desk's prose has it:
+/// Copy for what is selected, and Copy these words for the whole text
+/// under the pointer. Opened on the window's frame; nothing when there is
+/// nothing to copy.
+pub fn copy_menu(select: &RefCell<Selectable>, at: Point<Pixels>, window: &Window, cx: &mut App) {
+    let s = select.borrow();
+    let mut rows = vec![];
+    if let Some(words) = s.copied() {
+        rows.push(MenuRow::new("Copy", move |_, cx| copy(words.clone(), cx)).chord("Ctrl C"));
+    }
+    if let Some(whole) = s.text_at(at) {
+        rows.push(MenuRow::new("Copy these words", move |_, cx| {
+            copy(whole.clone(), cx)
+        }));
+    }
+    drop(s);
+    let Some(frame) = crate::frame::of(window, cx) else {
+        return;
+    };
+    if rows.is_empty() {
+        return;
+    }
+    cx.stop_propagation();
+    frame.update(cx, |f, cx| {
+        f.menu_on("words", rows, crate::popup::Spot::point(at), false, cx)
+    });
 }
 
 /// Puts text on the clipboard: Windows programs expect CRLF between lines

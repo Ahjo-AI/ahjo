@@ -666,7 +666,13 @@ pub fn copy_key(frame: &Entity<AppFrame>, k: &KeyLike, cx: &mut App) -> bool {
     if k.key != "c" || !k.ctrl || k.shift || k.alt || k.platform {
         return false;
     }
-    let Some(words) = frame.read(cx).notice_select.borrow().copied() else {
+    let f = frame.read(cx);
+    // Only words that show: a notice gone since it was last drawn has
+    // nothing left to copy.
+    if f.status_shown().is_none() && f.toast.is_none() {
+        return false;
+    }
+    let Some(words) = f.notice_select.borrow().copied() else {
         return false;
     };
     select::copy(words, cx);
@@ -808,12 +814,16 @@ fn notice_column(
     let status = f.status_shown().cloned();
     let toast = f.toast.clone();
     if status.is_none() && toast.is_none() {
+        // Nothing shows: what was selected on a notice now gone goes
+        // with it, so Ctrl+C reaches what has the keyboard again.
+        let mut sel = f.notice_select.borrow_mut();
+        sel.begin();
+        sel.clear();
         return None;
     }
     let sel = f.notice_select.clone();
     sel.borrow_mut().begin();
     let mut column = div().flex().flex_col().gap(px(size::HEAD_GAP));
-    let mut whole = String::new();
     if let Some(Status {
         at,
         text,
@@ -842,7 +852,6 @@ fn notice_column(
                             .text(text.clone(), vec![], "\n", t.selection),
                     ),
             );
-        whole = text;
         if let Some((label, run)) = action {
             notice = notice.child(
                 kit::button(&t, "status-action", label, kit::Kind::Plain)
@@ -863,66 +872,36 @@ fn notice_column(
         column = column.child(notice);
     }
     // The toast's words after the status line's, as they stand.
-    if whole.is_empty()
-        && let Some(toast) = &toast
-    {
-        whole = toast.text.clone();
-    }
     let toast = toast.map(|toast| {
         let words = sel
             .borrow_mut()
             .text(toast.text.clone(), vec![], "\n", t.selection);
         render_toast(&t, &toast, most, words)
     });
-    Some(selecting(column.children(toast), frame, sel, whole))
+    Some(selecting(column.children(toast), frame, sel))
 }
 
 /// The notices' words take the mouse as prose does (`select::track`): a
 /// drag selects, a double press a word, a triple press a whole notice. A
 /// press anywhere else lets the selection go, so Ctrl+C there is not
-/// taken from what it lands on. A right click offers Copy for the selected
-/// words and Copy these words for the whole notice (`whole`).
+/// taken from what it lands on. A right click opens `select::copy_menu`.
 fn selecting(
     column: gpui::Div,
     frame: &Entity<AppFrame>,
     sel: Rc<RefCell<Selectable>>,
-    whole: String,
 ) -> gpui::Stateful<gpui::Div> {
     let owner = frame.entity_id();
     let (out, menu) = (sel.clone(), sel.clone());
-    let frame = frame.downgrade();
     let column = column.id("notices").on_mouse_down_out(move |_, _, cx| {
         if !out.borrow().selection.is_empty() {
             out.borrow_mut().clear();
             cx.notify(owner);
         }
     });
-    select::track(column, &sel, owner, |_, _| {}).on_mouse_down(
-        MouseButton::Right,
-        move |e, _, cx| {
-            // As Desk's words: Copy for what is selected, and the whole
-            // notice beside it.
-            let mut rows = vec![];
-            if let Some(words) = menu.borrow().copied() {
-                rows.push(
-                    MenuRow::new("Copy", move |_, cx| select::copy(words.clone(), cx))
-                        .chord("Ctrl C"),
-                );
-            }
-            if !whole.is_empty() {
-                let whole = whole.clone();
-                rows.push(MenuRow::new("Copy these words", move |_, cx| {
-                    select::copy(whole.clone(), cx)
-                }));
-            }
-            if rows.is_empty() {
-                return;
-            }
-            let spot = Spot::point(e.position);
-            cx.stop_propagation();
-            let _ = frame.update(cx, |f, cx| f.menu_on("notices", rows, spot, false, cx));
-        },
-    )
+    select::track(column, &sel, owner, |_, _| {})
+        .on_mouse_down(MouseButton::Right, move |e, window, cx| {
+            select::copy_menu(&menu, e.position, window, cx)
+        })
 }
 
 /// A toast: a word that something happened, fading on its own.
@@ -1401,11 +1380,15 @@ mod tests {
     struct Shown {
         frame: Entity<AppFrame>,
         focus: FocusHandle,
+        /// The keys the frame let through, as a terminal under it gets them.
+        passed: Rc<RefCell<Vec<String>>>,
     }
 
     impl Render for Shown {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let frame = self.frame.clone();
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (frame, passed) = (self.frame.clone(), self.passed.clone());
+            // As an app draws its stack: the window's frame is then known.
+            let over = stack(&self.frame, Cover::Window, window, cx);
             div()
                 .id("window")
                 .size_full()
@@ -1413,10 +1396,13 @@ mod tests {
                 .flex_col()
                 .track_focus(&self.focus)
                 .on_key_down(move |e, window, cx| {
-                    key(&frame, e, window, cx);
+                    if !key(&frame, e, window, cx) {
+                        passed.borrow_mut().push(e.keystroke.key.clone());
+                    }
                 })
                 .children(notices_in(&self.frame, cx))
                 .child(div().id("page").h(px(300.)).w_full())
+                .children(over)
         }
     }
 
@@ -1431,6 +1417,8 @@ mod tests {
         let frame = cx.new(|_| AppFrame::default());
         frame.update(cx, |f, cx| f.report(Status::failure(said), cx));
         let shown = frame.clone();
+        let passed = Rc::new(RefCell::new(Vec::<String>::new()));
+        let seen = passed.clone();
         let (_, cx): (_, &mut VisualTestContext) = cx.add_window_view(move |window, cx| {
             cx.observe(&shown, |_, _, cx| cx.notify()).detach();
             let focus = cx.focus_handle();
@@ -1438,6 +1426,7 @@ mod tests {
             Shown {
                 frame: shown,
                 focus,
+                passed: seen,
             }
         });
         cx.run_until_parked();
@@ -1468,8 +1457,61 @@ mod tests {
             _ => String::new(),
         });
         assert!(
-            menu.starts_with("notices"),
+            menu.starts_with("words"),
             "a right click opens the notice's Copy menu: {menu}"
         );
+    }
+
+    /// Ctrl+C is the terminal's unless words that show are selected
+    /// (ahjo-psb9 review): with nothing selected, after a selected notice
+    /// is closed, and after it is replaced by other words, it passes on.
+    #[gpui::test]
+    fn ctrl_c_passes_on_unless_shown_words_are_selected(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, VisualTestContext};
+        cx.update(|cx| cx.set_global(Theme::default()));
+        let frame = cx.new(|_| AppFrame::default());
+        let shown = frame.clone();
+        let passed = Rc::new(RefCell::new(Vec::<String>::new()));
+        let seen = passed.clone();
+        let (_, cx): (_, &mut VisualTestContext) = cx.add_window_view(move |window, cx| {
+            cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            Shown {
+                frame: shown,
+                focus,
+                passed: seen,
+            }
+        });
+        let none = Modifiers::none();
+        let sel = frame.read_with(cx, |f, _| f.notice_select.clone());
+        let select_all = |said: &str, cx: &mut VisualTestContext| {
+            frame.update(cx, |f, cx| f.report(Status::failure(said), cx));
+            cx.run_until_parked();
+            let (from, to) = sel.borrow().where_is(said).expect("drawn");
+            cx.simulate_mouse_down(from, MouseButton::Left, none);
+            cx.simulate_mouse_move(to, MouseButton::Left, none);
+            cx.simulate_mouse_up(to, MouseButton::Left, none);
+            cx.run_until_parked();
+        };
+        let passes = |cx: &mut VisualTestContext| {
+            let before = passed.borrow().len();
+            cx.simulate_keystrokes("ctrl-c");
+            passed.borrow().len() > before
+        };
+
+        assert!(passes(cx), "nothing selected: Ctrl+C is the terminal's");
+        select_all("Not sent: the desk refused", cx);
+        assert!(!passes(cx), "selected words that show are copied");
+
+        let at = frame.read_with(cx, |f, _| f.status.as_ref().unwrap().at);
+        frame.update(cx, |f, cx| f.withdraw(at, cx));
+        cx.run_until_parked();
+        assert!(passes(cx), "the selected notice closed: Ctrl+C passes on");
+
+        select_all("Not sent: the desk refused", cx);
+        frame.update(cx, |f, cx| f.report(Status::failure("Saved elsewhere"), cx));
+        cx.run_until_parked();
+        assert!(passes(cx), "the selected notice replaced: Ctrl+C passes on");
     }
 }
