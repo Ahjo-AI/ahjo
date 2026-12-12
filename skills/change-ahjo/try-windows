@@ -56,9 +56,9 @@ usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm
             are gone (ahjo-vr6w): try-owned, of the project try, whose
             asks the session 'agent' also works on (answering it offers
             Send to agent), and try-lone, of the project lone, which no
-            session works on (it offers Start a session in lone; pressing
-            that starts the launcher's first agent in the scratch folder
-            $S/projects/lone). It keeps answers and ties for the run. The scratch files hold two
+            session works on (it offers Start a Claude Code session in lone;
+            the launcher's one agent, claude-code, is a stand-in running
+            cat, started in the scratch folder $S/projects/lone). It keeps answers and ties for the run. The scratch files hold two
             HTML prototypes, protos/counter (its own css, js, an asset in
             'my assets', a <dialog>, a custom note Escape hides) and
             protos/cdn (lodash from a CDN), each
@@ -326,6 +326,9 @@ roots = ["$S/files"$(for r in "${roots[@]}"; do printf ', "%s"' "$r"; done)]
 corpus = "$S/brain"
 EOF
 for lines in "${extra[@]}"; do printf '%s\n' "$lines" >> "$S/xdg/ahjo/config.toml"; done
+# One agent in the launcher, so Desk's Start names it; a stand-in that only
+# echoes what it is given, never a real agent.
+printf 'harness claude-code cat\n' > "$S/xdg/ahjo/launch.conf"
 if [ -n "$relays" ]; then
   [ -d "$relays" ] || die "no such relays folder: $relays"
   cp -r "$relays" "$S/xdg/ahjo/relays"

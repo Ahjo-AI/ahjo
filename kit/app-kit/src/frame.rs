@@ -838,13 +838,21 @@ fn notice_column(
             .py(px(size::HEAD_GAP))
             .flex()
             .items_center()
+            .gap(px(size::HEAD_GAP));
+        // The words take the width; what they offer goes under them, so a
+        // long action never squeezes them into a column of their own.
+        let mut said = div()
+            .flex()
+            .flex_col()
+            .items_start()
             .gap(px(size::HEAD_GAP))
+            .flex_grow(1.)
+            .min_w_0()
             .child(
                 div()
                     .id("status-text")
                     .debug_selector(|| "status-text".into())
-                    .flex_grow(1.)
-                    .min_w_0()
+                    .w_full()
                     .text_color(if failure { t.error } else { t.text })
                     .child(
                         sel.borrow_mut()
@@ -852,7 +860,7 @@ fn notice_column(
                     ),
             );
         if let Some((label, run)) = action {
-            notice = notice.child(
+            said = said.child(
                 kit::button(&t, "status-action", label, kit::Kind::Plain)
                     .debug_selector(|| "status-action".into())
                     .on_click(move |_, window, cx| {
@@ -861,6 +869,7 @@ fn notice_column(
                     }),
             );
         }
+        notice = notice.child(said);
         // Every word on it closes, a failure and words not yet stale alike.
         let frame = frame.downgrade();
         notice = notice.child(
