@@ -13,6 +13,7 @@ use crate::menu::{self, Menu, MenuRow, Outcome};
 use crate::popup::{self, Content, Open, Popup, PopupId, Spot, draw::CLOSE_INSET};
 use crate::theme::{Theme, alpha, motion, size, theme};
 use crate::widgets::kit;
+use crate::widgets::select::{self, Selectable};
 use gpui::{
     Animation, AnimationExt, AnyElement, AnyView, App, Bounds, Context, Div, ElementId, Entity,
     EventEmitter, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
@@ -74,6 +75,7 @@ impl Status {
 }
 
 /// A moment's word: it rises in and fades on its own.
+#[derive(Clone)]
 pub struct Toast {
     pub text: String,
     pub at: Instant,
@@ -297,6 +299,9 @@ pub struct AppFrame {
     parked: HashMap<String, Vec<Surface>>,
     /// The pages parked now: what they open waits with their parked popups.
     hidden: std::collections::HashSet<String>,
+    /// The words selected on the notices: drawn, copied by Ctrl+C
+    /// ([`copy_key`]) and by their right-click menu.
+    pub notice_select: Rc<RefCell<Selectable>>,
 }
 
 impl EventEmitter<FrameEvent> for AppFrame {}
@@ -313,6 +318,7 @@ impl Default for AppFrame {
             drawn: Rc::default(),
             parked: HashMap::new(),
             hidden: Default::default(),
+            notice_select: Rc::new(RefCell::new(Selectable::on_text_only())),
         }
     }
 }
@@ -638,7 +644,7 @@ pub fn keep_keyboard<T: 'static>(
 /// it there.
 pub fn key(frame: &Entity<AppFrame>, e: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
     let k = KeyLike::of(e);
-    if menu_key(frame, &k, window, cx) {
+    if menu_key(frame, &k, window, cx) || copy_key(frame, &k, cx) {
         return true;
     }
     if k.key != "escape" || k.alt || k.ctrl || k.platform {
@@ -650,6 +656,21 @@ pub fn key(frame: &Entity<AppFrame>, e: &KeyDownEvent, window: &mut Window, cx: 
         None => false,
     };
     closes && dismiss_top(frame, window, cx)
+}
+
+/// Ctrl+C while words on the notices are selected: they are copied. True
+/// when it was the notices'; with nothing selected there the key goes on
+/// to what has the keyboard. Every app calls it with its keys (Desk and
+/// Brain through [`key`], Swarm's shell before its chords).
+pub fn copy_key(frame: &Entity<AppFrame>, k: &KeyLike, cx: &mut App) -> bool {
+    if k.key != "c" || !k.ctrl || k.shift || k.alt || k.platform {
+        return false;
+    }
+    let Some(words) = frame.read(cx).notice_select.borrow().copied() else {
+        return false;
+    };
+    select::copy(words, cx);
+    true
 }
 
 /// Escape: the top surface closes, unless it is a popup that keeps itself
@@ -777,15 +798,22 @@ pub fn notices_in(frame: &Entity<AppFrame>, cx: &mut App) -> Option<AnyElement> 
 }
 
 /// The notices, each at most `most` wide.
-fn notice_column(frame: &Entity<AppFrame>, most: f32, cx: &mut App) -> Option<gpui::Div> {
+fn notice_column(
+    frame: &Entity<AppFrame>,
+    most: f32,
+    cx: &mut App,
+) -> Option<gpui::Stateful<gpui::Div>> {
     let t = theme(cx).clone();
     let f = frame.read(cx);
     let status = f.status_shown().cloned();
-    let toast = f.toast.as_ref().map(|toast| render_toast(&t, toast, most));
+    let toast = f.toast.clone();
     if status.is_none() && toast.is_none() {
         return None;
     }
+    let sel = f.notice_select.clone();
+    sel.borrow_mut().begin();
     let mut column = div().flex().flex_col().gap(px(size::HEAD_GAP));
+    let mut whole = String::new();
     if let Some(Status {
         at,
         text,
@@ -809,8 +837,12 @@ fn notice_column(frame: &Entity<AppFrame>, most: f32, cx: &mut App) -> Option<gp
                     .flex_grow(1.)
                     .min_w_0()
                     .text_color(if failure { t.error } else { t.text })
-                    .child(text),
+                    .child(
+                        sel.borrow_mut()
+                            .text(text.clone(), vec![], "\n", t.selection),
+                    ),
             );
+        whole = text;
         if let Some((label, run)) = action {
             notice = notice.child(
                 kit::button(&t, "status-action", label, kit::Kind::Plain)
@@ -830,11 +862,71 @@ fn notice_column(frame: &Entity<AppFrame>, most: f32, cx: &mut App) -> Option<gp
         );
         column = column.child(notice);
     }
-    Some(column.children(toast))
+    // The toast's words after the status line's, as they stand.
+    if whole.is_empty()
+        && let Some(toast) = &toast
+    {
+        whole = toast.text.clone();
+    }
+    let toast = toast.map(|toast| {
+        let words = sel
+            .borrow_mut()
+            .text(toast.text.clone(), vec![], "\n", t.selection);
+        render_toast(&t, &toast, most, words)
+    });
+    Some(selecting(column.children(toast), frame, sel, whole))
+}
+
+/// The notices' words take the mouse as prose does (`select::track`): a
+/// drag selects, a double press a word, a triple press a whole notice. A
+/// press anywhere else lets the selection go, so Ctrl+C there is not
+/// taken from what it lands on. A right click offers Copy for the selected
+/// words and Copy these words for the whole notice (`whole`).
+fn selecting(
+    column: gpui::Div,
+    frame: &Entity<AppFrame>,
+    sel: Rc<RefCell<Selectable>>,
+    whole: String,
+) -> gpui::Stateful<gpui::Div> {
+    let owner = frame.entity_id();
+    let (out, menu) = (sel.clone(), sel.clone());
+    let frame = frame.downgrade();
+    let column = column.id("notices").on_mouse_down_out(move |_, _, cx| {
+        if !out.borrow().selection.is_empty() {
+            out.borrow_mut().clear();
+            cx.notify(owner);
+        }
+    });
+    select::track(column, &sel, owner, |_, _| {}).on_mouse_down(
+        MouseButton::Right,
+        move |e, _, cx| {
+            // As Desk's words: Copy for what is selected, and the whole
+            // notice beside it.
+            let mut rows = vec![];
+            if let Some(words) = menu.borrow().copied() {
+                rows.push(
+                    MenuRow::new("Copy", move |_, cx| select::copy(words.clone(), cx))
+                        .chord("Ctrl C"),
+                );
+            }
+            if !whole.is_empty() {
+                let whole = whole.clone();
+                rows.push(MenuRow::new("Copy these words", move |_, cx| {
+                    select::copy(whole.clone(), cx)
+                }));
+            }
+            if rows.is_empty() {
+                return;
+            }
+            let spot = Spot::point(e.position);
+            cx.stop_propagation();
+            let _ = frame.update(cx, |f, cx| f.menu_on("notices", rows, spot, false, cx));
+        },
+    )
 }
 
 /// A toast: a word that something happened, fading on its own.
-fn render_toast(t: &Theme, toast: &Toast, most: f32) -> AnyElement {
+fn render_toast(t: &Theme, toast: &Toast, most: f32, words: gpui::StyledText) -> AnyElement {
     let fade_at = Duration::from_millis(motion::TOAST_IN + motion::TOAST_SHOWN);
     let leaving = toast.at.elapsed() >= fade_at;
     let panel = kit::panel(t)
@@ -845,7 +937,7 @@ fn render_toast(t: &Theme, toast: &Toast, most: f32) -> AnyElement {
         .py(px(size::HEAD_GAP))
         .child({
             let said = format!("toast-{}", toast.text);
-            div().debug_selector(move || said).child(toast.text.clone())
+            div().debug_selector(move || said).child(words)
         });
     // Each toast rises in, and fades as it goes.
     let id = ElementId::Name(format!("toast-{:?}-{leaving}", toast.at).into());
@@ -1302,5 +1394,82 @@ mod tests {
         let at = frame.read_with(cx, |f, _| f.status.as_ref().unwrap().at);
         frame.update(cx, |f, cx| f.withdraw(at, cx));
         assert!(frame.read_with(cx, |f, _| f.status.is_none()));
+    }
+
+    /// An app's window showing the notices above some page, its keys
+    /// going through [`key`] as Desk's and Brain's do.
+    struct Shown {
+        frame: Entity<AppFrame>,
+        focus: FocusHandle,
+    }
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let frame = self.frame.clone();
+            div()
+                .id("window")
+                .size_full()
+                .flex()
+                .flex_col()
+                .track_focus(&self.focus)
+                .on_key_down(move |e, window, cx| {
+                    key(&frame, e, window, cx);
+                })
+                .children(notices_in(&self.frame, cx))
+                .child(div().id("page").h(px(300.)).w_full())
+        }
+    }
+
+    /// The error Perttu could not copy (ahjo-psb9): its words are selected
+    /// with the mouse and Ctrl+C copies them; a press elsewhere lets them
+    /// go, and a right click offers Copy these words for the whole notice.
+    #[gpui::test]
+    fn a_failures_words_are_selected_and_copied(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, VisualTestContext, point};
+        cx.update(|cx| cx.set_global(Theme::default()));
+        let said = r#"Sent, but brain-quality was not told: {"code":"session_failed"}"#;
+        let frame = cx.new(|_| AppFrame::default());
+        frame.update(cx, |f, cx| f.report(Status::failure(said), cx));
+        let shown = frame.clone();
+        let (_, cx): (_, &mut VisualTestContext) = cx.add_window_view(move |window, cx| {
+            cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            Shown {
+                frame: shown,
+                focus,
+            }
+        });
+        cx.run_until_parked();
+        let sel = frame.read_with(cx, |f, _| f.notice_select.clone());
+        let (from, to) = sel.borrow().where_is(said).expect("the failure is drawn");
+        let none = Modifiers::none();
+        cx.simulate_mouse_down(from, MouseButton::Left, none);
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        cx.simulate_mouse_up(to, MouseButton::Left, none);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-c");
+        let copied = cx.read_from_clipboard().and_then(|c| c.text());
+        assert_eq!(
+            copied.as_deref(),
+            Some(said),
+            "Ctrl+C copies the selected words"
+        );
+
+        cx.simulate_click(point(px(10.), px(250.)), none);
+        assert!(
+            sel.borrow().selection.is_empty(),
+            "a press elsewhere lets the selection go"
+        );
+        cx.simulate_mouse_down(from, MouseButton::Right, none);
+        cx.run_until_parked();
+        let menu = frame.read_with(cx, |f, _| match f.stack.top() {
+            Some(Surface::Popup(p)) => p.name().to_string(),
+            _ => String::new(),
+        });
+        assert!(
+            menu.starts_with("notices"),
+            "a right click opens the notice's Copy menu: {menu}"
+        );
     }
 }

@@ -7,6 +7,9 @@
 #                                its window placed off every screen
 #   shot <app> <png>             capture the app's window, wherever it is
 #   click <app> <x> <y>          a left click at the screenshot's pixel x, y
+#   rclick <app> <x> <y>         a right click there, as click's
+#   select <app> <x> <y> <x2> <y2>  the left button held from x, y to x2, y2
+#                                and let go there, as selecting words
 #   hover <app> <selector>       the mouse over the middle of that element
 #                                of the app's web page, through DevTools
 #   drag <app> <selector> <dx> <dy>  a left-button drag from the middle of
@@ -264,6 +267,36 @@ public static class Win {
             [Win]::PostMessage($h, 0x0201, [IntPtr]1, $at) | Out-Null       # WM_LBUTTONDOWN
             Start-Sleep -Milliseconds 80
             [Win]::PostMessage($h, 0x0202, [IntPtr]::Zero, $at) | Out-Null  # WM_LBUTTONUP
+            Start-Sleep -Milliseconds 700
+        }
+        { $_ -in "rclick", "select" } {
+            # Posted as click's are, to the deepest child under the first
+            # pixel; a held button's moves carry MK_LBUTTON, as a real
+            # drag's do, so the app sees the button held.
+            $app, $x, $y = $words[1], [int]$words[2], [int]$words[3]
+            $h = Window-Of ([int]((Get-Content -LiteralPath (Join-Path $Run "$app.pid"))[0]))
+            $r = New-Object Win+RECT; [Win]::GetWindowRect($h, [ref]$r) | Out-Null
+            $h, $p = Target-At $h ($r.L + $x) ($r.T + $y)
+            Write-Utf8 "result.txt" (Class-Of $h)
+            $lp = { param($px, $py) [IntPtr](($py -shl 16) -bor ($px -band 0xffff)) }
+            $at = & $lp $p.X $p.Y
+            [Win]::PostMessage($h, 0x0200, [IntPtr]::Zero, $at) | Out-Null  # WM_MOUSEMOVE
+            Start-Sleep -Milliseconds 150
+            if ($words[0] -eq "rclick") {
+                [Win]::PostMessage($h, 0x0204, [IntPtr]2, $at) | Out-Null   # WM_RBUTTONDOWN
+                Start-Sleep -Milliseconds 80
+                [Win]::PostMessage($h, 0x0205, [IntPtr]::Zero, $at) | Out-Null  # WM_RBUTTONUP
+            } else {
+                $dx, $dy = ([int]$words[4] - $x), ([int]$words[5] - $y)
+                [Win]::PostMessage($h, 0x0201, [IntPtr]1, $at) | Out-Null   # WM_LBUTTONDOWN
+                foreach ($i in 1..12) {
+                    Start-Sleep -Milliseconds 30
+                    $to = & $lp ($p.X + [int]($dx * $i / 12)) ($p.Y + [int]($dy * $i / 12))
+                    [Win]::PostMessage($h, 0x0200, [IntPtr]1, $to) | Out-Null  # WM_MOUSEMOVE, MK_LBUTTON
+                }
+                Start-Sleep -Milliseconds 80
+                [Win]::PostMessage($h, 0x0202, [IntPtr]::Zero, $to) | Out-Null  # WM_LBUTTONUP
+            }
             Start-Sleep -Milliseconds 700
         }
         "hover" {
