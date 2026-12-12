@@ -7,6 +7,14 @@
 //! and does not show it): it is passed over, never read for its place
 //! (ahjo-ised: such a text took the Desk down on the next mouse move).
 //!
+//! [`label`] is one such text standing alone, with its own state: any
+//! words a person might copy (an error, an id, a path, a status line)
+//! where no column of prose holds them.
+//!
+//! One selection shows in a window at a time: a press that selects lets
+//! the one before it go ([`track`]). Ctrl+C copies a loose one (a label,
+//! the notices) through `frame::copy_key`; a column copies its own.
+//!
 //! A press selects from where it lands, a double press the word there and
 //! a triple press the whole text. A text drawn with [`Selectable::linked`]
 //! shows its web addresses as links that open in the browser.
@@ -15,8 +23,8 @@ use crate::menu::MenuRow;
 use crate::text::text_select::{self, Piece, Selection, Spot};
 use gpui::{
     AnyElement, App, ClipboardItem, ElementId, EntityId, HighlightStyle, Hsla, InteractiveElement,
-    InteractiveText, IntoElement, MouseButton, Pixels, Point, StyledText, TextLayout,
-    UnderlineStyle, Window, point, px,
+    InteractiveText, IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce,
+    SharedString, Styled, StyledText, TextLayout, UnderlineStyle, Window, point, px,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -37,6 +45,9 @@ pub struct Selectable {
     pub on_text_only: bool,
     /// What a link's own listeners read between frames.
     shared: Rc<Shared>,
+    /// It stands on its own (a label, the notices), and Ctrl+C reaches it
+    /// through the frame rather than through a page's keys.
+    pub loose: bool,
     /// The texts of the frame before, in order: a selected text that
     /// comes back with other words lets its selection go, as its places
     /// no longer hold them.
@@ -65,6 +76,16 @@ impl Selectable {
     pub fn on_text_only() -> Self {
         Self {
             on_text_only: true,
+            ..Self::default()
+        }
+    }
+
+    /// Texts standing on their own, outside any page's keys ([`label`],
+    /// the notices): presses select only on them.
+    pub fn loose() -> Self {
+        Self {
+            on_text_only: true,
+            loose: true,
             ..Self::default()
         }
     }
@@ -361,10 +382,17 @@ pub fn track<E: InteractiveElement>(
     });
     let released_out = released.clone();
     el.on_mouse_down(MouseButton::Left, move |e, _, cx| {
-        if down
+        let changed = down
             .borrow_mut()
-            .press(e.position, e.modifiers.shift, e.click_count)
-        {
+            .press(e.position, e.modifiers.shift, e.click_count);
+        let selecting = {
+            let s = down.borrow();
+            s.selection.dragging || !s.selection.is_empty()
+        };
+        if selecting {
+            claim(&down, owner, cx);
+        }
+        if changed {
             cx.notify(owner);
         }
     })
@@ -381,6 +409,108 @@ pub fn track<E: InteractiveElement>(
     })
     .on_mouse_up(MouseButton::Left, move |_, _, cx| released(&up, cx))
     .on_mouse_up_out(MouseButton::Left, move |_, _, cx| released_out(&out, cx))
+}
+
+/// The selection shown in the window now, and who draws it.
+#[derive(Default)]
+struct Current(Option<(std::rc::Weak<RefCell<Selectable>>, EntityId)>);
+
+impl gpui::Global for Current {}
+
+/// `select` begins a selection: the one shown before it, elsewhere, lets
+/// go, so one selection shows at a time and Ctrl+C means it.
+fn claim(select: &Rc<RefCell<Selectable>>, owner: EntityId, cx: &mut App) {
+    let now = Rc::downgrade(select);
+    let before = cx.default_global::<Current>().0.replace((now, owner));
+    if let Some((before, by)) = before
+        && let Some(before) = before.upgrade()
+        && !Rc::ptr_eq(&before, select)
+        && !before.borrow().selection.is_empty()
+    {
+        before.borrow_mut().clear();
+        cx.notify(by);
+    }
+}
+
+/// Ctrl+C for a loose selection ([`label`]): its words are copied. False
+/// when the selection shown is a column's or there is none, so the key
+/// goes on.
+pub fn copy_loose(cx: &mut App) -> bool {
+    let Some((select, _)) = cx.try_global::<Current>().and_then(|c| c.0.clone()) else {
+        return false;
+    };
+    let Some(select) = select.upgrade() else {
+        return false;
+    };
+    let words = {
+        let s = select.borrow();
+        if !s.loose {
+            return false;
+        }
+        s.copied()
+    };
+    match words {
+        Some(words) => {
+            copy(words, cx);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Words a person might copy, standing on their own: an error, an id, a
+/// path, a status line. They take the mouse as prose does (a drag selects,
+/// a double press a word, a triple press all), Ctrl+C copies them
+/// ([`copy_loose`]), a right click opens [`copy_menu`], and a press
+/// anywhere else lets them go. `id` keeps the selection from one frame to
+/// the next, so it is unique among its siblings. The words take the colour
+/// and size of what holds them; use it where a page drew the text as a
+/// plain child, never on a control.
+pub fn label(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Label {
+    Label {
+        id: id.into(),
+        text: text.into(),
+    }
+}
+
+/// See [`label`].
+#[derive(IntoElement)]
+pub struct Label {
+    id: ElementId,
+    text: SharedString,
+}
+
+impl RenderOnce for Label {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| {
+            Rc::new(RefCell::new(Selectable::loose()))
+        });
+        let select = state.read(cx).clone();
+        let owner = state.entity_id();
+        let mark = crate::theme::theme(cx).selection;
+        let words = {
+            let mut s = select.borrow_mut();
+            s.begin();
+            s.text(self.text.to_string(), vec![], "", mark)
+        };
+        let (out, menu) = (select.clone(), select.clone());
+        let named = format!("label-{}", self.id);
+        let el = gpui::div()
+            .id(self.id)
+            .debug_selector(move || named)
+            .cursor_text()
+            .child(words)
+            .on_mouse_down_out(move |_, _, cx| {
+                if !out.borrow().selection.is_empty() {
+                    out.borrow_mut().clear();
+                    cx.notify(owner);
+                }
+            });
+        track(el, &select, owner, |_, _| {})
+            .on_mouse_down(MouseButton::Right, move |e, window, cx| {
+                copy_menu(&menu, e.position, window, cx)
+            })
+    }
 }
 
 /// The right-click menu of selectable words, as Desk's prose has it:

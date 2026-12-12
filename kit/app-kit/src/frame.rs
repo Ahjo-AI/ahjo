@@ -318,7 +318,7 @@ impl Default for AppFrame {
             drawn: Rc::default(),
             parked: HashMap::new(),
             hidden: Default::default(),
-            notice_select: Rc::new(RefCell::new(Selectable::on_text_only())),
+            notice_select: Rc::new(RefCell::new(Selectable::loose())),
         }
     }
 }
@@ -658,9 +658,9 @@ pub fn key(frame: &Entity<AppFrame>, e: &KeyDownEvent, window: &mut Window, cx: 
     closes && dismiss_top(frame, window, cx)
 }
 
-/// Ctrl+C while words on the notices are selected: they are copied. True
-/// when it was the notices'; with nothing selected there the key goes on
-/// to what has the keyboard. Every app calls it with its keys (Desk and
+/// Ctrl+C while words on the notices or on a label (`select::label`) are
+/// selected: they are copied. True when it was theirs; with nothing
+/// selected there the key goes on to what has the keyboard. Every app calls it with its keys (Desk and
 /// Brain through [`key`], Swarm's shell before its chords).
 pub fn copy_key(frame: &Entity<AppFrame>, k: &KeyLike, cx: &mut App) -> bool {
     if k.key != "c" || !k.ctrl || k.shift || k.alt || k.platform {
@@ -669,14 +669,13 @@ pub fn copy_key(frame: &Entity<AppFrame>, k: &KeyLike, cx: &mut App) -> bool {
     let f = frame.read(cx);
     // Only words that show: a notice gone since it was last drawn has
     // nothing left to copy.
-    if f.status_shown().is_none() && f.toast.is_none() {
-        return false;
+    let shows = f.status_shown().is_some() || f.toast.is_some();
+    let noticed = f.notice_select.borrow().copied().filter(|_| shows);
+    if let Some(words) = noticed {
+        select::copy(words, cx);
+        return true;
     }
-    let Some(words) = f.notice_select.borrow().copied() else {
-        return false;
-    };
-    select::copy(words, cx);
-    true
+    select::copy_loose(cx)
 }
 
 /// Escape: the top surface closes, unless it is a popup that keeps itself
@@ -1513,5 +1512,128 @@ mod tests {
         frame.update(cx, |f, cx| f.report(Status::failure("Saved elsewhere"), cx));
         cx.run_until_parked();
         assert!(passes(cx), "the selected notice replaced: Ctrl+C passes on");
+    }
+
+    /// Two labels in a window whose keys go through [`key`].
+    struct Labels {
+        frame: Entity<AppFrame>,
+        focus: FocusHandle,
+        passed: Rc<RefCell<Vec<String>>>,
+        second: &'static str,
+    }
+
+    impl Render for Labels {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (frame, passed) = (self.frame.clone(), self.passed.clone());
+            let over = stack(&self.frame, Cover::Window, window, cx);
+            div()
+                .id("window")
+                .size_full()
+                .flex()
+                .flex_col()
+                .track_focus(&self.focus)
+                .on_key_down(move |e, window, cx| {
+                    if !key(&frame, e, window, cx) {
+                        passed.borrow_mut().push(e.keystroke.key.clone());
+                    }
+                })
+                .child(
+                    div()
+                        .w(px(600.))
+                        .child(select::label("one", "run-7f3a failed: exit 2")),
+                )
+                .child(div().w(px(600.)).child(select::label("two", self.second)))
+                .child(div().id("page").h(px(300.)).w_full())
+                .children(over)
+        }
+    }
+
+    /// A label's words are selected and copied as the notices' are; one
+    /// selection shows at a time; changed words let it go (ahjo-psb9).
+    #[gpui::test]
+    fn a_labels_words_are_selected_and_copied(cx: &mut gpui::TestAppContext) {
+        use gpui::{Bounds, Modifiers, Pixels, VisualTestContext, point};
+        cx.update(|cx| cx.set_global(Theme::default()));
+        let frame = cx.new(|_| AppFrame::default());
+        let passed = Rc::new(RefCell::new(Vec::<String>::new()));
+        let (shown, seen) = (frame.clone(), passed.clone());
+        let (view, cx): (_, &mut VisualTestContext) = cx.add_window_view(move |window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            Labels {
+                frame: shown,
+                focus,
+                passed: seen,
+                second: "/srv/ahjo/README.md",
+            }
+        });
+        cx.run_until_parked();
+        let none = Modifiers::none();
+        let bounds = |cx: &mut VisualTestContext, name: &str| -> Bounds<Pixels> {
+            cx.debug_bounds(Box::leak(format!("label-{name}").into_boxed_str()))
+                .expect("drawn")
+        };
+        let triple = |cx: &mut VisualTestContext, b: Bounds<Pixels>| {
+            let at = point(b.left() + px(4.), b.center().y);
+            for n in 1..=3 {
+                cx.simulate_event(gpui::MouseDownEvent {
+                    position: at,
+                    button: MouseButton::Left,
+                    modifiers: none,
+                    click_count: n,
+                    first_mouse: false,
+                });
+                cx.simulate_event(gpui::MouseUpEvent {
+                    position: at,
+                    button: MouseButton::Left,
+                    modifiers: none,
+                    click_count: n,
+                });
+            }
+            cx.run_until_parked();
+        };
+        let copy = |cx: &mut VisualTestContext| -> Option<String> {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+            let before = passed.borrow().len();
+            cx.simulate_keystrokes("ctrl-c");
+            (passed.borrow().len() == before)
+                .then(|| cx.read_from_clipboard().and_then(|c| c.text()))
+                .flatten()
+        };
+
+        assert_eq!(copy(cx), None, "nothing selected: Ctrl+C passes on");
+        let one = bounds(cx, "one");
+        triple(cx, one);
+        assert_eq!(copy(cx).as_deref(), Some("run-7f3a failed: exit 2"));
+
+        let two = bounds(cx, "two");
+        triple(cx, two);
+        assert_eq!(
+            copy(cx).as_deref(),
+            Some("/srv/ahjo/README.md"),
+            "the later selection is the one copied; the first let go"
+        );
+
+        view.update(cx, |v, cx| {
+            v.second = "/srv/ahjo/VISION.md";
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(copy(cx), None, "changed words let the selection go");
+
+        cx.simulate_mouse_down(
+            point(one.left() + px(4.), one.center().y),
+            MouseButton::Right,
+            none,
+        );
+        cx.run_until_parked();
+        let menu = frame.read_with(cx, |f, _| match f.stack.top() {
+            Some(Surface::Popup(p)) => p.name().to_string(),
+            _ => String::new(),
+        });
+        assert!(
+            menu.starts_with("words"),
+            "a right click opens the words menu: {menu}"
+        );
     }
 }
