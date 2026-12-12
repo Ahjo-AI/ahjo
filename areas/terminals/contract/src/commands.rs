@@ -564,6 +564,11 @@ pub struct SessionListLaunchFlags {
     pub harness: String,
 }
 
+/// List the launcher's agent harnesses, in its order: a launch that names none starts the first.
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListLauncher {}
+
 /// List child folders of an absolute directory or one under `~/`.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -601,6 +606,22 @@ pub struct SessionLaunchFlagsListed {
     pub flags: Vec<crate::Flag>,
 }
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct LauncherListed {
+    pub harnesses: Vec<LauncherHarness>,
+}
+
+/// An agent harness as the launcher starts it.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct LauncherHarness {
+    /// What a launch names it by, such as claude-code or codex.
+    pub id: String,
+    /// The program it runs.
+    pub command: String,
+    /// The flag line it starts with: its model and effort, as configured.
+    pub flags: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct SessionFoldersListed {
     pub folders: Vec<String>,
 }
@@ -619,6 +640,7 @@ ahjo_core::typed_commands! {
     SessionSend => "session_send", SessionSent;
     SessionListLaunchFlags => "session_list_launch_flags", SessionLaunchFlagsListed;
     SessionListFolders => "session_list_folders", SessionFoldersListed;
+    ListLauncher => "launcher_list", LauncherListed;
     ListProjects => "project_list", ProjectsListed;
     SessionListWindows => "session_list_windows", SessionWindowsListed;
     SessionList => "session_list", SessionsListed;

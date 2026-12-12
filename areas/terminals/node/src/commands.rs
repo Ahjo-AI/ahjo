@@ -65,6 +65,7 @@ pub(crate) fn commands(ctx: &Arc<Ctx>) -> Vec<Command> {
     vec![
         session_list_launch_flags(ctx),
         session_list_folders(ctx),
+        launcher_list(ctx),
         project_list(ctx),
         session_list_windows(ctx),
         command(ctx, Effect::Reads, list_sessions),
@@ -95,6 +96,30 @@ fn session_list_launch_flags(ctx: &Arc<Ctx>) -> Command {
                 .map(|flags| SessionLaunchFlagsListed { flags })
         }
     })
+}
+
+fn launcher_list(ctx: &Arc<Ctx>) -> Command {
+    let launcher = ctx.launcher.clone();
+    Command::for_request(Effect::Reads, move |_: ListLauncher| {
+        let launcher = launcher.get();
+        async move { Ok(harnesses(&launcher)) }
+    })
+}
+
+/// The launcher's agents in its order: every harness but the shell.
+fn harnesses(launcher: &crate::launch::Config) -> LauncherListed {
+    LauncherListed {
+        harnesses: launcher
+            .harnesses
+            .iter()
+            .filter(|h| h.id != crate::launch::SHELL)
+            .map(|h| LauncherHarness {
+                id: h.id.clone(),
+                command: h.command.clone(),
+                flags: h.flags.clone(),
+            })
+            .collect(),
+    }
 }
 
 fn session_list_folders(ctx: &Arc<Ctx>) -> Command {
@@ -558,6 +583,23 @@ mod tests {
         assert_eq!(key_bytes("Up"), b"\x1b[A");
         assert_eq!(key_bytes("y"), b"y");
         assert_eq!(key_bytes("C-cat"), b"C-cat");
+    }
+
+    /// The Desk names what a fresh session starts by this list: the
+    /// launcher's agents in its order, never the shell.
+    #[test]
+    fn the_harnesses_are_the_launcher_s_agents_in_its_order() {
+        let launcher = crate::launch::Config::parse(
+            "harness codex codex -m gpt-x\nharness claude-code claude --effort high\n",
+        )
+        .unwrap();
+        let listed = harnesses(&launcher).harnesses;
+        let ids: Vec<&str> = listed.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(ids, ["codex", "claude-code"]);
+        assert_eq!(
+            (listed[1].command.as_str(), listed[1].flags.as_str()),
+            ("claude", "--effort high")
+        );
     }
 
     #[tokio::test]

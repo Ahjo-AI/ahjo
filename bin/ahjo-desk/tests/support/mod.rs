@@ -340,6 +340,8 @@ pub struct NodeState {
     pub sent: Vec<(String, String)>,
     /// Every launch's arguments.
     pub launched: Vec<Value>,
+    /// The launcher's agents, in its order.
+    pub harnesses: Vec<String>,
 }
 
 /// Ahjo Swarm's node as the Desk reaches it: its MCP's session and
@@ -359,6 +361,7 @@ impl FakeNode {
                 .iter()
                 .map(|(p, n, x)| (p.to_string(), n.to_string(), x.to_string()))
                 .collect(),
+            harnesses: vec!["claude-code".into(), "codex".into()],
             ..Default::default()
         }));
         let shared = state.clone();
@@ -440,6 +443,9 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
         ),
         "project_list" => done(
             json!({"projects": s.projects.iter().map(|(p, n, x)| json!({"path": p, "name": n, "prefix": x, "git": true})).collect::<Vec<_>>()}),
+        ),
+        "launcher_list" => done(
+            json!({"harnesses": s.harnesses.iter().map(|h| json!({"id": h, "command": h, "flags": ""})).collect::<Vec<_>>()}),
         ),
         "session_launch" => {
             // A repeat of the same key gets the first launch, as the node's does.

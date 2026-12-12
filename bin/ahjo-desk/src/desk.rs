@@ -74,6 +74,10 @@ pub struct Config {
     /// talks to.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub node: String,
+    /// The launcher's agent a fresh session for an answer runs, by its id
+    /// (`claude-code`, `codex`); empty, the launcher's first.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub agent: String,
     #[serde(flatten)]
     pub rest: serde_json::Map<String, serde_json::Value>,
 }
@@ -91,6 +95,7 @@ impl Default for Config {
             list_w: None,
             talk_w: None,
             node: String::new(),
+            agent: String::new(),
             rest: Default::default(),
         }
     }
@@ -668,18 +673,85 @@ pub fn owner(asks: &[Ask], prefix: &str, gone: &str, live: &[String]) -> Option<
         .map(|a| a.session.clone())
 }
 
+/// The node's launcher's agents, by id, in its order: a launch that names
+/// none starts the first.
+pub async fn harnesses(node: String) -> Result<Vec<String>, Error> {
+    let listed = call(
+        &node,
+        "launcher_list",
+        serde_json::json!({}),
+        Duration::from_secs(10),
+    )
+    .await?;
+    Ok(listed["harnesses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|h| h["id"].as_str().map(str::to_owned))
+        .collect())
+}
+
+/// The agent a fresh session runs: the one Settings name, else the
+/// launcher's first. A named one the launcher lacks is refused, never
+/// swapped for another.
+pub fn agent_for(set: &str, harnesses: &[String]) -> Result<String, String> {
+    let set = set.trim();
+    if set.is_empty() {
+        return harnesses
+            .first()
+            .cloned()
+            .ok_or_else(|| "the node's launcher has no agent to start".into());
+    }
+    if harnesses.iter().any(|h| h == set) {
+        Ok(set.to_owned())
+    } else {
+        Err(format!(
+            "the agent Settings name, {set}, is not in the node's launcher ({})",
+            harnesses.join(", ")
+        ))
+    }
+}
+
+/// A harness's id as words: `claude-code` is Claude Code.
+pub fn agent_name(id: &str) -> String {
+    id.split(['-', '_'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect::<String>())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The line that starts what Desk types into a session, so it reads as
+/// coming from Ahjo Desk and not as Perttu's own words (/srv/AGENTS.md,
+/// Messages between agents).
+pub fn from_line(ask: &Ask) -> String {
+    let bead = if ask.bead.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", ask.bead.trim())
+    };
+    format!("[from Ahjo Desk · WisQi's answer to {}{bead}]", ask.id)
+}
+
 /// Starts a coding agent in `folder` on the node at `node` with `brief`,
 /// owning `issue`, and answers with its session's name. `key` makes a
 /// second press start nothing more: the node answers it with the first.
 pub async fn launch(
     node: String,
     folder: String,
+    harness: String,
     brief: String,
     issue: String,
     key: String,
 ) -> Result<String, Error> {
     let mut arguments =
         serde_json::json!({"folder": folder, "brief": brief, "idempotency_key": key});
+    arguments["harness"] = harness.into();
     if !issue.trim().is_empty() {
         arguments["issue"] = issue.into();
     }
@@ -729,7 +801,8 @@ pub async fn node_health(node: String) -> Result<String, Error> {
 /// The note an agent's session gets when he answers its ask.
 pub fn note(ask: &Ask) -> String {
     format!(
-        "Desk: WisQi answered {} ({}). Read it with: desk show {}",
+        "{} Desk: WisQi answered {} ({}). Read it with: desk show {}",
+        from_line(ask),
         ask.id,
         said(ask),
         ask.id
@@ -741,7 +814,8 @@ pub fn note(ask: &Ask) -> String {
 /// session `gone` is no more, so this one owns the ask now.
 pub fn handover(ask: &Ask, gone: &str) -> String {
     let mut words = format!(
-        "Desk: WisQi answered {} \"{}\" ({}). The session that asked it, {gone}, is gone, so the ask is yours now.",
+        "{}\nDesk: WisQi answered {} \"{}\" ({}). The session that asked it, {gone}, is gone, so the ask is yours now.",
+        from_line(ask),
         ask.id,
         ask.title,
         said(ask)
@@ -755,6 +829,17 @@ pub fn handover(ask: &Ask, gone: &str) -> String {
         id = ask.id
     ));
     words
+}
+
+/// The hand-over for a session that is already running: on one line, as
+/// every note, so a line break never submits part of it.
+pub fn handover_note(ask: &Ask, gone: &str) -> String {
+    handover(ask, gone)
+        .split('\n')
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// His answer in a few words.
@@ -1086,6 +1171,40 @@ mod handover_tests {
         );
         assert_eq!(owner(&asks, "ctx", "gone", &[]), None);
         assert_eq!(owner(&asks, "srv", "gone", &live), None);
+    }
+
+    #[test]
+    fn the_agent_is_the_one_set_else_the_launcher_s_first() {
+        let launcher: Vec<String> = vec!["claude-code".into(), "codex".into()];
+        assert_eq!(agent_for("", &launcher).as_deref(), Ok("claude-code"));
+        assert_eq!(agent_for(" codex ", &launcher).as_deref(), Ok("codex"));
+        assert!(agent_for("grok", &launcher).is_err());
+        assert!(agent_for("", &[]).is_err());
+        assert_eq!(agent_name("claude-code"), "Claude Code");
+        assert_eq!(agent_name("codex"), "Codex");
+        assert_eq!(agent_name("grok_build"), "Grok Build");
+    }
+
+    /// What Desk types into a session says it came from Ahjo Desk. A
+    /// launch's brief has it as a line of its own; a running session's
+    /// note is one line, so a line break never submits part of it.
+    #[test]
+    fn what_desk_types_starts_with_where_it_came_from() {
+        let a = ask("AH93", "ctx-rhn", "s", "x");
+        let from = "[from Ahjo Desk · WisQi's answer to AH93 · ctx-rhn]";
+        assert!(
+            note(&a).starts_with(&format!("{from} Desk: WisQi answered AH93")),
+            "{}",
+            note(&a)
+        );
+        assert!(handover(&a, "s").starts_with(&format!("{from}\n")));
+        let n = handover_note(&a, "s");
+        assert!(
+            !n.contains('\n') && n.starts_with(&format!("{from} Desk:")),
+            "{n}"
+        );
+        let bare = ask("AH1", "", "s", "x");
+        assert!(note(&bare).starts_with("[from Ahjo Desk · WisQi's answer to AH1] "));
     }
 
     /// The fresh session hears his answer and the ask, and how to take it.

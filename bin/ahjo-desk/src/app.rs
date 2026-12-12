@@ -116,7 +116,9 @@ pub enum Handing {
     /// The live session that works on the ask's project's asks.
     Owner(String),
     /// A fresh session in the ask's project's folder.
-    Start(desk::Project),
+    /// A fresh session in the ask's project's folder, running the agent
+    /// named (a launcher harness id).
+    Start(desk::Project, String),
 }
 
 /// An answer made and not yet posted: what goes to the desk, and the ask
@@ -308,6 +310,8 @@ pub struct DeskApp {
     pub list_focus: FocusHandle,
     /// Settings' field for the node that reaches sessions.
     pub node_field: Entity<TextField>,
+    /// The agent a fresh session for an answer runs, as Settings show it.
+    pub agent_field: Entity<TextField>,
     /// What the node said when last checked from Settings.
     pub node_check: Option<Result<String, Error>>,
     /// Pictures he pasted still on their way to the desk.
@@ -317,6 +321,9 @@ pub struct DeskApp {
     /// The asks whose answer is on its way to another session, once
     /// pressed: a second press starts nothing more.
     pub handing: std::collections::HashSet<Key>,
+    /// The answers handed on, by desk, ask and round: a press after that
+    /// sends nothing again.
+    pub handed: std::collections::HashSet<(String, String, u32)>,
     /// The selected mark's words.
     pub mark_note: Entity<TextField>,
     pub selected: Option<String>,
@@ -411,6 +418,21 @@ impl DeskApp {
                 }
                 if *e == FieldEvent::Submit {
                     app.check_node(cx);
+                }
+            }
+        })
+        .detach();
+        let agent_field = cx.new(|cx| {
+            let mut f = TextField::new(cx, "the launcher's first");
+            f.set(&config.agent, false, cx);
+            f
+        });
+        cx.subscribe_in(&agent_field, window, |app, f, e, _, cx| {
+            if let FieldEvent::Changed | FieldEvent::Submit = e {
+                let text = f.read(cx).text.trim().to_string();
+                if app.config.agent != text {
+                    app.config.agent = text;
+                    app.keep_config(cx);
                 }
             }
         })
@@ -531,10 +553,12 @@ impl DeskApp {
             list_slide: Default::default(),
             list_focus: cx.focus_handle(),
             node_field,
+            agent_field,
             node_check: None,
             pasting: 0,
             checking: Default::default(),
             handing: Default::default(),
+            handed: Default::default(),
             mark_note,
             selected: None,
             tool: Tool::Look,
@@ -2421,13 +2445,16 @@ impl DeskApp {
                 if live.contains(&session) {
                     return Ok(None);
                 }
-                Ok::<_, ahjo_app_kit::Error>(Some((live, desk::projects(node).await?)))
+                let projects = desk::projects(node.clone()).await?;
+                Ok::<_, ahjo_app_kit::Error>(Some((live, projects, desk::harnesses(node).await?)))
             })
             .await;
             let _ = this.update(cx, |app, cx| {
                 let words = format!("Sent, but {} was not told: {}", ask.session, error.message);
                 match looked {
-                    Ok(Some((live, projects))) => app.offer(d, &ask, &live, &projects, cx),
+                    Ok(Some((live, projects, agents))) => {
+                        app.offer(d, &ask, &live, &projects, &agents, cx)
+                    }
                     Ok(None) => app.fail(words, cx),
                     Err(e) => app.fail(
                         format!(
@@ -2452,6 +2479,7 @@ impl DeskApp {
         ask: &Ask,
         live: &[String],
         projects: &[desk::Project],
+        agents: &[String],
         cx: &mut Context<Self>,
     ) {
         let gone = ask.session.clone();
@@ -2472,7 +2500,16 @@ impl DeskApp {
         let key: Key = (d, ask.id.clone());
         let to = match &owner {
             Some(owner) => Handing::Owner(owner.clone()),
-            None => Handing::Start(project.clone()),
+            None => match desk::agent_for(&self.config.agent, agents) {
+                Ok(agent) => Handing::Start(project.clone(), agent),
+                Err(why) => {
+                    let words = format!(
+                        "{} sent, but {gone} is gone, and no session works on {}'s asks; none can be started: {why}",
+                        ask.id, project.name
+                    );
+                    return self.fail(words, cx);
+                }
+            },
         };
         let (words, act) = match &to {
             Handing::Owner(owner) => (
@@ -2482,12 +2519,16 @@ impl DeskApp {
                 ),
                 format!("Send to {owner}"),
             ),
-            Handing::Start(project) => (
+            Handing::Start(project, agent) => (
                 format!(
                     "{} sent, but {gone} is gone, and no session works on {}'s asks",
                     ask.id, project.name
                 ),
-                format!("Start a session in {}", project.name),
+                format!(
+                    "Start a {} session in {}",
+                    desk::agent_name(agent),
+                    project.name
+                ),
             ),
         };
         let status = Status::failure(words).action(act, move |_, cx| {
@@ -2504,17 +2545,25 @@ impl DeskApp {
         let Some(ask) = self.ask(&key).cloned() else {
             return;
         };
-        if !self.handing.insert(key.clone()) {
+        let desk = self.desks[key.0].place.clone();
+        let answer = (desk.url.clone(), ask.id.clone(), ask.round);
+        if self.handed.contains(&answer) || !self.handing.insert(key.clone()) {
             return;
         }
         let node = self.config.node();
-        let desk = self.desks[key.0].place.clone();
-        let brief = desk::handover(&ask, &ask.session);
+        // A fresh session takes a brief of lines; a running one a note on one.
+        let brief = match &to {
+            Handing::Owner(_) => desk::handover_note(&ask, &ask.session),
+            Handing::Start(..) => desk::handover(&ask, &ask.session),
+        };
         let doing = match &to {
             Handing::Owner(owner) => format!("Sending {} to {owner}…", ask.id),
-            Handing::Start(project) => {
-                format!("Starting a session in {} for {}…", project.name, ask.id)
-            }
+            Handing::Start(project, agent) => format!(
+                "Starting a {} session in {} for {}…",
+                desk::agent_name(agent),
+                project.name,
+                ask.id
+            ),
         };
         let doing = Status::new(doing);
         let said = doing.at;
@@ -2528,10 +2577,11 @@ impl DeskApp {
                         desk::tell(node, owner.clone(), brief).await?;
                         owner
                     }
-                    Handing::Start(project) => {
+                    Handing::Start(project, agent) => {
                         // One start per ask and round, however often pressed.
                         let once = format!("desk {} {} r{}", desk.url, ask.id, ask.round);
-                        desk::launch(node, project.path, brief, ask.bead.clone(), once).await?
+                        desk::launch(node, project.path, agent, brief, ask.bead.clone(), once)
+                            .await?
                     }
                 };
                 let tied = desk::tie(base, id, session.clone()).await;
@@ -2541,6 +2591,9 @@ impl DeskApp {
             let _ = this.update(cx, |app, cx| {
                 app.handing.remove(&key);
                 app.frame.update(cx, |f, cx| f.withdraw(said, cx));
+                if done.is_ok() {
+                    app.handed.insert(answer);
+                }
                 match done {
                     Ok((session, Ok(now))) => {
                         if let Some(a) = app.desks[key.0].asks.iter_mut().find(|a| a.id == now.id) {
@@ -3142,6 +3195,11 @@ impl KeepsSettings for DeskApp {
             let node = self.config.node.clone();
             self.node_field.update(cx, |f, cx| f.set(&node, false, cx));
             self.node_check = None;
+        }
+        if old.agent != self.config.agent {
+            let agent = self.config.agent.clone();
+            self.agent_field
+                .update(cx, |f, cx| f.set(&agent, false, cx));
         }
         let path = self.config.path().map(|p| p.display().to_string());
         self.toast(

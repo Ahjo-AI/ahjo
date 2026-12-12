@@ -220,6 +220,14 @@ impl DeskApp {
                             div().text_size(px(META)).text_color(c).child(w)
                         })),
                 ))
+                .child(row(
+                    t,
+                    "Start fresh sessions with",
+                    "When an answer's session is gone and none works on its project, the Desk offers to start one running this agent of the node's launcher, by its id (claude-code, codex), with its configured model and effort. Left empty, the launcher's first.",
+                    div()
+                        .w(px(tokens::SETTINGS_FIELD))
+                        .child(self.agent_field.clone()),
+                ))
             })
     }
 

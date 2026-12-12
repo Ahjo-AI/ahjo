@@ -69,7 +69,7 @@ fn a_gone_session_s_answer_starts_a_fresh_session_in_its_project(cx: &mut gpui::
 
     let (words, act) = offered(&app, cx);
     assert!(words.contains("brain-retrieval-quality is gone"), "{words}");
-    assert_eq!(act, "Start a session in Context Citadel");
+    assert_eq!(act, "Start a Claude Code session in Context Citadel");
     assert!(node.sent().is_empty(), "nothing was told yet");
 
     click(cx, "status-action");
@@ -83,8 +83,16 @@ fn a_gone_session_s_answer_starts_a_fresh_session_in_its_project(cx: &mut gpui::
     let launched = node.launched();
     assert_eq!(launched.len(), 1, "{launched:?}");
     assert_eq!(launched[0]["folder"], "/srv/context-citadel");
+    assert_eq!(
+        launched[0]["harness"], "claude-code",
+        "the launcher's first"
+    );
     assert_eq!(launched[0]["issue"], "ctx-rhn");
     let brief = launched[0]["brief"].as_str().unwrap();
+    assert!(
+        brief.starts_with("[from Ahjo Desk · WisQi's answer to AH93 · ctx-rhn]\n"),
+        "{brief}"
+    );
     assert!(brief.contains("Desk: WisQi answered AH93"), "{brief}");
     assert!(
         brief.contains("His answer: Use the smaller index."),
@@ -143,6 +151,16 @@ fn a_gone_session_s_answer_goes_to_the_project_s_live_session(cx: &mut gpui::Tes
     );
     assert_eq!(act, "Send to ctx-gardener");
 
+    let press = app.read_with(cx, |a, cx| {
+        a.frame
+            .read(cx)
+            .status_shown()
+            .unwrap()
+            .action
+            .clone()
+            .unwrap()
+            .1
+    });
     click(cx, "status-action");
     until(cx, "the ask tied to the live session", |_| {
         desk.posts().iter().any(|(p, _)| p.ends_with("/session"))
@@ -151,10 +169,12 @@ fn a_gone_session_s_answer_goes_to_the_project_s_live_session(cx: &mut gpui::Tes
     let sent = node.sent();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].0, "ctx-gardener");
+    let note = &sent[0].1;
+    assert!(note.contains("brain-retrieval-quality, is gone"), "{note}");
     assert!(
-        sent[0].1.contains("brain-retrieval-quality, is gone"),
-        "{}",
-        sent[0].1
+        note.starts_with("[from Ahjo Desk · WisQi's answer to AH93 · ctx-rhn] ")
+            && !note.contains('\n'),
+        "one line, from Ahjo Desk: {note}"
     );
     let tie = desk
         .posts()
@@ -176,6 +196,16 @@ fn a_gone_session_s_answer_goes_to_the_project_s_live_session(cx: &mut gpui::Tes
         a.frame.read(cx).status_shown().map(|s| s.text.clone())
     });
     assert_eq!(status, None, "the sending is not left standing");
+    // The offer as it was, pressed again once it went through: nothing
+    // is sent twice.
+    // A hand-over that goes ahead says "Sending…" at once.
+    cx.update(|window, cx| press(window, cx));
+    cx.run_until_parked();
+    let status = app.read_with(cx, |a, cx| {
+        a.frame.read(cx).status_shown().map(|s| s.text.clone())
+    });
+    assert_eq!(status, None, "a second hand-over started");
+    assert_eq!(node.sent().len(), 1, "{:?}", node.sent());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -209,6 +239,61 @@ fn a_live_session_not_reached_offers_nothing(cx: &mut gpui::TestAppContext) {
         status.action.is_none(),
         "a session that is there is not replaced"
     );
+    assert!(node.launched().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The agent a fresh session runs is a choice in Settings, named on the
+/// button.
+#[gpui::test]
+fn the_agent_a_fresh_session_runs_is_the_one_settings_name(cx: &mut gpui::TestAppContext) {
+    let desk = FakeDesk::start(vec![gone_ask(
+        "AH93",
+        "ctx-rhn",
+        "brain-retrieval-quality",
+        "2026-12-10T09:00:00+00:00",
+    )]);
+    let node = FakeNode::start(&[], PROJECTS);
+    let dir = scratch("handover-agent");
+    let (app, cx) = open_told(&desk, &node, &dir, cx);
+    app.update(cx, |a, _| a.config.agent = "codex".into());
+    answer(cx, &desk);
+    let (_, act) = offered(&app, cx);
+    assert_eq!(act, "Start a Codex session in Context Citadel");
+    click(cx, "status-action");
+    until(cx, "the launch", |_| !node.launched().is_empty());
+    assert_eq!(node.launched()[0]["harness"], "codex");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// One the launcher lacks is refused, never swapped for another.
+#[gpui::test]
+fn an_agent_the_launcher_lacks_is_refused(cx: &mut gpui::TestAppContext) {
+    let desk = FakeDesk::start(vec![gone_ask(
+        "AH93",
+        "ctx-rhn",
+        "brain-retrieval-quality",
+        "2026-12-10T09:00:00+00:00",
+    )]);
+    let node = FakeNode::start(&[], PROJECTS);
+    let dir = scratch("handover-no-agent");
+    let (app, cx) = open_told(&desk, &node, &dir, cx);
+    app.update(cx, |a, _| a.config.agent = "grok".into());
+    answer(cx, &desk);
+    until(cx, "the failure", |cx| {
+        app.read_with(cx, |a, cx| {
+            a.frame.read(cx).status_shown().is_some_and(|s| s.failure)
+        })
+    });
+    let status = app.read_with(cx, |a, cx| a.frame.read(cx).status_shown().unwrap().clone());
+    assert!(
+        status
+            .text
+            .contains("grok, is not in the node's launcher (claude-code, codex)"),
+        "{}",
+        status.text
+    );
+    assert!(status.action.is_none());
     assert!(node.launched().is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }

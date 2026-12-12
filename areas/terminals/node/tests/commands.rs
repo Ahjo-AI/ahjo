@@ -155,6 +155,7 @@ async fn speaks_the_mcp_lifecycle_and_offers_every_session_tool() {
         [
             "session_list_launch_flags",
             "session_list_folders",
+            "launcher_list",
             "project_list",
             "session_list_windows",
             "session_list",

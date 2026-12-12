@@ -21,6 +21,7 @@ agent_record writes
 agent_delete destroys
 session_list_launch_flags reads
 session_list_folders reads
+launcher_list reads
 project_list reads
 session_list_windows reads
 session_list reads
