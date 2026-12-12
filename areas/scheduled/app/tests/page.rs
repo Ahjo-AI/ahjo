@@ -307,16 +307,23 @@ fn a_secondary_press_offers_the_acts_of_what_it_is_on(cx: &mut TestAppContext) {
     );
 
     // On an empty time: a new prompt then, once. The lowest hour the
-    // week shows, just under its rule.
+    // week shows, just under its rule, where no notice stands: a notice
+    // (the 'saved' one, bottom right) takes a right press for its own
+    // Copy menu (ahjo-psb9).
     let week = cx.debug_bounds("operations-calendar").expect("the week");
-    let (hour, rule) = (1..24)
+    let notices: Vec<_> = ["status", "toast"]
+        .into_iter()
+        .filter_map(|n| cx.debug_bounds(n))
+        .collect();
+    let (hour, slot) = (1..24)
         .rev()
         .find_map(|h| {
             let rule = cx.debug_bounds(leak(format!("calendar-rule-{h}")))?;
-            (rule.top() + gpui::px(30.) < week.bottom()).then_some((h, rule))
+            let slot = gpui::point(week.right() - gpui::px(20.), rule.top() + gpui::px(4.));
+            let free = !notices.iter().any(|n| n.contains(&slot));
+            (rule.top() + gpui::px(30.) < week.bottom() && free).then_some((h, slot))
         })
-        .expect("an hour in sight");
-    let slot = gpui::point(week.right() - gpui::px(20.), rule.top() + gpui::px(4.));
+        .expect("an hour in sight, no notice over it");
     cx.simulate_mouse_down(slot, gpui::MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(slot, gpui::MouseButton::Right, Modifiers::none());
     until(cx, "the time's menu", |cx| {
