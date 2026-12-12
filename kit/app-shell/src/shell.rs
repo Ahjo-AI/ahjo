@@ -589,7 +589,7 @@ impl Shell {
     pub fn capture_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let frame = self.hub.read(cx).frame.clone();
         let key = KeyLike::of(e);
-        if frame::menu_key(&frame, &key, window, cx) || frame::copy_key(&frame, &key, cx) {
+        if frame::menu_key(&frame, &key, window, cx) || frame::copy_key(&frame, &key, window, cx) {
             cx.stop_propagation();
             cx.notify();
             return;

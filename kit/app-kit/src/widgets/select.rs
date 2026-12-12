@@ -22,9 +22,9 @@
 use crate::menu::MenuRow;
 use crate::text::text_select::{self, Piece, Selection, Spot};
 use gpui::{
-    AnyElement, App, ClipboardItem, ElementId, EntityId, HighlightStyle, Hsla, InteractiveElement,
-    InteractiveText, IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce,
-    SharedString, Styled, StyledText, TextLayout, UnderlineStyle, Window, point, px,
+    AnyElement, App, ClipboardItem, ElementId, EntityId, FocusHandle, HighlightStyle, Hsla,
+    InteractiveElement, InteractiveText, IntoElement, MouseButton, ParentElement, Pixels, Point,
+    RenderOnce, SharedString, Styled, StyledText, TextLayout, UnderlineStyle, Window, point, px,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -48,6 +48,10 @@ pub struct Selectable {
     /// It stands on its own (a label, the notices), and Ctrl+C reaches it
     /// through the frame rather than through a page's keys.
     pub loose: bool,
+    /// Where its words take the keyboard, for one that stands on its own:
+    /// Ctrl+C copies them only while the keyboard is there, so in a
+    /// terminal, a field or an editor it is always theirs ([`keyboard_on`]).
+    pub focus: Vec<FocusHandle>,
     /// The texts of the frame before, in order: a selected text that
     /// comes back with other words lets its selection go, as its places
     /// no longer hold them.
@@ -86,6 +90,7 @@ impl Selectable {
         Self {
             on_text_only: true,
             loose: true,
+            focus: Vec::new(),
             ..Self::default()
         }
     }
@@ -435,7 +440,7 @@ fn claim(select: &Rc<RefCell<Selectable>>, owner: EntityId, cx: &mut App) {
 /// Ctrl+C for a loose selection ([`label`]): its words are copied. False
 /// when the selection shown is a column's or there is none, so the key
 /// goes on.
-pub fn copy_loose(cx: &mut App) -> bool {
+pub fn copy_loose(window: &Window, cx: &mut App) -> bool {
     let Some((select, _)) = cx.try_global::<Current>().and_then(|c| c.0.clone()) else {
         return false;
     };
@@ -444,7 +449,7 @@ pub fn copy_loose(cx: &mut App) -> bool {
     };
     let words = {
         let s = select.borrow();
-        if !s.loose {
+        if !s.loose || !keyboard_on(&s, window, cx) {
             return false;
         }
         s.copied()
@@ -456,6 +461,14 @@ pub fn copy_loose(cx: &mut App) -> bool {
         }
         None => false,
     }
+}
+
+/// The keyboard is on these words: a press on them took it, and nothing
+/// (a terminal, a field, a chord) has taken it since.
+pub fn keyboard_on(select: &Selectable, window: &Window, cx: &App) -> bool {
+    window
+        .focused(cx)
+        .is_some_and(|focused| select.focus.contains(&focused))
 }
 
 /// Words a person might copy, standing on their own: an error, an id, a
@@ -492,10 +505,13 @@ pub struct Label {
 
 impl RenderOnce for Label {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| {
-            Rc::new(RefCell::new(Selectable::loose()))
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
+            let mut select = Selectable::loose();
+            select.focus.push(cx.focus_handle());
+            Rc::new(RefCell::new(select))
         });
         let select = state.read(cx).clone();
+        let focus = select.borrow().focus[0].clone();
         let owner = state.entity_id();
         let mark = crate::theme::theme(cx).selection;
         let words = {
@@ -509,6 +525,7 @@ impl RenderOnce for Label {
             .id(self.id)
             .debug_selector(move || named)
             .cursor_text()
+            .track_focus(&focus)
             .child(words)
             .on_mouse_down_out(move |_, _, cx| {
                 if !out.borrow().selection.is_empty() {

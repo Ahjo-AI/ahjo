@@ -644,7 +644,7 @@ pub fn keep_keyboard<T: 'static>(
 /// it there.
 pub fn key(frame: &Entity<AppFrame>, e: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
     let k = KeyLike::of(e);
-    if menu_key(frame, &k, window, cx) || copy_key(frame, &k, cx) {
+    if menu_key(frame, &k, window, cx) || copy_key(frame, &k, window, cx) {
         return true;
     }
     if k.key != "escape" || k.alt || k.ctrl || k.platform {
@@ -662,7 +662,7 @@ pub fn key(frame: &Entity<AppFrame>, e: &KeyDownEvent, window: &mut Window, cx: 
 /// selected: they are copied. True when it was theirs; with nothing
 /// selected there the key goes on to what has the keyboard. Every app calls it with its keys (Desk and
 /// Brain through [`key`], Swarm's shell before its chords).
-pub fn copy_key(frame: &Entity<AppFrame>, k: &KeyLike, cx: &mut App) -> bool {
+pub fn copy_key(frame: &Entity<AppFrame>, k: &KeyLike, window: &Window, cx: &mut App) -> bool {
     if k.key != "c" || !k.ctrl || k.shift || k.alt || k.platform {
         return false;
     }
@@ -670,12 +670,16 @@ pub fn copy_key(frame: &Entity<AppFrame>, k: &KeyLike, cx: &mut App) -> bool {
     // Only words that show: a notice gone since it was last drawn has
     // nothing left to copy.
     let shows = f.status_shown().is_some() || f.toast.is_some();
-    let noticed = f.notice_select.borrow().copied().filter(|_| shows);
+    let noticed = {
+        let sel = f.notice_select.borrow();
+        sel.copied()
+            .filter(|_| shows && select::keyboard_on(&sel, window, cx))
+    };
     if let Some(words) = noticed {
         select::copy(words, cx);
         return true;
     }
-    select::copy_loose(cx)
+    select::copy_loose(window, cx)
 }
 
 /// Escape: the top surface closes, unless it is a popup that keeps itself
@@ -822,6 +826,13 @@ fn notice_column(
     }
     let sel = f.notice_select.clone();
     sel.borrow_mut().begin();
+    // The status line's words and the toast's each take the keyboard when
+    // pressed (not the notice's buttons, which leave it where it was).
+    if sel.borrow().focus.is_empty() {
+        let (status, toast) = (cx.focus_handle(), cx.focus_handle());
+        sel.borrow_mut().focus = vec![status, toast];
+    }
+    let focus = sel.borrow().focus.clone();
     let mut column = div().flex().flex_col().gap(px(size::HEAD_GAP));
     if let Some(Status {
         at,
@@ -852,6 +863,7 @@ fn notice_column(
                 div()
                     .id("status-text")
                     .debug_selector(|| "status-text".into())
+                    .track_focus(&focus[0])
                     .w_full()
                     .text_color(if failure { t.error } else { t.text })
                     .child(
@@ -884,7 +896,7 @@ fn notice_column(
         let words = sel
             .borrow_mut()
             .text(toast.text.clone(), vec![], "\n", t.selection);
-        render_toast(&t, &toast, most, words)
+        render_toast(&t, &toast, most, words, &focus[1])
     });
     Some(selecting(column.children(toast), frame, sel))
 }
@@ -913,7 +925,13 @@ fn selecting(
 }
 
 /// A toast: a word that something happened, fading on its own.
-fn render_toast(t: &Theme, toast: &Toast, most: f32, words: gpui::StyledText) -> AnyElement {
+fn render_toast(
+    t: &Theme,
+    toast: &Toast,
+    most: f32,
+    words: gpui::StyledText,
+    focus: &FocusHandle,
+) -> AnyElement {
     let fade_at = Duration::from_millis(motion::TOAST_IN + motion::TOAST_SHOWN);
     let leaving = toast.at.elapsed() >= fade_at;
     let panel = kit::panel(t)
@@ -924,7 +942,10 @@ fn render_toast(t: &Theme, toast: &Toast, most: f32, words: gpui::StyledText) ->
         .py(px(size::HEAD_GAP))
         .child({
             let said = format!("toast-{}", toast.text);
-            div().debug_selector(move || said).child(words)
+            div()
+                .debug_selector(move || said)
+                .track_focus(focus)
+                .child(words)
         });
     // Each toast rises in, and fades as it goes.
     let id = ElementId::Name(format!("toast-{:?}-{leaving}", toast.at).into());
@@ -1430,6 +1451,8 @@ mod tests {
         let (_, cx): (_, &mut VisualTestContext) = cx.add_window_view(move |window, cx| {
             cx.observe(&shown, |_, _, cx| cx.notify()).detach();
             let focus = cx.focus_handle();
+            // As every app does: a keyboard whose element went comes back.
+            keep_keyboard(focus.clone(), window, cx).detach();
             window.focus(&focus, cx);
             Shown {
                 frame: shown,
@@ -1484,6 +1507,8 @@ mod tests {
         let (_, cx): (_, &mut VisualTestContext) = cx.add_window_view(move |window, cx| {
             cx.observe(&shown, |_, _, cx| cx.notify()).detach();
             let focus = cx.focus_handle();
+            // As every app does: a keyboard whose element went comes back.
+            keep_keyboard(focus.clone(), window, cx).detach();
             window.focus(&focus, cx);
             Shown {
                 frame: shown,
@@ -1568,6 +1593,8 @@ mod tests {
         let (shown, seen) = (frame.clone(), passed.clone());
         let (view, cx): (_, &mut VisualTestContext) = cx.add_window_view(move |window, cx| {
             let focus = cx.focus_handle();
+            // As every app does: a keyboard whose element went comes back.
+            keep_keyboard(focus.clone(), window, cx).detach();
             window.focus(&focus, cx);
             Labels {
                 frame: shown,
@@ -1643,6 +1670,147 @@ mod tests {
         assert!(
             menu.starts_with("words"),
             "a right click opens the words menu: {menu}"
+        );
+    }
+
+    /// A window as Swarm's: a terminal that takes the keyboard, a label,
+    /// a label a page can take away, and the notices, its keys through
+    /// [`key`].
+    struct Keyboard {
+        frame: Entity<AppFrame>,
+        focus: FocusHandle,
+        terminal: FocusHandle,
+        passed: Rc<RefCell<Vec<String>>>,
+        second: bool,
+    }
+
+    impl Render for Keyboard {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (frame, passed) = (self.frame.clone(), self.passed.clone());
+            let over = stack(&self.frame, Cover::Window, window, cx);
+            div()
+                .id("window")
+                .size_full()
+                .flex()
+                .flex_col()
+                .track_focus(&self.focus)
+                .on_key_down(move |e, window, cx| {
+                    if !key(&frame, e, window, cx) {
+                        passed.borrow_mut().push(e.keystroke.key.clone());
+                    }
+                })
+                .children(notices_in(&self.frame, cx))
+                .child(
+                    div()
+                        .w(px(600.))
+                        .child(select::label("path", "/srv/ahjo/README.md")),
+                )
+                .when(self.second, |d| {
+                    d.child(div().w(px(600.)).child(select::label("gone", "run-7f3a")))
+                })
+                .child(
+                    div()
+                        .id("terminal")
+                        .track_focus(&self.terminal)
+                        .h(px(200.))
+                        .w_full(),
+                )
+                .children(over)
+        }
+    }
+
+    /// While the keyboard is in a terminal (or a field, an editor), Ctrl+C
+    /// is its own, whatever words are selected; a label taken away copies
+    /// nothing (ahjo-psb9 review).
+    #[gpui::test]
+    fn ctrl_c_is_the_terminals_while_it_has_the_keyboard(cx: &mut gpui::TestAppContext) {
+        use gpui::{Bounds, Modifiers, Pixels, Point, VisualTestContext, point};
+        cx.update(|cx| cx.set_global(Theme::default()));
+        let frame = cx.new(|_| AppFrame::default());
+        let passed = Rc::new(RefCell::new(Vec::<String>::new()));
+        let (shown, seen) = (frame.clone(), passed.clone());
+        let (view, cx): (_, &mut VisualTestContext) = cx.add_window_view(move |window, cx| {
+            cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+            let focus = cx.focus_handle();
+            // As every app does: a keyboard whose element went comes back.
+            keep_keyboard(focus.clone(), window, cx).detach();
+            let terminal = cx.focus_handle();
+            window.focus(&terminal, cx);
+            Keyboard {
+                frame: shown,
+                focus,
+                terminal,
+                passed: seen,
+                second: true,
+            }
+        });
+        cx.run_until_parked();
+        let none = Modifiers::none();
+        let drag = |cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>| {
+            cx.simulate_mouse_down(from, MouseButton::Left, none);
+            cx.simulate_mouse_move(to, MouseButton::Left, none);
+            cx.simulate_mouse_up(to, MouseButton::Left, none);
+            cx.run_until_parked();
+        };
+        let label = |cx: &mut VisualTestContext, name: &str| {
+            let b: Bounds<Pixels> = cx
+                .debug_bounds(Box::leak(format!("label-{name}").into_boxed_str()))
+                .expect("drawn");
+            (
+                point(b.left() + px(1.), b.center().y),
+                point(b.right() - px(1.), b.center().y),
+            )
+        };
+        let to_terminal = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |v, window, cx| window.focus(&v.terminal, cx));
+            cx.run_until_parked();
+        };
+        let copied = |cx: &mut VisualTestContext| -> Option<String> {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+            let before = passed.borrow().len();
+            cx.simulate_keystrokes("ctrl-c");
+            (passed.borrow().len() == before)
+                .then(|| cx.read_from_clipboard().and_then(|c| c.text()))
+                .flatten()
+        };
+
+        let (from, to) = label(cx, "path");
+        drag(cx, from, to);
+        assert_eq!(copied(cx).as_deref(), Some("/srv/ahjo/README.md"));
+        to_terminal(cx);
+        assert_eq!(
+            copied(cx),
+            None,
+            "the keyboard went to a terminal: Ctrl+C is its"
+        );
+
+        let sel = frame.read_with(cx, |f, _| f.notice_select.clone());
+        frame.update(cx, |f, cx| {
+            f.report(Status::failure("Not sent: the desk refused"), cx)
+        });
+        cx.run_until_parked();
+        let (from, to) = sel.borrow().where_is("Not sent").expect("drawn");
+        drag(cx, from, to);
+        assert_eq!(copied(cx).as_deref(), Some("Not sent"));
+        to_terminal(cx);
+        assert_eq!(
+            copied(cx),
+            None,
+            "a notice's words, then a terminal: Ctrl+C is its"
+        );
+
+        let (from, to) = label(cx, "gone");
+        drag(cx, from, to);
+        assert_eq!(copied(cx).as_deref(), Some("run-7f3a"));
+        view.update(cx, |v, cx| {
+            v.second = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            copied(cx),
+            None,
+            "the selected label was taken away: Ctrl+C passes on"
         );
     }
 }
