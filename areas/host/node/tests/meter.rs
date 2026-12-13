@@ -72,7 +72,7 @@ echo "{\"MESSAGE_ID\":\"ae8f7b866b0347b9af31fe1c80b127c0\",\"USER_UNIT\":\"$unit
             },
             job_every: Duration::from_millis(200),
             minute: Duration::ZERO,
-            attribute_after: Duration::from_millis(100),
+            attribute_after: Duration::from_millis(500),
             ending_after: Duration::from_millis(200),
         };
         Machine {
@@ -90,10 +90,13 @@ echo "{\"MESSAGE_ID\":\"ae8f7b866b0347b9af31fe1c80b127c0\",\"USER_UNIT\":\"$unit
         Meter::start(self.settings.clone(), self.events.clone())
     }
 
-    /// A group as cgroupfs shows it, holding `pid`.
+    /// A group as cgroupfs shows it, holding `pid`. The kernel shows a new
+    /// group whole; here its files come one by one, so its first samples
+    /// may be partial. Its process comes first, for the attribution.
     fn group(&self, rel: &str, pid: u32) {
         let dir = self.root().join(rel);
         std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cgroup.procs"), format!("{pid}\n")).unwrap();
         for (file, text) in [
             (
                 "memory.stat",
@@ -118,7 +121,6 @@ echo "{\"MESSAGE_ID\":\"ae8f7b866b0347b9af31fe1c80b127c0\",\"USER_UNIT\":\"$unit
         ] {
             std::fs::write(dir.join(file), text).unwrap();
         }
-        std::fs::write(dir.join("cgroup.procs"), format!("{pid}\n")).unwrap();
     }
 
     fn lines<T: serde::de::DeserializeOwned>(&self, file: &str) -> Vec<T> {
@@ -225,16 +227,21 @@ async fn a_jobs_life_is_measured_from_outside_and_its_end_read_from_the_journal(
     assert_eq!(attribution.heavy.as_ref().map(|h| h.memory), Some(2 << 30));
     assert_eq!(attribution.session, Measured::not("it runs outside tmux"));
 
-    // Sampled every 200 ms while it runs.
-    let samples = machine
-        .until::<GroupSample>("series", "samples", |lines| {
-            lines.iter().filter(|s| s.group == group).count() >= 3
+    // Sampled every 200 ms while it runs, each figure as its file says.
+    machine
+        .until::<GroupSample>("series", "three whole samples", |lines| {
+            lines
+                .iter()
+                .filter(|s| {
+                    s.group == group
+                        && s.anon == Measured::Value(1000)
+                        && s.oom_kills == Measured::Value(1)
+                        && s.memory_peak == Measured::Value(8192)
+                })
+                .count()
+                >= 3
         })
         .await;
-    let sample = samples.iter().find(|s| s.group == group).unwrap();
-    assert_eq!(sample.anon, Measured::Value(1000));
-    assert_eq!(sample.oom_kills, Measured::Value(1));
-    assert_eq!(sample.memory_peak, Measured::Value(8192));
 
     // The kernel removes the cgroup at its end; the journal says why.
     std::fs::remove_dir_all(machine.root().join(&rel)).unwrap();

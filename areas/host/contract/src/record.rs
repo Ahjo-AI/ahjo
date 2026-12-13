@@ -255,8 +255,10 @@ pub struct GroupAttribution {
     pub session: Measured<SessionRef>,
     /// heavy's reservation, when heavy admitted the group.
     pub heavy: Option<HeavyReservation>,
-    /// gpu-lock's claim, when gpu-lock admitted the group's process.
-    pub gpu: Option<GpuClaim>,
+    /// gpu-lock's claim, when gpu-lock admitted the group's process; null
+    /// when it did not. Lines written before 2026-12-13 say null for every
+    /// group: the meter misread gpu-lock's file, so there null says nothing.
+    pub gpu: Measured<Option<GpuClaim>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -86,7 +86,7 @@ pub async fn attribute(
             project_folder: Measured::not("no process in it"),
             session: Measured::not("no process in it"),
             heavy: heavy.map(|(reserved, _)| reserved),
-            gpu: None,
+            gpu: Measured::not("no process in it"),
         };
     };
     let process = sources.proc.join(pid.to_string());
@@ -104,7 +104,7 @@ pub async fn attribute(
             Err(why) => Measured::not(why.clone()),
         },
         heavy: heavy.map(|(reserved, _)| reserved),
-        gpu: gpu_claim(&sources.gpu_claims, pid),
+        gpu: gpu_claim(&sources.gpu_claims, pid).into(),
     }
 }
 
@@ -124,24 +124,40 @@ fn reservation(state: &Path, token: &str) -> Option<(HeavyReservation, u32)> {
 }
 
 /// gpu-lock's live claim for `pid`: the payload's process is its group
-/// leader (`group`), or the claim's own `pid`.
-fn gpu_claim(claims: &Path, pid: u32) -> Option<GpuClaim> {
-    let text = std::fs::read_to_string(claims).ok()?;
-    let record: serde_json::Value = serde_json::from_str(&text).ok()?;
+/// leader (`group`), or the claim's own `pid`. gpu-lock keeps its claims
+/// as an object, each under its own key; a file in any other shape is
+/// said, never read as "no claim". A machine without the file has no
+/// gpu-lock.
+fn gpu_claim(claims: &Path, pid: u32) -> Result<Option<GpuClaim>, String> {
+    let text = match std::fs::read_to_string(claims) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("gpu-lock's claims: {error}")),
+    };
+    let record: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| format!("gpu-lock's claims: {error}"))?;
+    let live = record["claims"]
+        .as_object()
+        .ok_or("gpu-lock's claims are not an object")?;
     let pid = u64::from(pid);
-    let claim = record["claims"]
-        .as_array()?
-        .iter()
-        .find(|claim| claim["group"].as_u64() == Some(pid) || claim["pid"].as_u64() == Some(pid))?;
-    Some(GpuClaim {
-        budget: claim["budget"].as_u64().unwrap_or(0) << 20,
+    let Some(claim) = live
+        .values()
+        .find(|claim| claim["group"].as_u64() == Some(pid) || claim["pid"].as_u64() == Some(pid))
+    else {
+        return Ok(None);
+    };
+    Ok(Some(GpuClaim {
+        budget: claim["budget"]
+            .as_u64()
+            .ok_or("gpu-lock's claim has no budget")?
+            << 20,
         lane: claim["lane"]
             .as_str()
             .filter(|lane| token(lane))
             .map(str::to_owned),
         priority: claim["priority"].as_i64(),
         admitted: claim["admitted"].as_f64().map(|s| (s * 1000.) as u64),
-    })
+    }))
 }
 
 fn program(process: &Path) -> Result<String, String> {
@@ -272,8 +288,10 @@ mod tests {
         let claims = root.join("claims.json");
         std::fs::write(
             &claims,
-            r#"{"claims": [{"pid": 4240, "group": 4242, "budget": 8192, "lane": "uid-1000",
-                "priority": 0, "admitted": 1797018136.5, "purpose": "private prompt"}]}"#,
+            r#"{"capacity": 14365, "version": 3, "queue": {}, "history": [], "claims": {
+                "0c1f": {"pid": 7, "group": 8, "budget": 0, "lane": "other"},
+                "9e2d": {"pid": 4240, "group": 4242, "budget": 8192, "lane": "uid-1000",
+                "priority": 0, "admitted": 1797018136.5, "purpose": "private prompt"}}}"#,
         )
         .unwrap();
         std::os::unix::fs::symlink("/usr/bin/cargo", process.join("exe")).unwrap();
@@ -327,7 +345,7 @@ mod tests {
                 since: 1_797_018_136_900
             })
         );
-        let gpu = attribution.gpu.clone().unwrap();
+        let gpu = attribution.gpu.value().cloned().flatten().unwrap();
         assert_eq!(
             (gpu.budget, gpu.lane.as_deref()),
             (8 << 30, Some("uid-1000"))
@@ -362,13 +380,21 @@ mod tests {
         // A lane in words is free text, not a lane's name.
         std::fs::write(
             &sources.gpu_claims,
-            r#"{"claims": [{"pid": 4242, "budget": 8192, "lane": "fix the login for anna"}]}"#,
+            r#"{"claims": {"a": {"pid": 4242, "budget": 8192, "lane": "fix the login for anna"}}}"#,
         )
         .unwrap();
         let attribution = attribute(&sources, &group, "heavy-abc.scope", "b:1", 10).await;
         assert!(!ran.exists(), "the process's own AHJO_TMUX was run");
         assert!(matches!(attribution.session, Measured::NotMeasured { .. }));
-        assert_eq!(attribution.gpu.unwrap().lane, None);
+        assert_eq!(
+            attribution.gpu.value().cloned().flatten().unwrap().lane,
+            None
+        );
+        // A file the meter cannot read is said; no file means no gpu-lock.
+        std::fs::write(&sources.gpu_claims, r#"{"claims": []}"#).unwrap();
+        assert!(gpu_claim(&sources.gpu_claims, 4242).is_err());
+        std::fs::remove_file(&sources.gpu_claims).unwrap();
+        assert_eq!(gpu_claim(&sources.gpu_claims, 4242), Ok(None));
         std::fs::remove_dir_all(root).unwrap();
     }
 }
