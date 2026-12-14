@@ -425,6 +425,7 @@ name = "ahjo-harness"
 version = "0.0.1"
 dependencies = [
  "ahjo-core",
+ "ahjo-files-contract",
  "ahjo-harness-contract",
  "ahjo-node-kit",
  "ahjo-relay-engine",

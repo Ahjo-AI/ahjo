@@ -44,9 +44,15 @@ tokio::task_local! {
 
 /// Whether the call the current command runs for came through the
 /// connectors' door (`[node] connectors`): a chat's, not this machine's.
-/// False outside a call. A command that holds chats to less than the user
-/// (the files area's paths withheld from connectors) asks this.
-pub fn connector() -> bool {
+/// A command that holds chats to less than the user (the files area's
+/// paths withheld from connectors) asks this.
+///
+/// It is false outside a call, so it fails open: work a command hands to
+/// another task or thread must carry it, as [`blocking`] and the kit's own
+/// spawns do. A plain `tokio::spawn`, `spawn_blocking` or thread started
+/// for a chat's call answers false there, and serves the chat what is
+/// withheld from it.
+pub fn through_connectors() -> bool {
     CONNECTOR.try_with(|c| *c).unwrap_or(false)
 }
 
@@ -63,7 +69,7 @@ pub(crate) fn carry<F: std::future::Future>(
     work: F,
 ) -> impl std::future::Future<Output = F::Output> {
     let transport = transport();
-    let connector = connector();
+    let connector = through_connectors();
     let work = CONNECTOR.scope(connector, crate::from::carry(work));
     async move {
         match transport {
@@ -74,12 +80,12 @@ pub(crate) fn carry<F: std::future::Future>(
 }
 
 /// Runs `work` on a blocking thread as part of the current call, so
-/// [`transport`] and [`connector`] answer there as they do in the command.
+/// [`transport`] and [`through_connectors`] answer there as they do in the command.
 pub async fn blocking<R: Send + 'static>(
     work: impl FnOnce() -> R + Send + 'static,
 ) -> Result<R, tokio::task::JoinError> {
     let transport = transport();
-    let connector = connector();
+    let connector = through_connectors();
     tokio::task::spawn_blocking(move || {
         CONNECTOR.sync_scope(connector, || match transport {
             Some(transport) => TRANSPORT.sync_scope(transport, work),
@@ -426,7 +432,8 @@ impl Mcp {
                 };
                 // One area asking another keeps the chat's door, as it
                 // keeps its transport.
-                let connector = caller.connector || (caller.transport == "area" && connector());
+                let connector =
+                    caller.connector || (caller.transport == "area" && through_connectors());
                 // Marked once the guard has kept the arguments as sent, so a
                 // retry with the same key is the same call.
                 let run = self.once.run(command, args, |mut args| {

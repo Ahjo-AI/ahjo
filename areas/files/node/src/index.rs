@@ -131,11 +131,8 @@ impl Index {
         most: usize,
     ) -> Vec<Changed> {
         let items = self.items(roots, FRESH, false);
-        let mut inside: Vec<&Item> = items
-            .iter()
-            .filter(|i| !i.link && Path::new(&i.path).starts_with(folder))
-            .filter(|i| !super::recent::machine_state(&i.path[i.name..]))
-            .filter(|i| !roots.withheld_from_caller(Path::new(&i.path)))
+        let mut inside: Vec<&Item> = changes(&items, roots)
+            .filter(|i| Path::new(&i.path).starts_with(folder))
             .collect();
         inside.sort_unstable_by(|a, b| b.modified.cmp(&a.modified).then(a.path.cmp(&b.path)));
         inside.truncate(super::recent::CANDIDATES);
@@ -355,11 +352,7 @@ fn left_out(roots: &Roots, folder: &Path) -> bool {
 
 fn recent_of(items: &[Item], roots: &Roots, most: usize) -> Vec<Changed> {
     use super::recent;
-    let mut order: Vec<&Item> = items
-        .iter()
-        .filter(|i| !i.link && !recent::machine_state(&i.path[i.name..]))
-        .filter(|i| !roots.withheld_from_caller(Path::new(&i.path)))
-        .collect();
+    let mut order: Vec<&Item> = changes(items, roots).collect();
     order.sort_unstable_by(|a, b| b.modified.cmp(&a.modified).then(a.path.cmp(&b.path)));
     order.truncate(recent::CANDIDATES);
     let paths: Vec<&str> = order.iter().map(|i| i.path.as_str()).collect();
@@ -374,6 +367,17 @@ fn recent_of(items: &[Item], roots: &Roots, most: usize) -> Vec<Changed> {
         .collect();
     let roots: Vec<String> = roots.list().into_iter().map(|r| r.path).collect();
     recent::summarize(&files, &roots, most)
+}
+
+/// The items that count as a change: files of their own, not a link or a
+/// program's state, and none withheld from the current call. Filtered
+/// here, before [`super::recent::summarize`] counts them into folders.
+fn changes<'a>(items: &'a [Item], roots: &'a Roots) -> impl Iterator<Item = &'a Item> {
+    items.iter().filter(|i| {
+        !i.link
+            && !super::recent::machine_state(&i.path[i.name..])
+            && !roots.withheld_from_connectors(Path::new(&i.path))
+    })
 }
 
 /// A find's words, lowered; none when it has none.

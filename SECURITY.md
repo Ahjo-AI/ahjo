@@ -66,15 +66,18 @@ The deployment provides:
   agent can tell what came from a chat from what the user typed. A reply
   that answers a menu, and a slash command, pass unmarked, since the program
   must read them as typed (`bin/ahjo/src/lib.rs`, `mark_arrival`).
-- **Some files are withheld from chats.** The paths in `[files]
-  withheld_from_connectors` (the Tavern's keys) are neither read, listed,
-  found, written nor reported as changed for a call through the door, by
-  their own path or through a link, except those in `served_to_connectors`.
-  The app, the command line and this machine's agents reach them as
-  before. This keeps a chat from reading a key by accident. It does not stop
-  a chat that sets out to read one: `session_launch` starts an agent that
-  can still print the file (`areas/files/node/src/roots.rs`,
-  `withheld_from_caller`; `bin/ahjo/tests/mcp.rs`).
+- **Some files are withheld from chats.** The files and folders in
+  `[files] withheld_from_connectors` are neither read, listed, found,
+  written, moved, deleted nor reported as changed for a call through the
+  door, by their own path, through a link or through the harness's file
+  commands, and a folder above one cannot be moved or deleted; a path in
+  `served_to_connectors` inside them is served by its own path. The app,
+  the command line and this machine's agents reach them as before. This
+  keeps a chat from reading a secret by accident. It does not stop a chat
+  that sets out to read one: `session_launch` starts an agent that can
+  still print the file (`areas/files/node/src/roots.rs`,
+  `withheld_from_connectors`; `bin/ahjo/tests/mcp.rs`,
+  `what_is_withheld_from_connectors_is_hidden_from_chats_alone`).
 
 ## What is recorded and told
 

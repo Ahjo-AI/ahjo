@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 anyhow = "1"
 ahjo-harness-contract = { path = "../contract" }
+ahjo-files-contract = { path = "../../files/contract" }
 ahjo-core = { path = "../../../kit/core" }
 ahjo-node-kit = { path = "../../../kit/node-kit" }
 ahjo-relay-engine = { path = "../../../engine/relays" }

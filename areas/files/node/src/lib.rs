@@ -85,11 +85,38 @@ impl Files {
         self
     }
 
-    /// Withholds `paths` from chats, except `except`
-    /// ([`roots::Roots::from_connectors`]).
-    pub fn from_connectors(mut self, paths: Vec<PathBuf>, except: Vec<PathBuf>) -> Self {
-        self.roots = self.roots.from_connectors(paths, except);
-        self
+    /// Withholds `withheld` from chats, except `served`
+    /// ([`roots::Roots::withholding_from_connectors`]).
+    pub fn withholding_from_connectors(
+        mut self,
+        withheld: Vec<PathBuf>,
+        served: Vec<PathBuf>,
+    ) -> Result<Self, String> {
+        self.roots = self.roots.withholding_from_connectors(withheld, served)?;
+        Ok(self)
+    }
+
+    /// Whether the current call is shown `path` in a listing, a find or a
+    /// repository's changes: what is withheld from a chat it is not. Every
+    /// listing the Files methods give passes through here; reading,
+    /// writing and opening are refused in [`roots::Roots::contains`], and
+    /// what changed recently is filtered before it is summed up
+    /// (`index::changes`).
+    fn shown(&self, path: &Path) -> bool {
+        !self.roots.withheld_from_connectors(path)
+    }
+
+    /// Refuses a chat's move or delete of a folder that holds something
+    /// withheld from it, which would carry that out of the withheld path.
+    fn movable(&self, path: &str) -> Result<(), FilesError> {
+        let path = self.roots.local(path);
+        match self
+            .roots
+            .holds_withheld_from_connectors(Path::new(path.as_ref()))
+        {
+            true => Err(FilesError::Outside),
+            false => Ok(()),
+        }
     }
 
     /// The programs asked before an agent's command writes a path.
@@ -107,7 +134,12 @@ impl Files {
         self.roots.list()
     }
     pub fn list(&self, path: &str) -> Result<Listing, FilesError> {
-        disk::list(&self.roots, path)
+        let mut listing = disk::list(&self.roots, path)?;
+        let folder = PathBuf::from(&listing.path);
+        listing
+            .entries
+            .retain(|e| self.shown(&folder.join(&e.name)));
+        Ok(listing)
     }
     pub fn read(&self, path: &str, limit: u64) -> Result<(Vec<u8>, String), FilesError> {
         let bytes = disk::read(&self.roots, path, limit)?;
@@ -124,6 +156,7 @@ impl Files {
         disk::create_folder(&self.roots, path)
     }
     pub fn rename(&self, from: &str, to: &str) -> Result<(), FilesError> {
+        self.movable(from)?;
         disk::rename(&self.roots, from, to)
     }
     /// The PNG, JPEG and WebP images under `folder`, newest first.
@@ -132,7 +165,10 @@ impl Files {
         folder: &str,
         limit: Option<usize>,
     ) -> Result<ahjo_files_contract::commands::FileImages, ahjo_core::Error> {
-        images::list(&self.roots, &self.node, folder, limit)
+        let mut found = images::list(&self.roots, &self.node, folder, limit)?;
+        let root = PathBuf::from(&found.folder);
+        found.images.retain(|i| self.shown(&root.join(&i.path)));
+        Ok(found)
     }
     /// One image from `folder`, by its path from there, checked and whole.
     pub fn image(
@@ -143,11 +179,14 @@ impl Files {
         images::read(&self.roots, &self.node, folder, path)
     }
     pub fn delete(&self, path: &str) -> Result<(), FilesError> {
+        self.movable(path)?;
         disk::delete(&self.roots, path)
     }
     /// Files and folders under `path` by their path from it.
     pub fn find(&self, path: &str, query: &str) -> Result<Matches, FilesError> {
-        find::search(&self.roots, path, query)
+        let mut found = find::search(&self.roots, path, query)?;
+        found.matches.retain(|m| self.shown(Path::new(&m.path)));
+        Ok(found)
     }
     /// Lines holding `query` under `path`, in path order, from after
     /// `cursor`; and the cursor to go on from when more may follow. Best
@@ -168,7 +207,8 @@ impl Files {
                 })
             })
             .transpose()?;
-        let (found, next) = find::search_text(&self.roots, path, query, after.as_ref())?;
+        let (mut found, next) = find::search_text(&self.roots, path, query, after.as_ref())?;
+        found.matches.retain(|m| self.shown(Path::new(&m.path)));
         Ok((found, next.map(|after| after.cursor())))
     }
     /// Files under every root by the words of `query` in their path. A
@@ -179,9 +219,7 @@ impl Files {
     /// are answered, at once: nothing waits for a walk of the roots.
     pub fn locate(&self, query: &str, near: Option<&str>, beside: bool) -> Matches {
         let mut found = self.located(query, near, beside);
-        found
-            .matches
-            .retain(|m| !self.roots.withheld_from_caller(Path::new(&m.path)));
+        found.matches.retain(|m| self.shown(Path::new(&m.path)));
         found
     }
 
@@ -229,7 +267,20 @@ impl Files {
         diff::read(&self.roots, path, whole)
     }
     pub fn status(&self, folder: &str) -> Result<ahjo_files_contract::RepoStatus, FilesError> {
-        status::read(&self.roots, folder)
+        let mut status = status::read(&self.roots, folder)?;
+        status.files.retain(|f| self.shown(Path::new(&f.path)));
+        for file in &mut status.files {
+            // Renamed out of a withheld folder: where it came from is not
+            // shown.
+            if file
+                .renamed_from
+                .as_ref()
+                .is_some_and(|from| !self.shown(Path::new(from)))
+            {
+                file.renamed_from = None;
+            }
+        }
+        Ok(status)
     }
     pub fn copy(
         self: &Arc<Self>,
@@ -313,14 +364,23 @@ pub fn build(setup: &Setup) -> anyhow::Result<Built> {
         .withholding(setup.apps.iter().cloned().collect())
         .with_events(setup.events.clone())
         .with_guards(guards)
-        .from_connectors(
+        .withholding_from_connectors(
             (section.withheld_from_connectors.iter())
                 .map(|p| setup.config.path(p))
                 .collect(),
             (section.served_to_connectors.iter())
                 .map(|p| setup.config.path(p))
                 .collect(),
+        )
+        .map_err(|error| anyhow::anyhow!("[files] {error}"))?;
+    // A misspelled path would withhold nothing; one made later counts, so
+    // this is said, not refused.
+    for missing in files.roots.withheld_from_connectors_missing() {
+        eprintln!(
+            "ahjo: [files] withheld_from_connectors {} is not there; it withholds nothing until it is",
+            missing.display()
         );
+    }
     let dir = section
         .drops
         .map(|p| setup.config.path(&p))

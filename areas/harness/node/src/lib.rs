@@ -49,6 +49,8 @@ struct HarnessArea {
     agents: Arc<agents::Service>,
     sync_state: Arc<SyncState>,
     shapes: Option<Arc<shape::Roots>>,
+    /// The node's commands, which a chat's harness read asks Files through.
+    files: ahjo_node_kit::mcp::Commands,
     /// The harnesses whose quota the node reads, in order.
     quota: Vec<String>,
 }
@@ -158,6 +160,7 @@ pub fn build(setup: &Setup) -> Result<Built> {
     let agents = Arc::new(agents::Service::new(root, fixture_codex)?);
     let node = setup.node.id.to_string();
     let sync_state = Arc::new(SyncState::default());
+    let files = setup.commands.clone();
     let shapes = home
         .clone()
         .map(|h| Arc::new(shape::Roots::new(h, &setup.dir)));
@@ -165,6 +168,7 @@ pub fn build(setup: &Setup) -> Result<Built> {
         Ok(Arc::new(HarnessArea {
             quota,
             shapes,
+            files,
             home,
             node,
             agents,
@@ -262,6 +266,7 @@ impl Area for HarnessArea {
         commands.extend(shape::commands::commands(
             self.shapes.clone(),
             self.node.clone(),
+            self.files.clone(),
         ));
         commands.extend(agents::commands(self.agents.clone(), self.node.clone()));
         commands

@@ -2,6 +2,7 @@
 
 use super::{Roots, edit};
 use ahjo_core::{Error, TypedCommand};
+use ahjo_files_contract::{OUTSIDE_ROOTS, commands::FileStat};
 use ahjo_harness_contract::FAILED;
 use ahjo_harness_contract::commands::{
     AtNode, CreateHook, DeleteHook, EditHook, EditSetting, HookEdited, ReadFile, ShowShape,
@@ -10,7 +11,7 @@ use ahjo_harness_contract::commands::{
 use ahjo_harness_contract::shape::{
     HookAt, HookChange, HookEdit, HookSpec, INVALID, NOT_FOUND, STALE, SettingEdit, Write,
 };
-use ahjo_node_kit::{Command, Effect};
+use ahjo_node_kit::{Command, Effect, mcp::Commands};
 use axum::http::StatusCode;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -35,14 +36,22 @@ fn failure_status(error: &Error) -> Option<StatusCode> {
     })
 }
 
-pub fn commands(roots: Option<Arc<Roots>>, node: String) -> Vec<Command> {
-    let cx = CommandContext { roots, node };
+pub fn commands(roots: Option<Arc<Roots>>, node: String, files: Commands) -> Vec<Command> {
+    let cx = CommandContext { roots, node, files };
     vec![
         cx.command(Effect::Reads, |r, a: ShowShape| {
             super::read(r, &a.dir, a.harness.as_deref().unwrap_or("claude"))
         }),
-        cx.command(Effect::Reads, |r, a: ReadFile| edit::read_text(r, &a.path)),
-        cx.command(Effect::Destroys, |r, a: Write| edit::write_text(r, &a)),
+        cx.on_path(
+            Effect::Reads,
+            |a: &ReadFile| &a.path,
+            |r, a: ReadFile| edit::read_text(r, &a.path),
+        ),
+        cx.on_path(
+            Effect::Destroys,
+            |a: &Write| &a.path,
+            |r, a: Write| edit::write_text(r, &a),
+        ),
         cx.command(Effect::Writes, |r, a: CreateHook| {
             change_hook(
                 r,
@@ -159,6 +168,38 @@ fn change_hook(
 struct CommandContext {
     roots: Option<Arc<Roots>>,
     node: String,
+    /// The node's commands, to ask Files what a chat may reach.
+    files: Commands,
+}
+
+/// Through the connectors' door, a harness file is read or written only
+/// where Files would serve it to that call: under its roots and not
+/// withheld from connectors (`[files] withheld_from_connectors`). The
+/// harness itself takes any full path, so without this a chat would read
+/// what Files keeps from it (ahjo-insq). Asked of Files as `file_stat`,
+/// which runs as part of this call; a file not there yet is refused too.
+async fn served_to_this_call(files: &Commands, roots: &Roots, written: &str) -> Result<(), Error> {
+    if !ahjo_node_kit::mcp::through_connectors() {
+        return Ok(());
+    }
+    let path = edit::path(roots, written)?.to_string_lossy().into_owned();
+    let stated = files
+        .call(
+            "harness",
+            &FileStat {
+                paths: vec![path.clone()],
+            },
+        )
+        .await?;
+    match stated.times.first() {
+        Some(Some(_)) => Ok(()),
+        _ => Err(Error::new(
+            OUTSIDE_ROOTS,
+            format!(
+                "{path} is not served to a chat: it is outside the files roots, withheld, or not there"
+            ),
+        )),
+    }
 }
 
 impl CommandContext {
@@ -175,6 +216,33 @@ impl CommandContext {
             async move {
                 let roots =
                     roots.ok_or_else(|| Error::new(FAILED, "this node has no home folder"))?;
+                let result = blocking(move || work(&roots, input)).await?;
+                Ok(AtNode { result, node })
+            }
+        })
+        .with_error_status(failure_status)
+    }
+
+    /// As [`Self::command`], for a command on the path `named` gives:
+    /// refused to a chat where Files would not serve it
+    /// ([`served_to_this_call`]).
+    fn on_path<C, O>(
+        &self,
+        effect: Effect,
+        named: fn(&C) -> &String,
+        work: fn(&Roots, C) -> Result<O, Error>,
+    ) -> Command
+    where
+        C: TypedCommand<Output = AtNode<O>> + JsonSchema + Send + 'static,
+        O: Serialize + JsonSchema + Send + 'static,
+    {
+        let (roots, node, files) = (self.roots.clone(), self.node.clone(), self.files.clone());
+        Command::for_request(effect, move |input: C| {
+            let (roots, node, files) = (roots.clone(), node.clone(), files.clone());
+            async move {
+                let roots =
+                    roots.ok_or_else(|| Error::new(FAILED, "this node has no home folder"))?;
+                served_to_this_call(&files, &roots, named(&input)).await?;
                 let result = blocking(move || work(&roots, input)).await?;
                 Ok(AtNode { result, node })
             }

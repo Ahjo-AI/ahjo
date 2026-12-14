@@ -83,9 +83,6 @@ pub fn list(
                 continue;
             };
             let path = entry.path();
-            if roots.withheld_from_caller(&path) {
-                continue;
-            }
             if kind.is_dir() {
                 if !super::find::skipped(&name) && !mounts.contains(&path) {
                     pending.push((path, None));

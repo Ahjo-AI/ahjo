@@ -97,10 +97,6 @@ pub fn read(roots: &Roots, requested: &str) -> Result<RepoStatus, FilesError> {
             .into_owned()
     };
     for (state, relative, renamed_from) in entries(complete) {
-        // A chat is not told what changed among the files withheld from it.
-        if roots.withheld_from_caller(Path::new(&absolute(relative))) {
-            continue;
-        }
         if result.files.len() == MOST {
             result.truncated = true;
             break;

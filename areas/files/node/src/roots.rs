@@ -47,9 +47,10 @@ pub struct Roots {
     /// Folders under a root that are never served.
     withheld: Vec<PathBuf>,
     /// Paths a call through the connectors' door never reaches, and those
-    /// inside them it reaches all the same ([`Roots::from_connectors`]).
-    from_connectors: Vec<PathBuf>,
-    to_connectors: Vec<PathBuf>,
+    /// inside them it reaches all the same
+    /// ([`Roots::withholding_from_connectors`]).
+    withheld_from_connectors: Vec<PathBuf>,
+    served_to_connectors: Vec<PathBuf>,
     /// The home folder, which a path written from `~` starts at.
     home: Option<PathBuf>,
     /// Where WSL mounts the Windows drives, which a drive path (`E:\\x`)
@@ -128,8 +129,8 @@ impl Roots {
             roots,
             scratch: Vec::new(),
             withheld: Vec::new(),
-            from_connectors: Vec::new(),
-            to_connectors: Vec::new(),
+            withheld_from_connectors: Vec::new(),
+            served_to_connectors: Vec::new(),
             home,
             drives: DRIVES.into(),
         })
@@ -166,33 +167,83 @@ impl Roots {
         self
     }
 
-    /// Withholds `paths` from calls through the connectors' door (a chat's),
-    /// except what lies in `except`: a file or folder there is served to
-    /// them all the same, though nothing above it is. This machine's own
+    /// Withholds `withheld` (files or folders) from calls through the
+    /// connectors' door, a chat's, except each path in `served`: that one
+    /// is served to them all the same, by its own path. This machine's own
     /// callers (the app, the command line, its agents) reach both as ever.
-    pub fn from_connectors(mut self, paths: Vec<PathBuf>, except: Vec<PathBuf>) -> Roots {
-        self.from_connectors = paths;
-        self.to_connectors = except;
-        self
+    /// A served path must lie inside a withheld one; one at or above it, or
+    /// outside every one, is a mistake in the config.
+    pub fn withholding_from_connectors(
+        mut self,
+        withheld: Vec<PathBuf>,
+        served: Vec<PathBuf>,
+    ) -> Result<Roots, String> {
+        if let Some(stray) = served.iter().find(|s| {
+            !withheld
+                .iter()
+                .any(|w| s.starts_with(w) && s.as_path() != w.as_path())
+        }) {
+            return Err(format!(
+                "served_to_connectors {} is not inside a path withheld_from_connectors",
+                stray.display()
+            ));
+        }
+        self.withheld_from_connectors = withheld;
+        self.served_to_connectors = served;
+        Ok(self)
     }
 
     /// Whether `path` is withheld from the current call: one through the
     /// connectors' door, at or under a path withheld from connectors and
-    /// at or under none of their exceptions. Each is taken as written and
-    /// with its links resolved, so a link to it, or a folder made later,
-    /// is held the same.
-    pub fn withheld_from_caller(&self, path: &Path) -> bool {
-        if self.from_connectors.is_empty() || !ahjo_node_kit::mcp::connector() {
+    /// not served to them. A withheld path is matched as written and with
+    /// its links resolved, so a link into it, or one made later, is held
+    /// the same; a served one only by its own path (the folders above it
+    /// resolved), so what it links to is judged by where it leads.
+    pub fn withheld_from_connectors(&self, path: &Path) -> bool {
+        if self.withheld_from_connectors.is_empty() || !ahjo_node_kit::mcp::through_connectors() {
             return false;
         }
-        let held = |p: &Path| {
-            let at = |listed: &PathBuf| {
-                p.starts_with(listed) || listed.canonicalize().is_ok_and(|real| p.starts_with(real))
-            };
-            self.from_connectors.iter().any(at) && !self.to_connectors.iter().any(at)
-        };
-        // A link at an exception that leads to a withheld file is held.
-        held(path) || path.canonicalize().is_ok_and(|real| held(&real))
+        self.withholds(path) || path.canonicalize().is_ok_and(|real| self.withholds(&real))
+    }
+
+    fn withholds(&self, path: &Path) -> bool {
+        let withheld = self.withheld_from_connectors.iter().any(|listed| {
+            path.starts_with(listed)
+                || listed
+                    .canonicalize()
+                    .is_ok_and(|real| path.starts_with(real))
+        });
+        withheld
+            && !self.served_to_connectors.iter().any(|listed| {
+                path.starts_with(listed)
+                    || own_path(listed).is_some_and(|own| path.starts_with(own))
+            })
+    }
+
+    /// Whether moving or deleting `path` would move or delete something
+    /// withheld from the current call along with it: true for a chat's
+    /// call on a folder at or above a withheld path.
+    pub fn holds_withheld_from_connectors(&self, path: &Path) -> bool {
+        if self.withheld_from_connectors.is_empty() || !ahjo_node_kit::mcp::through_connectors() {
+            return false;
+        }
+        let real = path.canonicalize().ok();
+        self.withheld_from_connectors.iter().any(|listed| {
+            listed.starts_with(path)
+                || real.as_ref().is_some_and(|real| {
+                    listed.starts_with(real)
+                        || listed
+                            .canonicalize()
+                            .is_ok_and(|listed| listed.starts_with(real))
+                })
+        })
+    }
+
+    /// The paths withheld from connectors that are not there now.
+    pub fn withheld_from_connectors_missing(&self) -> impl Iterator<Item = &Path> {
+        (self.withheld_from_connectors.iter())
+            .filter(|p| fs::symlink_metadata(p).is_err())
+            .map(PathBuf::as_path)
     }
 
     /// The scratch folders standing now, with every link above them
@@ -431,7 +482,7 @@ impl Roots {
             || self.scratch().any(|folder| canonical.starts_with(folder));
         // A withheld folder made later, or through a link, is withheld too.
         served
-            && !self.withheld_from_caller(canonical)
+            && !self.withheld_from_connectors(canonical)
             && !self.withheld.iter().any(|folder| {
                 canonical.starts_with(folder)
                     || folder
@@ -557,6 +608,12 @@ fn real_path(_: &fs::File) -> io::Result<PathBuf> {
 /// How a root reads: its path without Windows' verbatim prefix, which
 /// canonicalising adds (`\\?\C:\work` reads `C:\work`, `\\?\UNC\host\share`
 /// reads `\\host\share`). Only the name changes; the path stays verbatim.
+/// `path` with the folders above it resolved but not itself: where it
+/// stands, not where it leads.
+fn own_path(path: &Path) -> Option<PathBuf> {
+    Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
+}
+
 fn label(path: &str) -> String {
     if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{share}")
@@ -639,6 +696,31 @@ mod tests {
 
     /// A Windows drive path, as Perttu and a chat write it, names the drive
     /// where WSL mounts it, and is held to the roots as any other.
+    /// A path served to connectors is one inside a withheld one; any other
+    /// is a mistake in the config, refused rather than serving more.
+    #[test]
+    fn a_path_served_to_connectors_lies_inside_a_withheld_one() {
+        let scratch = Scratch::new();
+        let root = scratch.dir("root");
+        let withheld = root.join("keys");
+        let roots = || Roots::new(std::slice::from_ref(&root), None).unwrap();
+        for served in [root.clone(), withheld.clone(), root.join("other/a.env")] {
+            assert!(
+                (roots())
+                    .withholding_from_connectors(vec![withheld.clone()], vec![served.clone()])
+                    .is_err(),
+                "{}",
+                served.display()
+            );
+        }
+        let inside = vec![withheld.join("handy.env")];
+        assert!(
+            (roots())
+                .withholding_from_connectors(vec![withheld], inside)
+                .is_ok()
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_windows_drive_path_reads_as_its_wsl_path() {

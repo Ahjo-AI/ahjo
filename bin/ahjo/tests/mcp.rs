@@ -625,15 +625,16 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
     assert_eq!(failed["code"], "unreachable", "{failed}");
 }
 
-/// `[files] withheld_from_connectors` holds a folder back from chats alone
-/// (ahjo-insq): through the connectors' door a chat cannot read, list,
-/// find, write or delete what is in it, through a link either, and is not
-/// told it changed; the one file named in `served_to_connectors` it reads.
-/// The same calls on the node's own door, as this machine's agents make
-/// them, reach it all. The files here hold no key, and the test looks only
-/// at names and error codes.
+/// `[files] withheld_from_connectors` holds files and folders back from
+/// chats alone (ahjo-insq): through the connectors' door a chat cannot
+/// read, list, find, write, move or delete what is in them, through a link
+/// or the harness either, and is not told they changed; a path named in
+/// `served_to_connectors` it reads, unless it leads back into them. The
+/// same calls on the node's own door, as this machine's agents make them,
+/// reach it all. The files here hold no key, and the test looks only at
+/// names and error codes.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_folder_withheld_from_connectors_is_hidden_from_chats_alone() {
+async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     // The door's port: one free now, as tests pick their own.
     let door = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -643,25 +644,47 @@ async fn a_folder_withheld_from_connectors_is_hidden_from_chats_alone() {
         return;
     };
     let dir = tmux.dir().to_path_buf();
+    let tavern = dir.join("tavern");
     // Not a dot-folder, as the real one is, so every walk enters it.
-    let secrets = dir.join("tavern/secrets");
+    let secrets = tavern.join("secrets");
     std::fs::create_dir_all(&secrets).unwrap();
-    std::fs::write(secrets.join("voice.env"), "placeholder\n").unwrap();
-    std::fs::write(secrets.join("handy.env"), "placeholder\n").unwrap();
+    let placeholder = |p: &std::path::Path| std::fs::write(p, "placeholder\n").unwrap();
+    placeholder(&secrets.join("voice.env"));
+    placeholder(&secrets.join("handy.env"));
+    placeholder(&secrets.join("old.env"));
+    placeholder(&dir.join("creds.json"));
     std::fs::write(secrets.join("badge.png"), b"\x89PNG\r\n\x1a\n").unwrap();
-    std::fs::write(dir.join("tavern/notes.md"), "open\n").unwrap();
-    std::os::unix::fs::symlink(&secrets, dir.join("keys")).unwrap();
-    std::os::unix::fs::symlink(secrets.join("voice.env"), dir.join("voice.env")).unwrap();
+    std::fs::write(tavern.join("notes.md"), "open\n").unwrap();
+    use std::os::unix::fs::symlink as link;
+    link(&secrets, dir.join("keys")).unwrap();
+    link(secrets.join("voice.env"), dir.join("voice.env")).unwrap();
+    // Served, but it leads back to a withheld file.
+    link(secrets.join("voice.env"), secrets.join("alias.env")).unwrap();
+    // Git's account of the tavern: a file renamed out of the folder.
+    let git = |args: &[&str]| {
+        let done = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+            .arg(&tavern)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "secrets/old.env"]);
+    git(&["commit", "-qm", "old"]);
+    git(&["mv", "secrets/old.env", "moved.env"]);
     let more = format!(
-        "withheld_from_connectors = [{:?}]\nserved_to_connectors = [{:?}]\n\
+        "withheld_from_connectors = [{:?}, {:?}]\nserved_to_connectors = [{:?}, {:?}]\n\
          [node]\nconnectors = {{ listen = \"{door}\" }}\n",
         secrets,
+        dir.join("creds.json"),
         secrets.join("handy.env"),
+        secrets.join("alias.env"),
     );
     let (_tmux, node) = node_on(tmux, &more);
     let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
     let voice = path(&secrets.join("voice.env"));
-    let handy = path(&secrets.join("handy.env"));
     let code = |result: &Value| {
         error_of(result)["code"]
             .as_str()
@@ -678,6 +701,12 @@ async fn a_folder_withheld_from_connectors_is_hidden_from_chats_alone() {
             })
             .unwrap_or_default()
     };
+    let relay = |command: &str, arguments: Value| {
+        (
+            "swarm_read",
+            json!({ "command": command, "arguments": arguments }),
+        )
+    };
 
     // The node's own door: this machine reaches it all.
     let own = node.address;
@@ -690,25 +719,47 @@ async fn a_folder_withheld_from_connectors_is_hidden_from_chats_alone() {
     .await;
     assert_eq!(
         names(&read),
-        ["badge.png", "handy.env", "voice.env"],
+        ["alias.env", "badge.png", "handy.env", "voice.env"],
         "{read}"
     );
-    let stat = call(
-        own,
-        "/mcp/chatgpt",
-        "swarm_read",
-        json!({ "command": "file_stat", "arguments": { "paths": [voice] } }),
-    )
-    .await;
-    assert_eq!(stat["isError"], false, "{stat}");
+    for (tool, args) in [
+        relay("file_stat", json!({ "paths": [voice] })),
+        relay("harness_read", json!({ "path": voice })),
+        (
+            "file_read",
+            json!({ "path": path(&dir.join("creds.json")) }),
+        ),
+    ] {
+        let served = call(own, "/mcp/chatgpt", tool, args.clone()).await;
+        assert_eq!(served["isError"], false, "own door {args}: {served}");
+    }
 
-    // Through the door, the folder and every way into it are refused.
+    // Through the door, what is withheld and every way into it are
+    // refused: by a link, through the harness, a served name that leads
+    // back in, a single file, and a move or delete of a folder above it.
     for (tool, args) in [
         ("file_read", json!({ "path": voice })),
         ("file_read", json!({ "path": path(&dir.join("voice.env")) })),
         (
             "file_read",
             json!({ "path": path(&dir.join("keys/voice.env")) }),
+        ),
+        (
+            "file_read",
+            json!({ "path": path(&secrets.join("alias.env")) }),
+        ),
+        (
+            "file_read",
+            json!({ "path": path(&dir.join("creds.json")) }),
+        ),
+        relay("harness_read", json!({ "path": voice })),
+        relay(
+            "harness_read",
+            json!({ "path": path(&dir.join("keys/voice.env")) }),
+        ),
+        relay(
+            "harness_read",
+            json!({ "path": path(&dir.join("creds.json")) }),
         ),
         ("file_list", json!({ "path": path(&secrets) })),
         ("file_list", json!({ "path": path(&dir.join("keys")) })),
@@ -717,84 +768,98 @@ async fn a_folder_withheld_from_connectors_is_hidden_from_chats_alone() {
             json!({ "path": path(&secrets.join("new.env")), "text": "x" }),
         ),
         ("file_delete", json!({ "path": voice })),
+        (
+            "file_move",
+            json!({ "path": path(&tavern), "to": path(&dir.join("tavern2")) }),
+        ),
+        (
+            "file_move",
+            json!({ "path": path(&dir.join("keys")), "to": path(&dir.join("k2")) }),
+        ),
+        ("file_delete", json!({ "path": path(&tavern) })),
     ] {
         let refused = call(door, "/mcp/chatgpt", tool, args.clone()).await;
         assert_eq!(code(&refused), "outside_roots", "{tool} {args}: {refused}");
     }
     assert!(secrets.join("voice.env").exists(), "the delete was refused");
     assert!(!secrets.join("new.env").exists(), "the write was refused");
+    assert!(tavern.join("notes.md").exists(), "the move was refused");
 
-    // Its exception is served, by its own path and no other.
-    let served = call(door, "/mcp/chatgpt", "file_read", json!({ "path": handy })).await;
-    assert_eq!(served["isError"], false, "{served}");
-
-    // Nothing above shows it: not the listing, not a find, not what
-    // changed, not git's account of the folder.
-    let listing = call(
-        door,
-        "/mcp/chatgpt",
-        "file_list",
-        json!({ "path": path(&dir) }),
-    )
-    .await;
-    let shown = names(&listing);
-    assert!(shown.contains(&"tavern".to_owned()), "{listing}");
-    assert!(
-        !shown.contains(&"keys".to_owned()) && !shown.contains(&"voice.env".to_owned()),
-        "links into the folder: {listing}"
-    );
-    for query in ["voice", "env"] {
-        let found = call(
-            door,
-            "/mcp/chatgpt",
-            "file_search_paths",
-            json!({ "query": query }),
-        )
-        .await;
-        assert!(
-            !found.to_string().contains("voice.env"),
-            "find {query}: {found}"
-        );
+    // A served file is read by its own path, and the harness reads what
+    // Files serves.
+    for (tool, args) in [
+        (
+            "file_read",
+            json!({ "path": path(&secrets.join("handy.env")) }),
+        ),
+        relay(
+            "harness_read",
+            json!({ "path": path(&tavern.join("notes.md")) }),
+        ),
+    ] {
+        let served = call(door, "/mcp/chatgpt", tool, args.clone()).await;
+        assert_eq!(served["isError"], false, "{args}: {served}");
     }
-    let text = call(
-        door,
-        "/mcp/chatgpt",
-        "file_search",
-        json!({ "query": "placeholder", "path": path(&dir) }),
-    )
-    .await;
-    assert!(
-        !text.to_string().contains("voice.env"),
-        "text search: {text}"
-    );
-    let recent = call(
+
+    // No listing shows what is withheld: a folder's, a find's, an images
+    // list's, what changed, or git's account of the tavern.
+    let listed = |path: &std::path::Path| {
+        let path = path.to_string_lossy().into_owned();
+        async move { names(&call(door, "/mcp/chatgpt", "file_list", json!({ "path": path })).await) }
+    };
+    let top = listed(&dir).await;
+    assert!(top.contains(&"tavern".to_owned()), "{top:?}");
+    for hidden in ["keys", "voice.env", "creds.json"] {
+        assert!(!top.contains(&hidden.to_owned()), "{hidden} in {top:?}");
+    }
+    assert_eq!(listed(&tavern).await, [".git", "moved.env", "notes.md"]);
+    let shown = |result: &Value| {
+        let text = result.to_string();
+        // Only names the test gave: no file's contents are printed. The
+        // served handy.env may show; it is served.
+        for withheld in ["voice.env", "creds.json", "old.env", "badge.png"] {
+            assert!(!text.contains(withheld), "{withheld} shown");
+        }
+        assert_eq!(result["isError"], false, "a refusal is not a listing");
+    };
+    for (tool, args) in [
+        ("file_search_paths", json!({ "query": "env" })),
+        ("file_search_paths", json!({ "query": "creds" })),
+        (
+            "file_search_paths",
+            json!({ "query": "voice", "under": path(&dir) }),
+        ),
+        (
+            "file_search_paths",
+            json!({ "query": "env", "under": path(&tavern) }),
+        ),
+        (
+            "file_search",
+            json!({ "query": "placeholder", "path": path(&dir) }),
+        ),
+        ("file_list_images", json!({ "folder": path(&dir) })),
+        relay("file_list_recent", json!({})),
+        relay("file_list_changes", json!({ "path": path(&tavern) })),
+    ] {
+        let result = call(door, "/mcp/chatgpt", tool, args.clone()).await;
+        eprintln!("checked {tool} {args}");
+        shown(&result);
+    }
+    // Git's rename is still shown, without where it came from.
+    let changes = call(
         door,
         "/mcp/chatgpt",
         "swarm_read",
-        json!({ "command": "file_list_recent", "arguments": {} }),
+        json!({ "command": "file_list_changes", "arguments": { "path": path(&tavern) } }),
     )
     .await;
-    assert!(
-        !recent.to_string().contains(".secrets") && !recent.to_string().contains("voice"),
-        "recent: {recent}"
-    );
-    let tavern = call(
-        door,
-        "/mcp/chatgpt",
-        "file_list",
-        json!({ "path": path(&dir.join("tavern")) }),
-    )
-    .await;
-    assert_eq!(names(&tavern), ["notes.md"], "the folder itself: {tavern}");
-    let images = call(
-        door,
-        "/mcp/chatgpt",
-        "file_list_images",
-        json!({ "folder": path(&dir) }),
-    )
-    .await;
-    assert_eq!(images["isError"], false, "{images}");
-    assert!(!images.to_string().contains("badge"), "images: {images}");
+    let files = changes["structuredContent"]["files"].as_array().unwrap();
+    let moved = files
+        .iter()
+        .find(|f| f["path"].as_str().unwrap().ends_with("moved.env"))
+        .expect("the rename is shown");
+    assert_eq!(moved["state"], "R", "{changes}");
+    assert_eq!(moved["renamed_from"], Value::Null, "{changes}");
     let stat = call(
         door,
         "/mcp/chatgpt",
