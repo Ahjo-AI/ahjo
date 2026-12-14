@@ -141,6 +141,8 @@ pub struct PendingAnswer {
     changed: bool,
     payload: serde_json::Value,
     next: Option<Key>,
+    /// Dropped, not answered: no answer goes, and no session is told.
+    dropping: bool,
 }
 
 /// Which asks the list on the left shows: those waiting on him, or those
@@ -1988,20 +1990,62 @@ impl DeskApp {
             marks,
             payload,
             next,
+            dropping: false,
         };
         if verdict != Verdict::Elsewhere {
             return self.post(answer, cx);
         }
+        let words = format!("Answered elsewhere · {}", answer.title);
+        self.wait_out(answer, words, cx);
+    }
+
+    /// Drops the ask in front, unanswered: it leaves his list and nobody
+    /// is told; its lead ends it later (ahjo-q1zg). His words, if he wrote
+    /// any, go with it. It waits out an undo, as Answered elsewhere does.
+    pub fn drop_ask(&mut self, cx: &mut Context<Self>) {
+        if self.sending || self.read_only() {
+            return;
+        }
+        if let Some(waiting) = self.pending_answer.take() {
+            self.unsay_pending(cx);
+            self.post(waiting, cx);
+        }
+        let Some(key) = self.current.clone() else {
+            return;
+        };
+        let Some(ask) = self.ask(&key).cloned() else {
+            return;
+        };
+        let queue = self.queue();
+        let next = queue
+            .iter()
+            .position(|k| *k == key)
+            .and_then(|i| queue.get(i + 1).or_else(|| queue.get(i.wrapping_sub(1))))
+            .cloned();
+        let answer = PendingAnswer {
+            changed: false,
+            key,
+            title: ask.title.clone(),
+            revision: ask.revision,
+            marks: vec![],
+            payload: serde_json::Value::String(self.draft().words.trim().to_string()),
+            next,
+            dropping: true,
+        };
+        let words = format!("Dropped · {}", answer.title);
+        self.wait_out(answer, words, cx);
+    }
+
+    /// Holds `answer` back for a moment, saying `words` with an Undo, and
+    /// opens the next ask; then it goes.
+    fn wait_out(&mut self, answer: PendingAnswer, words: String, cx: &mut Context<Self>) {
         self.undo_gen += 1;
         let generation = self.undo_gen;
         let next = answer.next.clone();
         let me = cx.weak_entity();
-        let waiting = Status::new(format!("Answered elsewhere · {}", answer.title)).action(
-            "Undo",
-            move |_, cx| {
-                let _ = me.update(cx, |app, cx| app.undo_answer(cx));
-            },
-        );
+        let waiting = Status::new(words).action("Undo", move |_, cx| {
+            let _ = me.update(cx, |app, cx| app.undo_answer(cx));
+        });
         self.pending_said = Some(waiting.at);
         self.frame.update(cx, |f, cx| f.report(waiting, cx));
         self.pending_answer = Some(answer);
@@ -2049,12 +2093,17 @@ impl DeskApp {
             changed,
             payload,
             next,
+            dropping,
         } = answer;
         self.sending = true;
         let base = self.desks[key.0].place.url.clone();
         cx.spawn(async move |this, cx| {
             let id = key.1.clone();
             let sent = desk::off(async move {
+                if dropping {
+                    let words = payload.as_str().unwrap_or_default().to_string();
+                    return desk::drop_ask(base, id, words).await;
+                }
                 if changed {
                     desk::save_marks(base.clone(), id.clone(), &marks, revision).await?;
                 }
@@ -2071,14 +2120,20 @@ impl DeskApp {
                         let url = &app.desks[key.0].place.url;
                         app.drafts.retain(|k, _| !(&k.0 == url && k.1 == key.1));
                         app.drafts_changed = true;
-                        app.toast(format!("Sent · {title}"), cx);
-                        if let Some(a) = app.ask(&key).cloned() {
-                            app.tell(key.0, &a, cx);
+                        // A dropped ask wakes nobody: no note to its session.
+                        if dropping {
+                            app.toast(format!("Dropped · {title}"), cx);
+                        } else {
+                            app.toast(format!("Sent · {title}"), cx);
+                            if let Some(a) = app.ask(&key).cloned() {
+                                app.tell(key.0, &a, cx);
+                            }
                         }
                         if app.current.as_ref() == Some(&key) {
                             app.open(next.filter(|n| app.ask(n).is_some_and(|a| a.is_open())), cx);
                         }
                     }
+                    Err(e) if dropping => app.fail(format!("Not dropped: {}", e.message), cx),
                     Err(e) => app.fail(format!("Not sent: {}", e.message), cx),
                 }
             });

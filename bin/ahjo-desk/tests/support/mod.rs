@@ -176,6 +176,14 @@ fn route(method: &str, path: &str, body: &[u8], state: &Mutex<State>) -> (&'stat
                     });
                     ask["status"] = json!("answered");
                 }
+                // As desk-whq: dropped, unanswered, his words kept.
+                "drop" => {
+                    ask["status"] = json!("dropped");
+                    ask["dropped"] = json!({
+                        "at": "2026-12-14T10:00:00+00:00",
+                        "comment": payload["comment"].as_str().unwrap_or(""),
+                    });
+                }
                 // The desk keeps the tie by name (desk-enl).
                 "session" => ask["session"] = payload["session"].clone(),
                 _ => return ("400 Bad Request", json!({"error": "Unknown action"})),

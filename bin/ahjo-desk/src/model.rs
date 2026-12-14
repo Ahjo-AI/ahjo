@@ -79,6 +79,15 @@ pub struct GrillAnswer {
     pub rec: bool,
 }
 
+/// An ask he dropped unanswered: when, and his words, if any. Nobody is
+/// told; its lead ends it later (`desk list --dropped`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Dropped {
+    pub at: String,
+    pub comment: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Answer {
@@ -265,6 +274,8 @@ pub struct Ask {
     /// A hands job's check: running, or how it came out.
     pub check: Option<Check>,
     pub answer: Option<Answer>,
+    /// Set when he dropped it (status `dropped`).
+    pub dropped: Option<Dropped>,
     pub comments: Vec<Comment>,
     pub marks: Vec<Mark>,
     /// The asker's replies to his marks of the round before.

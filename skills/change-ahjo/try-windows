@@ -451,7 +451,7 @@ class Desk(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("content-length") or 0))
         path = self.path.split("?")[0]
-        # Marks, answers and ties are kept for the run, as the desk keeps them.
+        # Marks, answers, drops and ties are kept for the run, as the desk keeps them.
         for a in asks:
             sent = json.loads(body or b"{}")
             if path == f"/api/asks/{a['id']}/marks":
@@ -460,13 +460,16 @@ class Desk(BaseHTTPRequestHandler):
                 a["answer"] = {"verdict": sent.get("verdict", ""), "options": sent.get("options", []),
                                "comment": sent.get("comment", ""), "at": at}
                 a["status"] = "answered"
+            elif path == f"/api/asks/{a['id']}/drop":
+                a["dropped"] = {"at": at, "comment": sent.get("comment", "")}
+                a["status"] = "dropped"
             elif path == f"/api/asks/{a['id']}/session":
                 a["session"] = sent.get("session", "")
             else:
                 continue
             a["revision"] += 1
             return self.reply(200, a)
-        self.reply(503, {"error": "This is try-windows' fake desk; it keeps marks, answers and ties"})
+        self.reply(503, {"error": "This is try-windows' fake desk; it keeps marks, answers, drops and ties"})
 class Server(ThreadingHTTPServer):
     def handle_error(self, request, address):
         pass  # the Desk stopping mid-request

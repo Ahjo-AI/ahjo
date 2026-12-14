@@ -954,6 +954,26 @@ pub async fn answer(base: String, id: String, payload: serde_json::Value) -> Res
     serde_json::from_slice(&bytes).map_err(|e| unreadable(DESK, "answer", e))
 }
 
+/// Drops an open ask: it leaves his list, with `comment` when he wrote
+/// one. The desk tells no session and writes no Bead comment.
+pub async fn drop_ask(base: String, id: String, comment: String) -> Result<Ask, Error> {
+    let payload = if comment.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::json!({ "comment": comment.trim() })
+    };
+    let bytes = request(
+        DESK,
+        &base,
+        "POST",
+        &format!("/api/asks/{id}/drop"),
+        Some(json(&payload)),
+        Duration::from_secs(15),
+    )
+    .await?;
+    serde_json::from_slice(&bytes).map_err(|e| unreadable(DESK, "drop", e))
+}
+
 /// Follows a desk's `/events` while `live` holds `generation`: each change
 /// it reports calls `changed`. The server ends a stream after a minute;
 /// it is opened again until the generation moves on.

@@ -1099,6 +1099,14 @@ impl DeskApp {
                             app.send(crate::answer::Verdict::Elsewhere, cx)
                         })),
                 )
+                .child(
+                    button(t, "drop", "Drop", Kind::Quiet)
+                        .debug_selector(|| "drop".into())
+                        .tooltip(kit::tip(
+                            "No longer worth answering: this takes it off your list and wakes no agent; its lead ends it later. Your words, if any, go with it, after a moment to undo",
+                        ))
+                        .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.drop_ask(cx))),
+                )
             })
             .child(
                 icon_button(t, "web", Icon::External, false)
@@ -1690,7 +1698,10 @@ fn his_turn(
     pictures: Option<Div>,
 ) -> AnyElement {
     let Some(a) = &round.answer else {
-        return div().into_any_element();
+        return match &round.dropped {
+            Some(d) => dropped_turn(sel, t, d),
+            None => div().into_any_element(),
+        };
     };
     let what = verdict_words(a, round);
     let doc = round.doc.as_ref().map(|d| d.text.as_str());
@@ -1744,6 +1755,33 @@ fn his_turn(
                 .into_iter()
                 .map(|m| div().text_size(px(META)).text_color(t.text2).child(m)),
         )
+        .into_any_element()
+}
+
+/// His turn on an ask he dropped: that he did, when, and his words.
+fn dropped_turn(
+    sel: &std::cell::RefCell<Selectable>,
+    t: &Theme,
+    d: &crate::model::Dropped,
+) -> AnyElement {
+    div()
+        .ml(px(tokens::REPLY_INDENT))
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .p(px(GAP))
+        .rounded(px(tokens::RADIUS))
+        .border_1()
+        .border_color(t.divider)
+        .child(
+            div()
+                .text_size(px(META))
+                .text_color(t.text2)
+                .child(format!("You · Dropped, unanswered · {}", age(&d.at))),
+        )
+        .when(!d.comment.trim().is_empty(), |el| {
+            el.child(prose(t, readable(sel, t, d.comment.trim(), BLOCK), false))
+        })
         .into_any_element()
 }
 
@@ -1953,9 +1991,13 @@ fn verdict_words(a: &model::Answer, round: &Ask) -> String {
 }
 
 /// Where the words go on an ask already answered: that it was sent, and
-/// when.
+/// when; or that he dropped it.
 fn sent_note(t: &Theme, ask: &Ask) -> AnyElement {
-    let when = ask.answer.as_ref().map(|a| age(&a.at)).unwrap_or_default();
+    let note = match (&ask.answer, &ask.dropped) {
+        (Some(a), _) => format!("Sent {} · read only", age(&a.at)),
+        (None, Some(d)) => format!("Dropped {} · read only", age(&d.at)),
+        (None, None) => "Read only".into(),
+    };
     div()
         .flex_none()
         .flex()
@@ -1968,7 +2010,7 @@ fn sent_note(t: &Theme, ask: &Ask) -> AnyElement {
         .text_size(px(META))
         .text_color(t.text2)
         .child(div().size(px(tokens::DOT)).rounded_full().bg(t.done))
-        .child(format!("Sent {when} · read only"))
+        .child(note)
         .into_any_element()
 }
 
