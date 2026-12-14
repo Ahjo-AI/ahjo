@@ -16,6 +16,9 @@
 //! | `series/<day>.jsonl` | one group's counters at one moment ([`GroupSample`]) |
 //! | `machine/<day>.jsonl` | the machine each minute ([`MachineSample`]) |
 //!
+//! `claims.jsonl` in the same folder is not the meter's: heavy and gpu-lock
+//! write there what they were asked and answered ([`crate::claims`]).
+//!
 //! A day is a UTC date, `2026-12-11`. A day that has ended is compressed to
 //! `<day>.jsonl.gz`. Times are Unix milliseconds; sizes are bytes; CPU and
 //! pressure are cumulative microseconds since the counter began, so a

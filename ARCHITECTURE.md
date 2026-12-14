@@ -190,7 +190,8 @@ optional field leaves the number as it is. The relays' upgrade
 Host's records, the machine measurements its meter
 (`areas/host/node/src/meter`) appends while `[host] records` is set, are
 defined in `areas/host/contract/src/record.rs`, with their version and file
-layout.
+layout. `/srv`'s heavy and gpu-lock append what they were asked and answered
+to the same folder, as `areas/host/contract/src/claims.rs` defines it.
 
 ## Errors
 

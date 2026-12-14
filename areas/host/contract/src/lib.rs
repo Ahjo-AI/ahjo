@@ -3,6 +3,7 @@ use ahjo_core::frame::framed;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub mod claims;
 pub mod commands;
 pub mod record;
 
