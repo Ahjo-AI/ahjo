@@ -19,15 +19,24 @@
 //!   `groups.jsonl`. A claim that took a slot alone (a Windows launcher)
 //!   has no unit, and its end is not known.
 //! - A claim with nothing after `asked` or `waited` belongs to an asker
-//!   that went away without a word, at an unknown time. A gpu-lock claim
-//!   granted and never released lost its guardian; its payload's group
+//!   that went away without a word, at an unknown time, or whose last
+//!   line could not be written. The same two hold for a gpu-lock claim
+//!   granted and never released: its payload's group, where there is one,
 //!   says when it ended.
+//! - `granted` says there was room, not that the job ran. heavy's scope can
+//!   still fail to start, and then no group carries the unit; a gpu-lock
+//!   job can be cancelled before its payload starts, and then `released`
+//!   has no `exit`. It has none for an `external` claim either.
 //! - A request turned away before it queues (more than the pool holds, a
 //!   bad option) leaves no line, and neither does a job started inside a
 //!   job that already has room.
+//! - The folder is its owner's alone, so another user's claims are not
+//!   recorded; the meter still measures the memory heavy's pool uses.
 //! - A line that could not be written is gone: the claim's next line
 //!   counts it in `lost`. A heavy group with no claim lost them all. A
-//!   line a full disk cut short does not parse, and an empty line is none.
+//!   line a full disk cut short does not parse, and may take the line
+//!   after it along; an empty line is none. Lines of claims that ran at
+//!   once can be out of order: `at` is the order.
 //!
 //! The record holds the program's name and never its arguments. heavy's
 //! note and gpu-lock's purpose can carry a private prompt, so neither is
@@ -50,6 +59,7 @@ pub struct ClaimLine {
     pub boot_id: String,
     /// The claim's own id, on each of its lines.
     pub claim: String,
+    /// When the tool decided, not when it wrote the line.
     pub at: u64,
     /// Lines of this claim before this one that could not be written.
     pub lost: u32,
