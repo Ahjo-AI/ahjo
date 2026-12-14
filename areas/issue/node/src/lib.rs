@@ -297,11 +297,15 @@ impl Area for WorkArea {
         let report_file = Command::for_request(Effect::Writes, move |args: FileReport| {
             let (work, reports) = (work.clone(), reports.clone());
             async move {
+                // A report with nowhere to go is never read (ADR 0008).
+                let Some(project) = args.project.clone().filter(|p| !p.trim().is_empty()) else {
+                    return Err(Error::new(
+                        ahjo_issue_contract::BAD_REQUEST,
+                        "a report needs a project: name one, as issue_create takes it",
+                    ));
+                };
                 let report = reports.keep(&args)?;
-                match args.project {
-                    Some(project) => file_report(&work, &reports, report, project).await,
-                    None => Ok(report),
-                }
+                file_report(&work, &reports, report, project).await
             }
         });
         let (reports, node) = (self.reports.clone(), self.node.to_string());

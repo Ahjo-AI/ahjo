@@ -151,9 +151,9 @@ pub struct IssueCreated {
 
 /// Keep a report of something seen on screen: the user's words, the pins
 /// and the picture, whole and unchanged in a folder of its own on the node.
-/// With a project it also lands there at once; without one it stays
-/// unsorted until report_move names its project. For the app's screen
-/// capture: an agent that found a bug uses issue_create.
+/// It lands in its project at once, where the project's lead reads it; a
+/// report without a project is refused. For the app's screen capture: an
+/// agent that found a bug uses issue_create.
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FileReport {
@@ -175,7 +175,7 @@ pub struct FileReport {
     /// files on this node.
     #[serde(default)]
     pub crops: Vec<String>,
-    /// The project to file it in now, as issue_create takes it.
+    /// The project to file it in, as issue_create takes it. Required.
     #[serde(default)]
     pub project: Option<String>,
 }
@@ -219,7 +219,8 @@ pub struct ReportsListed {
     pub node: String,
     pub reports: Vec<Report>,
 }
-/// Put an unsorted report into the project it belongs to, where it becomes
+/// Put an unsorted report (one kept before every report needed a project)
+/// into the project it belongs to, where it becomes
 /// an issue that names the report's folder. The folder stays as it was.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

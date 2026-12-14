@@ -258,6 +258,16 @@ async fn cli_lists_shows_and_creates_a_work_item() {
         description.starts_with(text.trim()),
         "the whole text, first"
     );
+
+    // A report with no project is refused, not kept unsorted (ADR 0008).
+    let refused = node
+        .call("report_create", json!({"text": "nowhere to go"}))
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("a report needs a project"),
+        "{refused:#}"
+    );
     node.stop().await;
     std::fs::remove_dir_all(dir).unwrap();
 }

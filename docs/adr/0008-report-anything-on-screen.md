@@ -9,7 +9,8 @@ it has one and its facts (`areas/issue/node/src/reports.rs`), and files it at
 once as an issue in a project's store, where that project's lead reads it.
 The project is the one named in the pinned window's title when exactly one
 is, or the one the user picks; with neither, filing lists the projects first
-(`areas/issue/app/src/report.rs`).
+(`areas/issue/app/src/report.rs`). The node refuses a report with no project,
+so an older app or another caller fails loud instead of leaving it unread.
 
 We chose to keep the key and the capture in Swarm because Swarm is open
 whenever the user works and already has what a report needs: the link to the
