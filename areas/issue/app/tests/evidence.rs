@@ -149,15 +149,15 @@ fn pin(layer: &mut gpui::VisualTestContext) {
 }
 
 /// Picks the first project from the line that says where the report goes,
-/// with the keys: the list opens on Unsorted, Down lights the project and
-/// Enter takes it, which gives the keyboard back to the text.
+/// with the keys: the list opens with it lit and Enter takes it, which
+/// gives the keyboard back to the text.
 fn to_project(layer: &mut gpui::VisualTestContext) {
     let point = layer.debug_bounds("report-goes").unwrap().center();
     layer.simulate_click(point, gpui::Modifiers::none());
     until(layer, "the project list", |cx| {
-        cx.debug_bounds("report-pick-Unsorted").is_some()
+        cx.debug_bounds("report-pick").is_some()
     });
-    layer.simulate_keystrokes("down enter");
+    layer.simulate_keystrokes("enter");
     until(layer, "the list put away", |cx| {
         cx.debug_bounds("report-pick").is_none()
     });
@@ -288,33 +288,36 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
         "the issue names the folder:\n{text}"
     );
 
-    // With no project picked, Enter keeps it unsorted and files no issue.
+    // With no project picked, Enter lists the projects instead of
+    // filing: a report always reaches a project (ADR 0008). Nothing is
+    // kept until one is taken; then Enter files it there.
     cx.simulate_keystrokes("ctrl-shift-f12");
     let mut frozen = layer(cx);
     pin(&mut frozen);
     frozen.simulate_input("Something is off here");
     frozen.simulate_keystrokes("enter");
-    until(cx, "kept unsorted", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.hub()
-                .read(cx)
-                .frame
-                .read(cx)
-                .status
-                .as_ref()
-                .is_some_and(|s| s.text == "Report kept, unsorted")
-        })
+    until(&mut frozen, "the project list", |cx| {
+        cx.debug_bounds("report-pick").is_some()
     });
+    let kept = |folder: &std::path::Path| -> usize {
+        std::fs::read_dir(folder.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| std::fs::read_to_string(e.ok()?.path().join("report.json")).ok())
+            .filter(|facts| facts.contains("Something is off here"))
+            .count()
+    };
+    assert_eq!(kept(folder), 0, "nothing is kept before a project is taken");
+    frozen.simulate_keystrokes("enter");
+    until(&mut frozen, "the list put away", |cx| {
+        cx.debug_bounds("report-pick").is_none()
+    });
+    file_report(cx, &mut frozen, &shell, "");
     gone(cx);
-    let kept: Vec<_> = std::fs::read_dir(folder.parent().unwrap())
-        .unwrap()
-        .filter_map(|e| std::fs::read_to_string(e.ok()?.path().join("report.json")).ok())
-        .filter(|facts| facts.contains("Something is off here"))
-        .collect();
-    assert_eq!(kept.len(), 1, "the unsorted report is kept on the node");
+    assert_eq!(kept(folder), 1, "the report is kept on the node");
     assert!(
-        !running.store.join(".beads/evidence-2").exists(),
-        "an unsorted report files no issue"
+        filed(&running.store, 2)
+            .contains(&format!("Report: {}", folder.parent().unwrap().display())),
+        "and filed in the project"
     );
 
     // Escape gives the window back and files nothing.
@@ -325,7 +328,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     frozen.simulate_keystrokes("escape");
     gone(cx);
     assert!(
-        !running.store.join(".beads/evidence-2").exists(),
+        !running.store.join(".beads/evidence-3").exists(),
         "Escape filed nothing"
     );
 
@@ -350,7 +353,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     pin(&mut frozen);
     to_project(&mut frozen);
     file_report(cx, &mut frozen, &shell, "The label is cut off");
-    let text = filed(&running.store, 2);
+    let text = filed(&running.store, 3);
     assert!(
         text.contains("Pin 1: the spot at 120,200, on Korpi - Google Chrome (chrome.exe)"),
         "the report names the window under the pin:\n{text}"

@@ -3,9 +3,10 @@
 //! the window taken before the report drew, the builds, the page, panel
 //! and open surfaces, and the focused session's last lines, so whoever
 //! takes the issue up needs to ask nothing. The node keeps the report
-//! whole in a folder of its own (`report_create`), and files it in a
-//! project when the user named one; otherwise it stays unsorted and the
-//! user moves on (ADR 0008).
+//! whole in a folder of its own (`report_create`) and files it in a
+//! project at once, so its lead reads it: the one guessed from the pinned
+//! window, or the one the user picks; with none, filing lists the projects
+//! first (ADR 0008).
 use crate::{Issue, tokens::*};
 use ahjo_app_kit::Host;
 use ahjo_app_kit::ask::Ask;
@@ -61,8 +62,7 @@ struct Project {
     error: Option<String>,
 }
 
-/// A row of the project list: a project by its place in the projects, or
-/// `None`, unsorted.
+/// A row of the project list: a project by its place in the projects.
 type Choice = Option<usize>;
 
 pub(crate) struct Report {
@@ -70,7 +70,7 @@ pub(crate) struct Report {
     field: Entity<TextField>,
     sessions: Option<Entity<ahjo_terminals_contract::SessionList>>,
     projects: Vec<Project>,
-    /// The project it is filed in; `None` leaves it unsorted.
+    /// The project it is filed in; none yet while `None`.
     selected: Option<Project>,
     /// The projects are listed, for one to be picked: by name, as on the
     /// Issues page, with the row Enter takes lit.
@@ -81,6 +81,9 @@ pub(crate) struct Report {
     /// The text gets the keyboard back when next drawn: a choice made as
     /// the projects came, where no window was at hand.
     refocus: bool,
+    /// Filing was asked for with no project: the list opens when next
+    /// drawn, where the search can take the keyboard.
+    choose: bool,
     search: Entity<TextField>,
     lit: Highlight<Choice>,
     /// The user picked where it goes: no guess replaces that.
@@ -131,6 +134,7 @@ impl Report {
             pending_projects: 0,
             submitted: false,
             refocus: false,
+            choose: false,
             evidence: None,
             layer: None,
             error: None,
@@ -202,7 +206,7 @@ impl Report {
     }
 
     /// The project list's rows as they stand: those the search names, in
-    /// the Issues page's order, under Unsorted while nothing is typed.
+    /// the Issues page's order.
     fn choices(&self, cx: &App) -> Vec<Choice> {
         let needle = self.search.read(cx).text.trim().to_lowercase();
         let projects: Vec<crate::store::issue::Choosable> = (self.projects.iter())
@@ -213,11 +217,7 @@ impl Report {
             })
             .collect();
         let ranked = crate::store::issue::ranked(&needle, &projects);
-        let unsorted = needle.is_empty().then_some(None);
-        unsorted
-            .into_iter()
-            .chain(ranked.into_iter().map(Some))
-            .collect()
+        ranked.into_iter().map(Some).collect()
     }
 
     /// What the list and the line call `project`: its name, and the node
@@ -237,7 +237,8 @@ impl Report {
         self.choosing = true;
         self.search.update(cx, |f, cx| f.set("", false, cx));
         let at = (self.selected.as_ref()).and_then(|s| self.projects.iter().position(|p| p == s));
-        self.lit.set(Some(at));
+        let first = self.choices(cx).first().copied();
+        self.lit.set(at.map(Some).or(first));
         field::focus(&self.search, window, cx);
         cx.notify();
     }
@@ -423,17 +424,14 @@ impl Report {
         if self.filing {
             return;
         }
-        let project = self.selected.clone();
-        // An unsorted report is kept on the node the app is served by.
-        let Some(node) = project
-            .as_ref()
-            .map(|p| p.node.clone())
-            .or_else(|| self.host.nodes(cx).first().map(|n| n.id.clone()))
-        else {
-            self.error = Some("No node is connected to keep the report.".into());
+        // A report goes to a project, whose lead reads it: with none
+        // chosen, the user chooses first (ADR 0008).
+        let Some(project) = self.selected.clone() else {
+            self.choose = true;
             cx.notify();
             return;
         };
+        let node = project.node.clone();
         let text = self.field.read(cx).text.trim().to_owned();
         let evidence = self.evidence.clone();
         let pins = self.pins(cx);
@@ -490,7 +488,7 @@ impl Report {
                         evidence: attached,
                         picture,
                         crops,
-                        project: project.as_ref().map(|p| p.name.clone()),
+                        project: Some(project.name.clone()),
                     },
                     cx,
                 )
@@ -527,7 +525,7 @@ impl Report {
                                     );
                                 })
                             }
-                            None => Status::new("Report kept, unsorted"),
+                            None => Status::new("Report kept, not filed"),
                         };
                         report.host.report(status, cx);
                     }
@@ -703,6 +701,9 @@ impl Render for Report {
         if std::mem::take(&mut self.refocus) {
             field::focus(&self.field, window, cx);
         }
+        if std::mem::take(&mut self.choose) && !self.choosing {
+            self.start_choosing(window, cx);
+        }
         let t = theme(cx).clone();
         // Where it goes, in one quiet line: a click lists the projects.
         let goes = match (&self.selected, self.filing) {
@@ -714,7 +715,7 @@ impl Render for Report {
                 }
                 None => format!("To {}", self.shown(project)),
             },
-            (None, _) => "Unsorted: no project yet".to_string(),
+            (None, _) => "Choose where it goes".to_string(),
         };
         let projects = self.choosing.then(|| self.project_list(&t, cx));
         // In the shell's card, which draws its frame and close control.
@@ -800,7 +801,7 @@ impl Report {
         for choice in self.choices(cx) {
             let project = choice.and_then(|i| self.projects.get(i));
             let (label, meta, colour) = match project {
-                None => ("Unsorted".to_string(), String::new(), None),
+                None => continue,
                 Some(p) if p.error.is_some() => (self.shown(p), "not read".into(), Some(t.error)),
                 Some(p) => (self.shown(p), p.open.to_string(), None),
             };

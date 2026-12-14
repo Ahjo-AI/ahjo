@@ -187,7 +187,7 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
     let point = cx.debug_bounds("report-goes").unwrap().center();
     cx.simulate_click(point, gpui::Modifiers::none());
     until(cx, "the project list", |cx| {
-        cx.debug_bounds("report-pick-Unsorted").is_some()
+        cx.debug_bounds("report-pick").is_some()
     });
     cx.simulate_keystrokes("escape");
     until(cx, "the list put away", |cx| {
@@ -199,7 +199,7 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
     let point = cx.debug_bounds("report-goes").unwrap().center();
     cx.simulate_click(point, gpui::Modifiers::none());
     until(cx, "the project list", |cx| {
-        cx.debug_bounds("report-pick-Unsorted").is_some()
+        cx.debug_bounds("report-pick").is_some()
     });
     cx.simulate_input("ahjo-report-store");
     cx.simulate_keystrokes("enter");
@@ -308,15 +308,13 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Lists the projects from the line that says where the report goes, picks
-/// row `n` (0 is Unsorted) and gives the keyboard back to the text.
 /// Picks the project `typed` names as the user does: the list, a few
 /// letters, Enter. The keyboard is then back in the report's text.
 fn choose(cx: &mut gpui::VisualTestContext, typed: &str) {
     let point = cx.debug_bounds("report-goes").unwrap().center();
     cx.simulate_click(point, gpui::Modifiers::none());
     until(cx, "the project list", |cx| {
-        cx.debug_bounds("report-pick-Unsorted").is_some()
+        cx.debug_bounds("report-pick").is_some()
     });
     cx.simulate_input(typed);
     cx.simulate_keystrokes("enter");
