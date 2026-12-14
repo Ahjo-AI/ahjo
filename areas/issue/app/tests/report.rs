@@ -67,10 +67,23 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
     let dir = ahjo_testkit::fresh_dir("ahjo-report-store");
     std::fs::create_dir(dir.join(".beads")).unwrap();
     std::fs::write(dir.join(".beads/prefix"), "reporttest").unwrap();
-    let bd = dir.join("fake-bd");
+    let real_bd = dir.join("fake-bd");
+    ahjo_testkit::tmux::write_script(
+        &real_bd,
+        include_str!("../../node/tests/fixtures/work/fake-bd.sh"),
+    );
+    // Beads answers only while the gate stands, so the test can hold the
+    // projects back from the report.
+    let gate = dir.join("gate");
+    std::fs::write(&gate, "").unwrap();
+    let bd = dir.join("gated-bd");
     ahjo_testkit::tmux::write_script(
         &bd,
-        include_str!("../../node/tests/fixtures/work/fake-bd.sh"),
+        format!(
+            "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.02; done\nexec '{}' \"$@\"\n",
+            gate.display(),
+            real_bd.display()
+        ),
     );
     BD.set(bd.display().to_string()).unwrap();
     let gh = dir.join("fake-gh");
@@ -163,6 +176,8 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
         });
         cx.notify();
     });
+    // The projects are held back while the report opens.
+    std::fs::remove_file(&gate).unwrap();
     cx.simulate_keystrokes("ctrl-shift-f12");
     until(cx, "the report box", |cx| {
         cx.debug_bounds("report-goes").is_some()
@@ -179,8 +194,24 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
         cx.debug_bounds("report-pick").is_none()
     });
     assert!(cx.debug_bounds("report-box").is_some(), "the report stays");
-    // It goes nowhere until a project is picked, by typing its name.
-    choose(cx, "ahjo-report-store");
+    // It goes nowhere until a project is picked, by typing its name. Enter
+    // pressed before the projects come takes the project once it comes.
+    let point = cx.debug_bounds("report-goes").unwrap().center();
+    cx.simulate_click(point, gpui::Modifiers::none());
+    until(cx, "the project list", |cx| {
+        cx.debug_bounds("report-pick-Unsorted").is_some()
+    });
+    cx.simulate_input("ahjo-report-store");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("report-pick").is_some(),
+        "Enter waits for the projects"
+    );
+    std::fs::write(&gate, "").unwrap();
+    until(cx, "the list put away", |cx| {
+        cx.debug_bounds("report-pick").is_none()
+    });
     cx.simulate_input("Title");
     cx.simulate_keystrokes("shift-enter");
     cx.simulate_input("Body");

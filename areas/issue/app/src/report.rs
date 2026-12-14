@@ -75,6 +75,12 @@ pub(crate) struct Report {
     /// The projects are listed, for one to be picked: by name, as on the
     /// Issues page, with the row Enter takes lit.
     choosing: bool,
+    /// Enter was pressed on the search before any project matched, while
+    /// some were still coming: the best match takes it when they come.
+    submitted: bool,
+    /// The text gets the keyboard back when next drawn: a choice made as
+    /// the projects came, where no window was at hand.
+    refocus: bool,
     search: Entity<TextField>,
     lit: Highlight<Choice>,
     /// The user picked where it goes: no guess replaces that.
@@ -123,6 +129,8 @@ impl Report {
             picked: false,
             guessed_from: None,
             pending_projects: 0,
+            submitted: false,
+            refocus: false,
             evidence: None,
             layer: None,
             error: None,
@@ -153,6 +161,7 @@ impl Report {
         self.projects.clear();
         self.selected = None;
         self.choosing = false;
+        self.submitted = false;
         self.picked = false;
         self.guessed_from = None;
         let nodes = self.host.nodes(cx);
@@ -183,6 +192,7 @@ impl Report {
                         report.lit.set(choices.first().copied());
                     }
                     report.guess(cx);
+                    report.take_when_they_come(cx);
                     cx.notify();
                 });
             })
@@ -235,31 +245,56 @@ impl Report {
     /// Puts the list away and gives the text the keyboard back.
     fn stop_choosing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.choosing = false;
+        self.submitted = false;
         field::focus(&self.field, window, cx);
         cx.notify();
     }
 
     /// The report goes to `choice`, as the user picked.
     fn take(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick(choice);
+        self.stop_choosing(window, cx);
+    }
+
+    fn pick(&mut self, choice: Choice) {
         self.selected = choice.and_then(|i| self.projects.get(i).cloned());
         self.picked = true;
         self.guessed_from = None;
-        self.stop_choosing(window, cx);
+        self.submitted = false;
+    }
+
+    /// Enter pressed before the projects came takes the best match once
+    /// some match; when the last have come and none does, it lapses.
+    fn take_when_they_come(&mut self, cx: &mut Context<Self>) {
+        if !self.submitted || !self.choosing {
+            return;
+        }
+        match self.choices(cx).first() {
+            Some(&choice) => {
+                self.pick(choice);
+                self.choosing = false;
+                self.refocus = true;
+            }
+            None if self.pending_projects == 0 => self.submitted = false,
+            None => {}
+        }
     }
 
     fn search_event(&mut self, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
         let choices = self.choices(cx);
         match event {
-            FieldEvent::Changed => self.lit.set(choices.first().copied()),
+            FieldEvent::Changed => {
+                self.submitted = false;
+                self.lit.set(choices.first().copied());
+            }
             FieldEvent::Up => self.lit.step(&choices, Step::By(-1)),
             FieldEvent::Down => self.lit.step(&choices, Step::By(1)),
             // Enter takes the lit row, else the best match: the projects
             // may have come after what was typed.
-            FieldEvent::Submit => {
-                if let Some(&choice) = self.lit.lit_in(&choices).or(choices.first()) {
-                    self.take(choice, window, cx);
-                }
-            }
+            FieldEvent::Submit => match self.lit.lit_in(&choices).or(choices.first()) {
+                Some(&choice) => self.take(choice, window, cx),
+                None => self.submitted = self.pending_projects > 0,
+            },
             // Ctrl+Enter files from here too, as from the text.
             FieldEvent::SubmitAlt => self.file(cx),
             _ => return,
@@ -664,7 +699,10 @@ fn evidence_text(evidence: &Evidence, no_picture: Option<&String>) -> String {
 }
 
 impl Render for Report {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.refocus) {
+            field::focus(&self.field, window, cx);
+        }
         let t = theme(cx).clone();
         // Where it goes, in one quiet line: a click lists the projects.
         let goes = match (&self.selected, self.filing) {
