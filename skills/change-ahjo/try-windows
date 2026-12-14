@@ -83,6 +83,9 @@ usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm
             node; nothing is written there)
   --out     where the screenshots go (default
             ~/.cache/ahjo-dev/try-shots/<commit>-<time>)
+  --theme   the apps' theme by its key (night, github-light, ...; Settings
+            lists them), so a change shows in a dark and a light one
+            (default the user's own)
   --versions  the apps carry two made-up versions, v1 the commit before
             and v2 this one, and start as if Update had just restarted them
             from v1: each says Ahjo 2 is in place, with What moved
@@ -92,7 +95,7 @@ logs, the node's log and what eval steps read.
 EOF
 }
 
-commit=origin/main pages=() walk=() apps=() extra=() roots=() relays="" out="" versions=""
+commit=origin/main pages=() walk=() apps=() extra=() roots=() relays="" out="" versions="" theme=""
 while [ $# -gt 0 ]; do
   case $1 in
     --page) pages+=("$2"); shift 2 ;;
@@ -102,6 +105,7 @@ while [ $# -gt 0 ]; do
     --root) roots+=("$2"); shift 2 ;;
     --app) apps+=("$2"); shift 2 ;;
     --out) out=$2; shift 2 ;;
+    --theme) theme=$2; shift 2 ;;
     --versions) versions=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) usage >&2; exit 2 ;;
@@ -470,9 +474,10 @@ fi
 # --- The Windows apps, with scratch settings, off screen ------------------
 cp "$HERE/try-windows.ps1" "$RUN/"
 mkdir -p "$RUN/appdata/Ahjo" "$RUN/localappdata" "$RUN/temp"
-# His theme and size, read and never written, so the shots look as his do.
+# His theme (unless --theme asks for one) and size, read and never
+# written, so the shots look as his do.
 his=/mnt/c/Users/pertt/AppData/Roaming/Ahjo/app.json
-theme=$(jq -r '.theme // empty' "$his" 2>/dev/null || true)
+[ -n "$theme" ] || theme=$(jq -r '.theme // empty' "$his" 2>/dev/null || true)
 size=$(jq -r '.size // empty' "$his" 2>/dev/null || true)
 jq -n --arg node "$node" --arg theme "${theme:-}" --arg size "${size:-}" \
   '{node: $node} + (if $theme != "" then {theme: $theme} else {} end)

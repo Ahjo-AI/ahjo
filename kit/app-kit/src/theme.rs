@@ -415,9 +415,11 @@ pub struct Theme {
     /// A relay's wire that carries work from one card to the next, and
     /// its ports.
     pub wire: Hsla,
-    /// A gate's pass route and port.
+    /// A gate's pass route and port: the done colour, so a pass reads as
+    /// what is done everywhere else (AH7).
     pub pass: Hsla,
-    /// A gate's fail route and port, and the loop back it makes.
+    /// A gate's fail route and port, and the loop back it makes: the
+    /// failed colour (AH7).
     pub fail: Hsla,
     pub term_bg: Hsla,
     pub term_fg: Hsla,
@@ -514,8 +516,6 @@ struct Palette {
     needs: u32,
     chart: u32,
     wire: u32,
-    pass: u32,
-    fail: u32,
     term_bg: u32,
     term_fg: u32,
     /// The terminal's cursor, and its selection with how much shows.
@@ -542,8 +542,6 @@ const NIGHT: Palette = Palette {
     needs: 0xffbf5a,
     chart: 0xaab4c2,
     wire: 0x8a9bb5,
-    pass: 0xb5e550,
-    fail: 0xff5fc8,
     term_bg: 0x080c14,
     term_fg: 0xd8e1ee,
     cursor: 0x6cb6ff,
@@ -571,8 +569,6 @@ const SAGA: Palette = Palette {
     needs: 0x4fc3b5,
     chart: 0xc9c2b4,
     wire: 0xa8997e,
-    pass: 0x6fcf7a,
-    fail: 0xd06a9a,
     term_bg: 0x0e0a07,
     term_fg: 0xe8dcc4,
     cursor: 0xe0a94a,
@@ -600,8 +596,6 @@ const SIGNAL: Palette = Palette {
     needs: 0xff4fa0,
     chart: 0xcfcac0,
     wire: 0x8a867e,
-    pass: 0x3ae0a0,
-    fail: 0xb06bff,
     term_bg: 0x080808,
     term_fg: 0xece8df,
     cursor: 0xffd000,
@@ -756,8 +750,8 @@ impl Theme {
             needs: rgb(p.needs),
             chart: rgb(p.chart),
             wire: rgb(p.wire),
-            pass: rgb(p.pass),
-            fail: rgb(p.fail),
+            pass: rgb(p.done),
+            fail: rgb(p.error),
             term_bg: rgb(p.term_bg),
             term_fg: rgb(p.term_fg),
             cursor: rgb(p.cursor),
@@ -865,8 +859,6 @@ mod tests {
                 ("done", t.done),
                 ("needs you", t.needs),
                 ("chart", t.chart),
-                ("pass", t.pass),
-                ("fail", t.fail),
             ];
             for (i, (a, ca)) in meanings.iter().enumerate() {
                 for (b, cb) in &meanings[i + 1..] {
@@ -878,6 +870,18 @@ mod tests {
                     d.label()
                 );
             }
+        }
+    }
+
+    /// A gate's pass is the green of done and its fail the red of failed,
+    /// in every theme: one green and one red mean the same on the board
+    /// as everywhere else (AH7, ahjo-bpsj).
+    #[test]
+    fn a_pass_is_done_and_a_fail_is_failed_in_every_direction() {
+        for d in Direction::ALL {
+            let t = Theme::new(d);
+            assert_eq!(t.pass, t.done, "{}", d.label());
+            assert_eq!(t.fail, t.error, "{}", d.label());
         }
     }
 

@@ -1,8 +1,8 @@
 //! The ten colour themes people expect, each taken from its published
 //! specification (the 16 terminal colours, the syntax colours and the
 //! interface colours as the theme assigns them) and mapped onto the
-//! app's tokens by meaning: what acts, running, done, needs you, failed,
-//! a gate's pass and fail. Where a theme's own colour does not read at
+//! app's tokens by meaning: what acts, running, done, needs you, failed
+//! (a gate's pass and fail take done and failed). Where a theme's own colour does not read at
 //! WCAG AA on its own grounds (4.5:1 for text, 3:1 for marks), its
 //! lightness is moved until it does and its hue is kept; each palette
 //! says which. The terminal's 16 colours are always as published. Their
@@ -49,8 +49,6 @@ const DRACULA: Palette = Palette {
     needs: 0xffb86c,
     chart: 0xb4bccf,
     wire: 0x6272a4,
-    pass: 0xf1fa8c,
-    fail: 0xff79c6,
     term_bg: 0x282a36,
     term_fg: 0xf8f8f2,
     cursor: 0xf8f8f2,
@@ -82,8 +80,6 @@ const NORD: Palette = Palette {
     needs: 0xebcb8b,
     chart: 0xd8dee9,
     wire: 0x78859e,
-    pass: 0x8fbcbb,
-    fail: 0xd08770,
     term_bg: 0x2e3440,
     term_fg: 0xd8dee9,
     cursor: 0xd8dee9,
@@ -98,7 +94,7 @@ const NORD: Palette = Palette {
 
 /// Gruvbox Dark, medium contrast, by Pavel Pertsev (MIT/X11), from
 /// gruvbox.vim: the bright accents on dark0, the terminal's neutral ones.
-/// Blue acts, purple runs, yellow waits, aqua passes, orange fails a gate.
+/// Blue acts, purple runs, yellow waits.
 /// Lifted to read: failed and keywords (bright red), comments (gray).
 const GRUVBOX_DARK: Palette = Palette {
     bg: 0x282828,
@@ -115,8 +111,6 @@ const GRUVBOX_DARK: Palette = Palette {
     needs: 0xfabd2f,
     chart: 0xbdae93,
     wire: 0x928374,
-    pass: 0x8ec07c,
-    fail: 0xfe8019,
     term_bg: 0x282828,
     term_fg: 0xebdbb2,
     cursor: 0xebdbb2,
@@ -148,8 +142,6 @@ const SOLARIZED_DARK: Palette = Palette {
     needs: 0xc09100,
     chart: 0x839496,
     wire: 0x60787f,
-    pass: 0x2aa198,
-    fail: 0xd33682,
     term_bg: 0x002b36,
     term_fg: 0x839496,
     cursor: 0x839496,
@@ -181,8 +173,6 @@ const SOLARIZED_LIGHT: Palette = Palette {
     needs: 0x846400,
     chart: 0x657b83,
     wire: 0x7c8d8d,
-    pass: 0x289990,
-    fail: 0xd33682,
     term_bg: 0xfdf6e3,
     term_fg: 0x5f747c,
     cursor: 0x657b83,
@@ -196,8 +186,8 @@ const SOLARIZED_LIGHT: Palette = Palette {
 };
 
 /// Catppuccin Mocha, by Catppuccin (MIT), from its palette.json, style
-/// guide and terminal port: Mauve acts, Blue runs, Yellow waits, Teal
-/// passes, Pink fails a gate. It reads as published.
+/// guide and terminal port: Mauve acts, Blue runs, Yellow waits. It reads
+/// as published.
 const CATPPUCCIN_MOCHA: Palette = Palette {
     bg: 0x1e1e2e,
     surface: 0x181825,
@@ -213,8 +203,6 @@ const CATPPUCCIN_MOCHA: Palette = Palette {
     needs: 0xf9e2af,
     chart: 0xbac2de,
     wire: 0x7f849c,
-    pass: 0x94e2d5,
-    fail: 0xf5c2e7,
     term_bg: 0x1e1e2e,
     term_fg: 0xcdd6f4,
     cursor: 0xf5e0dc,
@@ -228,8 +216,8 @@ const CATPPUCCIN_MOCHA: Palette = Palette {
 };
 
 /// Tokyo Night (night), by enkia (MIT), with the values of folke's
-/// tokyonight.nvim (Apache-2.0): Blue acts, Magenta runs, Yellow waits,
-/// Green1 passes, Magenta2 fails a gate. Lifted to read: the comment.
+/// tokyonight.nvim (Apache-2.0): Blue acts, Magenta runs, Yellow waits.
+/// Lifted to read: the comment.
 const TOKYO_NIGHT: Palette = Palette {
     bg: 0x1a1b26,
     surface: 0x16161e,
@@ -245,8 +233,6 @@ const TOKYO_NIGHT: Palette = Palette {
     needs: 0xe0af68,
     chart: 0xa9b1d6,
     wire: 0x5b6591,
-    pass: 0x73daca,
-    fail: 0xff007c,
     term_bg: 0x1a1b26,
     term_fg: 0xc0caf5,
     cursor: 0xc0caf5,
@@ -261,8 +247,7 @@ const TOKYO_NIGHT: Palette = Palette {
 
 /// One Dark, by GitHub's Atom team (MIT), from one-dark-syntax and
 /// one-dark-ui, its terminal colours from Joshua Dick's onedark.vim (MIT).
-/// It has no pink, so a gate's fail is its second red (lighter apart from
-/// the first, which fails). Lifted to read: the comment, a little the red.
+/// Lifted to read: the comment, a little the red.
 const ONE_DARK: Palette = Palette {
     bg: 0x282c34,
     surface: 0x21252b,
@@ -278,8 +263,6 @@ const ONE_DARK: Palette = Palette {
     needs: 0xe5c07b,
     chart: 0x9da5b4,
     wire: 0x6d7584,
-    pass: 0x56b6c2,
-    fail: 0xbf5248,
     term_bg: 0x282c34,
     term_fg: 0xabb2bf,
     cursor: 0x528bff,
@@ -294,9 +277,8 @@ const ONE_DARK: Palette = Palette {
 
 /// Monokai, the classic, by Wimer Hazenberg (monokai.nl, 2006): its colours
 /// from the original TextMate theme, the terminal's from VS Code's built-in
-/// Monokai (MIT), as Hazenberg published none. Its six accents are one short
-/// of the meanings: a gate's fail mixes its pink and its purple. Lifted to
-/// read: the comment, and the pink where it fails or is a keyword.
+/// Monokai (MIT), as Hazenberg published none. Lifted to read: the comment,
+/// and the pink where it fails or is a keyword.
 const MONOKAI: Palette = Palette {
     bg: 0x272822,
     surface: 0x1e1f1c,
@@ -312,8 +294,6 @@ const MONOKAI: Palette = Palette {
     needs: 0xfd971f,
     chart: 0xbdbbaf,
     wire: 0x75715e,
-    pass: 0xe6db74,
-    fail: 0xd353b9,
     term_bg: 0x272822,
     term_fg: 0xf8f8f2,
     cursor: 0xf8f8f0,
@@ -345,8 +325,6 @@ const GITHUB_LIGHT: Palette = Palette {
     needs: 0x936200,
     chart: 0x656d76,
     wire: 0x88919b,
-    pass: 0x1b7c83,
-    fail: 0xbf3989,
     term_bg: 0xf6f8fa,
     term_fg: 0x1f2328,
     cursor: 0x0969da,
