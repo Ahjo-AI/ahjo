@@ -241,27 +241,46 @@ pub const PICTURE_CACHE: usize = 900 << 20;
 /// The least a clip's track narrows to, so it can still be sought.
 pub const TRACK_MIN: f32 = 96.;
 
-/// The share of the window's height his words may take before they
-/// scroll: a short window keeps the question in sight above them.
-pub const WORDS_SHARE: f32 = 0.3;
-
-/// How many lines his words show before they scroll, in a window `tall`
-/// high with reading text of `read`.
-pub fn words_lines(tall: f32, read: f32) -> usize {
-    ((tall * WORDS_SHARE / (read * 1.5)).floor() as usize).clamp(3, WORDS_LINES)
-}
-
-/// The share of the window's height his marks in the answer may take
-/// before they scroll, so however many he sets, the ways to answer under
-/// them stay in reach (ahjo-ised: 39 pins pushed Send off the window).
-pub const MARKS_SHARE: f32 = 0.2;
+/// The share of the window's height his marks and words in the answer
+/// take together before they scroll, unless he dragged the answer's top
+/// edge: a short window keeps the question in sight above them
+/// (ahjo-vqv7: on a laptop at 150% they had half the window).
+pub const ANSWER_SHARE: f32 = 0.35;
+/// The most of the window he may drag them to.
+pub const ANSWER_MOST: f32 = 0.7;
+/// The share of that room his marks take, when there are any (ahjo-ised:
+/// 39 pins pushed Send off the window).
+pub const MARKS_SHARE: f32 = 0.4;
 /// The least the marks in the answer show: two rows.
 pub const MARKS_MIN_H: f32 = 72.;
 
-/// How tall his marks in the answer stand before they scroll, in a window
-/// `tall` high.
-pub fn marks_h(tall: f32) -> f32 {
-    (tall * MARKS_SHARE).clamp(MARKS_MIN_H, MARKS_MAX_H)
+/// The room his marks and words in the answer may take, in a window
+/// `tall` high with reading text of `read`: as he dragged it, else a
+/// share of the window; never under three lines of words.
+pub fn answer_room(tall: f32, dragged: Option<f32>, read: f32) -> f32 {
+    let (least, most) = answer_range(tall, read);
+    dragged.unwrap_or(tall * ANSWER_SHARE).clamp(least, most)
+}
+
+/// How far his marks and words may be dragged: from three lines of words
+/// to the most of the window, or all they can show.
+pub fn answer_range(tall: f32, read: f32) -> (f32, f32) {
+    let line = read * 1.5;
+    let least = 3. * line;
+    let all = MARKS_MAX_H + WORDS_LINES as f32 * line;
+    (least, (tall * ANSWER_MOST).min(all).max(least))
+}
+
+/// How `room` is shared: how tall his marks stand before they scroll
+/// (none without marks) and how many lines his words show.
+pub fn answer_split(room: f32, marks: bool, read: f32) -> (f32, usize) {
+    let marks_h = if marks {
+        (room * MARKS_SHARE).clamp(MARKS_MIN_H, MARKS_MAX_H)
+    } else {
+        0.
+    };
+    let lines = ((room - marks_h) / (read * 1.5)).floor().max(0.) as usize;
+    (marks_h, lines.clamp(3, WORDS_LINES))
 }
 
 /// The list's and the answer's widths in a window `wide`: as he dragged
@@ -529,13 +548,25 @@ mod tests {
     }
 
     #[test]
-    fn a_short_window_keeps_the_question_above_the_words() {
-        // Full HD: the full twelve lines.
-        assert_eq!(words_lines(1080., 15.), WORDS_LINES);
-        // A laptop window at 150%: the words take under a third.
-        let n = words_lines(626., 15.);
-        assert!(n < WORDS_LINES && n as f32 * 15. * 1.5 <= 626. * WORDS_SHARE);
-        // Never fewer than three.
-        assert_eq!(words_lines(200., 15.), 3);
+    fn a_short_window_keeps_the_question_above_the_answer() {
+        let read = 15.;
+        let line = read * 1.5;
+        // Full HD: the full twelve lines of words, or ten beside marks.
+        let room = answer_room(1080., None, read);
+        assert_eq!(answer_split(room, false, read).1, WORDS_LINES);
+        // A laptop window at 150% (1440×897): marks and words together
+        // take about a third, so the question keeps the rest.
+        let tall = 597.;
+        let room = answer_room(tall, None, read);
+        let (marks_h, lines) = answer_split(room, true, read);
+        assert!(marks_h + lines as f32 * line <= tall * ANSWER_SHARE + 1.);
+        assert!(marks_h >= MARKS_MIN_H && lines >= 3);
+        // Dragged down as far as it goes: three lines and two rows of
+        // marks; dragged up, never past the most.
+        let (least, most) = answer_range(tall, read);
+        assert_eq!(answer_room(tall, Some(0.), read), least);
+        assert_eq!(answer_split(least, false, read).1, 3);
+        assert_eq!(answer_room(tall, Some(5000.), read), most);
+        assert!(most <= tall * ANSWER_MOST);
     }
 }

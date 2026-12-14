@@ -392,6 +392,9 @@ pub struct DeskApp {
     pub grading: crate::paper::Grading,
     /// How wide the paper was last drawn.
     pub paper_width: Rc<Cell<f32>>,
+    /// How tall his marks and words in the answer were last drawn, where
+    /// a drag of its top edge starts.
+    pub answer_seen: Rc<Cell<f32>>,
     /// The pen's words on the paper: a rewrite or a note.
     pub pen: Entity<TextField>,
     /// The page view and what the page says to the app.
@@ -616,6 +619,7 @@ impl DeskApp {
             paper: None,
             grading: Default::default(),
             paper_width: Rc::default(),
+            answer_seen: Rc::default(),
             pen,
             page: WebSurface::default(),
             page_said,
@@ -2887,6 +2891,16 @@ impl DeskApp {
             Grip::List => self.config.list_w = width,
             Grip::Talk => self.config.talk_w = width,
         }
+        if keep {
+            self.keep_config(cx);
+        }
+        cx.notify();
+    }
+
+    /// His marks and words in the answer as tall as he dragged them;
+    /// none puts them back at their share of the window.
+    pub fn size_answer(&mut self, tall: Option<f32>, keep: bool, cx: &mut Context<Self>) {
+        self.config.answer_h = tall;
         if keep {
             self.keep_config(cx);
         }

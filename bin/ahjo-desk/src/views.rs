@@ -39,7 +39,7 @@ impl Render for DeskApp {
         // The columns share what the rail leaves.
         let wide = f32::from(window.viewport_size().width) - tokens::RAIL;
         let (_, talk_w) = self.columns(wide);
-        let lines = tokens::words_lines(f32::from(window.viewport_size().height), t.ty.read);
+        let (_, lines) = self.answer_split(window, &t);
         self.words.update(cx, |f, _| f.set_max_lines(lines));
         let shown = self.current_ask().cloned();
         let looked = shown.is_some() && !self.items().is_empty();

@@ -16,7 +16,7 @@ use crate::tokens::{self, GAP_SMALL, META};
 use crate::views::{button, check_block, chip, number};
 use ahjo_app_kit::popup::OpensPopup;
 use ahjo_app_kit::theme::{Theme, alpha, rgb, ty};
-use ahjo_app_kit::widgets::kit::{self, Kind};
+use ahjo_app_kit::widgets::kit::{self, GripEdge, Kind, Phase};
 use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::widgets::select::Selectable;
 use gpui::{
@@ -670,6 +670,25 @@ impl DeskApp {
         // the right, the others beside it, and in a narrow column what
         // does not fit wraps to the line under it, at the right too. The
         // main way never moves.
+        // His marks and words, the part that grows, measured so a drag of
+        // the top edge starts where it stands.
+        let seen = self.answer_seen.clone();
+        let grown = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(GAP_SMALL))
+            .children(self.mark_rows(t, ask, window, cx))
+            .child(words)
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| seen.set(f32::from(bounds.size.height)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            );
+        let grip = self.answer_grip(t, window, cx);
         let foot = div()
             .flex()
             .flex_row_reverse()
@@ -711,10 +730,11 @@ impl DeskApp {
                         t.divider
                     })
                     .bg(t.raised)
-                    .children(self.mark_rows(t, ask, window, cx))
-                    .child(words)
+                    .relative()
+                    .child(grown)
                     .children(pasted.map(|p| p.px(px(tokens::CARD_PAD_X))))
-                    .child(foot),
+                    .child(foot)
+                    .child(grip),
             )
             .into_any_element()
     }
@@ -776,7 +796,7 @@ impl DeskApp {
     /// picture draws it and his words on it. They are written beside the
     /// mark: a click goes there and opens its note.
     ///
-    /// However many there are, they scroll within [`tokens::marks_h`], so
+    /// However many there are, they scroll within [`Self::answer_split`], so
     /// the words and the ways to answer under them stay on the window.
     fn mark_rows(
         &mut self,
@@ -861,13 +881,52 @@ impl DeskApp {
                     ),
             );
         }
-        let tall = f32::from(window.viewport_size().height);
+        let (marks_h, _) = self.answer_split(window, t);
         Some(
-            div().border_b_1().border_color(t.rule()).child(
-                pane::scroll("answer-marks")
-                    .max_h(px(tokens::marks_h(tall)))
-                    .child(rows),
-            ),
+            div()
+                .border_b_1()
+                .border_color(t.rule())
+                .child(pane::scroll("answer-marks").max_h(px(marks_h)).child(rows)),
+        )
+    }
+
+    /// How tall his marks in the answer stand before they scroll, and how
+    /// many lines his words show: the room he dragged the answer's top
+    /// edge to, else a share of the window, the marks taking part of it
+    /// when there are any.
+    pub(crate) fn answer_split(&self, window: &Window, t: &Theme) -> (f32, usize) {
+        let tall = f32::from(window.viewport_size().height);
+        let room = tokens::answer_room(tall, self.config.answer_h, t.ty.read);
+        let marks = self.numbered().iter().any(|(_, m)| !m.on_text());
+        tokens::answer_split(room, marks, t.ty.read)
+    }
+
+    /// The answer's top edge, dragged to make his marks and words taller
+    /// or shorter; a double click puts them back at their share of the
+    /// window.
+    fn answer_grip(
+        &self,
+        t: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Deferred {
+        let tall = f32::from(window.viewport_size().height);
+        let me = cx.entity().downgrade();
+        kit::grip(
+            t,
+            "grip-answer",
+            GripEdge::Top,
+            self.answer_seen.get(),
+            tokens::answer_range(tall, t.ty.read),
+            window,
+            cx,
+            move |h, phase, _, cx| {
+                let _ = me.update(cx, |app, cx| match phase {
+                    Phase::Moving => app.size_answer(Some(h), false, cx),
+                    Phase::Kept => app.size_answer(Some(h), true, cx),
+                    Phase::Reset => app.size_answer(None, true, cx),
+                });
+            },
         )
     }
 }

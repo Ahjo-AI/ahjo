@@ -763,6 +763,9 @@ pub fn second_press(e: &gpui::MouseDownEvent) -> bool {
 pub enum GripEdge {
     Left,
     Right,
+    /// The top edge of what stands at the bottom (an answer under its
+    /// question): dragged up, it grows taller.
+    Top,
 }
 
 /// Where a drag of a grip is: under way, let go (the width to keep), or a
@@ -800,6 +803,10 @@ pub fn grip(
     let held = super::drag::held::<(f32, f32)>(id.clone(), window, cx);
     let is_held = held.is_held(cx);
     let on = std::rc::Rc::new(on);
+    // A side edge sizes a width along x; the top edge a height along y,
+    // and everything below says width for both.
+    let across = edge == GripEdge::Top;
+    let along = move |p: gpui::Point<gpui::Pixels>| f32::from(if across { p.y } else { p.x });
     let width_at = move |from: f32, width: f32, x: f32| {
         let moved = if edge == GripEdge::Right {
             x - from
@@ -811,8 +818,8 @@ pub fn grip(
     let (press, follow) = (held.clone(), held);
     let (on_moving, on_release, on_reset) = (on.clone(), on.clone(), on);
     let line = div()
-        .w(px(size::GRIP))
-        .h_full()
+        .when(!across, |d| d.w(px(size::GRIP)).h_full())
+        .when(across, |d| d.h(px(size::GRIP)).w_full())
         .group_hover("grip", |d| d.bg(t.accent_soft()))
         .when(is_held, |d| d.bg(t.accent_soft()));
     let grip = div()
@@ -820,16 +827,22 @@ pub fn grip(
         .debug_selector(move || name.to_string())
         .group("grip")
         .absolute()
-        .top_0()
-        .bottom_0()
-        .w(px(size::GRIP_HIT))
+        .when(!across, |d| d.top_0().bottom_0().w(px(size::GRIP_HIT)))
+        .when(across, |d| {
+            d.left_0()
+                .right_0()
+                .h(px(size::GRIP_HIT))
+                .top(px(-size::GRIP_HIT / 2.))
+        })
         .when(edge == GripEdge::Left, |d| d.left(px(-size::GRIP_HIT / 2.)))
         .when(edge == GripEdge::Right, |d| {
             d.right(px(-size::GRIP_HIT / 2.))
         })
         .flex()
-        .justify_center()
-        .cursor_col_resize()
+        .when(!across, |d| d.justify_center().cursor_col_resize())
+        .when(across, |d| {
+            d.flex_col().justify_center().cursor_row_resize()
+        })
         .child(line)
         .on_mouse_down(gpui::MouseButton::Left, move |e, window, cx| {
             cx.stop_propagation();
@@ -837,7 +850,7 @@ pub fn grip(
                 on_reset(now, Phase::Reset, window, cx);
                 return;
             }
-            press.start((f32::from(e.position.x), now), e.position, window, cx);
+            press.start((along(e.position), now), e.position, window, cx);
         })
         // The drag and its release are the window's while held, so the
         // pointer may leave the thin edge without a cover over the window;
@@ -850,20 +863,10 @@ pub fn grip(
                     follow.follow(
                         window,
                         move |&mut (from, width), at, window, cx| {
-                            on_moving(
-                                width_at(from, width, f32::from(at.x)),
-                                Phase::Moving,
-                                window,
-                                cx,
-                            )
+                            on_moving(width_at(from, width, along(at)), Phase::Moving, window, cx)
                         },
                         move |(from, width), at, window, cx| {
-                            on_release(
-                                width_at(from, width, f32::from(at.x)),
-                                Phase::Kept,
-                                window,
-                                cx,
-                            )
+                            on_release(width_at(from, width, along(at)), Phase::Kept, window, cx)
                         },
                     );
                 },
