@@ -149,17 +149,18 @@ fn pin(layer: &mut gpui::VisualTestContext) {
 }
 
 /// Picks the first project from the line that says where the report goes,
-/// and gives the keyboard back to the text.
+/// with the keys: the list opens on Unsorted, Down lights the project and
+/// Enter takes it, which gives the keyboard back to the text.
 fn to_project(layer: &mut gpui::VisualTestContext) {
     let point = layer.debug_bounds("report-goes").unwrap().center();
     layer.simulate_click(point, gpui::Modifiers::none());
-    until(layer, "the project's row", |cx| {
-        cx.debug_bounds("report-project-1").is_some()
+    until(layer, "the project list", |cx| {
+        cx.debug_bounds("report-pick-Unsorted").is_some()
     });
-    let point = layer.debug_bounds("report-project-1").unwrap().center();
-    layer.simulate_click(point, gpui::Modifiers::none());
-    let point = layer.debug_bounds("report-field").unwrap().center();
-    layer.simulate_click(point, gpui::Modifiers::none());
+    layer.simulate_keystrokes("down enter");
+    until(layer, "the list put away", |cx| {
+        cx.debug_bounds("report-pick").is_none()
+    });
 }
 
 fn file_report(

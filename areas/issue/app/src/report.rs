@@ -13,13 +13,18 @@ use ahjo_app_kit::capture::Picture;
 use ahjo_app_kit::frame::{Layer, Status};
 use ahjo_app_kit::host::{Request, WindowState};
 use ahjo_app_kit::pin_layer::{self, Mark, PinLayer, PinLayerEvent};
+use ahjo_app_kit::theme::Theme;
 use ahjo_app_kit::theme::{FAMILY, theme};
-use ahjo_app_kit::widgets::field::{FieldEvent, TextField};
+use ahjo_app_kit::widgets::cursor::Step;
+use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
 use ahjo_app_kit::widgets::kit::{self, Kind};
+use ahjo_app_kit::widgets::pane;
+use ahjo_app_kit::widgets::pick::{Highlight, Pick};
 use ahjo_core::NodeId;
 use ahjo_issue_contract::commands::{FileReport, ListIssues};
 use gpui::{
-    App, AppContext, Context, Entity, Focusable, Render, Task, Window, div, prelude::*, px,
+    App, AppContext, Context, Div, Entity, Focusable, FontWeight, Render, Task, Window, div,
+    prelude::*, px,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,8 +51,19 @@ struct Evidence {
 #[derive(Clone, PartialEq, Eq)]
 struct Project {
     node: NodeId,
+    /// As `report_create` takes it: a store's folder, or `owner/name`.
     name: String,
+    /// What the Issues page calls it.
+    label: String,
+    /// How much open work it has.
+    open: usize,
+    /// Why its last read failed.
+    error: Option<String>,
 }
+
+/// A row of the project list: a project by its place in the projects, or
+/// `None`, unsorted.
+type Choice = Option<usize>;
 
 pub(crate) struct Report {
     host: Host,
@@ -56,8 +72,11 @@ pub(crate) struct Report {
     projects: Vec<Project>,
     /// The project it is filed in; `None` leaves it unsorted.
     selected: Option<Project>,
-    /// The projects are listed, for one to be picked.
+    /// The projects are listed, for one to be picked: by name, as on the
+    /// Issues page, with the row Enter takes lit.
     choosing: bool,
+    search: Entity<TextField>,
+    lit: Highlight<Choice>,
     /// The user picked where it goes: no guess replaces that.
     picked: bool,
     /// The title of the window the project was guessed from.
@@ -84,8 +103,17 @@ impl Report {
             },
         )
         .detach();
+        let search = cx.new(|cx| TextField::new(cx, "Find a project"));
+        cx.subscribe_in(
+            &search,
+            window,
+            |report: &mut Self, _, event, window, cx| report.search_event(event, window, cx),
+        )
+        .detach();
         let sessions = host.model::<ahjo_terminals_contract::SessionList>(cx);
         Self {
+            search,
+            lit: Highlight::new(),
             host,
             field,
             sessions,
@@ -136,21 +164,105 @@ impl Report {
                 let _ = this.update(cx, |report, cx| {
                     let parsed = result.ok();
                     if let Some(list) = parsed {
-                        report
-                            .projects
-                            .extend(list.projects.into_iter().map(|p| Project {
+                        report.projects.extend(list.projects.into_iter().map(|p| {
+                            let ids: Vec<&str> = p.items.iter().map(|i| i.id.as_str()).collect();
+                            Project {
                                 node: node.id.clone(),
+                                label: crate::store::issue::label(&p.project, &ids),
+                                open: p.total,
+                                error: p.error,
                                 name: p.project,
-                            }));
+                            }
+                        }));
                     } else {
                         report.error = Some("Could not read projects from the node.".into());
                     }
                     report.pending_projects = report.pending_projects.saturating_sub(1);
+                    let choices = report.choices(cx);
+                    if report.choosing && report.lit.lit_in(&choices).is_none() {
+                        report.lit.set(choices.first().copied());
+                    }
                     report.guess(cx);
                     cx.notify();
                 });
             })
             .detach();
+        }
+        cx.notify();
+    }
+
+    /// The project list's rows as they stand: those the search names, in
+    /// the Issues page's order, under Unsorted while nothing is typed.
+    fn choices(&self, cx: &App) -> Vec<Choice> {
+        let needle = self.search.read(cx).text.trim().to_lowercase();
+        let projects: Vec<crate::store::issue::Choosable> = (self.projects.iter())
+            .map(|p| crate::store::issue::Choosable {
+                label: &p.label,
+                path: &p.name,
+                open: p.open,
+            })
+            .collect();
+        let ranked = crate::store::issue::ranked(&needle, &projects);
+        let unsorted = needle.is_empty().then_some(None);
+        unsorted
+            .into_iter()
+            .chain(ranked.into_iter().map(Some))
+            .collect()
+    }
+
+    /// What the list and the line call `project`: its name, and the node
+    /// it is on when another node has a project of that name too.
+    fn shown(&self, project: &Project) -> String {
+        let twice =
+            (self.projects.iter()).any(|p| p.label == project.label && p.node != project.node);
+        match twice {
+            true => format!("{} on {}", project.label, project.node),
+            false => project.label.clone(),
+        }
+    }
+
+    /// Lists the projects, the one it goes to lit, and gives the search
+    /// the keyboard.
+    fn start_choosing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.choosing = true;
+        self.search.update(cx, |f, cx| f.set("", false, cx));
+        let at = (self.selected.as_ref()).and_then(|s| self.projects.iter().position(|p| p == s));
+        self.lit.set(Some(at));
+        field::focus(&self.search, window, cx);
+        cx.notify();
+    }
+
+    /// Puts the list away and gives the text the keyboard back.
+    fn stop_choosing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.choosing = false;
+        field::focus(&self.field, window, cx);
+        cx.notify();
+    }
+
+    /// The report goes to `choice`, as the user picked.
+    fn take(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = choice.and_then(|i| self.projects.get(i).cloned());
+        self.picked = true;
+        self.guessed_from = None;
+        self.stop_choosing(window, cx);
+    }
+
+    fn search_event(&mut self, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let choices = self.choices(cx);
+        match event {
+            FieldEvent::Changed => self.lit.set(choices.first().copied()),
+            FieldEvent::Up => self.lit.step(&choices, Step::By(-1)),
+            FieldEvent::Down => self.lit.step(&choices, Step::By(1)),
+            // Enter takes the lit row, else the best match: the projects
+            // may have come after what was typed.
+            FieldEvent::Submit => {
+                if let Some(&choice) = self.lit.lit_in(&choices).or(choices.first()) {
+                    self.take(choice, window, cx);
+                }
+            }
+            // Ctrl+Enter files from here too, as from the text.
+            FieldEvent::SubmitAlt => self.file(cx),
+            _ => return,
         }
         cx.notify();
     }
@@ -560,49 +672,33 @@ impl Render for Report {
             (Some(project), _) => match &self.guessed_from {
                 Some(title) => {
                     let title: String = title.chars().take(40).collect();
-                    format!("To {}, from {title}", project.name)
+                    format!("To {}, from {title}", self.shown(project))
                 }
-                None => format!("To {}", project.name),
+                None => format!("To {}", self.shown(project)),
             },
             (None, _) => "Unsorted: no project yet".to_string(),
         };
-        let mut projects = div().flex().flex_wrap().gap(px(SPACE_XS));
-        if self.choosing {
-            let choices = std::iter::once(None).chain(self.projects.iter().cloned().map(Some));
-            for (i, project) in choices.enumerate() {
-                let name = project.as_ref().map_or("Unsorted", |p| p.name.as_str());
-                let label = if self.selected == project {
-                    format!("✓ {name}")
-                } else {
-                    name.to_string()
-                };
-                projects = projects.child(
-                    kit::button(&t, format!("report-project-{i}"), "", Kind::Quiet)
-                        .max_w(px(CARD_W - 2. * SPACE_4XL))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(label),
-                        )
-                        .debug_selector(move || format!("report-project-{i}"))
-                        .on_click(cx.listener(move |r, _, _, cx| {
-                            r.selected = project.clone();
-                            r.picked = true;
-                            r.guessed_from = None;
-                            r.choosing = false;
-                            cx.notify();
-                        })),
-                );
-            }
-        }
+        let projects = self.choosing.then(|| self.project_list(&t, cx));
         // In the shell's card, which draws its frame and close control.
         div().child(
             div()
                 .id("report-box")
                 .debug_selector(|| "report-box".into())
+                // Escape puts the list away before it closes the report.
+                // The layer leaves Escape to it; on the frozen screen it
+                // comes here before the screen's.
+                .on_key_down(cx.listener(|r, e: &gpui::KeyDownEvent, window, cx| {
+                    let k = &e.keystroke.modifiers;
+                    if e.keystroke.key != "escape" || k.control || k.alt || k.shift {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    if r.choosing {
+                        r.stop_choosing(window, cx);
+                    } else {
+                        r.close(cx);
+                    }
+                }))
                 .w(px(CARD_W))
                 .p(px(SPACE_4XL))
                 .font_family(FAMILY)
@@ -623,18 +719,71 @@ impl Render for Report {
                         .child(
                             kit::button(&t, "report-goes", goes, Kind::Quiet)
                                 .debug_selector(|| "report-goes".into())
-                                .on_click(cx.listener(|r, _, _, cx| {
-                                    r.choosing = !r.choosing;
-                                    cx.notify();
+                                .on_click(cx.listener(|r, _, window, cx| {
+                                    if r.choosing {
+                                        r.stop_choosing(window, cx);
+                                    } else {
+                                        r.start_choosing(window, cx);
+                                    }
                                 })),
                         )
                         .child(kit::note(&t, "Enter files", None)),
                 )
-                .when(self.choosing, |d| d.child(projects))
+                .children(projects)
                 .when_some(self.error.clone(), |d, error| {
                     d.child(kit::note(&t, error, Some(t.error)))
                 }),
         )
+    }
+}
+
+impl Report {
+    /// The projects to file in, as the Issues page lists them when you
+    /// choose one there: a search, then each project by name with its
+    /// open work, most first.
+    fn project_list(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
+        let rows = self
+            .lit
+            .rows(
+                "report-pick",
+                cx,
+                cx.listener(|r, pick: &Pick<Choice>, window, cx| match pick {
+                    Pick::Point(choice) => {
+                        if r.lit.point(*choice) {
+                            cx.notify();
+                        }
+                    }
+                    Pick::Take(choice) => r.take(*choice, window, cx),
+                    Pick::Act(_) => {}
+                }),
+            )
+            .keeps(&self.search.read(cx).focus_handle(cx));
+        let mut list = div().flex().flex_col();
+        for choice in self.choices(cx) {
+            let project = choice.and_then(|i| self.projects.get(i));
+            let (label, meta, colour) = match project {
+                None => ("Unsorted".to_string(), String::new(), None),
+                Some(p) if p.error.is_some() => (self.shown(p), "not read".into(), Some(t.error)),
+                Some(p) => (self.shown(p), p.open.to_string(), None),
+            };
+            let chosen = project == self.selected.as_ref();
+            let selector = format!("report-pick-{label}");
+            let why = project.and_then(|p| p.error.clone());
+            list = list.child(
+                pane::pick_row(t, &rows, choice)
+                    .debug_selector(move || selector)
+                    .child(pane::cell(label).when(chosen, |d| d.font_weight(FontWeight::SEMIBOLD)))
+                    .child(pane::meta(t, meta, colour))
+                    .when_some(why, |d, why| d.tooltip(kit::tip(why))),
+            );
+        }
+        div()
+            .debug_selector(|| "report-pick".into())
+            .flex()
+            .flex_col()
+            .gap(px(SPACE_XS))
+            .child(self.search.clone())
+            .child(rows.scroll().max_h(px(PICK_MAX_H)).child(list))
     }
 }
 
@@ -697,6 +846,7 @@ impl Issue {
         self.host.layer(
             Layer::new(LAYER, report)
                 .card()
+                .keeps_escape()
                 .focus(focus.clone())
                 .on_dismiss(move |window, cx| {
                     if let Some(opener) = &opener {
@@ -717,6 +867,9 @@ mod tests {
         Project {
             node: NodeId("n".into()),
             name: name.into(),
+            label: crate::store::issue::label(name, &[]),
+            open: 0,
+            error: None,
         }
     }
 

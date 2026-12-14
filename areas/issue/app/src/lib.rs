@@ -18,7 +18,6 @@ mod view;
 mod words;
 
 use ahjo_app_kit::ask::{Answers, Ask};
-use ahjo_app_kit::text::fuzzy;
 use ahjo_app_kit::widgets::cursor::{self, Step};
 use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
 use ahjo_app_kit::widgets::select::Selectable;
@@ -684,17 +683,14 @@ impl Issue {
     /// letter forgiven), the best match first, then most open work.
     fn projects_named(&self, needle: &str) -> Vec<usize> {
         let open = outline::open_counts(&self.board);
-        let projects = &self.board.projects;
-        let mut found = fuzzy::filter(needle, projects, |info| {
-            vec![info.label.clone(), info.path.clone()]
-        });
-        found.sort_by(|a, b| {
-            b.score
-                .cmp(&a.score)
-                .then_with(|| open[b.index].cmp(&open[a.index]))
-                .then_with(|| projects[a.index].label.cmp(&projects[b.index].label))
-        });
-        found.into_iter().map(|f| f.index).collect()
+        let projects: Vec<store::issue::Choosable> = (self.board.projects.iter().zip(open))
+            .map(|(p, open)| store::issue::Choosable {
+                label: &p.label,
+                path: &p.path,
+                open,
+            })
+            .collect();
+        store::issue::ranked(needle, &projects)
     }
 
     /// What the list holds now: a search's matches, else what the layout

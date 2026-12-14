@@ -168,8 +168,19 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
         cx.debug_bounds("report-goes").is_some()
     });
     assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("toy"));
-    // It goes nowhere until a project is picked: the first after Unsorted.
-    choose(cx, 1);
+    // Escape puts the project list away and leaves the report open.
+    let point = cx.debug_bounds("report-goes").unwrap().center();
+    cx.simulate_click(point, gpui::Modifiers::none());
+    until(cx, "the project list", |cx| {
+        cx.debug_bounds("report-pick-Unsorted").is_some()
+    });
+    cx.simulate_keystrokes("escape");
+    until(cx, "the list put away", |cx| {
+        cx.debug_bounds("report-pick").is_none()
+    });
+    assert!(cx.debug_bounds("report-box").is_some(), "the report stays");
+    // It goes nowhere until a project is picked, by typing its name.
+    choose(cx, "ahjo-report-store");
     cx.simulate_input("Title");
     cx.simulate_keystrokes("shift-enter");
     cx.simulate_input("Body");
@@ -206,7 +217,7 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
     until(cx, "the report box again", |cx| {
         cx.debug_bounds("report-goes").is_some()
     });
-    choose(cx, 2);
+    choose(cx, "o/r");
     cx.simulate_input("GitHub title");
     cx.simulate_keystrokes("shift-enter");
     cx.simulate_input("GitHub body");
@@ -268,13 +279,17 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
 
 /// Lists the projects from the line that says where the report goes, picks
 /// row `n` (0 is Unsorted) and gives the keyboard back to the text.
-fn choose(cx: &mut gpui::VisualTestContext, n: usize) {
+/// Picks the project `typed` names as the user does: the list, a few
+/// letters, Enter. The keyboard is then back in the report's text.
+fn choose(cx: &mut gpui::VisualTestContext, typed: &str) {
     let point = cx.debug_bounds("report-goes").unwrap().center();
     cx.simulate_click(point, gpui::Modifiers::none());
-    let row: &'static str = ["report-project-0", "report-project-1", "report-project-2"][n];
-    until(cx, "the project's row", |cx| cx.debug_bounds(row).is_some());
-    let point = cx.debug_bounds(row).unwrap().center();
-    cx.simulate_click(point, gpui::Modifiers::none());
-    let point = cx.debug_bounds("report-field").unwrap().center();
-    cx.simulate_click(point, gpui::Modifiers::none());
+    until(cx, "the project list", |cx| {
+        cx.debug_bounds("report-pick-Unsorted").is_some()
+    });
+    cx.simulate_input(typed);
+    cx.simulate_keystrokes("enter");
+    until(cx, "the list put away", |cx| {
+        cx.debug_bounds("report-pick").is_none()
+    });
 }

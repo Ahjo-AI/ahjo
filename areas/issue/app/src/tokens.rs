@@ -8,6 +8,8 @@ pub const SPACE_XL: f32 = 12.;
 pub const SPACE_4XL: f32 = 20.;
 /// The report layer's width.
 pub const CARD_W: f32 = 520.;
+/// The most the report's project list takes before it scrolls.
+pub const PICK_MAX_H: f32 = 280.;
 
 /// How far each level of the tree stands in from its parent.
 pub const INDENT: f32 = 16.;

@@ -171,23 +171,57 @@ fn prefix(id: &str) -> &str {
     id.rsplit_once('-').map_or(id, |(p, _)| p)
 }
 
+/// What the app calls a project listed by `issue_list`, which does not say
+/// its tracker: a repository (its items' ids carry `#`, or its path is a
+/// bare `owner/name`) by its path, else as [`store_label`] names a store.
+pub fn label(path: &str, ids: &[&str]) -> String {
+    let repository = ids.iter().any(|id| id.contains('#'))
+        || (!path.starts_with('/') && !path.contains('\\') && path.matches('/').count() == 1);
+    match repository {
+        true => path.to_owned(),
+        false => store_label(path, ids),
+    }
+}
+
+/// What the app calls a Beads store: the prefix most of its ids carry (a
+/// Bead moved in from another store keeps its own), else its folder's name.
+pub fn store_label(folder: &str, ids: &[&str]) -> String {
+    let mut n: HashMap<&str, usize> = HashMap::new();
+    for id in ids {
+        *n.entry(prefix(id)).or_default() += 1;
+    }
+    n.into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0)))
+        .map_or_else(|| base_name(folder).to_string(), |(p, _)| p.to_string())
+}
+
+/// A project as a chooser lists it.
+pub struct Choosable<'a> {
+    pub label: &'a str,
+    pub path: &'a str,
+    pub open: usize,
+}
+
+/// The projects `needle` names (by name or folder, a slipped letter
+/// forgiven), the best match first, then most open work, then by name:
+/// the order every project chooser lists them in.
+pub fn ranked(needle: &str, projects: &[Choosable]) -> Vec<usize> {
+    let mut found = ahjo_app_kit::text::fuzzy::filter(needle, projects, |p| vec![p.label, p.path]);
+    found.sort_by(|a, b| {
+        let (pa, pb) = (&projects[a.index], &projects[b.index]);
+        b.score
+            .cmp(&a.score)
+            .then_with(|| pb.open.cmp(&pa.open))
+            .then_with(|| pa.label.cmp(pb.label))
+    });
+    found.into_iter().map(|f| f.index).collect()
+}
+
 fn base_name(path: &str) -> &str {
     path.trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or(path)
-}
-
-/// The prefix most of a store's ids carry: a Bead moved in from another
-/// store keeps its own.
-fn common_prefix(items: &[ahjo_issue_contract::Item]) -> Option<String> {
-    let mut n: HashMap<&str, usize> = HashMap::new();
-    for i in items {
-        *n.entry(prefix(&i.id)).or_default() += 1;
-    }
-    n.into_iter()
-        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0)))
-        .map(|(p, _)| p.to_string())
 }
 
 impl Board {
@@ -198,8 +232,8 @@ impl Board {
             match p {
                 Project::Beads(st) => {
                     let items = st.items.clone().unwrap_or_default();
-                    let label =
-                        common_prefix(&items).unwrap_or_else(|| base_name(&st.folder).to_string());
+                    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+                    let label = store_label(&st.folder, &ids);
                     b.projects.push(ProjectInfo {
                         tracker: Tracker::Beads,
                         label,
