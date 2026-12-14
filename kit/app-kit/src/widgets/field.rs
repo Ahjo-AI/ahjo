@@ -1198,18 +1198,20 @@ impl Element for TextElement {
         // Its box is known from here on in this frame, so what reads it
         // later in the frame, such as its thumb placing where a press
         // takes it, reads where it is now, not where it was last frame.
-        let resized = self.field.update(cx, |f, _| {
+        let (resized, shorter) = self.field.update(cx, |f, _| {
             let resized = f.bounds.map(|b| b.size.width) != Some(bounds.size.width);
+            let shorter = f.bounds.is_some_and(|b| b.size.height > bounds.size.height);
             f.bounds = Some(bounds);
-            resized
+            (resized, shorter)
         });
-        // A capped text area keeps its caret in view as it moves or the
-        // text changes; the wheel moves it otherwise.
+        // A capped text area keeps its caret in view as it moves, the text
+        // changes or the area is made shorter; the wheel moves it
+        // otherwise.
         let scroll_y = self.field.update(cx, |f, _| {
             f.content_h = content_h;
             let room = (content_h - bounds.size.height).max(px(0.));
             let now = (f.cursor(), f.text.len());
-            if f.scrolls_inside() && now != f.followed {
+            if f.scrolls_inside() && (now != f.followed || shorter) {
                 f.followed = now;
                 let mut y = px(0.);
                 for (start, line) in &lines {
@@ -1634,6 +1636,20 @@ mod tests {
         f.update(cx, |f, cx| f.move_to(0, cx));
         cx.run_until_parked();
         f.read_with(cx, |f, _| assert!(shows(f) && f.scroll_y == px(0.)));
+        // At the end again, the area made shorter (its room dragged
+        // smaller) keeps the caret in view.
+        let end = lines.len();
+        f.update(cx, |f, cx| f.move_to(end, cx));
+        cx.run_until_parked();
+        f.update(cx, |f, cx| {
+            f.set_max_lines(3);
+            cx.notify()
+        });
+        cx.run_until_parked();
+        f.read_with(cx, |f, _| {
+            assert!(f.bounds.unwrap().size.height <= lh * 3. + px(0.5));
+            assert!(shows(f), "the caret stays in view in the shorter area");
+        });
     }
 
     /// A text area's text scrolled inside it has the thumb every scroll
