@@ -17,7 +17,8 @@ usage:
   ahjo <noun> <verb> [args] [--json] [--node id|url]   a command of the node, e.g. ahjo session list
   ahjo <noun> [--node id|url]                          a noun's verbs and their arguments
   ahjo help [noun|--all] [--node id|url]               the nouns; a noun's verbs; every command
-  ahjo version [--json] [--node addr:port]             this build, and the node that answers
+  ahjo version [list] [--json] [--node addr:port]      this build, and the node that answers;
+                                                       list: each version and what moved
   ahjo serve [--config file] [--listen addr:port]      run the node here, in the foreground
   ahjo install [--app file] [--root dir] ...           this build as a systemd user unit
   ahjo upgrade [--app file] ...                        replace the installed build; sessions stay
@@ -418,7 +419,7 @@ async fn version(args: &[String]) -> Result<i32> {
 /// version, its commit.
 fn named(build: &str, number: Option<u32>) -> String {
     match (number, ahjo_core::versions::commit_of(build)) {
-        (Some(n), _) => format!("Ahjo {n}"),
+        (Some(n), _) => ahjo_core::versions::name_of(n),
         (None, Some(commit)) => format!("build {commit}, not a deployed version"),
         (None, None) => format!("build {build}"),
     }

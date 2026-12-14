@@ -30,6 +30,10 @@ use super::Failure;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
     pub version: String,
+    /// The version it is (`ahjo_core::versions`), when it is one; a
+    /// manifest written before versions has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
     pub files: Vec<File>,
 }
 

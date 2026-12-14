@@ -8,6 +8,8 @@
 //! have the runtime libraries alone (WSL with WSLg) get links to the versioned
 //! files in OUT_DIR, so the app builds without root.
 
+include!("../../kit/core/build/versions.rs");
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let build = name_the_build();
@@ -131,22 +133,7 @@ fn name_the_build() -> String {
         None => version,
     };
     println!("cargo:rustc-env=AHJO_VERSION={build}");
-    // The versions this commit reaches, as `kit/node-kit/build.rs` lists
-    // them (`ahjo_core::versions::LISTING`), for Update to say what moved.
-    let listing = commit
-        .as_ref()
-        .and_then(|_| {
-            git(&[
-                "for-each-ref",
-                "--merged",
-                "HEAD",
-                "--format=%(refname:short)%1f%(*objectname)%1f%(creatordate:short)%1f%(contents)%1e",
-                "refs/tags/v*",
-            ])
-        })
-        .unwrap_or_default();
-    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
-    std::fs::write(out.join("versions.txt"), listing).expect("writing the versions");
+    embed_versions(commit.is_some());
     // A new commit moves HEAD or the branch it names, a deploy adds a tag;
     // the build follows.
     let mut watched = vec![

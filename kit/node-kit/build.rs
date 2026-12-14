@@ -5,15 +5,12 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+include!("../core/build/versions.rs");
+
 fn git(args: &[&str]) -> Option<String> {
     let output = Command::new("git").args(args).output().ok()?;
     let text = String::from_utf8(output.stdout).ok()?;
     (output.status.success() && !text.trim().is_empty()).then(|| text.trim().to_owned())
-}
-
-/// `ahjo_core::versions::LISTING`, which a build script cannot import.
-fn ahjo_core_listing() -> &'static str {
-    "%(refname:short)%1f%(*objectname)%1f%(creatordate:short)%1f%(contents)%1e"
 }
 
 fn main() {
@@ -29,22 +26,7 @@ fn main() {
             None => version,
         }
     );
-    // The versions this commit reaches (`ahjo_core::versions`): what
-    // `git for-each-ref` prints, read by the node at start.
-    let listing = commit
-        .as_ref()
-        .and_then(|_| {
-            git(&[
-                "for-each-ref",
-                "--merged",
-                "HEAD",
-                &format!("--format={}", ahjo_core_listing()),
-                "refs/tags/v*",
-            ])
-        })
-        .unwrap_or_default();
-    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("versions.txt");
-    std::fs::write(&out, listing).expect("writing the versions");
+    embed_versions(commit.is_some());
     // A new commit moves HEAD or the branch it names; a deploy adds a tag;
     // the build follows.
     if commit.is_some() {

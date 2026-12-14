@@ -62,8 +62,12 @@ pub fn put(from: &Path, apps: &Path, version: &str) -> Result<PathBuf, Error> {
         let path = next.join(&file.name);
         std::fs::write(&path, read).map_err(|e| io("writing", &path, e))?;
     }
+    // The apps are this build (apps_mismatch above), so its versions say
+    // which one they are.
+    let number = ahjo_core::versions::of(&ahjo_node_kit::versions(), version).map(|v| v.number);
     let manifest = Manifest {
         version: version.to_owned(),
+        number,
         files,
     };
     let path = next.join(MANIFEST);

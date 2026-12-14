@@ -91,6 +91,9 @@ impl Install {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Manifest {
     pub version: String,
+    /// The version it is, Ahjo 13, when the node knows it as one.
+    #[serde(default)]
+    pub number: Option<u32>,
     pub files: Vec<File>,
 }
 
@@ -270,17 +273,23 @@ fn was_file(install: &Install) -> Option<PathBuf> {
 /// file goes as it is read.
 fn was(install: &Install) -> Option<String> {
     let file = was_file(install)?;
-    let text = std::fs::read_to_string(&file).ok();
-    let _ = std::fs::remove_file(&file);
-    text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty())
+    let text = std::fs::read_to_string(&file).ok()?;
+    // Left behind, it would say what moved on every start.
+    if let Err(e) = std::fs::remove_file(&file) {
+        log::warn!("could not remove {}: {e}", file.display());
+    }
+    Some(text.trim().to_owned()).filter(|t| !t.is_empty())
 }
 
 /// Starts the app's file as it was started, leaving `own`, the build it
 /// was, for the new one to read.
 pub fn relaunch(install: &Install, own: &str) -> Result<(), String> {
     let left = was_file(install);
-    if let Some(file) = &left {
-        let _ = std::fs::write(file, own);
+    if let Some(file) = &left
+        && let Err(e) = std::fs::write(file, own)
+    {
+        // The update goes ahead; the new build only cannot say what moved.
+        log::warn!("could not write {}: {e}", file.display());
     }
     std::process::Command::new(&install.exe)
         .args(&install.args)
@@ -316,8 +325,6 @@ pub type Guard = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 pub struct Updates {
     install: Option<Install>,
     own: &'static str,
-    /// The versions this build reaches, newest first.
-    versions: Vec<ahjo_core::versions::Version>,
     /// What moved since the build Update replaced, until it is said.
     moved: Option<Vec<ahjo_core::versions::Version>>,
     pub state: State,
@@ -343,41 +350,31 @@ pub enum Tone {
 
 impl Updates {
     /// This app's updates: `own` is its build (`AHJO_VERSION`) and
-    /// `listing` the versions it reaches (`AHJO_VERSIONS`, a
-    /// `ahjo_core::versions::LISTING`).
-    pub fn new(own: &'static str, listing: &str) -> Self {
+    /// `versions` the ones it reaches, which the app keeps; Updates reads
+    /// them only to say what moved since the build it replaced.
+    pub fn new(own: &'static str, versions: &[ahjo_core::versions::Version]) -> Self {
         let install = Install::here();
         let was = install.as_ref().and_then(|install| {
             tidy(&install.dir);
             was(install)
         });
-        let mut me = Self::with(install, own, ahjo_core::versions::parse(listing));
+        let mut me = Self::with(install, own);
         me.moved = was.and_then(|was| {
-            ahjo_core::versions::since(&me.versions, &was, own)
+            ahjo_core::versions::since(versions, &was, own)
                 .map(|m| m.into_iter().cloned().collect())
         });
         me
     }
 
-    pub fn with(
-        install: Option<Install>,
-        own: &'static str,
-        versions: Vec<ahjo_core::versions::Version>,
-    ) -> Self {
+    pub fn with(install: Option<Install>, own: &'static str) -> Self {
         Self {
             install,
             own,
-            versions,
             moved: None,
             state: State::Current,
             checking: false,
             guard: None,
         }
-    }
-
-    /// The versions this build reaches, newest first.
-    pub fn versions(&self) -> &[ahjo_core::versions::Version] {
-        &self.versions
     }
 
     /// This app's build, `0.0.1+8cdb58b`.
@@ -495,13 +492,14 @@ impl Updates {
         let install = self.install.as_ref()?;
         let node = install.node_name();
         let mb = |m: &Manifest| (m.bytes() as f64 / 1_048_576.).round();
+        let named = |m: &Manifest| ahjo_core::versions::build_name(m.number, &m.version);
         Some(match &self.state {
             State::Current => return None,
             State::Offered(m) => Badge {
                 words: "Update",
                 tip: format!(
-                    "{node} runs Ahjo {}; this app is {}. Update fetches it ({} MB) and restarts.",
-                    m.version,
+                    "{node} runs {}; this app is {}. Update fetches it ({} MB) and restarts.",
+                    named(m),
                     self.own,
                     mb(m)
                 ),
@@ -510,19 +508,19 @@ impl Updates {
             },
             State::Fetching(m) => Badge {
                 words: "Updating…",
-                tip: format!("Fetching Ahjo {} from {node} ({} MB)", m.version, mb(m)),
+                tip: format!("Fetching {} from {node} ({} MB)", named(m), mb(m)),
                 tone: Tone::Busy,
                 acts: false,
             },
             State::Ready(m) => Badge {
                 words: "Restart",
-                tip: format!("Ahjo {} is in place; restart to use it.", m.version),
+                tip: format!("{} is in place; restart to use it.", named(m)),
                 tone: Tone::Action,
                 acts: true,
             },
             State::Failed(m, why) => Badge {
                 words: "Update failed",
-                tip: format!("Ahjo {} from {node}: {why}. Click to try again.", m.version),
+                tip: format!("{} from {node}: {why}. Click to try again.", named(m)),
                 tone: Tone::Failed,
                 acts: true,
             },
@@ -542,6 +540,7 @@ mod tests {
     fn manifest(names: &[&str]) -> Manifest {
         Manifest {
             version: "next".into(),
+            number: None,
             files: names
                 .iter()
                 .map(|n| File {
@@ -649,9 +648,9 @@ mod tests {
 
     #[test]
     fn nothing_is_offered_outside_an_install() {
-        let u = Updates::with(None, "1", vec![]);
+        let u = Updates::with(None, "1");
         assert!(u.badge().is_none());
-        let mut u = Updates::with(Install::at(dir().path()), "1", vec![]);
+        let mut u = Updates::with(Install::at(dir().path()), "1");
         assert!(!u.installed());
         u.state = State::Offered(manifest(&[]));
         assert!(u.badge().is_none());

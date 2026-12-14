@@ -464,10 +464,11 @@ impl BrainApp {
         // A draft is kept in the cache as it is typed, so a restart for an
         // update loses nothing and needs no guard.
         let updates = cx.new(|cx| {
-            let mut u = ahjo_app_kit::update::Updates::new(
-                env!("AHJO_VERSION"),
-                include_str!(concat!(env!("OUT_DIR"), "/versions.txt")),
-            );
+            let versions = ahjo_app_kit::versions::parse(include_str!(concat!(
+                env!("OUT_DIR"),
+                "/versions.txt"
+            )));
+            let mut u = ahjo_app_kit::update::Updates::new(env!("AHJO_VERSION"), &versions);
             u.check(cx);
             u
         });

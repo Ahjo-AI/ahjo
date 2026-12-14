@@ -16,15 +16,16 @@ use std::rc::Rc;
 
 impl Shell {
     /// Offers the updates of this app, whose build is `own`, when it runs
-    /// from an install (`install.json` beside it); otherwise nothing.
+    /// from an install (`install.json` beside it); otherwise nothing. The
+    /// versions it reaches are the hub's.
     pub fn offer_updates(
         &mut self,
         own: &'static str,
-        listing: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let updates = cx.new(|_| Updates::new(own, listing));
+        let versions = self.hub.read(cx).versions.clone();
+        let updates = cx.new(|_| Updates::new(own, &versions));
         if !updates.read(cx).installed() {
             return;
         }

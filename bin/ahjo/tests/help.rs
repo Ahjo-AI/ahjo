@@ -150,6 +150,7 @@ fn own_commands_have_help_and_a_wrong_command_line_exits_2() {
     for (args, says) in [
         (&["serve", "--bogus"][..], "usage: ahjo serve"),
         (&["version", "extra"], "usage: ahjo version"),
+        (&["version", "list", "extra"], "usage: ahjo version"),
         (&["mcp", "--bogus"], "usage: ahjo mcp"),
         (
             &["mcp", "--area", "nope"],
@@ -196,6 +197,9 @@ fn a_node_that_is_not_running_is_said_in_one_line_and_exits_3() {
     let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
     assert_eq!(error["error"]["code"], "no_node", "{error}");
 
+    let out = ahjo(&["version", "list", "--node", &node]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+
     let out = ahjo(&["version", "--json", "--node", &node]);
     assert_eq!(out.status.code(), Some(3));
     let version: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -234,4 +238,52 @@ fn a_node_answering_with_an_error_exits_1_in_either_format() {
     let error: serde_json::Value = serde_json::from_slice(&json.stderr).unwrap();
     assert!(error["error"]["code"].is_string(), "{error}");
     server.join().unwrap();
+}
+
+/// `ahjo version list` prints each version the node lists, newest first,
+/// its notes under it and the one the node runs marked.
+#[test]
+fn version_list_prints_each_version_with_what_moved() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let node = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        let body = serde_json::json!({
+            "build": "0.0.1+bbbbbbb",
+            "current": 2,
+            "versions": [
+                {"number": 2, "commit": "bbbbbbb", "date": "2026-12-14",
+                 "notes": "Desk: an answer offers to start a session\nHost: the meter names GPU jobs\n"},
+                {"number": 1, "commit": "aaaaaaa", "date": "2026-12-13",
+                 "notes": "Swarm: the first version\n"},
+            ],
+        })
+        .to_string();
+        let mut stream = listener.incoming().next().unwrap().unwrap();
+        let mut request = [0_u8; 4096];
+        let n = stream.read(&mut request).unwrap();
+        assert!(
+            String::from_utf8_lossy(&request[..n]).starts_with("GET /api/versions "),
+            "{}",
+            String::from_utf8_lossy(&request[..n])
+        );
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+             content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    });
+    let out = ahjo(&["version", "list", "--node", &node]);
+    server.join().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "Ahjo 2 · 2026-12-14 (the node runs this)\n\
+         \x20 Desk: an answer offers to start a session\n\
+         \x20 Host: the meter names GPU jobs\n\
+         Ahjo 1 · 2026-12-13\n\
+         \x20 Swarm: the first version\n"
+    );
 }

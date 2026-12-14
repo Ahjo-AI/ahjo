@@ -256,6 +256,9 @@ pub struct DeskApp {
     pub frame: Entity<AppFrame>,
     /// Its updates from the node it was installed from, if it was.
     pub updates: gpui::Entity<ahjo_app_kit::update::Updates>,
+    /// The versions this build reaches, newest first: Settings' Version row
+    /// and What moved.
+    pub versions: Vec<ahjo_app_kit::versions::Version>,
     pub desks: Vec<DeskState>,
     pub current: Option<Key>,
     /// Where the conversation is scrolled, read to fade the edge that has
@@ -470,12 +473,10 @@ impl DeskApp {
             }
         })
         .detach();
-        let updates = cx.new(|_| {
-            ahjo_app_kit::update::Updates::new(
-                env!("AHJO_VERSION"),
-                include_str!(concat!(env!("OUT_DIR"), "/versions.txt")),
-            )
-        });
+        let versions =
+            ahjo_app_kit::versions::parse(include_str!(concat!(env!("OUT_DIR"), "/versions.txt")));
+        let updates =
+            cx.new(|_| ahjo_app_kit::update::Updates::new(env!("AHJO_VERSION"), &versions));
         // Update restarted the Desk into a newer version: what moved, once.
         if let Some(moved) = updates.update(cx, |u, _| u.moved()) {
             let notice = ahjo_app_kit::widgets::what_moved::notice(&frame, MOVED, moved);
@@ -532,6 +533,7 @@ impl DeskApp {
             focus,
             frame,
             updates,
+            versions,
             desks: places.into_iter().map(DeskState::new).collect(),
             current: None,
             turns: gpui::ScrollHandle::new(),
@@ -2659,13 +2661,13 @@ impl DeskApp {
         settings_file::save(self, cx);
     }
 
-    /// Opens the theme picker beside the theme's control.
     /// Every version's notes this build reaches, beside `spot`.
     pub fn show_moved(&mut self, spot: Spot, window: &mut Window, cx: &mut Context<Self>) {
-        let versions = self.updates.read(cx).versions().to_vec();
+        let versions = self.versions.clone();
         ahjo_app_kit::widgets::what_moved::open(&self.frame, MOVED, spot, versions, window, cx);
     }
 
+    /// Opens the theme picker beside the theme's control.
     pub fn pick_theme(&mut self, spot: Spot, window: &mut Window, cx: &mut Context<Self>) {
         let now = ahjo_app_kit::theme::Direction::from_key(&self.config.theme);
         let me = cx.weak_entity();

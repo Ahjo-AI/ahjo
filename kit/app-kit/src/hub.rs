@@ -325,7 +325,14 @@ impl Hub {
             Notice::Opened if Some(node.as_str()) != self.fleet.here_id() => {}
             Notice::Opened => {
                 if let Some(h) = self.fleet.here().hello.clone() {
-                    let to = format!("{} ({}), Ahjo {}", h.device, h.environment, h.version);
+                    let number =
+                        ahjo_core::versions::of(&self.versions, &h.version).map(|v| v.number);
+                    let to = format!(
+                        "{} ({}), {}",
+                        h.device,
+                        h.environment,
+                        ahjo_core::versions::build_name(number, &h.version)
+                    );
                     let text = match self.fleet.away() {
                         Some(_) => {
                             format!("Connected through {to} while {} is away", self.home_name())

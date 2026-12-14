@@ -61,8 +61,8 @@ pub fn listed() -> VersionsListed {
 
 #[cfg(test)]
 mod tests {
-    /// Every build script lists the tags as `ahjo_core::versions::parse`
-    /// reads them.
+    /// Every build script that embeds the versions lists them with the one
+    /// listing `ahjo_core::versions::parse` reads.
     #[test]
     fn the_build_lists_the_tags_as_core_reads_them() {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -73,7 +73,8 @@ mod tests {
             "bin/ahjo-brain/build.rs",
         ] {
             let text = std::fs::read_to_string(format!("{root}/{script}")).unwrap();
-            assert!(text.contains(ahjo_core::versions::LISTING), "{script}");
+            assert!(text.contains("/core/build/versions.rs\");"), "{script}");
+            assert!(text.contains("embed_versions("), "{script}");
         }
     }
 }

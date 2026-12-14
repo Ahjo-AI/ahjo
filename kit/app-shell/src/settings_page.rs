@@ -338,8 +338,18 @@ impl SettingsPage {
         let hub = self.hub.read(cx);
         let words = what_moved::row_words(&hub.versions, hub.build);
         let any = !hub.versions.is_empty();
+        // The node this app talks to, which may run another build.
+        let node = hub.fleet.here().hello.as_ref().map(|h| {
+            let number = ahjo_core::versions::of(&hub.versions, &h.version).map(|v| v.number);
+            format!(
+                "The node on {} · {} runs {}.",
+                h.device,
+                h.environment,
+                ahjo_core::versions::build_name(number, &h.version)
+            )
+        });
         let page = cx.entity().downgrade();
-        let value = div()
+        let row = div()
             .flex()
             .items_center()
             .gap(px(size::HEAD_GAP))
@@ -355,6 +365,19 @@ impl SettingsPage {
                         .on_popup(MouseButton::Left, move |spot, window, cx| {
                             let _ = page.update(cx, |p, cx| p.show_moved(spot, window, cx));
                         }),
+                )
+            });
+        let value = div()
+            .flex()
+            .flex_col()
+            .gap(px(size::HEAD_GAP))
+            .child(row)
+            .when_some(node, |d, node| {
+                d.child(
+                    div()
+                        .debug_selector(|| "setting-node-version".into())
+                        .text_color(t.dim)
+                        .child(node),
                 )
             });
         pane::line(t, "Version", value).into_any_element()

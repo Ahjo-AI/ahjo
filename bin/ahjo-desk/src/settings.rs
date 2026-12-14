@@ -162,9 +162,9 @@ impl DeskApp {
 
     /// Which Ahjo this is, and what moved in each version.
     fn version(&mut self, t: &Theme, cx: &mut Context<Self>) -> Div {
-        let updates = self.updates.read(cx);
-        let words = ahjo_app_kit::widgets::what_moved::row_words(updates.versions(), updates.own());
-        let any = !updates.versions().is_empty();
+        let words =
+            ahjo_app_kit::widgets::what_moved::row_words(&self.versions, env!("AHJO_VERSION"));
+        let any = !self.versions.is_empty();
         section(t, "Ahjo", None).child(row(
             t,
             "Version",

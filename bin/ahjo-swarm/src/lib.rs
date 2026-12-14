@@ -121,7 +121,7 @@ pub fn run() {
                         hub.capture = capture::window;
                         hub.capture_screen = capture::screen;
                     });
-                    shell.offer_updates(env!("AHJO_VERSION"), listing, window, cx);
+                    shell.offer_updates(env!("AHJO_VERSION"), window, cx);
                     shell
                 })
             },

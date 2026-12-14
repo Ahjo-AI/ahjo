@@ -75,6 +75,8 @@ const TUNED: &[Query] = &[
     ("list projects", &["project_list", "project_search"]),
     ("which page is the app showing", &["view_show"]),
     ("show config", &["config_show"]),
+    ("what moved in the last deploy", &["version_list"]),
+    ("patch notes", &["version_list"]),
     ("saved agents track record", &["agent_show", "agent_record"]),
     ("create a relay", &["relay_create"]),
     ("merge the run's branch", &["run_land"]),

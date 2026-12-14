@@ -23,8 +23,22 @@ pub struct Version {
 impl Version {
     /// How the user is shown it: `Ahjo 13`.
     pub fn name(&self) -> String {
-        format!("Ahjo {}", self.number)
+        name_of(self.number)
     }
+}
+
+/// A build as the chrome names it: `Ahjo 13 (0.0.1+8cdb58b)`, or
+/// `Ahjo 0.0.1+8cdb58b` for a build that is no version.
+pub fn build_name(number: Option<u32>, build: &str) -> String {
+    match number {
+        Some(n) => format!("{} ({build})", name_of(n)),
+        None => format!("Ahjo {build}"),
+    }
+}
+
+/// How the user is shown version `number`: `Ahjo 13`.
+pub fn name_of(number: u32) -> String {
+    format!("Ahjo {number}")
 }
 
 /// The commit a build names (`0.0.1+8cdb58b`), if it names one.
@@ -57,9 +71,7 @@ pub fn since<'a>(versions: &'a [Version], before: &str, now: &str) -> Option<Vec
     Some(moved)
 }
 
-/// What `git for-each-ref` prints with [`LISTING`] for the tags `v*`.
-pub const LISTING: &str =
-    "%(refname:short)%1f%(*objectname)%1f%(creatordate:short)%1f%(contents)%1e";
+include!("versions_listing.rs");
 
 /// The versions in a [`LISTING`], newest first: annotated tags `v<N>`
 /// only, so no other tag is taken for one.
