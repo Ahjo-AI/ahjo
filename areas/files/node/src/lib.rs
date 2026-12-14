@@ -85,6 +85,13 @@ impl Files {
         self
     }
 
+    /// Withholds `paths` from chats, except `except`
+    /// ([`roots::Roots::from_connectors`]).
+    pub fn from_connectors(mut self, paths: Vec<PathBuf>, except: Vec<PathBuf>) -> Self {
+        self.roots = self.roots.from_connectors(paths, except);
+        self
+    }
+
     /// The programs asked before an agent's command writes a path.
     pub fn with_guards(mut self, programs: Vec<PathBuf>) -> Self {
         self.guards = guard::Guards::new(programs);
@@ -171,6 +178,14 @@ impl Files {
     /// where the roots' walk leaves it out. With `beside`, only its files
     /// are answered, at once: nothing waits for a walk of the roots.
     pub fn locate(&self, query: &str, near: Option<&str>, beside: bool) -> Matches {
+        let mut found = self.located(query, near, beside);
+        found
+            .matches
+            .retain(|m| !self.roots.withheld_from_caller(Path::new(&m.path)));
+        found
+    }
+
+    fn located(&self, query: &str, near: Option<&str>, beside: bool) -> Matches {
         if let Some(named) = find::named(&self.roots, self.home.as_deref(), query) {
             return named;
         }
@@ -264,6 +279,11 @@ struct Section {
     scratch: Vec<PathBuf>,
     drops: Option<PathBuf>,
     guards: Vec<PathBuf>,
+    /// Paths a chat through the connectors' door never reaches, though a
+    /// root holds them (ahjo-insq).
+    withheld_from_connectors: Vec<PathBuf>,
+    /// Paths inside those that a chat reaches all the same.
+    served_to_connectors: Vec<PathBuf>,
 }
 
 struct FilesArea {
@@ -292,7 +312,15 @@ pub fn build(setup: &Setup) -> anyhow::Result<Built> {
         // The apps the node hands out run on other machines.
         .withholding(setup.apps.iter().cloned().collect())
         .with_events(setup.events.clone())
-        .with_guards(guards);
+        .with_guards(guards)
+        .from_connectors(
+            (section.withheld_from_connectors.iter())
+                .map(|p| setup.config.path(p))
+                .collect(),
+            (section.served_to_connectors.iter())
+                .map(|p| setup.config.path(p))
+                .collect(),
+        );
     let dir = section
         .drops
         .map(|p| setup.config.path(&p))

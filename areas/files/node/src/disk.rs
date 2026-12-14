@@ -58,6 +58,9 @@ pub fn stat(roots: &Roots, paths: &[String]) -> Vec<Option<u64>> {
 /// What a listing shows for an entry: its own metadata, or for a link that
 /// of its target while the target is under a root.
 fn shown(roots: &Roots, path: &Path) -> Option<fs::Metadata> {
+    if roots.withheld_from_caller(path) {
+        return None;
+    }
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.file_type().is_symlink() {
         return Some(meta);

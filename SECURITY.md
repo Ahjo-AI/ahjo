@@ -66,6 +66,15 @@ The deployment provides:
   agent can tell what came from a chat from what the user typed. A reply
   that answers a menu, and a slash command, pass unmarked, since the program
   must read them as typed (`bin/ahjo/src/lib.rs`, `mark_arrival`).
+- **Some files are withheld from chats.** The paths in `[files]
+  withheld_from_connectors` (the Tavern's keys) are neither read, listed,
+  found, written nor reported as changed for a call through the door, by
+  their own path or through a link, except those in `served_to_connectors`.
+  The app, the command line and this machine's agents reach them as
+  before. This keeps a chat from reading a key by accident. It does not stop
+  a chat that sets out to read one: `session_launch` starts an agent that
+  can still print the file (`areas/files/node/src/roots.rs`,
+  `withheld_from_caller`; `bin/ahjo/tests/mcp.rs`).
 
 ## What is recorded and told
 

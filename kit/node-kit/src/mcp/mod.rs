@@ -39,6 +39,15 @@ pub enum Transport {
 
 tokio::task_local! {
     static TRANSPORT: Transport;
+    static CONNECTOR: bool;
+}
+
+/// Whether the call the current command runs for came through the
+/// connectors' door (`[node] connectors`): a chat's, not this machine's.
+/// False outside a call. A command that holds chats to less than the user
+/// (the files area's paths withheld from connectors) asks this.
+pub fn connector() -> bool {
+    CONNECTOR.try_with(|c| *c).unwrap_or(false)
 }
 
 /// The transport of the call the current command runs for; none outside a
@@ -54,7 +63,8 @@ pub(crate) fn carry<F: std::future::Future>(
     work: F,
 ) -> impl std::future::Future<Output = F::Output> {
     let transport = transport();
-    let work = crate::from::carry(work);
+    let connector = connector();
+    let work = CONNECTOR.scope(connector, crate::from::carry(work));
     async move {
         match transport {
             Some(transport) => TRANSPORT.scope(transport, work).await,
@@ -64,14 +74,17 @@ pub(crate) fn carry<F: std::future::Future>(
 }
 
 /// Runs `work` on a blocking thread as part of the current call, so
-/// [`transport`] answers there as it does in the command.
+/// [`transport`] and [`connector`] answer there as they do in the command.
 pub async fn blocking<R: Send + 'static>(
     work: impl FnOnce() -> R + Send + 'static,
 ) -> Result<R, tokio::task::JoinError> {
     let transport = transport();
-    tokio::task::spawn_blocking(move || match transport {
-        Some(transport) => TRANSPORT.sync_scope(transport, work),
-        None => work(),
+    let connector = connector();
+    tokio::task::spawn_blocking(move || {
+        CONNECTOR.sync_scope(connector, || match transport {
+            Some(transport) => TRANSPORT.sync_scope(transport, work),
+            None => work(),
+        })
     })
     .await
 }
@@ -411,15 +424,17 @@ impl Mcp {
                     "area" => transport().unwrap_or(Transport::App),
                     _ => Transport::Mcp,
                 };
+                // One area asking another keeps the chat's door, as it
+                // keeps its transport.
+                let connector = caller.connector || (caller.transport == "area" && connector());
                 // Marked once the guard has kept the arguments as sent, so a
                 // retry with the same key is the same call.
                 let run = self.once.run(command, args, |mut args| {
                     self.mark(caller, command.name, &id, &mut args);
                     (command.call)(args)
                 });
-                TRANSPORT
-                    .scope(transport, crate::from::scope(sender, run))
-                    .await
+                let run = CONNECTOR.scope(connector, crate::from::scope(sender, run));
+                TRANSPORT.scope(transport, run).await
             }
             Err(error) => Err(error),
         };

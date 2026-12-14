@@ -46,6 +46,10 @@ pub struct Roots {
     scratch: Vec<PathBuf>,
     /// Folders under a root that are never served.
     withheld: Vec<PathBuf>,
+    /// Paths a call through the connectors' door never reaches, and those
+    /// inside them it reaches all the same ([`Roots::from_connectors`]).
+    from_connectors: Vec<PathBuf>,
+    to_connectors: Vec<PathBuf>,
     /// The home folder, which a path written from `~` starts at.
     home: Option<PathBuf>,
     /// Where WSL mounts the Windows drives, which a drive path (`E:\\x`)
@@ -124,6 +128,8 @@ impl Roots {
             roots,
             scratch: Vec::new(),
             withheld: Vec::new(),
+            from_connectors: Vec::new(),
+            to_connectors: Vec::new(),
             home,
             drives: DRIVES.into(),
         })
@@ -158,6 +164,35 @@ impl Roots {
     pub fn withholding(mut self, folders: Vec<PathBuf>) -> Roots {
         self.withheld = folders;
         self
+    }
+
+    /// Withholds `paths` from calls through the connectors' door (a chat's),
+    /// except what lies in `except`: a file or folder there is served to
+    /// them all the same, though nothing above it is. This machine's own
+    /// callers (the app, the command line, its agents) reach both as ever.
+    pub fn from_connectors(mut self, paths: Vec<PathBuf>, except: Vec<PathBuf>) -> Roots {
+        self.from_connectors = paths;
+        self.to_connectors = except;
+        self
+    }
+
+    /// Whether `path` is withheld from the current call: one through the
+    /// connectors' door, at or under a path withheld from connectors and
+    /// at or under none of their exceptions. Each is taken as written and
+    /// with its links resolved, so a link to it, or a folder made later,
+    /// is held the same.
+    pub fn withheld_from_caller(&self, path: &Path) -> bool {
+        if self.from_connectors.is_empty() || !ahjo_node_kit::mcp::connector() {
+            return false;
+        }
+        let held = |p: &Path| {
+            let at = |listed: &PathBuf| {
+                p.starts_with(listed) || listed.canonicalize().is_ok_and(|real| p.starts_with(real))
+            };
+            self.from_connectors.iter().any(at) && !self.to_connectors.iter().any(at)
+        };
+        // A link at an exception that leads to a withheld file is held.
+        held(path) || path.canonicalize().is_ok_and(|real| held(&real))
     }
 
     /// The scratch folders standing now, with every link above them
@@ -396,6 +431,7 @@ impl Roots {
             || self.scratch().any(|folder| canonical.starts_with(folder));
         // A withheld folder made later, or through a link, is withheld too.
         served
+            && !self.withheld_from_caller(canonical)
             && !self.withheld.iter().any(|folder| {
                 canonical.starts_with(folder)
                     || folder

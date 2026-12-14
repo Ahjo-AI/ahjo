@@ -135,6 +135,7 @@ impl Index {
             .iter()
             .filter(|i| !i.link && Path::new(&i.path).starts_with(folder))
             .filter(|i| !super::recent::machine_state(&i.path[i.name..]))
+            .filter(|i| !roots.withheld_from_caller(Path::new(&i.path)))
             .collect();
         inside.sort_unstable_by(|a, b| b.modified.cmp(&a.modified).then(a.path.cmp(&b.path)));
         inside.truncate(super::recent::CANDIDATES);
@@ -357,6 +358,7 @@ fn recent_of(items: &[Item], roots: &Roots, most: usize) -> Vec<Changed> {
     let mut order: Vec<&Item> = items
         .iter()
         .filter(|i| !i.link && !recent::machine_state(&i.path[i.name..]))
+        .filter(|i| !roots.withheld_from_caller(Path::new(&i.path)))
         .collect();
     order.sort_unstable_by(|a, b| b.modified.cmp(&a.modified).then(a.path.cmp(&b.path)));
     order.truncate(recent::CANDIDATES);
