@@ -369,6 +369,62 @@ async fn a_failed_call_is_a_tool_error_and_an_unknown_tool_a_protocol_error() {
     }
 }
 
+/// ChatGPT keeps the tool list it last loaded, so a renamed tool is called
+/// by its old name: directly or through `swarm_read`, it answers as the new
+/// one, and only the new one is listed (ahjo-oec0).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renamed_connector_tool_answers_to_its_old_name() {
+    let Some((_tmux, node)) = fresh_node("ahjo-renamed") else {
+        return;
+    };
+    for set in ahjo::TOOL_SETS {
+        let path = format!("/mcp/{}", set.name);
+        let listed = list(node.address, &path).await;
+        for renamed in set.renamed {
+            assert!(
+                listed.iter().all(|tool| tool["name"] != renamed.was),
+                "{path} lists {}",
+                renamed.was
+            );
+        }
+        let old = call(node.address, &path, "overview_show", json!({})).await;
+        assert_ne!(old["isError"], true, "{path}: {old}");
+        assert!(
+            old["structuredContent"]["attention"].is_object(),
+            "{path}: {old}"
+        );
+        let relayed = json!({ "command": "overview_show" });
+        let relayed = call(node.address, &path, "swarm_read", relayed).await;
+        assert_ne!(relayed["isError"], true, "{path}: {relayed}");
+    }
+}
+
+/// Every name a connector has listed keeps answering, as itself or under
+/// its new name. A new tool's name goes into the list; taking one out of it
+/// breaks the chats that still have it.
+#[test]
+fn every_published_connector_name_still_answers() {
+    let published: Vec<&str> = include_str!("connector_names.txt")
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    for set in ahjo::TOOL_SETS {
+        for name in &published {
+            assert!(
+                set.tools.contains(name) || set.renamed.iter().any(|r| r.was == *name),
+                "{} no longer answers {name}: name what it is now in CONNECTOR_RENAMED",
+                set.name
+            );
+        }
+        for tool in set.tools {
+            assert!(
+                published.contains(tool),
+                "{tool} is not in bin/ahjo/tests/connector_names.txt: add it"
+            );
+        }
+    }
+}
+
 /// A stand-in for the brain's MCP bridge: it lists [`bridge_tools`],
 /// answers `search` with a result built from its arguments and refuses
 /// `edit_page` with a JSON-RPC error of its own, as the bridge does. Each

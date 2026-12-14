@@ -4,7 +4,7 @@
 pub mod install;
 
 use ahjo_node_kit::Listing;
-use ahjo_node_kit::mcp::{ToolSet, Vocabulary};
+use ahjo_node_kit::mcp::{Renamed, ToolSet, Vocabulary};
 
 /// The node's areas, in the order they are built. Adding an area adds one
 /// line here and one in Cargo.toml.
@@ -59,6 +59,17 @@ const CONNECTOR_TOOLS: &[&str] = &[
     "swarm_search",
     "swarm_read",
 ];
+
+/// What connector tools were called before. ChatGPT went on calling
+/// `overview_show` for a week after it was renamed, and every call failed
+/// (ahjo-oec0). `bin/ahjo/tests/connector_names.txt` lists every name that
+/// must keep answering.
+const CONNECTOR_RENAMED: &[Renamed] = &[Renamed {
+    was: "overview_show",
+    now: "attention_show",
+    on: "2026-12-07",
+    issue: "ahjo-fviy",
+}];
 
 /// The connector tools whose every call the user is mailed at once: none.
 /// Launching and steering agents from a chat is his daily use, so it is
@@ -141,6 +152,7 @@ pub const CHATGPT: ToolSet = ToolSet {
     tools: CONNECTOR_TOOLS,
     alerts: CONNECTOR_ALERTS,
     mark: Some(mark_arrival),
+    renamed: CONNECTOR_RENAMED,
     instructions: concat!(
         "Ahjo Swarm is the user's agent workspace: coding \
         agents (Codex, Claude Code) in terminal sessions, Beads and GitHub issues, relays, \
@@ -170,6 +182,7 @@ macro_rules! assistant {
             tools: CONNECTOR_TOOLS,
             alerts: CONNECTOR_ALERTS,
             mark: Some(mark_arrival),
+            renamed: CONNECTOR_RENAMED,
             instructions: concat!(
                 "Ahjo Swarm is the user's agent workspace: coding \
                 agents (Claude Code, Grok Build, Codex) in terminal sessions, Beads and GitHub \

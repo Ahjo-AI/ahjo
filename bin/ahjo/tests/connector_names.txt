@@ -1,0 +1,30 @@
+# Every tool name the connectors' sets have listed since 2026-12-07, when the
+# record of their calls (connector-calls.jsonl) begins. A chat may still hold
+# any of them, so each is served or named in CONNECTOR_RENAMED
+# (bin/ahjo/src/lib.rs). No chat in that record has called an older name.
+attention_show
+file_create_folder
+file_delete
+file_list
+file_list_images
+file_move
+file_read
+file_read_image
+file_search
+file_search_paths
+file_write
+host_show
+issue_comment
+issue_create
+issue_edit
+issue_list
+issue_search
+issue_show
+overview_show
+project_search
+session_launch
+session_list
+session_reply
+session_show
+swarm_read
+swarm_search

@@ -24,7 +24,7 @@ use crate::{Command, Effect};
 pub use calls::Commands;
 pub use http::PATH;
 pub(crate) use notice::Door;
-pub use sets::{Arrival, SET_TOOLS, ToolSet, Vocabulary, check};
+pub use sets::{Arrival, Renamed, SET_TOOLS, ToolSet, Vocabulary, check};
 pub use stdio::stdio;
 pub use upstream::Upstream;
 
@@ -122,6 +122,8 @@ struct Set {
     alerts: &'static [&'static str],
     /// What marks a call through the connectors' door ([`ToolSet::mark`]).
     mark: Option<fn(&Arrival, &mut Value)>,
+    /// What its tools were called before ([`ToolSet::renamed`]).
+    renamed: &'static [Renamed],
 }
 
 /// The tools: every built area's commands, by area, and the tool sets.
@@ -191,6 +193,7 @@ impl Mcp {
                                 &node,
                                 set.vocabulary,
                                 sets::Runs::of(set.tools),
+                                set.renamed,
                                 &once,
                             )
                             .or_else(|| reached.iter().find(|c| c.name == tool).cloned())
@@ -204,6 +207,7 @@ impl Mcp {
                     forward,
                     alerts: set.alerts,
                     mark: set.mark,
+                    renamed: set.renamed,
                 }
             })
             .collect();
@@ -379,8 +383,14 @@ impl Mcp {
         }
     }
 
+    /// The command `name` runs on `reach`: a set answers a tool's old name
+    /// too ([`ToolSet::renamed`]).
     fn command<'a>(&'a self, reach: &'a Reach, name: &str) -> Option<&'a Command> {
-        self.commands(reach).find(|command| command.name == name)
+        let named = |name: &str| self.commands(reach).find(|command| command.name == name);
+        named(name).or_else(|| match reach {
+            Reach::Set(at) => named(sets::now_called(self.sets[*at].renamed, name)?),
+            Reach::Groups(_) => None,
+        })
     }
 
     /// The command whose answer a call of `tool` with `args` gives: the

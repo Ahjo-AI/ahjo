@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use ahjo_core::Error;
 use ahjo_core::Hello;
 use ahjo_core::frame::Kinds;
-use ahjo_node_kit::mcp::ToolSet;
+use ahjo_node_kit::mcp::{Renamed, ToolSet};
 use ahjo_node_kit::{
     Area, BoxFuture, Build, Built, Channel, Client, Command, Config, Effect, Listing, NodeClient,
     NodeError, Options, Running, Setup,
@@ -1060,6 +1060,7 @@ const HOME: ToolSet = ToolSet {
     forward: None,
     alerts: &[],
     mark: None,
+    renamed: &[],
 };
 
 /// One `tools/call` on `path`: the tool's answer, or its error's code.
@@ -1262,6 +1263,30 @@ async fn a_tool_set_naming_what_is_not_there_refuses_to_start() {
                 ..HOME
             },
             "names clock_read twice",
+        ),
+        (
+            ToolSet {
+                renamed: &[Renamed {
+                    was: "clock_wind",
+                    now: "clock_read",
+                    on: "2026-12-14",
+                    issue: "ahjo-oec0",
+                }],
+                ..HOME
+            },
+            "says clock_wind was renamed, but it is a tool",
+        ),
+        (
+            ToolSet {
+                renamed: &[Renamed {
+                    was: "clock_look",
+                    now: "clock_wind",
+                    on: "2026-12-14",
+                    issue: "ahjo-oec0",
+                }],
+                ..HOME
+            },
+            "says clock_look became clock_wind, which it does not name",
         ),
     ] {
         let error = match start_with(&[CLOCK_LISTED], &[set], "").await {
@@ -1647,6 +1672,7 @@ const HOME_CAMERA: ToolSet = ToolSet {
     forward: None,
     alerts: &[],
     mark: None,
+    renamed: &[],
 };
 
 /// A command knows which door its call came in by, on a blocking thread
@@ -1691,6 +1717,7 @@ async fn a_command_knows_its_calls_transport() {
         forward: None,
         alerts: &[],
         mark: None,
+        renamed: &[],
     };
     let node = start_with(&[listed("door", &[], &["door_mark"], &door)], &[SET], "")
         .await
@@ -1734,6 +1761,7 @@ const DOOR: ToolSet = ToolSet {
     forward: None,
     alerts: &["clock_wind"],
     mark: Some(mark_note),
+    renamed: &[],
 };
 
 /// Starts a `clock_wind` note with where it came from.
@@ -2034,6 +2062,7 @@ async fn a_call_names_the_agent_session_it_came_from_and_a_connector_marks_its_o
         forward: None,
         alerts: &[],
         mark: Some(mark_chat),
+        renamed: &[],
     };
     let node = start_with(
         &[listed("notes", &[], &["note_send"], &notes)],

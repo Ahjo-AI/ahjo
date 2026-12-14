@@ -62,6 +62,33 @@ pub struct ToolSet {
     /// runs, so what a chat sends an agent says where it came from: the
     /// binary decides which tool and which argument ([`Arrival`]).
     pub mark: Option<fn(&Arrival, &mut Value)>,
+    /// Names its tools had before. A client such as ChatGPT keeps the tool
+    /// list it last loaded, so it calls a renamed tool by its old name until
+    /// its user refreshes it: the old name is answered as the new one, and
+    /// is not listed.
+    pub renamed: &'static [Renamed],
+}
+
+/// A tool that a set once listed under another name.
+#[derive(Clone, Copy)]
+pub struct Renamed {
+    pub was: &'static str,
+    /// One of the set's tools.
+    pub now: &'static str,
+    /// The day of the rename, `2026-12-07`.
+    pub on: &'static str,
+    /// The Bead that renamed it.
+    pub issue: &'static str,
+}
+
+/// What the tool once called `name` is called now, if it was renamed.
+pub(super) fn now_called(renamed: &[Renamed], name: &str) -> Option<&'static str> {
+    let renamed = renamed.iter().find(|r| r.was == name)?;
+    eprintln!(
+        "ahjo: a client called {name}, which is {} since {} ({})",
+        renamed.now, renamed.on, renamed.issue
+    );
+    Some(renamed.now)
 }
 
 /// A call through the connectors' door, as [`ToolSet::mark`] is told of it.
@@ -101,7 +128,9 @@ pub type Vocabulary = &'static [(&'static str, &'static str)];
 
 /// Refuses sets that share a name with each other, an area or the node's
 /// own server, that leave an area no listing has or name a command of one
-/// they leave, that name a tool no listing has, or name one twice.
+/// they leave, that name a tool no listing has, or name one twice, and an
+/// old name ([`ToolSet::renamed`]) that is still a tool's or leads to none
+/// of the set's.
 pub fn check(sets: &[ToolSet], areas: &[Listing]) -> Result<(), Error> {
     let conflict = |message: String| Error::new("area_conflict", message);
     for (i, set) in sets.iter().enumerate() {
@@ -144,6 +173,23 @@ pub fn check(sets: &[ToolSet], areas: &[Listing]) -> Result<(), Error> {
             if set.tools[..at].contains(tool) {
                 return Err(conflict(format!(
                     "the tool set {} names {tool} twice",
+                    set.name
+                )));
+            }
+        }
+        for Renamed { was, now, .. } in set.renamed {
+            let taken = SET_TOOLS.contains(was)
+                || crate::own::COMMANDS.contains(was)
+                || areas.iter().any(|a| a.commands.contains(was));
+            if taken {
+                return Err(conflict(format!(
+                    "the tool set {} says {was} was renamed, but it is a tool",
+                    set.name
+                )));
+            }
+            if !set.tools.contains(now) {
+                return Err(conflict(format!(
+                    "the tool set {} says {was} became {now}, which it does not name",
                     set.name
                 )));
             }
@@ -279,6 +325,7 @@ pub(super) fn own(
     node: &NodeId,
     vocabulary: Vocabulary,
     runs: Runs,
+    renamed: &'static [Renamed],
     once: &Arc<super::once::Once>,
 ) -> Option<Command> {
     let (every, node, once) = (every.clone(), node.clone(), once.clone());
@@ -289,11 +336,11 @@ pub(super) fn own(
         }),
         READ => Command::typed(READ, Effect::Reads, move |args: ReadCommand| {
             let (every, node, once) = (every.clone(), node.clone(), once.clone());
-            async move { run(&every, &node, &once, runs, true, args.relay).await }
+            async move { run(&every, &node, &once, runs, renamed, true, args.relay).await }
         }),
         CHANGE => Command::typed(CHANGE, Effect::Destroys, move |args: ChangeCommand| {
             let (every, node, once) = (every.clone(), node.clone(), once.clone());
-            async move { run(&every, &node, &once, runs, false, args.relay).await }
+            async move { run(&every, &node, &once, runs, renamed, false, args.relay).await }
         }),
         _ => return None,
     })
@@ -307,10 +354,12 @@ async fn run(
     node: &NodeId,
     once: &super::once::Once,
     runs: Runs,
+    renamed: &[Renamed],
     reads: bool,
     args: Relay,
 ) -> Result<Map<String, Value>, Error> {
     let name = args.command.as_str();
+    let name = now_called(renamed, name).unwrap_or(name);
     let command = every.iter().find(|c| c.name == name).ok_or_else(|| {
         Error::new(
             "unknown_command",
