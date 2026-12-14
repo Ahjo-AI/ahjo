@@ -219,8 +219,8 @@ fn text_of(roots: &Roots, file: &Path) -> Option<String> {
 /// a path still being typed, the files there whose names go on from it.
 /// None when the query is not a path, or names nothing under the roots.
 pub fn named(roots: &Roots, home: Option<&Path>, query: &str) -> Option<Matches> {
-    let query = query.trim();
-    let typed = Path::new(query);
+    let query = roots.local(query.trim());
+    let typed = Path::new(&*query);
     let path = match (typed.strip_prefix("~"), home) {
         (Ok(rest), Some(home)) => home.join(rest),
         _ if typed.is_absolute() => typed.to_path_buf(),

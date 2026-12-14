@@ -48,7 +48,13 @@ pub struct Roots {
     withheld: Vec<PathBuf>,
     /// The home folder, which a path written from `~` starts at.
     home: Option<PathBuf>,
+    /// Where WSL mounts the Windows drives, which a drive path (`E:\\x`)
+    /// names on Linux ([`Roots::local`]).
+    drives: String,
 }
+
+/// Where WSL mounts the Windows drives by default.
+const DRIVES: &str = "/mnt";
 
 /// Opens `path` with `options` without waiting for a pipe's other end (a
 /// plain file opens the same), and refuses as outside a link in its last
@@ -119,7 +125,27 @@ impl Roots {
             scratch: Vec::new(),
             withheld: Vec::new(),
             home,
+            drives: DRIVES.into(),
         })
+    }
+
+    /// `path` as this machine names it. On Linux, a Windows drive path
+    /// (`E:\\x` or `E:/x`, as Windows and a chat write it) is the drive as
+    /// WSL mounts it, `/mnt/e/x`; any other path, and every path on Windows,
+    /// is as given. What it names is checked after, as any path's is.
+    pub(crate) fn local<'a>(&self, path: &'a str) -> std::borrow::Cow<'a, str> {
+        let bytes = path.as_bytes();
+        let drive = cfg!(unix)
+            && bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/');
+        if !drive {
+            return path.into();
+        }
+        let rest = path[3..].replace('\\', "/");
+        let letter = (bytes[0] as char).to_ascii_lowercase();
+        format!("{}/{letter}/{}", self.drives, rest.trim_start_matches('/')).into()
     }
 
     /// Serves `folders` too, as scratch folders: by path, never listed.
@@ -158,7 +184,7 @@ impl Roots {
     /// An existing path under a root, with every link resolved. A root itself
     /// is one.
     pub fn existing(&self, path: &str) -> Result<PathBuf, FilesError> {
-        let path = absolute(path, self.home.as_deref())?;
+        let path = absolute(&self.local(path), self.home.as_deref())?;
         let canonical = path.canonicalize()?;
         if self.contains(&canonical) {
             Ok(canonical)
@@ -170,7 +196,7 @@ impl Roots {
     /// The entry a path names, existing or not: its parent resolved, its last
     /// component as given. Never a root itself.
     pub fn entry(&self, path: &str) -> Result<PathBuf, FilesError> {
-        let path = absolute(path, self.home.as_deref())?;
+        let path = absolute(&self.local(path), self.home.as_deref())?;
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(FilesError::Root);
         };
@@ -189,7 +215,7 @@ impl Roots {
     /// folder still standing with every link resolved, the rest as given.
     /// What a deleted file's repository is asked about.
     pub fn gone(&self, path: &str) -> Result<PathBuf, FilesError> {
-        let path = absolute(path, self.home.as_deref())?;
+        let path = absolute(&self.local(path), self.home.as_deref())?;
         if path
             .components()
             .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
@@ -573,6 +599,40 @@ mod tests {
         assert!(roots.existing("~user/notes.txt").is_err());
         let roots = Roots::new(std::slice::from_ref(&home), None).unwrap();
         assert!(roots.existing("~/notes.txt").is_err(), "no home, no ~");
+    }
+
+    /// A Windows drive path, as Perttu and a chat write it, names the drive
+    /// where WSL mounts it, and is held to the roots as any other.
+    #[cfg(unix)]
+    #[test]
+    fn a_windows_drive_path_reads_as_its_wsl_path() {
+        let scratch = Scratch::new();
+        let sandbox = scratch.dir("mnt/e/AI_sandbox");
+        let other = scratch.dir("mnt/e/other");
+        fs::write(sandbox.join("x.txt"), "in").unwrap();
+        fs::write(other.join("y.txt"), "out").unwrap();
+        let mut roots = Roots::new(std::slice::from_ref(&sandbox), None).unwrap();
+        roots.drives = scratch.dir("mnt").to_str().unwrap().to_owned();
+        let x = sandbox.canonicalize().unwrap().join("x.txt");
+        for written in [
+            r"E:\AI_sandbox\x.txt",
+            "E:/AI_sandbox/x.txt",
+            r"e:\AI_sandbox/x.txt",
+        ] {
+            assert_eq!(roots.existing(written).unwrap(), x, "{written}");
+        }
+        assert_eq!(roots.open(r"E:\AI_sandbox\x.txt").unwrap().1, x);
+        assert!(matches!(
+            roots.existing(r"E:\other\y.txt"),
+            Err(FilesError::Outside)
+        ));
+        assert!(matches!(
+            roots.existing(r"E:\AI_sandbox\..\other\y.txt"),
+            Err(FilesError::Outside)
+        ));
+        // Only a drive letter, a colon and a slash make a drive path.
+        assert_eq!(roots.local("E:x"), "E:x");
+        assert_eq!(roots.local("/mnt/e/x"), "/mnt/e/x");
     }
 
     #[test]
