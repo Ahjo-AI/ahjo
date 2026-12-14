@@ -624,6 +624,40 @@ async fn sees_each_badge_condition_and_activity() {
     engine.stop().await;
 }
 
+/// An agent given its brief at launch draws without a pause: the session
+/// names it while it writes, and does not wait for it to go quiet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_never_goes_quiet_is_named() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("alpha", 80, 24);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    let tty = server.display("alpha", "#{pane_tty}");
+    let writing = tokio::spawn(async move {
+        loop {
+            std::fs::write(&tty, b"drawing\r\n").unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    eventually("active", || {
+        engine.sessions()[0].activity.active.then_some(())
+    })
+    .await;
+    engine
+        .send_input(pane, b"sleep 60\r".to_vec())
+        .await
+        .unwrap();
+    eventually("the program it runs", || {
+        (facts_of(&engine)?.command == "sleep").then_some(())
+    })
+    .await;
+    assert!(!writing.is_finished(), "it wrote all along");
+    writing.abort();
+    engine.stop().await;
+}
+
 /// The flags tmux shows for the client that isn't ours.
 #[tokio::test(flavor = "multi_thread")]
 async fn thumbnails_send_each_first_pane_once_per_change() {

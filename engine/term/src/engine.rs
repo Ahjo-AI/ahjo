@@ -2310,6 +2310,7 @@ fn on_reply(
                 })
                 .collect();
             let mut changed = false;
+            let mut other_program = false;
             for ListedPane {
                 id,
                 cols,
@@ -2342,6 +2343,7 @@ fn on_reply(
                 if pane.command != *command {
                     pane.command.clone_from(command);
                     changed = true;
+                    other_program = true;
                 }
                 let size = pane.screen.screen().size();
                 // A new pane needs seeding. A resized one does too, because
@@ -2365,6 +2367,11 @@ fn on_reply(
                 changed = true;
             }
             drop(state);
+            if other_program {
+                // The quiet that reads the facts may be long in coming: an
+                // agent given its brief at launch draws without a pause.
+                request_facts(session, out, pending);
+            }
             if changed {
                 shared.bump();
             }
