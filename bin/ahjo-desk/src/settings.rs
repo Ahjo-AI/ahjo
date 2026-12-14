@@ -253,7 +253,7 @@ impl DeskApp {
             })
     }
 
-    /// Every desk the first one knows of, each turned on or off: one off
+    /// Every desk the Desk found, each turned on or off: one off
     /// is not read, and its asks are not listed. A paused or retired
     /// project's desk starts off.
     fn desks_kept(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
@@ -318,7 +318,7 @@ impl DeskApp {
             t,
             "Desks",
             Some(
-                "Every desk the first one knows of. One turned off is not read and its asks are not listed; a paused or retired project's desk starts off. Start from another desk with --desk.",
+                "The desks the Desk found. One turned off is not read and its asks are not listed; a paused or retired project's desk starts off.",
             ),
         )
         .child(list)
