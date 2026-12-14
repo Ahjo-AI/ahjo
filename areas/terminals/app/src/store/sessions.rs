@@ -188,7 +188,16 @@ pub enum Running<'a> {
 }
 
 pub fn running(s: &Session) -> Running<'_> {
-    match s.command.as_deref().map(program) {
+    classify(s.command.as_deref().map(program))
+}
+
+/// The pane being pointed at need not be the session's active pane.
+pub fn pane_is_harness(session: &Session, pane: u32) -> bool {
+    matches!(classify(pane_program(session, pane)), Running::Harness(_))
+}
+
+fn classify(command: Option<&str>) -> Running<'_> {
+    match command {
         None | Some("") => Running::Nothing,
         Some(c) if is_shell(c) || c == "systemd-run" => Running::Nothing,
         Some("claude") => Running::Harness("claude-code"),

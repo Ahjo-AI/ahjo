@@ -5741,16 +5741,124 @@ fn a_session_is_renamed_where_its_name_is_shown(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
-/// Child process for the wheel journey: record input like a terminal
+/// Mouse-aware harnesses should get a click, but neither end of a text drag.
+fn harness_selection(cx: &mut TestAppContext, name: &str) {
+    let Some(running) = start("terminals-harness-copy") else {
+        return;
+    };
+    let executable = running.fixture.join(name);
+    let test_binary = std::env::current_exe().unwrap();
+    std::fs::hard_link(&test_binary, &executable)
+        .or_else(|_| std::fs::copy(&test_binary, &executable).map(|_| ()))
+        .unwrap();
+    let received = running.fixture.join("input");
+    let (_shell, cx, settings) = open_with_alpha(&running, "harness-copy", cx);
+    let launch = format!(
+        "stty raw -echo; exec env AHJO_TEST_MOUSE=1 AHJO_TEST_TERMINAL_INPUT='{}' '{}' --exact terminal_input_fixture --nocapture",
+        received.display(),
+        executable.display()
+    );
+    tmux(&running, &["send-keys", "-t", "alpha", &launch, "Enter"]);
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    until(cx, "mouse-aware foreground program", |cx| {
+        shown(cx).contains("second")
+            && page.read_with(cx, |p, _| {
+                let at = p.slot_pane(0).unwrap();
+                p.fleet.session_of_pane(&at.node, at.pane).is_some_and(|s| {
+                    s.panes
+                        .iter()
+                        .any(|pane| pane.id == at.pane && pane.command.as_deref() == Some(name))
+                })
+            })
+    });
+    let geo = page.read_with(cx, |p, _| p.geo.borrow()[0]);
+    let cell = geo.cell.unwrap();
+    let pos = |x: f32, y: f32| {
+        geo.origin.unwrap() + gpui::point(cell.width * (x + 0.2), cell.height * (y + 0.2))
+    };
+    let wrapped = ("ensimmäinen".chars().count() + 500 - 1) / geo.cols;
+    assert!(wrapped > 0);
+    let (a, b) = (pos(0., 0.), pos(6., (wrapped + 1) as f32));
+    let drag = |cx: &mut VisualTestContext, mods| {
+        cx.simulate_mouse_down(a, gpui::MouseButton::Left, mods);
+        cx.simulate_mouse_move(b, gpui::MouseButton::Left, mods);
+        cx.simulate_mouse_up(b, gpui::MouseButton::Left, mods);
+    };
+    for mods in [
+        Modifiers::none(),
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    ] {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        drag(cx, mods);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|c| c.text())
+                .unwrap()
+                .replace("\r\n", "\n"),
+            format!("ensimmäinen{}\nsecond", "x".repeat(500))
+        );
+    }
+    // A lost release (e.g. the app lost focus) is not another click.
+    cx.simulate_mouse_down(a, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(a, None, Modifiers::none());
+    cx.simulate_click(a, Modifiers::none());
+    cx.simulate_event(gpui::ScrollEvent {
+        position: a,
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., 1.)),
+        modifiers: Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    drag(
+        cx,
+        Modifiers {
+            alt: true,
+            ..Default::default()
+        },
+    );
+    until(cx, "modified drag reached program", |_| {
+        std::fs::read(&received).is_ok_and(|b| b.ends_with(b"m") && b.len() > 20)
+    });
+    let row = wrapped + 2;
+    let wheel = "\x1b[<64;1;1M".repeat(3);
+    assert_eq!(
+        std::fs::read_to_string(&received).unwrap(),
+        format!("\x1b[<0;1;1M\x1b[<0;1;1m{wheel}\x1b[<8;1;1M\x1b[<40;7;{row}M\x1b[<8;7;{row}m")
+    );
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+#[gpui::test]
+fn freehand_selection(cx: &mut TestAppContext) {
+    harness_selection(cx, "freehand");
+}
+#[gpui::test]
+fn grok_selection(cx: &mut TestAppContext) {
+    harness_selection(cx, "grok");
+}
+
+/// Child process for wheel and mouse journeys: record input like a terminal
 /// application that owns its transcript on the alternate screen.
 #[test]
-fn wheel_codex_fixture() {
+fn terminal_input_fixture() {
     use std::io::{Read, Write};
-    let Some(path) = std::env::var_os("AHJO_TEST_CODEX_INPUT") else {
+    let Some(path) = std::env::var_os("AHJO_TEST_TERMINAL_INPUT") else {
         return;
     };
     let mut out = std::io::stdout().lock();
-    out.write_all(b"\x1b[?1049h\x1b[?1007hCodex ready").unwrap();
+    if std::env::var_os("AHJO_TEST_MOUSE").is_some() {
+        write!(
+            out,
+            "\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[Hensimmäinen{}\r\nsecond",
+            "x".repeat(500)
+        )
+        .unwrap();
+    } else {
+        out.write_all(b"\x1b[?1049h\x1b[?1007hCodex ready").unwrap();
+    }
     out.flush().unwrap();
     let mut file = std::fs::File::create(path).unwrap();
     let mut input = std::io::stdin().lock();
@@ -5777,7 +5885,7 @@ fn wheel_codex(cx: &mut TestAppContext, before_attach: bool) {
         .unwrap();
     let received = running.fixture.join("input");
     let launch = format!(
-        "stty raw -echo; exec env AHJO_TEST_CODEX_INPUT='{}' '{}' --exact wheel_codex_fixture --nocapture",
+        "stty raw -echo; exec env AHJO_TEST_TERMINAL_INPUT='{}' '{}' --exact terminal_input_fixture --nocapture",
         received.display(),
         executable.display()
     );

@@ -40,6 +40,13 @@ mod drag;
 pub(super) mod pictures;
 pub(super) mod printed_path;
 
+#[derive(Clone)]
+pub(super) struct Selecting {
+    slot: usize,
+    // A harness hears a click only once we know it wasn't a selection.
+    click: Option<(PaneAt, usize, usize)>,
+}
+
 /// How long a window's new grid must hold before tmux hears it: dragging a
 /// divider or the window resizes the session once, when the drag rests,
 /// not at every frame.
@@ -332,12 +339,20 @@ impl Terminals {
                         },
                     );
                     let (moves, ends) = (entity.clone(), entity.clone());
+                    let clicks = entity.clone();
+                    window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
+                            clicks.update(cx, |s, cx| s.harness_click(e, cx));
+                        }
+                    });
                     selecting.follow(
                         window,
-                        move |&mut i, at, _, cx| {
-                            moves.update(cx, |s, cx| s.drag_selection(i, at, cx))
+                        move |selection, at, _, cx| {
+                            moves.update(cx, |s, cx| s.drag_selection(selection, at, cx))
                         },
-                        move |i, at, _, cx| ends.update(cx, |s, cx| s.selection_ended(i, at, cx)),
+                        move |selection, at, _, cx| {
+                            ends.update(cx, |s, cx| s.selection_ended(selection, at, cx))
+                        },
                     );
                     window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Bubble {
@@ -1044,7 +1059,13 @@ impl Terminals {
         });
         let history = active && self.histories.contains_key(&i);
         // The one state that changes what the pointer does here.
-        let program_mouse = active && self.mouse_mode(i, false).is_some();
+        let program_mouse = active.then(|| self.mouse_mode(i, false)).flatten().map(|(_, pane)| {
+            if self.harness_pane(&pane) {
+                "Drag to select text. Clicks and the wheel go to the agent. Hold Alt to drag in the agent or Shift to scroll back."
+            } else {
+                "The program here reads the mouse: clicks and the wheel go to it. Hold Shift to select text or scroll back."
+            }
+        });
         let id = i * 100 + n;
         let (k_show, k_menu, k_remove) = (key.clone(), key.clone(), key.clone());
         let name = key.name.clone();
@@ -1102,15 +1123,13 @@ impl Terminals {
                     .text_color(t.dim)
                     .child(w)
             }))
-            .when(program_mouse, |d| {
+            .when_some(program_mouse, |d, hint| {
                 d.child(
                     kit::badge(
                         t,
                         ("program-mouse", id),
                         "mouse goes to the program",
-                        "The program here reads the mouse: clicks and the wheel go to it. \
-                         Hold Shift to select text or scroll back."
-                            .into(),
+                        hint.into(),
                     )
                     .debug_selector(move || format!("program-mouse-{i}")),
                 )
@@ -2196,6 +2215,12 @@ impl Terminals {
         Some((GridPoint::new(Line(row as i32) - offset, Column(col)), side))
     }
 
+    fn harness_pane(&self, pane: &PaneAt) -> bool {
+        self.fleet
+            .session_of_pane(&pane.node, pane.pane)
+            .is_some_and(|s| sessions::pane_is_harness(s, pane.pane))
+    }
+
     /// The program asked for the mouse, and Shift isn't overriding it.
     fn mouse_mode(&self, i: usize, shift: bool) -> Option<(TermMode, PaneAt)> {
         if shift || self.histories.contains_key(&i) {
@@ -2255,20 +2280,29 @@ impl Terminals {
             _ => return,
         };
         let on_link = e.button == MouseButton::Left && self.link_at(i, e.position).is_some();
+        let mut click = None;
         if let Some((mode, pane)) = self.mouse_mode(i, e.modifiers.shift)
             && mouse::click_reaches_the_program(mode, on_link)
             && let Some((col, row, _)) = self.cell_at(i, e.position)
         {
-            let mods = (e.modifiers.shift, e.modifiers.alt, e.modifiers.control);
-            self.fleet.input(
-                &pane.node,
-                pane.pane,
-                &mouse::report(mode, button, true, false, col, row, mods),
-            );
-            self.flush(cx);
-            self.mouse_down_in = Some((i, button as u8));
-            cx.stop_propagation();
-            return;
+            if button == mouse::Button::Left
+                && !e.modifiers.alt
+                && !e.modifiers.control
+                && self.harness_pane(&pane)
+            {
+                click = Some((pane, col, row));
+            } else {
+                let mods = (e.modifiers.shift, e.modifiers.alt, e.modifiers.control);
+                self.fleet.input(
+                    &pane.node,
+                    pane.pane,
+                    &mouse::report(mode, button, true, false, col, row, mods),
+                );
+                self.flush(cx);
+                self.mouse_down_in = Some((i, button as u8));
+                cx.stop_propagation();
+                return;
+            }
         }
         // The docked input is the program's: a press there only focuses.
         if self.geo.borrow()[i]
@@ -2284,6 +2318,7 @@ impl Terminals {
                     return;
                 };
                 let ty = match e.click_count {
+                    _ if click.is_some() => SelectionType::Simple,
                     2 => SelectionType::Semantic,
                     3 => SelectionType::Lines,
                     _ => SelectionType::Simple,
@@ -2291,7 +2326,8 @@ impl Terminals {
                 if let Some((screen, _)) = self.shown_screen(i) {
                     screen.lock().term.selection = Some(Selection::new(ty, p, side));
                 }
-                self.selecting.start(i, e.position, window, cx);
+                self.selecting
+                    .start(Selecting { slot: i, click }, e.position, window, cx);
                 cx.notify();
             }
             MouseButton::Middle => {
@@ -2456,6 +2492,35 @@ impl Terminals {
         session?.cwd.clone()
     }
 
+    fn harness_click(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
+        // Only a real mouse-up can click. A drag lost when focus leaves
+        // the window also ends, but must never activate the program.
+        if let Some(Selecting {
+            slot: i,
+            click: Some((origin, col, row)),
+        }) = self.selecting.state(cx)
+            && let Some((mode, pane)) = self.mouse_mode(i, false)
+            && pane == origin
+            && self
+                .cell_at(i, e.position)
+                .is_some_and(|(x, y, _)| (x, y) == (col, row))
+        {
+            for pressed in [true, false] {
+                let report = mouse::report(
+                    mode,
+                    mouse::Button::Left,
+                    pressed,
+                    false,
+                    col,
+                    row,
+                    (false, false, false),
+                );
+                self.fleet.input(&pane.node, pane.pane, &report);
+            }
+            self.flush(cx);
+        }
+    }
+
     pub(super) fn term_mouse_up(
         &mut self,
         e: &MouseUpEvent,
@@ -2483,8 +2548,17 @@ impl Terminals {
 
     /// A selection's drag ended at `at`: what it selected is copied, or a
     /// plain click opens the link it landed on.
-    fn selection_ended(&mut self, i: usize, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+    fn selection_ended(
+        &mut self,
+        selection: Selecting,
+        at: gpui::Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         self.end_drag();
+        let i = selection.slot;
+        if selection.click.is_some() {
+            return;
+        }
         let Some((screen, _)) = self.shown_screen(i) else {
             return;
         };
@@ -2652,7 +2726,7 @@ impl Terminals {
     /// Shows window `i`'s live pane again in place of its history.
     pub fn leave_history(&mut self, i: usize, cx: &mut Context<Self>) {
         if self.histories.remove(&i).is_some() {
-            if self.selecting.state(cx) == Some(i) {
+            if self.selecting.state(cx).is_some_and(|s| s.slot == i) {
                 self.selecting.let_go(cx);
                 self.end_drag();
             }

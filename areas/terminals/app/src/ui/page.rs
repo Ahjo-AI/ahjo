@@ -244,7 +244,7 @@ pub struct Terminals {
     /// as last painted: what a launch into it asks the node for (#161).
     pub launch_grids: Rc<RefCell<[Option<Grid>; MAX_WINDOWS]>>,
     /// The window a drag selection started in.
-    pub selecting: ahjo_app_kit::widgets::drag::Held<usize>,
+    pub(super) selecting: ahjo_app_kit::widgets::drag::Held<super::tiles::Selecting>,
     /// Lines a selection drag held outside its grid scrolls each tick, and
     /// the ticks while it does.
     pub drag_scroll: i32,

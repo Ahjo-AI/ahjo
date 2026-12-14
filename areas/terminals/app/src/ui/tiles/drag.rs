@@ -21,7 +21,22 @@ impl Terminals {
     /// A selection's drag moved to `at`, anywhere on the window
     /// (`drag::Held`): the selection follows, and held above or below the
     /// grid its history scrolls.
-    pub(super) fn drag_selection(&mut self, i: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn drag_selection(
+        &mut self,
+        selection: &mut super::Selecting,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let i = selection.slot;
+        if let Some((_, col, row)) = &selection.click {
+            if self
+                .cell_at(i, at)
+                .is_some_and(|(x, y, _)| (x, y) == (*col, *row))
+            {
+                return;
+            }
+            selection.click = None;
+        }
         // Reading back on the live screen, a selection runs on into the
         // docked input: it is the same screen's rows.
         if let Some((p, side)) = self.dock_point(i, at) {
@@ -69,7 +84,7 @@ impl Terminals {
         let Some(h) = self
             .histories
             .get(&i)
-            .filter(|_| self.selecting.state(cx) == Some(i))
+            .filter(|_| self.selecting.state(cx).is_some_and(|s| s.slot == i))
         else {
             self.drag_scroll_task = None;
             return false;
