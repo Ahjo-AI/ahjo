@@ -11,6 +11,11 @@ fn git(args: &[&str]) -> Option<String> {
     (output.status.success() && !text.trim().is_empty()).then(|| text.trim().to_owned())
 }
 
+/// `ahjo_core::versions::LISTING`, which a build script cannot import.
+fn ahjo_core_listing() -> &'static str {
+    "%(refname:short)%1f%(*objectname)%1f%(creatordate:short)%1f%(contents)%1e"
+}
+
 fn main() {
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();
     // Seven characters whatever the checkout holds: `--short` lengthens a
@@ -24,9 +29,30 @@ fn main() {
             None => version,
         }
     );
-    // A new commit moves HEAD or the branch it names; the build follows.
+    // The versions this commit reaches (`ahjo_core::versions`): what
+    // `git for-each-ref` prints, read by the node at start.
+    let listing = commit
+        .as_ref()
+        .and_then(|_| {
+            git(&[
+                "for-each-ref",
+                "--merged",
+                "HEAD",
+                &format!("--format={}", ahjo_core_listing()),
+                "refs/tags/v*",
+            ])
+        })
+        .unwrap_or_default();
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("versions.txt");
+    std::fs::write(&out, listing).expect("writing the versions");
+    // A new commit moves HEAD or the branch it names; a deploy adds a tag;
+    // the build follows.
     if commit.is_some() {
-        let mut watched = vec!["HEAD".to_owned(), "packed-refs".to_owned()];
+        let mut watched = vec![
+            "HEAD".to_owned(),
+            "packed-refs".to_owned(),
+            "refs/tags".to_owned(),
+        ];
         watched.extend(git(&["symbolic-ref", "-q", "HEAD"]));
         for name in watched {
             // A path that does not exist would rerun this on every build.

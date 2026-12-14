@@ -74,12 +74,28 @@ pub struct ViewSend {
     pub text: String,
 }
 
+/// List Ahjo's versions this node's build reaches, newest first, each with
+/// the notes on what moved for the user; and which one the node runs.
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VersionList {}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct VersionsListed {
+    /// The node's build, `0.0.1+8cdb58b`.
+    pub build: String,
+    /// The version the node runs, when its build is one.
+    pub current: Option<u32>,
+    pub versions: Vec<crate::versions::Version>,
+}
+
 crate::typed_commands! {
     names NAMES;
     ConfigShow => "config_show", ConfigShown;
     ViewShow => "view_show", ViewsShown;
     ViewOpen => "view_open", View;
     ViewSend => "view_send", View;
+    VersionList => "version_list", VersionsListed;
 }
 
 /// The page an app shows, reported over its socket and returned by view commands.

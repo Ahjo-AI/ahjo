@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::{Command, Effect};
 use ahjo_core::{
     Error, NodeId,
-    commands::{ConfigShow, ConfigShown},
+    commands::{ConfigShow, ConfigShown, VersionList, VersionsListed},
 };
 
 use crate::config::Config;
@@ -42,5 +42,38 @@ pub(crate) fn commands(own: &Arc<Own>) -> Vec<Command> {
         },
     )];
     commands.extend(view::commands(&own.views, own.node.clone()));
+    commands.push(Command::for_request(
+        Effect::Reads,
+        |_: VersionList| async { Ok::<_, Error>(listed()) },
+    ));
     commands
+}
+
+/// The versions this build reaches, and which one it is.
+pub fn listed() -> VersionsListed {
+    let versions = crate::versions();
+    VersionsListed {
+        build: crate::VERSION.to_owned(),
+        current: ahjo_core::versions::of(&versions, crate::VERSION).map(|v| v.number),
+        versions,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every build script lists the tags as `ahjo_core::versions::parse`
+    /// reads them.
+    #[test]
+    fn the_build_lists_the_tags_as_core_reads_them() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        for script in [
+            "kit/node-kit/build.rs",
+            "bin/ahjo-swarm/build.rs",
+            "bin/ahjo-desk/build.rs",
+            "bin/ahjo-brain/build.rs",
+        ] {
+            let text = std::fs::read_to_string(format!("{root}/{script}")).unwrap();
+            assert!(text.contains(ahjo_core::versions::LISTING), "{script}");
+        }
+    }
 }

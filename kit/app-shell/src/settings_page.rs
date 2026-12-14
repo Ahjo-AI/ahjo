@@ -20,6 +20,7 @@ use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
 use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::widgets::theme_picker::{self, Picker, ThemePicker};
+use ahjo_app_kit::widgets::what_moved;
 use ahjo_app_kit::zoom::Zoom;
 use ahjo_app_kit::{Control, Host, Hub, Page, Setting};
 use ahjo_core::{
@@ -329,6 +330,42 @@ impl SettingsPage {
                 row.child(zoom("setting-app-size-reset", "Reset", Zoom::Reset, cx))
             })
             .into_any_element()
+    }
+
+    /// Which Ahjo this app is, with What moved in each version; the
+    /// build itself is the Update tooltip's and Report's.
+    fn version_line(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let hub = self.hub.read(cx);
+        let words = what_moved::row_words(&hub.versions, hub.build);
+        let any = !hub.versions.is_empty();
+        let page = cx.entity().downgrade();
+        let value = div()
+            .flex()
+            .items_center()
+            .gap(px(size::HEAD_GAP))
+            .child(
+                div()
+                    .debug_selector(|| "setting-app-version".into())
+                    .child(words),
+            )
+            .when(any, |d| {
+                d.child(
+                    kit::button(t, "what-moved-open", "What moved", Kind::Plain)
+                        .debug_selector(|| "what-moved-open".into())
+                        .on_popup(MouseButton::Left, move |spot, window, cx| {
+                            let _ = page.update(cx, |p, cx| p.show_moved(spot, window, cx));
+                        }),
+                )
+            });
+        pane::line(t, "Version", value).into_any_element()
+    }
+
+    fn show_moved(&mut self, spot: Spot, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(frame) = self.host.frame(cx) else {
+            return;
+        };
+        let versions = self.hub.read(cx).versions.clone();
+        what_moved::open(&frame, ID, spot, versions, window, cx);
     }
 
     /// Asks the connected node for its config.
@@ -716,12 +753,8 @@ impl SettingsPage {
         match group {
             Group::App => {
                 let mut lines = self.lines(Owner::App, APP, matches, t, cx);
-                let hub = self.hub.read(cx);
-                if let Some(h) = &hub.fleet.here().hello
-                    && matches("version")
-                {
-                    let words = format!("Ahjo {} on {} · {}", h.version, h.device, h.environment);
-                    lines.push(pane::line(t, "Version", words).into_any_element());
+                if matches("version") || matches("what moved") {
+                    lines.push(self.version_line(t, cx));
                 }
                 lines
             }

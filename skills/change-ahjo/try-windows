@@ -83,13 +83,16 @@ usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm
             node; nothing is written there)
   --out     where the screenshots go (default
             ~/.cache/ahjo-dev/try-shots/<commit>-<time>)
+  --versions  the apps carry two made-up versions, v1 the commit before
+            and v2 this one, and start as if Update had just restarted them
+            from v1: each says Ahjo 2 is in place, with What moved
 
 Prints the folder with swarm-<page>.png, desk.png and brain.png, the apps'
 logs, the node's log and what eval steps read.
 EOF
 }
 
-commit=origin/main pages=() walk=() apps=() extra=() roots=() relays="" out=""
+commit=origin/main pages=() walk=() apps=() extra=() roots=() relays="" out="" versions=""
 while [ $# -gt 0 ]; do
   case $1 in
     --page) pages+=("$2"); shift 2 ;;
@@ -99,6 +102,7 @@ while [ $# -gt 0 ]; do
     --root) roots+=("$2"); shift 2 ;;
     --app) apps+=("$2"); shift 2 ;;
     --out) out=$2; shift 2 ;;
+    --versions) versions=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) usage >&2; exit 2 ;;
     *) commit=$1; shift ;;
@@ -166,6 +170,7 @@ cleanup() {
   [ ${#pids[@]} -gt 0 ] && kill "${pids[@]}" 2>/dev/null && wait "${pids[@]}" 2>/dev/null
   "$TMUX_BIN" -S "$S/tmux.sock" kill-server 2>/dev/null
   rm -rf "$S" 2>/dev/null
+  rm -f "$WIN/target/release/install.json" "$WIN"/target/release/.updated-from.* 2>/dev/null
   # WebView2's browser process outlives Desk's for a moment and holds its
   # lockfile, so the run folder goes on a few tries.
   local try
@@ -188,6 +193,22 @@ fi
 # Any commit $REPO knows, a lane's branch too, not only what GitHub has.
 git -C "$WIN" fetch -q $REPO '+refs/heads/*:refs/try/heads/*' '+refs/remotes/origin/*:refs/try/origin/*'
 git -C "$WIN" checkout -q --detach "$sha"
+# The versions the apps carry (ahjo_core::versions): the real ones, or with
+# --versions two made up in this clone alone, v1 the commit before and v2
+# this one, never pushed.
+git -C "$WIN" tag -l 'v*' | xargs -r git -C "$WIN" tag -d >/dev/null
+prev=
+if [ -n "$versions" ]; then
+  prev=$(git -C "$WIN" rev-parse "$sha~1")
+  tag() { git -C "$WIN" -c user.name=try -c user.email=try@localhost tag -a "$@"; }
+  tag v1 "$prev" -m "Desk: the made-up first version of this try
+Swarm: its second line"
+  tag v2 "$sha" -m "Desk: an answer whose session is gone offers to start one in its project
+Swarm: notices put what they offer under their words
+Host: the meter now records which GPU jobs gpu-lock admitted"
+else
+  git -C "$WIN" fetch -q $REPO '+refs/tags/v*:refs/tags/v*'
+fi
 
 say "building $short: node in $LINUX, apps in $WIN"
 win_crates=()
@@ -462,6 +483,15 @@ jq -n --arg node "$node" --arg theme "${theme:-}" --arg size "${size:-}" \
 printf 'APPDATA=%s\r\nLOCALAPPDATA=%s\r\nTEMP=%s\r\nTMP=%s\r\n' "$RUNW\\appdata" "$RUNW\\localappdata" \
   "$RUNW\\temp" "$RUNW\\temp" > "$RUN/env.txt"
 exe() { printf '%s\\target\\release\\ahjo-%s.exe' "$(wslpath -w "$WIN")" "$1"; }
+# With --versions the apps start as if Update had just restarted them from
+# v1: an install beside them, naming the scratch node, and the build each
+# was. cleanup takes both away.
+if [ -n "$versions" ]; then
+  printf '{"from":"%s"}' "$node" > "$WIN/target/release/install.json"
+  for a in "${apps[@]}"; do
+    printf '0.0.1+%s' "${prev:0:7}" > "$WIN/target/release/.updated-from.ahjo-$a.exe"
+  done
+fi
 
 if wants swarm; then
   step start swarm "$(exe swarm)" --node "$node"

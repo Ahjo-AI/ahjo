@@ -114,12 +114,14 @@ pub fn run() {
             |window, cx| {
                 cx.new(|cx| {
                     let mut shell = start(PAGES, node, settings, window, cx);
+                    let listing = include_str!(concat!(env!("OUT_DIR"), "/versions.txt"));
                     shell.hub().update(cx, |hub, _| {
                         hub.build = env!("AHJO_VERSION");
+                        hub.versions = ahjo_core::versions::parse(listing);
                         hub.capture = capture::window;
                         hub.capture_screen = capture::screen;
                     });
-                    shell.offer_updates(env!("AHJO_VERSION"), window, cx);
+                    shell.offer_updates(env!("AHJO_VERSION"), listing, window, cx);
                     shell
                 })
             },

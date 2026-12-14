@@ -35,3 +35,9 @@ pub use setup::{Provided, Setup};
 /// This build: the package version and, built from Git, its commit
 /// (`0.0.1+8cdb58b`). `/api/health`, the hello and `ahjo --version` say it.
 pub const VERSION: &str = env!("AHJO_VERSION");
+
+/// The versions this build's commit reaches, newest first
+/// (`ahjo_core::versions`).
+pub fn versions() -> Vec<ahjo_core::versions::Version> {
+    ahjo_core::versions::parse(include_str!(concat!(env!("OUT_DIR"), "/versions.txt")))
+}

@@ -16,3 +16,4 @@ pub mod select;
 pub mod syntax;
 pub mod theme_picker;
 pub mod undo;
+pub mod what_moved;

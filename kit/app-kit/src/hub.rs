@@ -131,6 +131,9 @@ pub struct Hub {
     /// The app's own build (`AHJO_VERSION`), as its binary names it; empty
     /// when it named none.
     pub build: &'static str,
+    /// The versions the app's build reaches, newest first
+    /// (`ahjo_core::versions`).
+    pub versions: Vec<ahjo_core::versions::Version>,
     /// How the window is captured: the platform's window, or a test's.
     pub capture: crate::capture::Capture,
     /// How the monitor under the pointer is captured, where the platform
@@ -201,6 +204,7 @@ impl Hub {
             shown: None,
             guards: vec![],
             build: "",
+            versions: vec![],
             capture: crate::capture::none,
             capture_screen: crate::capture::no_screen,
         }

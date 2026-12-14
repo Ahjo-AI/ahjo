@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use ahjo::{AREAS, TOOL_SETS, install};
 use ahjo_core::Error;
+use ahjo_core::commands::VersionsListed;
 use ahjo_node_kit::identity::Identity;
 use ahjo_node_kit::{NodeClient, NodeError, Options, Unreachable, cli, config, hook, listing, mcp};
 use anyhow::Result;
@@ -35,7 +36,7 @@ Exit codes: 0 done, 1 the command failed, 2 the command line was wrong, 3 no nod
 
 const SERVE_USAGE: &str = "usage: ahjo serve [--config file] [--listen addr:port]";
 const MCP_USAGE: &str = "usage: ahjo mcp [--area name]... [--node addr:port]";
-const VERSION_USAGE: &str = "usage: ahjo version [--json] [--node addr:port]";
+const VERSION_USAGE: &str = "usage: ahjo version [list] [--json] [--node addr:port]";
 const HELP_USAGE: &str = "usage: ahjo help [noun|--all] [--node id|url]";
 
 /// What `ahjo <command> --help` says for the binary's own commands.
@@ -68,11 +69,14 @@ it serves every one. Over HTTP the same are /mcp/<area>[,<area>...] and /mcp.
         ),
         "version" => format!(
             "{VERSION_USAGE}
-Print this build's version and the version of the node that answers. Exits 3
-when no node answers, and 1 when one answers with an error. ahjo --version
-prints only this build's.
+Print this build's version and the version of the node that answers: Ahjo 13,
+each deploy to the user's machine counting one. Exits 3 when no node answers,
+and 1 when one answers with an error. ahjo --version prints only this build's.
 
-  --json  the same as JSON: version, and node (id, address, version) or null
+  list    every version the node's build reaches, newest first, with its
+          notes on what moved (the node's version_list)
+  --json  the same as JSON: version (the build, 0.0.1+commit), number, and
+          node (id, address, version, number) or null
   --node  addr:port: the node to ask (default: this machine's)"
         ),
         "help" => format!(
@@ -324,10 +328,12 @@ fn help_arguments(args: &[String]) -> Result<(Option<&str>, bool, Option<&str>)>
 async fn version(args: &[String]) -> Result<i32> {
     let mut node = None;
     let mut json = false;
+    let mut list = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" => json = true,
+            "list" => list = true,
             "--node" => {
                 node = Some(
                     args.next()
@@ -345,16 +351,38 @@ async fn version(args: &[String]) -> Result<i32> {
     };
     let client = NodeClient::new(Some(&format!("{}/", url.trim_end_matches('/'))))
         .map_err(|error| usage(format!("--node {node}: {error:#}"), VERSION_USAGE))?;
+    if list {
+        return version_list(&client, &node, json).await;
+    }
     let health = client
         .request(axum::http::Method::GET, "/api/health", None, None)
         .await;
+    // The node's number, from its own list; a node older than the list
+    // has none.
+    let theirs = match &health {
+        Ok((health, _)) => {
+            let build = health["version"].as_str().unwrap_or_default().to_owned();
+            let listed = client
+                .request(axum::http::Method::GET, "/api/versions", None, None)
+                .await
+                .ok()
+                .and_then(|(v, _)| serde_json::from_value::<VersionsListed>(v).ok());
+            Some((build, listed.and_then(|l| l.current)))
+        }
+        Err(_) => None,
+    };
+    let own = ahjo_core::versions::of(&ahjo_node_kit::versions(), ahjo_node_kit::VERSION)
+        .map(|v| v.number);
     if json {
         let answering = health.as_ref().ok().map(|(health, _)| {
             serde_json::json!({
                 "id": health["node"], "address": node, "version": health["version"],
+                "number": theirs.as_ref().and_then(|t| t.1),
             })
         });
-        let answer = serde_json::json!({ "version": ahjo_node_kit::VERSION, "node": answering });
+        let answer = serde_json::json!({
+            "version": ahjo_node_kit::VERSION, "number": own, "node": answering,
+        });
         println!("{}", serde_json::to_string_pretty(&answer)?);
         // No node answering is exit 3; a node that answered with an error
         // is a failure like any other command's, exit 1 with its error.
@@ -364,13 +392,14 @@ async fn version(args: &[String]) -> Result<i32> {
             Err(error) => failed(&error, true),
         });
     }
-    println!("ahjo {}", ahjo_node_kit::VERSION);
+    println!("ahjo is {}", named(ahjo_node_kit::VERSION, own));
     match health {
         Ok((health, _)) => {
+            let (build, number) = theirs.unwrap_or_default();
             println!(
                 "node {} on {node} runs {}",
                 health["node"].as_str().unwrap_or("?"),
-                health["version"].as_str().unwrap_or("?")
+                named(&build, number)
             );
             Ok(0)
         }
@@ -383,6 +412,56 @@ async fn version(args: &[String]) -> Result<i32> {
             Ok(1)
         }
     }
+}
+
+/// A build as the user is shown it: `Ahjo 13`, or for a build that is no
+/// version, its commit.
+fn named(build: &str, number: Option<u32>) -> String {
+    match (number, ahjo_core::versions::commit_of(build)) {
+        (Some(n), _) => format!("Ahjo {n}"),
+        (None, Some(commit)) => format!("build {commit}, not a deployed version"),
+        (None, None) => format!("build {build}"),
+    }
+}
+
+/// `ahjo version list`: the node's versions and their notes.
+async fn version_list(client: &NodeClient, node: &str, json: bool) -> Result<i32> {
+    let listed = match client
+        .request(axum::http::Method::GET, "/api/versions", None, None)
+        .await
+    {
+        Ok((listed, _)) => listed,
+        Err(error) if error.is::<Unreachable>() => {
+            println!("{error:#}");
+            return Ok(3);
+        }
+        Err(error) => return Ok(failed(&error, json)),
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&listed)?);
+        return Ok(0);
+    }
+    let listed: VersionsListed = serde_json::from_value(listed)
+        .map_err(|e| anyhow::anyhow!("the node on {node} sent versions that do not read: {e}"))?;
+    if listed.versions.is_empty() {
+        println!(
+            "the node on {node} runs {}, and no version is deployed before it",
+            named(&listed.build, None)
+        );
+        return Ok(0);
+    }
+    for v in &listed.versions {
+        let running = if listed.current == Some(v.number) {
+            " (the node runs this)"
+        } else {
+            ""
+        };
+        println!("{} · {}{running}", v.name(), v.date);
+        for line in v.notes.lines().filter(|l| !l.trim().is_empty()) {
+            println!("  {}", line.trim());
+        }
+    }
+    Ok(0)
 }
 
 /// Serves until Ctrl-C or SIGTERM.

@@ -71,7 +71,8 @@ impl DeskApp {
             .child(self.reading(t, cx))
             .child(self.answering(t, cx))
             .child(self.telling(t, cx))
-            .child(self.desks_kept(t));
+            .child(self.desks_kept(t))
+            .child(self.version(t, cx));
         pane::scroll("settings")
             .size_full()
             .items_center()
@@ -157,6 +158,27 @@ impl DeskApp {
                 kit::toggle(t, "fold-list-setting", self.config.fold_list)
                     .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.toggle_fold(cx))),
             ))
+    }
+
+    /// Which Ahjo this is, and what moved in each version.
+    fn version(&mut self, t: &Theme, cx: &mut Context<Self>) -> Div {
+        let updates = self.updates.read(cx);
+        let words = ahjo_app_kit::widgets::what_moved::row_words(updates.versions(), updates.own());
+        let any = !updates.versions().is_empty();
+        section(t, "Ahjo", None).child(row(
+            t,
+            "Version",
+            &words,
+            div().when(any, |d| {
+                d.child(
+                    button(t, "what-moved-open", "What moved", Kind::Plain).on_popup_click(
+                        popup::to_page(cx.entity().downgrade(), |app, spot, window, cx| {
+                            app.show_moved(spot, window, cx)
+                        }),
+                    ),
+                )
+            }),
+        ))
     }
 
     fn answering(&mut self, t: &Theme, cx: &mut Context<Self>) -> Div {

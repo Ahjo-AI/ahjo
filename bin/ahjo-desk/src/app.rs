@@ -241,6 +241,8 @@ pub enum Aim {
 const SETTINGS: &str = "desk-settings";
 const MENU: &str = "desk-menu";
 const THEME: &str = "desk-theme";
+/// What moved, on the frame's stack.
+const MOVED: &str = "desk-moved";
 
 pub struct DeskApp {
     pub focus: FocusHandle,
@@ -468,7 +470,17 @@ impl DeskApp {
             }
         })
         .detach();
-        let updates = cx.new(|_| ahjo_app_kit::update::Updates::new(env!("AHJO_VERSION")));
+        let updates = cx.new(|_| {
+            ahjo_app_kit::update::Updates::new(
+                env!("AHJO_VERSION"),
+                include_str!(concat!(env!("OUT_DIR"), "/versions.txt")),
+            )
+        });
+        // Update restarted the Desk into a newer version: what moved, once.
+        if let Some(moved) = updates.update(cx, |u, _| u.moved()) {
+            let notice = ahjo_app_kit::widgets::what_moved::notice(&frame, MOVED, moved);
+            frame.update(cx, |f, cx| f.report(notice, cx));
+        }
         let me = cx.weak_entity();
         updates.update(cx, |u, cx| {
             // Unsent answers are kept before the restart, as at closing.
@@ -2648,6 +2660,12 @@ impl DeskApp {
     }
 
     /// Opens the theme picker beside the theme's control.
+    /// Every version's notes this build reaches, beside `spot`.
+    pub fn show_moved(&mut self, spot: Spot, window: &mut Window, cx: &mut Context<Self>) {
+        let versions = self.updates.read(cx).versions().to_vec();
+        ahjo_app_kit::widgets::what_moved::open(&self.frame, MOVED, spot, versions, window, cx);
+    }
+
     pub fn pick_theme(&mut self, spot: Spot, window: &mut Window, cx: &mut Context<Self>) {
         let now = ahjo_app_kit::theme::Direction::from_key(&self.config.theme);
         let me = cx.weak_entity();

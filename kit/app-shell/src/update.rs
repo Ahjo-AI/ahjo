@@ -20,12 +20,21 @@ impl Shell {
     pub fn offer_updates(
         &mut self,
         own: &'static str,
+        listing: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let updates = cx.new(|_| Updates::new(own));
+        let updates = cx.new(|_| Updates::new(own, listing));
         if !updates.read(cx).installed() {
             return;
+        }
+        // Update restarted Swarm into a newer version: what moved, once.
+        if let Some(moved) = updates.update(cx, |u, _| u.moved()) {
+            self.hub.update(cx, |h, cx| {
+                let notice =
+                    ahjo_app_kit::widgets::what_moved::notice(&h.frame, "swarm-moved", moved);
+                h.report(notice, cx)
+            });
         }
         let me = cx.weak_entity();
         updates.update(cx, |u, _| {

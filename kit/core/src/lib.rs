@@ -11,6 +11,7 @@ pub mod frame;
 mod hello;
 mod id;
 pub mod json;
+pub mod versions;
 pub mod view;
 pub mod zone;
 

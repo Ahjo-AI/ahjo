@@ -11,6 +11,11 @@
 //! from its old file, so Brain and Desk need not close for Swarm to
 //! update), and the app starts its new build with the arguments it was
 //! given and quits. The old files are removed the next time an app starts.
+//!
+//! An app knows Ahjo's versions its build reaches (`ahjo_core::versions`,
+//! from its build script). Before restarting into a new build it leaves the
+//! build it was beside the apps, so the new one, if both are versions, says
+//! what moved between them once ([`Updates::moved`]).
 
 use crate::link::http::{error_text, parse};
 use gpui::{App, Context, Window};
@@ -254,14 +259,40 @@ pub fn tidy(dir: &Path) {
     }
 }
 
-/// Starts the app's file as it was started.
-pub fn relaunch(install: &Install) -> Result<(), String> {
+/// Where an app leaves the build it was when Update restarts it: one file
+/// for each app, beside the apps.
+fn was_file(install: &Install) -> Option<PathBuf> {
+    let name = install.exe.file_name()?.to_string_lossy().into_owned();
+    Some(install.dir.join(format!(".updated-from.{name}")))
+}
+
+/// The build this app was before Update restarted it, read once: the
+/// file goes as it is read.
+fn was(install: &Install) -> Option<String> {
+    let file = was_file(install)?;
+    let text = std::fs::read_to_string(&file).ok();
+    let _ = std::fs::remove_file(&file);
+    text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty())
+}
+
+/// Starts the app's file as it was started, leaving `own`, the build it
+/// was, for the new one to read.
+pub fn relaunch(install: &Install, own: &str) -> Result<(), String> {
+    let left = was_file(install);
+    if let Some(file) = &left {
+        let _ = std::fs::write(file, own);
+    }
     std::process::Command::new(&install.exe)
         .args(&install.args)
         .current_dir(&install.dir)
         .spawn()
         .map(drop)
-        .map_err(|e| format!("starting {}: {e}", install.exe.display()))
+        .map_err(|e| {
+            if let Some(file) = &left {
+                let _ = std::fs::remove_file(file);
+            }
+            format!("starting {}: {e}", install.exe.display())
+        })
 }
 
 /// Where an update stands.
@@ -285,6 +316,10 @@ pub type Guard = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 pub struct Updates {
     install: Option<Install>,
     own: &'static str,
+    /// The versions this build reaches, newest first.
+    versions: Vec<ahjo_core::versions::Version>,
+    /// What moved since the build Update replaced, until it is said.
+    moved: Option<Vec<ahjo_core::versions::Version>>,
     pub state: State,
     checking: bool,
     guard: Option<Guard>,
@@ -307,23 +342,54 @@ pub enum Tone {
 }
 
 impl Updates {
-    /// This app's updates: `own` is its build (`AHJO_VERSION`).
-    pub fn new(own: &'static str) -> Self {
+    /// This app's updates: `own` is its build (`AHJO_VERSION`) and
+    /// `listing` the versions it reaches (`AHJO_VERSIONS`, a
+    /// `ahjo_core::versions::LISTING`).
+    pub fn new(own: &'static str, listing: &str) -> Self {
         let install = Install::here();
-        if let Some(install) = &install {
+        let was = install.as_ref().and_then(|install| {
             tidy(&install.dir);
-        }
-        Self::with(install, own)
+            was(install)
+        });
+        let mut me = Self::with(install, own, ahjo_core::versions::parse(listing));
+        me.moved = was.and_then(|was| {
+            ahjo_core::versions::since(&me.versions, &was, own)
+                .map(|m| m.into_iter().cloned().collect())
+        });
+        me
     }
 
-    pub fn with(install: Option<Install>, own: &'static str) -> Self {
+    pub fn with(
+        install: Option<Install>,
+        own: &'static str,
+        versions: Vec<ahjo_core::versions::Version>,
+    ) -> Self {
         Self {
             install,
             own,
+            versions,
+            moved: None,
             state: State::Current,
             checking: false,
             guard: None,
         }
+    }
+
+    /// The versions this build reaches, newest first.
+    pub fn versions(&self) -> &[ahjo_core::versions::Version] {
+        &self.versions
+    }
+
+    /// This app's build, `0.0.1+8cdb58b`.
+    pub fn own(&self) -> &'static str {
+        self.own
+    }
+
+    /// What moved since the build Update restarted this app from, once:
+    /// only when both are versions, so a first start or a build that is
+    /// none says nothing.
+    pub fn moved(&mut self) -> Option<Vec<ahjo_core::versions::Version>> {
+        self.moved.take().filter(|m| !m.is_empty())
     }
 
     pub fn installed(&self) -> bool {
@@ -413,7 +479,7 @@ impl Updates {
         {
             return;
         }
-        match relaunch(install) {
+        match relaunch(install, self.own) {
             Ok(()) => cx.quit(),
             Err(why) => {
                 if let State::Ready(m) = &self.state {
@@ -583,11 +649,27 @@ mod tests {
 
     #[test]
     fn nothing_is_offered_outside_an_install() {
-        let u = Updates::with(None, "1");
+        let u = Updates::with(None, "1", vec![]);
         assert!(u.badge().is_none());
-        let mut u = Updates::with(Install::at(dir().path()), "1");
+        let mut u = Updates::with(Install::at(dir().path()), "1", vec![]);
         assert!(!u.installed());
         u.state = State::Offered(manifest(&[]));
         assert!(u.badge().is_none());
+    }
+
+    /// The build an app was is left for the one Update starts, and read
+    /// once: a later start of the same build says nothing.
+    #[test]
+    fn the_build_replaced_is_read_once() {
+        let d = dir();
+        let install = Install {
+            dir: d.path().to_owned(),
+            from: "http://n:1".into(),
+            exe: d.path().join("ahjo-desk.exe"),
+            args: vec![],
+        };
+        std::fs::write(was_file(&install).unwrap(), "0.0.1+aaaaaaa").unwrap();
+        assert_eq!(was(&install).as_deref(), Some("0.0.1+aaaaaaa"));
+        assert_eq!(was(&install), None);
     }
 }

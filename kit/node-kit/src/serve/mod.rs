@@ -266,6 +266,7 @@ pub async fn start_with_config_commit(
         .route("/ws", get(upgrade))
         .route("/api/health", get(health))
         .route("/api/version", get(version))
+        .route("/api/versions", get(versions))
         .with_state(shared.clone())
         .merge(apps::routes(apps_dir, section.desk.clone()))
         .merge(mcp.clone().routes());
@@ -424,6 +425,12 @@ async fn health(State(shared): State<Arc<Shared>>) -> Response {
 /// `GET /api/version`, as CHROTE's.
 async fn version() -> Response {
     axum::Json(serde_json::json!({ "version": crate::VERSION })).into_response()
+}
+
+/// `GET /api/versions`: the versions this build reaches, with their notes
+/// (`version_list`), for an app to show what moved.
+async fn versions() -> Response {
+    axum::Json(crate::own::listed()).into_response()
 }
 
 async fn upgrade(ws: WebSocketUpgrade, State(shared): State<Arc<Shared>>) -> Response {

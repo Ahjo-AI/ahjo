@@ -95,8 +95,29 @@ fn name_the_build() -> String {
         None => version,
     };
     println!("cargo:rustc-env=AHJO_VERSION={build}");
-    // A new commit moves HEAD or the branch it names; the build follows.
-    let mut watched = vec!["HEAD".to_owned(), "packed-refs".to_owned()];
+    // The versions this commit reaches, as `kit/node-kit/build.rs` lists
+    // them (`ahjo_core::versions::LISTING`), for Update to say what moved.
+    let listing = commit
+        .as_ref()
+        .and_then(|_| {
+            git(&[
+                "for-each-ref",
+                "--merged",
+                "HEAD",
+                "--format=%(refname:short)%1f%(*objectname)%1f%(creatordate:short)%1f%(contents)%1e",
+                "refs/tags/v*",
+            ])
+        })
+        .unwrap_or_default();
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    std::fs::write(out.join("versions.txt"), listing).expect("writing the versions");
+    // A new commit moves HEAD or the branch it names, a deploy adds a tag;
+    // the build follows.
+    let mut watched = vec![
+        "HEAD".to_owned(),
+        "packed-refs".to_owned(),
+        "refs/tags".to_owned(),
+    ];
     watched.extend(git(&["symbolic-ref", "-q", "HEAD"]));
     for name in watched {
         let path = git(&["rev-parse", "--path-format=absolute", "--git-path", &name])

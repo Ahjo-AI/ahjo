@@ -921,7 +921,13 @@ async fn each_area_is_an_mcp_server_and_the_cli_sees_them_all() {
     assert_eq!(names("/mcp/shades").await, ["shades_close"]);
     assert_eq!(
         names("/mcp/node").await,
-        ["config_show", "view_show", "view_open", "view_send"]
+        [
+            "config_show",
+            "view_show",
+            "view_open",
+            "view_send",
+            "version_list"
+        ]
     );
     assert_eq!(
         names("/mcp/shades,lights").await,
@@ -936,7 +942,8 @@ async fn each_area_is_an_mcp_server_and_the_cli_sees_them_all() {
             "config_show",
             "view_show",
             "view_open",
-            "view_send"
+            "view_send",
+            "version_list"
         ]
     );
 

@@ -464,7 +464,10 @@ impl BrainApp {
         // A draft is kept in the cache as it is typed, so a restart for an
         // update loses nothing and needs no guard.
         let updates = cx.new(|cx| {
-            let mut u = ahjo_app_kit::update::Updates::new(env!("AHJO_VERSION"));
+            let mut u = ahjo_app_kit::update::Updates::new(
+                env!("AHJO_VERSION"),
+                include_str!(concat!(env!("OUT_DIR"), "/versions.txt")),
+            );
             u.check(cx);
             u
         });
@@ -482,6 +485,11 @@ impl BrainApp {
         }
         let (settings, notice) = start.settings;
         let frame = cx.new(|_| AppFrame::default());
+        // Update restarted Brain into a newer version: what moved, once.
+        if let Some(moved) = updates.update(cx, |u, _| u.moved()) {
+            let notice = ahjo_app_kit::widgets::what_moved::notice(&frame, OWNER, moved);
+            frame.update(cx, |f, cx| f.report(notice, cx));
+        }
         let focus = cx.focus_handle();
         frame::keep_keyboard(focus.clone(), window, cx).detach();
         if let Some(e) = notice {
