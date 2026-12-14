@@ -848,7 +848,7 @@ impl DeskApp {
                 let q = &a.questions[i];
                 (draft.said(q).words, String::new())
             }
-            (Some(a), _) if a.form() == Form::Grill => (draft.words, "On the whole round".into()),
+            (Some(a), _) if a.form() == Form::Grill => (draft.words, round_hint(&a).into()),
             (Some(a), _) if a.form() == Form::Hands => (
                 draft.words,
                 "What stops the job, or a note on how it went".into(),
@@ -3412,6 +3412,17 @@ pub fn fit_scale(room: Bounds<Pixels>, natural: (f32, f32), sf: f32) -> f32 {
 
 /// When an ask was answered, as the desk dates it (RFC 3339, which sorts
 /// as text).
+/// Where a grill's own words go: on the whole round, and on its document
+/// when it has one, so a word on the document as a whole has a place
+/// (ahjo-oaw0).
+pub fn round_hint(ask: &Ask) -> &'static str {
+    if ask.doc.is_some() {
+        "On the document or the whole round"
+    } else {
+        "On the whole round"
+    }
+}
+
 fn answered_at(a: &Ask) -> &str {
     a.answer.as_ref().map_or("", |x| x.at.as_str())
 }

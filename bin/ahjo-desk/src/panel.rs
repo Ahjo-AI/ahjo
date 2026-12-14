@@ -653,7 +653,7 @@ impl DeskApp {
                 .text_color(t.dim)
                 .cursor_pointer()
                 .child(if draft.words.trim().is_empty() {
-                    "On the whole round".to_string()
+                    crate::app::round_hint(ask).to_string()
                 } else {
                     draft.words.trim().to_string()
                 })
