@@ -1,19 +1,28 @@
 #!/usr/bin/env bash
-# deploy: puts origin/main on the user's machine. Builds main in the deploy
-# worktree and the Windows apps of the same commit, upgrades the node, then
-# reads the node's version once and fails unless it runs the built commit.
-# Prints `deployed <version>` only then. Run it as one background job and
-# wait: while `heavy` queues the builds it outlasts a foreground command.
+# deploy: puts origin/main on the user's machine as the next version. Tags
+# the commit v<N> with the notes given, builds main in the deploy worktree and
+# the Windows apps of the same commit (both carry the tag), upgrades the node,
+# reads the node's version once and fails unless it runs the built commit,
+# then pushes the tag. Prints `deployed <build> as Ahjo <N>` only then. Run it as one
+# background job and wait: while `heavy` queues the builds it outlasts a
+# foreground command.
 set -euo pipefail
 
 usage() {
   cat <<'EOT'
-usage: deploy
+usage: deploy --notes <file>
+       deploy --draft
        deploy --check <commit>
 
-  (none)   fetch origin, build origin/main (node and Swarm in the deploy
-           worktree, the Windows apps in ahjo-build), upgrade the node, check
-  --check  only the last step: fail unless the running node's version ends
+  --notes  tag origin/main as the next version v<N> with the notes in file
+           (one change a line, for the user; GitHub shows them publicly),
+           build it (node and Swarm in the deploy worktree, the Windows apps
+           in ahjo-build), upgrade the node, check, push the tag. A commit
+           already tagged is deployed again as its own version, notes unused.
+  --draft  print the commits since the last version that change what runs
+           (not docs or tests only), material for writing the notes, never
+           the notes themselves; fetches tags and changes nothing else
+  --check  only the check: fail unless the running node's version ends
            in +<the first 7 characters of commit>; changes nothing
 EOT
 }
@@ -32,26 +41,86 @@ check() {
   esac
 }
 
-case ${1:-} in
-  -h|--help) usage; exit 0 ;;
-  --check) [ $# -eq 2 ] || { usage >&2; exit 2; }; check "$2"; exit ;;
-  "") ;;
-  *) usage >&2; exit 2 ;;
-esac
-
 DEPLOY=/home/perttu/.cache/ahjo-dev/deploy
 WIN=/mnt/c/Users/pertt/ahjo-build
 CARGO_EXE=/mnt/c/Users/pertt/.cargo/bin/cargo.exe
 
+# The last version a commit reaches: v<N> with the largest N; nothing when
+# there is none yet.
+last_version() {
+  git -C "$DEPLOY" tag -l 'v[0-9]*' --merged "$1" | sed 's/^v//' |
+    { grep -E '^[0-9]+$' || true; } | sort -n | tail -1
+}
+
+# The commits since the last version whose files are not all docs or tests,
+# each subject without the trailing (bead, ask) it names for agents.
+draft() {
+  git -C "$DEPLOY" fetch -q --tags origin
+  local last range
+  last=$(last_version origin/main)
+  if [ -n "$last" ]; then
+    range="v$last..origin/main"
+    echo "# since Ahjo $last"
+  else
+    range="-40 origin/main"
+    echo "# no version yet: the last 40 commits"
+  fi
+  # shellcheck disable=SC2086
+  git -C "$DEPLOY" log --format=%h $range | while read -r h; do
+    git -C "$DEPLOY" diff-tree --no-commit-id --name-only -r "$h" |
+      grep -qvE '(\.md$|^docs/|^skills/|/tests/|^kit/testkit/|^\.github/)' || continue
+    git -C "$DEPLOY" log -1 --format=%s "$h" |
+      sed -E 's/ \([^()]*([a-z]+-[a-z0-9]{3,}|AH[0-9]+|SQ[0-9]+)[^()]*\)$//' |
+      sed "s/^/$h  /"
+  done
+}
+
+case ${1:-} in
+  -h|--help) usage; exit 0 ;;
+  --check) [ $# -eq 2 ] || { usage >&2; exit 2; }; check "$2"; exit ;;
+  --draft) [ $# -eq 1 ] || { usage >&2; exit 2; }; draft; exit ;;
+  --notes) [ $# -eq 2 ] || { usage >&2; exit 2; }
+    NOTES=$(realpath -e -- "$2") || { echo "deploy: no notes file $2" >&2; exit 2; } ;;
+  *) usage >&2; exit 2 ;;
+esac
+
 cd "$DEPLOY"
 git fetch origin
+git fetch --tags origin
 git checkout --detach origin/main
 C=$(git rev-parse HEAD)
+# The version: the commit's own when it has one, else the next, tagged here
+# and pushed only once the node runs it.
+TAG=$(git tag -l 'v[0-9]*' --points-at "$C" | head -1)
+MADE=
+if [ -z "$TAG" ]; then
+  grep -q '[^[:space:]]' "$NOTES" 2>/dev/null ||
+    { echo "deploy: $NOTES holds no notes; deploy --draft lists what moved" >&2; exit 2; }
+  LAST=$(last_version "$C")
+  TAG=v$(( ${LAST:-0} + 1 ))
+  git tag -a "$TAG" -F "$NOTES" "$C"
+  MADE=$TAG
+  # A deploy that stops before the upgrade leaves no version behind.
+  trap '[ -n "$MADE" ] && git -C "$DEPLOY" tag -d "$MADE" >/dev/null' EXIT
+else
+  echo "deploy: $C is already $TAG; its notes stand"
+fi
 heavy run --memory 8 -- env PKG_CONFIG=/usr/bin/pkg-config cargo build --release -p ahjo -p ahjo-app-swarm
 # A Windows clone of its own, made again if it was removed.
 [ -d "$WIN/.git" ] || git clone -q "$(git remote get-url origin)" "$WIN"
 git -C "$WIN" fetch origin
+# Every version the deploy worktree has, an earlier one whose push failed too,
+# so the apps' notes leave none out.
+git -C "$WIN" fetch -q "$DEPLOY" '+refs/tags/v*:refs/tags/v*'
 git -C "$WIN" merge --ff-only "$C"
 (cd "$WIN" && heavy run --memory 8 -- "$CARGO_EXE" build --release -p ahjo-app-swarm -p ahjo-app-brain -p ahjo-app-desk -p ahjo)
-target/release/ahjo upgrade --app target/release/ahjo-swarm --windows-apps "$WIN/target/release"
-check "$C"
+# From the upgrade on, the node may run this version, so its tag stays even
+# if what follows fails: removing it would give its number to another commit.
+PUSH=$MADE MADE=
+fail() { echo "deploy: $1" >&2; [ -n "$PUSH" ] && echo "deploy: $TAG is kept here; once the node runs it: git -C $DEPLOY push origin $TAG" >&2; exit 1; }
+target/release/ahjo upgrade --app target/release/ahjo-swarm --windows-apps "$WIN/target/release" || fail "the upgrade failed"
+done_line=$(check "$C") || fail "the check failed"
+if [ -n "$PUSH" ]; then
+  git push -q origin "refs/tags/$TAG" || fail "the node runs $TAG, but its tag is not on origin"
+fi
+echo "${done_line} as Ahjo ${TAG#v}"

@@ -136,21 +136,39 @@ it last loaded, so after changing the `chatgpt` set press Refresh tools under
 Plugins > Ahjo Swarm in ChatGPT's settings). Upgrade only to what is on main,
 built in the deploy worktree, which holds nothing but main, together with
 the Windows apps of the same commit, which the node hands to other machines
-(the laptop installs and updates from it). `deploy` does all of it: it
-fetches, builds main in the deploy worktree and the Windows apps of the same
-commit, upgrades the node, and reads `ahjo version --json` once. Run it as
-one background job and wait for it to finish: while `heavy` queues the
-builds it outlasts a foreground command. It stops at the first failed step,
-so a failed fetch or build never reaches the upgrade.
+(the laptop installs and updates from it). Each deploy is a version, Ahjo 13,
+the annotated tag `v13` on the deployed commit, whose message is its notes:
+what moved, which the apps show after they update, in Settings, and
+`ahjo version list` prints. `deploy` does all of it: it fetches, tags main as
+the next version, builds it in the deploy worktree and the Windows apps of the
+same commit, upgrades the node, reads `ahjo version --json` once and pushes
+the tag. Run it as one background job and wait for it to finish: while `heavy`
+queues the builds it outlasts a foreground command. It stops at the first
+failed step, so a failed fetch or build never reaches the upgrade and leaves
+no tag. From the upgrade on the tag stays, since the node may run it; if the
+check or the push fails, deploy says so and how to push it.
 
 ```sh
-/srv/ahjo/skills/change-ahjo/deploy
+/srv/ahjo/skills/change-ahjo/deploy --draft > draft   # the commits since the last version
+# write the notes, from the draft, in a file of their own
+/srv/ahjo/skills/change-ahjo/deploy --notes notes
 ```
 
-It is done when its last line says `deployed <version>`: the node runs the
-commit it built. Any other end, a non-zero exit or no such line, is a failed
-deploy, whatever came before. `deploy --check <commit>` runs only that last
-step, to ask whether the node runs a commit.
+The draft is material only: commit hashes and subjects written for agents,
+never copied into the notes. The notes are written for the user: one change a line, each
+`App or page: what you can now do or see` (`Desk: an answer whose session is
+gone offers to start one in its project`). Several commits of one change
+are one line; a review fix that changes behaviour stays in. A deploy that
+changes nothing the user sees still gets one plain line (`Host: the meter now
+records which GPU jobs gpu-lock admitted`). The repository is public and so
+is every pushed tag: notes hold no private project's content, no prompts and
+nothing about the user, as commit subjects do not. A commit already tagged
+deploys again as its own version and needs no notes.
+
+It is done when its last line says `deployed <build> as Ahjo <N>`: the node
+runs the commit it built. Any other end, a non-zero exit or no such line, is
+a failed deploy, whatever came before. `deploy --check <commit>` runs only
+the check, to ask whether the node runs a commit.
 
 The upgrade restarts the node and only the node, so every tmux session lives
 on; `ahjo-tunnel` restarts with it. A build that is not healthy in time is
