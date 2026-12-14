@@ -80,16 +80,25 @@ pub struct DeskState {
     pub world: Option<World>,
     /// Its world has been asked for: once, when the desk first answers.
     world_asked: bool,
+    /// Its project's status in the register (`paused`, `retired`); none
+    /// for an active one, or one whose status is not known.
+    pub status: Option<String>,
+    /// Shown and read: on by his choice in Settings, else unless its
+    /// project is paused or retired. A desk off is never asked anything.
+    pub shown: bool,
 }
 
 impl DeskState {
     pub fn new(place: Place) -> Self {
         DeskState {
-            place,
             asks: vec![],
             reach: Reach::Loading,
             world: None,
             world_asked: false,
+            status: None,
+            // One named by its repository waits for its status first.
+            shown: place.repo.is_empty(),
+            place,
         }
     }
 
@@ -370,6 +379,9 @@ pub struct DeskApp {
     /// The one desk whose asks the list shows, chosen on the rail; none
     /// shows every desk's.
     pub only: Option<usize>,
+    /// The projects paused or retired in the register, by folder, as the
+    /// node said; none until it has answered, empty when it could not.
+    statuses: Option<Vec<(String, String)>>,
     /// The list on the left.
     pub list: List,
     /// The document as a paper to grade, read once per ask and round.
@@ -597,6 +609,7 @@ impl DeskApp {
             play_gen: 0,
             chosen: false,
             only: None,
+            statuses: None,
             list: List::Waiting,
             paper: None,
             grading: Default::default(),
@@ -605,6 +618,7 @@ impl DeskApp {
             page: WebSurface::default(),
             page_said,
         };
+        app.read_statuses(cx);
         app.discover(cx);
         app.refresh_all(cx);
         app.follow(true, cx);
@@ -614,17 +628,25 @@ impl DeskApp {
 
     // ---- The queue ----
 
+    /// Whether the node has said which projects are paused or retired.
+    pub fn statuses_known(&self) -> bool {
+        self.statuses.is_some()
+    }
+
+    /// The desks shown, each with its place in [`Self::desks`].
+    pub fn on(&self) -> impl Iterator<Item = (usize, &DeskState)> {
+        self.desks.iter().enumerate().filter(|(_, d)| d.shown)
+    }
+
     pub fn reached(&self) -> Reached {
-        reached(self.desks.iter().map(|d| &d.reach))
+        reached(self.on().map(|(_, d)| &d.reach))
     }
 
     /// Every open ask on the desks the list shows, in the order he chose:
     /// by default the newest first.
     pub fn queue(&self) -> Vec<Key> {
         let mut open: Vec<(&Ask, usize)> = self
-            .desks
-            .iter()
-            .enumerate()
+            .on()
             .filter(|(d, _)| self.only.is_none_or(|o| o == *d))
             .flat_map(|(d, s)| s.asks.iter().filter(|a| a.is_open()).map(move |a| (a, d)))
             .collect();
@@ -647,9 +669,7 @@ impl DeskApp {
     /// where he can find it again.
     pub fn answered(&self) -> Vec<Key> {
         let mut done: Vec<(&Ask, usize)> = self
-            .desks
-            .iter()
-            .enumerate()
+            .on()
             .filter(|(d, _)| self.only.is_none_or(|o| o == *d))
             .flat_map(|(d, s)| {
                 s.asks
@@ -2119,6 +2139,9 @@ impl DeskApp {
     }
 
     fn refresh(&mut self, d: usize, cx: &mut Context<Self>) {
+        if !self.desks[d].shown {
+            return;
+        }
         let base = self.desks[d].place.url.clone();
         // A desk that did not answer is being asked again: say so, or
         // trying again looks like nothing happened until it times out. A
@@ -2240,6 +2263,9 @@ impl DeskApp {
             return;
         }
         for d in 0..self.desks.len() {
+            if !self.desks[d].shown {
+                continue;
+            }
             let (tx, rx) = async_channel::unbounded::<()>();
             let base = self.desks[d].place.url.clone();
             desk::runtime().spawn(desk::follow(
@@ -2848,7 +2874,7 @@ impl DeskApp {
             }
         };
         let mut rows = vec![MenuRow::note("Desks")];
-        for d in &self.desks {
+        for (_, d) in self.on() {
             let n = d.asks.iter().filter(|a| a.is_open()).count();
             let state = match &d.reach {
                 Reach::Ok if n == 0 => "nothing waiting".to_string(),
@@ -2917,6 +2943,80 @@ impl DeskApp {
         cx.notify();
     }
 
+    /// Asks the node which projects are paused or retired, to know which
+    /// desks are off unless he turned them on. A node that does not answer
+    /// leaves every desk on.
+    fn read_statuses(&mut self, cx: &mut Context<Self>) {
+        let node = self.config.node();
+        cx.spawn(async move |this, cx| {
+            let got = desk::off(desk::statuses(node)).await;
+            let _ = this.update(cx, |app, cx| {
+                if let Err(e) = &got {
+                    log::warn!("the desks' projects are not known: {}", e.message);
+                }
+                app.statuses = Some(got.unwrap_or_default());
+                for d in 0..app.desks.len() {
+                    app.settle(d, cx);
+                }
+                app.follow(true, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Decides whether desk `d` is shown, once its project's status is
+    /// known, and reads it when it is. His choice in Settings stands over
+    /// the register's: a paused or retired project's desk is off unless he
+    /// turned it on.
+    fn settle(&mut self, d: usize, cx: &mut Context<Self>) {
+        let desk = &self.desks[d];
+        let status = match (&self.statuses, desk.place.repo.as_str()) {
+            (_, "") => None,
+            (None, _) => return,
+            (Some(known), repo) => (known.iter())
+                .find(|(path, _)| path.trim_end_matches('/') == repo.trim_end_matches('/'))
+                .map(|(_, status)| status.clone()),
+        };
+        let chosen = self.config.shown.get(&desk.place.url).copied();
+        let shown = chosen.unwrap_or(status.is_none());
+        let was = desk.shown;
+        let desk = &mut self.desks[d];
+        desk.status = status;
+        desk.shown = shown;
+        if !shown && self.only == Some(d) {
+            self.only = None;
+        }
+        if shown && (!was || matches!(desk.reach, Reach::Loading)) {
+            self.refresh(d, cx);
+        }
+        cx.notify();
+    }
+
+    /// Turns desk `d` on or off, as he chose in Settings, and keeps the
+    /// choice. A desk turned off is not asked anything more.
+    pub fn toggle_desk(&mut self, d: usize, cx: &mut Context<Self>) {
+        let on = !self.desks[d].shown;
+        let url = self.desks[d].place.url.clone();
+        self.config.shown.insert(url, on);
+        self.keep_config(cx);
+        self.desks[d].shown = on;
+        if on {
+            self.desks[d].reach = Reach::Loading;
+            self.refresh(d, cx);
+        } else {
+            if self.only == Some(d) {
+                self.only = None;
+            }
+            let listed = self.listed();
+            if self.current.as_ref().is_some_and(|k| !listed.contains(k)) {
+                self.chosen = false;
+                self.show(listed.first().cloned(), cx);
+            }
+        }
+        self.follow(true, cx);
+        cx.notify();
+    }
+
     /// Adds the desks the configured ones name (`/api/desks`) on the same
     /// host, so naming one desk finds the rest.
     fn discover(&mut self, cx: &mut Context<Self>) {
@@ -2935,7 +3035,7 @@ impl DeskApp {
                     for place in desk::siblings(&base, &found, &known) {
                         app.desks.push(DeskState::new(place));
                         let d = app.desks.len() - 1;
-                        app.refresh(d, cx);
+                        app.settle(d, cx);
                     }
                     app.follow(true, cx);
                 });
@@ -2984,14 +3084,16 @@ impl DeskApp {
         // The rail: Ctrl+1 and on show one desk's asks alone and the same
         // key again every desk's, as Ctrl and a number picks a tab in Swarm
         // (AH73); Ctrl+0 is zoom's.
-        if m.control && !m.alt && !m.shift && self.desks.len() > 1 {
-            let n = key
+        let on: Vec<usize> = self.on().map(|(d, _)| d).collect();
+        if m.control && !m.alt && !m.shift && on.len() > 1 {
+            let d = key
                 .parse::<usize>()
                 .ok()
-                .filter(|n| (1..=self.desks.len().min(9)).contains(n));
-            if let Some(n) = n {
+                .filter(|n| (1..=9).contains(n))
+                .and_then(|n| on.get(n - 1).copied());
+            if let Some(d) = d {
                 cx.stop_propagation();
-                return self.set_only(Some(n - 1), cx);
+                return self.set_only(Some(d), cx);
             }
         }
         if m.control && !m.alt {
@@ -3215,6 +3317,12 @@ impl KeepsSettings for DeskApp {
             let node = self.config.node.clone();
             self.node_field.update(cx, |f, cx| f.set(&node, false, cx));
             self.node_check = None;
+        }
+        if old.shown != self.config.shown {
+            for d in 0..self.desks.len() {
+                self.settle(d, cx);
+            }
+            self.follow(true, cx);
         }
         if old.agent != self.config.agent {
             let agent = self.config.agent.clone();

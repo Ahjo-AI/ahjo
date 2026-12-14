@@ -50,7 +50,7 @@ impl Render for DeskApp {
             // drawn under them, as a page shown inside it would show
             // through.
             div().size_full().into_any_element()
-        } else if self.desks.is_empty() {
+        } else if self.on().next().is_none() {
             with_notices(self.notices(cx), no_desks(&t))
         } else if full {
             let stage = self.stage(window, cx);
@@ -137,8 +137,8 @@ impl DeskApp {
     /// in its tip and in the menu, not an error.
     fn menu_button(&self, t: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let away: Vec<String> = self
-            .desks
-            .iter()
+            .on()
+            .map(|(_, d)| d)
             .filter(|d| matches!(d.reach, Reach::Away(_)))
             .map(|d| d.name())
             .collect();
@@ -295,9 +295,8 @@ impl DeskApp {
     fn all_clear(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let none_answer = self.reached() == Reached::None;
         let failed: Vec<String> = self
-            .desks
-            .iter()
-            .filter_map(|d| match &d.reach {
+            .on()
+            .filter_map(|(_, d)| match &d.reach {
                 Reach::Failed(e) => Some(format!("{}: {}", d.name(), e.message)),
                 Reach::Away(e) if none_answer => Some(format!("{}: {}", d.name(), e.message)),
                 _ => None,
@@ -583,9 +582,8 @@ impl DeskApp {
             );
         }
         let failed: Vec<(String, String)> = self
-            .desks
-            .iter()
-            .filter_map(|d| match &d.reach {
+            .on()
+            .filter_map(|(_, d)| match &d.reach {
                 Reach::Failed(e) => Some((d.name(), e.message.clone())),
                 _ => None,
             })
@@ -705,7 +703,7 @@ impl DeskApp {
                 DeskApp::on_right(Target::Desk(None), cx),
             )
             .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.set_only(None, cx)));
-        let tiles = self.desks.iter().enumerate().map(|(d, desk)| {
+        let tiles = self.on().enumerate().map(|(n, (d, desk))| {
             let name = desk.name();
             let waiting = self.waiting_on(d);
             let initial: String = name.chars().take(1).collect();
@@ -732,8 +730,8 @@ impl DeskApp {
                 Reach::Away(_) => "not running".to_string(),
                 Reach::Failed(_) => "answers wrongly".to_string(),
             };
-            let key = if d < 9 {
-                format!(" · Ctrl+{}", d + 1)
+            let key = if n < 9 {
+                format!(" · Ctrl+{}", n + 1)
             } else {
                 String::new()
             };
@@ -766,7 +764,7 @@ impl DeskApp {
                 })
         });
         let tiles: Vec<_> = tiles.collect();
-        let several = self.desks.len() > 1;
+        let several = self.on().nth(1).is_some();
         div()
             .id("rail")
             .flex_none()

@@ -486,14 +486,17 @@ impl DeskApp {
     fn shown_rows(&mut self, d: Option<usize>, cx: &mut Context<Self>) -> Vec<MenuRow> {
         let act = Act(cx.weak_entity());
         let mut rows = vec![];
-        if self.desks.len() > 1 {
+        if self.on().nth(1).is_some() {
             if let Some(d) = d {
                 let only = act.run(move |app, cx| app.set_only(Some(d), cx));
-                rows.push(
-                    MenuRow::new(format!("Only {}'s asks", self.desks[d].name()), only)
-                        .checked(self.only == Some(d))
-                        .chord(&format!("Alt {}", d + 1)),
-                );
+                // The key is the desk's place on the rail, as its tile says.
+                let place = self.on().position(|(i, _)| i == d).filter(|n| *n < 9);
+                let row = MenuRow::new(format!("Only {}'s asks", self.desks[d].name()), only)
+                    .checked(self.only == Some(d));
+                rows.push(match place {
+                    Some(n) => row.chord(&format!("Ctrl {}", n + 1)),
+                    None => row,
+                });
             }
             let every = act.run(|app, cx| app.set_only(None, cx));
             rows.push(

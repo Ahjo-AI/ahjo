@@ -23,6 +23,13 @@ pub struct State {
     /// The project's world as `/api/world` gives it; none answers 404, as
     /// a desk older than worlds does.
     pub world: Option<Value>,
+    /// The other desks on its host, as `/api/desks` lists them.
+    pub desks: Vec<Value>,
+    /// Every GET for its asks, so a test sees whether it was asked.
+    pub read: usize,
+    /// It stands behind a proxy with nothing running: every request
+    /// answers 502, as Tailscale serve does.
+    pub down: bool,
 }
 
 pub struct FakeDesk {
@@ -63,6 +70,18 @@ impl FakeDesk {
 
     pub fn posts(&self) -> Vec<(String, Value)> {
         self.state.lock().unwrap().posts.clone()
+    }
+
+    /// How often its asks were read.
+    pub fn read(&self) -> usize {
+        self.state.lock().unwrap().read
+    }
+
+    /// How `/api/desks` names it: on this host at its port, from
+    /// `repo`.
+    pub fn listed(&self, name: &str, repo: &str) -> Value {
+        let port: u16 = self.url.rsplit(':').next().unwrap().parse().unwrap();
+        json!({"name": name, "port": port, "url": self.url, "repo": repo})
     }
 }
 
@@ -121,9 +140,15 @@ fn serve(mut stream: std::net::TcpStream, state: &Mutex<State>) {
 
 fn route(method: &str, path: &str, body: &[u8], state: &Mutex<State>) -> (&'static str, Value) {
     let mut s = state.lock().unwrap();
+    if s.down {
+        return ("502 Bad Gateway", json!({}));
+    }
     match (method, path) {
-        ("GET", "/api/asks") => ("200 OK", Value::Array(s.asks.clone())),
-        ("GET", "/api/desks") => ("200 OK", json!([])),
+        ("GET", "/api/asks") => {
+            s.read += 1;
+            ("200 OK", Value::Array(s.asks.clone()))
+        }
+        ("GET", "/api/desks") => ("200 OK", Value::Array(s.desks.clone())),
         ("GET", "/api/world") => match &s.world {
             Some(w) => ("200 OK", w.clone()),
             None => ("404 Not Found", json!({"error": "not found"})),
@@ -342,6 +367,10 @@ pub struct NodeState {
     pub launched: Vec<Value>,
     /// The launcher's agents, in its order.
     pub harnesses: Vec<String>,
+    /// Projects paused or retired in the register: path and status. The
+    /// list names them only when asked for the retired too, as the
+    /// node's does for a retired one.
+    pub statuses: Vec<(String, String)>,
 }
 
 /// Ahjo Swarm's node as the Desk reaches it: its MCP's session and
@@ -441,9 +470,18 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
         "session_list" => done(
             json!({"node": "test", "sessions": s.live.iter().map(|n| json!({"id": n, "name": n})).collect::<Vec<_>>()}),
         ),
-        "project_list" => done(
-            json!({"projects": s.projects.iter().map(|(p, n, x)| json!({"path": p, "name": n, "prefix": x, "git": true})).collect::<Vec<_>>()}),
-        ),
+        "project_list" => {
+            let mut projects: Vec<Value> = (s.projects.iter())
+                .map(|(p, n, x)| json!({"path": p, "name": n, "prefix": x, "git": true}))
+                .collect();
+            for (path, status) in &s.statuses {
+                if status != "retired" || args["retired"] == true {
+                    projects
+                        .push(json!({"path": path, "name": path, "prefix": "x", "status": status}));
+                }
+            }
+            done(json!({ "projects": projects }))
+        }
         "launcher_list" => done(
             json!({"harnesses": s.harnesses.iter().map(|h| json!({"id": h, "command": h, "flags": ""})).collect::<Vec<_>>()}),
         ),

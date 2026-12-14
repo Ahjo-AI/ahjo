@@ -71,7 +71,7 @@ impl DeskApp {
             .child(self.reading(t, cx))
             .child(self.answering(t, cx))
             .child(self.telling(t, cx))
-            .child(self.desks_kept(t))
+            .child(self.desks_kept(t, cx))
             .child(self.version(t, cx));
         pane::scroll("settings")
             .size_full()
@@ -253,24 +253,60 @@ impl DeskApp {
             })
     }
 
-    fn desks_kept(&self, t: &Theme) -> Div {
-        let mut list = div().flex().flex_col().gap(px(4.));
-        for d in &self.desks {
-            let (dot, state) = match &d.reach {
-                Reach::Ok => (t.done, "answering".to_string()),
-                Reach::Loading => (t.dim, "reaching…".to_string()),
-                Reach::Away(_) => (t.dim, "not running".to_string()),
-                Reach::Failed(e) => (t.error, e.message.clone()),
+    /// Every desk the first one knows of, each turned on or off: one off
+    /// is not read, and its asks are not listed. A paused or retired
+    /// project's desk starts off.
+    fn desks_kept(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
+        let mut list = div().flex().flex_col();
+        for (d, desk) in self.desks.iter().enumerate() {
+            let (dot, state) = match (&desk.reach, desk.shown) {
+                (_, false) => (
+                    t.dim,
+                    match &desk.status {
+                        Some(status) => format!("off · its project is {status}"),
+                        None if !desk.place.repo.is_empty() && !self.statuses_known() => {
+                            "reaching…".to_string()
+                        }
+                        None => "off".to_string(),
+                    },
+                ),
+                (Reach::Ok, true) => (t.done, "answering".to_string()),
+                (Reach::Loading, true) => (t.dim, "reaching…".to_string()),
+                (Reach::Away(_), true) => (t.dim, "not running".to_string()),
+                (Reach::Failed(e), true) => (t.error, e.message.clone()),
             };
             list = list.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(GAP_SMALL))
+                    .py(px(GAP_SMALL))
+                    .border_t_1()
+                    .border_color(t.divider)
                     .child(div().size(px(tokens::DOT)).rounded_full().bg(dot))
-                    .child(div().w(px(120.)).flex_none().truncate().child(d.name()))
-                    .child(div().text_color(t.text2).child(d.place.url.clone()))
-                    .child(div().min_w_0().truncate().text_color(t.dim).child(state)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().truncate().child(desk.name()))
+                            .child(
+                                div()
+                                    .text_size(px(META))
+                                    .truncate()
+                                    .text_color(if desk.shown { t.text2 } else { t.dim })
+                                    .child(format!("{state} · {}", desk.place.url)),
+                            ),
+                    )
+                    .child(
+                        kit::toggle(t, ("desk-shown", d), desk.shown)
+                            .debug_selector(move || format!("desk-shown-{d}"))
+                            .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
+                                app.toggle_desk(d, cx)
+                            })),
+                    ),
             );
         }
         let kept = self
@@ -281,7 +317,9 @@ impl DeskApp {
         section(
             t,
             "Desks",
-            Some("Every desk the first one knows of is read; start from another with --desk."),
+            Some(
+                "Every desk the first one knows of. One turned off is not read and its asks are not listed; a paused or retired project's desk starts off. Start from another desk with --desk.",
+            ),
         )
         .child(list)
         .child(div().text_size(px(META)).text_color(t.dim).child(kept))

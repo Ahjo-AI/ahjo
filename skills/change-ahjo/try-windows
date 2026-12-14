@@ -369,15 +369,19 @@ HOME=$S "$TMUX_BIN" -S "$S/tmux.sock" new-session -d -s media -c "$S/files/media
   "printf '%s\\n' 'Media:' '' $(for f in big.mp4 clip.webm voice.mp3 paper.pdf odd.avi letter.docx bundle.zip; do printf "'%s' '' " "$S/files/media/$f"; done); exec bash --norc"
 HOME=$S "$TMUX_BIN" -S "$S/tmux.sock" new-session -d -s models -c "$S/files/models" \
   "printf '%s\\n' 'Models:' '' $(for f in cube.glb textured/scene.gltf crate.obj cube.fbx part.stl missing/scene.gltf; do printf "'%s' '' " "$S/files/models/$f"; done); exec bash --norc"
-# Two projects, each a Beads store of its own, for the asks whose sessions
-# are gone: the node finds an ask's project by its issue's prefix.
-for project in try lone; do
+# Projects, each a Beads store of its own: try and lone for the asks whose
+# sessions are gone (the node finds an ask's project by its issue's
+# prefix), quest paused in the register for the fake desk's paused sibling.
+for project in try lone quest; do
   mkdir -p "$S/projects/$project"
   (cd "$S/projects/$project" && env -u BEADS_DIR -u BEADS_DB -u BD_DB HOME=$S \
     bd init --prefix $project --remote="" --skip-agents --non-interactive >/dev/null 2>&1 &&
     env -u BEADS_DIR -u BEADS_DB -u BD_DB HOME=$S bd config set custom.project.name $project >/dev/null 2>&1) ||
     say "no Beads store for $S/projects/$project: its ask offers nothing"
 done
+(cd "$S/projects/quest" && env -u BEADS_DIR -u BEADS_DB -u BD_DB HOME=$S \
+  bd config set custom.project.status paused >/dev/null 2>&1) ||
+  say "quest is not paused: the Desk shows its desk"
 HOME=$S XDG_CONFIG_HOME=$S/xdg "$AHJO" serve > "$out/node.log" 2>&1 &
 pids+=($!)
 for i in $(seq 1 100); do "$AHJO" version --node $node >/dev/null 2>&1 && break; sleep 0.2; done
@@ -387,8 +391,8 @@ say "scratch node on $node"
 # --- A fake desk for the Desk ----------------------------------------------
 if wants desk; then
   dport=$(free_port $((port + 1)))
-  python3 - "$dport" > "$out/desk-server.log" 2>&1 <<'EOF' &
-import json, sys
+  python3 - "$dport" "$S" > "$out/desk-server.log" 2>&1 <<'EOF' &
+import json, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 at = "2026-11-23T09:00:00+00:00"
 def ask(id, kind, title, question, **more):
@@ -436,7 +440,7 @@ class Desk(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path == "/api/asks": self.reply(200, asks)
-        elif path == "/api/desks": self.reply(200, [])
+        elif path == "/api/desks": self.reply(200, siblings)
         elif path == "/media/try-page/r1/p1":
             self.send_response(200)
             self.send_header("content-type", "text/html; charset=utf-8")
@@ -466,6 +470,24 @@ class Desk(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     def handle_error(self, request, address):
         pass  # the Desk stopping mid-request
+# Two other desks on the host, as /api/desks lists them (ahjo-iwt3): Quest,
+# whose project is paused in the register, and Asleep, behind a proxy with
+# nothing running, which answers 502 as Tailscale serve does.
+quest_asks = [ask("quest-1", "decide", "Keep the old map?", "The paused project's own ask.", bead="quest-1")]
+class Quest(Desk):
+    def do_GET(self):
+        if self.path.split("?")[0] == "/api/asks": self.reply(200, quest_asks)
+        else: self.reply(404, {"error": "not found"})
+class Asleep(Desk):
+    def do_GET(self):
+        self.reply(502, {})
+siblings = []
+for name, handler, repo in [("Quest", Quest, "quest"), ("Asleep", Asleep, "lone")]:
+    server = Server(("127.0.0.1", 0), handler)
+    at_port = server.server_address[1]
+    siblings.append({"name": name, "port": at_port, "url": f"http://127.0.0.1:{at_port}/",
+                     "repo": f"{sys.argv[2]}/projects/{repo}"})
+    threading.Thread(target=server.serve_forever, daemon=True).start()
 Server(("127.0.0.1", int(sys.argv[1])), Desk).serve_forever()
 EOF
   pids+=($!)

@@ -23,6 +23,11 @@ pub struct Place {
     #[serde(default)]
     pub name: String,
     pub url: String,
+    /// The project's repository on the desk's host, as `/api/desks` names
+    /// it: where its status is found in the register. Empty for a desk
+    /// given by its address.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub repo: String,
 }
 
 impl Place {
@@ -32,10 +37,12 @@ impl Place {
             Some((name, url)) if !name.contains("://") => Self {
                 name: name.trim().into(),
                 url: url.trim().trim_end_matches('/').into(),
+                repo: String::new(),
             },
             _ => Self {
                 name: String::new(),
                 url: s.trim().trim_end_matches('/').into(),
+                repo: String::new(),
             },
         }
     }
@@ -78,6 +85,10 @@ pub struct Config {
     /// (`claude-code`, `codex`); empty, the launcher's first.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub agent: String,
+    /// The desks he turned on or off, by their address. One not named here
+    /// is shown unless its project is paused or retired in the register.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub shown: std::collections::BTreeMap<String, bool>,
     #[serde(flatten)]
     pub rest: serde_json::Map<String, serde_json::Value>,
 }
@@ -96,6 +107,7 @@ impl Default for Config {
             talk_w: None,
             node: String::new(),
             agent: String::new(),
+            shown: Default::default(),
             rest: Default::default(),
         }
     }
@@ -360,6 +372,14 @@ pub async fn asks(base: String) -> Result<Vec<Ask>, Unread> {
     )
     .await
     .map_err(|e| Unread::Away(no_answer(DESK, &e)))?;
+    // A proxy in front of the desk (Tailscale serve, a tunnel) answers for
+    // it when nothing listens behind it.
+    if matches!(status, 502..=504) {
+        return Err(Unread::Away(Error::new(
+            "not_running",
+            format!("the desk is not running (its address answered {status})"),
+        )));
+    }
     if !(200..300).contains(&status) {
         let refused = Error::new("refused", http::error_text(status, &bytes));
         return Err(Unread::Wrong(refused));
@@ -376,6 +396,7 @@ pub struct Listed {
     pub name: String,
     pub port: u16,
     pub url: String,
+    pub repo: String,
 }
 
 pub async fn desks(base: String) -> Result<Vec<Listed>, Error> {
@@ -485,6 +506,7 @@ pub fn siblings(base: &str, listed: &[Listed], known: &[&str]) -> Vec<Place> {
         found.push(Place {
             name: d.name.clone(),
             url,
+            repo: d.repo.clone(),
         });
     }
     found
@@ -640,6 +662,27 @@ pub async fn projects(node: String) -> Result<Vec<Project>, Error> {
                 name: p["name"].as_str()?.to_owned(),
                 prefix: p["prefix"].as_str()?.to_owned(),
             })
+        })
+        .collect())
+}
+
+/// Each project on the node at `node` that is paused or retired in the
+/// register, by its folder, with that word.
+pub async fn statuses(node: String) -> Result<Vec<(String, String)>, Error> {
+    let listed = call(
+        &node,
+        "project_list",
+        serde_json::json!({ "retired": true }),
+        Duration::from_secs(10),
+    )
+    .await?;
+    Ok(listed["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let status = p["status"].as_str()?;
+            Some((p["path"].as_str()?.to_owned(), status.to_owned()))
         })
         .collect())
 }
@@ -993,7 +1036,8 @@ mod tests {
             Place::parse("Korpi=http://127.0.0.1:8778/"),
             Place {
                 name: "Korpi".into(),
-                url: "http://127.0.0.1:8778".into()
+                url: "http://127.0.0.1:8778".into(),
+                repo: String::new(),
             }
         );
         assert_eq!(Place::parse("http://127.0.0.1:8774").name, "");
@@ -1034,6 +1078,7 @@ mod sibling_tests {
                 name: name.into(),
                 port,
                 url: format!("http://desks.example:{outside}/"),
+                repo: String::new(),
             })
             .to_vec()
     }
@@ -1046,7 +1091,8 @@ mod sibling_tests {
             found,
             [Place {
                 name: "Korpi".into(),
-                url: "http://desks.example:18778".into()
+                url: "http://desks.example:18778".into(),
+                repo: String::new(),
             }]
         );
         // Every desk already configured by its url: nothing is added twice.
@@ -1103,6 +1149,13 @@ mod size_tests {
         assert!(matches!(read(serve("")), Err(Unread::Away(_))));
         let broken = "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 4\r\nconnection: close\r\n\r\nboom";
         assert!(matches!(read(serve(broken)), Err(Unread::Wrong(_))));
+        // A proxy in front of a desk that is not running (Tailscale serve
+        // answers 502): away, not an error.
+        let proxied = "HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        match read(serve(proxied)) {
+            Err(Unread::Away(e)) => assert!(e.message.contains("not running"), "{e:?}"),
+            other => panic!("a 502 reads as {other:?}"),
+        }
         let garbled = "HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\n{x}";
         assert!(matches!(read(serve(garbled)), Err(Unread::Wrong(_))));
         let fine = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n[]";
