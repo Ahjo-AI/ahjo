@@ -70,6 +70,10 @@ pub struct ToolSet {
 }
 
 /// A tool that a set once listed under another name.
+///
+/// Its old name does not yet give an image as MCP image content through
+/// `swarm_read` (`Mcp::answering` looks the command up by the name sent):
+/// see to that before renaming a tool that answers one.
 #[derive(Clone, Copy)]
 pub struct Renamed {
     pub was: &'static str,
