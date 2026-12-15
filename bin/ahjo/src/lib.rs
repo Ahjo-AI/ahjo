@@ -58,6 +58,45 @@ const CONNECTOR_TOOLS: &[&str] = &[
     "file_create_folder",
     "swarm_search",
     "swarm_read",
+    "swarm_change",
+];
+
+/// The changes a connector runs through `swarm_change`, each confirmed by
+/// the client as a tool that may destroy, beside its own write tools:
+/// scheduled prompts, issues' claims and links, sessions' names and seen
+/// marks, the app's views and arrangement, and relays' runs and comments
+/// (ahjo-ljqb). Left out, and so neither run nor offered: what would let a
+/// chat run a program of its choosing (harness hooks, settings and files,
+/// saved agents, relay definitions, services), raw keys and text into a
+/// session (`session_reply` is the marked way), deleting sessions, relays
+/// and runs, sending a scheduled prompt now, and the brain's commands,
+/// which are the brain's own.
+const CONNECTOR_CHANGES: &[&str] = &[
+    "scheduled_create",
+    "scheduled_edit",
+    "scheduled_copy",
+    "scheduled_pause",
+    "scheduled_resume",
+    "scheduled_delete",
+    "scheduled_move_send",
+    "issue_claim",
+    "issue_release",
+    "issue_link",
+    "issue_unlink",
+    "session_edit",
+    "session_mark_seen",
+    "view_open",
+    "layout_edit",
+    "relay_arrange",
+    "relay_comment",
+    "relay_resolve",
+    "relay_run",
+    "run_approve",
+    "run_reject",
+    "run_pick",
+    "run_resume",
+    "run_abort",
+    "run_land",
 ];
 
 /// What connector tools were called before. ChatGPT went on calling
@@ -87,9 +126,35 @@ const CONNECTOR_ALERTS: &[&str] = &[];
 /// reply that answers the agent's menu (`1`, `12`, `y`), and a slash
 /// command, stay as they are.
 pub fn mark_arrival(arrival: &ahjo_node_kit::mcp::Arrival, args: &mut serde_json::Value) {
+    // A change through swarm_change is marked as its command would be.
+    if arrival.tool == "swarm_change" {
+        let command = args["command"].as_str().unwrap_or_default().to_owned();
+        if let Some(inner) = args.get_mut("arguments") {
+            let arrival = ahjo_node_kit::mcp::Arrival {
+                tool: &command,
+                set: arrival.set,
+                product: arrival.product,
+                at: arrival.at.clone(),
+                id: arrival.id,
+            };
+            mark_arrival(&arrival, inner);
+        }
+        return;
+    }
+    // A scheduled prompt's audit names the connector, not the user.
+    if arrival.tool.starts_with("scheduled_")
+        && arrival.tool != "scheduled_delete"
+        && let Some(fields) = args.as_object_mut()
+    {
+        fields.insert(
+            "by".into(),
+            serde_json::Value::String(format!("agent:{}", arrival.set)),
+        );
+    }
     let field = match arrival.tool {
         "session_launch" => "brief",
         "session_reply" => "text",
+        "scheduled_create" | "scheduled_edit" => "prompt",
         _ => return,
     };
     let Some(text) = args.get_mut(field) else {
@@ -131,8 +196,8 @@ macro_rules! connector_rules {
         sessions in the Swarm app and can type into them, and every call here is \
         recorded. Before session_launch or session_reply, file_read \
         /home/perttu/skills/swarm-brief/SKILL.md and write the brief as it says. Run what swarm_search finds with swarm_read if it only \
-        reads; a change runs only through this connector's own tools, as swarm_search \
-        names them. A change that takes idempotency_key is safe to retry with the same key. An error says its \
+        reads, and a change with the tool swarm_search names for it: its own, or \
+        swarm_change; a change it names no tool for is not this connector's. A change that takes idempotency_key is safe to retry with the same key. An error says its \
         code and what to do next: base_required means file_read first and pass its \
         version as base; guard_paused means a guard stopped the write, so tell the user \
         its reason before repeating it. To see a screenshot or render an agent made, \
@@ -151,6 +216,7 @@ pub const CHATGPT: ToolSet = ToolSet {
     forward: None,
     tools: CONNECTOR_TOOLS,
     alerts: CONNECTOR_ALERTS,
+    changes: Some(CONNECTOR_CHANGES),
     mark: Some(mark_arrival),
     renamed: CONNECTOR_RENAMED,
     instructions: concat!(
@@ -181,6 +247,7 @@ macro_rules! assistant {
             forward: Some("brain"),
             tools: CONNECTOR_TOOLS,
             alerts: CONNECTOR_ALERTS,
+            changes: Some(CONNECTOR_CHANGES),
             mark: Some(mark_arrival),
             renamed: CONNECTOR_RENAMED,
             instructions: concat!(

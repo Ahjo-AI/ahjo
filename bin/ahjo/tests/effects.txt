@@ -143,3 +143,4 @@ view_send writes
 version_list reads
 swarm_search reads
 swarm_read reads
+swarm_change destroys

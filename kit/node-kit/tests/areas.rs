@@ -1059,6 +1059,7 @@ const HOME: ToolSet = ToolSet {
     leaves: &[],
     forward: None,
     alerts: &[],
+    changes: None,
     mark: None,
     renamed: &[],
 };
@@ -1238,6 +1239,54 @@ async fn a_tool_set_serves_its_commands_and_reaches_the_rest_as_they_are() {
     node.stop().await.unwrap();
 }
 
+/// A set whose `swarm_change` runs only the changes it lists: the others
+/// are found without a tool to run them, and refused however asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bounded_change_runs_only_what_its_set_lists() {
+    const BOUNDED: ToolSet = ToolSet {
+        name: "bounded",
+        changes: Some(&["clock_wind"]),
+        ..HOME
+    };
+    let node = start_with(&[CLOCK_LISTED], &[BOUNDED], "").await.unwrap();
+    let change = async |command: &str, arguments: Value| {
+        called(
+            &node,
+            "/mcp/bounded",
+            "swarm_change",
+            json!({ "command": command, "arguments": arguments }),
+        )
+        .await
+    };
+    let before = WOUND.load(Ordering::SeqCst);
+    assert!(change("clock_wind", json!({})).await.is_ok());
+    assert_eq!(WOUND.load(Ordering::SeqCst), before + 1);
+    assert_eq!(
+        change("clock_reset", json!({})).await,
+        Err("not_offered".into())
+    );
+    assert_eq!(
+        change("view_open", json!({})).await,
+        Err("not_offered".into()),
+        "the node's own changes are bounded too"
+    );
+    let found = async |query: &str| {
+        called(
+            &node,
+            "/mcp/bounded",
+            "swarm_search",
+            json!({ "query": query }),
+        )
+        .await
+        .unwrap()
+    };
+    let reset = found("clock_reset").await;
+    assert_eq!(reset["commands"][0]["run_with"], Value::Null, "{reset}");
+    let wind = found("clock_wind").await;
+    assert_eq!(wind["commands"][0]["run_with"], "swarm_change", "{wind}");
+    node.stop().await.unwrap();
+}
+
 /// A set that would shadow a server or name a tool no area has refuses to
 /// start.
 #[tokio::test(flavor = "multi_thread")]
@@ -1287,6 +1336,21 @@ async fn a_tool_set_naming_what_is_not_there_refuses_to_start() {
                 ..HOME
             },
             "says clock_look became clock_wind, which it does not name",
+        ),
+        (
+            ToolSet {
+                changes: Some(&["clock_stop"]),
+                ..HOME
+            },
+            "lets swarm_change run clock_stop, which none of its areas lists",
+        ),
+        (
+            ToolSet {
+                tools: &["clock_read", "swarm_search"],
+                changes: Some(&["clock_wind"]),
+                ..HOME
+            },
+            "lists changes but has no swarm_change",
         ),
     ] {
         let error = match start_with(&[CLOCK_LISTED], &[set], "").await {
@@ -1671,6 +1735,7 @@ const HOME_CAMERA: ToolSet = ToolSet {
     leaves: &[],
     forward: None,
     alerts: &[],
+    changes: None,
     mark: None,
     renamed: &[],
 };
@@ -1716,6 +1781,7 @@ async fn a_command_knows_its_calls_transport() {
         leaves: &[],
         forward: None,
         alerts: &[],
+        changes: None,
         mark: None,
         renamed: &[],
     };
@@ -1760,6 +1826,7 @@ const DOOR: ToolSet = ToolSet {
     leaves: &[],
     forward: None,
     alerts: &["clock_wind"],
+    changes: None,
     mark: Some(mark_note),
     renamed: &[],
 };
@@ -2061,6 +2128,7 @@ async fn a_call_names_the_agent_session_it_came_from_and_a_connector_marks_its_o
         leaves: &[],
         forward: None,
         alerts: &[],
+        changes: None,
         mark: Some(mark_chat),
         renamed: &[],
     };

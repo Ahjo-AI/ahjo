@@ -192,7 +192,7 @@ impl Mcp {
                                 &reached,
                                 &node,
                                 set.vocabulary,
-                                sets::Runs::of(set.tools),
+                                sets::Runs::of(set),
                                 set.renamed,
                                 &once,
                             )
@@ -444,6 +444,11 @@ impl Mcp {
                 // keeps its transport.
                 let connector =
                     caller.connector || (caller.transport == "area" && through_connectors());
+                // A key among swarm_change's arguments is kept by this call,
+                // before the mark, as one given to swarm_change itself.
+                if command.name == sets::CHANGE {
+                    once::hoist(&mut args);
+                }
                 // Marked once the guard has kept the arguments as sent, so a
                 // retry with the same key is the same call.
                 let run = self.once.run(command, args, |mut args| {

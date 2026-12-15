@@ -28,3 +28,4 @@ session_reply
 session_show
 swarm_read
 swarm_search
+swarm_change

@@ -49,20 +49,28 @@ The deployment provides:
 
 ## What a remote client can run
 
-- **A connector's direct reach is its tool set's list.** Each Ahjo write a
-  connector can make is a tool of its own, named in the set
-  (`bin/ahjo/src/lib.rs`, `CONNECTOR_TOOLS`). No connector's set has
-  `swarm_change`, so a chat that reads an injected page cannot turn it into
-  an arbitrary Ahjo command. The sets that forward the brain's MCP bridge
-  also list the bridge's tools, outside that list; what they may do is
-  Context Citadel's.
+- **A connector's reach is its tool set's two lists.** Each Ahjo write a
+  connector can make is either a tool of its own named in the set
+  (`bin/ahjo/src/lib.rs`, `CONNECTOR_TOOLS`) or a change its `swarm_change`
+  may run (`CONNECTOR_CHANGES`); `swarm_change` refuses every other change
+  however it is asked, so a chat that reads an injected page cannot turn it
+  into an arbitrary Ahjo command. Neither list holds what would let a chat
+  run a program of its choosing (harness hooks, settings and files, saved
+  agents, relay definitions, services) or type into a session other than
+  through the marked `session_reply` (`kit/node-kit/tests/areas.rs`,
+  `a_bounded_change_runs_only_what_its_set_lists`; `bin/ahjo/tests/mcp.rs`,
+  `a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read`).
+  The sets that forward the brain's MCP bridge also list the bridge's
+  tools, outside those lists; what they may do is Context Citadel's.
 - **Confirmation is the client's.** Each command declares its effect, and its
   MCP tool carries it; a command marked as a read must only read
   (`bin/ahjo/tests/effects.txt` is the reviewed list). A client such as
   ChatGPT asks the user before a tool not marked read-only. The node does not
   enforce that.
-- **A chat's words are marked.** A connector's set starts a launch's brief
-  and a reply's text with a line naming the connector and the call, so an
+- **A chat's words are marked.** A connector's set starts a launch's brief,
+  a reply's text and a scheduled prompt's text with a line naming the
+  connector and the call, and a scheduled prompt's audit names the
+  connector (`agent:<set>`), never the user, so an
   agent can tell what came from a chat from what the user typed. A reply
   that answers a menu, and a slash command, pass unmarked, since the program
   must read them as typed (`bin/ahjo/src/lib.rs`, `mark_arrival`).

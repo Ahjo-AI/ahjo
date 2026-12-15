@@ -54,6 +54,12 @@ pub struct ToolSet {
     /// tools after its own, as the server lists them, and calls them
     /// through it. The set leaves the area's own commands.
     pub forward: Option<&'static str>,
+    /// The changes `swarm_change` runs, by command name, if the set names
+    /// it: `None` runs every change the set reaches, a list only those.
+    /// `swarm_search` finds the others without a tool to run them, and
+    /// `swarm_change` refuses them, so a chat reaches only the reviewed
+    /// list however it is asked.
+    pub changes: Option<&'static [&'static str]>,
     /// The tools whose every call through the connectors' door the user is
     /// told of at once, such as launching or steering an agent. Any other
     /// change there is only recorded (`connector-calls.jsonl`).
@@ -181,6 +187,24 @@ pub fn check(sets: &[ToolSet], areas: &[Listing]) -> Result<(), Error> {
                 )));
             }
         }
+        if let Some(changes) = set.changes {
+            if !set.tools.contains(&CHANGE) {
+                return Err(conflict(format!(
+                    "the tool set {} lists changes but has no {CHANGE}",
+                    set.name
+                )));
+            }
+            for change in changes {
+                let reached = crate::own::COMMANDS.contains(change)
+                    || (areas.iter()).any(|a| !set.leaves(a.name) && a.commands.contains(change));
+                if !reached {
+                    return Err(conflict(format!(
+                        "the tool set {} lets {CHANGE} run {change}, which none of its areas lists",
+                        set.name
+                    )));
+                }
+            }
+        }
         for Renamed { was, now, .. } in set.renamed {
             let taken = SET_TOOLS.contains(was)
                 || crate::own::COMMANDS.contains(was)
@@ -299,22 +323,29 @@ struct ChangeCommand {
 #[derive(Clone, Copy)]
 pub(super) struct Runs {
     change: bool,
+    changes: Option<&'static [&'static str]>,
     direct: &'static [&'static str],
 }
 
 impl Runs {
-    pub(super) fn of(tools: &'static [&'static str]) -> Runs {
+    pub(super) fn of(set: &ToolSet) -> Runs {
         Runs {
-            change: tools.contains(&CHANGE),
-            direct: tools,
+            change: set.tools.contains(&CHANGE),
+            changes: set.changes,
+            direct: set.tools,
         }
+    }
+
+    /// Whether `swarm_change` runs the change `name` here.
+    fn changes(self, name: &str) -> bool {
+        self.change && self.changes.is_none_or(|c| c.contains(&name))
     }
 
     /// The tool that runs `command` here, if any does.
     fn with(self, command: &Command) -> Option<&'static str> {
         if command.effect.reads() {
             Some(READ)
-        } else if self.change {
+        } else if self.changes(command.name) {
             Some(CHANGE)
         } else {
             self.direct.iter().find(|&&t| t == command.name).copied()
@@ -383,6 +414,18 @@ async fn run(
                     Some(tool) => format!("{name} {what} something: run it with {tool}"),
                     None => format!(
                         "{name} {what} something, which this connector does not do: \
+                         hand the work to an agent with session_launch, or leave it to the user"
+                    ),
+                },
+            ));
+        }
+        (false, false) if !runs.changes(name) => {
+            return Err(Error::new(
+                "not_offered",
+                match runs.with(command) {
+                    Some(tool) => format!("{name} has its own tool here: run it with {tool}"),
+                    None => format!(
+                        "{name} is not among the changes this connector runs: \
                          hand the work to an agent with session_launch, or leave it to the user"
                     ),
                 },
@@ -802,6 +845,7 @@ mod tests {
 
     const ALL: Runs = Runs {
         change: true,
+        changes: None,
         direct: &[],
     };
 

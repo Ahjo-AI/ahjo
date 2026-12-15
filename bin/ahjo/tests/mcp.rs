@@ -188,9 +188,10 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 /// output schemas; ChatGPT's set gives those unasked, the assistants' not),
 /// and its `swarm_read` runs the command it names and keeps its outcome:
 /// the structured result, an error with its code, and an image as image
-/// content. No connector's set runs an arbitrary change: there is no
-/// `swarm_change`, `swarm_read` refuses a change and names the set's own
-/// tool for it, and that tool runs it.
+/// content. No connector's set runs an arbitrary change: its
+/// `swarm_change` runs only the changes the set lists, `swarm_read`
+/// refuses a change and names the set's own tool for it, and that tool
+/// runs it.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
     let Some((tmux, node)) = fresh_node("ahjo-sets") else {
@@ -224,10 +225,8 @@ async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
         let tools = list(address, &path).await;
         let set_tool = |name: &str| tools.iter().find(|t| t["name"] == name).cloned().unwrap();
         assert_eq!(effect(&set_tool("swarm_read")), "reads", "{path}");
-        assert!(
-            !tools.iter().any(|t| t["name"] == "swarm_change"),
-            "{path} runs any change"
-        );
+        assert_eq!(effect(&set_tool("swarm_change")), "destroys", "{path}");
+        assert!(set.changes.is_some(), "{path} runs any change");
 
         // A result is the command's own.
         let listed = call(address, "/mcp", "file_list", json!({ "path": root })).await;
@@ -288,7 +287,7 @@ async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
 
         // A change the set has no tool for is refused, and found without a
         // tool to run it.
-        let scheduled = json!({ "command": "scheduled_create", "arguments": {} });
+        let scheduled = json!({ "command": "harness_create_hook", "arguments": {} });
         let refused = error_of(&call(address, &path, "swarm_read", scheduled).await);
         assert!(
             refused["message"]
@@ -301,11 +300,11 @@ async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
             address,
             &path,
             "swarm_search",
-            json!({ "query": "scheduled_create" }),
+            json!({ "query": "harness_create_hook" }),
         )
         .await;
         let first = &found["structuredContent"]["commands"][0];
-        assert_eq!(first["name"], "scheduled_create", "{path}: {found}");
+        assert_eq!(first["name"], "harness_create_hook", "{path}: {found}");
         assert!(first.get("run_with").is_none(), "{path}: {found}");
 
         // A command the node does not have is named as such.
@@ -958,5 +957,176 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
         stat["structuredContent"]["times"][0],
         Value::Null,
         "stat: {stat}"
+    );
+}
+
+/// A chat schedules a prompt through its connector (ahjo-ljqb): found by
+/// its words, created paused with a key, read, edited from the version it
+/// read and read back, its text marked and its audit naming the connector,
+/// and nothing sent. A retry with the key makes no second one, a stale
+/// edit is refused, and a change the set does not list is refused however
+/// it is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
+    let door = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let Some(tmux) = Server::start_in("ahjo-chat-schedule") else {
+        return;
+    };
+    tmux.new_session("probe-target", 80, 24);
+    let more = format!("[node]\nconnectors = {{ listen = \"{door}\" }}\n");
+    let (_tmux, _node) = node_on(tmux, &more);
+    let set = "/mcp/chatgpt";
+    let change =
+        |command: &str, arguments: Value| json!({ "command": command, "arguments": arguments });
+
+    let found = call(
+        door,
+        set,
+        "swarm_search",
+        json!({ "query": "create a scheduled prompt" }),
+    )
+    .await;
+    let first = &found["structuredContent"]["commands"][0];
+    assert_eq!(first["name"], "scheduled_create", "{found}");
+    assert_eq!(first["run_with"], "swarm_change", "{found}");
+
+    let create = json!({ "name": "mcp-probe", "prompt": "harmless probe", "sessions": ["probe-target"],
+                         "every": 60, "paused": true, "by": "user", "idempotency_key": "probe-1" });
+    let made = call(
+        door,
+        set,
+        "swarm_change",
+        change("scheduled_create", create.clone()),
+    )
+    .await;
+    assert_eq!(made["isError"], false, "{made}");
+    let again = call(
+        door,
+        set,
+        "swarm_change",
+        change("scheduled_create", create),
+    )
+    .await;
+    assert_eq!(
+        again["structuredContent"], made["structuredContent"],
+        "a retry is the same call"
+    );
+
+    let shown = call(
+        door,
+        set,
+        "swarm_read",
+        change("scheduled_show", json!({ "id": "mcp-probe" })),
+    )
+    .await;
+    let prompt = &shown["structuredContent"]["scheduled_prompt"];
+    assert_eq!(prompt["paused"], true, "{shown}");
+    assert_eq!(
+        prompt["created_by"], "agent:chatgpt",
+        "the chat cannot say it is the user"
+    );
+    let text = prompt["prompt"].as_str().unwrap();
+    assert!(
+        text.starts_with("[from ChatGPT · Ahjo connector chatgpt · call ")
+            || text.starts_with("[from a client of the chatgpt connector"),
+        "{text}"
+    );
+    assert!(text.ends_with("harmless probe"), "{text}");
+    let read_at = prompt["updated_at"].clone();
+
+    let edit =
+        json!({ "id": "mcp-probe", "prompt": "harmless probe, edited", "updated_at": read_at });
+    let edited = call(
+        door,
+        set,
+        "swarm_change",
+        change("scheduled_edit", edit.clone()),
+    )
+    .await;
+    assert_eq!(edited["isError"], false, "{edited}");
+    let stale = call(door, set, "swarm_change", change("scheduled_edit", edit)).await;
+    assert_eq!(
+        stale["isError"], true,
+        "an edit from an old version is refused: {stale}"
+    );
+
+    let back = call(door, set, "swarm_read", change("scheduled_list", json!({}))).await;
+    let all = back["structuredContent"].to_string();
+    assert_eq!(all.matches("\"mcp-probe\"").count(), 1, "one prompt: {all}");
+    let shown = call(
+        door,
+        set,
+        "swarm_read",
+        change("scheduled_show", json!({ "id": "mcp-probe" })),
+    )
+    .await;
+    let prompt = &shown["structuredContent"]["scheduled_prompt"];
+    assert!(
+        prompt["prompt"]
+            .as_str()
+            .unwrap()
+            .ends_with("harmless probe, edited"),
+        "{shown}"
+    );
+    assert_eq!(prompt["paused"], true);
+    assert_eq!(prompt["updated_by"], "agent:chatgpt");
+    assert_eq!(
+        prompt["last_send"],
+        Value::Null,
+        "nothing was sent: {shown}"
+    );
+    let unsent = |p: &Value| p["recent_sends"].as_array().is_none_or(Vec::is_empty);
+    assert!(unsent(prompt), "nothing was sent: {shown}");
+
+    // Bad arguments, and changes the set does not list.
+    let bad = call(
+        door,
+        set,
+        "swarm_change",
+        change("scheduled_create", json!({ "name": "x" })),
+    )
+    .await;
+    assert_eq!(bad["isError"], true, "{bad}");
+    for (command, arguments) in [
+        ("scheduled_send", json!({ "id": "mcp-probe" })),
+        ("harness_create_hook", json!({})),
+        (
+            "session_send",
+            json!({ "session": "probe-target", "text": "x" }),
+        ),
+        ("service_restart", json!({ "name": "x" })),
+    ] {
+        let refused = call(door, set, "swarm_change", change(command, arguments)).await;
+        assert_eq!(
+            error_of(&refused)["code"],
+            "not_offered",
+            "{command}: {refused}"
+        );
+    }
+    let read_change = call(
+        door,
+        set,
+        "swarm_read",
+        change("scheduled_delete", json!({ "id": "mcp-probe" })),
+    )
+    .await;
+    assert_eq!(
+        error_of(&read_change)["code"],
+        "not_read_only",
+        "{read_change}"
+    );
+    let shown = call(
+        door,
+        set,
+        "swarm_read",
+        change("scheduled_show", json!({ "id": "mcp-probe" })),
+    )
+    .await;
+    assert!(
+        unsent(&shown["structuredContent"]["scheduled_prompt"]),
+        "{shown}"
     );
 }

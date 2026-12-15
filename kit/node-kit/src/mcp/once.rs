@@ -20,6 +20,23 @@ use crate::{Command, Effect};
 /// The argument that carries a key.
 pub const KEY: &str = "idempotency_key";
 
+/// Moves a key from a relayed call's `arguments` to the relay's own, so
+/// the relay's call keeps it ([`super::sets`]).
+pub(crate) fn hoist(relay: &mut Value) {
+    let Some(fields) = relay.as_object_mut() else {
+        return;
+    };
+    if fields.contains_key(KEY) {
+        return;
+    }
+    let key = (fields.get_mut("arguments"))
+        .and_then(Value::as_object_mut)
+        .and_then(|a| a.remove(KEY));
+    if let Some(key) = key {
+        fields.insert(KEY.into(), key);
+    }
+}
+
 /// How long a key is remembered.
 const KEPT: Duration = Duration::from_secs(24 * 60 * 60);
 
