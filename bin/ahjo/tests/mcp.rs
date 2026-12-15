@@ -833,6 +833,18 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
             json!({ "path": path(&dir.join("keys")), "to": path(&dir.join("k2")) }),
         ),
         ("file_delete", json!({ "path": path(&tavern) })),
+        // Neither lists a withheld folder nor reads the harness in one
+        // (ahjo-2vrb).
+        relay("session_list_folders", json!({ "path": path(&secrets) })),
+        relay(
+            "session_list_folders",
+            json!({ "path": path(&dir.join("keys")) }),
+        ),
+        relay("harness_show_shape", json!({ "dir": path(&secrets) })),
+        relay(
+            "harness_show_shape",
+            json!({ "dir": path(&dir.join("keys")) }),
+        ),
     ] {
         let refused = call(door, "/mcp/chatgpt", tool, args.clone()).await;
         assert_eq!(code(&refused), "outside_roots", "{tool} {args}: {refused}");
@@ -863,6 +875,25 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
         let path = path.to_string_lossy().into_owned();
         async move { names(&call(door, "/mcp/chatgpt", "file_list", json!({ "path": path })).await) }
     };
+    // Nor names a withheld folder among those it lists.
+    let folders = call(
+        door,
+        "/mcp/chatgpt",
+        "swarm_read",
+        json!({ "command": "session_list_folders", "arguments": { "path": path(&dir) } }),
+    )
+    .await;
+    let folders = folders["structuredContent"]["folders"].clone();
+    assert!(folders.to_string().contains("tavern"), "{folders}");
+    assert!(!folders.to_string().contains("keys"), "{folders}");
+    let shape = call(
+        door,
+        "/mcp/chatgpt",
+        "swarm_read",
+        json!({ "command": "harness_show_shape", "arguments": { "dir": path(&tavern) } }),
+    )
+    .await;
+    assert_eq!(shape["isError"], false, "{shape}");
     let top = listed(&dir).await;
     assert!(top.contains(&"tavern".to_owned()), "{top:?}");
     for hidden in ["keys", "voice.env", "creds.json"] {

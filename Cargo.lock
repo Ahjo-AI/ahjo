@@ -857,6 +857,7 @@ name = "ahjo-terminals"
 version = "0.0.1"
 dependencies = [
  "ahjo-core",
+ "ahjo-files-contract",
  "ahjo-issue-contract",
  "ahjo-node-kit",
  "ahjo-term",

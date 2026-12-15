@@ -39,9 +39,11 @@ fn failure_status(error: &Error) -> Option<StatusCode> {
 pub fn commands(roots: Option<Arc<Roots>>, node: String, files: Commands) -> Vec<Command> {
     let cx = CommandContext { roots, node, files };
     vec![
-        cx.command(Effect::Reads, |r, a: ShowShape| {
-            super::read(r, &a.dir, a.harness.as_deref().unwrap_or("claude"))
-        }),
+        cx.on_path(
+            Effect::Reads,
+            |a: &ShowShape| &a.dir,
+            |r, a: ShowShape| super::read(r, &a.dir, a.harness.as_deref().unwrap_or("claude")),
+        ),
         cx.on_path(
             Effect::Reads,
             |a: &ReadFile| &a.path,
@@ -182,7 +184,11 @@ async fn served_to_this_call(files: &Commands, roots: &Roots, written: &str) -> 
     if !ahjo_node_kit::mcp::through_connectors() {
         return Ok(());
     }
-    let path = edit::path(roots, written)?.to_string_lossy().into_owned();
+    // A folder (harness_show_shape) or a file: either is a full path or `~`.
+    let path = super::folder(&roots.home, written)
+        .or_else(|_| edit::path(roots, written))?
+        .to_string_lossy()
+        .into_owned();
     let stated = files
         .call(
             "harness",

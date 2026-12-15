@@ -169,6 +169,7 @@ pub fn build_timed(setup: &Setup, timings: Timings) -> Result<Built> {
             flags: Arc::new(flags::Catalogue::new(launcher.clone())),
             launcher,
             timings,
+            files: setup.commands.clone(),
         }),
     })
 }

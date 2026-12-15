@@ -14,6 +14,7 @@ ahjo-issue-contract = { path = "../../issue/contract" }
 ahjo-node-kit = { path = "../../../kit/node-kit" }
 ahjo-term = { path = "../../../engine/term" }
 ahjo-terminals-contract = { path = "../contract" }
+ahjo-files-contract = { path = "../../files/contract" }
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }

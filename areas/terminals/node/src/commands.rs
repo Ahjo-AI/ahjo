@@ -31,6 +31,8 @@ pub(crate) struct Ctx {
     pub projects: Arc<crate::projects::Projects>,
     pub flags: Arc<crate::flags::Catalogue>,
     pub timings: crate::Timings,
+    /// The node's commands, to ask Files what a chat may reach.
+    pub files: ahjo_node_kit::mcp::Commands,
 }
 
 /// The command `C` names, run by `call` once the hub is ready.
@@ -124,10 +126,56 @@ fn harnesses(launcher: &crate::launch::Config) -> LauncherListed {
 
 fn session_list_folders(ctx: &Arc<Ctx>) -> Command {
     let home = ctx.hub.home().map(ToOwned::to_owned);
+    let files = ctx.files.clone();
     Command::for_request(Effect::Reads, move |args: SessionListFolders| {
-        let home = home.clone();
-        async move { list_folders(&args.path, home.as_deref()).await }
+        let (home, files) = (home.clone(), files.clone());
+        async move {
+            let listed = list_folders(&args.path, home.as_deref()).await?;
+            served_to_this_call(&files, &args.path, home.as_deref(), listed).await
+        }
     })
+}
+
+/// Through the connectors' door, a folder is listed only where Files
+/// would serve it to that call: under its roots and not withheld from
+/// connectors, and only the folders in it Files would serve too
+/// (ahjo-2vrb). Asked of Files as `file_stat`, which runs as part of this
+/// call.
+async fn served_to_this_call(
+    files: &ahjo_node_kit::mcp::Commands,
+    path: &str,
+    home: Option<&Path>,
+    listed: SessionFoldersListed,
+) -> Result<SessionFoldersListed, Error> {
+    if !ahjo_node_kit::mcp::through_connectors() {
+        return Ok(listed);
+    }
+    let folder = crate::launch::resolve_folder(path.trim(), home, false)
+        .map_err(|e| Error::new(COMMAND_FAILED, format!("{e:#}")))?;
+    let mut paths = vec![folder.to_string_lossy().into_owned()];
+    paths.extend(
+        (listed.folders.iter()).map(|name| folder.join(name).to_string_lossy().into_owned()),
+    );
+    let stated = files
+        .call(
+            "terminals",
+            &ahjo_files_contract::commands::FileStat { paths },
+        )
+        .await?;
+    if !matches!(stated.times.first(), Some(Some(_))) {
+        return Err(Error::new(
+            ahjo_files_contract::OUTSIDE_ROOTS,
+            format!(
+                "{} is not served to a chat: it is outside the files roots or withheld",
+                folder.display()
+            ),
+        ));
+    }
+    let folders = (listed.folders.into_iter())
+        .zip(stated.times.into_iter().skip(1))
+        .filter_map(|(name, time)| time.map(|_| name))
+        .collect();
+    Ok(SessionFoldersListed { folders })
 }
 
 /// The folders in `path`, absolute or under `~`, sorted by name.
