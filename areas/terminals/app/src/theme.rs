@@ -24,13 +24,10 @@ pub mod size {
     pub const RAIL_ROW_LEAD: f32 = 10.;
     /// The room a rail row keeps for its news dot.
     pub const DOT_SLOT: f32 = 12.;
-    /// The quota at the rail's foot: a line's height, the harness name's
-    /// room, the bar and the reset day's room.
-    pub const QUOTA_ROW: f32 = 22.;
-    pub const QUOTA_NAME: f32 = 56.;
-    pub const QUOTA_BAR_W: f32 = 64.;
-    pub const QUOTA_BAR_H: f32 = 4.;
-    pub const QUOTA_DAY: f32 = 40.;
+    /// One quota reading, its dial and the refresh target.
+    pub const QUOTA_ROW: f32 = 28.;
+    pub const QUOTA_DIAL: f32 = 20.;
+    pub const QUOTA_REFRESH: f32 = 26.;
     /// The room a row keeps for its harness's mark before the name.
     pub const HARNESS_SLOT: f32 = 16.;
     /// A session that waits for an answer: its mark, filling the dot slot.

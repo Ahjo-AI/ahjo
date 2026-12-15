@@ -108,3 +108,65 @@ async fn the_node_reads_only_the_harnesses_its_config_names() {
     );
     assert!(error.contains("quota names grok"), "{error}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refresh_reads_only_the_requested_configured_plan_and_bypasses_cache() {
+    let home = fresh_dir("ahjo-quota-refresh");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    std::fs::write(
+        home.join(".codex/auth.json"),
+        r#"{"tokens":{"access_token":"test-secret","account_id":"plan"}}"#,
+    )
+    .unwrap();
+    program(
+        &bin,
+        "curl",
+        r#"
+case "$*" in *test-secret*) exit 2;; esac
+while IFS= read -r line; do
+    case $line in
+        *chatgpt.com/backend-api/wham/usage*) usage=yes;;
+        *'Bearer test-secret'*) token=yes;;
+        *'ChatGPT-Account-Id: plan'*) account=yes;;
+    esac
+done
+[ "$usage$token$account" = yesyesyes ] || exit 3
+echo '{"rate_limit":{"secondary_window":{"limit_window_seconds":18000,"used_percent":18,"reset_at":123},"primary_window":{"limit_window_seconds":604800,"used_percent":52,"reset_at":456}}}'"#,
+    );
+    program(
+        &bin,
+        "agy-account",
+        r#"
+[ "$*" = 'list --json --fresh' ] || exit 4
+echo '{"accounts":[{"name":"main","left":71,"at":123}]}'"#,
+    );
+    let config =
+        format!("[harness]\nhome = {home:?}\npath = [{bin:?}]\nquota = [\"openai\", \"agy\"]\n");
+    let node = Node::start(&[sessions::LISTING, ahjo_harness::LISTING], &config)
+        .await
+        .unwrap();
+    let read = node
+        .call("harness_show_quota", json!({"refresh":"openai"}))
+        .await
+        .unwrap();
+    let rows = read["harnesses"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0]["week"],
+        json!({"left":48.0,"resets_at":456}),
+        "{read}"
+    );
+    assert_eq!(rows[0]["five_hours"]["left"], 82.0);
+    let read = node
+        .call("harness_show_quota", json!({"refresh":"agy"}))
+        .await
+        .unwrap();
+    assert_eq!(read["harnesses"][0]["week"]["left"], 71.0, "{read}");
+    assert!(
+        node.call("harness_show_quota", json!({"refresh":"claude"}))
+            .await
+            .is_err()
+    );
+}

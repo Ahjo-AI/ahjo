@@ -1,5 +1,5 @@
 //! Reads each harness's quota from the harness's own sources, only when
-//! asked: Claude from its account's usage, Codex from the newest
+//! asked: Claude and OpenAI from their accounts’ usage, Codex from the newest
 //! `rate_limits` its sessions wrote, agy from `agy-account list --json`,
 //! which keeps its own fifteen-minute cache. Nothing here runs on a timer.
 
@@ -17,25 +17,27 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use crate::home::Home;
 use crate::run;
 
-/// The harnesses read when the node's config names none.
+/// Supported plan sources, including opt-in live OpenAI usage.
+pub const SOURCES: [&str; 4] = ["claude", "openai", "agy", "codex"];
 pub const DEFAULT: [&str; 3] = ["claude", "codex", "agy"];
 
 /// Claude's account usage, as Claude Code's `/usage` reads it.
 const CLAUDE_USAGE: &str = "https://api.anthropic.com/api/oauth/usage";
-const CLAUDE_TIMEOUT: Duration = Duration::from_secs(20);
+const USAGE_TIMEOUT: Duration = Duration::from_secs(20);
 /// A fresh agy reading starts agy once per account, half a minute each.
 const AGY_TIMEOUT: Duration = Duration::from_secs(240);
 /// How much of a Codex session's end is searched for its last reading.
 const CODEX_TAIL: u64 = 1 << 20;
 
-pub async fn read(home: &Home, harnesses: &[String]) -> Quotas {
+pub async fn read(home: &Home, harnesses: &[String], fresh: bool) -> Quotas {
     // Few harnesses, and agy's reading outlasts the others together.
     let mut read = Vec::with_capacity(harnesses.len());
     for harness in harnesses {
         let quota = match harness.as_str() {
             "claude" => claude(home).await,
             "codex" => codex(home, now()).await,
-            "agy" => agy(home).await,
+            "openai" => openai(home).await,
+            "agy" => agy(home, fresh).await,
             other => Err(format!("no quota source for {other}")),
         };
         let mut quota = quota.unwrap_or_else(|error| Quota {
@@ -81,16 +83,100 @@ async fn claude(home: &Home) -> Result<Quota, String> {
                 .map(str::to_owned)
         })
         .ok_or_else(|| format!("{} holds no Claude sign-in", home.show(&credentials)))?;
+    let body = usage(
+        home,
+        CLAUDE_USAGE,
+        &token,
+        "anthropic-beta: oauth-2025-04-20",
+    )
+    .await?;
+    claude_usage(&body, now())
+}
+
+/// The same plan windows as the signed-in OpenAI client, without launching a session.
+async fn openai(home: &Home) -> Result<Quota, String> {
+    #[derive(Deserialize)]
+    struct SignIn {
+        tokens: Tokens,
+    }
+    #[derive(Deserialize)]
+    struct Tokens {
+        access_token: String,
+        account_id: String,
+    }
+    let bytes = tokio::fs::read(home.dir.join(".codex/auth.json"))
+        .await
+        .map_err(|_| "No OpenAI plan sign-in in ~/.codex/auth.json")?;
+    let sign_in: SignIn =
+        serde_json::from_slice(&bytes).map_err(|_| "OpenAI plan sign-in required")?;
+    let body = usage(
+        home,
+        "https://chatgpt.com/backend-api/wham/usage",
+        &sign_in.tokens.access_token,
+        &format!("ChatGPT-Account-Id: {}", sign_in.tokens.account_id),
+    )
+    .await?;
+    openai_usage(&body, now())
+}
+
+fn openai_usage(body: &str, at: i64) -> Result<Quota, String> {
+    #[derive(Deserialize)]
+    struct Limits {
+        rate_limit: Windows,
+    }
+    #[derive(Deserialize)]
+    struct Windows {
+        primary_window: Option<Limit>,
+        secondary_window: Option<Limit>,
+    }
+    #[derive(Deserialize)]
+    struct Limit {
+        used_percent: f64,
+        limit_window_seconds: u64,
+        reset_at: Option<i64>,
+    }
+    let limits: Limits = serde_json::from_str(body)
+        .map_err(|_| "OpenAI plan usage unavailable; check the OpenAI sign-in")?;
+    let windows = limits.rate_limit;
+    let mut quota = Quota {
+        read_at: Some(at),
+        ..Quota::default()
+    };
+    for limit in [windows.primary_window, windows.secondary_window]
+        .into_iter()
+        .flatten()
+    {
+        let window = Some(used(limit.used_percent, limit.reset_at));
+        match limit.limit_window_seconds {
+            604800 => quota.week = window,
+            18000 => quota.five_hours = window,
+            _ => (),
+        }
+    }
+    if quota.week.is_none() {
+        return Err("OpenAI returned no weekly limit".into());
+    }
+    Ok(quota)
+}
+
+async fn usage(home: &Home, url: &str, token: &str, extra: &str) -> Result<String, String> {
     let curl = home
         .which("curl")
         .ok_or_else(|| "curl is not installed".to_string())?;
-    // The token goes in on stdin, never on the command line.
+    if token.is_empty()
+        || [token, extra]
+            .iter()
+            .any(|s| s.contains(['\n', '\r', '"', '\\']))
+    {
+        return Err("Invalid usage credentials".into());
+    }
+    // Credentials travel only on stdin, not in the process list.
     let config = format!(
-        "url = \"{CLAUDE_USAGE}\"\nheader = \"Authorization: Bearer {token}\"\nheader = \"anthropic-beta: oauth-2025-04-20\"\n"
+        "url = \"{url}\"\nheader = \"Authorization: Bearer {token}\"\nheader = \"{extra}\"\n"
     );
     let mut command = run::command(home, &curl);
     command
-        .args(["--silent", "--show-error", "--config", "-"])
+        .args(["--disable", "--silent", "--show-error", "--config", "-"])
         .stdin(Stdio::piped());
     let mut child = command.spawn().map_err(|e| format!("curl: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
@@ -99,9 +185,9 @@ async fn claude(home: &Home) -> Result<Quota, String> {
             .await
             .map_err(|e| format!("curl: {e}"))?;
     }
-    let output = tokio::time::timeout(CLAUDE_TIMEOUT, child.wait_with_output())
+    let output = tokio::time::timeout(USAGE_TIMEOUT, child.wait_with_output())
         .await
-        .map_err(|_| "Claude's usage did not answer in 20 s".to_string())?
+        .map_err(|_| "Usage request did not answer in 20 s".to_string())?
         .map_err(|e| format!("curl: {e}"))?;
     let body = String::from_utf8_lossy(&output.stdout);
     if !output.status.success() {
@@ -110,7 +196,7 @@ async fn claude(home: &Home) -> Result<Quota, String> {
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    claude_usage(&body, now())
+    Ok(body.into_owned())
 }
 
 fn claude_usage(body: &str, now: i64) -> Result<Quota, String> {
@@ -262,12 +348,15 @@ async fn read_tail(file: &Path) -> std::io::Result<String> {
     })
 }
 
-async fn agy(home: &Home) -> Result<Quota, String> {
+async fn agy(home: &Home, fresh: bool) -> Result<Quota, String> {
     let program = home
         .which("agy-account")
         .ok_or_else(|| "agy-account is not installed".to_string())?;
     let mut command = run::command(home, &program);
     command.args(["list", "--json"]);
+    if fresh {
+        command.arg("--fresh");
+    }
     let output = tokio::time::timeout(AGY_TIMEOUT, command.output())
         .await
         .map_err(|_| "agy-account did not answer in 4 min".to_string())?

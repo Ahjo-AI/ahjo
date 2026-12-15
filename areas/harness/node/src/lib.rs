@@ -119,7 +119,7 @@ impl SyncState {
 
 /// `[harness]`: overrides the probed home and executable path for a node
 /// environment; `quota` names the harnesses whose quota the node reads
-/// (`claude`, `codex`, `agy`; all three when left out), so a harness the
+/// (`claude`, `openai`, `codex`, `agy`; all except `openai` when left out), so a harness the
 /// user has no plan for stays off the Sessions rail.
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -135,10 +135,10 @@ pub fn build(setup: &Setup) -> Result<Built> {
         .quota
         .clone()
         .unwrap_or_else(|| quota::DEFAULT.map(String::from).to_vec());
-    if let Some(unknown) = quota.iter().find(|h| !quota::DEFAULT.contains(&h.as_str())) {
+    if let Some(unknown) = quota.iter().find(|h| !quota::SOURCES.contains(&h.as_str())) {
         anyhow::bail!(
             "[harness] quota names {unknown}; the node reads the quota of {}",
-            quota::DEFAULT.join(", ")
+            quota::SOURCES.join(", ")
         );
     }
     let fixture_codex = section
@@ -252,12 +252,22 @@ impl Area for HarnessArea {
             }
         });
         let (home, harnesses) = (self.home.clone(), self.quota.clone());
-        let quota = Command::for_request(Effect::Reads, move |_: ShowQuota| {
+        let quota = Command::for_request(Effect::Reads, move |request: ShowQuota| {
             let (home, harnesses) = (home.clone(), harnesses.clone());
             async move {
                 let home =
                     home.ok_or_else(|| Error::new(FAILED, "this node has no home folder"))?;
-                Ok(quota::read(&home, &harnesses).await)
+                let selected = match &request.refresh {
+                    Some(name) if harnesses.contains(name) => std::slice::from_ref(name),
+                    Some(name) => {
+                        return Err(Error::new(
+                            FAILED,
+                            format!("Quota not configured for {name}"),
+                        ));
+                    }
+                    None => &harnesses[..],
+                };
+                Ok(quota::read(&home, selected, request.refresh.is_some()).await)
             }
         });
         // A sync fetches the checkout's remote; Claude's quota is read

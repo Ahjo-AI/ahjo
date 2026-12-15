@@ -9,7 +9,11 @@ use serde::{Deserialize, Serialize};
 /// hours where the harness has that window.
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ShowQuota {}
+pub struct ShowQuota {
+    /// Read only this configured provider, bypassing the agy cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<String>,
+}
 
 /// Every harness the node reads a quota for, in its configured order.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
@@ -20,7 +24,7 @@ pub struct Quotas {
 /// One harness's quota.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
 pub struct Quota {
-    /// The harness id: claude, codex or agy.
+    /// The harness id: claude, openai, codex or agy.
     pub harness: String,
     /// The weekly window. For agy, every account it counts taken together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
