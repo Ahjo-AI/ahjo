@@ -52,18 +52,19 @@ The deployment provides:
 - **A connector reaches what an agent here reaches.** A chat is a copilot
   the user steers, trusted to configure and build as an agent on this
   machine is (AH135, 2026-12-15): its set names the tools it uses most, and
-  `swarm_change` runs any other change, which the client confirms each
-  time. A chat that reads an injected page could ask for any change; the
-  client's confirmation, the mark below and the record are what stand in
-  its way. A set can still limit `swarm_change` to a list
+  `swarm_change` runs any other change. The tool is marked as one that may
+  destroy, but on 2026-12-15 neither ChatGPT nor Grok asked the user before
+  calling it (ahjo-kxfr), so a client's confirmation cannot be counted on.
+  A chat that reads an injected page could make any change; the mark below
+  and the record are what show it afterwards. A set can still limit `swarm_change` to a list
   (`ToolSet::changes`); no connector's does. No set reaches the `brain_*`
   commands: the sets that forward the brain's MCP bridge list the bridge's
   tools instead, and what they may do is Context Citadel's.
 - **Confirmation is the client's.** Each command declares its effect, and its
   MCP tool carries it; a command marked as a read must only read
-  (`bin/ahjo/tests/effects.txt` is the reviewed list). A client such as
-  ChatGPT asks the user before a tool not marked read-only. The node does not
-  enforce that.
+  (`bin/ahjo/tests/effects.txt` is the reviewed list). A client may ask
+  the user before a tool not marked read-only; ChatGPT and Grok did not for
+  `swarm_change` on 2026-12-15. The node does not enforce it.
 - **A chat's words and acts are marked.** A connector's set starts a
   launch's brief, the text it sends a session and a scheduled prompt's text
   with a line naming the connector and the call. An actor a change names

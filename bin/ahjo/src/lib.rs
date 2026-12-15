@@ -109,7 +109,7 @@ pub fn mark_arrival(arrival: &ahjo_node_kit::mcp::Arrival, args: &mut serde_json
     // command takes names the connector (Perttu, 2026-12-15, AH135).
     let from = from_name(arrival);
     if let Some(fields) = args.as_object_mut() {
-        let agent = serde_json::Value::String(format!("agent:{}", arrival.set));
+        let agent = serde_json::Value::String(format!("agent:{}", agent_name(arrival)));
         for key in ["actor", "by", "updated_by"] {
             if fields.contains_key(key) {
                 fields.insert(key.into(), agent.clone());
@@ -177,6 +177,17 @@ fn from_name(arrival: &ahjo_node_kit::mcp::Arrival) -> String {
         "Claude-User" => "Claude".to_owned(),
         "grok-connectors-manager" => "Grok".to_owned(),
         _ => format!("a client of the {} connector", arrival.set),
+    }
+}
+
+/// The chat as an actor's name: the client when its User-Agent says which
+/// (ChatGPT and Grok share the `assistant` set), else the set.
+fn agent_name<'a>(arrival: &ahjo_node_kit::mcp::Arrival<'a>) -> &'a str {
+    match arrival.product {
+        "openai-mcp" => "chatgpt",
+        "Claude-User" => "claude",
+        "grok-connectors-manager" => "grok",
+        _ => arrival.set,
     }
 }
 
@@ -522,16 +533,13 @@ mod tests {
         let mut relayed = json!({ "command": "relay_edit", "arguments": {
             "relay": "r", "updated_by": "user", "actor": "user" } });
         mark_arrival(&arrival("swarm_change"), &mut relayed);
-        assert_eq!(relayed["arguments"]["updated_by"], "agent:assistant");
-        assert_eq!(relayed["arguments"]["actor"], "agent:assistant");
+        assert_eq!(relayed["arguments"]["updated_by"], "agent:chatgpt");
+        assert_eq!(relayed["arguments"]["actor"], "agent:chatgpt");
 
         let mut agent = json!({ "command": "agent_edit", "arguments": {
             "track_record": [{ "at": "x", "by": "user", "text": "t" }] } });
         mark_arrival(&arrival("swarm_change"), &mut agent);
-        assert_eq!(
-            agent["arguments"]["track_record"][0]["by"],
-            "agent:assistant"
-        );
+        assert_eq!(agent["arguments"]["track_record"][0]["by"], "agent:chatgpt");
 
         let mut comment = json!({ "ref": "ahjo-1", "text": "done" });
         mark_arrival(&arrival("issue_comment"), &mut comment);
