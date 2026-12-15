@@ -1607,8 +1607,8 @@ impl DeskApp {
                 .truncate()
                 .text_size(px(META))
                 .text_color(t.error)
-                .tooltip(kit::tip(format!("Plays without sound: {why}")))
-                .child(format!("Plays without sound: {why}"))
+                .tooltip(kit::tip(format!("No sound: {why}")))
+                .child(format!("No sound: {why}"))
         });
         let bar = div()
             .h(px(tokens::TRANSPORT))

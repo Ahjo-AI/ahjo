@@ -47,7 +47,7 @@ pub fn decode(bytes: Vec<u8>) -> Result<Option<Pcm>, Error> {
     let bad = |e: Bad| match e {
         Bad::Unsupported(_) => Error::new(
             "sound_unsupported",
-            "its sound is of a kind the Desk does not play (it plays AAC)",
+            "the Desk plays AAC sound, not this kind",
         ),
         e => Error::new("sound_unreadable", format!("its sound does not read: {e}")),
     };
@@ -318,10 +318,7 @@ mod tests {
         let (sound, why) = hear(decode(MP3.to_vec()), true, |_| panic!("no speaker"));
         assert!(sound.is_none());
         let why = why.expect("a reason");
-        assert_eq!(
-            why,
-            "its sound is of a kind the Desk does not play (it plays AAC)"
-        );
+        assert_eq!(why, "the Desk plays AAC sound, not this kind");
         // And a speaker that does not open says so in its words.
         let (_, why) = hear(decode(TONE.to_vec()), true, |_| {
             Err("there is no speaker".into())
