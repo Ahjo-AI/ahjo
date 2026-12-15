@@ -705,7 +705,7 @@ impl DeskApp {
                 }
             })
             .children(rest)
-            .children(files.map(|b| b.mr_auto()));
+            .children(files.map(|b| div().flex().flex_1().child(b)));
         div()
             .flex_none()
             .flex()

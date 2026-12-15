@@ -1596,7 +1596,7 @@ impl DeskApp {
                                     frame::dismiss_top(&app.frame, window, cx);
                                 }
                             })),
-                    ),
+                    )
                     .child(
                         button(
                             &t,
@@ -1611,7 +1611,7 @@ impl DeskApp {
                         .debug_selector(move || selector.clone())
                         .tooltip(kit::tip(name))
                         .on_click(move |_, _, cx| cx.open_url(&url)),
-                    )
+                    ),
             );
         }
         Some(list.into_any_element())
