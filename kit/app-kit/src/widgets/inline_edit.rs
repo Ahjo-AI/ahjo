@@ -105,7 +105,9 @@ impl Focusable for InlineEdit {
 
 impl Render for InlineEdit {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // In a flex row the field's percentage width needs a sized parent.
         div()
+            .w_full()
             .on_key_down(cx.listener(|edit, e: &KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape"
                     && !e.keystroke.modifiers.modified()
@@ -116,5 +118,41 @@ impl Render for InlineEdit {
                 }
             }))
             .child(self.field.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Tab(Entity<InlineEdit>);
+
+    impl Render for Tab {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().flex().items_center().child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn typed_name_is_visible_before_commit(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::theme::Theme::default()));
+        let (tab, cx) =
+            cx.add_window_view(|window, cx| Tab(cx.new(|cx| InlineEdit::new("Name", window, cx))));
+        let edit = tab.read_with(cx, |tab, _| tab.0.clone());
+        cx.update(|window, cx| edit.update(cx, |e, cx| e.start("Sessions", window, cx)));
+        cx.run_until_parked();
+        cx.simulate_input("Tavern");
+        cx.run_until_parked();
+        edit.read_with(cx, |e, cx| {
+            assert!(e.is_editing());
+            assert_eq!(e.text(cx), "Tavern");
+            let field = e.field.read(cx);
+            let bounds = field.bounds().unwrap();
+            let caret = field.caret().unwrap();
+            assert!(
+                bounds.contains(&caret.origin),
+                "{caret:?} outside {bounds:?}"
+            );
+        });
     }
 }

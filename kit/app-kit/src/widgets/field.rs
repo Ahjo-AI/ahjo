@@ -723,8 +723,8 @@ impl TextField {
 
     /// Up or Down in a text area: to the row above or below as it is drawn
     /// (wrapped rows too), keeping the column it aimed at. Past the first
-    /// or last row a prose field goes to the text's start or end, and then
-    /// the owner hears Up or Down; any other field's owner hears it at once.
+    /// or last row, reach the text's start or end before handing the key to
+    /// the owner. Single-line fields hand it over immediately.
     fn step_row(&mut self, dir: i32, cx: &mut Context<Self>) {
         let event = if dir < 0 {
             FieldEvent::Up
@@ -756,8 +756,12 @@ impl TextField {
                 return;
             }
         }
+        self.step_edge(dir, event, cx);
+    }
+
+    fn step_edge(&mut self, dir: i32, event: FieldEvent, cx: &mut Context<Self>) {
         let edge = if dir < 0 { 0 } else { self.text.len() };
-        if self.prose && at != edge {
+        if self.cursor() != edge {
             return self.move_to(edge, cx);
         }
         cx.emit(event);
@@ -779,7 +783,7 @@ impl TextField {
             let to = (next + col).min(self.line_end(next));
             return self.move_to(self.text.floor_char_boundary(to), cx);
         }
-        cx.emit(event);
+        self.step_edge(dir, event, cx);
     }
     fn tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(FieldEvent::Tab);
@@ -1589,8 +1593,17 @@ mod tests {
 
     #[gpui::test]
     fn down_reaches_every_wrapped_row_and_then_the_end(cx: &mut gpui::TestAppContext) {
+        check_wrapped_motion(cx, TextField::prose);
+    }
+
+    #[gpui::test]
+    fn down_also_reaches_the_end_when_enter_submits(cx: &mut gpui::TestAppContext) {
+        check_wrapped_motion(cx, TextField::multiline);
+    }
+
+    fn check_wrapped_motion(cx: &mut gpui::TestAppContext, build: fn(TextField) -> TextField) {
         let words = "a sentence that runs on well past the edge of a narrow box ".repeat(6);
-        let (f, cx) = area(cx, &words, |f| f.prose());
+        let (f, cx) = area(cx, &words, build);
         let lh = line_height(size::TEXT);
         let rows = f.read_with(cx, |f, _| {
             (f.lines[0].1.size(lh).height / lh).round() as usize
