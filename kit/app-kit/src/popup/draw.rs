@@ -64,7 +64,17 @@ pub(crate) fn draw(
     if open.popup.outside == Outside::Close {
         for button in [MouseButton::Left, MouseButton::Right] {
             let ask = ask_close.clone();
-            cover = cover.on_mouse_down(button, move |_, window, cx| ask(window, cx));
+            // A click that follows a hover is still on the control, not outside.
+            let opener = open
+                .popup
+                .leave
+                .as_ref()
+                .and_then(|_| open.popup.spot.outlined());
+            cover = cover.on_mouse_down(button, move |event, window, cx| {
+                if !opener.is_some_and(|bounds| bounds.contains(&event.position)) {
+                    ask(window, cx);
+                }
+            });
         }
     }
     if let Some(away) = open.popup.leave.clone() {

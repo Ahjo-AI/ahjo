@@ -1530,7 +1530,7 @@ impl DeskApp {
 
 impl DeskApp {
     /// Files stay out of the writing area until he asks to see them.
-    pub fn files_button(
+    pub(crate) fn files_button(
         &self,
         t: &Theme,
         count: usize,
@@ -1546,7 +1546,7 @@ impl DeskApp {
             .h(px(tokens::SEND_H))
             .debug_selector(|| "answer-files".into());
         Some(button.when(count > 0, |b| {
-            b.on_popup_hover(
+            b.tab_index(0).on_popup_hover(
                 &self.files_opener,
                 popup::to_page(cx.weak_entity(), |app, spot, _, cx| {
                     if !app.frame.read(cx).stack.is_empty() || app.draft().attachments.is_empty() {
@@ -1576,7 +1576,7 @@ impl DeskApp {
         for id in &draft.attachments {
             let url = format!(
                 "{}{}",
-                self.desks[*at].place.url,
+                self.desks.get(*at)?.place.url,
                 crate::desk::attachment_path(ask, id)
             );
             let name = draft.file_names.get(id).unwrap_or(id).clone();
@@ -1589,6 +1589,7 @@ impl DeskApp {
                     .h(px(tokens::SEND_H))
                     .child(
                         kit::cross(&t, format!("remove-{id}"))
+                            .tab_index(0)
                             .tooltip(kit::tip("Remove from answer"))
                             .on_click(cx.listener(move |app, _, window, cx| {
                                 app.unpaste(&remove, cx);
@@ -1608,6 +1609,7 @@ impl DeskApp {
                         .min_w_0()
                         .justify_start()
                         .truncate()
+                        .tab_index(0)
                         .debug_selector(move || selector.clone())
                         .tooltip(kit::tip(name))
                         .on_click(move |_, _, cx| cx.open_url(&url)),

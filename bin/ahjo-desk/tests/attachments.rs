@@ -63,6 +63,7 @@ fn hover_files_cross_to_list_leave_escape_and_remove(cx: &mut gpui::TestAppConte
     cx.simulate_mouse_move(button, None, gpui::Modifiers::none());
     assert!(cx.debug_bounds("popup").is_none());
     pause(cx);
+    click(cx, "answer-files");
     let file = centre(cx, "remove-pasted-1.png");
     cx.simulate_mouse_move(away, None, gpui::Modifiers::none());
     cx.simulate_mouse_move(file, None, gpui::Modifiers::none());
