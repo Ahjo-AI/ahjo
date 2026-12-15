@@ -680,9 +680,8 @@ impl Render for PinLayer {
                         &t,
                         "without-screenshot",
                         "File without screenshot",
-                        kit::Kind::Plain,
+                        kit::Kind::Primary,
                     )
-                    .bg(t.bg)
                     .debug_selector(|| "without-screenshot".into())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|layer, _, window, cx| {
