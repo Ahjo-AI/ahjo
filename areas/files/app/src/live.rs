@@ -244,10 +244,7 @@ async fn read(mut answer: ahjo_app_kit::link::http::Streamed, ranged: bool) -> S
     headers.push(("Cache-Control".into(), "no-store".into()));
     if !(200..300).contains(&answer.status) {
         let body = read_all(&mut answer).await.unwrap_or_default();
-        let why = serde_json::from_slice::<serde_json::Value>(&body)
-            .ok()
-            .and_then(|v| v["message"].as_str().map(str::to_string))
-            .unwrap_or_else(|| String::from_utf8_lossy(&body).into_owned());
+        let why = refusal_words(&body);
         let mut refused = SchemeResponse::refused(answer.status, why);
         refused.headers.extend(
             headers
@@ -278,6 +275,20 @@ async fn read(mut answer: ahjo_app_kit::link::http::Streamed, ranged: bool) -> S
         headers,
         body,
     }
+}
+
+/// A node's refusal in its words: the message of its JSON error
+/// (`{"error": {"message"}}`, or a bare `{"message"}`), else the body as
+/// it came.
+fn refusal_words(body: &[u8]) -> String {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            (v["error"]["message"].as_str())
+                .or(v["message"].as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| String::from_utf8_lossy(body).into_owned())
 }
 
 async fn read_all(answer: &mut ahjo_app_kit::link::http::Streamed) -> Result<Vec<u8>, String> {
@@ -606,6 +617,14 @@ mod tests {
         );
         assert_eq!(bounded("bytes=0-1,5-6"), None);
         assert_eq!(bounded("items=0-1"), None);
+    }
+
+    #[test]
+    fn a_refusal_reads_as_the_nodes_words() {
+        let nested = br#"{"error":{"code":"not_found","message":"Not found"}}"#;
+        assert_eq!(refusal_words(nested), "Not found");
+        assert_eq!(refusal_words(br#"{"message":"Gone"}"#), "Gone");
+        assert_eq!(refusal_words(b"plain words"), "plain words");
     }
 
     #[test]
