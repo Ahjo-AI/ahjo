@@ -72,20 +72,15 @@ pub(crate) fn draw(
         let ask = ask_close.clone();
         cover = cover.on_mouse_move(move |e, window, cx| {
             if origin.is_some_and(|b| b.contains(&e.position)) {
-                away.set(false);
-            } else if !away.replace(true) {
+                away.take();
+            } else if away.borrow().is_none() {
                 let ask = ask.clone();
-                let away = away.clone();
-                window
-                    .spawn(cx, async move |cx| {
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_millis(220))
-                            .await;
-                        if away.get() {
-                            let _ = cx.update(|window, cx| ask(window, cx));
-                        }
-                    })
-                    .detach();
+                away.replace(Some(window.spawn(cx, async move |cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(220))
+                        .await;
+                    let _ = cx.update(|window, cx| ask(window, cx));
+                })));
             }
         });
     }
@@ -102,7 +97,7 @@ pub(crate) fn draw(
                     .occlude()
                     .when_some(open.popup.leave.clone(), |d, away| {
                         d.on_mouse_move(move |_, _, cx| {
-                            away.set(false);
+                            away.take();
                             cx.stop_propagation();
                         })
                     })

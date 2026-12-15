@@ -1588,6 +1588,16 @@ impl DeskApp {
                     .items_center()
                     .h(px(tokens::SEND_H))
                     .child(
+                        kit::cross(&t, format!("remove-{id}"))
+                            .tooltip(kit::tip("Remove from answer"))
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.unpaste(&remove, cx);
+                                if app.draft().attachments.is_empty() {
+                                    frame::dismiss_top(&app.frame, window, cx);
+                                }
+                            })),
+                    ),
+                    .child(
                         button(
                             &t,
                             SharedString::from(format!("open-{id}")),
@@ -1602,16 +1612,6 @@ impl DeskApp {
                         .tooltip(kit::tip(name))
                         .on_click(move |_, _, cx| cx.open_url(&url)),
                     )
-                    .child(
-                        kit::cross(&t, format!("remove-{id}"))
-                            .tooltip(kit::tip("Remove from answer"))
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                app.unpaste(&remove, cx);
-                                if app.draft().attachments.is_empty() {
-                                    frame::dismiss_top(&app.frame, window, cx);
-                                }
-                            })),
-                    ),
             );
         }
         Some(list.into_any_element())

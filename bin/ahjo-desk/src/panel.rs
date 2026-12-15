@@ -699,12 +699,13 @@ impl DeskApp {
             .pb(px(tokens::FOOT_PAD))
             .map(|d| {
                 if paper {
-                    d.children(good).children(again).children(files).child(send)
+                    d.children(good).children(again).child(send)
                 } else {
-                    d.child(send).children(files).children(done).children(good)
+                    d.child(send).children(done).children(good)
                 }
             })
-            .children(rest);
+            .children(rest)
+            .children(files.map(|b| b.mr_auto()));
         div()
             .flex_none()
             .flex()

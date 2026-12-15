@@ -364,7 +364,7 @@ pub struct Popup {
     pub outside: Outside,
     pub dismiss: Option<Run>,
     may_close: Option<MayClose>,
-    leave: Option<Rc<Cell<bool>>>,
+    leave: Option<Rc<RefCell<Option<gpui::Task<()>>>>>,
 }
 
 impl Popup {
