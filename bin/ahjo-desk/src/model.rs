@@ -96,7 +96,7 @@ pub struct Answer {
     pub comment: String,
     pub answers: BTreeMap<String, GrillAnswer>,
     pub at: String,
-    /// The pictures he pasted into it.
+    /// The files he attached.
     pub attachments: Vec<Attached>,
 }
 
@@ -117,10 +117,11 @@ pub struct CheckLine {
     pub text: String,
 }
 
-/// A picture he pasted into an answer, as the desk keeps it.
+/// A file attached to an answer. Pictures have no separate display name.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Attached {
+    pub name: Option<String>,
     pub id: String,
     pub path: String,
 }

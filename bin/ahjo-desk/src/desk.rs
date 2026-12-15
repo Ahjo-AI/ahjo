@@ -544,18 +544,31 @@ pub async fn done(base: String, id: String, round: u32, words: String) -> Result
     .map(|_| ())
 }
 
-/// Keeps a picture he pasted on the desk, for his answer to ask `id`: the
-/// desk answers with the name it keeps it under and where.
+/// Pictures use the original endpoint. Other files carry their UTF-8 name
+/// as hex so no filename can change HTTP header boundaries.
 pub async fn attach(
     base: String,
     id: String,
     bytes: Vec<u8>,
+    name: Option<String>,
 ) -> Result<crate::model::Attached, Error> {
+    use std::fmt::Write;
+    let mut encoded = String::new();
+    let mut headers = vec![];
+    let endpoint = if let Some(name) = name {
+        for byte in name.bytes() {
+            write!(encoded, "{byte:02x}").expect("writing a string");
+        }
+        headers.push(("X-File-Name-Hex", encoded.as_str()));
+        "files"
+    } else {
+        "attachments"
+    };
     let (status, body) = http::send(
         &base,
         "POST",
-        &format!("/api/asks/{id}/attachments"),
-        &[],
+        &format!("/api/asks/{id}/{endpoint}"),
+        &headers,
         Some(("application/octet-stream", &bytes)),
         Duration::from_secs(60),
     )
@@ -566,7 +579,7 @@ pub async fn attach(
         // A desk server from before pictures: it says so in its own way.
         404 => Err(Error::new(
             "no_pictures",
-            "this desk takes no pictures yet: it needs restarting (desk@<project>)",
+            "this desk needs restarting before it can take this file",
         )),
         s => Err(Error::new("refused", http::error_text(s, &body))),
     }

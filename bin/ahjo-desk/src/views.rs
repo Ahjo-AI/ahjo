@@ -54,7 +54,13 @@ impl Render for DeskApp {
             with_notices(self.notices(cx), no_desks(&t))
         } else if full {
             let stage = self.stage(window, cx);
-            with_notices(self.notices(cx), stage)
+            div()
+                .size_full()
+                .on_drop(cx.listener(|app, paths: &gpui::ExternalPaths, _, cx| {
+                    app.drop_files(paths.paths(), cx)
+                }))
+                .child(with_notices(self.notices(cx), stage))
+                .into_any_element()
         } else {
             let main = match shown {
                 None => {
@@ -68,6 +74,9 @@ impl Render for DeskApp {
                     let list_w = self.columns(wide).0;
                     let stage_w = wide - list_w - talk_w - 1.;
                     div()
+                        .on_drop(cx.listener(|app, paths: &gpui::ExternalPaths, _, cx| {
+                            app.drop_files(paths.paths(), cx)
+                        }))
                         .size_full()
                         .flex()
                         .child(
@@ -1526,16 +1535,17 @@ impl DeskApp {
         &mut self,
         t: &Theme,
         ask: &Ask,
-        ids: &[String],
+        draft: &crate::answer::Draft,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if ids.is_empty() && self.pasting == 0 {
+        let ids = &draft.attachments;
+        if ids.is_empty() && self.uploading() == 0 {
             return None;
         }
         let at = self.current.as_ref().map_or(0, |k| k.0);
         let mut strip = div().flex().flex_wrap().items_center().gap(px(GAP_SMALL));
         for id in ids {
-            let pic = self.pasted_thumb(t, at, &ask.id, id, cx);
+            let pic = self.pasted_thumb(t, at, &ask.id, id, draft.file_names.get(id), cx);
             let gone = id.clone();
             strip = strip.child(
                 div()
@@ -1559,7 +1569,7 @@ impl DeskApp {
                     ),
             );
         }
-        if self.pasting > 0 {
+        if self.uploading() > 0 {
             strip = strip.child(
                 div()
                     .h(px(tokens::PASTED_H))
@@ -1570,7 +1580,7 @@ impl DeskApp {
                     .border_1()
                     .border_color(t.divider)
                     .text_color(t.dim)
-                    .child("Adding the picture…"),
+                    .child("Adding files…"),
             );
         }
         Some(strip)
@@ -1584,18 +1594,13 @@ impl DeskApp {
         round: &Ask,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let ids: Vec<String> = round
-            .answer
-            .as_ref()?
-            .attachments
-            .iter()
-            .map(|a| a.id.clone())
-            .collect();
-        if ids.is_empty() {
+        let files = &round.answer.as_ref()?.attachments;
+        if files.is_empty() {
             return None;
         }
         let mut strip = div().flex().flex_wrap().gap(px(GAP_SMALL));
-        for id in &ids {
+        for file in files {
+            let id = &file.id;
             let url = format!(
                 "{}{}",
                 self.desks[desk].place.url,
@@ -1605,9 +1610,13 @@ impl DeskApp {
                 div()
                     .id(SharedString::from(format!("sent-{}-{id}", round.id)))
                     .cursor_pointer()
-                    .tooltip(kit::tip("Open it whole in the browser"))
+                    .tooltip(kit::tip(if file.name.is_some() {
+                        "Download the file"
+                    } else {
+                        "Open it whole in the browser"
+                    }))
                     .on_click(move |_, _, cx| cx.open_url(&url))
-                    .child(self.pasted_thumb(t, desk, &round.id, id, cx)),
+                    .child(self.pasted_thumb(t, desk, &round.id, id, file.name.as_ref(), cx)),
             );
         }
         Some(strip)
@@ -1619,6 +1628,7 @@ impl DeskApp {
         desk: usize,
         ask: &str,
         id: &str,
+        name: Option<&String>,
         cx: &mut Context<Self>,
     ) -> Div {
         let h = tokens::PASTED_H;
@@ -1629,6 +1639,14 @@ impl DeskApp {
             .border_1()
             .border_color(t.divider)
             .bg(t.raised);
+        if let Some(name) = name {
+            return frame
+                .flex()
+                .items_center()
+                .px(px(GAP))
+                .max_w(px(h * 4.))
+                .child(div().truncate().child(name.clone()));
+        }
         match self.pasted_picture(desk, ask, id, cx) {
             Some(crate::app::Pic::Ready {
                 image, w, h: ih, ..
@@ -1979,8 +1997,8 @@ fn verdict_words(a: &model::Answer, round: &Ask) -> String {
         "reject" => "Rejected".into(),
         "marks" => match (round.marks.len(), a.attachments.len()) {
             (0, 0) => "Your words".into(),
-            (0, 1) => "Your words and a picture".into(),
-            (0, n) => format!("Your words and {n} pictures"),
+            (0, 1) => "Your words and a file".into(),
+            (0, n) => format!("Your words and {n} files"),
             (1, _) => "Your words and a mark".into(),
             (n, _) => format!("Your words and {n} marks"),
         },

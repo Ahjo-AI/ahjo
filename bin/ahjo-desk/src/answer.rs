@@ -44,9 +44,10 @@ pub struct Draft {
     pub at: Option<usize>,
     /// The marks as he has them now; none, as the desk has them.
     pub marks: Option<Vec<Mark>>,
-    /// The pictures he pasted, as the desk keeps them for this ask
-    /// (`pasted-1.png`): they go with his answer.
-    pub pictures: Vec<String>,
+    /// Server ids, in the order attached. Keep the saved spelling for older drafts.
+    #[serde(rename = "pictures")]
+    pub attachments: Vec<String>,
+    pub file_names: BTreeMap<String, String>,
 }
 
 impl Draft {
@@ -73,7 +74,7 @@ impl Draft {
             || !self.words.trim().is_empty()
             || self.grill.values().any(Said::answered)
             || self.marks.is_some()
-            || !self.pictures.is_empty()
+            || !self.attachments.is_empty()
     }
 }
 
@@ -223,16 +224,16 @@ pub fn payload(ask: &Ask, draft: &Draft, verdict: Verdict, marks: usize) -> Resu
     let missing = |words: &str| Err(Error::new("answer_incomplete", words));
     let words = draft.words.trim();
     let round = ask.round();
-    let pictures = &draft.pictures;
+    let attachments = &draft.attachments;
     let with = |v: &str, options: Vec<String>| {
         let mut p = json!({"round": round, "verdict": v, "options": options, "comment": words});
-        if !pictures.is_empty() {
-            p["attachments"] = json!(pictures);
+        if !attachments.is_empty() {
+            p["attachments"] = json!(attachments);
         }
         p
     };
     // A picture says something, as a mark does.
-    let marks = marks + pictures.len();
+    let marks = marks + attachments.len();
     if verdict == Verdict::Elsewhere {
         return Ok(with("elsewhere", vec![]));
     }
@@ -274,7 +275,7 @@ pub fn payload(ask: &Ask, draft: &Draft, verdict: Verdict, marks: usize) -> Resu
             Ok(p)
         }
         Form::Hands => match verdict {
-            Verdict::Send if !words.is_empty() || !pictures.is_empty() => {
+            Verdict::Send if !words.is_empty() || !attachments.is_empty() => {
                 Ok(with("send back", vec![]))
             }
             Verdict::Send => {
@@ -329,7 +330,8 @@ mod tests {
             grill,
             at: Some(1),
             marks: Some(vec![mark]),
-            pictures: vec!["pasted-1.png".into()],
+            attachments: vec!["pasted-1.png".into(), "file-a".into()],
+            file_names: BTreeMap::from([("file-a".into(), "notes.txt".into())]),
         };
         let desk = "http://127.0.0.1:8774".to_string();
         drafts.insert((desk.clone(), "AQ2".into(), 2), written.clone());
@@ -414,7 +416,7 @@ mod tests {
         let a = ask(r#"{"id":"AQ1","kind":"look","status":"open","round":1}"#);
         let mut d = Draft::default();
         assert!(payload(&a, &d, Verdict::Send, 0).is_err());
-        d.pictures = vec!["pasted-1.png".into()];
+        d.attachments = vec!["pasted-1.png".into()];
         assert!(d.touched(), "a picture is kept with the draft");
         let p = payload(&a, &d, Verdict::Send, 0).unwrap();
         assert_eq!(p["verdict"], "marks");
@@ -426,7 +428,7 @@ mod tests {
             payload(&g, &d, Verdict::Send, 0).unwrap()["attachments"],
             json!(["pasted-1.png"])
         );
-        d.pictures.clear();
+        d.attachments.clear();
         assert!(payload(&a, &d, Verdict::Send, 0).is_err());
         assert!(
             payload(&a, &d, Verdict::LooksGood, 0)

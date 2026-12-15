@@ -639,7 +639,7 @@ impl DeskApp {
         } else {
             vec![]
         };
-        let pasted = self.pasted_strip(t, ask, &draft.pictures, cx);
+        let pasted = self.pasted_strip(t, ask, &draft, cx);
         // On a grill whose words are on a question, the round's own words
         // wait here, a click away.
         let words: AnyElement = if elsewhere_q {

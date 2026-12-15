@@ -45,6 +45,8 @@ pub struct WebViewSetup {
     /// Called with each message the page posts (`window.ipc.postMessage`),
     /// on the app's thread.
     pub on_message: Option<Box<dyn Fn(String)>>,
+    /// Native file drops, never paths supplied by the page through IPC.
+    pub on_files: Option<Box<dyn Fn(Vec<PathBuf>)>>,
     /// The app's own scheme the view's pages load from.
     pub scheme: Option<Scheme>,
     /// What has the keyboard, as far as the app's keys go, while the page
@@ -345,6 +347,7 @@ struct Opening {
     /// Each script, and whether it runs in the main frame only.
     scripts: Vec<(String, bool)>,
     on_message: Box<dyn Fn(String)>,
+    on_files: Option<Box<dyn Fn(Vec<PathBuf>)>>,
     scheme: Option<Scheme>,
 }
 
@@ -375,6 +378,7 @@ impl Opening {
                 }
             }),
             scheme: setup.scheme,
+            on_files: setup.on_files,
         };
         (opening, setup.focus, heard)
     }
@@ -617,6 +621,14 @@ mod imp {
                 .with_focused(false);
             for (script, main_only) in &opening.scripts {
                 builder = builder.with_initialization_script_for_main_only(script, *main_only);
+            }
+            if let Some(on_files) = opening.on_files {
+                builder = builder.with_drag_drop_handler(move |event| {
+                    if let wry::DragDropEvent::Drop { paths, .. } = event {
+                        on_files(paths);
+                    }
+                    true
+                });
             }
             let on_message = opening.on_message;
             builder = builder.with_ipc_handler(move |req| on_message(req.into_body()));

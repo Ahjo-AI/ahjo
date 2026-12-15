@@ -166,6 +166,12 @@ fn route(method: &str, path: &str, body: &[u8], state: &Mutex<State>) -> (&'stat
                 return ("404 Not Found", json!({"error": "Unknown ask"}));
             };
             match action {
+                "files" => {
+                    return (
+                        "200 OK",
+                        json!({"id":"file-1", "name":"notes.txt", "path":"/file-1"}),
+                    );
+                }
                 "marks" => ask["marks"] = payload["marks"].clone(),
                 "answer" => {
                     ask["answer"] = json!({

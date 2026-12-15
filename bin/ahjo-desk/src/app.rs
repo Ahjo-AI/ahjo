@@ -330,8 +330,8 @@ pub struct DeskApp {
     pub agent_field: Entity<TextField>,
     /// What the node said when last checked from Settings.
     pub node_check: Option<Result<String, Error>>,
-    /// Pictures he pasted still on their way to the desk.
-    pub pasting: usize,
+    /// Uploads belong to the round they started on, even after navigation.
+    uploading: HashMap<DraftKey, usize>,
     /// Hands jobs he pressed Done on, until their check comes out.
     pub checking: std::collections::HashSet<Key>,
     /// The asks whose answer is on its way to another session, once
@@ -400,6 +400,8 @@ pub struct DeskApp {
     /// The page view and what the page says to the app.
     pub page: WebSurface,
     pub page_said: async_channel::Sender<String>,
+    /// A native drop is independent of page IPC: a script cannot supply a path.
+    pub(crate) page_files: async_channel::Sender<Vec<std::path::PathBuf>>,
 }
 
 impl DeskApp {
@@ -509,6 +511,18 @@ impl DeskApp {
             u.check(cx);
         });
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+        let (page_files, drops) = async_channel::unbounded::<Vec<std::path::PathBuf>>();
+        cx.spawn(async move |this, cx| {
+            while let Ok(paths) = drops.recv().await {
+                if this
+                    .update(cx, |app, cx| app.drop_files(&paths, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         let (page_said, heard) = async_channel::unbounded::<String>();
         cx.spawn(async move |this, cx| {
             while let Ok(message) = heard.recv().await {
@@ -586,7 +600,7 @@ impl DeskApp {
             node_field,
             agent_field,
             node_check: None,
-            pasting: 0,
+            uploading: HashMap::new(),
             checking: Default::default(),
             handing: Default::default(),
             handed: Default::default(),
@@ -623,6 +637,7 @@ impl DeskApp {
             pen,
             page: WebSurface::default(),
             page_said,
+            page_files,
         };
         app.read_statuses(cx);
         app.discover(cx);
@@ -1967,6 +1982,9 @@ impl DeskApp {
     /// a short undo before anything is posted: it says nothing of its own,
     /// so a slip would close a round on nothing.
     pub fn send(&mut self, verdict: Verdict, cx: &mut Context<Self>) {
+        if self.uploading() > 0 {
+            return self.fail("Wait for the files to finish uploading", cx);
+        }
         if self.sending || self.read_only() {
             return;
         }
@@ -2014,6 +2032,9 @@ impl DeskApp {
     /// is told; its lead ends it later (ahjo-q1zg). His words, if he wrote
     /// any, go with it. It waits out an undo, as Answered elsewhere does.
     pub fn drop_ask(&mut self, cx: &mut Context<Self>) {
+        if self.uploading() > 0 {
+            return self.fail("Wait for the files to finish uploading", cx);
+        }
         if self.sending || self.read_only() {
             return;
         }
@@ -2354,18 +2375,19 @@ impl DeskApp {
         }
     }
 
-    // ---- Pictures he pastes ----
+    // ---- Answer attachments ----
 
-    /// What he pasted that is a picture (one copied, or picture files)
-    /// goes to the desk for the ask in front, and with his answer to it.
+    pub(crate) fn uploading(&self) -> usize {
+        self.draft_key()
+            .and_then(|k| self.uploading.get(&k).copied())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn drop_files(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
+        self.attach(paths.iter().cloned().map(Pasted::File).collect(), cx);
+    }
+
     fn paste_pictures(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
-        let Some(key) = self.current.clone() else {
-            return;
-        };
-        let Some(ask) = self.ask(&key) else { return };
-        if !ask.is_open() {
-            return self.fail("This ask is answered: nothing more goes with it", cx);
-        }
         let mut pasted = vec![];
         for entry in item.entries() {
             match entry {
@@ -2376,13 +2398,24 @@ impl DeskApp {
                 _ => {}
             }
         }
+        self.attach(pasted, cx);
+    }
+
+    fn attach(&mut self, pasted: Vec<Pasted>, cx: &mut Context<Self>) {
+        let Some(draft) = self.draft_key() else {
+            return;
+        };
         if pasted.is_empty() {
             return;
         }
-        let base = self.desks[key.0].place.url.clone();
-        let id = ask.id.clone();
-        let draft: DraftKey = (base.clone(), id.clone(), ask.round());
-        self.pasting += pasted.len();
+        if self.read_only() || self.sending {
+            return self.fail("This answer is already sent", cx);
+        }
+        if self.draft().attachments.len() + self.uploading() + pasted.len() > 20 {
+            return self.fail("An answer can have up to 20 files", cx);
+        }
+        let (base, id, _) = draft.clone();
+        *self.uploading.entry(draft.clone()).or_default() += pasted.len();
         cx.notify();
         cx.spawn(async move |this, cx| {
             for p in pasted {
@@ -2391,21 +2424,28 @@ impl DeskApp {
                     .spawn(async move { p.ready() })
                     .await;
                 let got = match ready {
-                    Ok(bytes) => desk::off(desk::attach(base.clone(), id.clone(), bytes)).await,
+                    Ok((bytes, name)) => {
+                        desk::off(desk::attach(base.clone(), id.clone(), bytes, name)).await
+                    }
                     Err(e) => Err(e),
                 };
                 let _ = this.update(cx, |app, cx| {
-                    app.pasting = app.pasting.saturating_sub(1);
+                    if let Some(left) = app.uploading.get_mut(&draft) {
+                        *left -= 1;
+                        if *left == 0 {
+                            app.uploading.remove(&draft);
+                        }
+                    }
                     match got {
                         Ok(a) => {
-                            app.drafts
-                                .entry(draft.clone())
-                                .or_default()
-                                .pictures
-                                .push(a.id);
+                            let answer = app.drafts.entry(draft.clone()).or_default();
+                            if let Some(name) = a.name {
+                                answer.file_names.insert(a.id.clone(), name);
+                            }
+                            answer.attachments.push(a.id);
                             app.drafts_changed = true;
                         }
-                        Err(e) => app.fail(format!("The picture did not go: {}", e.message), cx),
+                        Err(e) => app.fail(format!("The file did not go: {}", e.message), cx),
                     }
                     cx.notify();
                 });
@@ -2414,11 +2454,12 @@ impl DeskApp {
         .detach();
     }
 
-    /// Takes a pasted picture out of his answer. The desk keeps the file;
+    /// Takes an attachment out of his answer. The desk keeps the file;
     /// it goes nowhere unless sent.
     pub fn unpaste(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(d) = self.draft_mut() {
-            d.pictures.retain(|p| p != id);
+            d.file_names.remove(id);
+            d.attachments.retain(|p| p != id);
         }
         cx.notify();
     }
@@ -3464,7 +3505,7 @@ fn image_format(path: &str) -> ImageFormat {
     }
 }
 
-/// One thing he pasted that may be a picture.
+/// A dropped file or clipboard item.
 enum Pasted {
     Bytes(ImageFormat, Vec<u8>),
     File(std::path::PathBuf),
@@ -3473,8 +3514,15 @@ enum Pasted {
 impl Pasted {
     /// The picture as the desk takes it: PNG, JPEG, GIF or WebP as they
     /// are, any other picture (a bitmap from a Windows screenshot) as PNG.
-    fn ready(self) -> Result<Vec<u8>, Error> {
-        let refused = |words: String| Error::new("picture_unready", words);
+    fn ready(self) -> Result<(Vec<u8>, Option<String>), Error> {
+        const LIMIT: u64 = 25_000_000;
+        let refused = |words: String| Error::new("attachment_unready", words);
+        let picture = |bytes: Vec<u8>| {
+            if bytes.len() as u64 > LIMIT {
+                return Err(refused("The picture exceeds 25 MB".into()));
+            }
+            Ok((bytes, None))
+        };
         let (format, bytes) = match self {
             Pasted::Bytes(f, b) => (f, b),
             Pasted::File(path) => {
@@ -3482,30 +3530,48 @@ impl Pasted {
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default();
-                let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+                use std::io::Read;
+
+                let read = |e| refused(format!("{name}: {e}"));
+                if !path.metadata().map_err(read)?.is_file() {
+                    return Err(refused(format!("{name} is not a regular file")));
+                }
+                let mut bytes = vec![];
+                std::fs::File::open(&path)
+                    .map_err(read)?
+                    .take(LIMIT + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(read)?;
+                if bytes.len() as u64 > LIMIT {
+                    return Err(refused(format!("{name} exceeds 25 MB")));
+                }
+                let ext = path
+                    .extension()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_ascii_lowercase();
                 if !matches!(
                     ext.as_str(),
                     "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff"
                 ) {
-                    return Err(refused(format!("{name} is not a picture")));
+                    return Ok((bytes, Some(name)));
                 }
-                let bytes = std::fs::read(&path).map_err(|e| refused(format!("{name}: {e}")))?;
                 (image_format(&name), bytes)
             }
         };
         match format {
             ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::Webp => {
-                Ok(bytes)
+                picture(bytes)
             }
             ImageFormat::Svg => Err(refused("a drawing (SVG) does not go as a picture".into())),
             _ => {
-                let picture = image::load_from_memory(&bytes)
+                let decoded = image::load_from_memory(&bytes)
                     .map_err(|e| refused(format!("the picture does not read: {e}")))?;
                 let mut png = std::io::Cursor::new(vec![]);
-                picture
+                decoded
                     .write_to(&mut png, image::ImageFormat::Png)
                     .map_err(|e| refused(format!("the picture does not turn to PNG: {e}")))?;
-                Ok(png.into_inner())
+                picture(png.into_inner())
             }
         }
     }

@@ -1512,11 +1512,15 @@ impl DeskApp {
             return self.page_outside(t, format!("The page did not open here: {}", e.message), cx);
         }
         let said = self.page_said.clone();
+        let files = self.page_files.clone();
         self.page
             .element(url, move || WebViewSetup {
                 data_dir: std::env::var_os("LOCALAPPDATA")
                     .map(|d| std::path::PathBuf::from(d).join("Ahjo").join("desk-web")),
                 script: Some(crate::page::LAYER.into()),
+                on_files: Some(Box::new(move |paths| {
+                    let _ = files.try_send(paths);
+                })),
                 on_message: Some(Box::new(move |m| {
                     let _ = said.try_send(m);
                 })),
