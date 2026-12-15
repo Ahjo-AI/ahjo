@@ -1596,7 +1596,21 @@ impl DeskApp {
                 .rounded(px(tokens::TICK_RADIUS))
                 .bg(c)
         });
-        div()
+        // A clip whose sound will not play says so on a line of its own
+        // above the bar, where its reason has room.
+        let note = silent.map(|why| {
+            div()
+                .id("silent")
+                .debug_selector(|| "silent".into())
+                .px(px(GAP))
+                .pt(px(GAP_SMALL))
+                .truncate()
+                .text_size(px(META))
+                .text_color(t.error)
+                .tooltip(kit::tip(format!("Plays without sound: {why}")))
+                .child(format!("Plays without sound: {why}"))
+        });
+        let bar = div()
             .h(px(tokens::TRANSPORT))
             .flex_none()
             .px(px(GAP))
@@ -1604,8 +1618,6 @@ impl DeskApp {
             .items_center()
             .gap(px(GAP))
             .bg(t.surface)
-            .border_t_1()
-            .border_color(t.divider)
             .child(
                 button(
                     t,
@@ -1696,20 +1708,16 @@ impl DeskApp {
                     .text_size(px(META))
                     .text_color(t.text2)
                     .child(words),
-            )
-            .children(silent.map(|why| {
-                let said = format!("plays without sound: {why}");
-                div()
-                    .id("silent")
-                    .debug_selector(|| "silent".into())
-                    .flex_shrink(2.)
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(META))
-                    .text_color(t.error)
-                    .tooltip(kit::tip(said.clone()))
-                    .child(said)
-            }))
+            );
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(t.surface)
+            .border_t_1()
+            .border_color(t.divider)
+            .children(note)
+            .child(bar)
             .into_any_element()
     }
 
