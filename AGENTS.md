@@ -30,7 +30,7 @@ Stop and bring it to whoever leads the work before you build when the change:
   other clients of a shared tmux session see.
 
 That something is written down does not stop the work by itself: weigh
-what changing it costs (`/srv/AGENTS.md`, Information and decisions). A small
+what changing it costs (`/home/perttu/AGENTS.md`, Decisions). A small
 change to how something looks or reads, within `DESIGN.md`'s intent and easy
 to undo, is the lead's to decide, with review. The lead brings the user a
 change to what `VISION.md`, `DESIGN.md`, `ARCHITECTURE.md`, `SECURITY.md`,
