@@ -15,6 +15,8 @@ use ahjo_plugins_contract::{AREA, REVEAL};
 use gpui::{App, AppContext, Context, Entity, IntoElement, Render, Window, div};
 use panel::Panel;
 
+const PANEL_KEY: &str = "u";
+
 /// The page in `bin/ahjo-swarm`'s list.
 pub fn build(host: Host, window: &mut Window, cx: &mut App) -> Mounted {
     mount(host, window, cx, PluginsPage::new)
@@ -45,7 +47,7 @@ impl Page for PluginsPage {
             Chord::new("Plugin panel", move |window, cx| {
                 let _ = panel.update(cx, |panel, cx| panel.toggle(window, cx));
             })
-            .ctrl_shift("u")
+            .ctrl_shift(PANEL_KEY)
             .everywhere(),
         ]
     }

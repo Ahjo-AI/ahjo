@@ -664,6 +664,11 @@ impl Host {
         self.update(cx, |h, cx| h.set_panel_open(false, cx));
     }
 
+    /// Whether a web view should reserve its panel shortcut.
+    pub fn shortcuts_on(&self, cx: &App) -> bool {
+        self.read(cx, |h| h.settings.keys).unwrap_or(false)
+    }
+
     /// This page's content `name` shows in the open panel.
     pub fn panel_shows(&self, name: &str, cx: &App) -> bool {
         let name = self.layer_name(name);

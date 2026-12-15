@@ -297,13 +297,14 @@ impl Panel {
                 ),
             )
             .into_any_element(),
-            Reach::Answers => self.page(&plugin, t),
+            Reach::Answers => self.page(&plugin, t, cx),
         }
     }
 
     /// The plugin's page in the web view, or why the view did not open.
-    fn page(&mut self, plugin: &Plugin, t: &Theme) -> AnyElement {
+    fn page(&mut self, plugin: &Plugin, t: &Theme, cx: &App) -> AnyElement {
         let surface = self.surfaces.entry(plugin.name.clone()).or_default();
+        surface.panel_key(self.host.shortcuts_on(cx).then_some(crate::PANEL_KEY));
         if let Some(failed) = surface.failed() {
             return pane::empty(
                 t,

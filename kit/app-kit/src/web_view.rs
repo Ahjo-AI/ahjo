@@ -214,6 +214,7 @@ pub struct WebSurface {
 #[derive(Default)]
 struct Inner {
     slot: Slot,
+    panel_key: Rc<std::cell::Cell<Option<&'static str>>>,
     /// Where it was painted since the last [`settle`]: its url, bounds and
     /// the window's zoom then.
     painted: Option<(String, Bounds<Pixels>, f32)>,
@@ -235,6 +236,12 @@ thread_local! {
 }
 
 impl WebSurface {
+    /// Keep the panel's Ctrl+Shift+letter toggle working when its child
+    /// window has the keyboard. Refresh on paint: shortcuts may be off.
+    pub fn panel_key(&self, key: Option<&'static str>) {
+        self.inner.borrow().panel_key.set(key);
+    }
+
     /// The surface showing `url`, filling its parent. Its first paint starts
     /// opening the view with what `setup` gives. When the view did not
     /// open, [`Self::failed`] says why and the surface draws nothing.
@@ -264,7 +271,8 @@ impl WebSurface {
                 me.slot = Slot::Opening;
                 drop(me);
                 let parent = imp::Parent::of(window);
-                let (opening, focus, heard) = Opening::of(url.clone(), setup());
+                let (opening, focus, heard) =
+                    Opening::of(url.clone(), setup(), inner.borrow().panel_key.clone());
                 let inner = Rc::downgrade(&inner);
                 window
                     .spawn(cx, async move |cx| {
@@ -331,6 +339,8 @@ impl WebSurface {
 )]
 struct Opening {
     url: String,
+    panel_key: Rc<std::cell::Cell<Option<&'static str>>>,
+    native: async_channel::Sender<Said>,
     data_dir: Option<PathBuf>,
     /// Each script, and whether it runs in the main frame only.
     scripts: Vec<(String, bool)>,
@@ -342,6 +352,7 @@ impl Opening {
     fn of(
         url: String,
         setup: WebViewSetup,
+        panel_key: Rc<std::cell::Cell<Option<&'static str>>>,
     ) -> (Self, Option<FocusHandle>, async_channel::Receiver<Said>) {
         let (said, heard) = async_channel::unbounded::<Said>();
         let owner = setup.on_message;
@@ -349,6 +360,8 @@ impl Opening {
         scripts.extend(setup.script.map(|s| (s, false)));
         let opening = Self {
             url,
+            panel_key,
+            native: said.clone(),
             data_dir: setup.data_dir,
             scripts,
             on_message: Box::new(move |message| match Said::of(&message) {
@@ -367,13 +380,24 @@ impl Opening {
     }
 }
 
-/// What a page said to the kit.
+#[cfg(any(windows, test))]
+fn panel_letter(key: &str, code: u32) -> bool {
+    matches!(key.as_bytes(), [letter] if letter.is_ascii_alphabetic() && u32::from(letter.to_ascii_uppercase()) == code)
+}
+
+/// What the child window said to the kit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Said {
     /// It took the keyboard.
     Focus,
     /// It let the keyboard go.
     Blur,
+    /// Only a native accelerator can send this, never the page's IPC.
+    #[cfg_attr(
+        not(windows),
+        expect(dead_code, reason = "only WebView2 sends accelerators")
+    )]
+    Panel(&'static str),
     /// It left an Escape unhandled.
     Escape,
 }
@@ -412,6 +436,22 @@ fn hear(
         Said::Blur => {
             if let Slot::Open(view) = &mut me.borrow_mut().slot {
                 view.set_keyboard(false);
+            }
+        }
+        Said::Panel(key) => {
+            if me.borrow().panel_key.get() == Some(key) {
+                window.dispatch_keystroke(
+                    Keystroke {
+                        key: key.into(),
+                        modifiers: gpui::Modifiers {
+                            control: true,
+                            shift: true,
+                            ..Default::default()
+                        },
+                        key_char: None,
+                    },
+                    cx,
+                );
             }
         }
         Said::Escape => {
@@ -481,7 +521,54 @@ mod imp {
     use gpui::{Bounds, Pixels, Window};
     use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
     use wry::dpi::{LogicalPosition, LogicalSize};
-    use wry::{Rect, WebContext, WebView, WebViewBuilder};
+    use wry::{Rect, WebContext, WebView, WebViewBuilder, WebViewExtWindows};
+
+    // WebView2 has its own keyboard queue. Take only the panel toggle,
+    // before the browser can consume it (Ctrl+Shift+I opens developer tools).
+    fn panel_shortcut(
+        view: &WebView,
+        key: std::rc::Rc<std::cell::Cell<Option<&'static str>>>,
+        native: async_channel::Sender<super::Said>,
+    ) -> windows::core::Result<()> {
+        use webview2_com::{AcceleratorKeyPressedEventHandler, Microsoft::Web::WebView2::Win32::*};
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            let (Some(key), Some(args)) = (key.get(), args) else {
+                return Ok(());
+            };
+            let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+            let mut code = 0;
+            let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+            // SAFETY: WebView2 supplies live event args on the window thread;
+            // the out parameters point to locals for the duration of the call.
+            unsafe {
+                args.KeyEventKind(&mut kind)?;
+                args.VirtualKey(&mut code)?;
+                let held = |vk: VIRTUAL_KEY| GetKeyState(i32::from(vk.0)) < 0;
+                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                    || !held(VK_CONTROL)
+                    || !held(VK_SHIFT)
+                    || held(VK_MENU)
+                    || held(VK_LWIN)
+                    || held(VK_RWIN)
+                    || !super::panel_letter(key, code)
+                {
+                    return Ok(());
+                }
+                args.PhysicalKeyStatus(&mut status)?;
+                args.SetHandled(true)?;
+            }
+            if !status.WasKeyDown.as_bool() {
+                let _ = native.try_send(super::Said::Panel(key));
+            }
+            Ok(())
+        }));
+        // SAFETY: the controller owns the handler until the view closes.
+        unsafe {
+            view.controller()
+                .add_AcceleratorKeyPressed(&handler, &mut 0)
+        }
+    }
 
     /// The app's window, kept to open a view in it from outside the paint.
     pub struct Parent(RawWindowHandle);
@@ -565,6 +652,12 @@ mod imp {
                 Error::new(
                     "web_view_unopened",
                     format!("the web view did not open: {e}"),
+                )
+            })?;
+            panel_shortcut(&view, opening.panel_key, opening.native).map_err(|e| {
+                Error::new(
+                    "web_view_unopened",
+                    format!("could not register panel shortcuts: {e}"),
                 )
             })?;
             Ok(Self {
@@ -774,6 +867,13 @@ mod tests {
         );
         assert_eq!(Said::of("ahjo-kit:escape"), Some(Said::Escape));
         assert_eq!(Said::of("{\"mark\":1}"), None);
+    }
+
+    #[test]
+    fn the_panel_toggle_is_a_native_key_not_a_page_message() {
+        assert!(panel_letter("u", 0x55));
+        assert!(!panel_letter("i", 0x55));
+        assert_eq!(Said::of("ahjo-kit:ctrl-shift-u"), None);
     }
 
     struct Holder(WebSurface);

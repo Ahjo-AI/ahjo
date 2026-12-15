@@ -32,6 +32,8 @@ unicode-segmentation = "1"
 [target.'cfg(windows)'.dependencies]
 wry = { version = "0.57", default-features = false }
 raw-window-handle = "0.6"
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_UI_Input_KeyboardAndMouse"] }
 
 [dev-dependencies]
 ahjo-testkit = { path = "../testkit", features = ["app"] }

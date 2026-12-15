@@ -40,6 +40,7 @@ use std::time::Duration;
 const WATCH: Duration = Duration::from_secs(2);
 /// Files' content in the window's panel.
 const PANEL: &str = "files";
+pub(crate) const PANEL_KEY: &str = "i";
 /// Changes seen on disk ask for recent changes again at most this often.
 const RECENT_AGAIN: Duration = Duration::from_secs(60);
 /// A pause in typing this long sends the find.
@@ -413,7 +414,7 @@ impl Page for FilesPage {
             Chord::new("Files panel", move |window, cx| {
                 let _ = me.update(cx, |page, cx| page.toggle_panel(false, window, cx));
             })
-            .ctrl_shift("i")
+            .ctrl_shift(PANEL_KEY)
             .everywhere(),
             // The editor's keys, as VS Code has them: while the page
             // shows they are its own, over the app's on the same keys
