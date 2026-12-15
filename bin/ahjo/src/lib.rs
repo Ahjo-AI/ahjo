@@ -29,9 +29,11 @@ pub const TOOL_SETS: &[ToolSet] = &[CHATGPT, CLAUDE, GROK, ASSISTANT];
 
 /// What a connector runs: a coding agent launched with a brief and followed,
 /// the issues and the host, files and the images agents leave, and the rest
-/// of Swarm read through `swarm_search` and `swarm_read`. Nothing runs an
-/// arbitrary change: the writes are the ones a chat has used, each its own
-/// tool, so the client asks for each by name and the user is told of it.
+/// of Swarm found with `swarm_search` and run with `swarm_read` or
+/// `swarm_change`, which the client confirms each time. A chat is a
+/// copilot the user steers and may change what an agent on this machine
+/// may (Perttu, 2026-12-15, AH135); its words and actors say it was the
+/// chat ([`mark_arrival`]), and every call is recorded.
 const CONNECTOR_TOOLS: &[&str] = &[
     "attention_show",
     "project_search",
@@ -59,35 +61,6 @@ const CONNECTOR_TOOLS: &[&str] = &[
     "swarm_search",
     "swarm_read",
     "swarm_change",
-];
-
-/// The changes a connector runs through `swarm_change`, each confirmed by
-/// the client as a tool that may destroy, beside its own write tools:
-/// scheduled prompts, issues' claims and links, sessions' names and seen
-/// marks, and the app's views and arrangement (ahjo-ljqb). Left out, and so
-/// neither run nor offered: what would let a chat run a program of its
-/// choosing (harness hooks, settings and files, saved agents, relays and
-/// their runs, whose inputs reach commands and briefs unmarked and whose
-/// actor may say user, services), raw keys and text into a session
-/// (`session_reply` is the marked way), deleting sessions, sending a
-/// scheduled prompt now or moving a send, and the brain's commands, which
-/// are the brain's own.
-const CONNECTOR_CHANGES: &[&str] = &[
-    "scheduled_create",
-    "scheduled_edit",
-    "scheduled_copy",
-    "scheduled_pause",
-    "scheduled_resume",
-    "scheduled_delete",
-    "issue_claim",
-    "issue_release",
-    "issue_link",
-    "issue_unlink",
-    "session_edit",
-    "session_mark_seen",
-    "view_open",
-    "layout_edit",
-    "relay_arrange",
 ];
 
 /// What connector tools were called before. ChatGPT went on calling
@@ -132,19 +105,39 @@ pub fn mark_arrival(arrival: &ahjo_node_kit::mcp::Arrival, args: &mut serde_json
         }
         return;
     }
-    // A scheduled prompt's audit names the connector, not the user.
-    if arrival.tool.starts_with("scheduled_")
-        && arrival.tool != "scheduled_delete"
-        && let Some(fields) = args.as_object_mut()
-    {
-        fields.insert(
-            "by".into(),
-            serde_json::Value::String(format!("agent:{}", arrival.set)),
-        );
+    // Who made the change is the chat, never the user: every actor a
+    // command takes names the connector (Perttu, 2026-12-15, AH135).
+    let from = from_name(arrival);
+    if let Some(fields) = args.as_object_mut() {
+        let agent = serde_json::Value::String(format!("agent:{}", arrival.set));
+        for key in ["actor", "by", "updated_by"] {
+            if fields.contains_key(key) {
+                fields.insert(key.into(), agent.clone());
+            }
+        }
+        // A saved agent's track record names who wrote each entry.
+        if let Some(entries) = fields
+            .get_mut("track_record")
+            .and_then(|t| t.as_array_mut())
+        {
+            for entry in entries.iter_mut().filter_map(|e| e.as_object_mut()) {
+                entry.insert("by".into(), agent.clone());
+            }
+        }
+        if fields.contains_key("author") {
+            fields.insert("author".into(), from.clone().into());
+        }
+        // These take a field naming who acted and default to the user or
+        // to agent:ahjo when it is left out.
+        if arrival.tool.starts_with("scheduled_") && arrival.tool != "scheduled_delete" {
+            fields.insert("by".into(), agent);
+        } else if arrival.tool == "issue_comment" {
+            fields.insert("author".into(), from.clone().into());
+        }
     }
     let field = match arrival.tool {
         "session_launch" => "brief",
-        "session_reply" => "text",
+        "session_reply" | "session_send" => "text",
         "scheduled_create" | "scheduled_edit" => "prompt",
         _ => return,
     };
@@ -163,21 +156,28 @@ pub fn mark_arrival(arrival: &ahjo_node_kit::mcp::Arrival, args: &mut serde_json
         .next()
         .and_then(|word| word.strip_prefix('/'))
         .is_some_and(|name| !name.is_empty() && !name.contains('/'));
-    if said_now.is_empty() || (arrival.tool == "session_reply" && (is_menu_answer || is_command)) {
+    if said_now.is_empty()
+        || (matches!(arrival.tool, "session_reply" | "session_send")
+            && (is_menu_answer || is_command))
+    {
         return;
     }
-    let from = match arrival.product {
-        "openai-mcp" => "ChatGPT".to_owned(),
-        "Claude-User" => "Claude".to_owned(),
-        "grok-connectors-manager" => "Grok".to_owned(),
-        _ => format!("a client of the {} connector", arrival.set),
-    };
     *text = serde_json::Value::String(format!(
         "[from {from} · Ahjo connector {} · call {} · {}]\n\n{said}",
         arrival.set,
         arrival.id,
         arrival.at.strftime("%-d %b %Y %H:%M"),
     ));
+}
+
+/// The client a call came from, as a mark names it.
+fn from_name(arrival: &ahjo_node_kit::mcp::Arrival) -> String {
+    match arrival.product {
+        "openai-mcp" => "ChatGPT".to_owned(),
+        "Claude-User" => "Claude".to_owned(),
+        "grok-connectors-manager" => "Grok".to_owned(),
+        _ => format!("a client of the {} connector", arrival.set),
+    }
 }
 
 /// What every connector is told after its first lines.
@@ -187,8 +187,7 @@ macro_rules! connector_rules {
         sessions in the Swarm app and can type into them, and every call here is \
         recorded. Before session_launch or session_reply, file_read \
         /home/perttu/skills/swarm-brief/SKILL.md and write the brief as it says. Run what swarm_search finds with swarm_read if it only \
-        reads, and a change with the tool swarm_search names for it: its own, or \
-        swarm_change; a change it names no tool for is not this connector's. A change that takes idempotency_key is safe to retry with the same key. An error says its \
+        reads, and a change with its own tool or swarm_change, as swarm_search names it. A change that takes idempotency_key is safe to retry with the same key. An error says its \
         code and what to do next: base_required means file_read first and pass its \
         version as base; guard_paused means a guard stopped the write, so tell the user \
         its reason before repeating it. To see a screenshot or render an agent made, \
@@ -207,7 +206,7 @@ pub const CHATGPT: ToolSet = ToolSet {
     forward: None,
     tools: CONNECTOR_TOOLS,
     alerts: CONNECTOR_ALERTS,
-    changes: Some(CONNECTOR_CHANGES),
+    changes: None,
     mark: Some(mark_arrival),
     renamed: CONNECTOR_RENAMED,
     instructions: concat!(
@@ -238,7 +237,7 @@ macro_rules! assistant {
             forward: Some("brain"),
             tools: CONNECTOR_TOOLS,
             alerts: CONNECTOR_ALERTS,
-            changes: Some(CONNECTOR_CHANGES),
+            changes: None,
             mark: Some(mark_arrival),
             renamed: CONNECTOR_RENAMED,
             instructions: concat!(
@@ -516,5 +515,36 @@ mod tests {
         let mut write = json!({"path": "/srv/a.md", "content": "hello"});
         mark_arrival(&arrival("file_write"), &mut write);
         assert_eq!(write["content"], "hello");
+    }
+
+    #[test]
+    fn a_chat_change_names_the_chat_and_never_the_user() {
+        let mut relayed = json!({ "command": "relay_edit", "arguments": {
+            "relay": "r", "updated_by": "user", "actor": "user" } });
+        mark_arrival(&arrival("swarm_change"), &mut relayed);
+        assert_eq!(relayed["arguments"]["updated_by"], "agent:assistant");
+        assert_eq!(relayed["arguments"]["actor"], "agent:assistant");
+
+        let mut agent = json!({ "command": "agent_edit", "arguments": {
+            "track_record": [{ "at": "x", "by": "user", "text": "t" }] } });
+        mark_arrival(&arrival("swarm_change"), &mut agent);
+        assert_eq!(
+            agent["arguments"]["track_record"][0]["by"],
+            "agent:assistant"
+        );
+
+        let mut comment = json!({ "ref": "ahjo-1", "text": "done" });
+        mark_arrival(&arrival("issue_comment"), &mut comment);
+        assert_eq!(comment["author"], "ChatGPT");
+
+        let mut send = json!({ "command": "session_send", "arguments": {
+            "session": "s", "text": "run the tests" } });
+        mark_arrival(&arrival("swarm_change"), &mut send);
+        assert!(
+            send["arguments"]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("[from ChatGPT ·")
+        );
     }
 }

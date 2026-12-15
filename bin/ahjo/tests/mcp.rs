@@ -188,10 +188,9 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 /// output schemas; ChatGPT's set gives those unasked, the assistants' not),
 /// and its `swarm_read` runs the command it names and keeps its outcome:
 /// the structured result, an error with its code, and an image as image
-/// content. No connector's set runs an arbitrary change: its
-/// `swarm_change` runs only the changes the set lists, `swarm_read`
-/// refuses a change and names the set's own tool for it, and that tool
-/// runs it.
+/// content. `swarm_read` refuses a change and names the set's own tool
+/// for it, and that tool runs it; a change with no tool of its own runs
+/// with `swarm_change`.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
     let Some((tmux, node)) = fresh_node("ahjo-sets") else {
@@ -226,7 +225,6 @@ async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
         let set_tool = |name: &str| tools.iter().find(|t| t["name"] == name).cloned().unwrap();
         assert_eq!(effect(&set_tool("swarm_read")), "reads", "{path}");
         assert_eq!(effect(&set_tool("swarm_change")), "destroys", "{path}");
-        assert!(set.changes.is_some(), "{path} runs any change");
 
         // A result is the command's own.
         let listed = call(address, "/mcp", "file_list", json!({ "path": root })).await;
@@ -285,17 +283,7 @@ async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
         assert_eq!(made["isError"], false, "{path}: {made}");
         assert!(folder.is_dir(), "{path}: file_create_folder did not run");
 
-        // A change the set has no tool for is refused, and found without a
-        // tool to run it.
-        let scheduled = json!({ "command": "harness_create_hook", "arguments": {} });
-        let refused = error_of(&call(address, &path, "swarm_read", scheduled).await);
-        assert!(
-            refused["message"]
-                .as_str()
-                .unwrap()
-                .contains("which this connector does not do"),
-            "{path}: {refused}"
-        );
+        // A change the set has no tool of its own for runs with swarm_change.
         let found = call(
             address,
             &path,
@@ -304,8 +292,7 @@ async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
         )
         .await;
         let first = &found["structuredContent"]["commands"][0];
-        assert_eq!(first["name"], "harness_create_hook", "{path}: {found}");
-        assert!(first.get("run_with").is_none(), "{path}: {found}");
+        assert_eq!(first["run_with"], "swarm_change", "{path}: {found}");
 
         // A command the node does not have is named as such.
         let unknown = json!({ "command": "file_shred", "arguments": {} });
@@ -1092,7 +1079,8 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
     let unsent = |p: &Value| p["recent_sends"].as_array().is_none_or(Vec::is_empty);
     assert!(unsent(prompt), "nothing was sent: {shown}");
 
-    // Bad arguments, and changes the set does not list.
+    // Bad arguments are the command's error; any change runs, and every
+    // actor it takes names the chat.
     let bad = call(
         door,
         set,
@@ -1101,25 +1089,33 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
     )
     .await;
     assert_eq!(bad["isError"], true, "{bad}");
-    for (command, arguments) in [
-        ("scheduled_send", json!({ "id": "mcp-probe" })),
-        ("harness_create_hook", json!({})),
-        (
-            "session_send",
-            json!({ "session": "probe-target", "text": "x" }),
+    let found = call(door, set, "swarm_search", json!({ "query": "relay_run" })).await;
+    assert_eq!(
+        found["structuredContent"]["commands"][0]["run_with"], "swarm_change",
+        "{found}"
+    );
+    let paused = call(
+        door,
+        set,
+        "swarm_change",
+        change(
+            "scheduled_pause",
+            json!({ "id": "mcp-probe-2", "by": "user" }),
         ),
-        ("service_restart", json!({ "name": "x" })),
-        ("relay_run", json!({ "relay": "x" })),
-        ("run_approve", json!({ "run": "x" })),
-        ("scheduled_move_send", json!({ "id": "mcp-probe" })),
-    ] {
-        let refused = call(door, set, "swarm_change", change(command, arguments)).await;
-        assert_eq!(
-            error_of(&refused)["code"],
-            "not_offered",
-            "{command}: {refused}"
-        );
-    }
+    )
+    .await;
+    assert_eq!(paused["isError"], false, "{paused}");
+    let shown = call(
+        door,
+        set,
+        "swarm_read",
+        change("scheduled_show", json!({ "id": "mcp-probe-2" })),
+    )
+    .await;
+    assert_eq!(
+        shown["structuredContent"]["scheduled_prompt"]["updated_by"], "agent:chatgpt",
+        "{shown}"
+    );
     let read_change = call(
         door,
         set,

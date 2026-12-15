@@ -49,29 +49,29 @@ The deployment provides:
 
 ## What a remote client can run
 
-- **A connector's reach is its tool set's two lists.** Each Ahjo write a
-  connector can make is either a tool of its own named in the set
-  (`bin/ahjo/src/lib.rs`, `CONNECTOR_TOOLS`) or a change its `swarm_change`
-  may run (`CONNECTOR_CHANGES`); `swarm_change` refuses every other change
-  however it is asked, so a chat that reads an injected page cannot turn it
-  into an arbitrary Ahjo command. Neither list holds what would let a chat
-  run a program of its choosing (harness hooks, settings and files, saved
-  agents, relays and their runs, services) or type into a session other than
-  through the marked `session_reply` (`kit/node-kit/tests/areas.rs`,
-  `a_bounded_change_runs_only_what_its_set_lists`; `bin/ahjo/tests/mcp.rs`,
-  `a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read`).
-  The sets that forward the brain's MCP bridge also list the bridge's
-  tools, outside those lists; what they may do is Context Citadel's.
+- **A connector reaches what an agent here reaches.** A chat is a copilot
+  the user steers, trusted to configure and build as an agent on this
+  machine is (AH135, 2026-12-15): its set names the tools it uses most, and
+  `swarm_change` runs any other change, which the client confirms each
+  time. A chat that reads an injected page could ask for any change; the
+  client's confirmation, the mark below and the record are what stand in
+  its way. A set can still limit `swarm_change` to a list
+  (`ToolSet::changes`); no connector's does. No set reaches the `brain_*`
+  commands: the sets that forward the brain's MCP bridge list the bridge's
+  tools instead, and what they may do is Context Citadel's.
 - **Confirmation is the client's.** Each command declares its effect, and its
   MCP tool carries it; a command marked as a read must only read
   (`bin/ahjo/tests/effects.txt` is the reviewed list). A client such as
   ChatGPT asks the user before a tool not marked read-only. The node does not
   enforce that.
-- **A chat's words are marked.** A connector's set starts a launch's brief,
-  a reply's text and a scheduled prompt's text with a line naming the
-  connector and the call, and a scheduled prompt's audit names the
-  connector (`agent:<set>`), never the user, so an
-  agent can tell what came from a chat from what the user typed. A reply
+- **A chat's words and acts are marked.** A connector's set starts a
+  launch's brief, the text it sends a session and a scheduled prompt's text
+  with a line naming the connector and the call. An actor a change names
+  (`by`, `actor`, `updated_by`, `author`, a track record's `by`) is the
+  connector, and a scheduled prompt's and an issue comment's always are; an
+  actor left out is `agent:ahjo`. Beads written through `bd` still name
+  the node's user (ahjo-ljqb follow-up). So an agent, and the user, can
+  tell what a chat did from what the user did. A reply
   that answers a menu, and a slash command, pass unmarked, since the program
   must read them as typed (`bin/ahjo/src/lib.rs`, `mark_arrival`).
 - **Some files are withheld from chats.** The files and folders in

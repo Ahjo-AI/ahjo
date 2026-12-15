@@ -341,14 +341,16 @@ impl Runs {
         self.change && self.changes.is_none_or(|c| c.contains(&name))
     }
 
-    /// The tool that runs `command` here, if any does.
+    /// The tool that runs `command` here, if any does: its own first.
     fn with(self, command: &Command) -> Option<&'static str> {
         if command.effect.reads() {
             Some(READ)
+        } else if let Some(&own) = self.direct.iter().find(|&&t| t == command.name) {
+            Some(own)
         } else if self.changes(command.name) {
             Some(CHANGE)
         } else {
-            self.direct.iter().find(|&&t| t == command.name).copied()
+            None
         }
     }
 }
