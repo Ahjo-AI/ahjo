@@ -333,7 +333,19 @@ video{max-width:100%;max-height:100%}audio{width:min(90%,640px)}</style></head><
     told = true;
     window.ipc.postMessage("ahjo-files:" + JSON.stringify({ site: location.hostname, name, open_id: Number(asked.get("open")) || 0, failed: "media", code, message }));
   };
-  media.addEventListener("error", () => tell(media.error ? media.error.code : 0, media.error ? media.error.message : ""));
+  // A file the node would not give (outside its roots, gone, withheld)
+  // fails as a format the view does not play; its first byte asked again
+  // says which it is, in the node's words.
+  media.addEventListener("error", () => {
+    const code = media.error ? media.error.code : 0, message = media.error ? media.error.message : "";
+    fetch(media.src, { headers: { Range: "bytes=0-0" } })
+      .then(async (r) => {
+        if (r.ok || told || !window.ipc) return tell(code, message);
+        told = true;
+        window.ipc.postMessage("ahjo-files:" + JSON.stringify({ site: location.hostname, name, open_id: Number(asked.get("open")) || 0, failed: "read", status: r.status, message: (await r.text()).trim() }));
+      })
+      .catch(() => tell(code, message));
+  });
   if (!sound) media.addEventListener("loadedmetadata", () => { if (!media.videoWidth) tell(0, "no picture"); });
   media.src = encodeURIComponent(name);
   document.body.append(media);
@@ -505,6 +517,8 @@ pub enum Failure {
     Media { code: u16, message: String },
     /// The model page could not load the model, and why, in words.
     Model { why: String },
+    /// The node would not give the file: its `status` and its words.
+    Read { status: u16, message: String },
 }
 
 impl CannotShow {
@@ -532,6 +546,12 @@ impl CannotShow {
         let name = &self.name;
         match &self.failure {
             Failure::Model { why } => format!("{name} does not show here: {why}"),
+            Failure::Read { message, .. } if !message.is_empty() => {
+                format!("{name} could not be read: {message}")
+            }
+            Failure::Read { status, .. } => {
+                format!("{name} could not be read: the node answered {status}")
+            }
             Failure::Media { code: 0, .. } => format!(
                 "{name} shows no picture here: its video is in a format this view does not play"
             ),
@@ -602,6 +622,16 @@ mod tests {
         assert_eq!(
             said.why(),
             "a.avi does not play here: this view does not play its format"
+        );
+        // One the node would not give says so in its words, not as a
+        // format (ahjo-ukgr: a clip outside the roots read as one).
+        let refused = CannotShow::of(&format!(
+            r#"ahjo-files:{{"site":"{host}","name":"a.mp4","open_id":7,"failed":"read","status":403,"message":"Outside this node's roots"}}"#
+        ))
+        .expect("a refusal");
+        assert_eq!(
+            refused.why(),
+            "a.mp4 could not be read: Outside this node's roots"
         );
         assert_eq!(CannotShow::of("ahjo-kit:escape"), None);
         assert_eq!(CannotShow::of(r#"ahjo-files:{"site":"x"}"#), None);
