@@ -21,18 +21,19 @@ use crate::{Command, Effect};
 pub const KEY: &str = "idempotency_key";
 
 /// Moves a key from a relayed call's `arguments` to the relay's own, so
-/// the relay's call keeps it ([`super::sets`]).
+/// the relay's call keeps it ([`super::sets`]) on the arguments as sent.
+/// One given to the relay itself wins; the inner one is dropped either way,
+/// so the relayed call never keeps a key on arguments a mark has changed.
 pub(crate) fn hoist(relay: &mut Value) {
     let Some(fields) = relay.as_object_mut() else {
         return;
     };
-    if fields.contains_key(KEY) {
-        return;
-    }
-    let key = (fields.get_mut("arguments"))
+    let inner = (fields.get_mut("arguments"))
         .and_then(Value::as_object_mut)
         .and_then(|a| a.remove(KEY));
-    if let Some(key) = key {
+    if let Some(key) = inner
+        && !fields.contains_key(KEY)
+    {
         fields.insert(KEY.into(), key);
     }
 }

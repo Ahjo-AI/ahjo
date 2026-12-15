@@ -64,13 +64,14 @@ const CONNECTOR_TOOLS: &[&str] = &[
 /// The changes a connector runs through `swarm_change`, each confirmed by
 /// the client as a tool that may destroy, beside its own write tools:
 /// scheduled prompts, issues' claims and links, sessions' names and seen
-/// marks, the app's views and arrangement, and relays' runs and comments
-/// (ahjo-ljqb). Left out, and so neither run nor offered: what would let a
-/// chat run a program of its choosing (harness hooks, settings and files,
-/// saved agents, relay definitions, services), raw keys and text into a
-/// session (`session_reply` is the marked way), deleting sessions, relays
-/// and runs, sending a scheduled prompt now, and the brain's commands,
-/// which are the brain's own.
+/// marks, and the app's views and arrangement (ahjo-ljqb). Left out, and so
+/// neither run nor offered: what would let a chat run a program of its
+/// choosing (harness hooks, settings and files, saved agents, relays and
+/// their runs, whose inputs reach commands and briefs unmarked and whose
+/// actor may say user, services), raw keys and text into a session
+/// (`session_reply` is the marked way), deleting sessions, sending a
+/// scheduled prompt now or moving a send, and the brain's commands, which
+/// are the brain's own.
 const CONNECTOR_CHANGES: &[&str] = &[
     "scheduled_create",
     "scheduled_edit",
@@ -78,7 +79,6 @@ const CONNECTOR_CHANGES: &[&str] = &[
     "scheduled_pause",
     "scheduled_resume",
     "scheduled_delete",
-    "scheduled_move_send",
     "issue_claim",
     "issue_release",
     "issue_link",
@@ -88,15 +88,6 @@ const CONNECTOR_CHANGES: &[&str] = &[
     "view_open",
     "layout_edit",
     "relay_arrange",
-    "relay_comment",
-    "relay_resolve",
-    "relay_run",
-    "run_approve",
-    "run_reject",
-    "run_pick",
-    "run_resume",
-    "run_abort",
-    "run_land",
 ];
 
 /// What connector tools were called before. ChatGPT went on calling

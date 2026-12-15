@@ -56,7 +56,7 @@ The deployment provides:
   however it is asked, so a chat that reads an injected page cannot turn it
   into an arbitrary Ahjo command. Neither list holds what would let a chat
   run a program of its choosing (harness hooks, settings and files, saved
-  agents, relay definitions, services) or type into a session other than
+  agents, relays and their runs, services) or type into a session other than
   through the marked `session_reply` (`kit/node-kit/tests/areas.rs`,
   `a_bounded_change_runs_only_what_its_set_lists`; `bin/ahjo/tests/mcp.rs`,
   `a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read`).

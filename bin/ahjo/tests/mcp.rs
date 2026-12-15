@@ -1015,6 +1015,17 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
         "a retry is the same call"
     );
 
+    // A key given in both places is the relay's: the retry is the same call.
+    let both = json!({ "command": "scheduled_create", "idempotency_key": "probe-2",
+        "arguments": { "name": "mcp-probe-2", "prompt": "p", "sessions": ["probe-target"],
+                       "every": 60, "paused": true, "idempotency_key": "probe-2" } });
+    let first = call(door, set, "swarm_change", both.clone()).await;
+    assert_eq!(first["isError"], false, "{first}");
+    let retried = call(door, set, "swarm_change", both).await;
+    assert_eq!(
+        retried["structuredContent"], first["structuredContent"],
+        "{retried}"
+    );
     let shown = call(
         door,
         set,
@@ -1098,6 +1109,9 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
             json!({ "session": "probe-target", "text": "x" }),
         ),
         ("service_restart", json!({ "name": "x" })),
+        ("relay_run", json!({ "relay": "x" })),
+        ("run_approve", json!({ "run": "x" })),
+        ("scheduled_move_send", json!({ "id": "mcp-probe" })),
     ] {
         let refused = call(door, set, "swarm_change", change(command, arguments)).await;
         assert_eq!(
