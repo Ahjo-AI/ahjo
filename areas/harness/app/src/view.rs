@@ -253,10 +253,11 @@ impl HarnessPage {
             div()
                 .debug_selector(|| "agents-ready".into())
                 .child(if running.is_empty() {
-                    "Nothing to fix: every skill is linked and level with its checkout.".to_string()
+                    "Nothing to fix: every selected skill is linked and level with its checkout."
+                        .to_string()
                 } else {
                     format!(
-                        "Ready: {}. Every skill is linked and level with its checkout.",
+                        "Ready: {}. Every selected skill is linked and level with its checkout.",
                         running.join(", ")
                     )
                 })
@@ -374,7 +375,7 @@ impl HarnessPage {
         }
     }
 
-    /// Links the checkout's skills into the folders missing them.
+    /// Mirrors the checkout's skills selected in ~/.agents/skills into other folders missing them.
     fn link_button(
         &self,
         t: &Theme,
@@ -394,7 +395,7 @@ impl HarnessPage {
         )
         .debug_selector(move || selector)
         .tooltip(kit::tip(
-            "Link its skills into every skills folder that lacks them",
+            "Mirror its skills selected in ~/.agents/skills into other skills folders missing them",
         ));
         if busy {
             b.opacity(tokens::DIMMED)

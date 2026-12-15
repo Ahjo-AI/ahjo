@@ -1,5 +1,5 @@
 //! Reports the node's agent tools and skills, starts checkout syncs and
-//! links a checkout's skills into the folders missing them.
+//! mirrors a checkout's skills selected in ~/.agents/skills into other folders missing them.
 mod agents;
 mod checkout;
 mod home;
@@ -109,7 +109,8 @@ impl SyncState {
 }
 
 impl SyncState {
-    /// Links the checkout's missing skills, then tells the watchers.
+    /// Mirrors the checkout's skills selected in ~/.agents/skills into other
+    /// folders missing them, then tells the watchers.
     async fn link(&self, home: &Home, shown: &str) -> Result<Vec<Linked>, Error> {
         let made = link::link(home, shown).map_err(|e| Error::new(FAILED, format!("{e:#}")));
         let _ = self.changes.send(());

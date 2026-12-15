@@ -16,7 +16,7 @@ pub struct SyncSkills {
     pub checkout: String,
 }
 
-/// Link a checkout’s skills into the skills folders missing them.
+/// Mirror a checkout’s skills selected in ~/.agents/skills into other skills folders missing them.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LinkSkills {

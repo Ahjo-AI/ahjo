@@ -101,6 +101,16 @@ fn upstream_drift(c: &Checkout) -> Vec<Drift> {
     out
 }
 
+/// Whether `s` is selected in `~/.agents/skills` (the authoritative selection
+/// folder when present) so other folders missing it are drift.
+fn is_selected_in_authority(r: &Report, s: &Skill) -> bool {
+    if r.folders.iter().any(|f| f.id == "agents") {
+        link(s, "agents") == Some("linked")
+    } else {
+        s.links.values().any(|l| l == "linked")
+    }
+}
+
 fn skill_drift(r: &Report, skills: &[&Skill], folder: &str) -> Vec<Drift> {
     let name_of = |path: Option<&str>| {
         r.checkouts
@@ -131,7 +141,7 @@ fn skill_drift(r: &Report, skills: &[&Skill], folder: &str) -> Vec<Drift> {
                     tone: Tone::Error,
                 }),
                 Some("copy") => None,
-                _ => Some(Drift {
+                _ => (folder != "agents" && is_selected_in_authority(r, s)).then(|| Drift {
                     path,
                     what: "not linked".into(),
                     tone: Tone::Unlinked,
@@ -254,7 +264,7 @@ pub enum Fix {
     /// Sync the checkout (fetch, fast-forward, run its setup if it has
     /// one) in a new session.
     Sync { path: String, setup: bool },
-    /// Link the checkout's skills into the folders missing them.
+    /// Mirror the checkout's skills selected in ~/.agents/skills into other folders missing them.
     Link { path: String },
     /// Done by hand, as these words say.
     Words(String),
@@ -556,8 +566,8 @@ mod tests {
                "subject":"s","upstream":"origin/main","setup":"install.sh",
                "fetch":"fetched","ahead":0,"behind":2,"dirty":false}],
  "skills":[{"name":"handoff","source":"~/agent-kit/skills/handoff","checkout":"~/agent-kit","behind":1,
-            "links":{"claude":"linked","agents":"missing"},
-            "locations":{"claude":{"state":"linked","checkout":"~/agent-kit","behind":1}}},
+            "links":{"claude":"missing","agents":"linked"},
+            "locations":{"agents":{"state":"linked","checkout":"~/agent-kit","behind":1}}},
            {"name":"lost","checkout":"~/agent-kit","behind":0,
             "links":{"claude":"broken"},"locations":{"claude":{"state":"broken","behind":0}}}]}"#,
         )
@@ -566,7 +576,17 @@ mod tests {
 
     #[test]
     fn reads_a_tools_drift_as_the_node_ui_does() {
-        let r = report();
+        let mut r = report();
+        r.skills[0].links.insert("claude".into(), "linked".into());
+        r.skills[0].locations.insert(
+            "claude".into(),
+            Location {
+                state: "linked".into(),
+                source: None,
+                checkout: Some("~/agent-kit".into()),
+                behind: 1,
+            },
+        );
         let claude = &r.tools[0];
         let drift: Vec<String> = tool_drift(&r, claude)
             .iter()
@@ -598,10 +618,9 @@ mod tests {
             words,
             vec![
                 "agent-kit 2 commits behind origin/main",
-                "~/.claude/skills › handoff 1 commit behind agent-kit",
+                "~/.claude/skills › handoff not linked",
                 "~/.claude/skills › lost link leads nowhere",
-                "~/.agents/skills › handoff not linked",
-                "~/.agents/skills › lost not linked",
+                "~/.agents/skills › handoff 1 commit behind agent-kit",
             ]
         );
         assert_eq!(
@@ -619,7 +638,7 @@ mod tests {
         assert_eq!(kit.subject, "agent-kit");
         assert_eq!(
             kit.what,
-            "2 commits behind origin/main; 2 skills not linked: handoff, lost; 1 link leads nowhere: lost"
+            "2 commits behind origin/main; 1 skill not linked: handoff; 1 link leads nowhere: lost"
         );
         assert_eq!(kit.tone, Tone::Error);
         assert_eq!(
@@ -634,11 +653,9 @@ mod tests {
             Some(("broken link".into(), Tone::Error))
         );
 
-        // Level, links only missing: Link, with or without a setup.
+        // Level, agents-selected link missing from claude: Link, with or without a setup.
         r.checkouts[0].behind = 0;
         r.skills.truncate(1);
-        r.skills[0].links.insert("claude".into(), "linked".into());
-        r.skills[0].locations.get_mut("claude").unwrap().behind = 0;
         let link = Fix::Link {
             path: "~/agent-kit".into(),
         };
@@ -650,7 +667,7 @@ mod tests {
 
         // A harness that is not signed in says how to sign in.
         r.tools[0].signed_in = Some(false);
-        r.skills[0].links.insert("agents".into(), "linked".into());
+        r.skills[0].links.insert("claude".into(), "linked".into());
         let off = super::off(&r);
         assert_eq!(off.len(), 1, "{off:?}");
         assert_eq!(off[0].subject, "Claude Code");
@@ -658,16 +675,63 @@ mod tests {
     }
 
     #[test]
+    fn unselected_checkout_skills_are_not_reported_as_drift_or_needing_link() {
+        let mut r = report();
+        r.checkouts[0].behind = 0;
+        r.skills.truncate(1);
+        r.skills[0].links.insert("claude".into(), "linked".into());
+        r.skills[0].locations.get_mut("agents").unwrap().behind = 0;
+        // Unselected skill in the checkout (missing in both agents and claude).
+        let unselected = Skill {
+            name: "swarm-brief".into(),
+            source: Some("~/agent-kit/skills/swarm-brief".into()),
+            checkout: Some("~/agent-kit".into()),
+            links: [
+                ("claude".into(), "missing".into()),
+                ("agents".into(), "missing".into()),
+            ]
+            .into(),
+            ..Skill::default()
+        };
+        // Claude-only skill not selected in ~/.agents/skills.
+        let claude_only = Skill {
+            name: "claude-only".into(),
+            source: Some("~/agent-kit/skills/claude-only".into()),
+            checkout: Some("~/agent-kit".into()),
+            links: [
+                ("claude".into(), "linked".into()),
+                ("agents".into(), "missing".into()),
+            ]
+            .into(),
+            ..Skill::default()
+        };
+        r.skills.push(unselected);
+        r.skills.push(claude_only);
+
+        assert!(checkout_drift(&r, &r.checkouts[0]).is_empty());
+        assert!(tool_drift(&r, &r.tools[0]).is_empty());
+        assert!(off(&r).is_empty());
+        assert_eq!(checkout_word(&r, &r.checkouts[0]), None);
+    }
+
+    #[test]
     fn missing_links_are_not_reported_as_behind() {
         let mut r = report();
         r.checkouts[0].behind = 0;
         r.skills.truncate(1);
-        r.skills[0].links.insert("claude".into(), "missing".into());
         // Another linked skill establishes which checkout this folder uses.
         let mut linked = r.skills[0].clone();
         linked.name = "other".into();
         linked.links.insert("claude".into(), "linked".into());
-        linked.locations.get_mut("claude").unwrap().behind = 0;
+        linked.locations.insert(
+            "claude".into(),
+            Location {
+                state: "linked".into(),
+                source: None,
+                checkout: Some("~/agent-kit".into()),
+                behind: 0,
+            },
+        );
         r.skills.push(linked);
         assert_eq!(tool_state(&r, &r.tools[0]), ("available".into(), Tone::Ok));
         assert_eq!(
@@ -675,7 +739,12 @@ mod tests {
                 .iter()
                 .filter(|d| d.tone == Tone::Unlinked)
                 .count(),
-            3
+            1
+        );
+        assert!(
+            !tool_drift(&r, &r.tools[0])
+                .iter()
+                .any(|d| d.tone == Tone::Behind)
         );
     }
 

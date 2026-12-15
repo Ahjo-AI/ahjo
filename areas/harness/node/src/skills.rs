@@ -1,6 +1,7 @@
 //! The skills folders the harnesses read, and what each entry in them is: a
 //! link into a checkout, a link that leads nowhere, or a plain copy. Skills
-//! a checkout has that a folder lacks are reported as missing there.
+//! a checkout has that a folder lacks are reported as missing there (left
+//! unselected unless linked in ~/.agents/skills).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ pub enum Link {
     Broken,
     /// A folder of its own, not a link: nothing syncs it.
     Copy,
-    /// Not in this folder, though a checkout another folder links into has it.
+    /// Not linked in this folder.
     Missing,
 }
 
