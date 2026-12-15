@@ -39,6 +39,7 @@ fn failure_status(error: &Error) -> Option<StatusCode> {
 
 pub fn commands(roots: Option<Arc<Roots>>, node: String, files: Commands) -> Vec<Command> {
     let cx = CommandContext { roots, node, files };
+    let [skill_search, skill_read] = cx.skills();
     vec![
         cx.on_path(
             Effect::Reads,
@@ -50,12 +51,8 @@ pub fn commands(roots: Option<Arc<Roots>>, node: String, files: Commands) -> Vec
             |a: &ReadFile| &a.path,
             |r, a: ReadFile| edit::read_text(r, &a.path),
         ),
-        cx.on_path(
-            Effect::Reads,
-            |a: &SearchSkills| &a.dir,
-            |r, a: SearchSkills| search_skills(r, &a),
-        ),
-        cx.skill_read(),
+        skill_search,
+        skill_read,
         cx.on_path(
             Effect::Destroys,
             |a: &Write| &a.path,
@@ -265,55 +262,90 @@ impl CommandContext {
 }
 
 impl CommandContext {
-    /// `skill_read`: a chat gets the skill only when its folder, its
-    /// SKILL.md and each file it names are served to chats.
-    fn skill_read(&self) -> Command {
+    /// `skill_search` and `skill_read`: the skills an agent in the folder
+    /// gets, and for a chat only those whose files are served to chats.
+    fn skills(&self) -> [Command; 2] {
         let (roots, node, files) = (self.roots.clone(), self.node.clone(), self.files.clone());
-        Command::for_request(Effect::Reads, move |input: ReadSkill| {
+        let search = {
+            let (roots, node, files) = (roots.clone(), node.clone(), files.clone());
+            Command::for_request(Effect::Reads, move |input: SearchSkills| {
+                let (roots, node, files) = (roots.clone(), node.clone(), files.clone());
+                async move {
+                    let skills = served_skills(&files, roots, &input.dir, &input.harness).await?;
+                    let result = search_skills(skills, input.query.as_deref());
+                    Ok(AtNode { result, node })
+                }
+            })
+            .with_error_status(failure_status)
+        };
+        let read = Command::for_request(Effect::Reads, move |input: ReadSkill| {
             let (roots, node, files) = (roots.clone(), node.clone(), files.clone());
             async move {
+                let skills =
+                    served_skills(&files, roots.clone(), &input.dir, &input.harness).await?;
+                let skill = pick(skills, &input)?;
                 let roots =
                     roots.ok_or_else(|| Error::new(FAILED, "this node has no home folder"))?;
-                served_to_this_call(&files, &roots, &input.dir).await?;
-                let at = roots.clone();
-                let mut result = blocking(move || read_skill(&at, &input)).await?;
-                served_to_this_call(&files, &roots, &result.path).await?;
-                if ahjo_node_kit::mcp::through_connectors() && !result.files.is_empty() {
-                    let stated = files
-                        .call(
-                            "harness",
-                            &FileStat {
-                                paths: result.files.clone(),
-                            },
-                        )
-                        .await?;
-                    let mut served = stated.times.iter().map(Option::is_some);
-                    result.files.retain(|_| served.next().unwrap_or(false));
-                }
+                let mut result = blocking(move || read_skill(&roots, skill)).await?;
+                let served = served(&files, result.files.clone()).await?;
+                let mut served = served.into_iter();
+                result.files.retain(|_| served.next().unwrap_or(false));
                 Ok(AtNode { result, node })
             }
         })
-        .with_error_status(failure_status)
+        .with_error_status(failure_status);
+        [search, read]
     }
 }
 
-/// The skills an agent in the folder gets: those the harness loads, not
-/// those kept out (excluded, switched off, shadowed).
-fn usable(roots: &Roots, dir: &str, harness: Option<&str>) -> Result<Vec<SeenSkill>, Error> {
-    let shape = super::read(roots, dir, harness.unwrap_or("claude"))?;
-    Ok(shape
-        .skills
+/// Which of `paths` a chat may see; all of them outside a connector call.
+async fn served(files: &Commands, paths: Vec<String>) -> Result<Vec<bool>, Error> {
+    if !ahjo_node_kit::mcp::through_connectors() || paths.is_empty() {
+        return Ok(vec![true; paths.len()]);
+    }
+    let stated = files.call("harness", &FileStat { paths }).await?;
+    Ok(stated.times.iter().map(Option::is_some).collect())
+}
+
+/// The skills an agent in the folder gets (not those the harness keeps
+/// out: excluded, switched off, shadowed), less those not served to a chat.
+async fn served_skills(
+    files: &Commands,
+    roots: Option<Arc<Roots>>,
+    dir: &str,
+    harness: &Option<String>,
+) -> Result<Vec<SeenSkill>, Error> {
+    let roots = roots.ok_or_else(|| Error::new(FAILED, "this node has no home folder"))?;
+    served_to_this_call(files, &roots, dir).await?;
+    let (dir, harness) = (dir.to_owned(), harness.clone().unwrap_or("claude".into()));
+    let (skills, paths) = blocking(move || {
+        let shape = super::read(&roots, &dir, &harness)?;
+        let skills: Vec<SeenSkill> = shape
+            .skills
+            .into_iter()
+            .filter(|s| s.load != Load::Off)
+            .collect();
+        let paths = skills
+            .iter()
+            .map(|s| edit::path(&roots, &s.path).map(|p| p.to_string_lossy().into_owned()))
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok::<_, Error>((skills, paths))
+    })
+    .await?;
+    let mut served = served(files, paths).await?.into_iter();
+    Ok(skills
         .into_iter()
-        .filter(|s| s.load != Load::Off)
+        .filter(|_| served.next().unwrap_or(false))
         .collect())
 }
 
-fn search_skills(roots: &Roots, args: &SearchSkills) -> Result<SkillsFound, Error> {
-    let words: Vec<String> = (args.query.as_deref().unwrap_or_default())
+fn search_skills(skills: Vec<SeenSkill>, query: Option<&str>) -> SkillsFound {
+    let words: Vec<String> = query
+        .unwrap_or_default()
         .split_whitespace()
         .map(str::to_lowercase)
         .collect();
-    let mut skills: Vec<(usize, FoundSkill)> = usable(roots, &args.dir, args.harness.as_deref())?
+    let mut found: Vec<(usize, FoundSkill)> = skills
         .into_iter()
         .filter_map(|s| {
             let (name, about) = (s.name.to_lowercase(), s.description.to_lowercase());
@@ -333,41 +365,40 @@ fn search_skills(roots: &Roots, args: &SearchSkills) -> Result<SkillsFound, Erro
             ))
         })
         .collect();
-    skills.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
-    Ok(SkillsFound {
-        skills: skills.into_iter().map(|(_, s)| s).collect(),
-    })
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    SkillsFound {
+        skills: found.into_iter().map(|(_, s)| s).collect(),
+    }
 }
 
-fn read_skill(roots: &Roots, args: &ReadSkill) -> Result<SkillRead, Error> {
-    let usable = usable(roots, &args.dir, args.harness.as_deref())?;
-    let named: Vec<&SeenSkill> = usable.iter().filter(|s| s.name == args.name).collect();
-    let skill = match named.as_slice() {
-        [one] => *one,
-        [] => {
-            return Err(Error::new(
-                NOT_FOUND,
-                format!(
-                    "no skill {} for an agent in {}: skill_search lists them",
-                    args.name, args.dir
-                ),
-            ));
-        }
-        many => {
-            return Err(Error::new(
-                INVALID,
-                format!(
-                    "{} skills are called {} here: {}; read the one you mean with harness_read",
-                    many.len(),
-                    args.name,
-                    many.iter()
-                        .map(|s| s.path.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            ));
-        }
-    };
+fn pick(skills: Vec<SeenSkill>, args: &ReadSkill) -> Result<SeenSkill, Error> {
+    let mut named: Vec<SeenSkill> = skills.into_iter().filter(|s| s.name == args.name).collect();
+    match named.len() {
+        1 => Ok(named.remove(0)),
+        0 => Err(Error::new(
+            NOT_FOUND,
+            format!(
+                "no skill {} for an agent in {}: skill_search lists them",
+                args.name, args.dir
+            ),
+        )),
+        n => Err(Error::new(
+            INVALID,
+            format!(
+                "{n} skills are called {} here: {}; read the one you mean with harness_read",
+                args.name,
+                named
+                    .iter()
+                    .map(|s| s.path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )),
+    }
+}
+
+/// A skill's SKILL.md and the paths of its other files.
+fn read_skill(roots: &Roots, skill: SeenSkill) -> Result<SkillRead, Error> {
     let text = edit::read_text(roots, &skill.path)?;
     let folder = std::path::Path::new(&text.path)
         .parent()
@@ -381,8 +412,7 @@ fn read_skill(roots: &Roots, args: &ReadSkill) -> Result<SkillRead, Error> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with('.') {
+            if entry.file_name().to_string_lossy().starts_with('.') {
                 continue;
             }
             if path.is_dir() {
@@ -394,7 +424,7 @@ fn read_skill(roots: &Roots, args: &ReadSkill) -> Result<SkillRead, Error> {
     }
     files.sort();
     Ok(SkillRead {
-        name: skill.name.clone(),
+        name: skill.name,
         path: text.path,
         text: text.text,
         files,

@@ -713,6 +713,15 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     .unwrap();
     placeholder(&skill.join("guide.md"));
     link(secrets.join("voice.env"), skill.join("key.env")).unwrap();
+    // A skill whose folder is outside the files roots.
+    let hidden = std::env::temp_dir().join(format!("ahjo-unserved-skill-{}", std::process::id()));
+    std::fs::create_dir_all(&hidden).unwrap();
+    std::fs::write(
+        hidden.join("SKILL.md"),
+        "---\nname: hidden\ndescription: A fixture skill kept from chats.\n---\n",
+    )
+    .unwrap();
+    link(&hidden, workshop.join(".claude/skills/hidden")).unwrap();
     // Git's account of the tavern: a file renamed out of the folder.
     let git = |args: &[&str]| {
         let done = Command::new("git")
@@ -918,6 +927,27 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     )
     .await;
     assert_eq!(code(&refused), "outside_roots", "{refused}");
+    let search = call(
+        door,
+        "/mcp/chatgpt",
+        "swarm_read",
+        json!({ "command": "skill_search", "arguments": { "dir": path(&workshop), "query": "fixture" } }),
+    )
+    .await;
+    assert_eq!(
+        search["structuredContent"]["skills"],
+        json!([{ "name": "probe", "description": "A fixture skill." }]),
+        "{search}"
+    );
+    let kept = call(
+        door,
+        "/mcp/chatgpt",
+        "swarm_read",
+        json!({ "command": "skill_read", "arguments": { "dir": path(&workshop), "name": "hidden" } }),
+    )
+    .await;
+    assert_eq!(code(&kept), "harness_not_found", "{kept}");
+    std::fs::remove_dir_all(&hidden).unwrap();
     let top = listed(&dir).await;
     assert!(top.contains(&"tavern".to_owned()), "{top:?}");
     for hidden in ["keys", "voice.env", "creds.json"] {
