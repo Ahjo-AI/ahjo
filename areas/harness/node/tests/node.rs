@@ -1,7 +1,7 @@
 //! The Harness commands and channel on an isolated node and scratch home.
 use std::time::Duration;
 
-use ahjo_harness_contract::{FAILED, REPORT, WATCH};
+use ahjo_harness_contract::{FAILED, REPORT, WATCH, shape::NOT_FOUND};
 use ahjo_node_kit::{NodeClient, NodeError, cli};
 use ahjo_testkit::{fresh_dir, node::Node, sessions};
 use axum::http::Method;
@@ -98,6 +98,8 @@ async fn commands_and_channel_work_over_the_node() {
             "harness_show_quota",
             "harness_show_shape",
             "harness_read",
+            "skill_search",
+            "skill_read",
             "harness_write",
             "harness_create_hook",
             "harness_edit_hook",
@@ -125,6 +127,39 @@ async fn commands_and_channel_work_over_the_node() {
     let report = node.call("harness_show", json!({})).await.unwrap();
     assert_eq!(report["node"], node.id());
     assert_eq!(report["skills"][0]["name"], "example");
+    // Skills by name, as an agent in the home folder gets them.
+    let found = node
+        .call(
+            "skill_search",
+            json!({"dir": "~", "query": "fixture", "harness": "codex"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(found["skills"][0]["name"], "example", "{found}");
+    let none = node
+        .call(
+            "skill_search",
+            json!({"dir": "~", "query": "nothing-like-it", "harness": "codex"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(none["skills"], json!([]), "{none}");
+    let read = node
+        .call(
+            "skill_read",
+            json!({"dir": "~", "name": "example", "harness": "codex"}),
+        )
+        .await
+        .unwrap();
+    assert!(
+        read["text"].as_str().unwrap().contains("A fixture skill."),
+        "{read}"
+    );
+    let missing = node
+        .call("skill_read", json!({"dir": "~", "name": "absent"}))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, NOT_FOUND, "{missing}");
     let error = node
         .call("harness_sync", json!({"checkout":"~/not-a-checkout"}))
         .await

@@ -7,6 +7,8 @@ harness_link sets
 harness_show_quota reads open-world
 harness_show_shape reads
 harness_read reads
+skill_search reads
+skill_read reads
 harness_write destroys
 harness_create_hook writes
 harness_edit_hook sets

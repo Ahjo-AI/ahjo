@@ -702,6 +702,17 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     link(secrets.join("voice.env"), dir.join("voice.env")).unwrap();
     // Served, but it leads back to a withheld file.
     link(secrets.join("voice.env"), secrets.join("alias.env")).unwrap();
+    // A project's skill with a guide, and a link into the withheld folder.
+    let workshop = dir.join("workshop");
+    let skill = workshop.join(".claude/skills/probe");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: probe\ndescription: A fixture skill.\n---\nDo the probe.\n",
+    )
+    .unwrap();
+    placeholder(&skill.join("guide.md"));
+    link(secrets.join("voice.env"), skill.join("key.env")).unwrap();
     // Git's account of the tavern: a file renamed out of the folder.
     let git = |args: &[&str]| {
         let done = Command::new("git")
@@ -880,6 +891,33 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     )
     .await;
     assert_eq!(shape["isError"], false, "{shape}");
+    // A chat reads a skill and the names of its served files only.
+    let read = call(
+        door,
+        "/mcp/chatgpt",
+        "swarm_read",
+        json!({ "command": "skill_read", "arguments": { "dir": path(&workshop), "name": "probe" } }),
+    )
+    .await;
+    assert_eq!(read["isError"], false, "{read}");
+    let found = &read["structuredContent"];
+    assert!(
+        found["text"].as_str().unwrap().contains("Do the probe."),
+        "{read}"
+    );
+    assert_eq!(
+        found["files"],
+        json!([path(&skill.join("guide.md"))]),
+        "{read}"
+    );
+    let refused = call(
+        door,
+        "/mcp/chatgpt",
+        "swarm_read",
+        json!({ "command": "skill_read", "arguments": { "dir": path(&secrets), "name": "probe" } }),
+    )
+    .await;
+    assert_eq!(code(&refused), "outside_roots", "{refused}");
     let top = listed(&dir).await;
     assert!(top.contains(&"tavern".to_owned()), "{top:?}");
     for hidden in ["keys", "voice.env", "creds.json"] {

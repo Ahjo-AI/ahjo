@@ -67,6 +67,8 @@ const TUNED: &[Query] = &[
     ("quota left on claude", &["harness_show_quota"]),
     ("add a hook", &["harness_create_hook"]),
     ("edit a skill", &["harness_read", "harness_write"]),
+    ("use the grilling skill", &["skill_read", "skill_search"]),
+    ("which skills can an agent use here", &["skill_search"]),
     ("rename a session", &["session_edit"]),
     ("copy a file to another folder", &["file_copy"]),
     ("move a file", &["file_move"]),

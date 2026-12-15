@@ -42,6 +42,55 @@ pub struct ReadFile {
     pub path: String,
 }
 
+/// Find the skills an agent in a folder can use, by words in their name or description.
+///
+/// Example: ahjo skill search /srv/ahjo --query review
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SearchSkills {
+    /// The folder the agent starts in, such as a project's; ~ for the user's own skills.
+    pub dir: String,
+    /// Words to look for; omit to list them all.
+    pub query: Option<String>,
+    /// The harness id. Defaults to claude.
+    pub harness: Option<String>,
+}
+
+/// Use a skill by name: read its instructions as an agent in the folder gets them, with the names of its other files.
+///
+/// Example: ahjo skill read /srv/ahjo grilling
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadSkill {
+    /// The folder the agent starts in, such as a project's; ~ for the user's own skills.
+    pub dir: String,
+    /// The skill's name, as skill_search gives it.
+    pub name: String,
+    /// The harness id. Defaults to claude.
+    pub harness: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct SkillsFound {
+    pub skills: Vec<FoundSkill>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct FoundSkill {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct SkillRead {
+    pub name: String,
+    /// Its SKILL.md.
+    pub path: String,
+    pub text: String,
+    /// Its other files, by full path: read one with harness_read.
+    pub files: Vec<String>,
+}
+
 /// Add a hook to a harness settings file.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -194,6 +243,8 @@ ahjo_core::typed_commands! {
         timeout std::time::Duration::from_secs(300);
     ShowShape => "harness_show_shape", AtNode<crate::shape::Shape>;
     ReadFile => "harness_read", AtNode<crate::shape::Text>;
+    SearchSkills => "skill_search", AtNode<SkillsFound>;
+    ReadSkill => "skill_read", AtNode<SkillRead>;
     crate::shape::Write => "harness_write", AtNode<crate::shape::Text>;
     CreateHook => "harness_create_hook", AtNode<HookEdited>;
     EditHook => "harness_edit_hook", AtNode<HookEdited>;
