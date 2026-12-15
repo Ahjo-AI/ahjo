@@ -9,7 +9,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm|desk|brain]... [--config <toml>]... [--out <dir>]
+usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm|desk|brain]... [--config <toml>]... [--clip <mp4>] [--out <dir>]
 
   <commit>  any commit /srv/ahjo knows (default origin/main, fetched first)
   --page    a Swarm page to capture, as `ahjo view open` takes it: the page
@@ -52,7 +52,7 @@ usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm
             Keys with Alt or Ctrl cannot be sent to a window that is not in
             front: run a chord from the Keys panel (click Keys, then its row).
             The fake desk's asks: a choice (try-pick), a document (try-doc)
-            and a published HTML page (try-page), and two whose sessions
+            a published HTML page (try-page), a clip (try-clip, --clip), and two whose sessions
             are gone (ahjo-vr6w): try-owned, of the project try, whose
             asks the session 'agent' also works on (answering it offers
             Send to agent), and try-lone, of the project lone, which no
@@ -78,6 +78,8 @@ usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm
   --relays  a folder copied as the scratch node's relays (its relays,
             runs/ and artifacts/, as ~/.config/ahjo/relays keeps them), so
             Relays shows real runs
+  --clip    the MP4 the fake desk's clip ask (try-clip) shows, such as a
+            real clip with sound (default media/big.mp4, silent)
   --root    a folder the scratch node's Files may also read, such as the
             attempt folders of the runs --relays brings (read only by the
             node; nothing is written there)
@@ -95,7 +97,7 @@ logs, the node's log and what eval steps read.
 EOF
 }
 
-commit=origin/main pages=() walk=() apps=() extra=() roots=() relays="" out="" versions="" theme=""
+commit=origin/main pages=() walk=() apps=() extra=() roots=() relays="" out="" versions="" theme="" clip=""
 while [ $# -gt 0 ]; do
   case $1 in
     --page) pages+=("$2"); shift 2 ;;
@@ -103,6 +105,7 @@ while [ $# -gt 0 ]; do
     --config) extra+=("$2"); shift 2 ;;
     --relays) relays=$2; shift 2 ;;
     --root) roots+=("$2"); shift 2 ;;
+    --clip) clip=$(realpath "$2"); shift 2 ;;
     --app) apps+=("$2"); shift 2 ;;
     --out) out=$2; shift 2 ;;
     --theme) theme=$2; shift 2 ;;
@@ -391,7 +394,7 @@ say "scratch node on $node"
 # --- A fake desk for the Desk ----------------------------------------------
 if wants desk; then
   dport=$(free_port $((port + 1)))
-  python3 - "$dport" "$S" > "$out/desk-server.log" 2>&1 <<'EOF' &
+  python3 - "$dport" "$S" "${clip:-$S/files/media/big.mp4}" > "$out/desk-server.log" 2>&1 <<'EOF' &
 import json, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 at = "2026-11-23T09:00:00+00:00"
@@ -417,6 +420,9 @@ asks = [
     ask("try-lone", "decide", "Ship the lone fix?", "Nobody works on this project now.",
         bead="lone-1", session="lone-gone",
         options=[{"name": "Ship", "why": "It is ready"}, {"name": "Wait", "why": "One more look"}]),
+    # A clip, which the Desk plays itself (--clip).
+    ask("try-clip", "look", "A clip", "Mark what is wrong in the clip.",
+        media=[{"id": "c1", "path": "/try/clip.mp4", "caption": "The clip"}]),
     # What makes 'agent' the session that works on the project try's asks.
     ask("try-agent", "look", "The agent's own ask", "Its session is alive.",
         bead="try-1", session="agent", updated_at="2026-11-24T09:00:00+00:00"),
@@ -447,6 +453,14 @@ class Desk(BaseHTTPRequestHandler):
             self.send_header("content-length", str(len(page)))
             self.end_headers()
             self.wfile.write(page)
+        elif path == "/media/try-clip/r1/c1":
+            with open(sys.argv[3], "rb") as f:
+                clip = f.read()
+            self.send_response(200)
+            self.send_header("content-type", "video/mp4")
+            self.send_header("content-length", str(len(clip)))
+            self.end_headers()
+            self.wfile.write(clip)
         else: self.reply(404, {"error": "not found"})
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("content-length") or 0))
