@@ -143,6 +143,8 @@ impl Mark {
 pub enum PinLayerEvent {
     /// A pin was dropped, moved or taken away.
     Marked,
+    /// The user chose a text-only report instead of marking the picture.
+    WithoutScreenshot,
     /// The user left with Escape; the layer has closed.
     Left,
 }
@@ -162,7 +164,7 @@ enum Press {
 }
 
 pub struct PinLayer {
-    picture: Arc<Image>,
+    picture: Option<Arc<Image>>,
     /// The picture's pixels for each of the layer's.
     scale: f32,
     windows: Vec<Shown>,
@@ -216,7 +218,7 @@ pub fn open(
         },
         move |window, cx| {
             let layer = cx.new(|cx| PinLayer {
-                picture: Arc::new(Image::from_bytes(ImageFormat::Png, png)),
+                picture: Some(Arc::new(Image::from_bytes(ImageFormat::Png, png))),
                 scale,
                 windows,
                 marks: Vec::new(),
@@ -231,6 +233,19 @@ pub fn open(
                 window: Some(window.window_handle()),
             });
             let focus = layer.read(cx).focus.clone();
+            // The global hotkey can arrive while a different application
+            // owns the keyboard. GPUI focus alone only routes keys inside
+            // this window, so Escape would not reach it before a click.
+            #[cfg(windows)]
+            if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(window)
+                && let raw_window_handle::RawWindowHandle::Win32(raw) = handle.as_raw()
+            {
+                use windows::Win32::{
+                    Foundation::HWND, UI::WindowsAndMessaging::SetForegroundWindow,
+                };
+                // SAFETY: this live window owns the borrowed HWND.
+                let _ = unsafe { SetForegroundWindow(HWND(raw.hwnd.get() as _)) };
+            }
             window.focus(&focus, cx);
             layer
         },
@@ -390,11 +405,11 @@ impl PinLayer {
     /// Where the report box stands: beside the first pin, on the side
     /// where it covers the fewest pins and stays on the screen.
     fn report_at(&self, screen: Size<Pixels>) -> Option<Point<Pixels>> {
-        let first = self.marks.first()?.bounds();
         let size = self
             .report_size
             .get()
             .unwrap_or(sz(px(crate::theme::size::MENU * 2.), px(BOX_TALL_GUESS)));
+        let first = self.marks.first()?.bounds();
         let gap = px(match self.marks[0] {
             Mark::Spot(_) => BOX_GAP_SPOT - RING / 2.,
             Mark::Area(_) => BOX_GAP_AREA,
@@ -650,7 +665,38 @@ impl Render for PinLayer {
                             .child(named),
                     )
             });
-        let hint = self.marks.is_empty().then(|| {
+        let unmarked = self.picture.is_some() && self.marks.is_empty();
+        let without = (unmarked && self.press.is_none()).then(|| {
+            use crate::widgets::kit;
+            div()
+                .absolute()
+                .bottom(px(24.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    kit::button(
+                        &t,
+                        "without-screenshot",
+                        "File without screenshot",
+                        kit::Kind::Plain,
+                    )
+                    .bg(t.bg)
+                    .debug_selector(|| "without-screenshot".into())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|layer, _, window, cx| {
+                        layer.picture = None;
+                        layer.windows.clear();
+                        if let Some(focus) = &layer.report_focus {
+                            window.focus(focus, cx);
+                        }
+                        cx.emit(PinLayerEvent::WithoutScreenshot);
+                        cx.notify();
+                    })),
+                )
+        });
+        let hint = unmarked.then(|| {
             div()
                 .debug_selector(|| "pin-hint".into())
                 .absolute()
@@ -707,37 +753,50 @@ impl Render for PinLayer {
             .report
             .clone()
             .filter(|_| !self.leaving)
-            .zip(self.report_at(screen))
-            .map(|(view, at)| {
-                let measured = self.report_size.clone();
-                crate::widgets::kit::panel(&t)
-                    .debug_selector(|| "pin-report".into())
-                    .absolute()
-                    .left(at.x)
-                    .top(at.y)
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .flex()
-                    .items_start()
-                    .child(div().min_w_0().child(view))
-                    .child(
-                        crate::widgets::kit::close(&t, "pin-close", Some("Esc"))
-                            .m(px(size::POPUP_GAP))
-                            .on_click(cx.listener(|layer, _, window, cx| layer.leave(window, cx))),
-                    )
-                    .child(
-                        canvas(
-                            move |bounds, window, _| {
-                                if measured.get() != Some(bounds.size) {
-                                    measured.set(Some(bounds.size));
-                                    window.refresh();
-                                }
-                            },
-                            |_, _, _, _| {},
-                        )
+            .and_then(|view| {
+                let layout = if self.picture.is_none() {
+                    div()
                         .absolute()
-                        .inset_0(),
-                    )
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                } else {
+                    let at = self.report_at(screen)?;
+                    div().absolute().left(at.x).top(at.y)
+                };
+                let measured = self.report_size.clone();
+                Some(
+                    layout.child(
+                        crate::widgets::kit::panel(&t)
+                            .debug_selector(|| "pin-report".into())
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .flex()
+                            .items_start()
+                            .child(div().min_w_0().child(view))
+                            .child(
+                                crate::widgets::kit::close(&t, "pin-close", Some("Esc"))
+                                    .m(px(size::POPUP_GAP))
+                                    .on_click(
+                                        cx.listener(|layer, _, window, cx| layer.leave(window, cx)),
+                                    ),
+                            )
+                            .child(
+                                canvas(
+                                    move |bounds, window, _| {
+                                        if measured.get() != Some(bounds.size) {
+                                            measured.set(Some(bounds.size));
+                                            window.refresh();
+                                        }
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    ),
+                )
             });
         div()
             .id("pin-layer")
@@ -746,7 +805,11 @@ impl Render for PinLayer {
             .track_focus(&self.focus)
             .size_full()
             .relative()
-            .cursor_crosshair()
+            .bg(t.bg)
+            .when(self.picture.is_some(), |d| {
+                d.cursor_crosshair()
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
+            })
             .font_family(crate::theme::FAMILY)
             .on_key_down(cx.listener(|layer, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" {
@@ -754,14 +817,13 @@ impl Render for PinLayer {
                     layer.leave(window, cx);
                 }
             }))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
-            .child(
-                img(self.picture.clone())
+            .children(self.picture.clone().map(|picture| {
+                img(picture)
                     .absolute()
                     .inset_0()
                     .size_full()
-                    .object_fit(ObjectFit::Fill),
-            )
+                    .object_fit(ObjectFit::Fill)
+            }))
             .child(
                 div()
                     .absolute()
@@ -771,6 +833,7 @@ impl Render for PinLayer {
             )
             .children(outline)
             .children(hint)
+            .children(without)
             .children(area)
             .children(pins)
             .children(report)

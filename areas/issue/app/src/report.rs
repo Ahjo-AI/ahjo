@@ -766,7 +766,15 @@ impl Render for Report {
                                     }
                                 })),
                         )
-                        .child(kit::note(&t, "Enter files", None)),
+                        .child(kit::note(
+                            &t,
+                            if self.evidence.is_none() {
+                                "Text only · Enter files"
+                            } else {
+                                "Enter files"
+                            },
+                            None,
+                        )),
                 )
                 .children(projects)
                 .when_some(self.error.clone(), |d, error| {
@@ -870,6 +878,10 @@ impl Issue {
                             match event {
                                 PinLayerEvent::Left => report.layer = None,
                                 PinLayerEvent::Marked => report.guess(cx),
+                                PinLayerEvent::WithoutScreenshot => {
+                                    report.evidence = None;
+                                    report.guess(cx);
+                                }
                             }
                             cx.notify();
                         });

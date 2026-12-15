@@ -358,6 +358,29 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
         text.contains("Pin 1: the spot at 120,200, on Korpi - Google Chrome (chrome.exe)"),
         "the report names the window under the pin:\n{text}"
     );
+    gone(cx);
+
+    // Text only: no pin, window metadata, screenshot or terminal history.
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    let mut plain = layer(cx);
+    let button = plain.debug_bounds("without-screenshot").unwrap().center();
+    plain.simulate_click(button, gpui::Modifiers::none());
+    until(&mut plain, "text report", |cx| {
+        cx.debug_bounds("report-goes").is_some()
+    });
+    assert!(plain.debug_bounds("pin-0").is_none());
+    to_project(&mut plain);
+    file_report(cx, &mut plain, &shell, "Just my words");
+    let text = filed(&running.store, 4);
+    let path = std::path::Path::new(text.trim().strip_prefix("Report: ").unwrap());
+    let facts = std::fs::read_to_string(path.join("report.json")).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&facts).unwrap();
+    assert_eq!(report["text"], "Just my words");
+    assert_eq!(report["evidence"], "");
+    assert_eq!(report["pins"], serde_json::json!([]));
+    assert!(!path.join("screen.png").exists());
+    assert!(!path.join("pin-1.png").exists());
+    gone(cx);
 }
 
 /// A monitor with one window on it, as a platform's capture would give.
