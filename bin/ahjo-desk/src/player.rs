@@ -40,6 +40,8 @@ pub struct Player {
     want: mpsc::Sender<Want>,
     /// The clip's sound, where it has one and the Desk a speaker.
     pub sound: Option<Box<dyn Sound>>,
+    /// Why a clip with sound plays without it, to say beside the frames.
+    pub silent: Option<String>,
 }
 
 impl Player {
@@ -67,6 +69,7 @@ impl Player {
             shown,
             want,
             sound: None,
+            silent: None,
         };
         let _ = player.want.send(Want::Seek(0));
         (player, outs)

@@ -5,7 +5,8 @@
 //! stepping and scrubbing are silent.
 //!
 //! The speaker is Windows' (WASAPI, through cpal). Elsewhere there is none
-//! and the clip plays silent, on the frame clock.
+//! and the clip plays silent, on the frame clock. Where there is one, a clip
+//! whose sound does not play says why ([`hear`]).
 
 use ahjo_app_kit::Error;
 use std::io::Cursor;
@@ -86,26 +87,47 @@ pub fn decode(bytes: Vec<u8>) -> Result<Option<Pcm>, Error> {
         }
     }
     if pcm.rate == 0 || pcm.channels == 0 || pcm.samples.is_empty() {
-        return Ok(None);
+        return Err(Error::new("sound_unreadable", "none of its sound decoded"));
     }
     Ok(Some(pcm))
 }
 
+/// Whether the Desk plays sound here.
+pub const SPEAKS: bool = cfg!(windows);
+
+/// What a clip plays its sound with, from its decoded sound and the
+/// speaker: the sound, or, where the Desk plays sound and the clip has a
+/// track that will not play, why it plays without. A clip with no sound
+/// track is silent and says nothing.
+pub fn hear(
+    decoded: Result<Option<Pcm>, Error>,
+    speaks: bool,
+    speaker: impl FnOnce(Pcm) -> Result<Box<dyn Sound>, String>,
+) -> (Option<Box<dyn Sound>>, Option<String>) {
+    if !speaks {
+        return (None, None);
+    }
+    let why = match decoded {
+        Ok(None) => return (None, None),
+        Ok(Some(pcm)) => match speaker(pcm) {
+            Ok(s) => return (Some(s), None),
+            Err(why) => why,
+        },
+        Err(e) => e.message,
+    };
+    log::warn!("the clip plays without sound: {why}");
+    (None, Some(why))
+}
+
 /// The system's speaker for `pcm`, where the Desk has one.
 #[cfg(windows)]
-pub fn speaker(pcm: Pcm) -> Option<Box<dyn Sound>> {
-    match windows::Speaker::open(pcm) {
-        Ok(s) => Some(Box::new(s)),
-        Err(e) => {
-            log::warn!("the clip plays silent: {e}");
-            None
-        }
-    }
+pub fn speaker(pcm: Pcm) -> Result<Box<dyn Sound>, String> {
+    Ok(Box::new(windows::Speaker::open(pcm)?))
 }
 
 #[cfg(not(windows))]
-pub fn speaker(_: Pcm) -> Option<Box<dyn Sound>> {
-    None
+pub fn speaker(_: Pcm) -> Result<Box<dyn Sound>, String> {
+    Err("this Desk plays no sound".into())
 }
 
 #[cfg(windows)]
@@ -278,5 +300,26 @@ mod tests {
     #[test]
     fn a_clip_without_sound_has_none() {
         assert!(decode(RAMP.to_vec()).unwrap().is_none());
+        let (sound, why) = hear(decode(RAMP.to_vec()), true, |_| panic!("no speaker"));
+        assert!(sound.is_none() && why.is_none());
+    }
+
+    /// The tone's track in MP3, which the Desk does not decode.
+    const MP3: &[u8] = include_bytes!("../tests/fixtures/tone-mp3.mp4");
+
+    #[test]
+    fn a_sound_that_does_not_decode_reaches_the_player_as_its_reason() {
+        let (sound, why) = hear(decode(MP3.to_vec()), true, |_| panic!("no speaker"));
+        assert!(sound.is_none());
+        let why = why.expect("a reason");
+        assert!(why.starts_with("its sound does not read: "), "{why}");
+        // And a speaker that does not open says so in its words.
+        let (_, why) = hear(decode(TONE.to_vec()), true, |_| {
+            Err("there is no speaker".into())
+        });
+        assert_eq!(why.as_deref(), Some("there is no speaker"));
+        // Where the Desk plays no sound, nothing is said.
+        let (_, why) = hear(decode(MP3.to_vec()), false, |_| panic!("no speaker"));
+        assert_eq!(why, None);
     }
 }

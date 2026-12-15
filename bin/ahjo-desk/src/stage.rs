@@ -1580,6 +1580,7 @@ impl DeskApp {
             p.clip.fps
         );
         let playing = p.playing;
+        let silent = p.silent.clone();
         let (accent, divider) = (t.accent, t.divider);
         let ticks = ticks.into_iter().map(|(f, c, on)| {
             div()
@@ -1696,6 +1697,19 @@ impl DeskApp {
                     .text_color(t.text2)
                     .child(words),
             )
+            .children(silent.map(|why| {
+                let said = format!("plays without sound: {why}");
+                div()
+                    .id("silent")
+                    .debug_selector(|| "silent".into())
+                    .flex_shrink(2.)
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(META))
+                    .text_color(t.error)
+                    .tooltip(kit::tip(said.clone()))
+                    .child(said)
+            }))
             .into_any_element()
     }
 
