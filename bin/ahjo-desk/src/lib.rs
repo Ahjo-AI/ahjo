@@ -22,6 +22,7 @@ pub mod paper;
 pub mod player;
 pub mod settings;
 pub mod sheet;
+pub mod sound;
 pub mod stage;
 pub mod tokens;
 pub mod video;

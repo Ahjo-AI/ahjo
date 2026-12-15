@@ -27,10 +27,16 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time"
 # decoder is built from its C++ source by the build (`cc`).
 openh264 = "0.9"
 mp4 = "0.14"
+# A clip's sound: its AAC track decoded in the app (pure Rust), played on
+# Windows through WASAPI (cpal); elsewhere the clip plays silent.
+symphonia = { version = "0.6", default-features = false, features = ["aac", "isomp4"] }
 time = { version = "0.3", features = ["parsing", "formatting"] }
 image = { version = "0.25", default-features = false }
 async-channel = "2"
 log = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+cpal = "0.18"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["x11"] }

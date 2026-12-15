@@ -1,8 +1,10 @@
 //! A clip on the stage: a decoding thread of its own and the frames it has
 //! decoded, kept near the one shown so stepping and scrubbing answer at
 //! once. The UI owns the frames (it alone may free them from the GPU);
-//! the thread only decodes what it is asked for.
+//! the thread only decodes what it is asked for. While it plays with
+//! sound, the sound is the clock ([`Sound::at`]).
 
+use crate::sound::Sound;
 use crate::tokens;
 use crate::video::{Clip, Decoding};
 use gpui::RenderImage;
@@ -36,6 +38,8 @@ pub struct Player {
     pub failed: Option<String>,
     shown: Arc<AtomicUsize>,
     want: mpsc::Sender<Want>,
+    /// The clip's sound, where it has one and the Desk a speaker.
+    pub sound: Option<Box<dyn Sound>>,
 }
 
 impl Player {
@@ -62,6 +66,7 @@ impl Player {
             failed,
             shown,
             want,
+            sound: None,
         };
         let _ = player.want.send(Want::Seek(0));
         (player, outs)
@@ -125,6 +130,9 @@ impl Player {
     /// Shows `frame`, paused.
     pub fn seek(&mut self, frame: usize) {
         self.playing = false;
+        if let Some(s) = &self.sound {
+            s.pause();
+        }
         self.at = frame.min(self.frames().saturating_sub(1));
         self.shown.store(self.at, Ordering::Relaxed);
         if !self.has(self.at) {
@@ -144,18 +152,29 @@ impl Player {
         self.playing = true;
         self.shown.store(self.at, Ordering::Relaxed);
         let _ = self.want.send(Want::Play(self.at));
+        if let Some(s) = &self.sound {
+            s.play(self.seconds(self.at));
+        }
     }
 
     pub fn pause(&mut self) {
         self.playing = false;
+        if let Some(s) = &self.sound {
+            s.pause();
+        }
         let _ = self.want.send(Want::Seek(self.at));
     }
 
-    /// A tick of the clock while playing: the next frame if it is here.
-    /// At the end the clip starts again.
+    /// A tick of the clock while playing. With sound, the frame of the
+    /// sound's moment, or the latest decoded before it while decoding is
+    /// behind; without, the next frame if it is here. At the end the clip
+    /// starts again.
     pub fn tick(&mut self) {
         if !self.playing {
             return;
+        }
+        if let Some(now) = self.sound.as_ref().and_then(|s| s.at()) {
+            return self.follow(now);
         }
         let next = self.at + 1;
         if next >= self.frames() {
@@ -165,6 +184,29 @@ impl Player {
         } else if self.has(next) {
             self.at = next;
             self.shown.store(next, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Player {
+    fn follow(&mut self, now: f64) {
+        let due = (now.max(0.) * self.clip.fps) as usize;
+        if due >= self.frames() {
+            self.at = 0;
+            self.shown.store(0, Ordering::Relaxed);
+            let _ = self.want.send(Want::Play(0));
+            if let Some(s) = &self.sound {
+                s.play(0.);
+            }
+            return;
+        }
+        if let Some((&f, _)) = self.frames.range(self.at..=due).next_back() {
+            self.at = f;
+        }
+        self.shown.store(due, Ordering::Relaxed);
+        // A second behind, decoding skips to the sound's moment.
+        if self.at + (self.clip.fps.ceil() as usize).max(1) < due {
+            let _ = self.want.send(Want::Play(due));
         }
     }
 }
@@ -254,4 +296,96 @@ fn picture(w: u32, h: u32, bgra: Vec<u8>) -> Arc<RenderImage> {
     let buffer = image::RgbaImage::from_raw(w, h, bgra)
         .unwrap_or_else(|| image::RgbaImage::new(w.max(1), h.max(1)));
     Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    const RAMP: &[u8] = include_bytes!("../tests/fixtures/ramp.mp4");
+
+    /// A sound without a device: its clock is set by the test, and it
+    /// records what it was told.
+    #[derive(Clone, Default)]
+    struct Fake(Arc<Mutex<(Option<f64>, Vec<String>)>>);
+
+    impl Fake {
+        fn set(&self, at: f64) {
+            self.0.lock().unwrap().0 = Some(at);
+        }
+        fn told(&self) -> Vec<String> {
+            std::mem::take(&mut self.0.lock().unwrap().1)
+        }
+    }
+
+    impl Sound for Fake {
+        fn play(&self, from: f64) {
+            let mut me = self.0.lock().unwrap();
+            me.0 = Some(from);
+            me.1.push(format!("play {from}"));
+        }
+        fn pause(&self) {
+            self.0.lock().unwrap().1.push("pause".into());
+        }
+        fn at(&self) -> Option<f64> {
+            self.0.lock().unwrap().0
+        }
+    }
+
+    fn player(decoded: impl IntoIterator<Item = usize>) -> (Player, Fake) {
+        let clip = Arc::new(Clip::open(RAMP).unwrap());
+        let (mut p, _frames) = Player::start(clip);
+        for i in decoded {
+            let _ = p.keep(i, picture(1, 1, vec![0; 4]));
+        }
+        let fake = Fake::default();
+        p.sound = Some(Box::new(fake.clone()));
+        (p, fake)
+    }
+
+    #[test]
+    fn while_playing_the_picture_follows_the_sound() {
+        let (mut p, sound) = player(0..48);
+        let fps = p.clip.fps;
+        p.seek(10);
+        assert_eq!(sound.told(), ["pause"]);
+        p.play();
+        assert_eq!(sound.told(), [format!("play {}", 10. / fps)]);
+        // However often the frame clock ticks, the frame is the sound's.
+        sound.set(20.5 / fps);
+        p.tick();
+        p.tick();
+        assert_eq!(p.at, 20);
+        sound.set(30.2 / fps);
+        p.tick();
+        assert_eq!(p.at, 30);
+        // Past the end it starts again, sound and picture.
+        sound.set(48.0 / fps);
+        p.tick();
+        assert_eq!((p.at, sound.told()), (0, vec!["play 0".to_string()]));
+        p.pause();
+        assert_eq!(sound.told(), ["pause"]);
+    }
+
+    #[test]
+    fn a_frame_not_yet_decoded_shows_the_latest_before_it() {
+        let (mut p, sound) = player((0..=12).chain(40..48));
+        p.play();
+        sound.set(25.0 / p.clip.fps);
+        p.tick();
+        assert_eq!(p.at, 12);
+        // The decoder is told how far the sound has got.
+        assert_eq!(p.shown.load(Ordering::Relaxed), 25);
+    }
+
+    #[test]
+    fn without_a_clock_the_frames_step_one_a_tick() {
+        let (mut p, _) = player(0..48);
+        p.sound = None;
+        p.play();
+        p.tick();
+        p.tick();
+        assert_eq!(p.at, 2);
+    }
 }

@@ -1390,13 +1390,22 @@ impl DeskApp {
             };
             let opened = cx
                 .background_executor()
-                .spawn(async move { Clip::open(&bytes) })
+                .spawn(async move {
+                    let clip = Clip::open(&bytes)?;
+                    // A clip whose sound does not read still plays, silent.
+                    let pcm = crate::sound::decode(bytes)
+                        .inspect_err(|e| log::warn!("the clip plays silent: {}", e.message))
+                        .ok()
+                        .flatten();
+                    Ok::<_, Error>((clip, pcm))
+                })
                 .await;
-            let clip = match opened {
-                Ok(c) => Arc::new(c),
+            let (clip, pcm) = match opened {
+                Ok((c, pcm)) => (Arc::new(c), pcm),
                 Err(e) => return Self::clip_failed(&this, cx, &mkey, e),
             };
-            let (player, frames) = Player::start(clip);
+            let (mut player, frames) = Player::start(clip);
+            player.sound = pcm.and_then(crate::sound::speaker);
             let ok = this.update(cx, |app, cx| {
                 if app.clip_loading.as_deref() != Some(&mkey) {
                     return false;

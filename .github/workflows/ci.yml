@@ -64,3 +64,6 @@ jobs:
       # here. Its tests drive tmux and run on Linux.
       - run: cargo clippy -p ahjo -- -D warnings
       - run: cargo test -p ahjo-holder
+      # The Desk's Windows-only code (its speaker, through cpal) is compiled
+      # nowhere else.
+      - run: cargo clippy -p ahjo-app-desk --all-targets -- -D warnings
