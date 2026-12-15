@@ -44,7 +44,13 @@ pub trait Sound {
 
 /// The clip's first audio track, decoded; `None` when it has none.
 pub fn decode(bytes: Vec<u8>) -> Result<Option<Pcm>, Error> {
-    let bad = |e: Bad| Error::new("sound_unreadable", format!("its sound does not read: {e}"));
+    let bad = |e: Bad| match e {
+        Bad::Unsupported(_) => Error::new(
+            "sound_unsupported",
+            "its sound is of a kind the Desk does not play (it plays AAC)",
+        ),
+        e => Error::new("sound_unreadable", format!("its sound does not read: {e}")),
+    };
     let source = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     let mut format = symphonia::default::get_probe()
         .probe(
@@ -312,7 +318,10 @@ mod tests {
         let (sound, why) = hear(decode(MP3.to_vec()), true, |_| panic!("no speaker"));
         assert!(sound.is_none());
         let why = why.expect("a reason");
-        assert!(why.starts_with("its sound does not read: "), "{why}");
+        assert_eq!(
+            why,
+            "its sound is of a kind the Desk does not play (it plays AAC)"
+        );
         // And a speaker that does not open says so in its words.
         let (_, why) = hear(decode(TONE.to_vec()), true, |_| {
             Err("there is no speaker".into())
