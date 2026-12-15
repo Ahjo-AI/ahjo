@@ -189,6 +189,7 @@ impl Opener {
     /// Lets a waiting popup go, saying so (its `missed`): the thing will
     /// not be drawn for it, as when its page is hidden.
     pub fn cancel(&self, cx: &mut App) {
+        self.1.set(self.1.get() + 1);
         let left = self.0.borrow_mut().take();
         if let Some(w) = left {
             (w.missed)(cx);
@@ -233,6 +234,56 @@ impl<E: InteractiveElement + ParentElement> OpensPopup for E {}
 /// drag that starts on it opens nothing: a block on a week, a row that
 /// moves. As [`OpensPopup::on_popup`], the popup stands flush against it.
 pub trait OpensPopupOnClick: StatefulInteractiveElement + ParentElement + Sized {
+    /// Also open after a short hover. Keep `opener` across draws, and use
+    /// [`Popup::until_leave`] for the popup it opens.
+    fn on_popup_hover(
+        self,
+        opener: &Opener,
+        open: impl Fn(Spot, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let open = Rc::new(open);
+        let click = open.clone();
+        let opener = opener.clone();
+        let pressed = opener.clone();
+        self.child(opener.track())
+            .on_popup_click(move |spot, window, cx| {
+                pressed.cancel(cx);
+                click(spot, window, cx);
+            })
+            .on_hover(move |over, window, cx| {
+                opener.cancel(cx);
+                if !over {
+                    return;
+                }
+                let generation = opener.1.get();
+                let pending = opener.clone();
+                let open = open.clone();
+                window
+                    .spawn(cx, async move |cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(240))
+                            .await;
+                        let _ = cx.update(|_, cx| {
+                            if pending.1.get() == generation {
+                                pending.when_drawn(
+                                    cx,
+                                    move |spot, window, cx| {
+                                        if spot
+                                            .outlined()
+                                            .is_some_and(|b| b.contains(&window.mouse_position()))
+                                        {
+                                            open(spot, window, cx);
+                                        }
+                                    },
+                                    |_| {},
+                                );
+                            }
+                        });
+                    })
+                    .detach();
+            })
+    }
+
     fn on_popup_click(self, open: impl Fn(Spot, &mut Window, &mut App) + 'static) -> Self {
         let drawn = Rc::new(Cell::new(None::<(Bounds<Pixels>, u64)>));
         let keep = drawn.clone();
@@ -313,6 +364,7 @@ pub struct Popup {
     pub outside: Outside,
     pub dismiss: Option<Run>,
     may_close: Option<MayClose>,
+    leave: Option<Rc<Cell<bool>>>,
 }
 
 impl Popup {
@@ -335,7 +387,14 @@ impl Popup {
             outside: Outside::Close,
             dismiss: None,
             may_close: None,
+            leave: None,
         }
+    }
+
+    /// Also dismiss when the pointer leaves both the popup and its opener.
+    pub fn until_leave(mut self) -> Self {
+        self.leave = Some(Rc::default());
+        self
     }
 
     /// The keyboard is in `focus` while the popup is open.

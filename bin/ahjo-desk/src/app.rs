@@ -265,6 +265,8 @@ pub struct DeskApp {
     worn: Option<usize>,
     /// The window's popups, menus and layers, its status line and toasts.
     pub frame: Entity<AppFrame>,
+    /// Tracks the compact file count across redraws.
+    pub(crate) files_opener: ahjo_app_kit::popup::Opener,
     /// Its updates from the node it was installed from, if it was.
     pub updates: gpui::Entity<ahjo_app_kit::update::Updates>,
     /// The versions this build reaches, newest first: Settings' Version row
@@ -562,6 +564,7 @@ impl DeskApp {
             base: ahjo_app_kit::theme::theme(cx).clone(),
             worn: None,
             focus,
+            files_opener: Default::default(),
             frame,
             updates,
             versions,

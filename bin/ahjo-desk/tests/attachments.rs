@@ -38,3 +38,53 @@ fn a_file_dropped_on_the_stage_goes_with_the_answer(cx: &mut gpui::TestAppContex
     assert_eq!(posts[1].1["attachments"], serde_json::json!(["file-1"]));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn hover_files_cross_to_list_leave_escape_and_remove(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("hover-files");
+    let desk = FakeDesk::start(vec![picture_ask("AH7")]);
+    let (app, cx) = open(&desk, &dir, cx);
+    app.update(cx, |a, cx| {
+        a.open(Some((0, "AH7".into())), cx);
+        a.draft_mut()
+            .unwrap()
+            .attachments
+            .push("pasted-1.png".into());
+        cx.notify();
+    });
+    let button = centre(cx, "answer-files");
+    let away = centre(cx, "stage");
+    let pause = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(400));
+        cx.run_until_parked();
+    };
+    cx.simulate_mouse_move(button, None, gpui::Modifiers::none());
+    assert!(cx.debug_bounds("popup").is_none());
+    pause(cx);
+    let file = centre(cx, "remove-pasted-1.png");
+    cx.simulate_mouse_move(away, None, gpui::Modifiers::none());
+    cx.simulate_mouse_move(file, None, gpui::Modifiers::none());
+    pause(cx);
+    assert!(cx.debug_bounds("popup").is_some());
+    cx.simulate_mouse_move(away, None, gpui::Modifiers::none());
+    pause(cx);
+    assert!(cx.debug_bounds("popup").is_none());
+    click(cx, "answer-files");
+    assert!(cx.debug_bounds("popup").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("popup").is_none());
+    click(cx, "answer-files");
+    click(cx, "open-pasted-1.png");
+    assert!(
+        cx.opened_url()
+            .unwrap()
+            .ends_with("/attachment/AH7/pasted-1.png")
+    );
+    click(cx, "remove-pasted-1.png");
+    assert!(cx.debug_bounds("answer-files").is_none());
+    assert!(cx.debug_bounds("popup").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}

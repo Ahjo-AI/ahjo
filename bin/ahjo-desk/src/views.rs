@@ -1529,61 +1529,92 @@ impl DeskApp {
 }
 
 impl DeskApp {
-    /// The pictures he pasted into the answer he is writing: each small,
-    /// with a way to take it out, and those still on their way.
-    pub(crate) fn pasted_strip(
-        &mut self,
+    /// Files stay out of the writing area until he asks to see them.
+    pub fn files_button(
+        &self,
         t: &Theme,
-        ask: &Ask,
-        draft: &crate::answer::Draft,
+        count: usize,
         cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let ids = &draft.attachments;
-        if ids.is_empty() && self.uploading() == 0 {
-            return None;
-        }
-        let at = self.current.as_ref().map_or(0, |k| k.0);
-        let mut strip = div().flex().flex_wrap().items_center().gap(px(GAP_SMALL));
-        for id in ids {
-            let pic = self.pasted_thumb(t, at, &ask.id, id, draft.file_names.get(id), cx);
-            let gone = id.clone();
-            strip = strip.child(
+    ) -> Option<Stateful<Div>> {
+        let label = match (self.uploading(), count) {
+            (0, 0) => return None,
+            (0, 1) => "1 file".to_owned(),
+            (0, n) => format!("{n} files"),
+            _ => "Adding…".to_owned(),
+        };
+        let button = button(t, "files", label, Kind::Plain)
+            .h(px(tokens::SEND_H))
+            .debug_selector(|| "answer-files".into());
+        Some(button.when(count > 0, |b| {
+            b.on_popup_hover(
+                &self.files_opener,
+                popup::to_page(cx.weak_entity(), |app, spot, _, cx| {
+                    if !app.frame.read(cx).stack.is_empty() || app.draft().attachments.is_empty() {
+                        return;
+                    }
+                    let list = popup::drawn(&cx.entity(), |app, _, cx| app.file_list(cx), cx);
+                    app.frame.update(cx, |frame, cx| {
+                        frame.open_popup(
+                            "files",
+                            popup::Popup::beside(spot, list).until_leave(),
+                            cx,
+                        );
+                    });
+                }),
+            )
+        }))
+    }
+
+    fn file_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let draft = self.draft();
+        let (at, ask) = self.current.as_ref()?;
+        let t = theme(cx).clone();
+        let mut list = pane::scroll("answer-file-list")
+            .w(px(tokens::MENU_W))
+            .max_h(px(5. * tokens::SEND_H))
+            .p(px(GAP_SMALL));
+        for id in &draft.attachments {
+            let url = format!(
+                "{}{}",
+                self.desks[*at].place.url,
+                crate::desk::attachment_path(ask, id)
+            );
+            let name = draft.file_names.get(id).unwrap_or(id).clone();
+            let remove = id.clone();
+            let selector = format!("open-{id}");
+            list = list.child(
                 div()
-                    .id(SharedString::from(format!("pasted-{id}")))
-                    .relative()
-                    .child(pic)
+                    .flex()
+                    .items_center()
+                    .h(px(tokens::SEND_H))
                     .child(
-                        kit::cross(t, format!("unpaste-{id}"))
-                            .absolute()
-                            .top(px(-6.))
-                            .right(px(-6.))
-                            .size(px(18.))
-                            .rounded_full()
-                            .bg(t.raised)
-                            .border_1()
-                            .border_color(t.divider)
-                            .tooltip(kit::tip("Take it out of the answer"))
-                            .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
-                                app.unpaste(&gone, cx)
+                        button(
+                            &t,
+                            SharedString::from(format!("open-{id}")),
+                            name.clone(),
+                            Kind::Quiet,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .justify_start()
+                        .truncate()
+                        .debug_selector(move || selector.clone())
+                        .tooltip(kit::tip(name))
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                    )
+                    .child(
+                        kit::cross(&t, format!("remove-{id}"))
+                            .tooltip(kit::tip("Remove from answer"))
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.unpaste(&remove, cx);
+                                if app.draft().attachments.is_empty() {
+                                    frame::dismiss_top(&app.frame, window, cx);
+                                }
                             })),
                     ),
             );
         }
-        if self.uploading() > 0 {
-            strip = strip.child(
-                div()
-                    .h(px(tokens::PASTED_H))
-                    .px(px(GAP))
-                    .flex()
-                    .items_center()
-                    .rounded(px(tokens::RADIUS))
-                    .border_1()
-                    .border_color(t.divider)
-                    .text_color(t.dim)
-                    .child("Adding files…"),
-            );
-        }
-        Some(strip)
+        Some(list.into_any_element())
     }
 
     /// The pictures that went with a sent answer, at a size to recognise.

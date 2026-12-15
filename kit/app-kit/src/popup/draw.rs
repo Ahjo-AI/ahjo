@@ -67,6 +67,28 @@ pub(crate) fn draw(
             cover = cover.on_mouse_down(button, move |_, window, cx| ask(window, cx));
         }
     }
+    if let Some(away) = open.popup.leave.clone() {
+        let origin = open.popup.spot.outlined();
+        let ask = ask_close.clone();
+        cover = cover.on_mouse_move(move |e, window, cx| {
+            if origin.is_some_and(|b| b.contains(&e.position)) {
+                away.set(false);
+            } else if !away.replace(true) {
+                let ask = ask.clone();
+                let away = away.clone();
+                window
+                    .spawn(cx, async move |cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(220))
+                            .await;
+                        if away.get() {
+                            let _ = cx.update(|window, cx| ask(window, cx));
+                        }
+                    })
+                    .detach();
+            }
+        });
+    }
     deferred(
         cover.children(outline).child(
             super::beside(open.popup.spot, viewport).child(
@@ -78,6 +100,12 @@ pub(crate) fn draw(
                     .id(id.element("popup-frame"))
                     .debug_selector(|| "popup".into())
                     .occlude()
+                    .when_some(open.popup.leave.clone(), |d, away| {
+                        d.on_mouse_move(move |_, _, cx| {
+                            away.set(false);
+                            cx.stop_propagation();
+                        })
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .flex()

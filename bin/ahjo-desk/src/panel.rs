@@ -639,7 +639,7 @@ impl DeskApp {
         } else {
             vec![]
         };
-        let pasted = self.pasted_strip(t, ask, &draft, cx);
+        let files = self.files_button(t, draft.attachments.len(), cx);
         // On a grill whose words are on a question, the round's own words
         // wait here, a click away.
         let words: AnyElement = if elsewhere_q {
@@ -699,9 +699,9 @@ impl DeskApp {
             .pb(px(tokens::FOOT_PAD))
             .map(|d| {
                 if paper {
-                    d.children(good).children(again).child(send)
+                    d.children(good).children(again).children(files).child(send)
                 } else {
-                    d.child(send).children(done).children(good)
+                    d.child(send).children(files).children(done).children(good)
                 }
             })
             .children(rest);
@@ -732,7 +732,6 @@ impl DeskApp {
                     .bg(t.raised)
                     .relative()
                     .child(grown)
-                    .children(pasted.map(|p| p.px(px(tokens::CARD_PAD_X))))
                     .child(foot)
                     .child(grip),
             )
