@@ -432,6 +432,23 @@ pub(crate) fn refuse_user_gates(relay: &Relay) -> Result<(), Error> {
     Err(user_gate_error(&relay.slug, &gates))
 }
 
+/// A run carries the relay as it stood when it started, so editing the
+/// relay cannot let it go on: it says to abort the run and start again.
+pub(crate) fn refuse_resuming_user_gates(id: &str, relay: &Relay) -> Result<(), Error> {
+    let gates: Vec<_> = user_gates(relay).collect();
+    if gates.is_empty() {
+        return Ok(());
+    }
+    Err(Error::new(
+        "invalid_gate_kind",
+        format!(
+            "run {id} goes on with relay {:?} as it started, which puts the user on gate {}: nobody can put the user on a gate. Abort the run with ahjo run abort, make the gate a code check or a judge, and start a new run; if the user must decide, end the run with a Desk ask",
+            relay.slug,
+            gates.join(", ")
+        ),
+    ))
+}
+
 fn user_gates(relay: &Relay) -> impl Iterator<Item = &str> {
     relay
         .gates

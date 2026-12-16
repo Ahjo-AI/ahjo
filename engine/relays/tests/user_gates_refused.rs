@@ -235,6 +235,9 @@ fn a_blocked_run_an_older_node_started_does_not_resume_toward_a_user_gate() {
     // This node did not start it: an older one did, before nobody could
     // put the user on a gate.
     std::fs::remove_file(dir.0.join("runs").join(format!("{id}.old-node"))).unwrap();
+    let ledger =
+        || std::fs::read_to_string(dir.0.join("runs").join(format!("{id}.ndjson"))).unwrap();
+    let before = ledger();
     let refused = c
         .resume(
             &id,
@@ -250,7 +253,27 @@ fn a_blocked_run_an_older_node_started_does_not_resume_toward_a_user_gate() {
         "{}",
         refused.message
     );
+    assert!(
+        refused.message.contains("ahjo run abort"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(ledger(), before, "a refused resume writes nothing");
     let run = c.run(&id).unwrap();
     assert_eq!(run.status, "blocked");
     assert!(run.waiting_gates.is_empty());
+    // A restart is not a decision: it carries on what was going.
+    c.resume(
+        &id,
+        ResumeRequest {
+            actor: "ahjo:restart".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while c.run(&id).unwrap().waiting_gates.is_empty() {
+        assert!(std::time::Instant::now() < deadline, "{:?}", c.run(&id));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }

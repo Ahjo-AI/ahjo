@@ -83,7 +83,7 @@ impl Coordinator {
             .and_then(|v| v.as_str())
             .is_some_and(|step| !step.is_empty());
         if !single && request.actor != crate::run_recovery::RESTART && !self.run_made_by_old_node(id) {
-            crate::authoring::refuse_user_gates(&relay).map_err(io::Error::other)?;
+            crate::authoring::refuse_resuming_user_gates(id, &relay).map_err(io::Error::other)?;
         }
         let bindings: BindingsSnapshot = toml::from_str(&std::fs::read_to_string(
             runs.join(format!("{id}.bindings.toml")),
