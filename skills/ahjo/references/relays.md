@@ -69,7 +69,7 @@ Declare inputs and outputs on the relay's Input card. With no declarations the r
 
 ## Gates
 
-Set a code check, a judge or both. Use a judge to pick among results. Never put the user on a gate. A gate's ports are `in`, `pass`, `fail` and `judge`. A judge uses a staffed solo step in the gate's judge chain: wire `<gate-id>:judge` to the step's input and the step's output back to `<gate-id>:judge`; more steps between them make a longer chain. A code gate checks `output_contains` or `output_absent` version 1, or `exit_code` version 1 (`check_value` a whole number) after command steps only. Kinds execute in code, judge order and stop at failure. Wire `<gate-id>:in`, `<gate-id>:pass` and `<gate-id>:fail` to their respective ports. To send a step back on a reject, wire `<gate-id>:fail` into an input the step already has: the step runs again on the reason, its rejected work and its other inputs, and the steps before it do not run again. Do not give a step a separate input for the reject; it would wait on that input before its first run, and validation refuses it. Cap send-back loops with a Limit card. Wire several steps' outputs into one gate's `in` and the gate waits for each, then its judge picks one output: only that step's work reaches the run, and the others stay in `run show --attempts`. Such a gate takes a judge, not a code check. If the user must decide, end with a Desk ask. Read the answer and notes before continuing the work.
+Set a criterion and gate kinds in the relay file. A user-only gate is the default. A gate's ports are `in`, `pass`, `fail` and `judge`. A judge uses a staffed solo step in the gate's judge chain: wire `<gate-id>:judge` to the step's input and the step's output back to `<gate-id>:judge`; more steps between them make a longer chain. A code gate checks `output_contains` or `output_absent` version 1, or `exit_code` version 1 (`check_value` a whole number) after command steps only. Kinds execute in code, judge, user order and stop at failure. Wire `<gate-id>:in`, `<gate-id>:pass` and `<gate-id>:fail` to their respective ports. To send a step back on a reject, wire `<gate-id>:fail` into an input the step already has: the step runs again on the reason, its rejected work and its other inputs, and the steps before it do not run again. Do not give a step a separate input for the reject; it would wait on that input before its first run, and validation refuses it. Cap send-back loops with a Limit card. Wire several steps' outputs into one gate's `in` and the gate waits for each, then its judge or the user picks one output: only that step's work reaches the run, and the others stay in `run show --attempts`. Such a gate takes a judge or the user, not a code check.
 
 The runtime supplies each seat its output contract; a judge also returns a fenced verdict block containing `verdict` (`pass` or `fail`), `reason`, and `evidence`. Do not direct a seat by typing into its session. Use `ahjo run show <run-id> --evidence --seats` if a result fails to route.
 
@@ -77,7 +77,7 @@ A gate that accepts work should judge evidence the run made, not a seat's word f
 
 ## Limits
 
-Runs have no automatic limits. Add a Limit card targeting a step id or the Input card id for the whole relay. Set a cap in attempts, seconds or tokens. Exhaustion blocks by default. With `when_spent = "fail"` the run fails. With `when_spent = "best"` a suitable send-back gate selects among judged attempts. A grant needs the user's authority.
+Runs have no automatic limits. Add a Limit card targeting a step id or the Input card id for the whole relay. Set a cap in attempts, seconds or tokens. Exhaustion blocks by default. With `when_spent = "fail"` the run fails. With `when_spent = "best"` a suitable send-back gate selects among judged attempts. A user pick or a grant needs the user's authority.
 
 ## Run and watch
 
@@ -87,7 +87,7 @@ Drive with `ahjo run wait <run-id> --json`. The default `needs-you` returns when
 
 ## Decide
 
-If the user must decide, the run ends with a Desk ask. Read the answer and notes before deciding whether to start another run. A judge picks among results; use `ahjo run show <run-id> --attempts` before following its suggested `ahjo run pick` command with `--attempt` and `--seq` (and `--step` when several steps feed the gate). If the sequence is stale, read the run again.
+For a user gate, `ahjo run show <run-id>` includes the criterion, inputs and possible routes under the pending ask. Decide only with the user's authority. Follow the suggested `ahjo run approve` or `ahjo run reject` command with its current `--seq`. Add `--reason` to send the user's words onward. When a gate asks for a pick, view `ahjo run show <run-id> --attempts` and follow the suggested `ahjo run pick` with `--attempt` and `--seq` (and `--step` when several steps feed the gate). If the sequence is stale, read the run again. Wait again after the decision.
 
 ## Recover
 

@@ -58,13 +58,7 @@ pub(crate) fn apply(
     } else {
         kinds.retain(|k| *k != GateKind::Judge);
         if kinds.is_empty() {
-            return Err(Error::new(
-                "invalid_gate_kind",
-                format!(
-                    "relay {:?} would have a user gate after detaching its judge: use a code check or end the run with a Desk ask",
-                    relay.slug
-                ),
-            ));
+            kinds.push(GateKind::User);
         }
         if kinds == gate.kinds
             && !relay

@@ -69,9 +69,8 @@ and a gate that passes are steps towards that, not the same thing.
 
 A gate trusts what the run can show over what a seat says of its own work.
 Code checks what code can check, and a judge reads the rest against a short
-list. Taste and direction are the user's to decide. A relay never waits for a
-person. When the work needs a decision from the user, the run ends with a Desk
-ask. The owner reads the answer and decides whether to start another run.
+list. Taste and direction are the user's to decide; a relay rarely waits for
+them, and leaves them to what it ends with.
 
 `/srv/AGENTS.md` says where each kind of information belongs. A relay holds
 only how its work is composed. When a run serves an issue, the issue, not the
@@ -111,9 +110,9 @@ Swarm must cover these areas:
   looks like.
 - **Relays.** A relay lets one user get much more done. You define a
   graph of work for several agents, set up what it needs, start it, and come
-  back to the result. A relay never waits for a person. When the work needs a
-decision from the user, the run ends with a Desk ask. The owner reads the
-answer and decides whether to start another run.
+  back to the result. A relay rarely waits for a person. When the user is
+  needed, one relay ends with something for them to look at, and the next
+  relay starts from there.
 
 ## After that
 
