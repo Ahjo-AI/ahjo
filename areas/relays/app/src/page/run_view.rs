@@ -963,7 +963,7 @@ impl RelaysPage {
         Some(
             pane::act(t, SharedString::from(selector.clone()), "Session")
                 .debug_selector(move || selector.clone())
-                .tooltip(kit::tip(format!("Show {} in Terminal", seat.name)))
+                .tooltip(kit::tip(format!("Peek at {} here", seat.name)))
                 .on_click(move |_, _, cx| {
                     if let Err(error) = host.ask(
                         Ask::Reveal {
@@ -971,7 +971,8 @@ impl RelaysPage {
                             id: seat.session.clone(),
                             node: Some(NodeId(seat.node.clone())),
                             part: None,
-                            beside: false,
+                            // In Peek over this page (desk AH138).
+                            beside: true,
                         },
                         cx,
                     ) {

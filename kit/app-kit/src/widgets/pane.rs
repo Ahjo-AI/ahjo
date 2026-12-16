@@ -899,7 +899,7 @@ pub fn folding<T: Copy + 'static>(fold: &Fold<T>, acts: Vec<(T, Stateful<Div>)>)
 /// The page stays shown, with Send in the panel beside it.
 pub fn send(t: &Theme, id: impl Into<ElementId>, host: &Host, reference: String) -> Stateful<Div> {
     let host = host.clone();
-    act(t, id, "Send")
+    act(t, id, "Send to session")
         .tooltip(crate::widgets::kit::tip("Send it to a session"))
         .on_click(move |_, _, cx| {
             let ask = Ask::Send {

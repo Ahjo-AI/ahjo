@@ -265,9 +265,11 @@ fn work_column_and_terminal_links_open_cards_and_send(cx: &mut TestAppContext) {
         cx.debug_bounds(Box::leak(row.clone().into_boxed_str()))
             .is_some()
     });
-    click(cx, &row);
-    until(cx, "peek", |cx| cx.debug_bounds("peek-attach").is_some());
-    click(cx, "peek-attach");
+    ahjo_testkit::app::right_click(cx, &row);
+    ahjo_testkit::app::until(cx, "the session's menu", |cx| {
+        cx.debug_bounds("menu-label-Attach to window").is_some()
+    });
+    ahjo_testkit::app::click(cx, "menu-label-Attach to window");
     until(cx, "terminal", |cx| !shown(cx).trim().is_empty());
     // Both forms printed in the terminal resolve through the real Issue page.
     for (written, title) in [

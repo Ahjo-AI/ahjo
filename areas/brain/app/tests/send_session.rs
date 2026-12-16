@@ -88,9 +88,11 @@ fn brain_send_reaches_a_real_session(cx: &mut TestAppContext) {
     let row = format!("row-{}::alpha", running.id);
     let selector = Box::leak(row.clone().into_boxed_str());
     until(cx, "session", |cx| cx.debug_bounds(selector).is_some());
-    click(cx, &row);
-    until(cx, "attach", |cx| cx.debug_bounds("peek-attach").is_some());
-    click(cx, "peek-attach");
+    ahjo_testkit::app::right_click(cx, &row);
+    ahjo_testkit::app::until(cx, "the session's menu", |cx| {
+        cx.debug_bounds("menu-label-Attach to window").is_some()
+    });
+    ahjo_testkit::app::click(cx, "menu-label-Attach to window");
     until(cx, "session screen", |cx| !shown(cx).trim().is_empty());
     cx.simulate_keystrokes("ctrl-shift-b");
     until(cx, "the page among the arrivals", |cx| {

@@ -1164,7 +1164,7 @@ impl FilesPage {
         }
         if narrow < 3 || !self.is_panel {
             head = head.child(
-                pane::act(t, "files-send", "Send")
+                pane::act(t, "files-send", "Send to session")
                     .debug_selector(|| "files-send".into())
                     .tooltip(kit::tip(if text {
                         "Send it, or the lines selected, to a session"

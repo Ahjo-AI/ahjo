@@ -3467,14 +3467,15 @@ impl FilesPage {
         store::who::working_at(&self.live, &self.tree.node, path)
     }
 
-    /// Brings a session forward in the terminals.
+    /// Peeks at a session over this page.
     pub fn reveal_session(&self, s: &ahjo_terminals_contract::Session, cx: &mut Context<Self>) {
         let ask = Ask::Reveal {
             what: "session".into(),
             id: s.name.clone(),
             node: Some(NodeId(s.node.clone())),
             part: None,
-            beside: false,
+            // In Peek over this page (desk AH138).
+            beside: true,
         };
         if let Err(e) = self.host.ask(ask, cx) {
             self.fail(e.message, cx);

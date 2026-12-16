@@ -25,7 +25,8 @@ pub enum Ask {
     /// Show a thing where it lives: `what` names its kind (a path, an item,
     /// a run, a document), `id` which one, on `node` if one is named, at
     /// `part` of it if one is (a run's step, a file's line); `beside` the
-    /// page that asked, or as the answering page.
+    /// page that asked (a session: in Peek over it), or as the answering
+    /// page.
     Reveal {
         what: String,
         id: String,
@@ -35,7 +36,8 @@ pub enum Ask {
     },
     /// Start a session on `node` in the `folder` checked out there, named
     /// `name` or the next free name after it. The answering page launches
-    /// it with its own harness and settings and says how it went.
+    /// it with its own harness and settings and says how it went; asked
+    /// from another page, it shows the session over that page.
     Launch {
         node: NodeId,
         folder: String,
@@ -74,13 +76,16 @@ impl Ask {
         }
     }
 
-    /// Whether it is answered in the panel beside the page that asked
-    /// ([`crate::Host::show_panel`]), leaving that page shown. Send always
-    /// is: one writes to a session while reading what one sends.
+    /// Whether it is answered beside the page that asked, leaving that
+    /// page shown: in the panel ([`crate::Host::show_panel`]) or over the
+    /// page (a session in Peek). Send always is: one writes to a session
+    /// while reading what one sends. So is Launch: the page that asked
+    /// stays shown, so the user stays at their work.
     pub fn beside(&self) -> bool {
         matches!(
             self,
             Ask::Send { .. }
+                | Ask::Launch { .. }
                 | Ask::OpenPath { beside: true, .. }
                 | Ask::Reveal { beside: true, .. }
         )
@@ -128,6 +133,16 @@ mod tests {
         assert!(!launch.answered_by(&Answers::Send));
         assert!(!send.answered_by(&Answers::Launch));
         assert_eq!(launch.describe(), "start a session in /srv/x");
+    }
+
+    #[test]
+    fn a_launch_is_answered_beside_the_page_that_asked() {
+        let launch = Ask::Launch {
+            node: NodeId("n".into()),
+            folder: "/srv/x".into(),
+            name: "x-1".into(),
+        };
+        assert!(launch.beside());
     }
 
     #[test]

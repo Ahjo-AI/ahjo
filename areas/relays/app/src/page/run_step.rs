@@ -373,7 +373,7 @@ impl RelaysPage {
                     let id = id.clone();
                     move || format!("run-seat-open-{id}")
                 })
-                .tooltip(kit::tip(format!("Show {} in Sessions", sat.name)))
+                .tooltip(kit::tip(format!("Peek at {} here", sat.name)))
                 .on_click(move |_, _, cx| {
                     if let Err(error) = host.ask(
                         Ask::Reveal {
@@ -381,7 +381,8 @@ impl RelaysPage {
                             id: session.session.clone(),
                             node: Some(NodeId(session.node.clone())),
                             part: None,
-                            beside: false,
+                            // In Peek over this page (desk AH138).
+                            beside: true,
                         },
                         cx,
                     ) {

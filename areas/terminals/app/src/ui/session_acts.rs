@@ -4,12 +4,11 @@
 //! `SessionPanel` and `tmux_mouse.go` are the spec.
 
 use super::launcher::notify_offered;
-use super::page::{Act, Terminals};
+use super::page::{Act, Lands, Terminals};
 use crate::store::selection::{Receipt, Sent};
 use crate::store::sessions::Key;
 use crate::store::{launch, session_copy};
 use ahjo_app_kit::menu::MenuRow;
-use ahjo_core::NodeId;
 use gpui::{Context, KeyDownEvent, Pixels, Point, Window};
 
 /// How a click on a rail row changes the pick: Ctrl (or Cmd) flips it,
@@ -99,9 +98,8 @@ impl Terminals {
         let hooks = launch.install_completion_hooks;
         match self.fleet.copy_on(&k.node, &s.id, hooks, launch.size) {
             Some(id) => {
-                let tab = self.settings.workspace.active;
                 self.report(&format!("Copying {} as {name}…", k.name), false, None);
-                self.track_launch(&k.node, id, launch, None, tab);
+                self.track_launch(&k.node, id, launch, Lands::Stays);
             }
             None => self.report(
                 &format!("Could not copy {}: its device is away", k.name),
@@ -114,7 +112,8 @@ impl Terminals {
     /// A quick shell (Ctrl+Shift+T, desk AH105): a shell with no form, in
     /// the focused session's folder on its node (else in the home folder
     /// here), named `shell` or the next free `shell-N`, beside the focused
-    /// window once it starts. Its tile's × takes it out like any other.
+    /// window once it starts, or in Peek when another page shows. Its
+    /// tile's × takes it out like any other.
     pub fn quick_shell(&mut self) {
         let focused = self
             .focused_key()
@@ -168,10 +167,15 @@ impl Terminals {
         };
         match self.fleet.launch_on(&node, launch.clone(), None) {
             Some(id) => {
-                let tab = self.settings.workspace.active;
                 self.report(&format!("Starting {name} in {folder}…"), false, None);
-                self.track_launch(&node, id, launch, None, tab);
-                self.place_when_started(&node, id);
+                // Beside the focused window here; from another page, in
+                // Peek where the user is.
+                let lands = if self.shown {
+                    Lands::Beside
+                } else {
+                    Lands::Peek { form: false }
+                };
+                self.track_launch(&node, id, launch, lands);
             }
             None => self.report(&format!("No shell: {node} is away"), true, None),
         }
@@ -179,7 +183,8 @@ impl Terminals {
 
     /// Starts a session another page asked for (`Ask::Launch`): on `node`,
     /// in `folder`, as `name` or the next free name in its family, with the
-    /// harness last launched (else the node's first) and its kept flags.
+    /// harness last launched (else the node's first) and its kept flags;
+    /// once started it opens in Peek over the page that asked.
     pub fn launch_asked(&mut self, node: &str, folder: &str, name: &str) {
         let Some(c) = self.fleet.get(node) else {
             let why = match self.where_is(node) {
@@ -231,9 +236,14 @@ impl Terminals {
         };
         match self.fleet.launch_on(node, launch.clone(), None) {
             Some(id) => {
-                let tab = self.settings.workspace.active;
                 self.report(&format!("Starting {name} in {folder}…"), false, None);
-                self.track_launch(node, id, launch, None, tab);
+                // Started from another page, it opens in Peek there.
+                let lands = if self.shown {
+                    Lands::Stays
+                } else {
+                    Lands::Peek { form: false }
+                };
+                self.track_launch(node, id, launch, lands);
             }
             None => self.report(
                 &format!("Could not start {name}: its device is away"),
@@ -325,9 +335,9 @@ impl Terminals {
         vec![acts.row(format!("Kill {what}"), Act::KillPicked).danger()]
     }
 
-    /// A click on a rail row: the pick changes, and a plain click peeks,
-    /// or closes Peek on the session it showed (the click's `down` closed
-    /// it).
+    /// A click on a rail row, on any page: the pick changes, and a plain
+    /// click peeks over the page shown, or closes Peek on the session it
+    /// showed (the click's `down` closed it).
     pub fn rail_click(
         &mut self,
         k: &Key,
@@ -341,15 +351,8 @@ impl Terminals {
             .peek_left
             .take()
             .is_some_and(|(left, at)| left == *k && Some(at) == down);
-        // From another page a click goes to the session here, as a reveal
-        // of it does.
-        if !self.shown {
-            if let Some(id) = self.fleet.session(k).map(|s| s.id.clone()) {
-                self.host.show(cx);
-                self.reveal_session(&id, Some(NodeId(k.node.clone())), None, window, cx);
-            }
-            return;
-        }
+        // On every page a click peeks where the user is: Swarm stays on
+        // the page they were working on (desk AH138).
         match gesture {
             Gesture::Plain => {
                 self.pick.plain(&key);

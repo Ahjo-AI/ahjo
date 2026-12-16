@@ -223,10 +223,13 @@ before it is sent.
   every session. Arrange sessions the way the user likes, and keep that
   arrangement. A session the user kills in Swarm leaves every window with
   it; one that ends on its own stays in its window as ended, so the user
-  sees that it ended. Ctrl+Shift+T opens a shell, with no form, beside the
-  focused window in its session's folder, for running a command; while
+  sees that it ended. On this page Ctrl+Shift+T opens a shell, with no
+  form, beside the focused window in its session's folder, for running a command; while
   Files shows, the key reopens its closed tab, as a page's own keys win
-  while it shows.
+  while it shows. From any other page the user stays where they are: a
+  session clicked in the Sessions list or opened from a page's button shows
+  in Peek over that page, and New, Ctrl+Shift+N and Ctrl+Shift+T open the
+  start form or the shell there, the session started opening in Peek.
 - **Files**: read and change what agents wrote, beside the session that wrote
   it. Editing works at least as well as in a good editor.
 - **Harness**: what shapes an agent started in a folder: its instructions and

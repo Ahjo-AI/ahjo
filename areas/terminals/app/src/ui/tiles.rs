@@ -929,7 +929,8 @@ impl Terminals {
 
     /// A window's head: its device's passport, a tag for each session bound
     /// to it (and one for a new session being started), + to start one,
-    /// then Send for the session on screen and × to close the window. A
+    /// then Send to session for the session on screen (Send in a narrow
+    /// window) and × to close the window. A
     /// double click maximizes the window; a right click opens the menu of
     /// the session on screen, or the window's.
     fn tile_head(
@@ -974,9 +975,13 @@ impl Terminals {
             .pb(px(3.));
         if let Some(b) = shown.as_ref().filter(|_| live) {
             let send_key = b.key.clone();
+            let wide =
+                (self.geo.borrow()[i].body).is_none_or(|b| b.size.width >= px(size::SEND_WORDS));
+            let label = if wide { "Send to session" } else { "Send" };
             ends = ends.child(
-                kit::button(t, ("send", i), "Send", Kind::Quiet)
+                kit::button(t, ("send", i), label, Kind::Quiet)
                     .debug_selector(move || format!("window-send-{i}"))
+                    .when(!wide, |b| b.tooltip(kit::tip("Send to session")))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |s, _, window, cx| {
                         s.open_send(send_key.clone(), window, cx);
@@ -1262,7 +1267,7 @@ impl Terminals {
         let live = self.fleet.session(key).is_some();
         if live {
             items.push(
-                acts.row("Send…", Act::Send(key.clone()))
+                acts.row("Send to session…", Act::Send(key.clone()))
                     .chord("Ctrl+Shift+Enter"),
             );
             items.push(acts.row("Peek", Act::Peek(key.clone())));
@@ -1301,7 +1306,7 @@ impl Terminals {
     pub fn tile_menu(&self, i: usize, key: &Key, pane: u32) -> Vec<MenuRow> {
         let acts = self.acts();
         let mut items = vec![
-            acts.row("Send…", Act::Send(key.clone()))
+            acts.row("Send to session…", Act::Send(key.clone()))
                 .chord("Ctrl+Shift+Enter"),
             acts.row("Peek", Act::Peek(key.clone())),
             acts.row("Scroll back", Act::History(i)),

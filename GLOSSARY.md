@@ -165,7 +165,8 @@ Peek or a rename, and closes with Escape.
 _Avoid_: overlay
 
 **Peek**:
-A session's terminal laid over the page, usable as in its own window.
+A session's terminal laid over the page, usable as in its own window. A
+session started from another page opens there, after its start form.
 
 **Overview**:
 A layer showing every session as a card with its screen.

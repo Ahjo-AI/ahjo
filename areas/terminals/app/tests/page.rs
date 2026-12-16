@@ -390,17 +390,17 @@ fn open_pages_with_alpha<'a>(
     until(cx, "the Sessions page to show", |cx| {
         shell.read_with(cx, |s, _| s.shown_page()) == Some("sessions")
     });
-    // The rail lists alpha; a click peeks, and Attach puts it in a window.
+    // The rail lists alpha; its menu's Attach to window puts it in one.
     let row = format!("row-{}::alpha", running.node);
     let leaked: &'static str = Box::leak(row.clone().into_boxed_str());
     until(cx, "alpha in the rail", |cx| {
         cx.debug_bounds(leaked).is_some()
     });
-    click(cx, row);
-    until(cx, "the peek", |cx| {
-        cx.debug_bounds("peek-attach").is_some()
+    ahjo_testkit::app::right_click(cx, leaked);
+    ahjo_testkit::app::until(cx, "the session's menu", |cx| {
+        cx.debug_bounds("menu-label-Attach to window").is_some()
     });
-    click(cx, "peek-attach".into());
+    ahjo_testkit::app::click(cx, "menu-label-Attach to window");
     until(cx, "alpha's screen in the window", |cx| {
         !shown(cx).trim().is_empty()
     });
@@ -474,6 +474,101 @@ fn a_page_hands_a_reference_into_a_session_through_send(cx: &mut TestAppContext)
     until(cx, "the reference's output in the session", |cx| {
         shown(cx).contains("sent-42")
     });
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
+/// From another page, a session opens and starts where the user is
+/// (desk AH138): a click in the Sessions list, New's start form and the
+/// quick shell each open the session in Peek over that page, which stays
+/// shown, and the windows stay as they were.
+#[gpui::test]
+fn sessions_open_and_start_in_peek_over_another_page(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-peek-here") else {
+        return;
+    };
+    let (shell, cx, settings) = open_with_alpha(&running, "peek-here", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).expect("the page");
+    click(cx, "tab-toy".into());
+    until(cx, "the toy page to show", |cx| {
+        shell.read_with(cx, |s, _| s.shown_page()) == Some("toy")
+    });
+    let windows = page.read_with(cx, |p, _| p.settings.workspace.clone());
+    let on_toy = |cx: &mut VisualTestContext, what: &str| {
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.shown_page()),
+            Some("toy"),
+            "{what} left the page"
+        );
+        assert_eq!(
+            page.read_with(cx, |p, _| p.settings.workspace.clone()),
+            windows,
+            "{what} changed the windows"
+        );
+    };
+    let peeked = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, _| p.peek.as_ref().map(|k| k.key.name.clone()))
+    };
+
+    // A click in the Sessions list peeks; what is typed reaches the session.
+    click(cx, format!("row-{}::beta", running.node));
+    until(cx, "beta in Peek", |cx| {
+        peeked(cx).as_deref() == Some("beta") && cx.debug_bounds("peek-body").is_some()
+    });
+    on_toy(cx, "a click in the list");
+    cx.simulate_input("echo peeked-$((40+2))");
+    cx.simulate_keystrokes("enter");
+    until(cx, "beta to take what was typed", |_| {
+        tmux(&running, &["capture-pane", "-p", "-t", "beta"]).contains("peeked-42")
+    });
+    cx.simulate_keystrokes("shift-escape");
+    until(cx, "Peek closed", |cx| cx.debug_bounds("peek").is_none());
+
+    // New opens the start form over the page; the session it starts opens
+    // in Peek there.
+    click(cx, "rail-new".into());
+    let launch: &'static str = Box::leak(format!("launch-{}", MAX_WINDOWS + 1).into_boxed_str());
+    until(cx, "the start form", |cx| {
+        cx.debug_bounds("start-form").is_some() && cx.debug_bounds(launch).is_some()
+    });
+    on_toy(cx, "New");
+    // The keyboard is in the form: Enter starts the session.
+    let form = page.read_with(cx, |p, _| p.launchers[MAX_WINDOWS + 1].clone());
+    assert!(
+        cx.update(|window, cx| form.read(cx).holds_keyboard(window, cx)),
+        "the start form has the keyboard"
+    );
+    cx.simulate_keystrokes("enter");
+    until(cx, "the started session in Peek", |cx| {
+        cx.debug_bounds("start-form").is_none()
+            && peeked(cx).is_some_and(|n| n != "beta")
+            && cx.debug_bounds("peek-body").is_some()
+    });
+    on_toy(cx, "starting from the form");
+    cx.simulate_keystrokes("shift-escape");
+    until(cx, "Peek closed", |cx| cx.debug_bounds("peek").is_none());
+
+    // The quick shell starts in Peek too.
+    cx.simulate_keystrokes("ctrl-shift-t");
+    until(cx, "the shell in Peek", |cx| {
+        peeked(cx).is_some_and(|n| n.starts_with("shell"))
+    });
+    on_toy(cx, "the quick shell");
+    cx.simulate_keystrokes("shift-escape");
+    until(cx, "Peek closed", |cx| cx.debug_bounds("peek").is_none());
+
+    // A session the page asks to start opens in Peek over it.
+    let toy = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy", &[]));
+    let folder = settings.parent().expect("its folder").to_string_lossy();
+    let ask = Ask::Launch {
+        node: NodeId(running.node.clone()),
+        folder: folder.to_string(),
+        name: "asked".into(),
+    };
+    cx.update(|_, cx| toy.ask(ask, cx)).expect("answered");
+    until(cx, "the asked session in Peek", |cx| {
+        peeked(cx).as_deref() == Some("asked")
+    });
+    on_toy(cx, "a page's Launch");
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 
@@ -2171,7 +2266,7 @@ fn reveal_session_shows_the_requested_session_and_pane(cx: &mut TestAppContext) 
         host.ask(
             Ask::Reveal {
                 what: "session".into(),
-                beside: false,
+                beside: true,
                 id: "beta".into(),
                 node: None,
                 part: None,
@@ -2180,17 +2275,22 @@ fn reveal_session_shows_the_requested_session_and_pane(cx: &mut TestAppContext) 
         )
     })
     .unwrap();
-    until(cx, "beta revealed without a pane", |cx| {
-        shell.read_with(cx, |s, _| s.shown_page()) == Some("sessions")
-            && page.read_with(cx, |p, _| {
-                p.settings.workspace.shown(0).is_some_and(|b| b.key == beta)
-            })
+    // From another page a session opens in Peek there, and the page stays
+    // (desk AH138); the windows are left as they were.
+    let windows = page.read_with(cx, |p, _| p.settings.workspace.clone());
+    until(cx, "beta peeked without a pane", |cx| {
+        page.read_with(cx, |p, _| p.peek.as_ref().is_some_and(|k| k.key == beta))
     });
+    assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("toy"));
+    assert_eq!(
+        page.read_with(cx, |p, _| p.settings.workspace.clone()),
+        windows
+    );
     cx.update(|_, cx| {
         host.ask(
             Ask::Reveal {
                 what: "session".into(),
-                beside: false,
+                beside: true,
                 id: "beta".into(),
                 node: None,
                 part: Some("1".into()),
@@ -2199,19 +2299,18 @@ fn reveal_session_shows_the_requested_session_and_pane(cx: &mut TestAppContext) 
         )
     })
     .unwrap();
-    until(cx, "beta on the Sessions page", |cx| {
-        shell.read_with(cx, |s, _| s.shown_page()) == Some("sessions")
-            && page.read_with(cx, |p, _| {
-                p.settings
-                    .workspace
-                    .shown(0)
-                    .is_some_and(|b| b.key == beta && b.pane == Some(1))
-            })
+    until(cx, "beta's pane 1 in Peek", |cx| {
+        page.read_with(cx, |p, _| {
+            p.peek
+                .as_ref()
+                .is_some_and(|k| k.key == beta && k.pane == Some(1))
+        })
     });
-    until(cx, "beta pane painted", |cx| {
-        page.read_with(cx, |p, _| p.window_text(0).is_some())
+    assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("toy"));
+    until(cx, "beta pane painted in Peek", |cx| {
+        cx.debug_bounds("peek-body").is_some()
     });
-    assert!(cx.update(|window, cx| page.read(cx).term_focus.is_focused(window)));
+    assert!(cx.update(|window, cx| page.read(cx).peek_focus.is_focused(window)));
     cx.simulate_input("echo revealed-pane-$((40+2))");
     cx.simulate_keystrokes("enter");
     until(cx, "typing reaches pane 1", |_| {
@@ -2225,8 +2324,14 @@ fn reveal_session_shows_the_requested_session_and_pane(cx: &mut TestAppContext) 
         .contains("revealed-pane-42")
     );
 
-    // A bound session in a hidden tile is restored there, not moved into
-    // the focused tile; an id and a %pane work as well as a name and number.
+    // On the Sessions page a reveal goes to the session's window: a bound
+    // session in a hidden tile is restored there, not moved into the
+    // focused tile; an id and a %pane work as well as a name and number.
+    cx.simulate_keystrokes("shift-escape");
+    click(cx, "tab-sessions-0".into());
+    until(cx, "the Sessions page", |cx| {
+        shell.read_with(cx, |s, _| s.shown_page()) == Some("sessions")
+    });
     cx.update(|_, cx| {
         page.update(cx, |p, cx| {
             p.settings.workspace.bind_in(0, 1, beta.clone(), Some(1));
@@ -2257,6 +2362,28 @@ fn reveal_session_shows_the_requested_session_and_pane(cx: &mut TestAppContext) 
                     .is_some_and(|b| b.key == beta && b.pane == Some(panes[1]))
         })
     });
+    // Asked beside the Sessions page (from a panel there), the session's
+    // window comes forward too, not Peek.
+    cx.update(|_, cx| {
+        host.ask(
+            Ask::Reveal {
+                what: "session".into(),
+                beside: true,
+                id: "alpha".into(),
+                node: None,
+                part: None,
+            },
+            cx,
+        )
+    })
+    .unwrap();
+    until(cx, "alpha's window forward", |cx| {
+        page.read_with(cx, |p, _| {
+            let ws = &p.settings.workspace;
+            ws.shown(ws.focus).is_some_and(|b| b.key.name == "alpha")
+        })
+    });
+    assert!(page.read_with(cx, |p, _| p.peek.is_none()), "no Peek here");
     let before = page.read_with(cx, |p, _| p.settings.workspace.clone());
     cx.update(|_, cx| {
         host.ask(
@@ -2683,17 +2810,17 @@ fn peek_keyboard_dismisses_and_restores_focus_after_a_chord(cx: &mut TestAppCont
     cx.simulate_input("beta");
     cx.simulate_keystrokes("enter");
     until(cx, "keyboard opens Peek", |cx| {
-        cx.debug_bounds("peek-attach").is_some()
+        cx.debug_bounds("peek-send").is_some()
     });
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(
-        cx.debug_bounds("peek-attach").is_some(),
+        cx.debug_bounds("peek-send").is_some(),
         "Escape is the session's in Peek"
     );
     cx.simulate_keystrokes("shift-escape");
     until(cx, "Shift+Escape closes Peek", |cx| {
-        cx.debug_bounds("peek-attach").is_none()
+        cx.debug_bounds("peek-send").is_none()
     });
     cx.simulate_input("echo peek-escape-restored");
     cx.simulate_keystrokes("enter");
@@ -2708,11 +2835,11 @@ fn peek_keyboard_dismisses_and_restores_focus_after_a_chord(cx: &mut TestAppCont
     cx.simulate_input("beta");
     cx.simulate_keystrokes("enter");
     until(cx, "keyboard opens Peek for its close control", |cx| {
-        cx.debug_bounds("peek-attach").is_some()
+        cx.debug_bounds("peek-send").is_some()
     });
     click(cx, "peek-close".into());
     until(cx, "its × closes Peek", |cx| {
-        cx.debug_bounds("peek-attach").is_none()
+        cx.debug_bounds("peek-send").is_none()
     });
     cx.simulate_input("echo peek-close-restored");
     cx.simulate_keystrokes("enter");
@@ -2725,7 +2852,7 @@ fn peek_keyboard_dismisses_and_restores_focus_after_a_chord(cx: &mut TestAppCont
     cx.simulate_input("beta");
     cx.simulate_keystrokes("enter");
     until(cx, "keyboard reopens Peek", |cx| {
-        cx.debug_bounds("peek-attach").is_some()
+        cx.debug_bounds("peek-send").is_some()
     });
     cx.simulate_keystrokes("ctrl-shift-enter");
     until(cx, "Ctrl+Shift+Enter opens Send over Peek", |cx| {
@@ -2733,7 +2860,7 @@ fn peek_keyboard_dismisses_and_restores_focus_after_a_chord(cx: &mut TestAppCont
     });
     cx.simulate_keystrokes("escape");
     until(cx, "Escape returns to Peek", |cx| {
-        cx.debug_bounds("send-drawer").is_none() && cx.debug_bounds("peek-attach").is_some()
+        cx.debug_bounds("send-drawer").is_none() && cx.debug_bounds("peek-send").is_some()
     });
     cx.simulate_keystrokes("ctrl-shift-m");
     until(cx, "Ctrl+Shift+M opens Overview over Peek", |cx| {
@@ -2741,11 +2868,11 @@ fn peek_keyboard_dismisses_and_restores_focus_after_a_chord(cx: &mut TestAppCont
     });
     cx.simulate_keystrokes("escape");
     until(cx, "Overview returns focus to Peek", |cx| {
-        cx.debug_bounds("overview-grid").is_none() && cx.debug_bounds("peek-attach").is_some()
+        cx.debug_bounds("overview-grid").is_none() && cx.debug_bounds("peek-send").is_some()
     });
     cx.simulate_keystrokes("shift-escape");
     until(cx, "Shift+Escape then closes Peek", |cx| {
-        cx.debug_bounds("peek-attach").is_none()
+        cx.debug_bounds("peek-send").is_none()
     });
     cx.simulate_input("echo peek-chord-restored");
     cx.simulate_keystrokes("enter");
@@ -4937,10 +5064,10 @@ fn send_goes_to_every_session_marked(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
-/// A tab rename open over Peek keeps what was typed when Attach in Peek
-/// closes both, as it would on blur (ahjo-dee); Esc still drops it.
+/// A tab rename open over Peek keeps what was typed when Send to session
+/// in Peek closes both, as it would on blur (ahjo-dee); Esc still drops it.
 #[gpui::test]
-fn a_tab_rename_over_peek_is_kept_when_peek_attaches(cx: &mut TestAppContext) {
+fn a_tab_rename_over_peek_is_kept_when_peek_closes_for_send(cx: &mut TestAppContext) {
     let Some(running) = start("terminals-rename-peek") else {
         return;
     };
@@ -4953,9 +5080,7 @@ fn a_tab_rename_over_peek_is_kept_when_peek_attaches(cx: &mut TestAppContext) {
     });
     let rename = |cx: &mut VisualTestContext, typed: &str| {
         click(cx, row.clone());
-        until(cx, "the peek", |cx| {
-            cx.debug_bounds("peek-attach").is_some()
-        });
+        until(cx, "the peek", |cx| cx.debug_bounds("peek-send").is_some());
         let act = page.read_with(cx, |p, _| {
             p.tab_menu(0)
                 .into_iter()
@@ -4977,16 +5102,16 @@ fn a_tab_rename_over_peek_is_kept_when_peek_attaches(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert_eq!(name(cx), None, "Esc keeps the old name");
-    click(cx, "peek-attach".into());
+    click(cx, "peek-send".into());
     until(cx, "peek closed", |cx| {
-        cx.debug_bounds("peek-attach").is_none()
+        cx.debug_bounds("peek-send").is_none()
     });
     assert_eq!(name(cx), None);
-    // Attach with the rename open over Peek keeps what was typed.
+    // Send to session with the rename open over Peek keeps what was typed.
     rename(cx, "Ops");
-    click(cx, "peek-attach".into());
+    click(cx, "peek-send".into());
     until(cx, "peek closed", |cx| {
-        cx.debug_bounds("peek-attach").is_none()
+        cx.debug_bounds("peek-send").is_none()
     });
     assert_eq!(name(cx).as_deref(), Some("Ops"), "the typed name is kept");
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
@@ -6030,7 +6155,7 @@ fn a_window_head_starts_splits_maximizes_and_closes(cx: &mut TestAppContext) {
 
     // A double-click on alpha's head fills the tab; another gives it back.
     let double = |cx: &mut VisualTestContext| {
-        let at = cx.debug_bounds("window-head-0").unwrap().right_center() - point(px(120.), px(0.));
+        let at = cx.debug_bounds("window-head-0").unwrap().right_center() - point(px(240.), px(0.));
         for click_count in [1, 2] {
             cx.simulate_event(gpui::MouseDownEvent {
                 button: gpui::MouseButton::Left,

@@ -197,15 +197,41 @@ pub struct Geo {
 /// A launch awaiting its node's answer, including the status it started with.
 pub struct PendingLaunch {
     launch: Launch,
-    window: Option<usize>,
-    tab: usize,
+    lands: Lands,
     status_revision: u64,
     /// A launcher's launch: its folder joins the recent ones once it
     /// started, so a folder that failed is not offered again.
     pub remember_folder: bool,
-    /// A quick shell's launch: once started it goes where Attach puts a
-    /// session, beside the focused window.
-    pub place: bool,
+}
+
+/// Where a session goes once its node says it started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lands {
+    /// Window `w` of tab `tab`, whose launcher asked for it.
+    Window { tab: usize, w: usize },
+    /// Where Attach puts a session, beside the focused window: a quick
+    /// shell started on this page.
+    Beside,
+    /// Peek, over whichever page shows: a start from another page, so the
+    /// user stays where they were (desk AH138). From the start form
+    /// (`form`), only while the form is still open; a quick shell's or one
+    /// another page asked for (`Ask::Launch`), unless the Sessions page
+    /// shows with one of its layers open.
+    Peek { form: bool },
+    /// Nowhere: a restart or copy keeps its windows, Send pastes into its
+    /// own, another page's ask only starts it.
+    Stays,
+}
+
+impl Lands {
+    /// The launcher that asked, which hears the answer.
+    fn launcher(self) -> Option<usize> {
+        match self {
+            Lands::Window { w, .. } => Some(w),
+            Lands::Peek { form: true } => Some(super::launcher::PEEK),
+            _ => None,
+        }
+    }
 }
 
 /// How many launched-in folders a node keeps.
@@ -411,8 +437,8 @@ impl Terminals {
         let name_edit = cx.new(|cx| InlineEdit::new("Name", window, cx));
         let view_name = field(cx, "Name");
         let weak = cx.weak_entity();
-        // One per window, and the Send drawer's last.
-        let launchers = (0..=super::launcher::SEND)
+        // One per window, then the Send drawer's and the start form's.
+        let launchers = (0..=super::launcher::PEEK)
             .map(|i| cx.new(|cx| Launcher::new(i, weak.clone(), host.clone(), window, cx)))
             .collect();
         let fleet = Remotes::default();
@@ -816,11 +842,9 @@ impl Terminals {
                 self.send_launched(node, id, session, cx);
                 let Some(PendingLaunch {
                     launch,
-                    window: window_index,
-                    tab,
+                    lands,
                     status_revision,
                     remember_folder,
-                    place,
                 }) = self.launches.remove(&(node.to_string(), id))
                 else {
                     return;
@@ -855,29 +879,20 @@ impl Terminals {
                             },
                         );
                         self.save(cx);
-                        if let Some(w) = window_index {
-                            // The user it launched as: the launcher's may
-                            // have changed while it waited.
-                            let key = Key {
-                                node: node.to_string(),
-                                user: launch.user.clone(),
-                                name: name.clone(),
-                            };
-                            self.settings.workspace.bind_in(tab, w, key, None);
-                            self.save(cx);
-                        } else if place {
-                            self.place(key.clone(), window, cx);
-                        }
+                        // The user it launched as: the launcher's may have
+                        // changed while it waited.
+                        let peeked = self.land_started(lands, key.clone(), window, cx);
+                        let peek = (!peeked && matches!(lands, Lands::Peek { .. }))
+                            .then(|| ("Peek".to_string(), Act::Peek(key)));
                         match started.warning {
                             Some(warning) => {
-                                self.report(&format!("Launched {name}, but {warning}"), true, None)
+                                self.report(&format!("Launched {name}, but {warning}"), true, peek)
                             }
                             None if self.status_revision == status_revision => {
-                                self.report(&format!("Launched {name}"), false, None)
+                                self.report(&format!("Launched {name}"), false, peek)
                             }
                             None => {}
                         }
-                        window.focus(&self.term_focus, cx);
                     }
                     Err(why) => {
                         let why = if why.is_empty() {
@@ -888,14 +903,19 @@ impl Terminals {
                         let why = format!("Could not launch {name}: {why}");
                         // A window's launcher says so on its problem line
                         // and keeps what was typed, to change and try again.
-                        match window_index.and_then(|w| self.launchers.get(w)) {
+                        // The start form says so only while it is open.
+                        let form = lands.launcher().filter(|_| {
+                            lands != (Lands::Peek { form: true })
+                                || self.is_open(surface::START, cx)
+                        });
+                        match form.and_then(|w| self.launchers.get(w)) {
                             Some(l) => l.update(cx, |l, cx| l.refused(why, cx)),
                             None => self.report(&why, true, None),
                         }
                         return;
                     }
                 }
-                if let Some(w) = window_index
+                if let Some(w) = lands.launcher()
                     && let Some(l) = self.launchers.get(w)
                 {
                     l.update(cx, |l, cx| l.done(cx));
@@ -1035,32 +1055,55 @@ impl Terminals {
         at
     }
 
-    pub(super) fn track_launch(
-        &mut self,
-        node: &str,
-        id: u32,
-        launch: Launch,
-        window: Option<usize>,
-        tab: usize,
-    ) {
+    pub(super) fn track_launch(&mut self, node: &str, id: u32, launch: Launch, lands: Lands) {
         self.launches.insert(
             (node.to_string(), id),
             PendingLaunch {
                 launch,
-                window,
-                tab,
+                lands,
                 status_revision: self.status_revision,
                 remember_folder: false,
-                place: false,
             },
         );
     }
 
-    /// The launch `id` on `node` is a quick shell: see [`PendingLaunch::place`].
-    pub(super) fn place_when_started(&mut self, node: &str, id: u32) {
-        if let Some(p) = self.launches.get_mut(&(node.to_string(), id)) {
-            p.place = true;
+    /// Puts a session that just started where `lands` says, the keyboard
+    /// following it into a window only while this page shows. True when it
+    /// opened in Peek.
+    fn land_started(
+        &mut self,
+        lands: Lands,
+        key: Key,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match lands {
+            Lands::Window { tab, w } => {
+                self.settings.workspace.bind_in(tab, w, key, None);
+                self.save(cx);
+            }
+            Lands::Beside => self.place(key, window, cx),
+            Lands::Peek { form } => {
+                let wanted = if form {
+                    self.is_open(surface::START, cx)
+                } else {
+                    // On another page this page's own layers (the start
+                    // form) give way; here one open stays on top.
+                    !self.shown || !self.host.has_open(cx)
+                };
+                if !wanted {
+                    return false;
+                }
+                self.close(surface::START, cx);
+                self.open_peek(key, window, cx);
+                return true;
+            }
+            Lands::Stays => {}
         }
+        if self.shown {
+            window.focus(&self.term_focus, cx);
+        }
+        false
     }
 
     /// The launch `id` on `node` came from a launcher: see
@@ -1110,6 +1153,7 @@ impl Terminals {
             Surface::Overview => self.focus.clone(),
             Surface::Peek => self.peek_focus.clone(),
             Surface::Tidy => self.tidy_focus(cx),
+            Surface::Start => self.launchers[super::launcher::PEEK].read(cx).keyboard(cx),
             Surface::RenameTab(i) => {
                 self.name_in_field(Naming::Tab(*i), cx);
                 self.name_edit.focus_handle(cx)
@@ -1131,7 +1175,7 @@ impl Terminals {
         match s {
             Surface::Peek => layer = layer.keeps_escape(),
             Surface::RenameTab(_) | Surface::RenameSession(..) => layer = layer.in_place(),
-            Surface::Tidy => layer = layer.card().middle().closes_outside(),
+            Surface::Tidy | Surface::Start => layer = layer.card().middle().closes_outside(),
             Surface::Overview => {}
         }
         self.host.layer(layer, cx);
@@ -1638,9 +1682,8 @@ impl Terminals {
         launch.size = self.launch_grids.borrow()[target];
         match self.fleet.launch_on(&k.node, launch.clone(), None) {
             Some(id) => {
-                let tab = self.settings.workspace.active;
                 self.report(&format!("Restarting {}…", k.name), false, None);
-                self.track_launch(&k.node, id, launch, None, tab);
+                self.track_launch(&k.node, id, launch, Lands::Stays);
                 self.restarting.insert(k);
             }
             None => self.report(
@@ -1722,13 +1765,15 @@ impl Terminals {
         self.attach(k, w, window, cx);
     }
 
-    /// Bring a session and optional immutable pane id into view. Resolve the
+    /// Bring a session and optional immutable pane id into view: in a
+    /// window here, or `beside` the page that asked, in Peek over it. Resolve the
     /// whole request before changing the workspace, including a bad pane.
     pub(super) fn reveal_session(
         &mut self,
         id: &str,
         node: Option<NodeId>,
         part: Option<&str>,
+        beside: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1778,6 +1823,13 @@ impl Terminals {
             },
         };
         let key = Key::of(session);
+        // Asked beside another page, it opens in Peek there: the user
+        // stays where they were (desk AH138). Asked beside the Sessions
+        // page (a panel there), its window comes forward as before.
+        if beside && !self.shown {
+            self.open_peek_at(key, pane, window, cx);
+            return;
+        }
         // Bindings in hidden windows and tabs remain the user's intent.
         let bound = self
             .settings
@@ -1830,10 +1882,38 @@ impl Terminals {
         self.close(surface::PEEK, cx);
     }
 
+    /// The start form over the page shown, for a session that opens in
+    /// Peek there once it starts: New and Ctrl+Shift+N from another page.
+    pub fn open_start(
+        &mut self,
+        near: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open(Surface::Start, window, cx);
+        self.launchers[super::launcher::PEEK].update(cx, |l, cx| {
+            if let Some(node) = &near {
+                l.point_at(node, cx);
+            }
+            l.focus_first(window, cx);
+        });
+    }
+
     pub fn open_peek(&mut self, k: Key, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_peek_at(k, None, window, cx);
+    }
+
+    /// Peek at session `k`, at its `pane` (else its first).
+    fn open_peek_at(
+        &mut self,
+        k: Key,
+        pane: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Another session's history does not carry over.
         self.leave_history(PEEK_SLOT, cx);
-        self.peek = Some(Peek { key: k, pane: None });
+        self.peek = Some(Peek { key: k, pane });
         self.open(Surface::Peek, window, cx);
         self.sync(cx);
     }
@@ -2099,9 +2179,9 @@ impl Page for Terminals {
                 id,
                 node,
                 part,
-                ..
+                beside,
             } if what == "session" => {
-                self.reveal_session(&id, node, part.as_deref(), window, cx);
+                self.reveal_session(&id, node, part.as_deref(), beside, window, cx);
             }
             Ask::Launch { node, folder, name } => {
                 self.launch_asked(node.as_str(), &folder, &name);

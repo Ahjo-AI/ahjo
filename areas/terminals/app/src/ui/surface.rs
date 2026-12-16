@@ -10,7 +10,7 @@ use crate::store::sessions::Key;
 use ahjo_app_kit::popup::PopupId;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, Focusable, IntoElement, Render, Subscription,
-    WeakEntity, Window, div,
+    WeakEntity, Window, div, prelude::*,
 };
 
 pub const SEND: &str = "send";
@@ -20,6 +20,7 @@ pub const PEEK: &str = "peek";
 pub const RENAME_TAB: &str = "rename-tab";
 pub const RENAME_SESSION: &str = "rename-session";
 pub const TIDY: &str = "tidy";
+pub const START: &str = "start";
 
 /// A layer to open over the page, and what it is about.
 #[derive(Clone, Debug)]
@@ -32,6 +33,8 @@ pub enum Surface {
     RenameTab(usize),
     /// Its field is drawn where the session's name was right-clicked.
     RenameSession(Key, NameAt),
+    /// The start form over another page; its session opens in Peek there.
+    Start,
 }
 
 impl Surface {
@@ -42,6 +45,7 @@ impl Surface {
             Surface::Tidy => TIDY,
             Surface::RenameTab(_) => RENAME_TAB,
             Surface::RenameSession(..) => RENAME_SESSION,
+            Surface::Start => START,
         }
     }
 }
@@ -143,8 +147,17 @@ impl Terminals {
             OVERVIEW => Some(self.render_overview(window, cx)),
             PEEK => self.render_peek(window, cx),
             TIDY => Some(self.render_tidy_list(cx)),
+            START => Some(self.render_start()),
             _ => None,
         }
+    }
+
+    /// The start form's card: the launcher, as an empty window shows it.
+    fn render_start(&self) -> AnyElement {
+        div()
+            .debug_selector(|| "start-form".into())
+            .child(self.launchers[super::launcher::PEEK].clone())
+            .into_any_element()
     }
 
     /// What Send or the search says in the panel's header.

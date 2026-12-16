@@ -139,8 +139,16 @@ fn every_alt_key_and_plain_ctrl_letter_is_the_programs(cx: &mut TestAppContext) 
         ("b", true, "Brain panel"),
         ("enter", true, "Send from the focused session"),
         ("space", true, "Go to the session that asks or reported"),
-        ("n", true, "Launcher in the focused window"),
-        ("t", true, "Quick shell (terminal) beside this window"),
+        (
+            "n",
+            true,
+            "Launcher in the focused window, or over another page",
+        ),
+        (
+            "t",
+            true,
+            "Quick shell (terminal) beside this window, or in Peek",
+        ),
         ("s", true, "Sessions panel"),
         ("e", true, "Menu of the focused window"),
         ("p", true, "Find a session by name; Enter peeks the match"),
@@ -320,7 +328,7 @@ fn the_keys_panel_lists_the_page_in_view_first_and_groups_the_rest(cx: &mut Test
         (
             "sessions",
             "Sessions",
-            "Quick shell (terminal) beside this window",
+            "Quick shell (terminal) beside this window, or in Peek",
         ),
         ("files", "Files", "Reopen the closed file tab"),
         ("scheduled", "Operations", "New scheduled prompt"),
@@ -370,7 +378,13 @@ fn the_keys_panel_lists_the_page_in_view_first_and_groups_the_rest(cx: &mut Test
     cx.simulate_input("terminal");
     cx.run_until_parked();
     assert!(top(cx, "keys-group-Sessions").is_some());
-    assert!(top(cx, "keys-row-Quick shell (terminal) beside this window").is_some());
+    assert!(
+        top(
+            cx,
+            "keys-row-Quick shell (terminal) beside this window, or in Peek"
+        )
+        .is_some()
+    );
     for gone in ["Operations", "Files", "Ahjo Swarm"] {
         assert!(top(cx, &format!("keys-group-{gone}")).is_none(), "{gone}");
     }

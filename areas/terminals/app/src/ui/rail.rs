@@ -1,10 +1,11 @@
 //! The Sessions rail and Peek. The rail lists every session the node
 //! follows, by device and environment, then in CHROTE's name groups; it is
 //! this page's section of the side panel, so it shows on every page. On
-//! this page a click peeks, Ctrl+ and Shift+click pick rows to kill
-//! together, a drag puts the session in a window, the menu does the rest;
-//! on another page a click goes to the session here. Peek is the session's
-//! terminal over the page, used as in a window, without sizing it.
+//! any page a click peeks, Ctrl+ and Shift+click pick rows to kill
+//! together, the menu does the rest; on this page a drag puts the session
+//! in a window.
+//! Peek is the session's terminal over the page shown, whichever it is,
+//! used as in a window, without sizing it.
 
 use super::node_mark;
 use super::page::{Act, PEEK_SLOT, Terminals};
@@ -97,6 +98,7 @@ impl Terminals {
         let header = pane::list_head(&t, Some(filter.into_any_element()))
             .child(
                 kit::button(&t, "rail-new", "New", Kind::Quiet)
+                    .debug_selector(|| "rail-new".into())
                     .tooltip(kit::tip("Start a session"))
                     .on_click(cx.listener(|s, _, window, cx| {
                         s.run(super::chords::Action::Launcher, window, cx);
@@ -645,7 +647,7 @@ impl Terminals {
         }
         items.extend([
             acts.row(sees, Act::Sees(key.clone())),
-            acts.row("Send…", Act::Send(key.clone())),
+            acts.row("Send to session…", Act::Send(key.clone())),
             acts.row("Rename…", Act::Rename(key.clone(), NameAt::Rail)),
             self.copy_row(key),
             acts.row("Copy folder path", Act::CopyPath(key.clone())),
@@ -701,7 +703,7 @@ impl Terminals {
             .where_is(&key.node)
             .map(|p| p.device.to_uppercase())
             .unwrap_or_else(|| "the node".into());
-        let (k1, k2, k3, k4) = (key.clone(), key.clone(), key.clone(), key.clone());
+        let (k2, k3, k4) = (key.clone(), key.clone(), key.clone());
         let header = div()
             .flex_none()
             .h(px(size::PEEK_HEAD))
@@ -730,22 +732,15 @@ impl Terminals {
                     .text_color(t.dim)
                     .child(w)
             }))
+            // Send to session opens the panel beside the page shown; a
+            // window is the session menu's Attach to window (desk AH138).
             .child(
-                kit::button(&t, "peek-attach", "Attach", Kind::Plain)
-                    .debug_selector(|| "peek-attach".into())
-                    .tooltip(kit::tip("Put it in a window, sized to it"))
+                kit::button(&t, "peek-send", "Send to session", Kind::Primary)
+                    .debug_selector(|| "peek-send".into())
                     .on_click(cx.listener(move |s, _, window, cx| {
                         s.close(super::surface::PEEK, cx);
-                        s.place(k1.clone(), window, cx);
-                    })),
-            )
-            .child(
-                kit::button(&t, "peek-send", "Send", Kind::Primary).on_click(cx.listener(
-                    move |s, _, window, cx| {
-                        s.close(super::surface::PEEK, cx);
                         s.open_send(k2.clone(), window, cx);
-                    },
-                )),
+                    })),
             )
             // Escape is the program's here, unlike every other layer, so
             // the way out says its key where it is seen. The shell draws

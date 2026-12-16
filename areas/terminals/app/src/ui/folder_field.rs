@@ -87,6 +87,11 @@ impl FolderField {
         self.field.read(cx).focus_handle(cx).is_focused(window)
     }
 
+    /// The field's focus, which a layer holding it gives the keyboard to.
+    pub fn keyboard(&self, cx: &gpui::App) -> gpui::FocusHandle {
+        self.field.read(cx).focus_handle(cx)
+    }
+
     /// Gives the field the keyboard with its text selected, so typing
     /// replaces it.
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {

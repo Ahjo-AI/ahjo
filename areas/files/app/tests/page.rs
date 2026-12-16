@@ -350,9 +350,11 @@ fn a_printed_path_opens_the_one_files_panel_and_the_windows_make_room(cx: &mut T
     });
     let row = leak(format!("row-{}::alpha", running.id));
     until(cx, "terminal session", |cx| cx.debug_bounds(row).is_some());
-    click(cx, row);
-    until(cx, "attach", |cx| cx.debug_bounds("peek-attach").is_some());
-    click(cx, "peek-attach");
+    ahjo_testkit::app::right_click(cx, row);
+    ahjo_testkit::app::until(cx, "the session's menu", |cx| {
+        cx.debug_bounds("menu-label-Attach to window").is_some()
+    });
+    ahjo_testkit::app::click(cx, "menu-label-Attach to window");
     let terminal = TERMINAL_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
     until(cx, "terminal painted", |cx| {
         terminal.read_with(cx, |p, _| p.geo.borrow()[0].origin.is_some())
@@ -575,9 +577,11 @@ fn printed_paths_with_spaces_unicode_home_and_ellipsis_open_whole(cx: &mut TestA
     let panel = FILES_PANEL.with(|p| p.borrow().as_ref().unwrap().clone());
     let row = leak(format!("row-{}::beta", running.id));
     until(cx, "terminal session", |cx| cx.debug_bounds(row).is_some());
-    click(cx, row);
-    until(cx, "attach", |cx| cx.debug_bounds("peek-attach").is_some());
-    click(cx, "peek-attach");
+    ahjo_testkit::app::right_click(cx, row);
+    ahjo_testkit::app::until(cx, "the session's menu", |cx| {
+        cx.debug_bounds("menu-label-Attach to window").is_some()
+    });
+    ahjo_testkit::app::click(cx, "menu-label-Attach to window");
     let terminal = TERMINAL_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
     until(cx, "terminal painted", |cx| {
         terminal.read_with(cx, |p, _| p.geo.borrow()[0].origin.is_some())
@@ -754,11 +758,11 @@ fn browse_find_edit_save_and_send_to_a_session(cx: &mut TestAppContext) {
     });
     let row = leak(format!("row-{}::alpha", running.id));
     until(cx, "session in rail", |cx| cx.debug_bounds(row).is_some());
-    click(cx, row);
-    until(cx, "attach session", |cx| {
-        cx.debug_bounds("peek-attach").is_some()
+    ahjo_testkit::app::right_click(cx, row);
+    ahjo_testkit::app::until(cx, "the session's menu", |cx| {
+        cx.debug_bounds("menu-label-Attach to window").is_some()
     });
-    click(cx, "peek-attach");
+    ahjo_testkit::app::click(cx, "menu-label-Attach to window");
     click(cx, "tab-files");
     tree(cx, "file-row-folder");
     // Part of its name and Enter open it.

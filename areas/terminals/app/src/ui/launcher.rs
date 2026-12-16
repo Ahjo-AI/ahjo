@@ -4,7 +4,7 @@
 
 use super::folder_field::{FolderEvent, FolderField};
 use super::node_mark;
-use super::page::Terminals;
+use super::page::{Lands, Terminals};
 use crate::remote::Remote;
 use crate::store::settings::launched_in;
 use crate::store::workspace::LinkState;
@@ -24,6 +24,9 @@ use gpui::{
 /// The launcher in the Send drawer, after the windows': its session is
 /// pasted into rather than put in a window.
 pub const SEND: usize = crate::store::workspace::MAX_WINDOWS;
+/// The start form another page opens over itself (`Surface::Start`): its
+/// session opens in Peek there.
+pub const PEEK: usize = SEND + 1;
 
 /// The launch the launcher shows and would send now: one value, read by
 /// the button, the fields and [`Launcher::launch`] alike.
@@ -171,6 +174,11 @@ impl Launcher {
             || [&self.flags, &self.name, &self.search, &self.draft]
                 .iter()
                 .any(|f| f.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// Its first field's focus, where the keyboard goes when it opens.
+    pub fn keyboard(&self, cx: &gpui::App) -> FocusHandle {
+        self.folder.read(cx).keyboard(cx)
     }
 
     pub fn focus_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -463,17 +471,25 @@ impl Launcher {
                     && notify_offered(&command, &user)
                     && conf.as_ref().is_some_and(|l| l.notify_off.is_none()),
                 // Once Send closes, its new agent has the full focused tile.
-                size: if index == SEND {
-                    s.send.launch_grid
-                } else {
-                    s.launch_grids.borrow().get(index).copied().flatten()
+                // Peek never sizes a session: one started there takes the
+                // focused window's grid, as a quick shell does.
+                size: match index {
+                    SEND => s.send.launch_grid,
+                    PEEK => s.launch_grids.borrow()[s.settings.workspace.focus],
+                    w => s.launch_grids.borrow().get(w).copied().flatten(),
                 },
             };
             let id = s.fleet.launch_on(&node, l.clone(), None)?;
-            let tab = s.settings.workspace.active;
-            let window = (index != SEND).then_some(index);
+            let lands = match index {
+                SEND => Lands::Stays,
+                PEEK => Lands::Peek { form: true },
+                w => Lands::Window {
+                    tab: s.settings.workspace.active,
+                    w,
+                },
+            };
             s.report(&format!("Launching {name}…"), false, None);
-            s.track_launch(&node, id, l, window, tab);
+            s.track_launch(&node, id, l, lands);
             s.remember_folder_of(&node, id);
             if index == SEND {
                 s.send_launching(&node, id);

@@ -1397,7 +1397,8 @@ impl RelaysPage {
                                 id: session.clone(),
                                 node: Some(NodeId(node.clone())),
                                 part: None,
-                                beside: false,
+                                // In Peek over this page (desk AH138).
+                                beside: true,
                             },
                             cx,
                         ) {

@@ -69,9 +69,13 @@ fn chords(page: &WeakEntity<Terminals>, tabs: usize) -> Vec<Chord> {
             Action::SearchSessions,
         )
         .ctrl_shift("p"),
-        chord("Launcher in the focused window", Action::Launcher).ctrl_shift("n"),
         chord(
-            "Quick shell (terminal) beside this window",
+            "Launcher in the focused window, or over another page",
+            Action::Launcher,
+        )
+        .ctrl_shift("n"),
+        chord(
+            "Quick shell (terminal) beside this window, or in Peek",
             Action::QuickShell,
         )
         .ctrl_shift("t"),
@@ -171,14 +175,16 @@ impl Terminals {
                 self.view_key(key, cx);
                 return;
             }
-            Action::QuickShell => {
-                self.host.show(cx);
-                self.quick_shell();
-            }
+            // From another page both start a session in Peek there, so the
+            // user stays where they were (desk AH138).
+            Action::QuickShell => self.quick_shell(),
             Action::Launcher => {
-                self.host.show(cx);
                 // The launcher starts where the focused window's session runs.
                 let near = ws.shown(ws.focus).map(|b| b.key.node.clone());
+                if !self.shown {
+                    self.open_start(near, window, cx);
+                    return;
+                }
                 // An empty window here, else a new one, else a new tab: the
                 // windows full of sessions stay as they are.
                 let room = |ws: &mut crate::store::workspace::Workspace| match ws.empty_window() {
@@ -335,7 +341,11 @@ mod tests {
                 true,
                 Some("Find a session by name; Enter peeks the match"),
             ),
-            ("n", true, Some("Launcher in the focused window")),
+            (
+                "n",
+                true,
+                Some("Launcher in the focused window, or over another page"),
+            ),
             ("s", true, Some("Sessions panel")),
             ("enter", true, Some("Send from the focused session")),
             ("m", true, Some("Overview of every session")),

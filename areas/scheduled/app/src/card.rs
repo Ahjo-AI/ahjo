@@ -563,7 +563,8 @@ impl ScheduledPage {
                 id: target.session_name.clone(),
                 node: Some(NodeId(node.to_string())),
                 part: None,
-                beside: false,
+                // In Peek over this page (desk AH138).
+                beside: true,
             };
             let host = self.host.clone();
             out = out.child(
@@ -581,7 +582,7 @@ impl ScheduledPage {
                     })
                     .map(|d| match trouble {
                         Some((_, tip)) => d.text_color(t.error).tooltip(kit::tip(tip)),
-                        None => d.tooltip(kit::tip("Show it in Terminal")),
+                        None => d.tooltip(kit::tip("Peek at it here")),
                     })
                     .on_click(move |_, _, cx| {
                         let _ = host.ask(ask.clone(), cx);

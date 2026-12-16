@@ -37,6 +37,9 @@ pub mod size {
     /// A session's square in the side column put away.
     pub const NARROW_ROW: f32 = 26.;
     pub const TILE_HEAD: f32 = 34.;
+    /// A window narrower than this says Send in its head, Send to session
+    /// in its tooltip, so its session names keep their room.
+    pub const SEND_WORDS: f32 = 400.;
     pub const TILE_GAP: f32 = 6.;
     /// How far either side of the gap between two windows still counts as
     /// the seam a drag can make a window in (CHROTE's GAP_HIT_PAD).

@@ -290,7 +290,7 @@ fn step_and_run_bar_open_the_owned_session_and_disable_ended_seats(cx: &mut Test
         id: running.session.clone(),
         node: Some(NodeId(running.node.clone())),
         part: None,
-        beside: false,
+        beside: true,
     };
     assert_eq!(opened.0.lock().unwrap().last().unwrap(), &expected);
     shell.update(cx, |shell, cx| {
@@ -469,7 +469,7 @@ fn a_running_steps_panel_shows_its_seat_live_and_writes_to_it(cx: &mut TestAppCo
             id: running.session.clone(),
             node: Some(NodeId(running.node.clone())),
             part: None,
-            beside: false,
+            beside: true,
         }
     );
     // Back on the run's board, the step opens its panel again.

@@ -1071,7 +1071,7 @@ impl BrainApp {
             .flex()
             .gap(px(4.))
             .child(
-                kit::button(t, "send", "Send", kit::Kind::Quiet)
+                kit::button(t, "send", "Send to session", kit::Kind::Quiet)
                     .tooltip(kit::tip("Send it to a session, in Ahjo Swarm"))
                     .on_click(cx.listener(|me, _, _, cx| me.send_page(cx))),
             )
