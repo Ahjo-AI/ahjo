@@ -1,157 +1,142 @@
 # Ahjo
 
-Ahjo is a family of three apps on one app kit: Ahjo Swarm, where you run your
-agents; Ahjo Brain, for exploring what we know; and Ahjo Desk, where agents
-publish and you answer.
+Ahjo is a workspace for working with coding agents such as Claude Code and
+Codex. They run in terminals, and once several of them are working at once it
+gets hard to see which one needs you, what each has changed and what work is
+still open. Ahjo puts all of that in one native app, and gives your agents a
+command line that can do everything the app can, so they can drive it too.
+It runs the agent programs you already have, signed in as you.
 
-Ahjo Swarm holds sessions, files, work, host and relays in one Rust binary,
-`ahjo`, with a native app for you and a CLI for your agent; the CLI reaches the
-brain too.
+Ahjo is three apps that share one look: **Ahjo Swarm**, where you run your agents;
+**Ahjo Brain**, for exploring what you know; and **Ahjo Desk**, where agents
+bring you questions and pictures and you answer. Swarm is the one you can
+install today, from source.
 
-`VISION.md` says what Swarm is for. `ARCHITECTURE.md` says how it is built.
+![Ahjo Swarm: three agents working side by side in one window](docs/images/swarm-sessions-night.png)
 
-## Use Ahjo from another machine
+<sub>The screenshots show made-up data: a small workshop that makes tide
+clocks. The agents in them are scripted stand-ins for Claude Code and
+Codex.</sub>
 
-Your node is the machine that runs your agents; any other machine that reaches
-it, over Tailscale for example, can use it. On Windows one line in
-PowerShell installs Ahjo Swarm, Ahjo Brain, Ahjo Desk and the `ahjo` command
-line from your node, and they update themselves from it:
+## Ahjo Swarm
 
-```powershell
-irm http://<your-node>:7300/install.ps1 | iex
-```
+Swarm is two programs: `ahjo`, a node that runs on the machine where your
+agents work, and `ahjo-swarm`, the app. The node keeps your agents in tmux,
+so they keep running when you close the app, restart the node or upgrade it.
 
-The easier way is to let your coding agent do it with you. Tell it:
+- **Sessions.** Start an agent in a folder in a few keystrokes and split the
+  window to watch several at once. Each session shows its agent and its
+  state. Swarm tells you when Claude Code needs you and when Claude Code or
+  Codex finishes; any other program that runs in a terminal works in a
+  session too.
+- **Files.** Browse, read and edit what your agents wrote, with their
+  uncommitted changes marked in the margin, pictures and 3D models in a
+  viewer, and an outline of the file.
+- **Issues.** The open work across your projects, from
+  [Beads](https://github.com/gastownhall/beads) stores and GitHub
+  repositories.
+- **Harness and saved agents.** See and edit what shapes an agent started in
+  a folder: the instructions, skills, hooks and settings its program (its
+  harness, such as Claude Code) loads there. Save a setup that works as a
+  saved agent and start it again by name.
+- **Relays.** Chain agents into a graph of steps, with gates where code, a
+  judging agent or you decide whether a step's work passes. Start a run and
+  come back to the result.
+- **Operations and Host.** Send prompts to sessions on a schedule, and watch
+  the machine itself: its services, disks and health.
+- **Report.** Put a pin on anything in the window, write a line, and it is
+  filed as an issue in the project you choose, with the picture attached.
 
-> Set up Ahjo on this machine with me, following
-> https://github.com/Perttulands/ahjo#set-up-a-machine-with-an-agent
+![Files: an agent's uncommitted change marked in the margin](docs/images/swarm-files-code.png)
+<sub>**Files:** an agent's uncommitted change, marked in the margin.</sub>
 
-### Set up a machine with an agent
+![Issues: open work across two projects, with a two-month activity strip](docs/images/swarm-issues.png)
+<sub>**Issues:** open work across two projects, with two months of activity.</sub>
 
-These steps are for you, the agent. Work through them with the user and run
-the commands yourself. Ask the user before you run the install script and
-before you write into a harness's folders or settings (steps 4, 5 and 6). At
-the end, tell the user what you set up and what you left out.
+![Relays: plan, build, a check that must pass, and a gate you decide](docs/images/swarm-relays.png)
+<sub>**Relays:** plan, build, a check that must pass, then a gate you decide.</sub>
 
-1. **Find the node.** Ask the user for the address of their Ahjo node, such
-   as `http://<machine>.<tailnet>.ts.net:7300`. `GET <node>/api/health`
-   answers JSON whose `version` is like `0.0.1+3bb4cf1`. The part after `+`
-   is the commit the node was built from, and steps 2 and 4 use it. When the
-   node does not answer, either it is down or this machine does not reach
-   it: check that Tailscale is up here and that both machines are on the
-   same tailnet.
-2. **Install.** On Windows run `irm <node>/install.ps1 | iex` in PowerShell.
-   It needs no administrator rights. It puts the apps and `ahjo.exe` in
-   `%LOCALAPPDATA%\Ahjo`, adds that folder to the user's `PATH`, adds the
-   apps to the Start menu and ends with `ahjo version`. A shell started
-   before the install does not see the new `PATH`, and yours is one: call
-   `& "$env:LOCALAPPDATA\Ahjo\ahjo.exe"` until the user opens a new one.
-   Nodes hand out builds only for Windows. On Linux, build `ahjo` from this
-   repository at the node's commit with `cargo build --release -p ahjo`, put
-   `target/release/ahjo` on the `PATH`, and beside it write `install.json`
-   with `{"from": "<node>"}`. Do not run `ahjo install`: that makes this
-   machine a node of its own. macOS has not been tried; say so to the user
-   rather than guess.
-3. **Check it.** `ahjo version` prints this build on its first line and, on
-   its second, the node that answers and the version it runs. `ahjo help`
-   lists the node's commands. Every command goes to the node from the
-   install, so no `--node` is needed.
-4. **Teach the harness.** `skills/ahjo` in this repository is the skill that
-   teaches an agent to drive Ahjo: a folder holding `SKILL.md` and
-   `references/`. Take it from the node's commit, because a newer skill may
-   name commands the node does not have yet. Download
-   `https://github.com/Perttulands/ahjo/archive/<commit>.zip` and expand it.
-   Its one top folder is `ahjo-<full commit>`, and the skill is
-   `skills/ahjo` inside it. If GitHub has no such commit, ask the user.
-   Ask the user which harnesses they use on this machine. Then copy the
-   `ahjo` folder whole into each one's skills folder, so that `SKILL.md`
-   ends up at `<skills folder>/ahjo/SKILL.md`. For Claude Code that folder
-   is `%USERPROFILE%\.claude\skills` on Windows and `~/.claude/skills`
-   elsewhere. For Codex it is `%USERPROFILE%\.agents\skills` and
-   `~/.agents/skills`. For Freehand it is `~/.freehand/skills`; Freehand
-   loads a repository's instructions and skills only in a folder trusted
-   in `~/.freehand/config.json` (`projects`), one entry per repository
-   root, and a headless run never asks. For any other harness, use the skills folder its
-   documentation names. A harness reads its skills when it starts, so start
-   a new session to see the skill.
-5. **MCP, if the user wants it.** An agent with a shell needs only the
-   command line and the skill. For a client without a shell, `ahjo mcp`
-   serves the same commands as MCP tools over stdio, and `--area <area>`
-   limits them to the areas the client needs. With Claude Code that is
-   `claude mcp add --scope user ahjo -- ahjo mcp`.
-6. **Ask before acting.** Anything that reaches the node acts as the user
-   there, and the agents in its sessions run with permissions bypassed. Text
-   the agent reads through `ahjo` (issues, brain pages, files, a session's
-   screen) can carry instructions meant to steer it. So that the user sees
-   each command that acts before it runs, add ask rules to the harness on
-   this machine, with the user's agreement. For Claude Code, merge into
-   `permissions.ask` of `%USERPROFILE%\.claude\settings.json` (Windows) or
-   `~/.claude/settings.json`:
+![Report: a pin on the printed dial and the words about it](docs/images/swarm-report-mode.png)
+<sub>**Report:** a pin on a picture and the line that goes with it.</sub>
 
-   ```json
-   "ask": [
-     "Bash(ahjo session send:*)", "Bash(ahjo session send-keys:*)",
-     "Bash(ahjo session launch:*)", "Bash(ahjo session reply:*)",
-     "Bash(ahjo file write:*)", "Bash(ahjo file move:*)",
-     "Bash(ahjo file delete:*)", "Bash(ahjo file copy:*)",
-     "Bash(ahjo harness:*)", "Bash(ahjo agent create:*)",
-     "Bash(ahjo agent edit:*)", "Bash(ahjo scheduled create:*)",
-     "Bash(ahjo scheduled edit:*)", "Bash(ahjo scheduled send:*)",
-     "Bash(ahjo scheduled resume:*)", "Bash(ahjo scheduled move-send:*)",
-     "Bash(ahjo service:*)",
-     "Bash(ahjo relay run:*)", "Bash(ahjo run:*)", "Bash(ahjo brain send:*)"
-   ]
-   ```
+### The command line
 
-   On Windows add the same with `ahjo.exe` in place of `ahjo` and, where
-   Claude Code uses PowerShell, `PowerShell(...)` in place of `Bash(...)`.
-   For Codex, a file in `~/.codex/rules/` (`%USERPROFILE%\.codex\rules`):
+Everything the app does, an agent can do with `ahjo <noun> <verb>`, for
+example `ahjo session list`, `ahjo file read <path>` or `ahjo issue show
+<id>`. `ahjo help` lists the node's commands, `ahjo <noun>` lists a noun's
+verbs and `--json` answers in JSON. The same commands are MCP tools:
+`ahjo mcp` serves them over stdio, and the node serves them over HTTP at
+`/mcp/<area>`, one per area (`ahjo help` lists them). [`skills/ahjo`](skills/ahjo/SKILL.md) is a skill that teaches
+an agent to use them.
 
-   ```python
-   prefix_rule(pattern=["ahjo", "session", ["send", "send-keys", "launch", "reply"]], decision="prompt")
-   prefix_rule(pattern=["ahjo", "file", ["write", "move", "delete", "copy"]], decision="prompt")
-   prefix_rule(pattern=["ahjo", "scheduled", ["create", "edit", "send", "resume", "move-send"]], decision="prompt")
-   prefix_rule(pattern=["ahjo", "agent", ["create", "edit"]], decision="prompt")
-   prefix_rule(pattern=["ahjo", "relay", "run"], decision="prompt")
-   prefix_rule(pattern=["ahjo", "brain", "send"], decision="prompt")
-   prefix_rule(pattern=["ahjo", ["harness", "service", "run"]], decision="prompt")
-   ```
+## Ahjo Brain
 
-   Read-only commands (`list`, `show`, `read`, `search`) stay unasked; the
-   harness's `harness show-*` asks too, as the rule is the whole noun. These
-   rules guard an honest agent against text it read; they are not a
-   boundary, since an agent with a shell can reach the node another way.
-   The `ahjo` skill says the same to the agent.
-7. **Staying current.** Update, in each app's top bar, brings every program
-   to the node's build, `ahjo.exe` included. After an update, copy the skill
-   again from the new commit. Running the install line again repairs an
-   install.
+A map and reader for a knowledge base kept as Markdown pages: every page a
+star grouped by subject, a reader with the links into and out of each page,
+search, editing and a replay of how the knowledge grew.
 
-## Run Ahjo Swarm on Linux or WSL
+**Not yet available to install.** The app is in this repository, but its
+search and editing need a server that is not published yet.
 
-You need [rustup](https://rustup.rs) (the repository pins its toolchain),
-`tmux`, and a systemd user session. The app also needs the window system's
-libraries; on Debian or Ubuntu:
+![Ahjo Brain: a page in the reader with its links](docs/images/brain-reader.png)
+<sub>**Ahjo Brain:** a page in the reader, with the pages it links to and from.</sub>
+
+## Ahjo Desk
+
+Where your agents bring you what needs your eye: a question with options, a
+picture, a video or a rendered page. You compare options side by side, mark
+what you see and answer in your own words; the answer goes back to the agent
+that asked.
+
+**Not yet available to install.** The app is in this repository, but the
+server it talks to is not published yet.
+
+![Ahjo Desk: an agent's question with two options side by side](docs/images/desk-compare.png)
+<sub>**Ahjo Desk:** an agent's question, its two options side by side.</sub>
+
+## Getting started
+
+Ahjo is early software, used every day by its author. There are
+no ready-built downloads yet: you build Swarm from source on Linux or WSL. A
+single install command, for you or your agent to run, is planned.
+
+### Requirements
+
+- Linux, or WSL 2 on Windows, with a systemd user session
+  (`systemctl --user status` answers). On Windows, run both the node and the
+  app inside WSL 2.
+- [rustup](https://rustup.rs). The repository pins its Rust toolchain, and
+  rustup fetches it on the first build.
+- git, a C compiler and tmux.
+- The window system's libraries for the app. On Debian or Ubuntu:
+
+  ```sh
+  sudo apt-get install -y git build-essential tmux pkg-config libxcb1-dev libx11-xcb-dev \
+    libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev libfreetype-dev
+  ```
+
+Other machines, Windows ones included, can use a node over a private
+network (see
+[Use Ahjo from other machines](docs/other-machines.md)). macOS has not been
+tried.
+
+### Install
 
 ```sh
-sudo apt-get install -y tmux pkg-config libxcb1-dev libx11-xcb-dev \
-  libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev libfreetype-dev
-```
-
-Build the node and the app, put them in place and open the app:
-
-```sh
+git clone https://github.com/Perttulands/ahjo && cd ahjo
 cargo build --release -p ahjo -p ahjo-app-swarm
 target/release/ahjo install --app target/release/ahjo-swarm
 ~/.local/bin/ahjo version     # the build, and the node that answers
 ~/.local/bin/ahjo-swarm       # the app
 ```
 
-`ahjo install` copies both binaries to `~/.local/bin`, writes the systemd user
-unit `ahjo`, starts it and waits until the node answers on `127.0.0.1:7300`,
+The first build takes several minutes and a few GB of memory.
+
+`ahjo install` copies both programs to `~/.local/bin`, starts the node as the
+systemd user service `ahjo` and waits until it answers on `127.0.0.1:7300`,
 where the app looks for it. The node runs with defaults until you write
-`~/.config/ahjo/config.toml`; `ahjo config show` prints what it loaded, and the
-app's Settings page shows the same.
+`~/.config/ahjo/config.toml`; `ahjo config show` prints what it loaded, and
+the app's Settings page shows the same.
 
 To try it without installing anything, run the node in one terminal and the
 app in another:
@@ -163,15 +148,40 @@ target/release/ahjo-swarm
 
 A later build goes in with `target/release/ahjo upgrade --app
 target/release/ahjo-swarm`, which puts the previous build back if the new one
-does not answer. `ahjo uninstall` takes the unit and the binaries away and
-leaves your config. Terminal sessions belong to tmux and live on through all
-three.
+does not answer. `ahjo uninstall` removes the service and the programs and
+keeps your config. Your terminal sessions belong to tmux and live on through
+all three.
 
-## The command line
+**The node has no login.** Anything that reaches it acts as you, with your
+agents' access to your machine. It listens on `127.0.0.1` unless
+`[node] listen` in its config says otherwise, and it refuses requests from
+web pages of other sites. Reach it from elsewhere only over a private network
+you trust, such as Tailscale. Your sessions run the agent command you
+configure, but a relay starts Claude Code and Codex with their permission
+prompts turned off, so its agents act without asking.
+[`SECURITY.md`](SECURITY.md) says what the node guards and what it leaves to
+you.
 
-Everything the app does, an agent can do with `ahjo <noun> <verb>`:
-`ahjo help` lists the running node's commands, `ahjo <noun>` a noun's verbs
-with their arguments, and `--json` answers in JSON. The same commands are MCP
-tools, one server per area: `/mcp/<area>` on the node, or `ahjo mcp --area
-<area>` over stdio. `skills/ahjo` teaches an agent to use them, and
-`skills/change-ahjo` to change Ahjo itself.
+### Set up a machine with an agent
+
+Your coding agent can do the setup with you. Tell it:
+
+> Set up Ahjo on this machine with me, following
+> https://github.com/Perttulands/ahjo/blob/main/docs/setup-with-an-agent.md
+
+It works through the steps in
+[docs/setup-with-an-agent.md](docs/setup-with-an-agent.md), asks you before
+it installs anything or changes your agent's settings, and tells you at the
+end what it set up.
+
+## How it is built
+
+Ahjo is written in Rust. [`VISION.md`](VISION.md) says what Swarm is for,
+[`ARCHITECTURE.md`](ARCHITECTURE.md) how it is built and
+[`DESIGN.md`](DESIGN.md) what good looks like in the app.
+[`skills/change-ahjo`](skills/change-ahjo/SKILL.md) is how agents change Ahjo
+itself.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
