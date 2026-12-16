@@ -311,6 +311,57 @@ impl Ask {
         self.status == "open"
     }
 
+    /// When it left Waiting, as the desk dates it (RFC 3339, which sorts
+    /// as text): his answer, else his drop, else its last change, which
+    /// for one its agent took back is the withdrawal or anything said on
+    /// it since: the desk keeps no time of withdrawing.
+    pub fn left_at(&self) -> &str {
+        match (&self.answer, &self.dropped) {
+            (Some(a), _) => &a.at,
+            (None, Some(d)) => &d.at,
+            (None, None) => &self.updated_at,
+        }
+    }
+
+    /// What the Answered list marks an ask with when it holds no decision
+    /// of his that still stands (AH124): dropped by him, taken back by its
+    /// agent (even after he answered), or closed with no answer. None for
+    /// an answer its agent took up, or an open ask.
+    pub fn taken_off(&self) -> Option<&'static str> {
+        match self.status.as_str() {
+            "open" => None,
+            _ if self.answer.is_none() && self.dropped.is_some() => Some("Dropped"),
+            "withdrawn" => Some("Withdrawn"),
+            _ if self.answer.is_none() => Some("Closed unanswered"),
+            _ => None,
+        }
+    }
+
+    /// What Find over the Answered list looks in, its title first: its
+    /// Q number, what it asked, and all he said on it.
+    pub fn found_in(&self) -> Vec<String> {
+        let mut said = Vec::new();
+        if let Some(a) = &self.answer {
+            said.extend(a.options.iter().cloned());
+            said.push(a.comment.clone());
+            for g in a.answers.values() {
+                said.extend(g.pick.iter().cloned());
+                said.push(g.comment.clone());
+            }
+        }
+        if let Some(d) = &self.dropped {
+            said.push(d.comment.clone());
+        }
+        let asked = self
+            .questions
+            .iter()
+            .flat_map(|q| [q.title.as_str(), q.question.as_str()])
+            .chain([self.question.as_str()])
+            .collect::<Vec<_>>()
+            .join(" ");
+        vec![self.title.clone(), self.id.clone(), said.join(" "), asked]
+    }
+
     /// A document to grade, answered as the web desk answers it: move
     /// on, or another round on what he marked and wrote.
     pub fn is_paper(&self) -> bool {
@@ -484,6 +535,45 @@ pub fn effort(ask: &Ask) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn left(json: &str) -> Ask {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn an_ask_off_the_list_is_marked_by_what_took_it_off() {
+        let answered = r#""answer":{"verdict":"pick","at":"2026-12-10T09:00:00Z"}"#;
+        let dropped = r#""dropped":{"at":"2026-12-11T09:00:00Z"}"#;
+        let mark = |rest: &str| left(&format!("{{{rest}}}")).taken_off();
+        assert_eq!(mark(&format!(r#""status":"closed",{answered}"#)), None);
+        assert_eq!(mark(&format!(r#""status":"answered",{answered}"#)), None);
+        assert_eq!(mark(r#""status":"open""#), None);
+        assert_eq!(
+            mark(&format!(r#""status":"withdrawn",{answered}"#)),
+            Some("Withdrawn")
+        );
+        assert_eq!(mark(r#""status":"withdrawn""#), Some("Withdrawn"));
+        // A dropped ask its lead then ended is still his drop.
+        assert_eq!(
+            mark(&format!(r#""status":"closed",{dropped}"#)),
+            Some("Dropped")
+        );
+        assert_eq!(mark(r#""status":"closed""#), Some("Closed unanswered"));
+    }
+
+    #[test]
+    fn an_ask_left_waiting_when_he_answered_or_dropped_it() {
+        let a = left(
+            r#"{"status":"closed","updated_at":"2026-12-15T00:00:00Z","answer":{"at":"2026-12-10T09:00:00Z"}}"#,
+        );
+        assert_eq!(a.left_at(), "2026-12-10T09:00:00Z");
+        let d = left(
+            r#"{"status":"closed","updated_at":"2026-12-15T00:00:00Z","dropped":{"at":"2026-12-11T09:00:00Z"}}"#,
+        );
+        assert_eq!(d.left_at(), "2026-12-11T09:00:00Z");
+        let w = left(r#"{"status":"withdrawn","updated_at":"2026-12-15T00:00:00Z"}"#);
+        assert_eq!(w.left_at(), "2026-12-15T00:00:00Z");
+    }
 
     fn opts(names: &[&str]) -> Vec<Choice> {
         names

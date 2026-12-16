@@ -272,6 +272,10 @@ before it is sent.
   whose it is, and choosing an ask puts the whole Desk in its world at once:
   the whole window, its rail, list, answer, menus and fields, breathes with
   that project, not a few elements on the old Desk.
+- Answered is where the user looks up what they decided (AH124): every
+  ask that left Waiting, newest first under Today, Yesterday, This week and
+  then each month, with Find over it. An ask stays there after its agent
+  closes it; one withdrawn, dropped or closed unanswered is marked as such.
 - The thing being asked about fills the screen. The answer column and the
   reply never move between asks: an ask with nothing to look at shows its
   world's painting where the pictures go. A smaller window drops that spare

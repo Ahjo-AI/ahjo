@@ -246,6 +246,8 @@ pub enum Aim {
     /// The pen on the paper, writing a rewrite or a note.
     Pen,
     Surface,
+    /// Find, over the Answered list.
+    Find,
 }
 
 /// What owns the Desk's popups and layers on its frame.
@@ -326,6 +328,9 @@ pub struct DeskApp {
     pub list_slide: ahjo_app_kit::panel::Slide,
     /// What has the keyboard while it is in the list.
     pub list_focus: FocusHandle,
+    /// Find, over the Answered list: what he typed narrows it (AH124).
+    pub find: Entity<TextField>,
+    pub find_words: String,
     /// Settings' field for the node that reaches sessions.
     pub node_field: Entity<TextField>,
     /// The agent a fresh session for an answer runs, as Settings show it.
@@ -445,6 +450,14 @@ impl DeskApp {
                 if *e == FieldEvent::Submit {
                     app.check_node(cx);
                 }
+            }
+        })
+        .detach();
+        let find = cx.new(|cx| TextField::new(cx, "Find what you decided"));
+        cx.subscribe_in(&find, window, |app, f, e, _, cx| {
+            if let FieldEvent::Changed = e {
+                app.find_words = f.read(cx).text.clone();
+                cx.notify();
             }
         })
         .detach();
@@ -600,6 +613,8 @@ impl DeskApp {
             full: false,
             list_slide: Default::default(),
             list_focus: cx.focus_handle(),
+            find,
+            find_words: String::new(),
             node_field,
             agent_field,
             node_check: None,
@@ -692,17 +707,18 @@ impl DeskApp {
     /// Every answered ask, the last answered first: what he said stays
     /// where he can find it again.
     pub fn answered(&self) -> Vec<Key> {
+        let words = self.find_words.trim();
         let mut done: Vec<(&Ask, usize)> = self
             .on()
             .filter(|(d, _)| self.only.is_none_or(|o| o == *d))
-            .flat_map(|(d, s)| {
-                s.asks
-                    .iter()
-                    .filter(|a| a.status == "answered" && a.answer.is_some())
-                    .map(move |a| (a, d))
+            .flat_map(|(d, s)| s.asks.iter().filter(|a| !a.is_open()).map(move |a| (a, d)))
+            .filter(|(a, d)| {
+                let mut fields = a.found_in();
+                fields.push(self.desks[*d].name());
+                words.is_empty() || ahjo_app_kit::text::fuzzy::matches(words, &fields).is_some()
             })
             .collect();
-        done.sort_by(|(a, _), (b, _)| answered_at(b).cmp(answered_at(a)));
+        done.sort_by(|(a, _), (b, _)| b.left_at().cmp(a.left_at()));
         done.into_iter().map(|(a, d)| (d, a.id.clone())).collect()
     }
 
@@ -849,6 +865,10 @@ impl DeskApp {
         if self.words_stale {
             self.remake_words(window, cx);
         }
+        // Find put away with the list keeps no keys: they would go nowhere.
+        if self.config.fold_list && self.find.read(cx).is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
         match self.aim.take() {
             // Alone in the window, the surface has no words beside it.
             Some(Aim::Words) if self.full => window.focus(&self.focus, cx),
@@ -856,6 +876,7 @@ impl DeskApp {
             Some(Aim::MarkNote) => field::focus(&self.mark_note, window, cx),
             Some(Aim::Pen) => field::focus(&self.pen, window, cx),
             Some(Aim::Surface) => window.focus(&self.focus, cx),
+            Some(Aim::Find) => field::focus(&self.find, window, cx),
             None => {}
         }
     }
@@ -3292,6 +3313,10 @@ impl DeskApp {
             }
         }
         let video = self.player.is_some();
+        // In what he decided, the one place to type is Find.
+        if key == "tab" && self.list == List::Answered && !self.config.fold_list {
+            return self.aim(Aim::Find, cx);
+        }
         // An answered ask is looked at, not answered again: its keys move
         // and look, nothing marks or writes.
         if self.read_only()
@@ -3399,6 +3424,7 @@ impl DeskApp {
 
     fn typing(&self, window: &Window, cx: &App) -> bool {
         self.words.read(cx).is_focused(window)
+            || self.find.read(cx).is_focused(window)
             || self.mark_note.read(cx).is_focused(window)
             || self.pen.read(cx).is_focused(window)
     }
@@ -3486,10 +3512,6 @@ pub fn round_hint(ask: &Ask) -> &'static str {
     } else {
         "On the whole round"
     }
-}
-
-fn answered_at(a: &Ask) -> &str {
-    a.answer.as_ref().map_or("", |x| x.at.as_str())
 }
 
 fn image_format(path: &str) -> ImageFormat {

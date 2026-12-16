@@ -271,6 +271,7 @@ impl DeskApp {
         let range = self.column_range(Grip::List, wide);
         let first = tokens::columns(wide, true, None, self.config.talk_w).0;
         let (close, sized) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let let_go = cx.entity().downgrade();
         let column = EdgeColumn {
             id: "list",
             left: true,
@@ -284,7 +285,18 @@ impl DeskApp {
             close: Rc::new(move |_, cx| {
                 let _ = close.update(cx, |app, cx| app.toggle_fold(cx));
             }),
-            escape: None,
+            // Escape lets go of Find first, then puts the list away.
+            escape: Some(Rc::new(move |_, cx| {
+                let _ = let_go.update(cx, |app, cx| {
+                    if app.list == List::Answered && !app.find_words.is_empty() {
+                        app.find.update(cx, |f, cx| f.set("", false, cx));
+                        app.find_words.clear();
+                        cx.notify();
+                    } else {
+                        app.toggle_fold(cx);
+                    }
+                });
+            })),
             close_keys: "Esc, Ctrl+B",
             sized: Rc::new(move |width, keep, _, cx| {
                 let _ = sized.update(cx, |app, cx| {
@@ -384,12 +396,29 @@ impl DeskApp {
             .map(|d| d.world.as_ref().map(|w| w.theme(&self.base)))
             .collect();
         let mut rows = Vec::new();
+        // What he answered goes under the day it left Waiting (AH124).
+        let now = time::OffsetDateTime::now_utc();
+        let mut day_was = None;
         for (i, k) in queue.iter().enumerate() {
             let Some(ask) = self.ask(k).cloned() else {
                 continue;
             };
             if by_project && (i == 0 || queue[i - 1].0 != k.0) {
                 rows.push(self.group_head(t, k.0, i == 0, cx));
+            }
+            if answered_list {
+                let day = day_heading(ask.left_at(), now);
+                if day_was.as_ref() != Some(&day) {
+                    rows.push(
+                        div()
+                            .id(gpui::ElementId::Name(format!("day-{day}").into()))
+                            .flex_none()
+                            .when(day_was.is_some(), |d| d.pt(px(GAP)))
+                            .px(px(GAP_SMALL))
+                            .child(ahjo_app_kit::widgets::kit::group_label(t, day.clone())),
+                    );
+                    day_was = Some(day);
+                }
             }
             let world = self.world(k.0).cloned();
             let rt = worlds[k.0].clone().unwrap_or_else(|| self.base.clone());
@@ -457,6 +486,7 @@ impl DeskApp {
                     }
                     (Gist::of_answer(a, &ask), short_age(&a.at))
                 }
+                _ if answered_list => (Gist::default(), short_age(ask.left_at())),
                 _ => {
                     let at = (self.desks[k.0].place.url.clone(), k.1.clone(), ask.round());
                     let gist = self
@@ -471,6 +501,9 @@ impl DeskApp {
                 0 => {}
                 1 => meta.push("1 mark".into()),
                 n => meta.push(format!("{n} marks")),
+            }
+            if answered_list {
+                meta.extend(ask.taken_off().map(str::to_lowercase));
             }
             meta.push(when);
             let key = k.clone();
@@ -602,6 +635,18 @@ impl DeskApp {
             .size_full()
             .flex()
             .flex_col()
+            // Find stays over the list as it scrolls.
+            .when(answered_list, |d| {
+                d.child(
+                    div()
+                        .id("find-answered")
+                        .debug_selector(|| "find-answered".into())
+                        .flex_none()
+                        .px(px(tokens::LIST_PAD))
+                        .pt(px(tokens::LIST_PAD))
+                        .child(self.find.clone()),
+                )
+            })
             .child(
                 div().flex_1().min_h_0().flex().child(
                     div()
@@ -619,7 +664,9 @@ impl DeskApp {
                                 .children(rows)
                                 .when(queue.is_empty(), |d| {
                                     d.child(div().p(px(GAP)).text_color(t.dim).child(
-                                        if answered_list {
+                                        if answered_list && !self.find_words.trim().is_empty() {
+                                            "Nothing you decided holds those words."
+                                        } else if answered_list {
                                             "Nothing answered here yet."
                                         } else {
                                             "Nothing waiting."
@@ -979,7 +1026,7 @@ impl DeskApp {
                             self.list == List::Answered,
                             false,
                         )
-                        .tooltip(kit::tip("What you sent, the last first, to read again"))
+                        .tooltip(kit::tip("What you decided, by day, to find again"))
                         .on_click(cx.listener(
                             |app, _: &ClickEvent, _, cx| app.set_list(List::Answered, cx),
                         )),
@@ -2044,9 +2091,10 @@ fn verdict_words(a: &model::Answer, round: &Ask) -> String {
 /// Where the words go on an ask already answered: that it was sent, and
 /// when; or that he dropped it.
 fn sent_note(t: &Theme, ask: &Ask) -> AnyElement {
-    let note = match (&ask.answer, &ask.dropped) {
-        (Some(a), _) => format!("Sent {} · read only", age(&a.at)),
-        (None, Some(d)) => format!("Dropped {} · read only", age(&d.at)),
+    let note = match (&ask.answer, ask.taken_off()) {
+        (Some(a), Some(off)) => format!("Sent {} · {} · read only", age(&a.at), off.to_lowercase()),
+        (Some(a), None) => format!("Sent {} · read only", age(&a.at)),
+        (None, Some(off)) => format!("{off} {} · read only", age(ask.left_at())),
         (None, None) => "Read only".into(),
     };
     div()
@@ -2251,6 +2299,26 @@ fn age(at: &str) -> String {
     }
 }
 
+/// The heading an ask goes under in the Answered list, by the local day
+/// it left Waiting (AH124): Today, Yesterday, This week for the five days
+/// before, then its month.
+fn day_heading(at: &str, now: time::OffsetDateTime) -> String {
+    use ahjo_app_kit::clock::local_day;
+    match time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339) {
+        Ok(at) => heading(local_day(at), local_day(now)),
+        Err(_) => "Earlier".into(),
+    }
+}
+
+fn heading(day: time::Date, today: time::Date) -> String {
+    match (today - day).whole_days() {
+        ..=0 => "Today".into(),
+        1 => "Yesterday".into(),
+        2..=6 => "This week".into(),
+        _ => format!("{} {}", day.month(), day.year()),
+    }
+}
+
 /// How long ago, for a list row, as the list is all about the past: the
 /// age alone ("8 h"), so a narrow row keeps more of its count.
 fn short_age(at: &str) -> String {
@@ -2267,4 +2335,22 @@ fn with_notices(notices: Option<AnyElement>, below: AnyElement) -> AnyElement {
         .children(notices)
         .child(div().flex_1().min_h_0().child(below))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::heading;
+    use time::{Date, Month};
+
+    #[test]
+    fn what_he_decided_goes_under_its_day_then_its_month() {
+        let day = |m, d| Date::from_calendar_date(2026, m, d).unwrap();
+        let today = day(Month::December, 16);
+        assert_eq!(heading(day(Month::December, 16), today), "Today");
+        assert_eq!(heading(day(Month::December, 15), today), "Yesterday");
+        assert_eq!(heading(day(Month::December, 14), today), "This week");
+        assert_eq!(heading(day(Month::December, 10), today), "This week");
+        assert_eq!(heading(day(Month::December, 9), today), "December 2026");
+        assert_eq!(heading(day(Month::November, 30), today), "November 2026");
+    }
 }

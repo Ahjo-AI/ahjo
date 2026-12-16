@@ -51,9 +51,12 @@ fn a_dropped_ask_leaves_the_list_and_tells_no_session(cx: &mut gpui::TestAppCont
     );
     app.read_with(cx, |a, _| {
         assert!(!a.queue().contains(&(0, "AH7".into())), "off his list");
-        assert!(
-            !a.answered().contains(&(0, "AH7".into())),
-            "no answer of his"
+        // AH124: what he dropped stays findable with what he decided,
+        // marked as dropped.
+        assert!(a.answered().contains(&(0, "AH7".into())), "kept, marked");
+        assert_eq!(
+            a.ask(&(0, "AH7".into())).and_then(|a| a.taken_off()),
+            Some("Dropped")
         );
     });
     let _ = std::fs::remove_dir_all(dir);

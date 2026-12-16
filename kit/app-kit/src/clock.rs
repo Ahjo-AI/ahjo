@@ -80,6 +80,14 @@ pub fn ago(secs: i64) -> String {
     }
 }
 
+/// The local calendar day of a moment, at the offset in force then.
+pub fn local_day(at: time::OffsetDateTime) -> time::Date {
+    time::UtcOffset::local_offset_at(at)
+        .map(|o| at.to_offset(o))
+        .unwrap_or(at)
+        .date()
+}
+
 fn local(ms: u64) -> Option<time::OffsetDateTime> {
     let utc = time::OffsetDateTime::from_unix_timestamp_nanos(ms as i128 * 1_000_000).ok()?;
     Some(
