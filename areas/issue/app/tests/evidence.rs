@@ -391,6 +391,10 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     // of what the node keeps (ahjo-dgkg).
     focus(cx, &host, &running.id, PRIVATE_SESSION, true);
     show_toy(cx, &host);
+    // Pictures go to the node's drops first, then into the report.
+    let drops = running.store.parent().unwrap().join("drops");
+    let dropped = || std::fs::read_dir(&drops).map_or(0, |d| d.count());
+    let dropped_before = dropped();
     cx.simulate_keystrokes("ctrl-shift-f12");
     let mut frozen = layer(cx);
     pin(&mut frozen);
@@ -423,6 +427,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
         .filter(|e| e.path().extension().is_some_and(|x| x == "png"))
         .collect();
     assert!(pictures.is_empty(), "no picture is kept: {pictures:?}");
+    assert_eq!(dropped(), dropped_before, "no picture was sent to the node");
 
     // Text only: no pin, window metadata, screenshot or terminal history.
     cx.simulate_keystrokes("ctrl-shift-f12");
@@ -464,7 +469,7 @@ fn focus(cx: &mut gpui::VisualTestContext, host: &Host, node: &str, name: &str, 
     until(cx, "the session listed with its folder", |cx| {
         listed(cx).is_some_and(|s| s.cwd.is_some())
     });
-    assert_eq!(listed(cx).unwrap().private, private, "{name} private");
+    assert_eq!(listed(cx).unwrap().private, Some(private), "{name} private");
     cx.update(|_, cx| {
         host.for_page("toy", &[])
             .ask(

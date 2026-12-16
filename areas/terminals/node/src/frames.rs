@@ -31,7 +31,7 @@ pub fn sessions(
             let facts = session.facts.as_ref();
             let cwd = facts.filter(|f| !f.path.is_empty()).map(|f| f.path.clone());
             Session {
-                private: private(cwd.as_deref()),
+                private: Some(private(cwd.as_deref())),
                 node: String::new(),
                 id: session.id.clone(),
                 name: session.name.clone(),
@@ -223,7 +223,7 @@ mod tests {
         assert_eq!(frame[0], SESSIONS);
         assert_eq!(
             std::str::from_utf8(&frame[1..]).unwrap(),
-            r#"[{"id":"$0","name":"say \"hi\"\\\u000a","user":"alice","panes":[{"id":1,"cols":80,"rows":24},{"id":2,"cols":40,"rows":24,"waiting":"Do you want to proceed?"}],"windows":2,"foreign":1,"pinned":true,"mouse":false,"command":"claude","cwd":"/srv/my app","active":false,"last":1500,"event":{"kind":"needs-input","at":9,"seen":false,"summary":"May I?"}},{"id":"$1","name":"empty","panes":[],"private":true,"active":false}]"#
+            r#"[{"id":"$0","name":"say \"hi\"\\\u000a","user":"alice","panes":[{"id":1,"cols":80,"rows":24},{"id":2,"cols":40,"rows":24,"waiting":"Do you want to proceed?"}],"windows":2,"foreign":1,"pinned":true,"mouse":false,"command":"claude","cwd":"/srv/my app","private":false,"active":false,"last":1500,"event":{"kind":"needs-input","at":9,"seen":false,"summary":"May I?"}},{"id":"$1","name":"empty","panes":[],"private":true,"active":false}]"#
         );
     }
 
@@ -245,11 +245,11 @@ mod tests {
         };
         assert_eq!(
             json(7),
-            r#"[{"id":"$0","name":"a","panes":[],"seat":"mine","active":false}]"#
+            r#"[{"id":"$0","name":"a","panes":[],"seat":"mine","private":false,"active":false}]"#
         );
         assert_eq!(
             json(8),
-            r#"[{"id":"$0","name":"a","panes":[],"seat":"other","active":false}]"#
+            r#"[{"id":"$0","name":"a","panes":[],"seat":"other","private":false,"active":false}]"#
         );
     }
 }

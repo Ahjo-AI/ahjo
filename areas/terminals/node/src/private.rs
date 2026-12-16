@@ -7,7 +7,8 @@
 //! {"roots": [{"path": "~/tavern"}, {"path": "/retreat"}]}
 //! ```
 //!
-//! A leading `~/` is the node's own user's home. A session is private when
+//! A leading `~/` is the node's own user's home; with none known, every
+//! session is private. A session is private when
 //! its folder is a root or below one, and when its folder is not known yet
 //! while any root is named. A missing list names no private workspace; a
 //! list that does not read makes every session private until it reads
@@ -15,6 +16,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use serde::Deserialize;
@@ -43,6 +45,8 @@ pub struct PrivateWorkspaces {
     home: Option<PathBuf>,
     /// The roots as last read, by the list's modification time.
     read: Mutex<Option<(SystemTime, Roots)>>,
+    /// The list was found missing and that was said.
+    said_missing: AtomicBool,
 }
 
 impl PrivateWorkspaces {
@@ -51,6 +55,7 @@ impl PrivateWorkspaces {
             list,
             home,
             read: Mutex::new(None),
+            said_missing: AtomicBool::new(false),
         }
     }
 
@@ -69,7 +74,15 @@ impl PrivateWorkspaces {
     fn roots(&self) -> Roots {
         let stamp = match std::fs::metadata(&self.list) {
             Ok(meta) => meta.modified().ok(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Roots::Named(Vec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if !self.said_missing.swap(true, Ordering::Relaxed) {
+                    eprintln!(
+                        "ahjo: no private workspaces: {} is missing",
+                        self.list.display()
+                    );
+                }
+                return Roots::Named(Vec::new());
+            }
             Err(e) => {
                 eprintln!(
                     "ahjo: every session counts as private: {}: {e}",
@@ -111,7 +124,13 @@ impl PrivateWorkspaces {
         for root in list.roots {
             let path = match (root.path.strip_prefix("~/"), &self.home) {
                 (Some(rest), Some(home)) => home.join(rest),
-                (Some(_), None) => continue,
+                (Some(_), None) => {
+                    eprintln!(
+                        "ahjo: every session counts as private: no home for {}",
+                        root.path
+                    );
+                    return Roots::Unreadable;
+                }
                 (None, _) => PathBuf::from(&root.path),
             };
             if let Ok(resolved) = path.canonicalize()
@@ -160,6 +179,15 @@ mod tests {
         assert!(!missing.holds(None));
         let broken = list(&dir, "{\"roots\": [");
         assert!(broken.holds(Some("/srv/ahjo")));
+    }
+
+    #[test]
+    fn a_root_in_a_home_with_no_home_known_hides_every_session() {
+        let dir = ahjo_testkit::fresh_dir("ahjo-private-no-home");
+        let file = dir.join("private-workspaces.json");
+        std::fs::write(&file, r#"{"roots":[{"path":"~/tavern"}]}"#).unwrap();
+        let private = PrivateWorkspaces::new(file, None);
+        assert!(private.holds(Some("/srv/ahjo")));
     }
 
     #[test]

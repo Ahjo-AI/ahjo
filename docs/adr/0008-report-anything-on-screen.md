@@ -29,10 +29,10 @@ project's agents, who are outside the workspace. A session's node lists it
 as private when its folder is at or below a root in the list that Context
 Citadel's transcript readers share (`[terminals] private_workspaces`,
 `/srv/context-citadel/lib/private-workspaces.json` by default). When the
-focused session is private, or its node does not list it, the report says
-only that a session in a private workspace was focused: no name, no lines,
-and no picture, because the picture shows the focused session. The pins
-and the user's words still go.
+focused session is private, or its node does not list it or does not say,
+the report says only why the focused session was left out: no name, no
+lines, and no picture, because the picture may show the focused session.
+The pins and the user's words still go.
 
 ## Considered options
 
@@ -62,5 +62,7 @@ and the user's words still go.
 - The kit has a pin layer, a frozen picture in a window of its own.
 - Swarm can tell only its own focused session. A private session in
   another window, or in a tile that is not focused, still shows in the
-  picture; the user sees the frozen picture before filing and can file the
-  report without it.
+  picture, and a pin names the title of the window under it; the user sees
+  the frozen picture before filing and can file the report without it.
+- A report made on another page loses its picture while a private session
+  is the focused one, though the picture may not show it.

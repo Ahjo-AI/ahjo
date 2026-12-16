@@ -85,9 +85,10 @@ pub struct Session {
     pub cwd: Option<String>,
     /// That folder is in a private workspace, as the node's shared list
     /// names them (`[terminals] private_workspaces`): what the session
-    /// shows stays out of what is filed from it, such as a report.
+    /// shows stays out of what is filed from it, such as a report. `None`
+    /// from a node too old to say, which a reader takes as private.
     #[serde(default)]
-    pub private: bool,
+    pub private: Option<bool>,
     /// What its agent last reported through its hooks.
     #[serde(default)]
     pub event: Option<AgentEvent>,
@@ -205,8 +206,7 @@ impl EventKind {
 }
 
 /// `0x01` and a JSON array: `[{"id":"$0","name":"a","panes":[{"id":1,"cols":80,"rows":24}]}]`,
-/// each field that is `None` left out, and `private` unless it is true.
-/// `node` is not sent.
+/// each field that is `None` left out. `node` is not sent.
 pub fn sessions(sessions: &[Session]) -> Vec<u8> {
     let mut json = String::from("[");
     for (i, session) in sessions.iter().enumerate() {
@@ -263,8 +263,8 @@ pub fn sessions(sessions: &[Session]) -> Vec<u8> {
             json.push_str(",\"cwd\":");
             push_string(&mut json, cwd);
         }
-        if session.private {
-            json.push_str(",\"private\":true");
+        if let Some(private) = session.private {
+            json.push_str(&format!(",\"private\":{private}"));
         }
         if let Some(active) = session.active {
             json.push_str(&format!(",\"active\":{active}"));
