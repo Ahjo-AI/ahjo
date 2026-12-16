@@ -6,10 +6,10 @@
 #[allow(dead_code)]
 mod run_support;
 use ahjo_relay_engine::{
-    Coordinator, ExecutionSink, Executor, LabExecutor, RunSettings, StepExecution, StepResult,
+    Coordinator, ExecutionSink, Executor, RunSettings, StepExecution, StepResult,
 };
 use ahjo_relay_model::{RunProjection, RunStart};
-use run_support::Scratch;
+use run_support::{Scratch, ScriptedJudges, answer_with};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -68,9 +68,7 @@ fn refresh_relay() -> String {
 /// attempt was given.
 /// A judge step (`judge_…`) answers with the next verdict of its script.
 #[derive(Clone, Default)]
-struct Recorded(Arc<Mutex<Vec<(String, i64, String)>>>, Verdicts);
-
-type Verdicts = Arc<Mutex<BTreeMap<String, Vec<(&'static str, &'static str)>>>>;
+struct Recorded(Arc<Mutex<Vec<(String, i64, String)>>>, ScriptedJudges);
 
 impl Executor for Recorded {
     fn execute_step(
@@ -78,22 +76,8 @@ impl Executor for Recorded {
         request: StepExecution,
         events: ExecutionSink,
     ) -> Result<StepResult, ahjo_relay_engine::Error> {
-        if request.step.id.starts_with("judge_") {
-            let (verdict, reason) = (self.1.lock().unwrap())
-                .get_mut(&request.step.id)
-                .filter(|script| !script.is_empty())
-                .map(|script| script.remove(0))
-                .unwrap_or_else(|| panic!("{} has no verdict left", request.step.id));
-            let text = format!(
-                "```ahjo-verdict\n{}\n```",
-                serde_json::json!({"verdict": verdict, "reason": reason, "evidence": []})
-            );
-            let mut result = LabExecutor.execute_step(request, events)?;
-            result.text.clone_from(&text);
-            for value in result.outputs.values_mut() {
-                value["text"] = text.clone().into();
-            }
-            return Ok(result);
+        if let Some(verdict) = self.1.verdict(&request.step.id) {
+            return answer_with(verdict, request, events);
         }
         let text = format!("{} {}", request.step.id, request.attempt);
         // The second review takes a while, as a real review does: without
@@ -106,12 +90,7 @@ impl Executor for Recorded {
             request.attempt,
             request.input_text.clone(),
         ));
-        let mut result = LabExecutor.execute_step(request, events)?;
-        result.text.clone_from(&text);
-        for value in result.outputs.values_mut() {
-            value["text"] = text.clone().into();
-        }
-        Ok(result)
+        answer_with(text, request, events)
     }
 }
 
@@ -129,13 +108,11 @@ impl Run {
         std::fs::create_dir(&place).unwrap();
         std::fs::write(root.0.join("relays/hello.relay.toml"), refresh_relay()).unwrap();
         let seen = Recorded::default();
-        (seen.1.lock().unwrap()).extend([
-            ("judge_ready".into(), vec![("pass", ""), ("pass", "")]),
-            (
-                "judge_final".into(),
-                vec![("fail", "the change misses a case"), ("pass", "")],
-            ),
-        ]);
+        seen.1.script("judge_ready", &[("pass", ""), ("pass", "")]);
+        seen.1.script(
+            "judge_final",
+            &[("fail", "the change misses a case"), ("pass", "")],
+        );
         let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(seen.clone())).unwrap();
         let id = c
             .start_relay(RunStart {

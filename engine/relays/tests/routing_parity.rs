@@ -451,7 +451,8 @@ fn restart_cuts_preserve_branch_and_user_gate_outcomes() {
             let scratch = Scratch::new();
             let target = scratch.0.join("runs");
             std::fs::create_dir_all(&target).unwrap();
-            for suffix in ["snapshot.toml", "bindings.toml"] {
+            // The run's files, and that an older node started it.
+            for suffix in ["snapshot.toml", "bindings.toml", "old-node"] {
                 std::fs::copy(
                     runs.join(format!("{id}.{suffix}")),
                     target.join(format!("{id}.{suffix}")),

@@ -1,5 +1,12 @@
 pub(crate) fn io(error: std::io::Error) -> ahjo_core::Error {
     use std::io::ErrorKind;
+    // An error with a code of its own keeps it.
+    if let Some(own) = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<ahjo_core::Error>())
+    {
+        return own.clone();
+    }
     let code = match error.kind() {
         ErrorKind::NotFound => "not_found",
         ErrorKind::AlreadyExists => "conflict",

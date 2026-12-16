@@ -4,8 +4,11 @@
 //! loads, saves its other edits and can lose it.
 #[allow(dead_code)]
 mod run_support;
-use ahjo_relay_engine::{AdmissionFailure, Coordinator, LabExecutor, RunSettings, Store};
-use ahjo_relay_model::{GateKind, GateUpdate, Precondition, RelayChange, RunStart};
+use ahjo_relay_engine::{
+    AdmissionFailure, Coordinator, ExecutionSink, Executor, LabExecutor, RunSettings,
+    StepExecution, StepResult, Store,
+};
+use ahjo_relay_model::{GateKind, GateUpdate, Precondition, RelayChange, ResumeRequest, RunStart};
 use run_support::Scratch;
 use std::collections::BTreeMap;
 
@@ -161,9 +164,11 @@ fn a_whole_run_on_an_older_board_with_a_user_gate_does_not_start_but_one_step_do
             ..Default::default()
         })
         .unwrap_err();
-    let AdmissionFailure::Invalid(message) = refused else {
+    let AdmissionFailure::Refused(error) = refused else {
         panic!("refused for another reason: {refused:?}");
     };
+    assert_eq!(error.code, "invalid_gate_kind");
+    let message = error.message;
     assert!(message.contains("\"hello\""), "{message}");
     assert!(message.contains("gate_review"), "{message}");
     assert!(message.contains("Desk ask"), "{message}");
@@ -184,4 +189,68 @@ fn a_whole_run_on_an_older_board_with_a_user_gate_does_not_start_but_one_step_do
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(c.run(&step).unwrap().status, "succeeded");
+}
+
+/// Its first step fails, as a seat that falls over does; then it works.
+#[derive(Default)]
+struct FailsOnce(std::sync::atomic::AtomicBool);
+
+impl Executor for FailsOnce {
+    fn execute_step(
+        &self,
+        request: StepExecution,
+        events: ExecutionSink,
+    ) -> Result<StepResult, ahjo_relay_engine::Error> {
+        if !self.0.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return Err(ahjo_relay_engine::Error::new("io", "the seat fell over"));
+        }
+        LabExecutor.execute_step(request, events)
+    }
+}
+
+#[test]
+fn a_blocked_run_an_older_node_started_does_not_resume_toward_a_user_gate() {
+    let dir = Scratch::new();
+    std::fs::write(dir.0.join("relays/hello.relay.toml"), older_board()).unwrap();
+    let c = Coordinator::open(
+        &dir.0,
+        RunSettings::default(),
+        Box::new(FailsOnce::default()),
+    )
+    .unwrap();
+    let id = c
+        .start_relay_as_old_node(RunStart {
+            relay: "hello".into(),
+            input_card_id: "inp_hello".into(),
+            expected_rev: 1,
+            inputs: BTreeMap::from([("brief".into(), "hello".into())]),
+            ..Default::default()
+        })
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while c.run(&id).unwrap().status != "blocked" {
+        assert!(std::time::Instant::now() < deadline, "{:?}", c.run(&id));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // This node did not start it: an older one did, before nobody could
+    // put the user on a gate.
+    std::fs::remove_file(dir.0.join("runs").join(format!("{id}.old-node"))).unwrap();
+    let refused = c
+        .resume(
+            &id,
+            ResumeRequest {
+                actor: "user".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    says_what_to_do(&refused, "hello");
+    assert!(
+        refused.message.contains("gate_review"),
+        "{}",
+        refused.message
+    );
+    let run = c.run(&id).unwrap();
+    assert_eq!(run.status, "blocked");
+    assert!(run.waiting_gates.is_empty());
 }

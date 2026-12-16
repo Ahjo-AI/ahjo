@@ -322,7 +322,24 @@ fn a_judge_picks_among_sibling_drafts_by_step() {
 
 #[test]
 fn a_folder_run_publishes_only_the_picked_siblings_files() {
-    let race = Race::start("[\"step\"]", false, "fmn_a");
+    // A run an older node started, where the user picks: nothing reaches
+    // the folder before the pick.
+    let race = Race::start("[\"user\"]", false, "");
+    let waiting = race.settle();
+    let gate = &waiting.waiting_gates[0];
+    assert_eq!(race.draft(), "original", "{}", race.ledger());
+    race.c
+        .record_pick(
+            &race.id,
+            "gate_pick",
+            UserPick {
+                requested_seq: gate.requested_seq,
+                step: "fmn_a".into(),
+                attempt: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
     let done = race.settle();
     assert_eq!(done.status, "succeeded", "{}", race.ledger());
     assert_eq!(race.draft(), "from fmn_a");

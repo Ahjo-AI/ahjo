@@ -42,6 +42,8 @@ pub enum AdmissionFailure {
     NotFound(String),
     Conflict,
     Invalid(String),
+    /// Refused with an error of its own code, such as `invalid_gate_kind`.
+    Refused(ahjo_core::Error),
     Findings(Vec<Finding>),
     Io(io::Error),
 }
@@ -54,6 +56,7 @@ impl std::fmt::Display for AdmissionFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotFound(e) | Self::Invalid(e) => write!(f, "{e}"),
+            Self::Refused(e) => write!(f, "{}", e.message),
             Self::Conflict => write!(f, "relay changed"),
             Self::Findings(v) => write!(f, "run admission found {} problem(s)", v.len()),
             Self::Io(e) => write!(f, "{e}"),
@@ -424,7 +427,24 @@ impl Coordinator {
     /// their end.
     #[cfg(any(test, feature = "old-node-runs"))]
     pub fn start_relay_as_old_node(&self, request: RunStart) -> Result<String, AdmissionFailure> {
-        self.start(request, false, true)
+        let id = self.start(request, false, true)?;
+        // Its run resumes as that node's did, too.
+        std::fs::write(self.old_node_run(&id), "")?;
+        Ok(id)
+    }
+    #[cfg(any(test, feature = "old-node-runs"))]
+    fn old_node_run(&self, id: &str) -> PathBuf {
+        self.inner.root.join("runs").join(format!("{id}.old-node"))
+    }
+    /// Whether an older node started this run: it resumes without refusing
+    /// a gate the user decides.
+    #[cfg(any(test, feature = "old-node-runs"))]
+    pub(crate) fn run_made_by_old_node(&self, id: &str) -> bool {
+        self.made_by_old_node() || self.old_node_run(id).exists()
+    }
+    #[cfg(not(any(test, feature = "old-node-runs")))]
+    pub(crate) fn run_made_by_old_node(&self, _id: &str) -> bool {
+        false
     }
     /// Whether a test made this state directory as a node did before
     /// nobody could put the user on a gate (an `old-node-runs` file in it):
@@ -472,8 +492,7 @@ impl Coordinator {
         // A one-step run never reaches a gate, so only a whole run refuses
         // a gate the user decides.
         if !single && !old_node && !self.made_by_old_node() {
-            crate::authoring::refuse_user_gates(&relay)
-                .map_err(|error| AdmissionFailure::Invalid(error.message))?;
+            crate::authoring::refuse_user_gates(&relay).map_err(AdmissionFailure::Refused)?;
         }
         if request.expected_rev != relay.rev
             || (!request.expected_etag.is_empty() && request.expected_etag != edit.etag)

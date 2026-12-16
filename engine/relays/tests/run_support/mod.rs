@@ -188,3 +188,50 @@ fn payload_parity(root: &Scratch, id: &str, expected: &str, concurrent: bool) {
         assert_eq!(actual, expected);
     }
 }
+
+/// Judges whose verdicts a test scripts: a judge step (`judge_…`) answers
+/// with the next verdict of its own script.
+#[derive(Clone, Default)]
+pub struct ScriptedJudges(std::sync::Arc<std::sync::Mutex<Scripts>>);
+
+/// Each judge step's verdicts and reasons, in the order it gives them.
+type Scripts = std::collections::BTreeMap<String, Vec<(String, String)>>;
+
+impl ScriptedJudges {
+    pub fn script(&self, judge: &str, verdicts: &[(&str, &str)]) {
+        let verdicts = verdicts.iter().map(|(v, r)| ((*v).into(), (*r).into()));
+        (self.0.lock().unwrap()).insert(judge.into(), verdicts.collect());
+    }
+
+    /// The text a judge step answers with, or none for a step that is not
+    /// a judge.
+    pub fn verdict(&self, step: &str) -> Option<String> {
+        if !step.starts_with("judge_") {
+            return None;
+        }
+        let (verdict, reason) = (self.0.lock().unwrap())
+            .get_mut(step)
+            .filter(|script| !script.is_empty())
+            .map(|script| script.remove(0))
+            .unwrap_or_else(|| panic!("{step} has no verdict left"));
+        Some(format!(
+            "```ahjo-verdict\n{}\n```",
+            serde_json::json!({"verdict": verdict, "reason": reason, "evidence": []})
+        ))
+    }
+}
+
+/// The lab's answer to a step, saying `text` on each output.
+pub fn answer_with(
+    text: String,
+    request: ahjo_relay_engine::StepExecution,
+    events: ahjo_relay_engine::ExecutionSink,
+) -> Result<ahjo_relay_engine::StepResult, ahjo_relay_engine::Error> {
+    use ahjo_relay_engine::Executor;
+    let mut result = ahjo_relay_engine::LabExecutor.execute_step(request, events)?;
+    result.text.clone_from(&text);
+    for value in result.outputs.values_mut() {
+        value["text"] = text.clone().into();
+    }
+    Ok(result)
+}

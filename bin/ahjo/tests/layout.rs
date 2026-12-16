@@ -220,17 +220,20 @@ fn check_test_only_features(name: &str, dir: &Path) {
                 dep.table
             );
         }
-        // A crate's own feature can turn it on too (`"ahjo-node-kit/named-commands"`);
-        // only the crate that defines it names it there.
-        if name == owner {
-            continue;
-        }
+        // A crate's own feature can turn it on too: another crate's as
+        // `"ahjo-node-kit/named-commands"`, the defining crate's (`default`
+        // among them) by its bare name.
         let features = manifest(dir).get("features").cloned();
         for (feature, enables) in features.iter().flat_map(|f| f.as_table()).flatten() {
+            if name == owner && feature == test_only {
+                continue;
+            }
             let enables = enables.as_array().into_iter().flatten();
             for enabled in enables.filter_map(|e| e.as_str()) {
+                let turns_on = enabled.ends_with(&format!("/{test_only}"))
+                    || (name == owner && enabled == test_only);
                 assert!(
-                    !enabled.ends_with(&format!("/{test_only}")),
+                    !turns_on,
                     "{name}'s feature {feature} turns on {enabled}: only dev-dependencies may"
                 );
             }

@@ -56,9 +56,9 @@ so they keep running when you close the app, restart the node or upgrade it.
 ![Issues: open work across two projects, with two months of activity](docs/images/swarm-issues.png)
 <sub>Issues across two projects, with two months of activity above them.</sub>
 
-![Relays: plan, build, a check that must pass, and a gate you decide](docs/images/swarm-relays.png)
-<sub>A relay that plans, builds, runs a check that must pass, then waits for
-you.</sub>
+![Relays: plan, build, a bench check a judge must pass, and a judge who looks over the dial](docs/images/swarm-relays.png)
+<sub>A relay that plans and builds, then sends the work back until one judge
+passes the bench check and another passes the dial.</sub>
 
 ![Report: a pin on a picture and the line that goes with it](docs/images/swarm-report-mode.png)
 <sub>A report on a picture open in Files, with its pin and its line.</sub>

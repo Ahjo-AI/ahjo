@@ -704,6 +704,7 @@ fn admission(e: AdmissionFailure) -> Error {
         AdmissionFailure::NotFound(s) => Error::new("not_found", s),
         AdmissionFailure::Conflict => Error::new("conflict", "relay changed"),
         AdmissionFailure::Invalid(s) => bad(s),
+        AdmissionFailure::Refused(e) => e,
         AdmissionFailure::Io(e) => Error::new("io", e.to_string()),
         AdmissionFailure::Findings(findings) => Error::new(
             "run_admission_failed",
