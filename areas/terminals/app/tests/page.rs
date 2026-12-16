@@ -5623,17 +5623,29 @@ fn connecting_the_app_preserves_idle_session_activity(cx: &mut TestAppContext) {
             session.name
         );
     }
-    tmux(
-        &running,
-        &[
-            "send-keys",
-            "-t",
-            "alpha",
-            "printf 'real-output\\n'",
-            "Enter",
-        ],
-    );
+    // Output within a second of the app's resize can count as the shell's
+    // redraw (while the engine captures the resized pane it cannot compare
+    // screens), and a loaded machine can stretch that capture. So a fresh
+    // line goes out every 1.5 s until the page sees it: one lands after the
+    // resize settles, and steady output keeps the session active long
+    // enough for the page to hear of it.
+    let mut typed: Option<Instant> = None;
+    let mut lines = 0;
     until(cx, "actual output marks the session active", |cx| {
+        if typed.is_none_or(|at| at.elapsed() >= Duration::from_millis(1500)) {
+            lines += 1;
+            tmux(
+                &running,
+                &[
+                    "send-keys",
+                    "-t",
+                    "alpha",
+                    &format!("printf 'real-output-{lines}\\n'"),
+                    "Enter",
+                ],
+            );
+            typed = Some(Instant::now());
+        }
         page.read_with(cx, |p, _| {
             p.fleet
                 .all
