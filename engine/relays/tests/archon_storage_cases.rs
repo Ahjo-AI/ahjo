@@ -284,7 +284,7 @@ fn invalid_layout_blocks_every_paired_node_create_and_delete() {
             pre(&edit),
             RelayChange::CreateGate {
                 title: "Review".into(),
-                kinds: vec![ahjo_relay_model::GateKind::User],
+                kinds: vec![ahjo_relay_model::GateKind::Judge],
                 criterion: "".into(),
                 check: "".into(),
                 check_version: "".into(),
@@ -321,7 +321,7 @@ fn invalid_layout_blocks_every_paired_node_create_and_delete() {
         },
         RelayChange::CreateGate {
             title: "New".into(),
-            kinds: vec![ahjo_relay_model::GateKind::User],
+            kinds: vec![ahjo_relay_model::GateKind::Judge],
             criterion: "".into(),
             check: "".into(),
             check_version: "".into(),

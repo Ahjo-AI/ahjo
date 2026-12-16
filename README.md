@@ -43,8 +43,8 @@ so they keep running when you close the app, restart the node or upgrade it.
   and settings an agent's program loads in a folder. Save a setup that works
   as a saved agent and start it again by name.
 - **Relays.** Chain agents into a graph of steps. At each gate, code, a
-  judging agent or you decide whether the work passes. Start a run and come
-  back to the result.
+  judge (an agent) or both decide whether the work passes. Start a run and
+  come back to the result.
 - **Operations and Host.** Send prompts to sessions on a schedule, and keep
   an eye on the machine's services, disks and health.
 - **Report.** Put a pin on anything in the window and write a line. Swarm

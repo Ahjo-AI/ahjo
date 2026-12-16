@@ -388,7 +388,7 @@ fn repeated_node_type_port_and_judge_edits_keep_bytes_and_check_etags() {
             pre(&edit),
             RelayChange::CreateGate {
                 title: "Gate".into(),
-                kinds: vec![ahjo_relay_model::GateKind::User],
+                kinds: vec![ahjo_relay_model::GateKind::Judge],
                 criterion: "".into(),
                 check: "".into(),
                 check_version: "".into(),

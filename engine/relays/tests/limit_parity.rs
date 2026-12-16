@@ -524,15 +524,24 @@ impl Run {
         let root = Scratch::new();
         std::fs::write(root.0.join("relays/hello.relay.toml"), relay).unwrap();
         let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(executor)).unwrap();
-        let id = c
-            .start_relay(RunStart {
+        // Nobody can put the user on a gate now; a run an older node
+        // started with the user deciding still runs to its end.
+        let start = if relay.contains("\"user\"") {
+            Coordinator::start_relay_as_old_node
+        } else {
+            Coordinator::start_relay
+        };
+        let id = start(
+            &c,
+            RunStart {
                 relay: "hello".into(),
                 input_card_id: "inp_hello".into(),
                 expected_rev: 1,
                 inputs: BTreeMap::from([("brief".into(), "the task".into())]),
                 ..Default::default()
-            })
-            .unwrap_or_else(|e| panic!("start: {e:?}"));
+            },
+        )
+        .unwrap_or_else(|e| panic!("start: {e:?}"));
         Self { root, c, id }
     }
     /// Wait until the run is final, blocked, or waiting on a gate.

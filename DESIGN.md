@@ -35,15 +35,16 @@ read.
   document, and a person can understand it at a glance.
 - A **step** is one piece of the work, done by **agents** sitting in its
   seats, who work on an **issue**, or by one **command** it runs.
-- A **gate** decides on a step's result. When several steps did the same
-  work side by side, the gate chooses the best result instead. A gate has
-  three parts:
+- A **gate** checks the work between steps. When several steps did the same
+  work side by side, the gate chooses the best result instead. Code, a judge
+  (an agent) or both decide whether it passes. Only a judge can choose among
+  several results. A gate has three parts:
   - a condition;
-  - who decides it: an agent, code or the user. Only an agent or the
-    user can choose among several results;
+  - who decides it;
   - for each answer, where the work goes next.
 
-  Only the chosen result goes on. The others are kept to look at.
+  Only the chosen result goes on. The others are kept to look at. Desk is one
+  possible end of a relay. Other paths can end without an ask.
 - An **agent** is a model at work in a harness. A **saved agent** is an agent
   setup kept for reuse. It is made good and keeps getting better: its **track
   record**, written beside it, says how it has done. OpenAI models run in

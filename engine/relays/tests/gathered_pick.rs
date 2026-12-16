@@ -159,8 +159,16 @@ impl Race {
             judged: judged.clone(),
         };
         let c = Coordinator::open(&root.0, settings, Box::new(executor)).unwrap();
-        let id = c
-            .start_relay(RunStart {
+        // Nobody can put the user on a gate now; a run an older node
+        // started with the user picking still runs to its end.
+        let start = if kinds.contains("user") {
+            Coordinator::start_relay_as_old_node
+        } else {
+            Coordinator::start_relay
+        };
+        let id = start(
+            &c,
+            RunStart {
                 relay: "hello".into(),
                 input_card_id: "inp_hello".into(),
                 expected_rev: 1,
@@ -176,8 +184,9 @@ impl Race {
                 },
                 inputs: BTreeMap::from([("brief".into(), "the task".into())]),
                 ..Default::default()
-            })
-            .unwrap_or_else(|e| panic!("start: {e:?}"));
+            },
+        )
+        .unwrap_or_else(|e| panic!("start: {e:?}"));
         Race {
             root,
             c,
@@ -313,22 +322,7 @@ fn a_judge_picks_among_sibling_drafts_by_step() {
 
 #[test]
 fn a_folder_run_publishes_only_the_picked_siblings_files() {
-    let race = Race::start("[\"user\"]", false, "");
-    let waiting = race.settle();
-    let gate = &waiting.waiting_gates[0];
-    assert_eq!(race.draft(), "original", "{}", race.ledger());
-    race.c
-        .record_pick(
-            &race.id,
-            "gate_pick",
-            UserPick {
-                requested_seq: gate.requested_seq,
-                step: "fmn_a".into(),
-                attempt: 1,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+    let race = Race::start("[\"step\"]", false, "fmn_a");
     let done = race.settle();
     assert_eq!(done.status, "succeeded", "{}", race.ledger());
     assert_eq!(race.draft(), "from fmn_a");

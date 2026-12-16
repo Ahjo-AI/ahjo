@@ -7,11 +7,9 @@ use ahjo_relays_contract::{GateKind, GateUpdate, LimitUpdate, Relay, WhenSpent};
 use gpui::SharedString;
 
 /// One way to decide a gate, as the panel offers it.
-const DECIDERS: [(GateKind, &str); 3] = [
-    (GateKind::Code, "A check"),
-    (GateKind::Judge, "A judge"),
-    (GateKind::User, "You"),
-];
+/// Nobody can put the user on a gate; an older gate that has the user
+/// still shows it, below the choices.
+const DECIDERS: [(GateKind, &str); 2] = [(GateKind::Code, "A check"), (GateKind::Judge, "A judge")];
 
 /// What happens once a loop's tries are spent, as the panel offers it.
 const SPENT: [(WhenSpent, &str); 3] = [
@@ -267,11 +265,9 @@ impl RelaysPage {
             });
         }
         if g.kinds.contains(&GateKind::User) {
-            part = part.child(
-                div()
-                    .text_color(t.text2)
-                    .child("You answer it in Ahjo; the run waits for you."),
-            );
+            part = part.child(div().text_color(t.text2).child(
+                "This older gate waits for you, so no new run can start. Choose a check or a judge.",
+            ));
         }
         Some(part)
     }

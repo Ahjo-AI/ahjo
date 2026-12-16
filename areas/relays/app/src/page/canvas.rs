@@ -2599,7 +2599,7 @@ fn new_step(kind: Formation, title: &str, x: i64, y: i64) -> RelayChange {
 fn new_gate(title: &str, x: i64, y: i64) -> RelayChange {
     RelayChange::CreateGate {
         title: title.into(),
-        kinds: vec![GateKind::User],
+        kinds: vec![GateKind::Judge],
         criterion: String::new(),
         check: String::new(),
         check_version: String::new(),

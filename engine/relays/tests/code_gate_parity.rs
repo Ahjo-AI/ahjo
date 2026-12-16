@@ -58,7 +58,7 @@ fn a_tampered_code_result_cannot_accept_a_user_verdict() {
     std::fs::write(root.0.join("relays/hello.relay.toml"), relay).unwrap();
     let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
     let id = c
-        .start_relay(RunStart {
+        .start_relay_as_old_node(RunStart {
             relay: "hello".into(),
             input_card_id: "inp_hello".into(),
             expected_rev: 1,
@@ -132,7 +132,7 @@ fn mixed_code_and_user_gate_preserves_its_durable_code_result() {
     std::fs::write(root.0.join("relays/hello.relay.toml"), relay).unwrap();
     let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
     let id = c
-        .start_relay(RunStart {
+        .start_relay_as_old_node(RunStart {
             relay: "hello".into(),
             input_card_id: "inp_hello".into(),
             expected_rev: 1,

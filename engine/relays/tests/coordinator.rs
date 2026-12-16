@@ -1498,7 +1498,7 @@ fn a_run_recorded_with_human_words_is_upgraded_once_when_the_coordinator_opens()
     );
     std::fs::write(path, relay).unwrap();
     let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
-    let id = c.start_relay(request()).unwrap();
+    let id = c.start_relay_as_old_node(request()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while c.run(&id).unwrap().status != "waiting_user" {
         assert!(Instant::now() < deadline, "the run never reached its gate");
@@ -2158,7 +2158,7 @@ async fn wait_reports_a_user_gate_once_and_wakes_concurrent_drivers() {
         Box::new(HeldLab(held.clone())),
     )
     .unwrap();
-    let id = c.start_relay(request()).unwrap();
+    let id = c.start_relay_as_old_node(request()).unwrap();
     let mut waiters = Vec::new();
     for _ in 0..20 {
         let c = c.clone();

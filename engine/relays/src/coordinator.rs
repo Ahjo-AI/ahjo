@@ -413,12 +413,38 @@ impl Coordinator {
         .map_err(crate::error::io)
     }
     pub fn start_relay(&self, request: RunStart) -> Result<String, AdmissionFailure> {
-        self.start(request, false)
+        self.start(request, false, false)
     }
     pub fn start_step(&self, request: RunStart) -> Result<String, AdmissionFailure> {
-        self.start(request, true)
+        self.start(request, true, false)
     }
-    fn start(&self, mut request: RunStart, single: bool) -> Result<String, AdmissionFailure> {
+    /// Starts a relay as a node did before nobody could put the user on a
+    /// gate: a gate the user decides is not refused. Tests use it to make
+    /// the runs such a node left waiting, which this node still carries to
+    /// their end.
+    #[cfg(any(test, feature = "old-node-runs"))]
+    pub fn start_relay_as_old_node(&self, request: RunStart) -> Result<String, AdmissionFailure> {
+        self.start(request, false, true)
+    }
+    /// Whether a test made this state directory as a node did before
+    /// nobody could put the user on a gate (an `old-node-runs` file in it):
+    /// its runs start as that node's did. Tests that drive a run through a
+    /// node, where they cannot call [`Self::start_relay_as_old_node`], use
+    /// it.
+    #[cfg(any(test, feature = "old-node-runs"))]
+    fn made_by_old_node(&self) -> bool {
+        self.inner.root.join("old-node-runs").exists()
+    }
+    #[cfg(not(any(test, feature = "old-node-runs")))]
+    fn made_by_old_node(&self) -> bool {
+        false
+    }
+    fn start(
+        &self,
+        mut request: RunStart,
+        single: bool,
+        old_node: bool,
+    ) -> Result<String, AdmissionFailure> {
         let _admission = self.inner.admission.lock().unwrap();
         if self.inner.shutting_down.load(Ordering::Acquire) {
             return Err(AdmissionFailure::Invalid(
@@ -443,6 +469,12 @@ impl Coordinator {
             .relay_edit(&slug)
             .map_err(|e| AdmissionFailure::NotFound(e.to_string()))?;
         let relay = edit.relay;
+        // A one-step run never reaches a gate, so only a whole run refuses
+        // a gate the user decides.
+        if !single && !old_node && !self.made_by_old_node() {
+            crate::authoring::refuse_user_gates(&relay)
+                .map_err(|error| AdmissionFailure::Invalid(error.message))?;
+        }
         if request.expected_rev != relay.rev
             || (!request.expected_etag.is_empty() && request.expected_etag != edit.etag)
         {

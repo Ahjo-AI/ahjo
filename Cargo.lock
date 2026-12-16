@@ -685,6 +685,7 @@ dependencies = [
  "ahjo-issue",
  "ahjo-issue-ref",
  "ahjo-node-kit",
+ "ahjo-relay-engine",
  "ahjo-relay-model",
  "ahjo-relays",
  "ahjo-term",

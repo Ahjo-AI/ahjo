@@ -155,10 +155,12 @@ async fn what_needs_attention_appears_with_references_its_commands_take() {
         .unwrap_err();
     assert!(refused.message.contains("held"), "{refused}");
 
-    // A run at the user's gate.
+    // A run at the user's gate, as a node from before nobody could put the
+    // user on a gate started it.
     let folder = node.dir().join("relays/relays");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("hello.relay.toml"), relay()).unwrap();
+    std::fs::write(node.dir().join("relays/old-node-runs"), "").unwrap();
     let started = node
         .call(
             "relay_run",

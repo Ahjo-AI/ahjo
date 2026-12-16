@@ -23,6 +23,9 @@ fn start() -> Served<()> {
             .unwrap();
         let dir = node.dir().join("relays/relays");
         std::fs::create_dir_all(&dir).unwrap();
+        // A node from before nobody could put the user on a gate started
+        // runs on such an older board; this one stands in for it.
+        std::fs::write(node.dir().join("relays/old-node-runs"), "").unwrap();
         std::fs::write(
             dir.join("pick.relay.toml"),
             include_str!("fixtures/pick.relay.toml"),

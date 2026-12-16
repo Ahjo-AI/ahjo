@@ -241,13 +241,19 @@ mod tests {
         assert!(decode(json!({"create_wire":{"join_if_occupied":"yes"}})).is_err());
     }
     #[test]
-    fn gate_without_kinds_defaults_to_user() {
-        let RelayChange::CreateGate { kinds, .. } =
-            decode(json!({"create_gate":{"title":"Signoff"}})).unwrap()
-        else {
-            panic!("expected gate")
-        };
-        assert_eq!(kinds, [crate::GateKind::User]);
+    /// Nobody can put the user on a gate, so a gate made without kinds is
+    /// a judge, where it used to be the user's.
+    fn gate_without_kinds_defaults_to_judge() {
+        for body in [
+            json!({"create_gate":{"title":"Signoff"}}),
+            json!({"create_gate":{"kinds":null}}),
+            json!({"create_gate":{"kinds":[]}}),
+        ] {
+            let RelayChange::CreateGate { kinds, .. } = decode(body).unwrap() else {
+                panic!("expected gate")
+            };
+            assert_eq!(kinds, [crate::GateKind::Judge]);
+        }
     }
     #[test]
     fn restore_step_reads_the_stored_shape() {

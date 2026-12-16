@@ -288,11 +288,15 @@ fn designs_a_multi_gate_relay_and_shows_findings_on_the_canvas(cx: &mut TestAppC
     until(cx, "judge gate card", |cx| has(cx, &gate));
     click(cx, &gate);
     cx.run_until_parked();
-    // Who decides is chosen on the gate's panel, and saved as chosen.
+    // Who decides is chosen on the gate's panel, and saved as chosen. A new
+    // gate is a judge's, and the user is not among the choices: nobody can
+    // put the user on a gate.
     until(cx, "gate panel", |cx| has(cx, "decider-judge"));
-    click(cx, "decider-judge");
-    until(cx, "judge gate saved", |_| {
-        read()["gate"][0]["kinds"][0] == "judge"
+    assert_eq!(read()["gate"][0]["kinds"][0], "judge");
+    assert!(!has(cx, "decider-user"));
+    click(cx, "decider-code");
+    until(cx, "code gate saved", |_| {
+        read()["gate"][0]["kinds"][0] == "code"
     });
     click(cx, "step-save");
     until(cx, "gate panel closed", |cx| !has(cx, "decider-judge"));
@@ -311,7 +315,7 @@ fn designs_a_multi_gate_relay_and_shows_findings_on_the_canvas(cx: &mut TestAppC
         });
     }
     let doc = read();
-    assert_eq!(doc["gate"][1]["kinds"][0], "user");
+    assert_eq!(doc["gate"][1]["kinds"][0], "judge");
     let selector = format!("validation-card-{}", doc["step"][0]["id"].as_str().unwrap());
     until(cx, "finding on a step card", |cx| has(cx, &selector));
 }

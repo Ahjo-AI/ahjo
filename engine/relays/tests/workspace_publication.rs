@@ -279,7 +279,7 @@ fn failed_publication_does_not_request_a_user_verdict() {
     )
     .unwrap();
     let c = Coordinator::open(&root.0, settings, Box::new(Locking)).unwrap();
-    let id = c.start_relay(request()).unwrap();
+    let id = c.start_relay_as_old_node(request()).unwrap();
     let p = wait(&c, &id);
     assert_eq!(p.status, "blocked");
     assert!(p.waiting_gates.is_empty());

@@ -254,6 +254,13 @@ async fn run_changes_arrive_on_the_socket_through_completion() {
     let legacy = node.call("relay_run", json!({"relay":"hello", "input":"inp_hello", "expected_rev":1, "inputs":{"brief":"hello"}, "work":"gh:example/project#1"})).await.unwrap_err();
     assert_eq!(legacy.code, "invalid_argument");
     assert!(legacy.message.contains("work"));
+    // Only a node from before nobody could put the user on a gate starts a
+    // run that waits for them; this one stands in for it.
+    std::fs::write(
+        ahjo_relay_engine::Store::root_in(node.dir()).join("old-node-runs"),
+        "",
+    )
+    .unwrap();
     let started = node.call("relay_run", json!({"relay":"hello", "input":"inp_hello", "expected_rev":1, "inputs":{"brief":"hello"}, "issue":"gh:example/project#1"})).await.unwrap();
     let id = started["run_id"].as_str().unwrap();
     let mut answered = false;

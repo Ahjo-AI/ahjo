@@ -98,7 +98,8 @@ mod tests {
     use super::*;
     use ahjo_relay_model::RunStart;
 
-    /// A run that waits on the user's gate, with its worker idle until woken:
+    /// A run an older node started that waits on the user's gate, with its
+    /// worker idle until woken:
     /// a worker still looping would see a stop begin and end the run by
     /// itself before the test's abort reached it.
     fn waiting_on_a_gate(label: &str) -> (std::path::PathBuf, Coordinator, String) {
@@ -120,7 +121,7 @@ mod tests {
         )
         .unwrap();
         let id = c
-            .start_relay(RunStart {
+            .start_relay_as_old_node(RunStart {
                 relay: "hello".into(),
                 input_card_id: "inp_hello".into(),
                 expected_rev: 1,

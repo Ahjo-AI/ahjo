@@ -186,44 +186,54 @@ fn is_plain_engine_crate(path: &str) -> bool {
     }
 }
 
-/// A command is made only from its contract's request (`for_request`): the
-/// node kit's `named-commands`, which makes one from a bare name, is for
-/// tests, so no crate turns it on outside its dev-dependencies.
+/// Features only tests turn on, with the crate that defines each: the node
+/// kit's `named-commands` makes a command from a bare name, where a command
+/// is made only from its contract's request (`for_request`); the relay
+/// engine's `old-node-runs` starts a run on a gate the user decides, which
+/// nobody can put on a board. No crate turns one on outside its
+/// dev-dependencies.
+const TEST_ONLY_FEATURES: [(&str, &str); 2] = [
+    ("kit/node-kit", "named-commands"),
+    ("engine/relays", "old-node-runs"),
+];
+
 #[test]
-fn only_tests_make_a_command_by_name() {
+fn only_tests_turn_on_test_only_features() {
     for parent in ["kit", "engine", "bin"] {
         for (name, dir) in crates(&root().join(parent)) {
-            check_named_commands(&format!("{parent}/{name}"), &dir);
+            check_test_only_features(&format!("{parent}/{name}"), &dir);
         }
     }
     for (area, dir) in crates_of_areas() {
         for (side, crate_dir) in crates(&dir) {
-            check_named_commands(&format!("areas/{area}/{side}"), &crate_dir);
+            check_test_only_features(&format!("areas/{area}/{side}"), &crate_dir);
         }
     }
 }
 
-fn check_named_commands(name: &str, dir: &Path) {
-    for dep in dependencies(dir) {
-        assert!(
-            !dep.features.iter().any(|f| f == "named-commands"),
-            "{name} turns on named-commands in {}: only dev-dependencies may",
-            dep.table
-        );
-    }
-    // A crate's own feature can turn it on too (`"ahjo-node-kit/named-commands"`);
-    // only the node kit, which defines it, names it there.
-    if name == "kit/node-kit" {
-        return;
-    }
-    let features = manifest(dir).get("features").cloned();
-    for (feature, enables) in features.iter().flat_map(|f| f.as_table()).flatten() {
-        let enables = enables.as_array().into_iter().flatten();
-        for enabled in enables.filter_map(|e| e.as_str()) {
+fn check_test_only_features(name: &str, dir: &Path) {
+    for (owner, test_only) in TEST_ONLY_FEATURES {
+        for dep in dependencies(dir) {
             assert!(
-                !enabled.ends_with("/named-commands"),
-                "{name}'s feature {feature} turns on {enabled}: only dev-dependencies may"
+                !dep.features.iter().any(|f| f == test_only),
+                "{name} turns on {test_only} in {}: only dev-dependencies may",
+                dep.table
             );
+        }
+        // A crate's own feature can turn it on too (`"ahjo-node-kit/named-commands"`);
+        // only the crate that defines it names it there.
+        if name == owner {
+            continue;
+        }
+        let features = manifest(dir).get("features").cloned();
+        for (feature, enables) in features.iter().flat_map(|f| f.as_table()).flatten() {
+            let enables = enables.as_array().into_iter().flatten();
+            for enabled in enables.filter_map(|e| e.as_str()) {
+                assert!(
+                    !enabled.ends_with(&format!("/{test_only}")),
+                    "{name}'s feature {feature} turns on {enabled}: only dev-dependencies may"
+                );
+            }
         }
     }
 }

@@ -434,7 +434,7 @@ fn restart_cuts_preserve_branch_and_user_gate_outcomes() {
         std::fs::write(root.0.join("relays/hello.relay.toml"), relay).unwrap();
         let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(JudgeLab)).unwrap();
         let id = c
-            .start_relay(RunStart {
+            .start_relay_as_old_node(RunStart {
                 relay: "hello".into(),
                 input_card_id: "inp_hello".into(),
                 expected_rev: 1,
@@ -622,7 +622,7 @@ fn user_gate_records_and_routes_the_exact_request() {
     std::fs::write(root.0.join("relays/hello.relay.toml"), relay).unwrap();
     let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
     let id = c
-        .start_relay(RunStart {
+        .start_relay_as_old_node(RunStart {
             relay: "hello".into(),
             input_card_id: "inp_hello".into(),
             expected_rev: 1,
@@ -705,7 +705,7 @@ fn user_answer_routes_while_another_branch_runs_and_rejection_waits() {
             )
             .unwrap();
             let id = c
-                .start_relay(RunStart {
+                .start_relay_as_old_node(RunStart {
                     relay: "hello".into(),
                     input_card_id: "inp_hello".into(),
                     expected_rev: 1,
@@ -836,7 +836,7 @@ fn a_newer_user_request_makes_the_old_sequence_stale() {
     std::fs::write(root.0.join("relays/hello.relay.toml"), relay).unwrap();
     let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
     let id = c
-        .start_relay(RunStart {
+        .start_relay_as_old_node(RunStart {
             relay: "hello".into(),
             input_card_id: "inp_hello".into(),
             expected_rev: 1,
@@ -926,7 +926,7 @@ fn separate_user_gates_can_be_answered_in_either_order() {
     std::fs::write(root.0.join("relays/hello.relay.toml"), relay).unwrap();
     let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
     let id = c
-        .start_relay(RunStart {
+        .start_relay_as_old_node(RunStart {
             relay: "hello".into(),
             input_card_id: "inp_hello".into(),
             expected_rev: 1,
@@ -999,7 +999,7 @@ fn a_blocked_run_accepts_another_gates_verdict_and_routes_it_on_resume() {
     std::fs::write(root.0.join("relays/hello.relay.toml"), relay).unwrap();
     let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
     let id = c
-        .start_relay(RunStart {
+        .start_relay_as_old_node(RunStart {
             relay: "hello".into(),
             input_card_id: "inp_hello".into(),
             expected_rev: 1,
@@ -1065,7 +1065,7 @@ fn a_blocked_run_accepts_another_gates_verdict_and_routes_it_on_resume() {
         std::thread::sleep(Duration::from_millis(5));
     }
     let id = c
-        .start_relay(RunStart {
+        .start_relay_as_old_node(RunStart {
             relay: "hello".into(),
             input_card_id: "inp_hello".into(),
             expected_rev: 1,
@@ -1492,7 +1492,7 @@ fn user_answer_is_delivered_with_its_original_input_like_archon() {
     std::fs::write(root.0.join("relays/hello.relay.toml"), relay).unwrap();
     let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
     let id = c
-        .start_relay(RunStart {
+        .start_relay_as_old_node(RunStart {
             relay: "hello".into(),
             input_card_id: "inp_hello".into(),
             expected_rev: 1,

@@ -313,8 +313,8 @@ pub enum RelayChange {
         /// The card’s title.
         #[serde(default, deserialize_with = "default_on_null")]
         title: String,
-        /// Who or what decides. Defaults to `user` on creation.
-        #[serde(default = "user_gate", deserialize_with = "gate_kinds")]
+        /// Who or what decides. Defaults to `judge` on creation.
+        #[serde(default = "judge_gate", deserialize_with = "gate_kinds")]
         kinds: Vec<GateKind>,
         /// What the gate checks.
         #[serde(default, deserialize_with = "default_on_null")]
@@ -458,13 +458,17 @@ fn some<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(deserializer).map(Some)
 }
 
-fn user_gate() -> Vec<GateKind> {
-    vec![GateKind::User]
+fn judge_gate() -> Vec<GateKind> {
+    vec![GateKind::Judge]
 }
 
 fn gate_kinds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<GateKind>, D::Error> {
     let kinds: Vec<GateKind> = default_on_null(deserializer)?;
-    Ok(if kinds.is_empty() { user_gate() } else { kinds })
+    Ok(if kinds.is_empty() {
+        judge_gate()
+    } else {
+        kinds
+    })
 }
 
 fn restore_index<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<usize>, D::Error> {
@@ -532,7 +536,7 @@ pub struct GateUpdate {
     /// The card’s title.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// Who or what decides. Defaults to `user` on creation.
+    /// Who or what decides. Defaults to `judge` on creation.
     #[serde(deserialize_with = "some", skip_serializing_if = "Option::is_none")]
     pub kinds: Option<Vec<GateKind>>,
     /// What the gate checks.

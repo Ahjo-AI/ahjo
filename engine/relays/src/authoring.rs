@@ -1,6 +1,8 @@
 //! Revision-checked edits of relay definitions.
 use crate::{Error, Store};
-use ahjo_relay_model::{Edit, Layout, LayoutCard, Precondition, Relay, RelayChange, RelayDeletion};
+use ahjo_relay_model::{
+    Edit, GateKind, Layout, LayoutCard, Precondition, Relay, RelayChange, RelayDeletion,
+};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -228,6 +230,7 @@ impl Store {
                 if !matches!(effect, ChangeEffect::Remove(_)) {
                     check_supported(&relay, &updated)?;
                 }
+                refuse_new_user_gates(Some(&relay), &updated)?;
                 stage_layout(&mut layout, &layout_path, &updated, effect)?;
                 changed = true;
                 doc = next;
@@ -400,6 +403,51 @@ fn apply_change(
         other => ChangeEffect::Place(crate::authoring_create::apply(doc, relay, other)?),
     };
     Ok(effect)
+}
+
+/// Nobody can put the user on a gate. An old document may keep the user
+/// gates it has, so its other edits still save, but no edit adds one.
+pub(crate) fn refuse_new_user_gates(before: Option<&Relay>, after: &Relay) -> Result<(), Error> {
+    let had = |id: &str| {
+        before.is_some_and(|relay| {
+            relay
+                .gates
+                .iter()
+                .any(|gate| gate.id == id && gate.kinds.contains(&GateKind::User))
+        })
+    };
+    let added: Vec<_> = user_gates(after).filter(|id| !had(id)).collect();
+    if added.is_empty() {
+        return Ok(());
+    }
+    Err(user_gate_error(&after.slug, &added))
+}
+
+/// Starting a run refuses any user gate, old or new.
+pub(crate) fn refuse_user_gates(relay: &Relay) -> Result<(), Error> {
+    let gates: Vec<_> = user_gates(relay).collect();
+    if gates.is_empty() {
+        return Ok(());
+    }
+    Err(user_gate_error(&relay.slug, &gates))
+}
+
+fn user_gates(relay: &Relay) -> impl Iterator<Item = &str> {
+    relay
+        .gates
+        .iter()
+        .filter(|gate| gate.kinds.contains(&GateKind::User))
+        .map(|gate| gate.id.as_str())
+}
+
+fn user_gate_error(slug: &str, gates: &[&str]) -> Error {
+    Error::new(
+        "invalid_gate_kind",
+        format!(
+            "relay {slug:?} puts the user on gate {}: nobody can put the user on a gate. Make it a code check or a judge; if the user must decide, end the run with a Desk ask",
+            gates.join(", ")
+        ),
+    )
 }
 
 fn check_supported(before: &Relay, after: &Relay) -> Result<(), Error> {

@@ -908,6 +908,39 @@ fn judge_and_limit_edits_use_the_same_revision_path() {
         )
         .unwrap();
     assert_eq!(repeated.etag, edit.etag);
+    // Nobody can put the user on a gate, so a judge-only gate keeps its
+    // judge until something else decides it.
+    let alone = store
+        .patch(
+            "work",
+            pre(&edit),
+            RelayChange::DetachGateJudge {
+                gate_id: gate.clone(),
+            },
+            "",
+        )
+        .unwrap_err();
+    assert_eq!(alone.code.as_str(), "invalid_gate_kind");
+    assert!(alone.message.contains("\"work\""), "{}", alone.message);
+    assert!(alone.message.contains("Desk ask"), "{}", alone.message);
+    let kept = store.relay_edit("work").unwrap();
+    assert_eq!(kept.etag, edit.etag);
+    edit = store
+        .patch(
+            "work",
+            pre(&edit),
+            RelayChange::UpdateGate(GateUpdate {
+                id: gate.clone(),
+                kinds: Some(vec![
+                    ahjo_relay_model::GateKind::Code,
+                    ahjo_relay_model::GateKind::Judge,
+                ]),
+                ..Default::default()
+            }),
+            "",
+        )
+        .unwrap();
+    assert_eq!(edit.relay.wires.len(), 2);
     edit = store
         .patch(
             "work",
@@ -921,7 +954,7 @@ fn judge_and_limit_edits_use_the_same_revision_path() {
     assert!(edit.relay.wires.is_empty());
     assert_eq!(
         edit.relay.gates[0].kinds,
-        [ahjo_relay_model::GateKind::User]
+        [ahjo_relay_model::GateKind::Code]
     );
     edit = store
         .patch(
@@ -1074,7 +1107,7 @@ fn removing_code_kind_clears_check_and_relative_files_are_refused() {
             pre(&edit),
             RelayChange::UpdateGate(GateUpdate {
                 id: gate,
-                kinds: Some(vec![ahjo_relay_model::GateKind::User]),
+                kinds: Some(vec![ahjo_relay_model::GateKind::Judge]),
                 ..Default::default()
             }),
             "",
@@ -1352,7 +1385,7 @@ fn each_node_kind_round_trips_through_delete_and_restore() {
             pre(&edit),
             RelayChange::CreateGate {
                 title: "Check".into(),
-                kinds: vec![ahjo_relay_model::GateKind::User],
+                kinds: vec![ahjo_relay_model::GateKind::Judge],
                 criterion: "Confirm".into(),
                 check: String::new(),
                 check_version: String::new(),
@@ -1526,7 +1559,7 @@ fn gate_fail_feedback_can_share_an_occupied_input_without_a_join() {
             pre(&edit),
             RelayChange::CreateGate {
                 title: "Review".into(),
-                kinds: vec![ahjo_relay_model::GateKind::User],
+                kinds: vec![ahjo_relay_model::GateKind::Judge],
                 criterion: String::new(),
                 check: String::new(),
                 check_version: String::new(),

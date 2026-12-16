@@ -8,7 +8,7 @@ mod run_support;
 use ahjo_relay_engine::{
     Coordinator, ExecutionSink, Executor, LabExecutor, RunSettings, StepExecution, StepResult,
 };
-use ahjo_relay_model::{RunProjection, RunStart, UserVerdict};
+use ahjo_relay_model::{RunProjection, RunStart};
 use run_support::Scratch;
 use std::{
     collections::BTreeMap,
@@ -43,8 +43,8 @@ fn refresh_relay() -> String {
     relay += &step("owner", &["in"]);
     relay += &step("check", &["report", "review"]);
     relay += &step("review", &["in"]);
-    relay += "[[gate]]\nid = \"gate_ready\"\ntitle = \"Ready?\"\nkinds = [\"user\"]\ncriterion = \"Ready\"\n\n";
-    relay += "[[gate]]\nid = \"gate_final\"\ntitle = \"Good?\"\nkinds = [\"user\"]\ncriterion = \"Good\"\n\n";
+    relay += "[[gate]]\nid = \"gate_ready\"\ntitle = \"Ready?\"\nkinds = [\"judge\"]\ncriterion = \"Ready\"\n\n";
+    relay += "[[gate]]\nid = \"gate_final\"\ntitle = \"Good?\"\nkinds = [\"judge\"]\ncriterion = \"Good\"\n\n";
     relay += "[[end]]\nid = \"end_done\"\ntitle = \"Done\"\noutcome = \"done\"\n\n";
     relay += &wire("w_in", "inp_hello:out", "owner:in");
     relay += &wire("w_owner", "owner:out", "gate_ready:in");
@@ -55,13 +55,22 @@ fn refresh_relay() -> String {
     relay += &wire("w_check", "check:out", "gate_final:in");
     relay += &wire("w_back", "gate_final:fail", "owner:in");
     relay += &wire("w_done", "gate_final:pass", "end_done:in");
+    relay += &step("judge_ready", &["in"]);
+    relay += &step("judge_final", &["in"]);
+    relay += &wire("w_judge_ready", "gate_ready:judge", "judge_ready:in");
+    relay += &wire("w_judged_ready", "judge_ready:out", "gate_ready:judge");
+    relay += &wire("w_judge_final", "gate_final:judge", "judge_final:in");
+    relay += &wire("w_judged_final", "judge_final:out", "gate_final:judge");
     relay
 }
 
 /// Each step answers "<step> <attempt>" and remembers the input text its
 /// attempt was given.
+/// A judge step (`judge_…`) answers with the next verdict of its script.
 #[derive(Clone, Default)]
-struct Recorded(Arc<Mutex<Vec<(String, i64, String)>>>);
+struct Recorded(Arc<Mutex<Vec<(String, i64, String)>>>, Verdicts);
+
+type Verdicts = Arc<Mutex<BTreeMap<String, Vec<(&'static str, &'static str)>>>>;
 
 impl Executor for Recorded {
     fn execute_step(
@@ -69,6 +78,23 @@ impl Executor for Recorded {
         request: StepExecution,
         events: ExecutionSink,
     ) -> Result<StepResult, ahjo_relay_engine::Error> {
+        if request.step.id.starts_with("judge_") {
+            let (verdict, reason) = (self.1.lock().unwrap())
+                .get_mut(&request.step.id)
+                .filter(|script| !script.is_empty())
+                .map(|script| script.remove(0))
+                .unwrap_or_else(|| panic!("{} has no verdict left", request.step.id));
+            let text = format!(
+                "```ahjo-verdict\n{}\n```",
+                serde_json::json!({"verdict": verdict, "reason": reason, "evidence": []})
+            );
+            let mut result = LabExecutor.execute_step(request, events)?;
+            result.text.clone_from(&text);
+            for value in result.outputs.values_mut() {
+                value["text"] = text.clone().into();
+            }
+            return Ok(result);
+        }
         let text = format!("{} {}", request.step.id, request.attempt);
         // The second review takes a while, as a real review does: without
         // the hold the check starts meanwhile on the first review.
@@ -103,6 +129,13 @@ impl Run {
         std::fs::create_dir(&place).unwrap();
         std::fs::write(root.0.join("relays/hello.relay.toml"), refresh_relay()).unwrap();
         let seen = Recorded::default();
+        (seen.1.lock().unwrap()).extend([
+            ("judge_ready".into(), vec![("pass", ""), ("pass", "")]),
+            (
+                "judge_final".into(),
+                vec![("fail", "the change misses a case"), ("pass", "")],
+            ),
+        ]);
         let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(seen.clone())).unwrap();
         let id = c
             .start_relay(RunStart {
@@ -139,29 +172,10 @@ impl Run {
         }
     }
 
-    fn decide(&self, verdict: &str, reason: &str) {
-        let waiting = self.settle();
-        let gate = waiting
-            .waiting_gates
-            .first()
-            .unwrap_or_else(|| panic!("no gate waits ({}):\n{}", waiting.status, self.ledger()));
-        self.c
-            .record_verdict(
-                &self.id,
-                &gate.gate_id,
-                UserVerdict {
-                    requested_seq: gate.requested_seq,
-                    verdict: verdict.into(),
-                    reason: reason.into(),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-    }
-
     /// The attempts each step ran, in the order they started.
     fn attempts(&self) -> Vec<(String, i64)> {
         (self.seen.0.lock().unwrap().iter())
+            .filter(|(step, _, _)| !step.starts_with("judge_"))
             .map(|(step, attempt, _)| (step.clone(), *attempt))
             .collect()
     }
@@ -177,10 +191,6 @@ impl Run {
 #[test]
 fn a_join_waits_for_the_input_a_send_back_is_refreshing() {
     let run = Run::start();
-    run.decide("pass", "");
-    run.decide("fail", "the change misses a case");
-    run.decide("pass", "");
-    run.decide("pass", "");
     let done = run.settle();
     assert_eq!(done.status, "succeeded", "{}", run.ledger());
     // The check ran once per report, never on a mix of old and new.

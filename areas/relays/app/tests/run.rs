@@ -220,6 +220,9 @@ fn start(required_journey: bool, lab: &Arc<Lab>) -> Served<std::path::PathBuf> {
         assert!(lab.sessions.set(node.fake_sessions()).is_ok());
         let dir = node.dir().join("relays/relays");
         std::fs::create_dir_all(&dir).unwrap();
+        // A node from before nobody could put the user on a gate started
+        // runs on such an older board; this one stands in for it.
+        std::fs::write(node.dir().join("relays/old-node-runs"), "").unwrap();
         std::fs::write(
             dir.join("gated.relay.toml"),
             include_str!("fixtures/gated.relay.toml"),

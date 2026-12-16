@@ -76,6 +76,9 @@ async fn node_restart_does_not_resend_and_old_final_runs_are_ignored() {
         .replace("[[end]]", "[[gate]]\nid = \"gate_review\"\ntitle = \"Review\"\nkinds = [\"user\"]\ncriterion = \"Ready?\"\n\n[[end]]")
         .replace("to = \"end_done:in\"", "to = \"gate_review:in\"\n\n[[wire]]\nid = \"edge_pass\"\nfrom = \"gate_review:pass\"\nto = \"end_done:in\"\n\n[[end]]\nid = \"end_rejected\"\ntitle = \"Rejected\"\noutcome = \"rejected\"\n\n[[wire]]\nid = \"edge_fail\"\nfrom = \"gate_review:fail\"\nto = \"end_rejected:in\"");
     std::fs::write(folder.join("review.relay.toml"), review).unwrap();
+    // Only a node from before nobody could put the user on a gate starts a
+    // run that waits for them; this one stands in for it.
+    std::fs::write(root.join("relays/old-node-runs"), "").unwrap();
     let (first, _) = start(&root, "").await;
     let old = cli(
         &first,

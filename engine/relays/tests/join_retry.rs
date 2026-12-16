@@ -1,13 +1,13 @@
-//! A join step under a user gate: plan, then backend and frontend side by
-//! side, then a merge step that joins them, then the user's gate. Where the
-//! gate's reject leads decides whether the merge ever runs.
+//! A join step under a judged gate: plan, then backend and frontend side by
+//! side, then a merge step that joins them, then the gate. Where the gate's
+//! reject leads decides whether the merge ever runs.
 #[allow(dead_code)]
 mod run_support;
 use ahjo_relay_engine::{
     AdmissionFailure, Coordinator, ExecutionSink, Executor, LabExecutor, RunSettings,
     StepExecution, StepResult,
 };
-use ahjo_relay_model::{RunProjection, RunStart, UserVerdict};
+use ahjo_relay_model::{RunProjection, RunStart};
 use run_support::Scratch;
 use std::{
     collections::BTreeMap,
@@ -46,7 +46,8 @@ fn fan_out(reject_into: &str) -> String {
     relay += &step("backend", &["in"]);
     relay += &step("frontend", &["in"]);
     relay += &step("merge", &merge_inputs);
-    relay += "[[gate]]\nid = \"gate_user\"\ntitle = \"Approved?\"\nkinds = [\"user\"]\ncriterion = \"It works\"\n\n[[end]]\nid = \"end_done\"\ntitle = \"Done\"\noutcome = \"done\"\n\n";
+    relay += &step("judge_gate", &["in"]);
+    relay += "[[gate]]\nid = \"gate_user\"\ntitle = \"Approved?\"\nkinds = [\"judge\"]\ncriterion = \"It works\"\n\n[[end]]\nid = \"end_done\"\ntitle = \"Done\"\noutcome = \"done\"\n\n";
     relay += &wire("w_in", "inp_hello:out", "plan:in");
     relay += &wire("w_be", "plan:out", "backend:in");
     relay += &wire("w_fe", "plan:out", "frontend:in");
@@ -55,13 +56,18 @@ fn fan_out(reject_into: &str) -> String {
     relay += &wire("w_merge_gate", "merge:out", "gate_user:in");
     relay += &wire("w_back", "gate_user:fail", &format!("merge:{reject_into}"));
     relay += &wire("w_done", "gate_user:pass", "end_done:in");
+    relay += &wire("w_judge", "gate_user:judge", "judge_gate:in");
+    relay += &wire("w_judged", "judge_gate:out", "gate_user:judge");
     relay
 }
 
 /// Each step answers "<step> <attempt>" and remembers the input text its
 /// attempt was given.
+/// A judge step (`judge_…`) answers with the next verdict of its script.
 #[derive(Clone, Default)]
-struct Recorded(Arc<Mutex<Vec<(String, i64, String)>>>);
+struct Recorded(Arc<Mutex<Vec<(String, i64, String)>>>, Verdicts);
+
+type Verdicts = Arc<Mutex<BTreeMap<String, Vec<(&'static str, &'static str)>>>>;
 
 impl Executor for Recorded {
     fn execute_step(
@@ -69,6 +75,23 @@ impl Executor for Recorded {
         request: StepExecution,
         events: ExecutionSink,
     ) -> Result<StepResult, ahjo_relay_engine::Error> {
+        if request.step.id.starts_with("judge_") {
+            let (verdict, reason) = (self.1.lock().unwrap())
+                .get_mut(&request.step.id)
+                .filter(|script| !script.is_empty())
+                .map(|script| script.remove(0))
+                .unwrap_or_else(|| panic!("{} has no verdict left", request.step.id));
+            let text = format!(
+                "```ahjo-verdict\n{}\n```",
+                serde_json::json!({"verdict": verdict, "reason": reason, "evidence": []})
+            );
+            let mut result = LabExecutor.execute_step(request, events)?;
+            result.text.clone_from(&text);
+            for value in result.outputs.values_mut() {
+                value["text"] = text.clone().into();
+            }
+            return Ok(result);
+        }
         let text = format!("{} {}", request.step.id, request.attempt);
         (self.0.lock().unwrap()).push((
             request.step.id.clone(),
@@ -92,12 +115,13 @@ struct Run {
 }
 
 impl Run {
-    fn start(reject_into: &str) -> Self {
+    fn start(reject_into: &str, verdicts: &[(&'static str, &'static str)]) -> Self {
         let root = Scratch::new();
         let place = root.0.join("folder");
         std::fs::create_dir(&place).unwrap();
         std::fs::write(root.0.join("relays/hello.relay.toml"), fan_out(reject_into)).unwrap();
         let seen = Recorded::default();
+        (seen.1.lock().unwrap()).insert("judge_gate".into(), verdicts.to_vec());
         let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(seen.clone())).unwrap();
         let id = c
             .start_relay(RunStart {
@@ -134,29 +158,10 @@ impl Run {
         }
     }
 
-    fn decide(&self, verdict: &str, reason: &str) {
-        let waiting = self.settle();
-        let gate = waiting
-            .waiting_gates
-            .first()
-            .unwrap_or_else(|| panic!("no gate waits ({}):\n{}", waiting.status, self.ledger()));
-        self.c
-            .record_verdict(
-                &self.id,
-                &gate.gate_id,
-                UserVerdict {
-                    requested_seq: gate.requested_seq,
-                    verdict: verdict.into(),
-                    reason: reason.into(),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-    }
-
     /// The attempts each step ran, in the order they started.
     fn attempts(&self) -> Vec<(String, i64)> {
         (self.seen.0.lock().unwrap().iter())
+            .filter(|(step, _, _)| !step.starts_with("judge_"))
             .map(|(step, attempt, _)| (step.clone(), *attempt))
             .collect()
     }
@@ -183,9 +188,7 @@ fn sorted(mut steps: Vec<(String, i64)>) -> Vec<(String, i64)> {
 
 #[test]
 fn a_rejected_join_runs_again_on_the_reason_and_the_inputs_it_already_had() {
-    let run = Run::start("be");
-    run.decide("fail", "the button does nothing");
-    run.decide("pass", "");
+    let run = Run::start("be", &[("fail", "the button does nothing"), ("pass", "")]);
     let done = run.settle();
     assert_eq!(done.status, "succeeded", "{}", run.ledger());
     // Only the merge ran again: plan, backend and frontend did not.

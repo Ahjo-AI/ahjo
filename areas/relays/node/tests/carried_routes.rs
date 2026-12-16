@@ -91,7 +91,7 @@ async fn derives_named_slug_and_rejects_duplicate_without_clobbering() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn default_gate_is_the_users_and_a_code_check_requires_code_kind() {
+async fn default_gate_is_a_judge_nobody_puts_the_user_on_one_and_a_code_check_requires_code_kind() {
     let node = start().await;
     let made = create(&node, json!({"slug":"gate","title":"Gate"})).await;
     let tag = made["etag"].as_str().unwrap();
@@ -104,7 +104,11 @@ async fn default_gate_is_the_users_and_a_code_check_requires_code_kind() {
         tag,
     )
     .await;
-    assert_eq!(saved["gate"]["kinds"], json!(["user"]));
+    assert_eq!(saved["gate"]["kinds"], json!(["judge"]));
+    let refused = node.call("relay_edit", json!({"relay":"gate","etag":saved["etag"],"rev":2,"changes":[{"create_gate":{"title":"Mine","kinds":["user"]}}]})).await.unwrap_err();
+    assert_eq!(refused.code, "invalid_gate_kind", "{refused}");
+    assert!(refused.message.contains("\"gate\""), "{refused}");
+    assert!(refused.message.contains("Desk ask"), "{refused}");
     node.stop().await;
 }
 

@@ -166,14 +166,26 @@ async fn cli_authors_two_steps_answers_gate_and_finishes_with_fake_sessions() {
         json!({"set_gate_judge":{"gate_id":judge_gate,"chain":[steps[2].2]}}),
     )
     .await;
-    let gate = edit(
+    let made = edit(
         &node,
         json!({"create_gate":{"title":"Review","criterion":"Is this ready?"}}),
     )
-    .await["gate"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    .await;
+    // A gate made without kinds is a judge, and nobody can put the user on
+    // one: the command says what to do instead.
+    assert_eq!(made["gate"]["kinds"], json!(["judge"]));
+    let gate = made["gate"]["id"].as_str().unwrap().to_owned();
+    let shown = cli(&node, "relay", &["show", "relay", "--full", "--json"]).await;
+    let refused = node
+        .call(
+            "relay_edit",
+            json!({"relay":"relay","rev":shown["relay"]["rev"],
+                "changes":[{"update_gate":{"id":gate,"kinds":["user"]}}]}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "invalid_gate_kind", "{refused}");
+    assert!(refused.message.contains("Desk ask"), "{refused}");
     let done = edit(&node, json!({"create_end":{"outcome":"done"}})).await["end"]["id"]
         .as_str()
         .unwrap()
@@ -193,6 +205,24 @@ async fn cli_authors_two_steps_answers_gate_and_finishes_with_fake_sessions() {
     ] {
         edit(&node, json!({"create_wire":{"from":from,"to":to}})).await;
     }
+    // The rest drives a run the user answers, as an older board and a node
+    // from before could make: the board's Review gate is the user's, and the
+    // node starts runs as that node did.
+    let file = ahjo_relay_engine::Store::root_in(node.dir()).join("relays/relay.relay.toml");
+    let board = std::fs::read_to_string(&file).unwrap();
+    let at = board.find(&format!("id = \"{gate}\"")).unwrap();
+    let kinds = at + board[at..].find("kinds = [\"judge\"]").unwrap();
+    let board = format!(
+        "{}kinds = [\"user\"]{}",
+        &board[..kinds],
+        &board[kinds + "kinds = [\"judge\"]".len()..]
+    );
+    std::fs::write(&file, board).unwrap();
+    std::fs::write(
+        ahjo_relay_engine::Store::root_in(node.dir()).join("old-node-runs"),
+        "",
+    )
+    .unwrap();
     let started = cli(
         &node,
         "relay",

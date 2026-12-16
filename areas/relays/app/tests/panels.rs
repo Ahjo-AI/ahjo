@@ -101,6 +101,9 @@ fn start(with_run: bool) -> Served<Fixture> {
             .unwrap();
         let dir = node.dir().join("relays/relays");
         std::fs::create_dir_all(&dir).unwrap();
+        // A node from before nobody could put the user on a gate started
+        // runs on such an older board; this one stands in for it.
+        std::fs::write(node.dir().join("relays/old-node-runs"), "").unwrap();
         let relay = dir.join("fix.relay.toml");
         std::fs::write(&relay, RELAY).unwrap();
         let run = if with_run {
@@ -179,7 +182,7 @@ fn clicking_a_gate_opens_its_panel_where_its_attempts_are_set(cx: &mut TestAppCo
     });
     click(cx, "relay-card-gate_review");
     until(cx, "the gate's panel", |cx| {
-        has(cx, "decider-user") && has(cx, "tries-more")
+        has(cx, "decider-judge") && has(cx, "tries-more")
     });
     click(cx, "tries-more");
     until(cx, "four attempts saved", |_| {
@@ -328,7 +331,7 @@ fn a_click_on_a_wire_opens_its_panel_where_it_comes_off(cx: &mut TestAppContext)
     assert!(has(cx, "wire-to"));
     // Each end opens its card's panel in its place.
     click(cx, "wire-from");
-    until(cx, "the gate's panel", |cx| has(cx, "decider-user"));
+    until(cx, "the gate's panel", |cx| has(cx, "decider-judge"));
     let at = on_wire(cx);
     cx.simulate_click(at, gpui::Modifiers::none());
     until(cx, "the wire's panel again", |cx| has(cx, "wire-delete"));
