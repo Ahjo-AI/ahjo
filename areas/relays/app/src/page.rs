@@ -19,6 +19,7 @@ mod run_step;
 mod run_timeline;
 mod run_view;
 mod staffing;
+mod start_form;
 mod step_columns;
 mod text_panel;
 mod validation;
@@ -218,6 +219,7 @@ struct Editor {
 }
 impl RelaysPage {
     pub fn new(host: Host, _: &mut Window, cx: &mut Context<Self>) -> Self {
+        let run = run::RunUi::new(host.clone(), cx);
         let page = Self {
             host,
             card_panel: None,
@@ -242,7 +244,7 @@ impl RelaysPage {
             todo_open: false,
             editor_more: false,
             comments_ui: comments::CommentsUi::default(),
-            run: run::RunUi::new(cx),
+            run,
             generation: 0,
             editor: None,
             title: cx.new(|cx| TextField::new(cx, "Step title")),
@@ -609,14 +611,17 @@ impl RelaysPage {
         }
     }
     fn open(&mut self, node: String, slug: String, cx: &mut Context<Self>) {
-        if self.unsaved(cx).is_some() && !self.start_uncertain() {
+        if self.unsaved(cx).is_some() && !self.start_uncertain(cx) {
             self.state.error =
                 Some("Save or discard the current draft before opening another relay.".into());
             cx.notify();
             return;
         }
-        if self.start_uncertain() {
-            self.run.error = Some("The start outcome is unknown. Retry it before leaving.".into());
+        if self.start_uncertain(cx) {
+            let words = "The start outcome is unknown. Retry it before leaving.";
+            self.run
+                .start
+                .update(cx, |form, cx| form.say(words.into(), cx));
             cx.notify();
             return;
         }
@@ -1816,7 +1821,13 @@ impl RelaysPage {
             )
             .when(matches!(ed.kind, EditKind::Step) && self.editor_more, |d| {
                 d.child(kit::label(&t, "Repository"))
-                    .child(self.repository_picker(&t, &self.repository, "repository", cx))
+                    .child(staffing::repository_picker(
+                        &t,
+                        &self.repository,
+                        self.repositories.as_deref(),
+                        "repository",
+                        cx,
+                    ))
                     .child(kit::label(&t, "Issue"))
                     .child(div().child(self.issue.clone()))
                     .child(kit::label(&t, "Files"))
@@ -2275,6 +2286,7 @@ impl Page for RelaysPage {
         if state.is_none() {
             self.state.nodes.remove(node.as_str());
             self.seen_run_snapshots.remove(node.as_str());
+            self.sync_start_runs(node.as_str(), cx);
             cx.notify();
         }
     }
@@ -2295,6 +2307,7 @@ impl Page for RelaysPage {
             self.report_new_asks(node, runs, window, cx);
         }
         self.state.apply_frame(node.as_str(), frame);
+        self.sync_start_runs(node.as_str(), cx);
         self.resolve_wanted(cx);
         if kind == ahjo_relays_contract::RUNS_SNAPSHOT {
             self.sync_gate(cx);
@@ -2313,7 +2326,6 @@ impl Page for RelaysPage {
 }
 impl Render for RelaysPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.setup_start_keys(window, cx);
         self.sync_validation(cx);
         let t = theme(cx).clone();
         self.choose_first(cx);

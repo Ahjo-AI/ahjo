@@ -252,56 +252,55 @@ impl RelaysPage {
     }
 }
 
-impl RelaysPage {
-    /// A step's repository, picked from those the node's config names; a
-    /// step with none works in the run's folder.
-    pub(super) fn repository_picker(
-        &self,
-        t: &Theme,
-        field: &Entity<TextField>,
-        prefix: &'static str,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let current = field.read(cx).text.clone();
-        let names = self.repositories.clone().unwrap_or_default();
-        let mut chips = div().flex().flex_wrap().gap(px(TAB_GAP));
-        let known = current.is_empty() || names.contains(&current);
-        for (name, label) in std::iter::once((String::new(), "None".to_owned()))
-            .chain(names.iter().map(|n| (n.clone(), n.clone())))
-            .chain((!known).then(|| (current.clone(), format!("{current} (not set up here)"))))
-        {
-            let on = name == current;
-            let selector = format!(
-                "{prefix}-{}{}",
-                if name.is_empty() { "none" } else { &name },
-                if on { "-selected" } else { "" }
-            );
-            let field = field.clone();
-            chips = chips.child(
-                chip(t, SharedString::from(selector.clone()), on)
-                    .debug_selector(move || selector.clone())
-                    .child(label)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        field.update(cx, |f, cx| f.set(&name, false, cx));
-                        cx.notify();
-                    })),
-            );
-        }
-        let hint = match &self.repositories {
-            None => "Reading what this node offers…",
-            Some(names) if names.is_empty() => {
-                "None set up on this node; add one under [relays] repositories in its config."
-            }
-            Some(_) => "Works on its own branch. Add more under [relays] repositories.",
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(size::RADIUS))
-            .when(!names.is_empty() || !current.is_empty(), |d| d.child(chips))
-            .child(div().text_color(t.dim).child(hint))
+/// A repository, picked from those the node's config names (`names`; none
+/// while being read); none works in the run's folder.
+pub(super) fn repository_picker<V: 'static>(
+    t: &Theme,
+    field: &Entity<TextField>,
+    names: Option<&[String]>,
+    prefix: &'static str,
+    cx: &mut Context<V>,
+) -> Div {
+    let current = field.read(cx).text.clone();
+    let listed = names;
+    let names = names.unwrap_or_default();
+    let mut chips = div().flex().flex_wrap().gap(px(TAB_GAP));
+    let known = current.is_empty() || names.contains(&current);
+    for (name, label) in std::iter::once((String::new(), "None".to_owned()))
+        .chain(names.iter().map(|n| (n.clone(), n.clone())))
+        .chain((!known).then(|| (current.clone(), format!("{current} (not set up here)"))))
+    {
+        let on = name == current;
+        let selector = format!(
+            "{prefix}-{}{}",
+            if name.is_empty() { "none" } else { &name },
+            if on { "-selected" } else { "" }
+        );
+        let field = field.clone();
+        chips = chips.child(
+            chip(t, SharedString::from(selector.clone()), on)
+                .debug_selector(move || selector.clone())
+                .child(label)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    field.update(cx, |f, cx| f.set(&name, false, cx));
+                    cx.notify();
+                })),
+        );
     }
+    let hint = match listed {
+        None => "Reading what this node offers…",
+        Some([]) => "None set up on this node; add one under [relays] repositories in its config.",
+        Some(_) => "Works on its own branch. Add more under [relays] repositories.",
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(size::RADIUS))
+        .when(!names.is_empty() || !current.is_empty(), |d| d.child(chips))
+        .child(div().text_color(t.dim).child(hint))
+}
 
+impl RelaysPage {
     /// Read the repositories the node's config names.
     pub(super) fn read_repositories(&mut self, node: String, cx: &mut Context<Self>) {
         let listed = self.host.call(
@@ -315,6 +314,11 @@ impl RelaysPage {
             let _ = this.update(cx, |page, cx| {
                 if page.generation == generation {
                     page.repositories = listed.ok().map(|listed| listed.repositories);
+                    // The start form offers them too.
+                    let repositories = page.repositories.clone();
+                    page.run
+                        .start
+                        .update(cx, |form, cx| form.set_repositories(repositories, cx));
                     cx.notify();
                 }
             });
