@@ -3,12 +3,16 @@
 //! freezes in the pin layer (ADR 0008). He drops a pin, types a title and
 //! files; the issue names the pin, the page, the panel and the session
 //! with its last lines, and points to the window's picture on the node,
-//! and the frozen window goes away. Removed, nothing goes with it. Linux and macOS only; skips without tmux unless
-//! AHJO_REQUIRE_TMUX is set.
+//! and the frozen window goes away. Removed, nothing goes with it. With a
+//! session in a private workspace focused, the report says only that, and
+//! carries neither its lines nor the picture (ADR 0008). Linux and macOS
+//! only; skips without tmux unless AHJO_REQUIRE_TMUX is set.
 #![cfg(unix)]
+use ahjo_app_kit::ask::Ask;
 use ahjo_app_kit::capture::Picture;
 use ahjo_app_kit::panel::{Panel, PanelView};
 use ahjo_app_kit::{Error, Host, Mounted, Page, mount};
+use ahjo_core::NodeId;
 use ahjo_node_kit::{Built, Listing, Setup};
 use ahjo_testkit::app::{Served, Started, serve, until};
 use ahjo_testkit::node::Node;
@@ -75,8 +79,16 @@ struct Fixture {
     store: PathBuf,
 }
 
-/// A node with a session `alpha` that printed a line, files for drops,
-/// and a project whose bd is a fake writing each issue into its store.
+/// What the private session printed: no report may carry it.
+const PRIVATE_WORDS: &str = "the-private-words";
+/// The private session's name: no report may name it.
+const PRIVATE_SESSION: &str = "quiet-one";
+
+/// A node with a session `alpha` that printed a line, a session
+/// [`PRIVATE_SESSION`] in a private workspace that printed
+/// [`PRIVATE_WORDS`], files for drops, and a project whose bd is a fake
+/// writing each issue into its store. The private workspaces are named in
+/// a list of the shape Context Citadel shares.
 fn start() -> Option<Served<Fixture>> {
     let tmux = Server::start_in("issue-report-evidence")?;
     Some(serve(move || async move {
@@ -97,9 +109,32 @@ fn start() -> Option<Served<Fixture>> {
             "echo the-panel-will-not-close",
             "Enter",
         ]);
+        let retreat = tmux.dir().join("retreat");
+        std::fs::create_dir_all(retreat.join("work")).unwrap();
+        let list = tmux.dir().join("private-workspaces.json");
+        std::fs::write(
+            &list,
+            serde_json::json!({"roots": [{"path": retreat, "why": "private"}]}).to_string(),
+        )
+        .unwrap();
+        let folder = retreat.join("work").display().to_string();
+        tmux.run(&[
+            "new-session",
+            "-d",
+            "-s",
+            PRIVATE_SESSION,
+            "-c",
+            &folder,
+            "-x",
+            "80",
+            "-y",
+            "24",
+            &format!("echo {PRIVATE_WORDS}; exec sh"),
+        ]);
         let config = format!(
-            "[terminals]\nsocket = {:?}\n[files]\nroots = [{:?}]\ndrops = {:?}\n[issue]\nprojects = [{:?}]\n",
+            "[terminals]\nsocket = {:?}\nprivate_workspaces = {:?}\n[files]\nroots = [{:?}]\ndrops = {:?}\n[issue]\nprojects = [{:?}]\n",
             tmux.socket_path(),
+            list,
             tmux.dir(),
             tmux.dir().join("drops"),
             format!("beads {}", store.display()),
@@ -109,6 +144,12 @@ fn start() -> Option<Served<Fixture>> {
         eventually("alpha's echo", || {
             session_text(sessions.as_ref(), "alpha")?
                 .contains("\nthe-panel-will-not-close")
+                .then_some(())
+        })
+        .await;
+        eventually("the private session's words", || {
+            session_text(sessions.as_ref(), PRIVATE_SESSION)?
+                .contains(PRIVATE_WORDS)
                 .then_some(())
         })
         .await;
@@ -207,7 +248,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     let url = running.url.clone();
     let (shell, cx) = cx.add_window_view(move |window, cx| {
         let shell = ahjo_app_shell::start(
-            &[toy, ahjo_issue_app::build],
+            &[toy, ahjo_terminals_app::build, ahjo_issue_app::build],
             Some(url),
             Some(settings.join("app.json")),
             window,
@@ -224,26 +265,11 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
             s.hub().read(cx).fleet.here().state == ahjo_app_kit::link::client::LinkState::Open
         })
     });
-    // The toy page shows, with its notes in the panel and alpha focused
-    // as the Sessions page leaves it.
+    // Alpha is focused on the Sessions page; then the toy page shows, with
+    // its notes in the panel.
     let host = shell.read_with(cx, |s, _| Host::new(s.hub()));
-    let toy = host.for_page("toy", &[]);
-    cx.update(|_, cx| {
-        let notes = cx.new(|_| Notes);
-        toy.show_panel(Panel::new("notes", notes), cx);
-    });
-    let sessions = cx
-        .update(|_, cx| host.model::<ahjo_terminals_contract::SessionList>(cx))
-        .unwrap();
-    let node = running.id.clone();
-    sessions.update(cx, |s, cx| {
-        s.focused = Some(ahjo_terminals_contract::FocusedSession {
-            node,
-            user: String::new(),
-            name: "alpha".into(),
-        });
-        cx.notify();
-    });
+    focus(cx, &host, &running.id, "alpha", false);
+    show_toy(cx, &host);
     until(cx, "the panel", |cx| {
         cx.debug_bounds("panel-close").is_some()
     });
@@ -360,6 +386,44 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     );
     gone(cx);
 
+    // A session in a private workspace focused: the report says only
+    // that. Its name, its lines and the picture stay out of the issue and
+    // of what the node keeps (ahjo-dgkg).
+    focus(cx, &host, &running.id, PRIVATE_SESSION, true);
+    show_toy(cx, &host);
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    let mut frozen = layer(cx);
+    pin(&mut frozen);
+    to_project(&mut frozen);
+    file_report(cx, &mut frozen, &shell, "Something about the toy");
+    gone(cx);
+    let text = filed(&running.store, 4);
+    for named in [
+        "Focused session: left out, in a private workspace",
+        "Screenshot: left out, the focused session is in a private workspace",
+        "Pin 1: the spot at",
+    ] {
+        assert!(text.contains(named), "the report says {named:?}:\n{text}");
+    }
+    let report = text
+        .lines()
+        .find_map(|l| l.strip_prefix("Report: "))
+        .map(std::path::PathBuf::from)
+        .expect("the issue names the report's folder");
+    let facts = std::fs::read_to_string(report.join("report.json")).unwrap();
+    for kept in [&text, &facts] {
+        assert!(
+            !kept.contains(PRIVATE_WORDS) && !kept.contains(PRIVATE_SESSION),
+            "nothing of the private session is kept:\n{kept}"
+        );
+    }
+    let pictures: Vec<_> = std::fs::read_dir(&report)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().is_some_and(|x| x == "png"))
+        .collect();
+    assert!(pictures.is_empty(), "no picture is kept: {pictures:?}");
+
     // Text only: no pin, window metadata, screenshot or terminal history.
     cx.simulate_keystrokes("ctrl-shift-f12");
     let mut plain = layer(cx);
@@ -371,7 +435,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     assert!(plain.debug_bounds("pin-0").is_none());
     to_project(&mut plain);
     file_report(cx, &mut plain, &shell, "Just my words");
-    let text = filed(&running.store, 4);
+    let text = filed(&running.store, 5);
     let path = std::path::Path::new(text.trim().strip_prefix("Report: ").unwrap());
     let facts = std::fs::read_to_string(path.join("report.json")).unwrap();
     let report: serde_json::Value = serde_json::from_str(&facts).unwrap();
@@ -381,6 +445,56 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     assert!(!path.join("screen.png").exists());
     assert!(!path.join("pin-1.png").exists());
     gone(cx);
+}
+
+/// Focuses `name` on the Sessions page as a reveal does, once its node lists
+/// it with its folder known and `private` as expected.
+fn focus(cx: &mut gpui::VisualTestContext, host: &Host, node: &str, name: &str, private: bool) {
+    let sessions = cx
+        .update(|_, cx| host.model::<ahjo_terminals_contract::SessionList>(cx))
+        .unwrap();
+    let listed = |cx: &mut gpui::VisualTestContext| {
+        sessions.read_with(cx, |list, _| {
+            list.sessions
+                .iter()
+                .find(|s| s.node == node && s.name == name)
+                .cloned()
+        })
+    };
+    until(cx, "the session listed with its folder", |cx| {
+        listed(cx).is_some_and(|s| s.cwd.is_some())
+    });
+    assert_eq!(listed(cx).unwrap().private, private, "{name} private");
+    cx.update(|_, cx| {
+        host.for_page("toy", &[])
+            .ask(
+                Ask::Reveal {
+                    what: "session".into(),
+                    id: name.into(),
+                    node: Some(NodeId(node.into())),
+                    part: None,
+                    beside: false,
+                },
+                cx,
+            )
+            .unwrap();
+    });
+    until(cx, "the session focused", |cx| {
+        sessions.read_with(cx, |list, _| {
+            list.focused.as_ref().is_some_and(|f| f.name == name)
+        })
+    });
+}
+
+/// Shows the toy page, with its notes in the panel.
+fn show_toy(cx: &mut gpui::VisualTestContext, host: &Host) {
+    let point = cx.debug_bounds("tab-toy").expect("the toy's tab").center();
+    cx.simulate_click(point, gpui::Modifiers::none());
+    let toy = host.for_page("toy", &[]);
+    cx.update(|_, cx| {
+        let notes = cx.new(|_| Notes);
+        toy.show_panel(Panel::new("notes", notes), cx);
+    });
 }
 
 /// A monitor with one window on it, as a platform's capture would give.

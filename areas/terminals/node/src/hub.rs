@@ -19,6 +19,7 @@ use crate::agent_events::hooks::Hooks;
 use crate::agent_events::{Event, Events, Kind};
 use crate::launch::{self, Config, Launch};
 use crate::long_sends::LongSends;
+use crate::private::PrivateWorkspaces;
 use ahjo_term::backend::Backend;
 use ahjo_term::control::PaneId;
 use ahjo_term::engine::{Delivering, Engine, PaneStream, PaneUpdate, Sent, SessionInfo, Thumbnail};
@@ -70,6 +71,9 @@ pub struct Hub {
     /// Where text too long to paste goes; a hub built without (a test's)
     /// pastes all of it.
     long_sends: Option<LongSends>,
+    /// Which sessions are in a private workspace; a hub built without (a
+    /// test's) has none.
+    private: Option<PrivateWorkspaces>,
 }
 
 /// How a mouse change went: on how many servers, and why not on the rest.
@@ -113,6 +117,7 @@ impl Hub {
             hooks: Err("this node was started without completion hooks".into()),
             home: None,
             long_sends: None,
+            private: None,
         })
     }
 
@@ -132,6 +137,18 @@ impl Hub {
     pub fn with_long_sends(mut self, long_sends: LongSends) -> Hub {
         self.long_sends = Some(long_sends);
         self
+    }
+
+    /// Sessions in these private workspaces are listed as private.
+    pub fn with_private(mut self, private: PrivateWorkspaces) -> Hub {
+        self.private = Some(private);
+        self
+    }
+
+    /// Whether a session in `folder` (`None` while not known) is in a
+    /// private workspace.
+    pub fn is_private(&self, folder: Option<&str>) -> bool {
+        self.private.as_ref().is_some_and(|p| p.holds(folder))
     }
 
     pub fn home(&self) -> Option<&std::path::Path> {

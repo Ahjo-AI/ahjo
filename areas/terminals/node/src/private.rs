@@ -1,0 +1,196 @@
+//! Private workspaces: folders whose sessions' screens stay out of what is
+//! filed from them, such as a report (ahjo-dgkg). The node reads the list
+//! Context Citadel's transcript readers share, not a copy of it, and reads
+//! it again whenever it changes:
+//!
+//! ```json
+//! {"roots": [{"path": "~/tavern"}, {"path": "/retreat"}]}
+//! ```
+//!
+//! A leading `~/` is the node's own user's home. A session is private when
+//! its folder is a root or below one, and when its folder is not known yet
+//! while any root is named. A missing list names no private workspace; a
+//! list that does not read makes every session private until it reads
+//! again, so a broken list hides screens rather than shows them.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+use serde::Deserialize;
+
+/// The shared list, where Context Citadel keeps it.
+pub const SHARED_LIST: &str = "/srv/context-citadel/lib/private-workspaces.json";
+
+#[derive(Deserialize)]
+struct List {
+    roots: Vec<Root>,
+}
+
+#[derive(Deserialize)]
+struct Root {
+    path: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Roots {
+    Named(Vec<PathBuf>),
+    Unreadable,
+}
+
+pub struct PrivateWorkspaces {
+    list: PathBuf,
+    home: Option<PathBuf>,
+    /// The roots as last read, by the list's modification time.
+    read: Mutex<Option<(SystemTime, Roots)>>,
+}
+
+impl PrivateWorkspaces {
+    pub fn new(list: PathBuf, home: Option<PathBuf>) -> Self {
+        Self {
+            list,
+            home,
+            read: Mutex::new(None),
+        }
+    }
+
+    /// Whether a session in `folder` (`None` while not known) is in a
+    /// private workspace.
+    pub fn holds(&self, folder: Option<&str>) -> bool {
+        match (self.roots(), folder) {
+            (Roots::Unreadable, _) => true,
+            (Roots::Named(roots), None) => !roots.is_empty(),
+            (Roots::Named(roots), Some(folder)) => {
+                roots.iter().any(|root| Path::new(folder).starts_with(root))
+            }
+        }
+    }
+
+    fn roots(&self) -> Roots {
+        let stamp = match std::fs::metadata(&self.list) {
+            Ok(meta) => meta.modified().ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Roots::Named(Vec::new()),
+            Err(e) => {
+                eprintln!(
+                    "ahjo: every session counts as private: {}: {e}",
+                    self.list.display()
+                );
+                return Roots::Unreadable;
+            }
+        };
+        let mut read = self.read.lock().unwrap_or_else(|e| e.into_inner());
+        if let (Some(stamp), Some((at, roots))) = (stamp, read.as_ref())
+            && *at == stamp
+        {
+            return roots.clone();
+        }
+        let roots = self.read_list();
+        if let Some(stamp) = stamp {
+            *read = Some((stamp, roots.clone()));
+        }
+        roots
+    }
+
+    /// Each root as written, and where it leads when that differs: tmux
+    /// names a session's folder with links resolved.
+    fn read_list(&self) -> Roots {
+        let list = std::fs::read(&self.list)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| serde_json::from_slice::<List>(&bytes).map_err(|e| e.to_string()));
+        let list = match list {
+            Ok(list) => list,
+            Err(e) => {
+                eprintln!(
+                    "ahjo: every session counts as private: {}: {e}",
+                    self.list.display()
+                );
+                return Roots::Unreadable;
+            }
+        };
+        let mut roots = Vec::new();
+        for root in list.roots {
+            let path = match (root.path.strip_prefix("~/"), &self.home) {
+                (Some(rest), Some(home)) => home.join(rest),
+                (Some(_), None) => continue,
+                (None, _) => PathBuf::from(&root.path),
+            };
+            if let Ok(resolved) = path.canonicalize()
+                && resolved != path
+            {
+                roots.push(resolved);
+            }
+            roots.push(path);
+        }
+        Roots::Named(roots)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(dir: &Path, json: &str) -> PrivateWorkspaces {
+        let file = dir.join("private-workspaces.json");
+        std::fs::write(&file, json).unwrap();
+        PrivateWorkspaces::new(file, Some(PathBuf::from("/home/u")))
+    }
+
+    #[test]
+    fn a_folder_at_or_below_a_root_is_private_and_a_neighbour_is_not() {
+        let dir = ahjo_testkit::fresh_dir("ahjo-private-roots");
+        let private = list(
+            &dir,
+            r#"{"about":"x","roots":[{"path":"~/tavern","optIn":"t"},{"path":"/retreat","why":"y"}]}"#,
+        );
+        assert!(private.holds(Some("/retreat")));
+        assert!(private.holds(Some("/retreat/notes/deep")));
+        assert!(private.holds(Some("/home/u/tavern/x")));
+        assert!(!private.holds(Some("/retreatment")));
+        assert!(!private.holds(Some("/srv/ahjo")));
+        assert!(!private.holds(Some("/home/u")));
+        // Not known yet: private while any root is named.
+        assert!(private.holds(None));
+    }
+
+    #[test]
+    fn a_missing_list_names_none_and_a_broken_one_hides_every_session() {
+        let dir = ahjo_testkit::fresh_dir("ahjo-private-missing");
+        let missing = PrivateWorkspaces::new(dir.join("none.json"), None);
+        assert!(!missing.holds(Some("/retreat")));
+        assert!(!missing.holds(None));
+        let broken = list(&dir, "{\"roots\": [");
+        assert!(broken.holds(Some("/srv/ahjo")));
+    }
+
+    #[test]
+    fn the_list_is_read_again_when_it_changes() {
+        let dir = ahjo_testkit::fresh_dir("ahjo-private-changes");
+        let private = list(&dir, r#"{"roots":[]}"#);
+        assert!(!private.holds(Some("/retreat")));
+        assert!(!private.holds(None));
+        // A later write, with a later modification time.
+        let file = dir.join("private-workspaces.json");
+        std::fs::write(&file, r#"{"roots":[{"path":"/retreat"}]}"#).unwrap();
+        let later = SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert!(private.holds(Some("/retreat")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_root_reached_through_a_link_holds_the_folder_it_leads_to() {
+        let dir = ahjo_testkit::fresh_dir("ahjo-private-link");
+        let real = dir.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, dir.join("link")).unwrap();
+        let json = format!(r#"{{"roots":[{{"path":{:?}}}]}}"#, dir.join("link"));
+        let private = list(&dir, &json);
+        let resolved = real.canonicalize().unwrap().join("x");
+        assert!(private.holds(Some(&resolved.display().to_string())));
+    }
+}

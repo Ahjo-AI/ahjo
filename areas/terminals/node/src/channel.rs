@@ -323,7 +323,9 @@ async fn thumbnails(hub: Arc<Hub>, outbox: mpsc::Sender<Vec<u8>>) {
 /// The sessions frame, with each session's last agent event.
 fn sessions(hub: &Hub, me: u64) -> Vec<u8> {
     let list = hub.sessions();
-    frames::sessions(&list, &hub.events(&list), me)
+    frames::sessions(&list, &hub.events(&list), me, |folder| {
+        hub.is_private(folder)
+    })
 }
 
 fn frame(pane: PaneId, update: &PaneUpdate) -> Vec<u8> {

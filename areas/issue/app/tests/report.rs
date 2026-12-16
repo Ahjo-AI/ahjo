@@ -234,15 +234,20 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
         "Title"
     );
     // gpui's test platform has no pixels to capture, and the node has no
-    // terminals: the report says so rather than failing.
+    // terminals, so it lists no session: the report says so rather than
+    // failing, and leaves out the focused session, which nothing says is
+    // not in a private workspace.
     let description = std::fs::read_to_string(filed.join("description")).unwrap();
     assert!(
         description.starts_with("Body\n\nReport: ")
             && description.contains("\n\nFiled from Ahjo Swarm's report.\nScreenshot: not taken: "),
         "{description}"
     );
-    assert!(description.contains("\nFocused session: alpha on node node, user user\n"));
-    assert!(description.contains("\nIts screen was not read: "));
+    assert!(
+        description.contains("\nFocused session: left out, not listed by its node"),
+        "{description}"
+    );
+    assert!(!description.contains("alpha"), "{description}");
     assert_eq!(std::fs::read_to_string(filed.join("type")).unwrap(), "bug");
     cx.simulate_keystrokes("ctrl-shift-f12");
     until(cx, "the report box again", |cx| {

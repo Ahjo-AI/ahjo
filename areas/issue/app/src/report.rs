@@ -2,7 +2,9 @@
 //! window showed as it opened goes with it ([`evidence`]): a picture of
 //! the window taken before the report drew, the builds, the page, panel
 //! and open surfaces, and the focused session's last lines, so whoever
-//! takes the issue up needs to ask nothing. The node keeps the report
+//! takes the issue up needs to ask nothing. A focused session in a private
+//! workspace, as its node lists it, is not named or read, and the picture,
+//! which may show it, is not kept (ADR 0008). The node keeps the report
 //! whole in a folder of its own (`report_create`) and files it in a
 //! project at once, so its lead reads it: the one guessed from the pinned
 //! window, or the one the user picks; with none, filing lists the projects
@@ -45,6 +47,10 @@ struct Evidence {
     /// The window before the report drew, or why there is none.
     picture: Result<Arc<Picture>, String>,
     focused: Option<ahjo_terminals_contract::FocusedSession>,
+    /// Why the focused session is not named or read, and the picture,
+    /// which may show it, not kept: it is in a private workspace, or its
+    /// node does not list it, so nothing says it is not.
+    focused_left_out: Option<&'static str>,
     /// The focused session's last lines; `None` while they are read.
     screen: Option<Result<String, String>>,
 }
@@ -152,13 +158,19 @@ impl Report {
             .sessions
             .as_ref()
             .and_then(|s| s.read(cx).focused.clone());
+        let focused_left_out = focused.as_ref().and_then(|f| match self.listed(f, cx) {
+            None => Some("not listed by its node"),
+            Some(s) if s.private => Some("in a private workspace"),
+            Some(_) => None,
+        });
         self.evidence = Some(Evidence {
             state,
             picture: picture.map(Arc::new),
             focused: focused.clone(),
+            focused_left_out,
             screen: None,
         });
-        if let Some(focused) = focused {
+        if let Some(focused) = focused.filter(|_| focused_left_out.is_none()) {
             self.read_screen(focused, cx);
         }
         self.error = None;
@@ -326,6 +338,19 @@ impl Report {
         .detach();
     }
 
+    /// `focused` as its node lists it.
+    fn listed<'a>(
+        &self,
+        focused: &ahjo_terminals_contract::FocusedSession,
+        cx: &'a App,
+    ) -> Option<&'a ahjo_terminals_contract::Session> {
+        self.sessions.as_ref()?.read(cx).sessions.iter().find(|s| {
+            s.node == focused.node
+                && s.name == focused.name
+                && s.user.as_deref().unwrap_or("") == focused.user
+        })
+    }
+
     /// The last lines of `focused`'s screen, or why they were not read.
     fn screen(
         &self,
@@ -334,19 +359,8 @@ impl Report {
     ) -> Task<Result<String, String>> {
         // The list's id names a session on another Unix user's server too.
         let session = self
-            .sessions
-            .as_ref()
-            .and_then(|s| {
-                s.read(cx)
-                    .sessions
-                    .iter()
-                    .find(|s| {
-                        s.node == focused.node
-                            && s.name == focused.name
-                            && s.user.as_deref().unwrap_or("") == focused.user
-                    })
-                    .map(|s| s.id.clone())
-            })
+            .listed(focused, cx)
+            .map(|s| s.id.clone())
             .unwrap_or_else(|| focused.name.clone());
         let task = self.host.call(
             NodeId(focused.node.clone()),
@@ -450,7 +464,7 @@ impl Report {
                 if let Some(focused) = evidence
                     .focused
                     .clone()
-                    .filter(|_| evidence.screen.is_none())
+                    .filter(|_| evidence.screen.is_none() && evidence.focused_left_out.is_none())
                 {
                     let Ok(task) = this.update(cx, |report, cx| report.screen(&focused, cx)) else {
                         return;
@@ -458,6 +472,10 @@ impl Report {
                     evidence.screen = Some(task.await);
                 }
                 let kept = match &evidence.picture {
+                    // It may show the focused session.
+                    Ok(_) if let Some(why) = evidence.focused_left_out => {
+                        Err(format!("left out, the focused session is {why}"))
+                    }
                     Ok(picture) => keep_picture(&this, &node, picture, cx).await,
                     Err(why) => Err(format!("not taken: {why}")),
                 };
@@ -668,6 +686,9 @@ fn evidence_text(evidence: &Evidence, no_picture: Option<&String>) -> String {
     });
     match &evidence.focused {
         None => lines.push("Focused session: none".into()),
+        Some(_) if let Some(why) = evidence.focused_left_out => {
+            lines.push(format!("Focused session: left out, {why}"))
+        }
         Some(focused) => {
             let user = if focused.user.is_empty() {
                 String::new()

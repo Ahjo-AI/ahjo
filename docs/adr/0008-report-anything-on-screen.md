@@ -23,6 +23,17 @@ project. Nobody did: six waited for up to five days, unread, until the user
 asked whether they had landed (ahjo-ldxz). Choosing a project costs a
 second, and only when the window did not name one.
 
+A report never carries a private workspace's screen (ahjo-dgkg). Its issue
+goes into a project's store, which may be pushed, and is read by that
+project's agents, who are outside the workspace. A session's node lists it
+as private when its folder is at or below a root in the list that Context
+Citadel's transcript readers share (`[terminals] private_workspaces`,
+`/srv/context-citadel/lib/private-workspaces.json` by default). When the
+focused session is private, or its node does not list it, the report says
+only that a session in a private workspace was focused: no name, no lines,
+and no picture, because the picture shows the focused session. The pins
+and the user's words still go.
+
 ## Considered options
 
 - **A separate always-on program for the key and the capture.** It would work
@@ -40,9 +51,16 @@ second, and only when the window did not name one.
   app would have to know which project is Ahjo's.
 - **Starting an agent on every report.** A project's lead decides when a
   report is worth an agent.
+- **Covering the private session in the picture instead of leaving it
+  out.** The app does not know where the session's tile is on a picture of
+  the whole monitor, and a cover that missed would leak the screen.
 
 ## Consequences
 
 - Global reporting depends on Swarm running. Ahjo Brain and Ahjo Desk
   register no key of their own.
 - The kit has a pin layer, a frozen picture in a window of its own.
+- Swarm can tell only its own focused session. A private session in
+  another window, or in a tile that is not focused, still shows in the
+  picture; the user sees the frozen picture before filing and can file the
+  report without it.

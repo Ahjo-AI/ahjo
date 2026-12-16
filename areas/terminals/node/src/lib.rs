@@ -14,6 +14,8 @@
 //! bd = "/usr/local/bin/bd"       # what reads the projects' stores; bd on the path
 //! send_file_above_kib = 16       # longer text goes into a pane as a file
 //! keep_sends_days = 7            # such files older than this go at the next
+//! private_workspaces = "/srv/context-citadel/lib/private-workspaces.json"
+//!                                # the shared list of private workspaces
 //! ```
 
 #[cfg(all(test, unix))]
@@ -28,6 +30,7 @@ mod hub;
 mod launch;
 mod launcher;
 mod long_sends;
+mod private;
 mod projects;
 mod sessions;
 
@@ -84,6 +87,9 @@ struct Section {
     /// A long send's file older than this many days is removed when the
     /// next one is written; 7 if absent.
     keep_sends_days: Option<u32>,
+    /// The shared list of private workspaces, whose sessions the list
+    /// marks private ([`private`]); Context Citadel's if absent.
+    private_workspaces: Option<PathBuf>,
 }
 
 struct Terminals {
@@ -149,7 +155,14 @@ pub fn build_timed(setup: &Setup, timings: Timings) -> Result<Built> {
     let hub = Arc::new(
         hub.with_hooks(hooks)
             .with_home(setup.home.clone())
-            .with_long_sends(long_sends),
+            .with_long_sends(long_sends)
+            .with_private(private::PrivateWorkspaces::new(
+                match &section.private_workspaces {
+                    Some(path) => setup.config.path(path),
+                    None => PathBuf::from(private::SHARED_LIST),
+                },
+                setup.home.clone(),
+            )),
     );
     setup
         .provided

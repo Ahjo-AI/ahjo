@@ -17,13 +17,21 @@ use crate::launch::Config;
 /// holds says whether `me` holds it. A pane whose screen asks the user
 /// something has the question. A session on another Unix user's tmux
 /// server names the user. A session whose agent reported has its last
-/// report (`crate::agent_events`).
-pub fn sessions(sessions: &[SessionInfo], events: &HashMap<String, Event>, me: u64) -> Vec<u8> {
+/// report (`crate::agent_events`). A session in a private workspace, as
+/// `private` tells by its folder, says so (`crate::private`).
+pub fn sessions(
+    sessions: &[SessionInfo],
+    events: &HashMap<String, Event>,
+    me: u64,
+    private: impl Fn(Option<&str>) -> bool,
+) -> Vec<u8> {
     let listed: Vec<Session> = sessions
         .iter()
         .map(|session| {
             let facts = session.facts.as_ref();
+            let cwd = facts.filter(|f| !f.path.is_empty()).map(|f| f.path.clone());
             Session {
+                private: private(cwd.as_deref()),
                 node: String::new(),
                 id: session.id.clone(),
                 name: session.name.clone(),
@@ -54,7 +62,7 @@ pub fn sessions(sessions: &[SessionInfo], events: &HashMap<String, Event>, me: u
                 command: facts
                     .filter(|f| !f.command.is_empty())
                     .map(|f| f.command.clone()),
-                cwd: facts.filter(|f| !f.path.is_empty()).map(|f| f.path.clone()),
+                cwd,
                 active: Some(session.activity.active),
                 last: session
                     .activity
@@ -209,11 +217,13 @@ mod tests {
                 },
             )]),
             1,
+            // Private where the folder is not known.
+            |folder| folder.is_none(),
         );
         assert_eq!(frame[0], SESSIONS);
         assert_eq!(
             std::str::from_utf8(&frame[1..]).unwrap(),
-            r#"[{"id":"$0","name":"say \"hi\"\\\u000a","user":"alice","panes":[{"id":1,"cols":80,"rows":24},{"id":2,"cols":40,"rows":24,"waiting":"Do you want to proceed?"}],"windows":2,"foreign":1,"pinned":true,"mouse":false,"command":"claude","cwd":"/srv/my app","active":false,"last":1500,"event":{"kind":"needs-input","at":9,"seen":false,"summary":"May I?"}},{"id":"$1","name":"empty","panes":[],"active":false}]"#
+            r#"[{"id":"$0","name":"say \"hi\"\\\u000a","user":"alice","panes":[{"id":1,"cols":80,"rows":24},{"id":2,"cols":40,"rows":24,"waiting":"Do you want to proceed?"}],"windows":2,"foreign":1,"pinned":true,"mouse":false,"command":"claude","cwd":"/srv/my app","active":false,"last":1500,"event":{"kind":"needs-input","at":9,"seen":false,"summary":"May I?"}},{"id":"$1","name":"empty","panes":[],"private":true,"active":false}]"#
         );
     }
 
@@ -229,8 +239,10 @@ mod tests {
             waiting: vec![],
             user: None,
         }];
-        let json =
-            |me| String::from_utf8(sessions(&held, &HashMap::new(), me)[1..].to_vec()).unwrap();
+        let json = |me| {
+            String::from_utf8(sessions(&held, &HashMap::new(), me, |_| false)[1..].to_vec())
+                .unwrap()
+        };
         assert_eq!(
             json(7),
             r#"[{"id":"$0","name":"a","panes":[],"seat":"mine","active":false}]"#
