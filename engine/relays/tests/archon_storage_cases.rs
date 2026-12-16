@@ -284,7 +284,7 @@ fn invalid_layout_blocks_every_paired_node_create_and_delete() {
             pre(&edit),
             RelayChange::CreateGate {
                 title: "Review".into(),
-                kinds: vec![ahjo_relay_model::GateKind::User],
+                kinds: vec![ahjo_relay_model::GateKind::Judge],
                 criterion: "".into(),
                 check: "".into(),
                 check_version: "".into(),
@@ -321,7 +321,7 @@ fn invalid_layout_blocks_every_paired_node_create_and_delete() {
         },
         RelayChange::CreateGate {
             title: "New".into(),
-            kinds: vec![ahjo_relay_model::GateKind::User],
+            kinds: vec![ahjo_relay_model::GateKind::Judge],
             criterion: "".into(),
             check: "".into(),
             check_version: "".into(),
@@ -528,7 +528,7 @@ fn empty_and_populated_inline_node_arrays_are_editable() {
     store.create_relay("inline", "Inline", "").unwrap();
     let path = dir.0.join("relays/inline.relay.toml");
     let raw = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, format!("{raw}step = []\ngate = [{{ id = 'gate_existing', title = 'Review', kinds = ['user'] }}]\nwire = []\n")).unwrap();
+    std::fs::write(&path, format!("{raw}step = []\ngate = [{{ id = 'gate_existing', title = 'Review', kinds = ['judge'] }}]\nwire = []\n")).unwrap();
     let edit = store.relay_edit("inline").unwrap();
     let edit = store
         .patch(

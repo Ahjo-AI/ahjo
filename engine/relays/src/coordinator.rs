@@ -413,12 +413,24 @@ impl Coordinator {
         .map_err(crate::error::io)
     }
     pub fn start_relay(&self, request: RunStart) -> Result<String, AdmissionFailure> {
-        self.start(request, false)
+        self.start(request, false, false)
     }
     pub fn start_step(&self, request: RunStart) -> Result<String, AdmissionFailure> {
-        self.start(request, true)
+        self.start(request, true, false)
     }
-    fn start(&self, mut request: RunStart, single: bool) -> Result<String, AdmissionFailure> {
+    #[cfg(test)]
+    pub(crate) fn start_relay_with_legacy_user_gate_for_test(
+        &self,
+        request: RunStart,
+    ) -> Result<String, AdmissionFailure> {
+        self.start(request, false, true)
+    }
+    fn start(
+        &self,
+        mut request: RunStart,
+        single: bool,
+        allow_legacy_user_gate: bool,
+    ) -> Result<String, AdmissionFailure> {
         let _admission = self.inner.admission.lock().unwrap();
         if self.inner.shutting_down.load(Ordering::Acquire) {
             return Err(AdmissionFailure::Invalid(
@@ -443,6 +455,10 @@ impl Coordinator {
             .relay_edit(&slug)
             .map_err(|e| AdmissionFailure::NotFound(e.to_string()))?;
         let relay = edit.relay;
+        if !allow_legacy_user_gate {
+            crate::authoring::reject_user_gates(&slug, &relay)
+                .map_err(|error| AdmissionFailure::Invalid(error.message))?;
+        }
         if request.expected_rev != relay.rev
             || (!request.expected_etag.is_empty() && request.expected_etag != edit.etag)
         {

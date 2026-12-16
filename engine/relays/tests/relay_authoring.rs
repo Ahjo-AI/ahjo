@@ -870,7 +870,7 @@ fn judge_and_limit_edits_use_the_same_revision_path() {
             pre(&edit),
             RelayChange::CreateGate {
                 title: "Review".into(),
-                kinds: vec![],
+                kinds: vec![ahjo_relay_model::GateKind::Code],
                 criterion: String::new(),
                 check: String::new(),
                 check_version: String::new(),
@@ -921,7 +921,7 @@ fn judge_and_limit_edits_use_the_same_revision_path() {
     assert!(edit.relay.wires.is_empty());
     assert_eq!(
         edit.relay.gates[0].kinds,
-        [ahjo_relay_model::GateKind::User]
+        [ahjo_relay_model::GateKind::Code]
     );
     edit = store
         .patch(
@@ -1074,7 +1074,7 @@ fn removing_code_kind_clears_check_and_relative_files_are_refused() {
             pre(&edit),
             RelayChange::UpdateGate(GateUpdate {
                 id: gate,
-                kinds: Some(vec![ahjo_relay_model::GateKind::User]),
+                kinds: Some(vec![ahjo_relay_model::GateKind::Judge]),
                 ..Default::default()
             }),
             "",
@@ -1352,7 +1352,7 @@ fn each_node_kind_round_trips_through_delete_and_restore() {
             pre(&edit),
             RelayChange::CreateGate {
                 title: "Check".into(),
-                kinds: vec![ahjo_relay_model::GateKind::User],
+                kinds: vec![ahjo_relay_model::GateKind::Judge],
                 criterion: "Confirm".into(),
                 check: String::new(),
                 check_version: String::new(),
@@ -1526,7 +1526,7 @@ fn gate_fail_feedback_can_share_an_occupied_input_without_a_join() {
             pre(&edit),
             RelayChange::CreateGate {
                 title: "Review".into(),
-                kinds: vec![ahjo_relay_model::GateKind::User],
+                kinds: vec![ahjo_relay_model::GateKind::Judge],
                 criterion: String::new(),
                 check: String::new(),
                 check_version: String::new(),
@@ -2324,4 +2324,33 @@ fn staffing_resolves_agent_defaults_and_validates_effective_overrides() {
         )
         .unwrap();
     assert_eq!(relay.relay.steps[0].seats[0].model, HARNESS_DEFAULT_MODEL);
+}
+
+#[test]
+fn user_gates_are_refused_with_a_desk_correction() {
+    let dir = Scratch::new();
+    let store = Store::new(&dir.0);
+    let edit = store.create_relay("work", "Work", "").unwrap();
+    let error = store
+        .patch(
+            "work",
+            pre(&edit),
+            RelayChange::CreateGate {
+                title: "Review".into(),
+                kinds: vec![ahjo_relay_model::GateKind::User],
+                criterion: "Confirm".into(),
+                check: String::new(),
+                check_version: String::new(),
+                check_value: String::new(),
+                files: vec![],
+                x: 0,
+                y: 0,
+            },
+            "",
+        )
+        .unwrap_err();
+    assert_eq!(error.code.as_str(), "invalid_gate_kind");
+    assert!(error.message.contains("relay \"work\""));
+    assert!(error.message.contains("Desk ask"));
+    assert!(store.read_relay("work").unwrap().gates.is_empty());
 }

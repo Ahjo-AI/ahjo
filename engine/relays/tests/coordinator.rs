@@ -1487,91 +1487,6 @@ fn a_schema_two_frozen_relay_and_selected_step_run_replay_after_upgrade() {
 }
 
 #[test]
-fn a_run_recorded_with_human_words_is_upgraded_once_when_the_coordinator_opens() {
-    let dir = Scratch::new();
-    let path = dir.0.join("relays/hello.relay.toml");
-    let relay = std::fs::read_to_string(&path).unwrap()
-        .replace("[[end]]", "[[gate]]\nid = \"gate_review\"\ntitle = \"Review\"\nkinds = [\"user\"]\n\n[[end]]")
-        .replace("to = \"end_done:in\"", "to = \"gate_review:in\"\n\n[[wire]]\nid = \"edge_pass\"\nfrom = \"gate_review:pass\"\nto = \"end_done:in\"");
-    let relay = format!(
-        "{relay}\n[[end]]\nid = \"end_rejected\"\ntitle = \"Rejected\"\noutcome = \"rejected\"\n\n[[wire]]\nid = \"edge_fail\"\nfrom = \"gate_review:fail\"\nto = \"end_rejected:in\"\n"
-    );
-    std::fs::write(path, relay).unwrap();
-    let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
-    let id = c.start_relay(request()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while c.run(&id).unwrap().status != "waiting_user" {
-        assert!(Instant::now() < deadline, "the run never reached its gate");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    c.shutdown(Instant::now() + Duration::from_secs(10))
-        .unwrap();
-    let before = c.run(&id).unwrap();
-    drop(c);
-    let state_lock = dir.lock_state();
-
-    let runs = dir.0.join("runs");
-    let ledger_path = runs.join(format!("{id}.ndjson"));
-    let ledger = std::fs::read_to_string(&ledger_path).unwrap();
-    assert!(ledger.contains("\"user_input_requested\""), "{ledger}");
-    std::fs::write(
-        &ledger_path,
-        ledger
-            .replace("\"user_input_requested\"", "\"human_input_requested\"")
-            .replacen(
-                &format!("\"schema\":{},", ahjo_relay_engine::LEDGER_SCHEMA),
-                "",
-                1,
-            ),
-    )
-    .unwrap();
-    let snapshot = runs.join(format!("{id}.snapshot.toml"));
-    let frozen = std::fs::read_to_string(&snapshot).unwrap();
-    let old = frozen.replace("schema = 9", "schema = 8").replacen(
-        "[[input_card]]\n",
-        "[[input_card]]\nhuman_channel = \"notify\"\n",
-        1,
-    );
-    assert!(
-        old.contains("human_channel") && old.contains("schema = 8"),
-        "{old}"
-    );
-    std::fs::write(&snapshot, old).unwrap();
-
-    state_lock.unlock().unwrap();
-    let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
-    assert_eq!(
-        serde_json::to_value(c.run(&id).unwrap()).unwrap(),
-        serde_json::to_value(&before).unwrap()
-    );
-    assert_eq!(
-        c.frozen_relay(&id).unwrap().input_cards[0].user_channel,
-        ahjo_relay_model::UserChannel::Notify
-    );
-    c.shutdown(Instant::now() + Duration::from_secs(10))
-        .unwrap();
-    drop(c);
-    let ledger = std::fs::read_to_string(&ledger_path).unwrap();
-    let frozen = std::fs::read_to_string(&snapshot).unwrap();
-    assert!(!ledger.contains("human"), "{ledger}");
-    assert!(ledger.contains("\"user_input_requested\""), "{ledger}");
-    assert!(frozen.contains("schema = 9"), "{frozen}");
-    assert!(frozen.contains("user_channel = \"notify\""), "{frozen}");
-    assert!(!frozen.contains("human"), "{frozen}");
-
-    // Opening again rewrites nothing: the upgrade has been done.
-    let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
-    assert_eq!(std::fs::read_to_string(&snapshot).unwrap(), frozen);
-    assert!(
-        std::fs::read_to_string(&ledger_path)
-            .unwrap()
-            .starts_with(&ledger)
-    );
-    c.shutdown(Instant::now() + Duration::from_secs(10))
-        .unwrap();
-}
-
-#[test]
 fn subscribers_receive_each_durable_projection_in_order() {
     let dir = Scratch::new();
     let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
@@ -2123,121 +2038,6 @@ fn shutdown_block_taken_up_by_restart(root: &std::path::Path, id: &str) -> bool 
     matches!((block, resume), (Some(block), Some(resume)) if block < resume)
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn wait_reports_a_user_gate_once_and_wakes_concurrent_drivers() {
-    use ahjo_relay_engine::WaitUntil;
-    use std::sync::Condvar;
-    struct HeldLab(Arc<(std::sync::Mutex<bool>, Condvar)>);
-    impl Executor for HeldLab {
-        fn execute_step(
-            &self,
-            execution: StepExecution,
-            sink: ExecutionSink,
-        ) -> Result<StepResult, ahjo_relay_engine::Error> {
-            let (lock, signal) = &*self.0;
-            let mut released = lock.lock().unwrap();
-            while !*released {
-                released = signal.wait(released).unwrap();
-            }
-            LabExecutor.execute_step(execution, sink)
-        }
-    }
-    let dir = Scratch::new();
-    let path = dir.0.join("relays/hello.relay.toml");
-    let relay = std::fs::read_to_string(&path).unwrap()
-        .replace("[[end]]", "[[gate]]\nid = \"gate_review\"\ntitle = \"Review\"\nkinds = [\"user\"]\n\n[[end]]")
-        .replace("to = \"end_done:in\"", "to = \"gate_review:in\"\n\n[[wire]]\nid = \"edge_pass\"\nfrom = \"gate_review:pass\"\nto = \"end_done:in\"");
-    let relay = format!(
-        "{relay}\n[[end]]\nid = \"end_rejected\"\ntitle = \"Rejected\"\noutcome = \"rejected\"\n\n[[wire]]\nid = \"edge_fail\"\nfrom = \"gate_review:fail\"\nto = \"end_rejected:in\"\n"
-    );
-    std::fs::write(path, relay).unwrap();
-    let held = Arc::new((std::sync::Mutex::new(false), Condvar::new()));
-    let c = Coordinator::open(
-        &dir.0,
-        RunSettings::default(),
-        Box::new(HeldLab(held.clone())),
-    )
-    .unwrap();
-    let id = c.start_relay(request()).unwrap();
-    let mut waiters = Vec::new();
-    for _ in 0..20 {
-        let c = c.clone();
-        let id = id.clone();
-        waiters.push(tokio::spawn(async move {
-            c.wait_run(&id, WaitUntil::NeedsYou, None, Duration::from_secs(10))
-                .await
-                .unwrap()
-        }));
-    }
-    tokio::task::yield_now().await;
-    *held.0.lock().unwrap() = true;
-    held.1.notify_all();
-    let mut cursor = 0;
-    for waiter in waiters {
-        // A driver the gate did not wake answers "timeout" when its own
-        // ten seconds are up, so no clock is held against the step here:
-        // how long the step takes to reach the gate is the machine's.
-        let answer = waiter.await.unwrap();
-        assert_eq!(answer.outcome, "needs-you");
-        assert_eq!(answer.run.waiting_gates[0].gate_id, "gate_review");
-        cursor = answer.cursor;
-    }
-    let timeout = c
-        .wait_run(
-            &id,
-            WaitUntil::NeedsYou,
-            Some(cursor),
-            Duration::from_millis(30),
-        )
-        .await
-        .unwrap();
-    assert_eq!(timeout.outcome, "timeout");
-    assert_eq!(timeout.run.status, "waiting_user");
-    let seq = timeout.run.waiting_gates[0].requested_seq;
-    let c2 = c.clone();
-    let id2 = id.clone();
-    let changed = tokio::spawn(async move {
-        c2.wait_run(
-            &id2,
-            WaitUntil::AnyChange,
-            Some(cursor),
-            Duration::from_secs(10),
-        )
-        .await
-        .unwrap()
-    });
-    c.record_verdict(
-        &id,
-        "gate_review",
-        ahjo_relay_model::UserVerdict {
-            requested_seq: seq,
-            verdict: "pass".into(),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let answer = changed.await.unwrap();
-    assert!(answer.cursor > cursor);
-    let final_answer = c
-        .wait_run(&id, WaitUntil::Final, None, Duration::from_secs(10))
-        .await
-        .unwrap();
-    assert_eq!(final_answer.outcome, "final");
-    assert_eq!(final_answer.run.status, "succeeded");
-    assert_eq!(
-        c.wait_run(
-            &id,
-            WaitUntil::Final,
-            Some(final_answer.cursor),
-            Duration::ZERO
-        )
-        .await
-        .unwrap()
-        .outcome,
-        "final"
-    );
-}
-
 #[test]
 fn an_implicit_output_can_name_the_input_card() {
     let dir = Scratch::new();
@@ -2273,4 +2073,29 @@ to = "end_done:in"
     assert_eq!(run.status, "succeeded");
     assert_eq!(run.outputs.len(), 1);
     assert_eq!(run.outputs[0].card_id, "inp_hello");
+}
+
+#[test]
+fn a_user_gate_is_refused_before_a_run_starts() {
+    let dir = Scratch::new();
+    let path = dir.0.join("relays/hello.relay.toml");
+    let mut relay = std::fs::read_to_string(&path).unwrap();
+    relay.push_str(
+        r#"
+[[gate]]
+id = "gate_user"
+title = "User decision"
+kinds = ["user"]
+"#,
+    );
+    std::fs::write(path, relay).unwrap();
+    let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
+    let error = c.start_relay(request()).unwrap_err();
+    let ahjo_relay_engine::AdmissionFailure::Invalid(message) = error else {
+        panic!("expected user gate refusal");
+    };
+    assert!(message.contains("relay \"hello\""), "{message}");
+    assert!(message.contains("Desk ask"), "{message}");
+    c.shutdown(Instant::now() + Duration::from_secs(10))
+        .unwrap();
 }

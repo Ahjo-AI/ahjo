@@ -182,7 +182,7 @@ fn gate_rejects_bad_kinds_and_checks_without_mutation() {
         (
             ahjo_relay_model::GateUpdate {
                 id: id.clone(),
-                kinds: Some(vec![ahjo_relay_model::GateKind::User]),
+                kinds: Some(vec![ahjo_relay_model::GateKind::Judge]),
                 check: Some("output_contains".into()),
                 ..Default::default()
             },
@@ -388,7 +388,7 @@ fn repeated_node_type_port_and_judge_edits_keep_bytes_and_check_etags() {
             pre(&edit),
             RelayChange::CreateGate {
                 title: "Gate".into(),
-                kinds: vec![ahjo_relay_model::GateKind::User],
+                kinds: vec![ahjo_relay_model::GateKind::Judge],
                 criterion: "".into(),
                 check: "".into(),
                 check_version: "".into(),

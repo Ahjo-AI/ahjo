@@ -120,7 +120,7 @@ mod tests {
         )
         .unwrap();
         let id = c
-            .start_relay(RunStart {
+            .start_relay_with_legacy_user_gate_for_test(RunStart {
                 relay: "hello".into(),
                 input_card_id: "inp_hello".into(),
                 expected_rev: 1,

@@ -119,6 +119,7 @@ impl Store {
         crate::write::set(doc.as_table_mut(), "rev", value(rev));
         let raw = doc.to_string();
         let after = Relay::parse(&raw)?;
+        crate::authoring::check_user_gates_for_document(before.as_ref(), &after)?;
 
         let removed: HashSet<String> = before
             .iter()

@@ -1,6 +1,8 @@
 //! Revision-checked edits of relay definitions.
 use crate::{Error, Store};
-use ahjo_relay_model::{Edit, Layout, LayoutCard, Precondition, Relay, RelayChange, RelayDeletion};
+use ahjo_relay_model::{
+    Edit, GateKind, Layout, LayoutCard, Precondition, Relay, RelayChange, RelayDeletion,
+};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -225,9 +227,7 @@ impl Store {
                     return Ok::<_, Error>(());
                 }
                 let updated = Relay::parse(&next.to_string())?;
-                if !matches!(effect, ChangeEffect::Remove(_)) {
-                    check_supported(&relay, &updated)?;
-                }
+                check_supported(&relay, &updated)?;
                 stage_layout(&mut layout, &layout_path, &updated, effect)?;
                 changed = true;
                 doc = next;
@@ -402,6 +402,50 @@ fn apply_change(
     Ok(effect)
 }
 
+pub(crate) fn reject_user_gates(slug: &str, relay: &Relay) -> Result<(), Error> {
+    let gates: Vec<_> = relay
+        .gates
+        .iter()
+        .filter(|gate| gate.kinds.contains(&GateKind::User))
+        .map(|gate| format!("{:?}", gate.id))
+        .collect();
+    if gates.is_empty() {
+        return Ok(());
+    }
+    Err(Error::new(
+        "invalid_gate_kind",
+        format!(
+            "relay {slug:?} has user gate(s) {}: use a code check or judge; if the user must decide, end the run with a Desk ask and start another run after reading the answer",
+            gates.join(", ")
+        ),
+    ))
+}
+
+pub(crate) fn check_user_gates_for_document(
+    before: Option<&Relay>,
+    after: &Relay,
+) -> Result<(), Error> {
+    let before_user: std::collections::HashSet<_> = before
+        .into_iter()
+        .flat_map(|relay| relay.gates.iter())
+        .filter(|gate| gate.kinds.contains(&GateKind::User))
+        .map(|gate| gate.id.as_str())
+        .collect();
+    let after_user: std::collections::HashSet<_> = after
+        .gates
+        .iter()
+        .filter(|gate| gate.kinds.contains(&GateKind::User))
+        .map(|gate| gate.id.as_str())
+        .collect();
+    if after_user.is_empty()
+        || (after_user.len() < before_user.len() && after_user.is_subset(&before_user))
+    {
+        Ok(())
+    } else {
+        reject_user_gates(&after.slug, after)
+    }
+}
+
 fn check_supported(before: &Relay, after: &Relay) -> Result<(), Error> {
     // A legacy definition may be repaired one unsupported card at a time.
     // Other edits cannot save a relay the runtime cannot execute.
@@ -416,7 +460,7 @@ fn check_supported(before: &Relay, after: &Relay) -> Result<(), Error> {
     if !repairing && let Some(finding) = unsupported.first() {
         return Err(Error::new(finding.code.as_str(), &finding.message));
     }
-    Ok(())
+    check_user_gates_for_document(Some(before), after)
 }
 
 fn stage_layout(
