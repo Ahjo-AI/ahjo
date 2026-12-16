@@ -9,6 +9,7 @@ pub mod gate;
 pub mod gate_art;
 pub mod history;
 pub mod navigator;
+pub mod panel;
 pub mod run_state;
 pub mod seats;
 pub mod staffing;

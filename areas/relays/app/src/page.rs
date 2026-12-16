@@ -11,6 +11,7 @@ mod flow_view;
 mod gate_panel;
 mod manage;
 mod navigator;
+mod relays_panel;
 mod run;
 mod run_card;
 mod run_conversation;
@@ -58,6 +59,10 @@ const FLOW_W: f32 = 380.;
 const FLOW_AT: f32 = FLOW_W + 680.;
 pub struct RelaysPage {
     host: Host,
+    me: gpui::WeakEntity<Self>,
+    /// The Relays panel, made the first time Ctrl+Shift+R opens it, so it
+    /// keeps its view while put away.
+    relays_panel: Option<Entity<relays_panel::RelaysPanel>>,
     /// The open card's panel, made the first time a card opens, and
     /// whether it is lent to the window's edge panel now.
     card_panel: Option<Entity<card_panel::CardPanel>>,
@@ -222,6 +227,8 @@ impl RelaysPage {
         let run = run::RunUi::new(host.clone(), cx);
         let page = Self {
             host,
+            me: cx.weak_entity(),
+            relays_panel: None,
             card_panel: None,
             is_panel_lent: false,
             details: None,
@@ -2235,6 +2242,22 @@ impl Page for RelaysPage {
 
     fn focus(&self, _: &gpui::App) -> Option<FocusHandle> {
         Some(self.focus.clone())
+    }
+
+    fn chords(&self, _: &gpui::App) -> Vec<ahjo_app_kit::chords::Chord> {
+        let me = self.me.clone();
+        // R for relays, as J is the journal: the Relays panel beside any
+        // page, or put away (desk AH150).
+        vec![
+            ahjo_app_kit::chords::Chord::new(
+                "Relays beside, or put the Relays panel away",
+                move |window, cx| {
+                    let _ = me.update(cx, |page, cx| page.toggle_relays_panel(window, cx));
+                },
+            )
+            .ctrl_shift("r")
+            .everywhere(),
+        ]
     }
 
     fn tabs(

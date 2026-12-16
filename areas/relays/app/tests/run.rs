@@ -1054,3 +1054,207 @@ fn a_gate_answer_in_its_card_waits_and_says_what_refused_it(cx: &mut TestAppCont
         "the card stays open"
     );
 }
+
+/// Starts the app on Relays and Other, with Other shown, linked to `running`.
+fn panel_app<'a>(
+    cx: &'a mut TestAppContext,
+    running: &Served<std::path::PathBuf>,
+) -> (
+    gpui::Entity<ahjo_app_shell::Shell>,
+    &'a mut VisualTestContext,
+) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        ahjo_app_shell::prepare(cx);
+        cx.set_app_identity("io.ahjo.test", "Ahjo test");
+    });
+    let url = running.url.clone();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(
+            &[ahjo_relays_app::build, other],
+            Some(url),
+            None,
+            window,
+            cx,
+        )
+    });
+    (shell, cx)
+}
+
+fn run_count(running: &Served<std::path::PathBuf>) -> usize {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let client = NodeClient::new(Some(&format!("{}/", running.url))).unwrap();
+    runtime.block_on(async {
+        common::call(&client, "run_list", json!({})).await.unwrap()["runs"]
+            .as_array()
+            .unwrap()
+            .len()
+    })
+}
+
+/// From another page, Ctrl+Shift+R opens the Relays panel with the keyboard
+/// in its find; a relay found there starts once however often Start is
+/// pressed while the start is out; the new run opens in the panel while the
+/// page shown stays; Open on Relays shows that same run on the Relays page.
+#[gpui::test]
+fn the_panel_starts_one_run_beside_another_page_and_opens_it_on_relays(cx: &mut TestAppContext) {
+    let (release, receiver) = mpsc::channel();
+    let lab = Lab::new(receiver);
+    let running = start(false, &lab);
+    let (shell, cx) = panel_app(cx, &running);
+    shell.update(cx, |s, cx| {
+        Host::new(s.hub()).for_page("other", &[]).show(cx);
+    });
+    until(cx, "the other page", |cx| {
+        shell.read_with(cx, |s, _| s.shown_page() == Some("other"))
+    });
+    until(cx, "the relays heard", |cx| {
+        cx.simulate_keystrokes("ctrl-shift-r");
+        cx.run_until_parked();
+        let open = cx.debug_bounds("relays-panel-relay-gated").is_some();
+        if !open {
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+        open
+    });
+    let baseline = run_count(&running);
+    // A fresh node: the run started is then the only one, so a run shown
+    // on the Relays page is that run.
+    assert_eq!(baseline, 0);
+    // The keyboard is in the find: typing narrows, Enter opens.
+    cx.simulate_input("gated");
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("relays-panel-relay-admission-findings")
+            .is_none(),
+        "the find narrows the list"
+    );
+    cx.simulate_keystrokes("enter");
+    until(cx, "the relay in the panel", |cx| {
+        cx.debug_bounds("relays-panel-start").is_some()
+    });
+    click(cx, "relays-panel-start");
+    until(cx, "the start form", |cx| {
+        cx.debug_bounds("run-start").is_some()
+    });
+    click(cx, "run-input-brief");
+    cx.simulate_input("from the panel");
+    cx.run_until_parked();
+    lab.hold_start.store(true, Ordering::SeqCst);
+    click(cx, "run-start");
+    until(cx, "the start held", |_| {
+        lab.starts_held.load(Ordering::SeqCst) == 1
+    });
+    // Pressed again while out: nothing more is asked.
+    if cx.debug_bounds("run-start").is_some() {
+        click(cx, "run-start");
+    }
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(lab.starts_held.load(Ordering::SeqCst), 1);
+    lab.hold_start.store(false, Ordering::SeqCst);
+    lab.start_go.notify_one();
+    until(cx, "the new run in the panel", |cx| {
+        cx.debug_bounds("start-dialog").is_none() && cx.debug_bounds("relays-panel-input").is_some()
+    });
+    assert_eq!(run_count(&running), baseline + 1, "one run, not two");
+    assert!(
+        shell.read_with(cx, |s, _| s.shown_page() == Some("other")),
+        "starting in the panel leaves the page shown"
+    );
+    click(cx, "relays-panel-open");
+    until(cx, "the same run on the Relays page", |cx| {
+        shell.read_with(cx, |s, _| s.shown_page() == Some("relays"))
+            && cx.debug_bounds("run-abort").is_some()
+    });
+    release.send(()).unwrap();
+}
+
+/// Editing a step on the Relays page, the user opens the Relays panel over
+/// the editor and starts a run there: the page's draft stays, Open on
+/// Relays refuses to drop it, and Back returns to the editor, whose draft
+/// still saves.
+#[gpui::test]
+fn the_panel_over_a_step_editor_keeps_its_draft(cx: &mut TestAppContext) {
+    let (release, receiver) = mpsc::channel();
+    let lab = Lab::new(receiver);
+    let running = start(false, &lab);
+    let (shell, cx) = panel_app(cx, &running);
+    shell.update(cx, |s, cx| {
+        Host::new(s.hub())
+            .for_page("test", &[])
+            .ask(
+                Ask::Reveal {
+                    what: "relay".into(),
+                    id: "gated".into(),
+                    node: Some(NodeId(running.id.clone())),
+                    part: None,
+                    beside: false,
+                },
+                cx,
+            )
+            .unwrap();
+    });
+    until(cx, "the relay's board", |cx| {
+        cx.debug_bounds("relay-card-fmn_work").is_some()
+    });
+    click(cx, "relay-card-fmn_work");
+    until(cx, "the step editor", |cx| {
+        cx.debug_bounds("step-goal").is_some()
+    });
+    click(cx, "step-goal");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Keep this draft");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-shift-r");
+    until(cx, "the panel over the editor", |cx| {
+        cx.debug_bounds("relays-panel-relay-gated").is_some()
+            && cx.debug_bounds("step-goal").is_none()
+    });
+    click(cx, "relays-panel-relay-gated");
+    until(cx, "Start", |cx| {
+        cx.debug_bounds("relays-panel-start").is_some()
+    });
+    click(cx, "relays-panel-start");
+    until(cx, "the start form", |cx| {
+        cx.debug_bounds("run-start").is_some()
+    });
+    click(cx, "run-input-brief");
+    cx.simulate_input("beside the draft");
+    click(cx, "run-start");
+    until(cx, "the new run in the panel", |cx| {
+        cx.debug_bounds("relays-panel-input").is_some()
+    });
+    click(cx, "relays-panel-open");
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("run-abort").is_none(),
+        "the page keeps its draft rather than open the run"
+    );
+    // Back through the panel's run and relay to the editor beneath.
+    until(cx, "the editor again", |cx| {
+        if cx.debug_bounds("step-goal").is_some() {
+            return true;
+        }
+        if cx.debug_bounds("panel-back").is_some() {
+            click(cx, "panel-back");
+        }
+        false
+    });
+    click(cx, "step-save");
+    until(cx, "saved", |cx| cx.debug_bounds("step-goal").is_none());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let client = NodeClient::new(Some(&format!("{}/", running.url))).unwrap();
+    let doc = runtime.block_on(async {
+        common::call(
+            &client,
+            "relay_show",
+            json!({"relay": "gated", "full": true}),
+        )
+        .await
+        .unwrap()
+    });
+    assert_eq!(doc["relay"]["step"][0]["brief"]["goal"], "Keep this draft");
+    release.send(()).unwrap();
+}

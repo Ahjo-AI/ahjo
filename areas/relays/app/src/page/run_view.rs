@@ -1118,7 +1118,7 @@ impl RelaysPage {
 /// What a blocked run can do next, by its block's resume policy and code,
 /// as the engine accepts them (run_limit::resume_refusal, run_resume): the
 /// first is the usual way on.
-fn resume_offers(
+pub(super) fn resume_offers(
     policy: &str,
     code: &str,
     reason: &str,
