@@ -12,14 +12,15 @@ use std::time::Duration;
 /// versions of the coding harnesses (claude, codex) and their tools;
 /// commands on the user's login `PATH` whose first copy is older than one
 /// later on it (shadowed); and the boot check's findings. A reading is
-/// reused for up to an hour; each part that cannot be read says why in
-/// `not_read`. No part of it changes the machine: apt's lists are read as
-/// they are, without updating them.
+/// reused for up to an hour and taken anew at most once a minute; each
+/// part that cannot be read says why in `not_read`. No part of it changes
+/// the machine: apt's lists are read as they are, without updating them.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SoftwareShow {
     /// Read again now instead of answering with a reading up to an hour
-    /// old.
+    /// old. Not done, and `fresh_refused` says why, when the reading is
+    /// under a minute old or a new one is being taken.
     pub fresh: Option<bool>,
 }
 
@@ -28,6 +29,14 @@ pub struct SoftwareShown {
     pub node: String,
     /// When this reading was taken, Unix ms.
     pub read_at: u64,
+    /// How old the reading was when answered, in seconds.
+    pub age_seconds: u64,
+    /// Why `fresh` was asked for and no new reading taken: one was taken
+    /// less than a minute ago, or one is being taken now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_refused: Option<String>,
+    /// Whether a newer reading is being taken as this one is answered.
+    pub is_reading_again: bool,
     /// The `PATH` the programs were found and run on.
     pub path: SoftwarePath,
     pub ubuntu: Ubuntu,
@@ -41,7 +50,7 @@ pub struct SoftwareShown {
     /// Commands with several copies on `PATH` whose first copy has no
     /// version to read (one put in place by hand, not by a package
     /// manager or a harness of the reading's), so it was not compared.
-    pub not_compared: Vec<String>,
+    pub not_compared: Vec<NotCompared>,
     pub boot_check: Probed<BootCheck>,
 }
 
@@ -162,6 +171,16 @@ pub struct CommandCopy {
     pub path: String,
     pub version: String,
     pub version_from: VersionSource,
+}
+
+/// A command whose first copy on `PATH` could not be dated.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, JsonSchema)]
+pub struct NotCompared {
+    pub name: String,
+    /// The copy that runs.
+    pub first: String,
+    /// Why its version could not be read.
+    pub reason: String,
 }
 
 /// Where a copy's version was read.

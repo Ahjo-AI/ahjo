@@ -6,7 +6,8 @@
 use std::path::Path;
 
 use ahjo_host_contract::software::{
-    AptUpdate, BrewFormula, NpmPackage, Probed, SoftwareShown, SoftwareToolKind, VersionSource,
+    AptUpdate, BrewFormula, NotCompared, NpmPackage, Probed, SoftwareShown, SoftwareToolKind,
+    VersionSource,
 };
 use ahjo_testkit::{node::Node, tmux::write_script};
 use serde_json::json;
@@ -88,9 +89,22 @@ async fn software_reads_the_login_path_and_finds_an_older_copy_shadowing_a_newer
         &fakes.join("tmux"),
         answering(&calls, "tmux", "tmux 3.6a", 0),
     );
+    // The user's private folders: a PATH entry in one, a PATH entry that
+    // links into one, and a program that links into one. None is listed
+    // or run, and a program naming one is not quoted.
+    let home = dir.join("home");
+    let tavern = home.join("tavern/bin");
+    std::fs::create_dir_all(&tavern).unwrap();
+    script(&tavern.join("gh"), never(&calls, "private gh"));
+    script(&tavern.join("agy"), never(&calls, "private agy"));
+    std::os::unix::fs::symlink(&tavern, dir.join("linked")).unwrap();
+    std::os::unix::fs::symlink(tavern.join("agy"), early.join("agy")).unwrap();
     script(
         &fakes.join("grok"),
-        "#!/bin/sh\necho 'grok: no config' >&2\nexit 3\n".to_owned(),
+        format!(
+            "#!/bin/sh\necho 'grok: no config at {}/tavern/.secrets/grok.toml' >&2\nexit 3\n",
+            home.display()
+        ),
     );
     script(&fakes.join("apt"), answering(&calls, "apt", APT, 0));
     script(
@@ -120,26 +134,43 @@ async fn software_reads_the_login_path_and_finds_an_older_copy_shadowing_a_newer
     let report = dir.join("boot-check.txt");
     std::fs::write(
         &report,
-        "file freehand skills (link): differs\nunit backup.service: failed\n",
+        format!(
+            "file freehand skills (link): differs\nunit backup.service: failed\n\
+             file {}/tavern/notes.md: missing\n",
+            home.display()
+        ),
     )
     .unwrap();
 
     let login_path = format!("{}:{}:{}", early.display(), fakes.display(), late.display());
+    let with_private = format!(
+        "{}:{}:{}:{}:{}",
+        early.display(),
+        tavern.display(),
+        dir.join("linked").display(),
+        fakes.display(),
+        late.display()
+    );
     let shell = dir.join("login-shell");
-    script(&shell, login_shell(&login_path));
+    script(&shell, login_shell(&with_private));
     // SAFETY: set before the node runs any program; nothing else in this
     // test process reads the environment meanwhile. The node's own PATH
     // stays as it is, without the fakes.
     unsafe { std::env::set_var("SHELL", &shell) };
 
-    let node = Node::start(
+    let node = Node::start_at_home(
+        home.clone(),
         &[ahjo_host::LISTING],
         &format!("[host]\nboot_check = {:?}\n", report.display().to_string()),
     )
     .await
     .unwrap();
-    let shown: SoftwareShown =
-        serde_json::from_value(node.call("software_show", json!({})).await.unwrap()).unwrap();
+    let answer = node.call("software_show", json!({})).await.unwrap();
+    assert!(
+        !answer.to_string().contains("tavern"),
+        "a private folder is named: {answer}"
+    );
+    let shown: SoftwareShown = serde_json::from_value(answer).unwrap();
 
     assert!(shown.path.is_login, "{:?}", shown.path.not_read);
     assert_eq!(shown.path.dirs.join(":"), login_path);
@@ -198,8 +229,9 @@ async fn software_reads_the_login_path_and_finds_an_older_copy_shadowing_a_newer
     );
     assert_eq!(
         tool("grok").not_read.as_deref(),
-        Some("grok --version: grok: no config")
+        Some("grok --version: grok: no config at [private]")
     );
+    assert_eq!(tool("agy").path, None, "a link into a private folder");
 
     let shadowed: Vec<(&str, &str, &str, VersionSource)> = shown
         .shadowed
@@ -224,14 +256,22 @@ async fn software_reads_the_login_path_and_finds_an_older_copy_shadowing_a_newer
         shown.shadowed[0].first.path,
         early.join("gh").display().to_string()
     );
-    assert_eq!(shown.not_compared, ["fzf"]);
+    assert_eq!(
+        shown.not_compared,
+        [NotCompared {
+            name: "fzf".into(),
+            first: early.join("fzf").display().to_string(),
+            reason: "no version in its path, and there is no dpkg-query on PATH to ask".into(),
+        }]
+    );
 
     let boot = shown.boot_check.read().expect("the report was read");
     assert_eq!(
         boot.findings,
         [
             "file freehand skills (link): differs",
-            "unit backup.service: failed"
+            "unit backup.service: failed",
+            "file [private]: missing"
         ]
     );
 
@@ -247,19 +287,28 @@ async fn software_reads_the_login_path_and_finds_an_older_copy_shadowing_a_newer
     assert_eq!(asked("npm"), ["outdated --global --json"]);
 
     // Asked again within the hour, the reading is the one kept; asked
-    // fresh, it is read anew.
+    // fresh within the minute, too, and the answer says why. (Waiting a
+    // minute is the cache's own test, in `software::kept`.)
     let again: SoftwareShown =
         serde_json::from_value(node.call("software_show", json!({})).await.unwrap()).unwrap();
-    assert_eq!(again, shown);
+    assert_eq!(again.read_at, shown.read_at);
     let fresh: SoftwareShown = serde_json::from_value(
         node.call("software_show", json!({"fresh": true}))
             .await
             .unwrap(),
     )
     .unwrap();
-    assert!(fresh.read_at >= shown.read_at);
+    assert_eq!(fresh.read_at, shown.read_at);
+    assert!(
+        fresh
+            .fresh_refused
+            .as_deref()
+            .is_some_and(|why| why.contains("at most once a minute")),
+        "{:?}",
+        fresh.fresh_refused
+    );
     let ran = std::fs::read_to_string(&calls).unwrap();
-    assert_eq!(ran.lines().filter(|l| l.starts_with("apt ")).count(), 2);
+    assert_eq!(ran.lines().filter(|l| l.starts_with("apt ")).count(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

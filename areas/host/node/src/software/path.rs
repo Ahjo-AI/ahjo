@@ -18,12 +18,13 @@ use std::{
 };
 
 use ahjo_host_contract::software::{
-    CommandCopy, ShadowedCommand, SoftwarePath, SoftwareTool, VersionSource,
+    CommandCopy, NotCompared, ShadowedCommand, SoftwarePath, SoftwareTool, VersionSource,
 };
 use futures_util::future::join_all;
 
 use super::{
     TOOLS,
+    private::{Private, Unreal},
     run::{Env, output},
     version,
 };
@@ -39,9 +40,10 @@ const MARK: &str = "<<ahjo-path>>";
 /// The `PATH` the user's login shell sets: their shell (`SHELL`, else
 /// their account's, else `/bin/sh`) run as a login, interactive shell, as
 /// a terminal starts it, in an environment holding only their home and
-/// name. When that fails the node's own `PATH` is used, and said.
-pub(crate) async fn login() -> SoftwarePath {
-    let shell = login_shell();
+/// name. When that fails the node's own `PATH` is used, and said. A
+/// folder in a private one, or a link into one, is left out of either.
+pub(crate) async fn login(private: &Private) -> SoftwarePath {
+    let shell = login_shell(private);
     let mut c = tokio::process::Command::new(&shell);
     c.args([
         "-l",
@@ -52,8 +54,7 @@ pub(crate) async fn login() -> SoftwarePath {
     .env_clear()
     .env("TERM", "dumb")
     .env("SHELL", &shell)
-    .stdin(std::process::Stdio::null())
-    .kill_on_drop(true);
+    .stdin(std::process::Stdio::null());
     for name in ["HOME", "USER", "LOGNAME"] {
         if let Ok(value) = std::env::var(name) {
             c.env(name, value);
@@ -71,23 +72,24 @@ pub(crate) async fn login() -> SoftwarePath {
     };
     match said {
         Ok(path) => SoftwarePath {
-            dirs: dirs(&path),
+            dirs: dirs(&path, private),
             is_login: true,
             not_read: None,
         },
         Err(reason) => SoftwarePath {
-            dirs: dirs(&std::env::var("PATH").unwrap_or_default()),
+            dirs: dirs(&std::env::var("PATH").unwrap_or_default(), private),
             is_login: false,
             not_read: Some(format!("{reason}; the node's own PATH is used")),
         },
     }
 }
 
-fn login_shell() -> PathBuf {
+fn login_shell(private: &Private) -> PathBuf {
+    let usable = |shell: &PathBuf| shell.is_absolute() && private.real(shell).is_ok();
     std::env::var_os("SHELL")
         .map(PathBuf::from)
-        .filter(|shell| shell.is_absolute())
-        .or_else(account_shell)
+        .filter(usable)
+        .or_else(|| account_shell().filter(usable))
         .unwrap_or_else(|| PathBuf::from("/bin/sh"))
 }
 
@@ -105,11 +107,13 @@ fn account_shell() -> Option<PathBuf> {
 }
 
 /// A `PATH`'s folders, in order, each once; a relative one is left out, as
-/// it names wherever the program happens to run.
-fn dirs(path: &str) -> Vec<String> {
+/// it names wherever the program happens to run, and so is a private one
+/// or a link into one.
+fn dirs(path: &str, private: &Private) -> Vec<String> {
     let mut seen = HashSet::new();
     path.split(':')
         .filter(|dir| dir.starts_with('/'))
+        .filter(|dir| private.real(Path::new(dir)) != Err(Unreal::Private))
         .filter(|dir| seen.insert(dir.to_string()))
         .map(str::to_owned)
         .collect()
@@ -132,23 +136,28 @@ pub(crate) struct Copy {
 
 /// Every command on `dirs`, by name, with its copies in `PATH` order; a
 /// copy that is the same file as an earlier one (`/bin` is `/usr/bin`) is
-/// left out.
-pub(crate) async fn copies(dirs: Vec<String>) -> BTreeMap<String, Vec<Copy>> {
+/// left out, and so is one that links into a private folder.
+pub(crate) async fn copies(dirs: Vec<String>, private: Private) -> BTreeMap<String, Vec<Copy>> {
     tokio::task::spawn_blocking(move || {
         let mut copies: BTreeMap<String, Vec<Copy>> = BTreeMap::new();
         for dir in dirs {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
+            let Ok(real) = private.real(Path::new(&dir)) else {
+                continue;
+            };
+            let Ok(entries) = std::fs::read_dir(&real) else {
                 continue;
             };
             for entry in entries.flatten() {
-                let on_path = entry.path();
-                if !runnable(&on_path) {
+                let on_path = Path::new(&dir).join(entry.file_name());
+                let Ok(file) = private.real(&on_path) else {
+                    continue;
+                };
+                if !runnable(&file) {
                     continue;
                 }
                 let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                     continue;
                 };
-                let file = std::fs::canonicalize(&on_path).unwrap_or_else(|_| on_path.clone());
                 let found = copies.entry(name).or_default();
                 if !found.iter().any(|c| c.file == file) {
                     found.push(Copy { on_path, file });
@@ -162,12 +171,12 @@ pub(crate) async fn copies(dirs: Vec<String>) -> BTreeMap<String, Vec<Copy>> {
 }
 
 /// The tools' rows in [`TOOLS`]' order, the commands whose first copy is
-/// older than a later one, and the commands with several copies that
-/// could not be compared.
+/// older than a later one, and the commands with several copies whose
+/// first could not be dated, with why.
 pub(crate) async fn judge(
     copies: &BTreeMap<String, Vec<Copy>>,
     env: &Env,
-) -> (Vec<SoftwareTool>, Vec<ShadowedCommand>, Vec<String>) {
+) -> (Vec<SoftwareTool>, Vec<ShadowedCommand>, Vec<NotCompared>) {
     // Every copy of a tool says its version, and only the first of one
     // installed once.
     let asked: Vec<(&str, usize, &Copy, &str)> = TOOLS
@@ -234,20 +243,20 @@ pub(crate) async fn judge(
     let mut shadowed = Vec::new();
     let mut not_compared = Vec::new();
     for (name, found) in several {
-        let dated: Vec<Option<Dated>> = found
+        let dated: Vec<Result<Dated, String>> = found
             .iter()
             .enumerate()
             .map(|(i, copy)| {
                 let (version, version_from, of) =
                     if let Some(said) = by_program.get(&(name.as_str(), i)) {
-                        (said.clone().ok()?, VersionSource::Program, None)
+                        (said.clone()?, VersionSource::Program, None)
                     } else if let Some((of, version)) = version::in_path(&copy.file) {
                         (version, VersionSource::Path, Some(of))
                     } else {
-                        let (of, version) = packaged.get(&copy.file)?.clone();
+                        let (of, version) = packaged.of(&copy.file)?;
                         (version, VersionSource::Package, Some(of))
                     };
-                Some(Dated {
+                Ok(Dated {
                     copy: CommandCopy {
                         path: copy.on_path.display().to_string(),
                         version,
@@ -258,11 +267,18 @@ pub(crate) async fn judge(
             })
             .collect();
         // A first copy nothing dates, such as one put in ~/.local/bin by
-        // hand, may be the old one: it is named. A dated one is only
-        // compared with copies of the same software.
-        let Some(Some(first)) = dated.first() else {
-            not_compared.push(name.clone());
-            continue;
+        // hand, may be the old one: it is named, with why. A dated one is
+        // only compared with copies of the same software.
+        let first = match &dated[0] {
+            Ok(first) => first,
+            Err(reason) => {
+                not_compared.push(NotCompared {
+                    name: name.clone(),
+                    first: found[0].on_path.display().to_string(),
+                    reason: reason.clone(),
+                });
+                continue;
+            }
         };
         let newest = dated[1..]
             .iter()
@@ -292,22 +308,49 @@ struct Dated {
     of: Option<String>,
 }
 
+/// What dpkg says installed each file asked about.
+struct Packages {
+    /// The Debian source package and its upstream version, by file.
+    known: HashMap<PathBuf, (String, String)>,
+    /// Why dpkg could not be asked at all.
+    failure: Option<String>,
+}
+
+impl Packages {
+    /// The source package and version of `file`, or why there is none.
+    fn of(&self, file: &Path) -> Result<(String, String), String> {
+        if let Some(known) = self.known.get(file) {
+            return Ok(known.clone());
+        }
+        Err(match &self.failure {
+            Some(failure) => format!("no version in its path, and {failure}"),
+            None => "no version in its path, and no Debian package installed it".to_owned(),
+        })
+    }
+}
+
 /// The Debian source package that installed each of `files`, with its
-/// upstream version, for those dpkg knows; none when there is no dpkg.
-async fn package_versions(files: Vec<PathBuf>, env: &Env) -> HashMap<PathBuf, (String, String)> {
-    let Some(dpkg) = env.find("dpkg-query") else {
-        return HashMap::new();
+/// upstream version, for those dpkg knows.
+async fn package_versions(files: Vec<PathBuf>, env: &Env) -> Packages {
+    let failed = |failure: String| Packages {
+        known: HashMap::new(),
+        failure: Some(failure),
     };
     if files.is_empty() {
-        return HashMap::new();
+        return failed("dpkg was not asked".to_owned());
     }
+    let Some(dpkg) = env.find("dpkg-query") else {
+        return failed("there is no dpkg-query on PATH to ask".to_owned());
+    };
     let paths: Vec<&str> = files.iter().filter_map(|f| f.to_str()).collect();
     let mut args = vec!["-S"];
     args.extend(&paths);
     // dpkg-query exits 1 when one of them is no package's, and still
     // names the packages of the rest.
-    let Ok(owners) = output(env.command(&dpkg, &args), "dpkg-query -S", VERSION).await else {
-        return HashMap::new();
+    let owners = match output(env.command(&dpkg, &args), "dpkg-query -S", VERSION).await {
+        Ok(ran) if matches!(ran.code, Some(0 | 1)) => ran,
+        Ok(ran) => return failed(ran.failure("dpkg-query -S")),
+        Err(e) => return failed(e),
     };
     let mut owner_of: HashMap<PathBuf, String> = HashMap::new();
     for line in owners.stdout.lines() {
@@ -323,7 +366,10 @@ async fn package_versions(files: Vec<PathBuf>, env: &Env) -> HashMap<PathBuf, (S
     packages.sort_unstable();
     packages.dedup();
     if packages.is_empty() {
-        return HashMap::new();
+        return Packages {
+            known: HashMap::new(),
+            failure: None,
+        };
     }
     let mut args = vec![
         "-W",
@@ -331,8 +377,10 @@ async fn package_versions(files: Vec<PathBuf>, env: &Env) -> HashMap<PathBuf, (S
         "${binary:Package} ${source:Package} ${Version}\\n",
     ];
     args.extend(&packages);
-    let Ok(listed) = output(env.command(&dpkg, &args), "dpkg-query -W", VERSION).await else {
-        return HashMap::new();
+    let listed = match output(env.command(&dpkg, &args), "dpkg-query -W", VERSION).await {
+        Ok(ran) if matches!(ran.code, Some(0 | 1)) => ran,
+        Ok(ran) => return failed(ran.failure("dpkg-query -W")),
+        Err(e) => return failed(e),
     };
     let version_of: HashMap<&str, (String, String)> = listed
         .stdout
@@ -349,10 +397,13 @@ async fn package_versions(files: Vec<PathBuf>, env: &Env) -> HashMap<PathBuf, (S
             [(package, known.clone()), (bare, known)]
         })
         .collect();
-    owner_of
-        .into_iter()
-        .filter_map(|(file, package)| Some((file, version_of.get(package.as_str())?.clone())))
-        .collect()
+    Packages {
+        known: owner_of
+            .into_iter()
+            .filter_map(|(file, package)| Some((file, version_of.get(package.as_str())?.clone())))
+            .collect(),
+        failure: None,
+    }
 }
 
 fn first_line(text: &str) -> String {
@@ -371,7 +422,7 @@ mod tests {
     #[test]
     fn a_path_keeps_each_absolute_folder_once() {
         assert_eq!(
-            dirs("/a:.:/b::/a:bin:/c"),
+            dirs("/a:.:/b::/a:bin:/c", &Private::of_this_user()),
             ["/a", "/b", "/c"].map(String::from)
         );
     }
