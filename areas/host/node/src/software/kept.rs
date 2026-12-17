@@ -111,6 +111,12 @@ impl<T: Clone + Send + Sync + 'static> Kept<T> {
         })
     }
 
+    /// The kept reading and when it was taken, without starting one.
+    pub(crate) fn peek(&self) -> Option<(Instant, T)> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.kept.clone()
+    }
+
     /// Starts a reading taken at `now`, kept when it ends.
     fn start<F, Fut>(self: &Arc<Self>, state: &mut State<T>, now: Instant, read: F) -> Reading<T>
     where

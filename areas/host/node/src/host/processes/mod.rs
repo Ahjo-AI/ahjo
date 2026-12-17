@@ -30,7 +30,7 @@
 pub mod private;
 pub mod setup;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -317,10 +317,16 @@ impl Processes {
         unit: &str,
     ) -> Result<(), Error> {
         let refuse = |why: String| Err(Error::new(PRIVATE, why));
-        let roots = match private::roots(&self.private, self.home.as_deref()) {
-            Ok(roots) if roots.is_empty() => return Ok(()),
-            Ok(roots) => roots,
-            Err(e) => {
+        match self
+            .private_units(manager, &[process.unit.as_str(), unit])
+            .await
+        {
+            Ok(private) if private.is_empty() => Ok(()),
+            Ok(_) => refuse(format!(
+                "{} is a private workspace's: its log is not read",
+                process.name
+            )),
+            Err(Unknown::List(e)) => {
                 let words =
                     format!("No log is read while the private workspaces are not known: {e}");
                 if !self
@@ -330,41 +336,84 @@ impl Processes {
                     eprintln!("ahjo: {words}");
                     self.events.record("host", true, words.clone());
                 }
-                return refuse(words);
+                refuse(words)
             }
-        };
-        let names = [process.unit.as_str(), unit];
-        let mut said = String::new();
-        for name in names {
-            let args = [
-                "show",
-                "--no-pager",
-                "--property=FragmentPath,SourcePath,DropInPaths,WorkingDirectory,\
-                 RootDirectory,EnvironmentFiles,ExecCondition,ExecStartPre,ExecStart,ExecStartPost,\
-                 ExecReload,ExecStop,ExecStopPost",
-                name,
-            ];
-            let c = units::call(manager, "systemctl", &args).map_err(|e| Error::new(PRIVATE, e))?;
-            match units::read(c, "systemctl", units::SYSTEMCTL).await {
-                Ok((out, _)) => said.push_str(&out),
-                Err(e) => {
-                    return refuse(format!(
-                        "{} is not read: whether it is a private workspace's could not be told: {e}",
-                        process.name
-                    ));
-                }
-            }
-        }
-        if names
-            .iter()
-            .any(|n| private::holds(&roots, self.home.as_deref(), n, &said))
-        {
-            return refuse(format!(
-                "{} is a private workspace's: its log is not read",
+            Err(Unknown::Systemd(e)) => refuse(format!(
+                "{} is not read: whether it is a private workspace's could not be told: {e}",
                 process.name
-            ));
+            )),
         }
-        Ok(())
+    }
+
+    /// Which of `names`, units of `manager`, are a private workspace's
+    /// ([`private`]): by its name, or by a path in what systemd says of
+    /// it. When that cannot be told, the error says why, and every one of
+    /// them is to be taken as private.
+    pub async fn private_units(
+        &self,
+        manager: &Manager,
+        names: &[&str],
+    ) -> Result<BTreeSet<String>, Unknown> {
+        let roots = private::roots(&self.private, self.home.as_deref()).map_err(Unknown::List)?;
+        let mut asked: Vec<&str> = Vec::new();
+        for name in names {
+            if !asked.contains(name) {
+                asked.push(name);
+            }
+        }
+        if roots.is_empty() || asked.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let mut args = vec![
+            "show",
+            "--no-pager",
+            "--property=Id,FragmentPath,SourcePath,DropInPaths,WorkingDirectory,\
+             RootDirectory,EnvironmentFiles,ExecCondition,ExecStartPre,ExecStart,ExecStartPost,\
+             ExecReload,ExecStop,ExecStopPost",
+        ];
+        args.extend(&asked);
+        let c = units::call(manager, "systemctl", &args).map_err(Unknown::Systemd)?;
+        let (out, _) = units::read(c, "systemctl", units::SYSTEMCTL)
+            .await
+            .map_err(Unknown::Systemd)?;
+        // One block a unit, found by its `Id`: a name systemd tells
+        // nothing of cannot be told not to be private.
+        let blocks = units::blocks(&out);
+        let mut private = BTreeSet::new();
+        for name in asked {
+            let said = blocks
+                .iter()
+                .find(|block| block.iter().any(|(k, v)| k == "Id" && v == name))
+                .ok_or_else(|| Unknown::Systemd(format!("systemctl told nothing of {name}")))?;
+            let said: String = said.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+            if private::holds(&roots, self.home.as_deref(), name, &said) {
+                private.insert(name.to_owned());
+            }
+        }
+        Ok(private)
+    }
+
+    /// The folder of the host's setup, when the node has one.
+    pub fn setup(&self) -> Option<&Path> {
+        self.setup.as_deref()
+    }
+}
+
+/// Why it cannot be told whether a unit is a private workspace's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unknown {
+    /// The list of private workspaces did not read.
+    List(String),
+    /// systemd did not say what the unit is.
+    Systemd(String),
+}
+
+impl std::fmt::Display for Unknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unknown::List(e) => write!(f, "the private workspaces are not known: {e}"),
+            Unknown::Systemd(e) => write!(f, "systemd did not say what the units are: {e}"),
+        }
     }
 }
 

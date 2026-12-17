@@ -26,6 +26,9 @@ pub mod message {
     /// `Consumed … CPU time`: the resources line logged as the unit goes
     /// inactive.
     pub const CONSUMED: &str = "ae8f7b866b0347b9af31fe1c80b127c0";
+    /// `Scheduled restart job, restart counter is at N`: systemd restarts
+    /// the unit on its own (`Restart=`), with `N_RESTARTS`.
+    pub const RESTART: &str = "5eb03494b6584870a536b337290809b3";
     /// systemd stopped the unit on request.
     pub const STOPPED: &str = "9d1aaa27d60140bd96365438aad20286";
     /// A process of the unit was killed by the kernel's OOM killer.

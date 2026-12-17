@@ -114,7 +114,7 @@ impl Privacy {
     /// The name a heavy job in `folder` is told by: its folder's own name
     /// when no private root holds it, compared component by component
     /// and never by looking at the disk.
-    fn job_name(&self, folder: Option<&str>, program: Option<&str>) -> String {
+    pub fn job_name(&self, folder: Option<&str>, program: Option<&str>) -> String {
         let Privacy::Roots(roots) = self else {
             return HEAVY_JOB.into();
         };

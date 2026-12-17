@@ -23,6 +23,8 @@
 //!   by folder, Context Citadel's if not named (as the terminals area's
 //!   key of the same name).
 mod commands;
+#[cfg(target_os = "linux")]
+mod events;
 pub mod host;
 #[cfg(target_os = "linux")]
 pub mod load;
@@ -40,7 +42,8 @@ pub const LISTING: Listing = Listing {
     kinds: &[ahjo_host_contract::HOST..=ahjo_host_contract::HOST_EVENT],
     commands: ahjo_core::command_names!(
         ahjo_host_contract::commands::NAMES,
-        ahjo_host_contract::software::NAMES
+        ahjo_host_contract::software::NAMES,
+        ahjo_host_contract::events::NAMES
     ),
     build: &build,
 };
@@ -66,6 +69,8 @@ struct HostArea {
     events: Arc<ahjo_node_kit::events::Log>,
     #[cfg(target_os = "linux")]
     load: Arc<load::Load>,
+    #[cfg(target_os = "linux")]
+    machine_events: Arc<events::Events>,
 }
 /// How often the host is read, while someone looks (`every`) and while
 /// nobody does (`idle`); a test may want them shorter than a node's.
@@ -140,6 +145,31 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
     });
     #[cfg(not(target_os = "linux"))]
     let readings = None;
+    let processes = Arc::new(
+        host::processes::Processes::new(processes_setup, setup.events.clone())
+            .with_private(private_list, setup.home.clone())
+            // Tests give a cgroup tree of their own, as they give
+            // systemctl on the PATH.
+            .with_cgroups(
+                std::env::var_os("AHJO_HOST_CGROUPS")
+                    .map_or_else(|| PathBuf::from(host::processes::CGROUPS), PathBuf::from),
+            ),
+    );
+    #[cfg(unix)]
+    let software = Arc::new(software::Software::new(
+        section.boot_check.as_ref().map_or_else(
+            || PathBuf::from(software::BOOT_CHECK),
+            |p| setup.config.path(p),
+        ),
+        setup.node.id.to_string(),
+    ));
+    #[cfg(target_os = "linux")]
+    let machine_events = Arc::new(events::Events {
+        processes: processes.clone(),
+        records: section.records.as_ref().map(|r| setup.config.path(r)),
+        private: load.private.clone(),
+        software: software.clone(),
+    });
     Built::now(HostArea {
         host: Arc::new(host::Host::feeding(
             timings.every,
@@ -149,28 +179,15 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
         )),
         #[cfg(target_os = "linux")]
         _meter: meter,
-        processes: Arc::new(
-            host::processes::Processes::new(processes_setup, setup.events.clone())
-                .with_private(private_list, setup.home.clone())
-                // Tests give a cgroup tree of their own, as they give
-                // systemctl on the PATH.
-                .with_cgroups(
-                    std::env::var_os("AHJO_HOST_CGROUPS")
-                        .map_or_else(|| PathBuf::from(host::processes::CGROUPS), PathBuf::from),
-                ),
-        ),
+        processes,
         #[cfg(unix)]
-        software: Arc::new(software::Software::new(
-            section.boot_check.as_ref().map_or_else(
-                || PathBuf::from(software::BOOT_CHECK),
-                |p| setup.config.path(p),
-            ),
-            setup.node.id.to_string(),
-        )),
+        software,
         node: setup.node.id.to_string(),
         events: setup.events.clone(),
         #[cfg(target_os = "linux")]
         load,
+        #[cfg(target_os = "linux")]
+        machine_events,
     })
 }
 impl Area for HostArea {
@@ -193,6 +210,21 @@ impl Area for HostArea {
         );
         #[cfg(unix)]
         commands.extend(software::commands(self.software.clone()));
+        #[cfg(target_os = "linux")]
+        commands.push(events::command(
+            self.machine_events.clone(),
+            self.node.clone(),
+        ));
+        #[cfg(not(target_os = "linux"))]
+        commands.push(Command::for_request(
+            ahjo_node_kit::Effect::Reads,
+            |_: ahjo_host_contract::events::EventList| async {
+                Err::<ahjo_host_contract::events::EventsListed, _>(ahjo_core::Error::new(
+                    ahjo_host_contract::UNAVAILABLE,
+                    "The machine's events are read from systemd's journal, on Linux only",
+                ))
+            },
+        ));
         #[cfg(not(unix))]
         commands.push(Command::for_request(
             ahjo_node_kit::Effect::Reads,

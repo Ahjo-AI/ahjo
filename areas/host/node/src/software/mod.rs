@@ -104,6 +104,19 @@ impl Software {
     }
 }
 
+impl Software {
+    /// The reading kept on the node, if one was taken: never takes one.
+    pub(crate) fn kept(&self) -> Option<SoftwareShown> {
+        self.kept.peek().map(|(_, reading)| reading)
+    }
+
+    /// The boot check's last report, read now, private paths said as
+    /// `[private]`.
+    pub(crate) async fn boot_check(&self) -> Probed<BootCheck> {
+        boot_check(self.boot_check.clone(), &Private::of_this_user()).await
+    }
+}
+
 async fn read(boot_check_at: PathBuf, node: String) -> SoftwareShown {
     let read_at = now_ms();
     let private = Private::of_this_user();

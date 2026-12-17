@@ -67,6 +67,7 @@ service_read reads
 timer_list reads
 load_show reads
 software_show reads open-world
+event_list reads
 issue_list reads open-world
 issue_search reads open-world
 issue_show reads open-world

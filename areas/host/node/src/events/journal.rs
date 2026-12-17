@@ -1,0 +1,486 @@
+//! Units that failed or were restarted, from the user's and the system's
+//! journal, and the machine's boots, from the journal's list of boots.
+//!
+//! Only the lines systemd's catalog marks as a unit failing, its main
+//! process exiting badly and its restart being scheduled are read, by
+//! their message ids and the window's times. The lines of one run of a
+//! unit (its invocation id) are one event: a failure that systemd answers
+//! with a restart is one restart, not a failure and a restart.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ahjo_host_contract::{
+    Process, ProcessManager,
+    events::{EventSourceRead, MachineEvent, MachineEventKind, MachineEventSource},
+};
+use serde::Deserialize;
+
+use super::{Read, Window, row_of, span, whose};
+use crate::host::processes::{Processes, name_of};
+use crate::host::units::{
+    self, Manager,
+    journal::{journal_line, message},
+};
+
+/// The message ids read: a unit failed, its main process exited badly,
+/// systemd scheduled its restart.
+const MESSAGES: [&str; 3] = [message::FAILED, message::EXITED, message::RESTART];
+
+/// One of the two journals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Scope {
+    User,
+    System,
+}
+
+impl Scope {
+    fn manager(self) -> Manager {
+        match self {
+            Scope::User => Manager::Own,
+            Scope::System => Manager::System,
+        }
+    }
+
+    fn process_manager(self) -> ProcessManager {
+        match self {
+            Scope::User => ProcessManager::User,
+            Scope::System => ProcessManager::System,
+        }
+    }
+
+    /// The arguments that pick the journal: `--user` is said by the call
+    /// for the user's manager, and `--system` here, as without it a user
+    /// who may not read the system's journal is shown nothing as if there
+    /// were nothing.
+    fn picks(self) -> &'static [&'static str] {
+        match self {
+            Scope::User => &[],
+            Scope::System => &["--system"],
+        }
+    }
+
+    /// The fields naming the unit and its run in this journal.
+    fn fields(self) -> (&'static str, &'static str) {
+        match self {
+            Scope::User => ("USER_UNIT", "USER_INVOCATION_ID"),
+            Scope::System => ("UNIT", "INVOCATION_ID"),
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Scope::User => "the user's journal",
+            Scope::System => "the system's journal",
+        }
+    }
+}
+
+/// One run of a unit that went wrong, from its lines.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Occurrence {
+    unit: String,
+    /// Its first line's cursor and time.
+    cursor: String,
+    at: u64,
+    failed: bool,
+    restarted: bool,
+    /// systemd's result: `exit-code`, `signal`, `oom-kill`.
+    result: Option<String>,
+    /// The restart counter systemd gave the restart.
+    restarts: Option<u32>,
+    /// What systemd said, line by line, oldest first.
+    said: Vec<String>,
+}
+
+/// What the journal gave, before the units are matched to the process
+/// list and told private or not.
+pub(super) struct Journal {
+    window: Window,
+    units: bool,
+    boots: bool,
+    /// Each journal's runs that went wrong, or why it was not read.
+    occurrences: Vec<(Scope, Result<Vec<Occurrence>, String>)>,
+    /// Each journal's list of boots, or why it was not read.
+    lists: Vec<(Scope, Result<Vec<Boot>, String>)>,
+}
+
+/// One boot as `journalctl --list-boots` gives it, times in µs.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct Boot {
+    boot_id: String,
+    first_entry: u64,
+    last_entry: u64,
+}
+
+/// Reads the journals for `window`: their runs that went wrong when
+/// `units` is asked, and their lists of boots, which say how far back
+/// each reaches.
+pub(super) async fn read(window: Window, units: bool, boots: bool) -> Journal {
+    let scopes = [Scope::User, Scope::System];
+    let (lists, occurrences) = tokio::join!(
+        futures_util::future::join_all(scopes.map(|s| async move { (s, boots_of(s).await) })),
+        async {
+            match units {
+                true => {
+                    futures_util::future::join_all(
+                        scopes.map(|s| async move { (s, runs(s, window).await) }),
+                    )
+                    .await
+                }
+                false => vec![],
+            }
+        },
+    );
+    Journal {
+        window,
+        units,
+        boots,
+        occurrences,
+        lists,
+    }
+}
+
+async fn call(scope: Scope, args: &[&str]) -> Result<String, String> {
+    let mut all: Vec<&str> = scope.picks().to_vec();
+    all.extend(args);
+    let c = units::call(&scope.manager(), "journalctl", &all)?;
+    Ok(units::read(c, "journalctl", units::SYSTEMCTL).await?.0)
+}
+
+async fn boots_of(scope: Scope) -> Result<Vec<Boot>, String> {
+    let out = call(scope, &["--list-boots", "--output=json", "--no-pager"]).await?;
+    serde_json::from_str(&out).map_err(|e| format!("the list of boots does not read: {e}"))
+}
+
+/// The runs in `window` of `scope`'s units that failed or were restarted.
+async fn runs(scope: Scope, window: Window) -> Result<Vec<Occurrence>, String> {
+    let (unit_field, invocation_field) = scope.fields();
+    let since = format!("--since=@{}", window.from / 1000);
+    let until = format!("--until=@{}", window.until.div_ceil(1000));
+    let fields = format!(
+        "--output-fields=MESSAGE_ID,MESSAGE,{unit_field},{invocation_field},UNIT_RESULT,N_RESTARTS"
+    );
+    let ids: Vec<String> = MESSAGES
+        .iter()
+        .map(|id| format!("MESSAGE_ID={id}"))
+        .collect();
+    let mut args = vec![
+        "--output=json",
+        "--no-pager",
+        since.as_str(),
+        until.as_str(),
+        fields.as_str(),
+    ];
+    args.extend(ids.iter().map(String::as_str));
+    let out = call(scope, &args).await?;
+    Ok(occurrences(&out, unit_field, invocation_field))
+}
+
+/// The journal's lines (`--output=json`) as runs that went wrong, oldest
+/// first. Lines with no unit are not a unit's; a line with no invocation
+/// id is a run of its own.
+fn occurrences(out: &str, unit_field: &str, invocation_field: &str) -> Vec<Occurrence> {
+    let mut runs: BTreeMap<(String, String), Occurrence> = BTreeMap::new();
+    for line in out.lines() {
+        let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let field = |name: &str| entry[name].as_str();
+        let (Some(unit), Some(cursor), Some(id)) =
+            (field(unit_field), field("__CURSOR"), field("MESSAGE_ID"))
+        else {
+            continue;
+        };
+        let Some(at) = field("__REALTIME_TIMESTAMP").and_then(|t| t.parse::<u64>().ok()) else {
+            continue;
+        };
+        let at = at / 1000;
+        let run = field(invocation_field).unwrap_or(cursor);
+        let one = runs
+            .entry((unit.to_owned(), run.to_owned()))
+            .or_insert_with(|| Occurrence {
+                unit: unit.to_owned(),
+                cursor: cursor.to_owned(),
+                at,
+                ..Occurrence::default()
+            });
+        if at < one.at {
+            (one.at, one.cursor) = (at, cursor.to_owned());
+        }
+        match id {
+            message::FAILED => {
+                one.failed = true;
+                one.result = field("UNIT_RESULT")
+                    .map(str::to_owned)
+                    .or(one.result.take());
+            }
+            message::RESTART => {
+                one.restarted = true;
+                one.restarts = field("N_RESTARTS").and_then(|n| n.parse().ok());
+            }
+            _ => {}
+        }
+        if let Some(said) = journal_line(line) {
+            one.said.push(said.text);
+        }
+    }
+    let mut out: Vec<Occurrence> = runs
+        .into_values()
+        .filter(|o| o.failed || o.restarted)
+        .collect();
+    out.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.cursor.cmp(&b.cursor)));
+    out
+}
+
+impl Journal {
+    /// The events: each run that went wrong, named by its process list's
+    /// row where it has one, and the boots; with how far back each
+    /// source reaches.
+    pub(super) async fn into_events(self, processes: &Processes, rows: &[Process]) -> Vec<Read> {
+        let mut reads = Vec::new();
+        let oldest = |scope: Scope| {
+            self.lists
+                .iter()
+                .find(|(s, _)| *s == scope)
+                .and_then(|(_, list)| list.as_ref().ok())
+                .and_then(|list| list.iter().map(|b| b.first_entry / 1000).min())
+        };
+        if self.units {
+            let mut events = Vec::new();
+            let mut not_read = Vec::new();
+            let mut reaches = Vec::new();
+            for (scope, read) in &self.occurrences {
+                match read {
+                    Ok(runs) => {
+                        let names: BTreeSet<&str> = runs.iter().map(|o| o.unit.as_str()).collect();
+                        let names: Vec<&str> = names.into_iter().collect();
+                        let private = processes.private_units(&scope.manager(), &names).await;
+                        events.extend(runs.iter().map(|o| {
+                            let is_private = private.as_ref().map_or(true, |p| p.contains(&o.unit));
+                            event(*scope, o, rows, is_private)
+                        }));
+                        reaches.extend(oldest(*scope));
+                    }
+                    Err(e) => not_read.push(format!("{}: {e}", scope.word())),
+                }
+            }
+            reads.push(Read {
+                events,
+                source: EventSourceRead {
+                    source: MachineEventSource::SystemdJournal,
+                    // Both journals hold all from the later of their starts.
+                    holds_from: self.window.short(reaches.into_iter().max()),
+                    not_read: (!not_read.is_empty()).then(|| not_read.join("; ")),
+                },
+            });
+        }
+        if self.boots {
+            reads.push(self.boots());
+        }
+        reads
+    }
+
+    /// The machine's boots, from both journals' lists.
+    fn boots(&self) -> Read {
+        let mut boots: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+        let mut not_read = Vec::new();
+        for (scope, list) in &self.lists {
+            match list {
+                Ok(list) => {
+                    for b in list {
+                        let (first, last) = boots
+                            .entry(b.boot_id.as_str())
+                            .or_insert((b.first_entry, b.last_entry));
+                        *first = (*first).min(b.first_entry);
+                        *last = (*last).max(b.last_entry);
+                    }
+                }
+                Err(e) => not_read.push(format!("{}: {e}", scope.word())),
+            }
+        }
+        if boots.is_empty() && not_read.len() == self.lists.len() {
+            return Read::not_read(MachineEventSource::BootList, not_read.join("; "));
+        }
+        let mut boots: Vec<(&str, u64, u64)> = boots
+            .into_iter()
+            .map(|(id, (first, last))| (id, first / 1000, last / 1000))
+            .collect();
+        boots.sort_by_key(|b| b.1);
+        let oldest = boots.first().map(|b| b.1);
+        let newest = boots.last().map(|b| b.0);
+        // The oldest boot the journal keeps may have begun before its
+        // first line: what came before was rotated away, so its first line
+        // is not its start.
+        let events = boots
+            .iter()
+            .skip(1)
+            .map(|&(id, first, last)| {
+                let short: String = id.chars().take(8).collect();
+                let lasted = match Some(id) == newest {
+                    true => "It is the boot running now.".to_owned(),
+                    false => format!("It ran {}, to its last journal line.", span(last - first)),
+                };
+                MachineEvent {
+                    id: format!("boot:{id}"),
+                    source: MachineEventSource::BootList,
+                    at: first,
+                    kind: MachineEventKind::Boot,
+                    unit: None,
+                    process: None,
+                    owner: None,
+                    text: format!("The machine started (boot {short})"),
+                    detail: format!("The machine started: boot {id}. {lasted}"),
+                    is_private: false,
+                }
+            })
+            .collect();
+        Read {
+            events,
+            source: EventSourceRead {
+                source: MachineEventSource::BootList,
+                holds_from: self.window.short(oldest),
+                not_read: (!not_read.is_empty()).then(|| not_read.join("; ")),
+            },
+        }
+    }
+}
+
+/// The event for one run that went wrong. A private workspace's unit is
+/// named with its state, and nothing it or systemd logged of it.
+fn event(scope: Scope, o: &Occurrence, rows: &[Process], is_private: bool) -> MachineEvent {
+    let manager = scope.process_manager();
+    let row = row_of(rows, &manager, &o.unit);
+    let name = row.map_or_else(|| name_of(&o.unit), |r| r.name.clone());
+    let kind = match o.restarted {
+        true => MachineEventKind::Restart,
+        false => MachineEventKind::Failure,
+    };
+    let state = match (o.failed, o.restarted) {
+        (true, true) => "failed and was restarted",
+        (false, true) => "was restarted",
+        _ => "failed",
+    };
+    let of = format!("{} of {} systemd", o.unit, whose(&manager));
+    let (text, detail) = match is_private {
+        true => (
+            format!("{name} {state}"),
+            format!(
+                "{of} {state}. It is a private workspace's unit (or that could not be told): \
+                 what it logged is not shown."
+            ),
+        ),
+        false => {
+            let text = match (o.failed, o.restarted, o.result.as_deref()) {
+                (true, true, Some(result)) => format!("{name} failed ({result}) and was restarted"),
+                (_, true, _) => format!("{name} {state}"),
+                (_, _, Some(result)) => format!("{name} failed: {result}"),
+                _ => format!("{name} failed"),
+            };
+            let count = o
+                .restarts
+                .map(|n| format!(" It was restart {n} in a row."))
+                .unwrap_or_default();
+            let said = match o.said.is_empty() {
+                true => String::new(),
+                false => format!(" systemd said: {}", o.said.join(" ")),
+            };
+            (text, format!("{of} {state}.{count}{said}"))
+        }
+    };
+    MachineEvent {
+        id: format!("journal:{}", o.cursor),
+        source: MachineEventSource::SystemdJournal,
+        at: o.at,
+        kind,
+        unit: Some(o.unit.clone()),
+        process: row.map(|r| r.id.clone()),
+        owner: row.and_then(|r| r.owner.clone()),
+        text,
+        detail,
+        is_private,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn line(
+        cursor: &str,
+        at: u64,
+        id: &str,
+        unit: &str,
+        run: &str,
+        more: serde_json::Value,
+    ) -> String {
+        let mut e = json!({
+            "__CURSOR": cursor,
+            "__REALTIME_TIMESTAMP": (at * 1000).to_string(),
+            "MESSAGE_ID": id,
+            "USER_UNIT": unit,
+            "USER_INVOCATION_ID": run,
+            "MESSAGE": format!("{unit}: line {cursor}"),
+        });
+        e.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        e.to_string()
+    }
+
+    #[test]
+    fn a_run_is_one_occurrence_whatever_lines_it_logged() {
+        let out = [
+            line("c1", 1000, message::EXITED, "web.service", "a", json!({})),
+            line(
+                "c2",
+                1001,
+                message::FAILED,
+                "web.service",
+                "a",
+                json!({"UNIT_RESULT": "exit-code"}),
+            ),
+            line(
+                "c3",
+                1100,
+                message::RESTART,
+                "web.service",
+                "a",
+                json!({"N_RESTARTS": "2"}),
+            ),
+            line(
+                "c4",
+                2000,
+                message::FAILED,
+                "backup.service",
+                "b",
+                json!({"UNIT_RESULT": "signal"}),
+            ),
+            // Exited badly and never failed or restarted: not an event.
+            line("c5", 3000, message::EXITED, "quiet.service", "c", json!({})),
+        ]
+        .join("\n");
+        let runs = occurrences(&out, "USER_UNIT", "USER_INVOCATION_ID");
+        let seen: Vec<_> = runs
+            .iter()
+            .map(|o| {
+                (
+                    o.cursor.as_str(),
+                    o.at,
+                    o.failed,
+                    o.restarted,
+                    o.result.as_deref(),
+                    o.restarts,
+                    o.said.len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("c1", 1000, true, true, Some("exit-code"), Some(2), 3),
+                ("c4", 2000, true, false, Some("signal"), None, 1),
+            ]
+        );
+    }
+}
