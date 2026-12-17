@@ -51,18 +51,38 @@ pub fn roots(list: &Path, home: Option<&Path>) -> Result<Vec<PathBuf>, String> {
 }
 
 /// Whether the unit `name`, of which systemd said `said`, belongs to a
-/// private workspace under `roots`.
-pub fn holds(roots: &[PathBuf], name: &str, said: &str) -> bool {
+/// private workspace under `roots`. A path in what systemd said counts
+/// with its prefixes taken off (`-/x`, `!/x`, `+/x`, `@/x`), `~/` read
+/// under `home`, and, where it is there, with its links resolved.
+pub fn holds(roots: &[PathBuf], home: Option<&Path>, name: &str, said: &str) -> bool {
     let words: Vec<&str> = name
         .split(['@', '-', '_', '.'])
         .filter(|w| !w.is_empty())
         .collect();
+    let paths: Vec<PathBuf> = said
+        .split(|c: char| c.is_whitespace() || matches!(c, '=' | ';' | '"' | '\'' | '(' | ')'))
+        .map(|w| w.trim_start_matches(['-', '!', '+', '@', ':']))
+        .filter_map(|w| match w.strip_prefix('~') {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+                home.map(|h| h.join(rest.trim_start_matches('/')))
+            }
+            _ => w.starts_with('/').then(|| PathBuf::from(w)),
+        })
+        .collect();
+    let resolved: Vec<PathBuf> = paths
+        .iter()
+        .filter_map(|p| std::fs::canonicalize(p).ok())
+        .collect();
     roots.iter().any(|root| {
+        let real = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
         let folder = root.file_name().and_then(|f| f.to_str());
         folder.is_some_and(|f| words.contains(&f))
-            || said
-                .split(|c: char| c.is_whitespace() || matches!(c, '=' | ';' | '"' | '\''))
-                .any(|w| Path::new(w).starts_with(root))
+            || paths
+                .iter()
+                .any(|p| p.starts_with(root) || p.starts_with(&real))
+            || resolved
+                .iter()
+                .any(|p| p.starts_with(root) || p.starts_with(&real))
     })
 }
 
@@ -90,22 +110,50 @@ mod tests {
     #[test]
     fn a_private_root_is_found_by_name_or_by_path() {
         let roots = vec![PathBuf::from("/home/u/tavern"), PathBuf::from("/retreat")];
-        assert!(holds(&roots, "desk@retreat.service", ""));
-        assert!(holds(&roots, "tavern-backup.timer", ""));
+        let home = Some(Path::new("/home/u"));
+        let holds = |name: &str, said: &str| holds(&roots, home, name, said);
+        assert!(holds("desk@retreat.service", ""));
+        assert!(holds("tavern-backup.timer", ""));
         let said = "WorkingDirectory=/home/u/tavern/desk\nExecStart={ path=/usr/bin/x ; }";
-        assert!(holds(&roots, "quiet.service", said));
-        assert!(!holds(
-            &roots,
-            "desk@korpi.service",
-            "WorkingDirectory=/srv/desk"
-        ));
+        assert!(holds("quiet.service", said));
+        // However systemd writes it: prefixed, under ~, in an environment
+        // file, a command before the start, or a drop-in.
+        for said in [
+            "WorkingDirectory=-/home/u/tavern",
+            "WorkingDirectory=~/tavern/desk",
+            "EnvironmentFiles=/home/u/tavern/.env (ignore_errors=yes)",
+            "ExecStartPre={ path=/bin/sh ; argv[]=/bin/sh -c !/retreat/x ; }",
+            "DropInPaths=/home/u/.config/systemd/user/q.service.d/x.conf /retreat/q.conf",
+        ] {
+            assert!(holds("quiet.service", said), "{said}");
+        }
+        assert!(!holds("desk@korpi.service", "WorkingDirectory=/srv/desk"));
+        assert!(!holds("desk@korpi.service", "WorkingDirectory=~"));
         // A neighbour of a root is not under it, nor a word that only
         // starts like one.
         assert!(!holds(
-            &roots,
             "retreats.service",
             "WorkingDirectory=/home/u/taverns"
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_into_a_root_is_followed() {
+        let dir = std::env::temp_dir().join(format!("ahjo-private-link-{}", std::process::id()));
+        let root = dir.join("hideaway");
+        std::fs::create_dir_all(&root).unwrap();
+        let link = dir.join("open-looking");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let said = format!("WorkingDirectory={}", link.display());
+        assert!(holds(
+            std::slice::from_ref(&root),
+            None,
+            "quiet.service",
+            &said
+        ));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

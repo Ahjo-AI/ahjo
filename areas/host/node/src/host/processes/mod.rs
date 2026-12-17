@@ -332,7 +332,9 @@ impl Processes {
             let args = [
                 "show",
                 "--no-pager",
-                "--property=FragmentPath,SourcePath,WorkingDirectory,ExecStart",
+                "--property=FragmentPath,SourcePath,DropInPaths,WorkingDirectory,\
+                 RootDirectory,EnvironmentFiles,ExecStartPre,ExecStart,ExecStartPost,\
+                 ExecReload,ExecStop,ExecStopPost",
                 name,
             ];
             let c = units::call(manager, "systemctl", &args).map_err(|e| Error::new(PRIVATE, e))?;
@@ -346,7 +348,10 @@ impl Processes {
                 }
             }
         }
-        if names.iter().any(|n| private::holds(&roots, n, &said)) {
+        if names
+            .iter()
+            .any(|n| private::holds(&roots, self.home.as_deref(), n, &said))
+        {
             return refuse(format!(
                 "{} is a private workspace's: its log is not read",
                 process.name
