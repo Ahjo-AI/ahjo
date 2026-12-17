@@ -55,6 +55,19 @@ fn me() -> String {
 }
 
 #[cfg(unix)]
+/// The test process's own cgroup (`/proc/self/cgroup`), which the node
+/// in it shares; empty where there is none.
+fn own_group() -> String {
+    std::fs::read_to_string("/proc/self/cgroup")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("0::").map(str::to_owned))
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(unix)]
 /// Fakes on the PATH, a setup folder with a boot record and a Windows
 /// task, and the config naming it: the user's web service (running), its
 /// broken one, a sessions keeper with no tmux in it, a nightly backup
@@ -85,6 +98,7 @@ fn fake_machine(dir: &std::path::Path) -> (String, std::path::PathBuf) {
             "broken.service",
             "backup.timer",
             "backup.service",
+            "keeper.service",
         ]),
     );
     write("system.files", files(&["ssh.service"]));
@@ -107,6 +121,12 @@ fn fake_machine(dir: &std::path::Path) -> (String, std::path::PathBuf) {
             unit("broken.service", "failed", ""),
             unit("backup.timer", "active", "Triggers=backup.service\n"),
             unit("backup.service", "inactive", ""),
+            // In the test's own cgroup, where the node runs too.
+            unit(
+                "keeper.service",
+                "active",
+                &format!("ControlGroup={}\n", own_group()),
+            ),
         ]
         .join(""),
     );
@@ -179,6 +199,7 @@ async fn processes_and_services_read_one_machine_with_coded_errors() {
             "system/ssh.service",
             "user/backup.timer",
             "user/broken.service",
+            "user/keeper.service",
             "user/web.service",
             "windows/Autostart"
         ],
@@ -250,6 +271,7 @@ async fn processes_and_services_read_one_machine_with_coded_errors() {
         [
             "system/ssh.service",
             "user/broken.service",
+            "user/keeper.service",
             "user/web.service"
         ],
         "services only"
@@ -519,6 +541,67 @@ async fn socket_subscription_starts_with_state_streams_readings_and_stops() {
         .unwrap();
     assert_eq!(read(&mut socket).await[0], contract::HOST_STATE);
     drop(socket);
+    node.stop().await;
+}
+
+/// A unit that holds terminal sessions or runs the node is never stopped
+/// or restarted, by any command: the refusal comes before systemd is
+/// asked. Here the keeper's cgroup is the test's own, where the node runs
+/// and a tmux server (a copy of `sleep` named so) is started.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_unit_holding_sessions_or_the_node_never_reaches_systemctl_stop() {
+    if own_group().is_empty() {
+        return;
+    }
+    let dir = ahjo_testkit::fresh_dir("host-keeper");
+    let (config, fakes) = fake_machine(&dir);
+    let tmux = dir.join("tmux");
+    std::fs::copy("/bin/sleep", &tmux).unwrap();
+    let mut server = std::process::Command::new(&tmux).arg("60").spawn().unwrap();
+    let node = Node::start(&[ahjo_host::LISTING], &config).await.unwrap();
+    let shown = node
+        .call("process_show", json!({"id": "user/keeper.service"}))
+        .await
+        .unwrap();
+    let keeper = &shown["process"];
+    assert_eq!(
+        (
+            &keeper["holds_sessions"],
+            &keeper["holds_node"],
+            &keeper["controllable"]
+        ),
+        (&json!(true), &json!(true), &json!(true)),
+        "{shown}"
+    );
+    for command in [
+        "process_stop",
+        "process_restart",
+        "service_stop",
+        "service_restart",
+    ] {
+        let refused = node
+            .call(command, json!({"id": "user/keeper.service"}))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.code,
+            contract::NOT_CONTROLLABLE,
+            "{command}: {}",
+            refused.message
+        );
+    }
+    let calls = std::fs::read_to_string(fakes.join("systemctl.calls")).unwrap();
+    assert!(
+        !calls.contains("stop") && !calls.contains("restart"),
+        "{calls}"
+    );
+    // It still starts.
+    node.call("process_start", json!({"id": "user/keeper.service"}))
+        .await
+        .unwrap();
+    server.kill().unwrap();
+    server.wait().unwrap();
     node.stop().await;
 }
 
