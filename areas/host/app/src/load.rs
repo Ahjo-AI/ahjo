@@ -323,7 +323,7 @@ impl HostPage {
             chart::split(
                 &t,
                 format!("{} · last 24 hours", group_name(g)),
-                format!("{total:.1} thread-hours of processor; memory on average"),
+                format!("{total:.1} core-hours of processor; memory on average"),
                 t.series[k],
                 rows,
             )

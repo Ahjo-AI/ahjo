@@ -198,12 +198,12 @@ pub struct TimersListed {
 /// its own, and three follow one another.
 const TIMER_WAIT: Duration = Duration::from_secs(40);
 
-/// Show this machine's load hour by hour from its records: each hour's
-/// processor, Linux and Windows memory, graphics card and waiting, its
-/// out-of-memory kills, and who used it in five groups (agent harnesses,
-/// desks, heavy jobs, services and the rest, system and file cache), with
-/// the machine's restarts. Hours are read from their summaries, never the
-/// series; `--hour` reads that one hour minute by minute from the records.
+/// Show this machine's load hour by hour: each hour's processor, Linux
+/// and Windows memory, graphics card and stalls on memory or disk, its
+/// out-of-memory deaths, and how much went to each of five groups (coding
+/// harnesses, desks, the heavy queue, services and the rest, system and
+/// page cache), with the boots between. Hours come from their summaries,
+/// never the series; `--hour` gives that one hour minute by minute.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LoadShow {
