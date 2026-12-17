@@ -59,6 +59,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         mouse: Some(true),
         command: Some("claude".into()),
         cwd: Some("/srv/a".into()),
+        private: Some(false),
         active: Some(true),
         last: Some(1500),
         event: Some(terminals::AgentEvent {

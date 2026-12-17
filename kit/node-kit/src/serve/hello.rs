@@ -51,8 +51,9 @@ mod tests {
         assert_eq!(
             std::str::from_utf8(&frame[1..]).unwrap(),
             format!(
-                r#"{{"node":"0123abcd","device":"rig \"main\"","environment":"wsl","version":"{}","protocol":20}}"#,
-                crate::VERSION
+                r#"{{"node":"0123abcd","device":"rig \"main\"","environment":"wsl","version":"{}","protocol":{}}}"#,
+                crate::VERSION,
+                ahjo_core::PROTOCOL
             )
         );
     }
