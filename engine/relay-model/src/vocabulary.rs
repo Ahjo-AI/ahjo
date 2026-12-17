@@ -134,6 +134,18 @@ impl WhenSpent {
     pub const fn is_unset(&self) -> bool {
         matches!(self, Self::Unset)
     }
+
+    /// Whether a run waits for a person when the limit is spent. Only runs
+    /// and documents from before nobody waits for a person say so (`stop`);
+    /// unset means fail.
+    pub const fn waits(&self) -> bool {
+        matches!(self, Self::Stop)
+    }
+
+    /// Whether the run fails when the limit is spent: `fail`, or unset.
+    pub const fn fails(&self) -> bool {
+        matches!(self, Self::Fail | Self::Unset)
+    }
 }
 
 relay_enum! {

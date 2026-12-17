@@ -274,7 +274,7 @@ pub struct Limit {
     pub warn_seconds: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<i64>,
-    /// What to do at the cap. Blank stops the run.
+    /// What to do at the cap: `fail` (also when blank) or `best`. `stop`, waiting for the user, is only read from older relays and runs.
     #[serde(skip_serializing_if = "WhenSpent::is_unset")]
     pub when_spent: WhenSpent,
 }

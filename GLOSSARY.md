@@ -50,7 +50,9 @@ In older runs, how a gate asked the user for a decision.
 _Avoid_: human channel
 
 **Limit**:
-A card that caps a step's or a whole run's attempts, seconds or tokens.
+A card that caps a step's or a whole run's attempts, seconds or tokens. When
+it is spent the run fails and names the cap, or the best judged attempt goes
+on; it never waits for a person.
 
 **Wire**:
 A line on a relay's board that carries what one card makes to the next.

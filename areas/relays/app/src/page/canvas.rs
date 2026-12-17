@@ -2709,7 +2709,7 @@ fn new_limit(target: &str, x: i64, y: i64) -> RelayChange {
         seconds: None,
         warn_seconds: None,
         tokens: None,
-        when_spent: WhenSpent::Unset,
+        when_spent: WhenSpent::Fail,
         x,
         y,
     }

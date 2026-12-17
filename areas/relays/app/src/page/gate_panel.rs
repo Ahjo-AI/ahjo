@@ -12,10 +12,11 @@ use gpui::SharedString;
 const DECIDERS: [(GateKind, &str); 2] = [(GateKind::Code, "A check"), (GateKind::Judge, "A judge")];
 
 /// What happens once a loop's tries are spent, as the panel offers it.
-const SPENT: [(WhenSpent, &str); 3] = [
+/// Nobody waits for a person (AH160); an older limit that waits still
+/// shows it, below the choices.
+const SPENT: [(WhenSpent, &str); 2] = [
     (WhenSpent::Fail, "The run fails"),
     (WhenSpent::Best, "The best goes on"),
-    (WhenSpent::Stop, "It waits for you"),
 ];
 
 impl RelaysPage {
@@ -341,7 +342,9 @@ impl RelaysPage {
         );
         let mut then = div().flex().flex_wrap().gap(px(TAB_GAP));
         for (spent, word) in SPENT {
-            let on = limit.when_spent == spent;
+            // Unset means fail.
+            let on = limit.when_spent == spent
+                || (spent == WhenSpent::Fail && limit.when_spent.is_unset());
             let id = limit.id.clone();
             then = then.child(
                 kit::button(
@@ -359,6 +362,11 @@ impl RelaysPage {
         part = part
             .child(div().text_color(t.text2).child("Then"))
             .child(then);
+        if limit.when_spent.waits() {
+            part = part.child(div().text_color(t.text2).child(
+                "This older limit waits for you, so no new run can start. Choose what happens then.",
+            ));
+        }
         // Another gate sending back to the same step spends the same tries.
         let shared: Vec<_> = relay
             .gates

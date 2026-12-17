@@ -494,6 +494,10 @@ impl Coordinator {
         if !single && !old_node && !self.made_by_old_node() {
             crate::authoring::refuse_user_gates(&relay).map_err(AdmissionFailure::Refused)?;
         }
+        // A limit applies to one step alone too.
+        if !old_node && !self.made_by_old_node() {
+            crate::authoring::refuse_waiting_limits(&relay).map_err(AdmissionFailure::Refused)?;
+        }
         if request.expected_rev != relay.rev
             || (!request.expected_etag.is_empty() && request.expected_etag != edit.etag)
         {

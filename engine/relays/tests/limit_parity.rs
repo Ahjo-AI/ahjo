@@ -524,9 +524,10 @@ impl Run {
         let root = Scratch::new();
         std::fs::write(root.0.join("relays/hello.relay.toml"), relay).unwrap();
         let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(executor)).unwrap();
-        // Nobody can put the user on a gate now; a run an older node
-        // started with the user deciding still runs to its end.
-        let start = if relay.contains("\"user\"") {
+        // Nobody can put the user on a gate now, nor make a spent limit
+        // wait (AH160); a run an older node started that way still runs to
+        // its end.
+        let start = if relay.contains("\"user\"") || relay.contains(STOP) {
             Coordinator::start_relay_as_old_node
         } else {
             Coordinator::start_relay
@@ -615,7 +616,11 @@ fn refused(result: Result<RunProjection, ahjo_relay_engine::Error>, words: &str)
 fn a_step_limit_stops_at_its_rounds_and_a_grant_gives_one_more() {
     let lab = Scripted::new(three_failed_drafts(""));
     let run = Run::start(
-        &pick_relay("[\"judge\"]", "Draft.", &work_card("attempts = 2")),
+        &pick_relay(
+            "[\"judge\"]",
+            "Draft.",
+            &work_card(&format!("attempts = 2\n{STOP}")),
+        ),
         lab.clone(),
     );
     let p = run.settle();
@@ -670,8 +675,7 @@ fn a_step_limit_stops_at_its_rounds_and_a_grant_gives_one_more() {
 #[test]
 fn a_relay_limit_stops_the_whole_run_at_its_rounds() {
     let lab = Scripted::new(three_failed_drafts(""));
-    let card =
-        "[[limit]]\nid = \"lim_all\"\ntitle = \"All\"\nscope = \"inp_hello\"\nattempts = 4\n";
+    let card = "[[limit]]\nid = \"lim_all\"\ntitle = \"All\"\nscope = \"inp_hello\"\nattempts = 4\nwhen_spent = \"stop\"\n";
     let run = Run::start(&pick_relay("[\"judge\"]", "Draft.", card), lab.clone());
     let p = run.settle();
     assert_eq!(
@@ -1075,7 +1079,11 @@ fn pick_best_resumes_a_spent_limit_block() {
         .insert(3, pick_block(1, "smaller diff", &[]));
     let lab = Scripted::new(responses);
     let run = Run::start(
-        &pick_relay("[\"judge\"]", "Draft.", &work_card("attempts = 2")),
+        &pick_relay(
+            "[\"judge\"]",
+            "Draft.",
+            &work_card(&format!("attempts = 2\n{STOP}")),
+        ),
         lab.clone(),
     );
     let p = run.settle();
@@ -1365,21 +1373,32 @@ impl Executor for Lost {
     }
 }
 
+/// What a limit said before AH160 to wait for a grant when it is spent: a
+/// run an older node started may still carry it.
+const STOP: &str = "when_spent = \"stop\"";
+
 /// Start the relay, cut its ledger back to Work's open dispatch with the
 /// attempt begun `worked` before it, and restart the node on that ledger.
 fn restarted_at_dispatch(relay: &str, lost: Lost, worked: Duration) -> Run {
     let root = Scratch::new();
     std::fs::write(root.0.join("relays/hello.relay.toml"), relay).unwrap();
     let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(lost.clone())).unwrap();
-    let id = c
-        .start_relay(RunStart {
+    let start = if relay.contains(STOP) {
+        Coordinator::start_relay_as_old_node
+    } else {
+        Coordinator::start_relay
+    };
+    let id = start(
+        &c,
+        RunStart {
             relay: "hello".into(),
             input_card_id: "inp_hello".into(),
             expected_rev: 1,
             inputs: BTreeMap::from([("brief".into(), "the task".into())]),
             ..Default::default()
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     let run = Run { root, c, id };
     assert_eq!(run.settle().status, "blocked", "{}", run.ledger_text());
     let Run { root, c, id } = run;
@@ -1459,7 +1478,11 @@ fn a_seat_reattached_after_a_restart_is_cut_off_by_the_time_it_worked_before() {
 #[test]
 fn a_seat_reattached_after_a_restart_is_cut_off_at_its_tokens() {
     let run = restarted_at_dispatch(
-        &pick_relay("[\"judge\"]", "Draft.", &work_card("tokens = 100")),
+        &pick_relay(
+            "[\"judge\"]",
+            "Draft.",
+            &work_card(&format!("tokens = 100\n{STOP}")),
+        ),
         Lost {
             tokens: 150,
             ..Default::default()
@@ -1490,4 +1513,60 @@ fn a_seat_reattached_after_a_restart_is_cut_off_at_its_tokens() {
         json!({"kind":"tokens","limit_id":"lim_cap","card_id":"fmn_work","used":150,"max":100})
     );
     assert!(run.abandoned("dsp_lost"), "{}", run.ledger_text());
+}
+
+/// Nobody waits for a person (AH160): a limit that does not say what
+/// happens fails the run when it is spent, and the reason names the cap.
+#[test]
+fn an_unset_limit_fails_the_run_and_names_its_cap() {
+    let lab = Scripted::new(three_failed_drafts(""));
+    let run = Run::start(
+        &pick_relay("[\"judge\"]", "Draft.", &work_card("attempts = 2")),
+        lab.clone(),
+    );
+    let p = run.settle();
+    assert_eq!(p.status, "failed", "{}", run.ledger_text());
+    assert!(
+        run.of_type("run_blocked").is_empty(),
+        "{}",
+        run.ledger_text()
+    );
+    let failed = run.of_type("run_failed").pop().unwrap();
+    assert_eq!(failed["data"]["code"], "limit_reached");
+    assert_eq!(failed["data"]["reason"], "Work ran out of attempts (2)");
+}
+
+/// "The best goes on" when the gate judged an attempt; with none to pick,
+/// the run fails naming the cap rather than wait for a person (AH160).
+#[test]
+fn a_best_limit_with_no_judged_attempt_fails_the_run_and_names_its_cap() {
+    let run = restarted_at_dispatch(
+        &pick_relay(
+            "[\"judge\"]",
+            "Draft.",
+            &work_card("tokens = 100\nwhen_spent = \"best\""),
+        ),
+        Lost {
+            tokens: 150,
+            ..Default::default()
+        },
+        Duration::ZERO,
+    );
+    let p = run.settle();
+    assert_eq!(p.status, "failed", "{}", run.ledger_text());
+    assert!(
+        run.of_type("pick_started").is_empty(),
+        "{}",
+        run.ledger_text()
+    );
+    let failed = run.of_type("run_failed").pop().unwrap();
+    assert_eq!(failed["data"]["code"], "limit_reached");
+    assert_eq!(failed["data"]["limit"]["kind"], "tokens");
+    assert!(
+        failed["data"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("tokens"),
+        "{failed}"
+    );
 }

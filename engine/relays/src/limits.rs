@@ -366,11 +366,11 @@ fn warning_text(relay: &Relay, limit: &Limit, left: i64) -> String {
         "this step's"
     };
     let ending = match limit.when_spent {
-        ahjo_relay_model::WhenSpent::Fail => "fails, keeping the attempts as evidence",
         ahjo_relay_model::WhenSpent::Best => {
-            "picks the best judged attempt, or waits if none is eligible"
+            "picks the best judged attempt, or fails if none is eligible"
         }
-        _ => "waits for the user",
+        ahjo_relay_model::WhenSpent::Stop => "waits for the user",
+        _ => "fails, keeping the attempts as evidence",
     };
     format!(
         "Ahjo: {} left of {whose} working time (Limit card {}). When it runs out the step stops and the run {ending}. Finish your output now.",
@@ -579,7 +579,12 @@ mod tests {
                 .text
                 .contains("10 s left of this step's working time")
         );
-        assert!(warnings[0].text.contains("waits for the user"));
+        // Unset means fail (AH160).
+        assert!(
+            warnings[0].text.contains("the run fails"),
+            "{}",
+            warnings[0].text
+        );
     }
 
     #[test]

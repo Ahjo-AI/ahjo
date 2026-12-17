@@ -56,6 +56,10 @@ read.
     is tried again.
   - When the run ends, it closes its sessions. It keeps them only if the
     user started it with the option to keep them.
+- A **limit** caps the attempts, time or tokens of a step or a whole run.
+  When it is spent the run fails and says which cap it used up, or, where a
+  judge compares attempts, the best goes on. It never waits for a person
+  (AH160).
 - A **comment** is a thought that the user or an agent leaves on a relay, a
   card or a wire. It stays open until a reply resolves it. An
   **annotation** explains the relay's shape and is never open.

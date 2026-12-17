@@ -231,6 +231,7 @@ impl Store {
                     check_supported(&relay, &updated)?;
                 }
                 refuse_new_user_gates(Some(&relay), &updated)?;
+                refuse_new_waiting_limits(Some(&relay), &updated)?;
                 stage_layout(&mut layout, &layout_path, &updated, effect)?;
                 changed = true;
                 doc = next;
@@ -421,6 +422,57 @@ pub(crate) fn refuse_new_user_gates(before: Option<&Relay>, after: &Relay) -> Re
         return Ok(());
     }
     Err(user_gate_error(&after.slug, &added))
+}
+
+/// Nobody waits for a person when a limit is spent. An old document may keep
+/// the limits it has that wait, so its other edits still save, but no edit
+/// makes a limit wait.
+pub(crate) fn refuse_new_waiting_limits(
+    before: Option<&Relay>,
+    after: &Relay,
+) -> Result<(), Error> {
+    let had = |id: &str| {
+        before.is_some_and(|relay| {
+            relay
+                .limits
+                .iter()
+                .any(|limit| limit.id == id && limit.when_spent.waits())
+        })
+    };
+    let added: Vec<_> = waiting_limits(after).filter(|id| !had(id)).collect();
+    if added.is_empty() {
+        return Ok(());
+    }
+    Err(waiting_limit_error(after, &added))
+}
+
+/// Starting a run refuses any limit that waits for a person, old or new.
+pub(crate) fn refuse_waiting_limits(relay: &Relay) -> Result<(), Error> {
+    let limits: Vec<_> = waiting_limits(relay).collect();
+    if limits.is_empty() {
+        return Ok(());
+    }
+    Err(waiting_limit_error(relay, &limits))
+}
+
+fn waiting_limits(relay: &Relay) -> impl Iterator<Item = &str> {
+    relay
+        .limits
+        .iter()
+        .filter(|limit| limit.when_spent.waits())
+        .map(|limit| limit.id.as_str())
+}
+
+fn waiting_limit_error(relay: &Relay, limits: &[&str]) -> Error {
+    let names: Vec<_> = limits.iter().map(|id| relay.card_name(id)).collect();
+    Error::new(
+        "invalid_when_spent",
+        format!(
+            "relay {:?} has limit {} wait for you when it is spent: nobody waits for a person. Make it fail the run, or let the best judged attempt go on",
+            relay.slug,
+            names.join(", ")
+        ),
+    )
 }
 
 /// Starting a run refuses any user gate, old or new.

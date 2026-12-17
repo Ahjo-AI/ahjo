@@ -1,8 +1,6 @@
 //! End, Limit and gate field edits.
 use crate::Error;
-use ahjo_relay_model::{
-    EndOutcome, Gate, GateKind, LayoutCard, Limit, Relay, RelayChange, WhenSpent,
-};
+use ahjo_relay_model::{EndOutcome, Gate, GateKind, LayoutCard, Limit, Relay, RelayChange};
 use toml_edit::{DocumentMut, Item, value};
 fn missing() -> Error {
     Error::new("not_found", "card")
@@ -25,9 +23,6 @@ fn check_limit(relay: &Relay, limit: &mut Limit) -> Result<(), Error> {
     limit.title = limit.title.trim().into();
     if limit.title.is_empty() {
         limit.title = "Limit".into();
-    }
-    if limit.when_spent == WhenSpent::Stop {
-        limit.when_spent = WhenSpent::Unset;
     }
     if !limit.scope.is_empty()
         && !relay.has_input_card(&limit.scope)

@@ -235,9 +235,14 @@ async fn show_puts_a_spent_limit_and_its_resume_command_first() {
         .await
         .unwrap();
     let draft = format!(
-        "{}\n[[limit]]\nid = \"lim_stop\"\ntitle = \"Try once\"\nscope = \"fmn_work\"\nattempts = 1\n",
+        "{}\n[[limit]]\nid = \"lim_stop\"\ntitle = \"Try once\"\nscope = \"fmn_work\"\nattempts = 1\nwhen_spent = \"stop\"\n",
         relay(false)
     );
+    // A limit that waits (stop) is from before AH160: a run an older node
+    // started.
+    let state = ahjo_relay_engine::Store::root_in(node.dir());
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("old-node-runs"), "").unwrap();
     let id = start(&node, draft).await;
     let waiting = cli(&node, &["wait", &id, "--timeout", "10"]).await;
     assert_eq!(waiting["status"], "blocked", "{waiting}");

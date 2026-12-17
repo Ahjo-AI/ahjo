@@ -82,7 +82,7 @@ pub(crate) fn review_gates(relay: &Relay, node: &str) -> Vec<String> {
     let only_one = relay.limits.iter().any(|card| {
         (card.scope == node || relay.has_input_card(&card.scope))
             && card.attempts == Some(1)
-            && card.when_spent == ahjo_relay_model::WhenSpent::Fail
+            && card.when_spent.fails()
     });
     outgoing(relay, node)
         .filter_map(|wire| {

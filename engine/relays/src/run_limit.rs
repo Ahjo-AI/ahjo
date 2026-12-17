@@ -1,8 +1,10 @@
 //! What a spent Limit card does to a run (Archon `run_stop.go`
 //! `stop_at_limit`, `run_scheduler.go` `pick_or_stop`): `fail` ends the run,
 //! keeping its attempts as evidence; `best` picks the best judged attempt
-//! when the step's gate judged one since its last pick; anything else
-//! records the limit and blocks the run there for a grant.
+//! when the step's gate judged one since its last pick, and otherwise fails
+//! too; unset means fail (AH160: nobody waits for a person). Only `stop`,
+//! which a run from before then may carry, records the limit and blocks the
+//! run there for a grant.
 use crate::coordinator::Control;
 use crate::limits::{self, LIMIT_REACHED, LimitUse};
 use crate::run_worker::event;
@@ -78,7 +80,7 @@ pub(crate) fn pick_or_stop(
         crate::run_pick::start(c, id, control, relay, step_id, &pick, use_, "when_spent")?;
         return Ok(None);
     }
-    let fail = when_spent == ahjo_relay_model::WhenSpent::Fail;
+    let fail = !when_spent.waits();
     if !fail {
         append_limit_error(c, id, control, relay, step_id, use_)?;
     }
@@ -138,9 +140,9 @@ pub(crate) fn abandon_cut_off(
     Ok(())
 }
 
-/// The event a run stopped at a limit ends its epoch with: a failure for a
-/// card whose when_spent is fail, otherwise a block a grant, or where the
-/// step can pick, a grant or a pick, resumes.
+/// The event a run stopped at a limit ends its epoch with: a failure, naming
+/// the cap, unless the card waits (`stop`, from before AH160), when it is a
+/// block a grant, or where the step can pick, a grant or a pick, resumes.
 pub(crate) fn final_event(
     c: &Coordinator,
     id: &str,

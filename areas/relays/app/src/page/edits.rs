@@ -502,7 +502,7 @@ pub(super) fn add_limit_patch(target: &str) -> RelayChange {
         seconds: None,
         warn_seconds: None,
         tokens: None,
-        when_spent: ahjo_relays_contract::WhenSpent::Stop,
+        when_spent: ahjo_relays_contract::WhenSpent::Fail,
         x: 0,
         y: 0,
     }
