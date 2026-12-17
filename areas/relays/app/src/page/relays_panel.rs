@@ -90,6 +90,9 @@ pub(super) struct RelaysPanel {
     start: Entity<StartForm>,
     /// A relay being read for its start form.
     reading_start: bool,
+    /// A redraw is due within the second for a running run's clock.
+    ticking: bool,
+    host: Host,
     error: Option<String>,
 }
 
@@ -106,6 +109,7 @@ impl RelaysPanel {
         })
         .detach();
         cx.observe(page, |_, _, cx| cx.notify()).detach();
+        let host_kept = host.clone();
         let start = cx.new(|cx| StartForm::new(host, cx));
         cx.subscribe_in(
             &start,
@@ -140,6 +144,8 @@ impl RelaysPanel {
             resuming: None,
             start,
             reading_start: false,
+            ticking: false,
+            host: host_kept,
             error: None,
         }
     }
@@ -158,6 +164,11 @@ impl RelaysPanel {
         self.after_move(window, cx);
     }
 
+    /// The panel is beside the page now, not put away.
+    fn showing(&self, cx: &gpui::App) -> bool {
+        self.host.panel_shows(PANEL, cx)
+    }
+
     fn after_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input_whole = false;
         self.error = None;
@@ -165,7 +176,11 @@ impl RelaysPanel {
         if let View::Run { node, run } = self.trail.now().clone() {
             self.read_frozen(node, run, true, cx);
         }
-        window.focus(&self.entry_focus(cx), cx);
+        // A start answered after the panel was put away moves its view, not
+        // the keyboard.
+        if self.showing(cx) {
+            window.focus(&self.entry_focus(cx), cx);
+        }
         cx.notify();
     }
 
@@ -488,6 +503,14 @@ impl RelaysPanel {
                 .child(div().flex_1())
                 .child(self.open_on_relays(t, node, slug, None, cx)),
         );
+        if let Some(error) = &self.error {
+            body = body.child(
+                div()
+                    .px(px(size::ROW_INSET))
+                    .text_color(t.error)
+                    .child(error.clone()),
+            );
+        }
         let mut group: Option<&str> = None;
         for (day, c) in &cards {
             let name = match (today - *day).whole_days() {
@@ -567,13 +590,17 @@ impl RelaysPanel {
         else {
             return pane::empty(t, "Reading the run…", None).into_any_element();
         };
-        if !run.r#final {
-            // Its clock moves while it runs.
+        if !run.r#final && !self.ticking {
+            // Its clock moves while it runs: one redraw a second.
+            self.ticking = true;
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(1))
                     .await;
-                let _ = this.update(cx, |_, cx| cx.notify());
+                let _ = this.update(cx, |panel, cx| {
+                    panel.ticking = false;
+                    cx.notify()
+                });
             })
             .detach();
         }
@@ -889,6 +916,13 @@ impl RelaysPanel {
         if self.reading_start || self.start.read(cx).uncertain() {
             return;
         }
+        // An open form with something typed in it is not replaced.
+        if self.start.read(cx).unsaved(cx).is_some() {
+            self.start.update(cx, |form, cx| {
+                form.say("Start or cancel this first.".into(), cx)
+            });
+            return;
+        }
         let Some(page) = self.page.upgrade() else {
             return;
         };
@@ -907,6 +941,11 @@ impl RelaysPanel {
             let repositories = listing.await.ok().map(|l| l.repositories);
             let _ = this.update(cx, |panel, cx| {
                 panel.reading_start = false;
+                // Put away meanwhile: the form would open where the panel
+                // was and take the keyboard from the page.
+                if !panel.showing(cx) {
+                    return;
+                }
                 let definition = match read {
                     Ok(definition) => definition,
                     Err(error) => {
@@ -938,6 +977,7 @@ impl RelaysPanel {
                 // change made while the form is open is caught.
                 let (rev_page, rev_node, rev_slug) =
                     (weak_page.clone(), node.clone(), slug.clone());
+                let rev_read = definition.relay.rev;
                 let ask = StartAsk {
                     node,
                     slug,
@@ -954,9 +994,17 @@ impl RelaysPanel {
                             .iter()
                             .find(|l| l.slug == rev_slug)?
                             .rev
+                            // A list behind the relay as read is not a
+                            // change; one ahead of it is.
+                            .map(|rev| rev.max(rev_read))
                     }),
                 };
                 panel.start.update(cx, |form, cx| {
+                    // An open form, empty or answered, gives way to this one
+                    // where it was pressed.
+                    if form.unsaved(cx).is_none() {
+                        form.close(cx);
+                    }
                     form.prepare(ask, StartAt::Spot(spot), cx);
                     if let Some((_, values)) = &again {
                         form.fill(values, "", cx);

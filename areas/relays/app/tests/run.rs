@@ -1108,15 +1108,14 @@ fn the_panel_starts_one_run_beside_another_page_and_opens_it_on_relays(cx: &mut 
     until(cx, "the other page", |cx| {
         shell.read_with(cx, |s, _| s.shown_page() == Some("other"))
     });
+    cx.simulate_keystrokes("ctrl-shift-r");
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("relays-panel").is_some(),
+        "one press opens the panel"
+    );
     until(cx, "the relays heard", |cx| {
-        cx.simulate_keystrokes("ctrl-shift-r");
-        cx.run_until_parked();
-        let open = cx.debug_bounds("relays-panel-relay-gated").is_some();
-        if !open {
-            cx.simulate_keystrokes("escape");
-            cx.run_until_parked();
-        }
-        open
+        cx.debug_bounds("relays-panel-relay-gated").is_some()
     });
     let baseline = run_count(&running);
     // A fresh node: the run started is then the only one, so a run shown
@@ -1146,10 +1145,14 @@ fn the_panel_starts_one_run_beside_another_page_and_opens_it_on_relays(cx: &mut 
     until(cx, "the start held", |_| {
         lab.starts_held.load(Ordering::SeqCst) == 1
     });
-    // Pressed again while out: nothing more is asked.
-    if cx.debug_bounds("run-start").is_some() {
-        click(cx, "run-start");
-    }
+    // Pressed again while out, and Enter in the brief: nothing more is
+    // asked.
+    assert!(
+        cx.debug_bounds("run-start").is_some(),
+        "the form stays while its start is out"
+    );
+    click(cx, "run-start");
+    click(cx, "run-input-brief");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(lab.starts_held.load(Ordering::SeqCst), 1);
@@ -1227,7 +1230,9 @@ fn the_panel_over_a_step_editor_keeps_its_draft(cx: &mut TestAppContext) {
         cx.debug_bounds("relays-panel-input").is_some()
     });
     click(cx, "relays-panel-open");
-    cx.run_until_parked();
+    until(cx, "the page says why it stays", |cx| {
+        cx.debug_bounds("relays-error").is_some()
+    });
     assert!(
         cx.debug_bounds("run-abort").is_none(),
         "the page keeps its draft rather than open the run"
@@ -1244,6 +1249,9 @@ fn the_panel_over_a_step_editor_keeps_its_draft(cx: &mut TestAppContext) {
     });
     click(cx, "step-save");
     until(cx, "saved", |cx| cx.debug_bounds("step-goal").is_none());
+    until(cx, "the run asked for, once the draft is saved", |cx| {
+        cx.debug_bounds("run-abort").is_some()
+    });
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let client = NodeClient::new(Some(&format!("{}/", running.url))).unwrap();
     let doc = runtime.block_on(async {
