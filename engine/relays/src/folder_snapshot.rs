@@ -349,10 +349,51 @@ fn recover(
         }
         if old_exists {
             fs::rename(old, target)?;
+        } else {
+            remove_made_parents(source, path, baseline)?;
         }
     }
     crate::kept_copy::remove_tree(scratch)?;
     crate::kept_copy::remove_tree(journal)
+}
+
+/// Makes the folders above `path` in `source` that are missing, each with
+/// its mode in `staged`.
+fn make_parents(source: &Path, staged: &Path, path: &Path) -> io::Result<()> {
+    let mut missing: Vec<&Path> = path
+        .ancestors()
+        .skip(1)
+        .take_while(|parent| !parent.as_os_str().is_empty())
+        .filter(|parent| fs::symlink_metadata(source.join(parent)).is_err())
+        .collect();
+    missing.reverse();
+    for parent in missing {
+        fs::create_dir(source.join(parent))?;
+        if let Ok(metadata) = fs::metadata(staged.join(parent)) {
+            fs::set_permissions(source.join(parent), metadata.permissions())?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes the folders above `path` that the publication made and that are
+/// empty again once it is rolled back.
+fn remove_made_parents(
+    source: &Path,
+    path: &Path,
+    baseline: &BTreeMap<PathBuf, Entry>,
+) -> io::Result<()> {
+    for parent in path.ancestors().skip(1) {
+        if parent.as_os_str().is_empty() || baseline.contains_key(parent) {
+            break;
+        }
+        match fs::remove_dir(source.join(parent)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => break,
+        }
+    }
+    Ok(())
 }
 
 fn subtree_matches(
@@ -406,8 +447,12 @@ fn plan_changes(
     chosen: &BTreeMap<PathBuf, Entry>,
     excluded: &[PathBuf],
 ) -> Vec<PathBuf> {
+    // A path that holds an excluded one is never replaced whole: its
+    // changed children are, and its own change (made, removed, its mode)
+    // is left, as the excluded path inside it is.
     let changed: BTreeSet<_> = differences(baseline, chosen)
         .into_iter()
+        .filter(|path| !excluded.iter().any(|entry| entry.starts_with(path)))
         .filter(|path| !excluded.iter().any(|entry| path.starts_with(entry)))
         .collect();
     changed
@@ -441,6 +486,11 @@ fn replace(
     let has_new = fs::symlink_metadata(&new).is_ok();
     if let Some(parent) = old.parent() {
         fs::create_dir_all(parent)?;
+    }
+    if has_new {
+        // A new path below a folder that holds an excluded one: the folder
+        // was not replaced whole, so it may not be there yet.
+        make_parents(source, staged, path)?;
     }
     if had_old {
         fs::rename(&target, &old)?;

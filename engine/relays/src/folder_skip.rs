@@ -5,8 +5,9 @@
 //! with `#` says nothing. A step's copy holds none of them, and landing the
 //! step never deletes or writes inside one, so a large archive is not copied
 //! for every step. A seat whose brief names one may still read it at its
-//! live path. The declaration is read from the live folder at each copy and
-//! landing; the file itself is copied like any other.
+//! live path. A run reads the declaration once, at its first copy, and
+//! keeps to it until it ends; the file itself is copied and landed like any
+//! other, so an edit a step lands counts from the next run.
 
 use std::{
     fs, io,
@@ -15,6 +16,19 @@ use std::{
 
 /// The declaration's name, at the run folder's top.
 pub(crate) const FILE: &str = ".ahjo-relay-skip";
+
+/// How many files [`size`] counts before it stops, so a huge archive costs
+/// a bounded walk once a run.
+pub(crate) const COUNTED: u64 = 200_000;
+
+/// What a run keeps of the declaration: its paths, and their size when
+/// the run first read it.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Frozen {
+    pub paths: Vec<PathBuf>,
+    pub bytes: u64,
+    pub files: u64,
+}
 
 /// The paths `folder` declares, relative to it, in the order written. A
 /// line naming anything but a path inside the folder is refused, so a typo
@@ -33,6 +47,7 @@ pub(crate) fn declared(folder: &Path) -> io::Result<Vec<PathBuf>> {
         }
         let path = Path::new(line.trim_end_matches('/'));
         let inside = !path.as_os_str().is_empty()
+            && !line.contains(['*', '?', '['])
             && path.components().all(|c| matches!(c, Component::Normal(_)));
         if !inside {
             return Err(io::Error::new(
@@ -51,9 +66,13 @@ pub(crate) fn declared(folder: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 /// How much of `folder` the declared `paths` hold now: bytes and files,
-/// counted without following a link.
+/// counted without following a link, inside or above a declared path, and
+/// up to [`COUNTED`] files.
 pub(crate) fn size(folder: &Path, paths: &[PathBuf]) -> (u64, u64) {
     fn walk(path: &Path, total: &mut (u64, u64)) {
+        if total.1 >= COUNTED {
+            return;
+        }
         let Ok(metadata) = fs::symlink_metadata(path) else {
             return;
         };
@@ -61,14 +80,22 @@ pub(crate) fn size(folder: &Path, paths: &[PathBuf]) -> (u64, u64) {
             for entry in fs::read_dir(path).into_iter().flatten().flatten() {
                 walk(&entry.path(), total);
             }
-        } else {
+        } else if metadata.is_file() {
             total.0 += metadata.len();
             total.1 += 1;
         }
     }
     let mut total = (0, 0);
     for path in paths {
-        walk(&folder.join(path), &mut total);
+        // A link on the way (`data` in `data/tmp`) leads out of the folder.
+        let through_link = path
+            .ancestors()
+            .skip(1)
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .any(|parent| fs::symlink_metadata(folder.join(parent)).is_ok_and(|m| m.is_symlink()));
+        if !through_link {
+            walk(&folder.join(path), &mut total);
+        }
     }
     total
 }
@@ -97,7 +124,14 @@ mod tests {
     use super::*;
 
     fn folder(name: &str, declaration: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ahjo-x2lg-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "ahjo-x2lg-{name}-{}-{:x}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(FILE), declaration).unwrap();

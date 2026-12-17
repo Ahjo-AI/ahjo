@@ -60,10 +60,14 @@ fn write(path: &Path, text: &str) {
 }
 
 async fn start(node: &Node, folder: &Path) -> String {
+    start_relay(node, "skip", folder).await
+}
+
+async fn start_relay(node: &Node, relay: &str, folder: &Path) -> String {
     let started = node
         .call(
             "relay_run",
-            json!({"relay":"skip","cwd":folder,"inputs":{"note":"go"}}),
+            json!({"relay":relay,"cwd":folder,"inputs":{"note":"go"}}),
         )
         .await
         .unwrap();
@@ -144,4 +148,56 @@ async fn a_folder_s_skipped_paths_are_never_copied_or_landed_in() {
     let shown = show(&node, &run).await;
     assert_eq!(shown["state"]["status"], "blocked", "{waited} {shown}");
     assert!(shown.to_string().contains("folder_skip_invalid"), "{shown}");
+}
+
+/// The step makes `data/` and writes beside and inside its skipped
+/// `data/tmp`, removes `cache/` around its skipped `cache/tmp`, and stops
+/// declaring anything, as an agent tidying the folder might.
+const RESHAPE: &str = r#"echo > .ahjo-relay-skip; rm -rf cache; mkdir -p data/tmp; echo step > data/x.txt; echo step > data/tmp/new.txt; echo done"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn landing_around_a_skipped_path_never_reaches_into_it() {
+    let node = Node::start(AREAS, "").await.unwrap();
+    let relay = RELAY
+        .replace(r#"id = "rel_skip""#, r#"id = "rel_reshape""#)
+        .replace(r#"slug = "skip""#, r#"slug = "reshape""#);
+    let command = relay.lines().find(|l| l.starts_with("command = ")).unwrap();
+    let relay = relay.replace(command, &format!("command = '{RESHAPE}'"));
+    node.call("relay_apply", json!({"document": relay}))
+        .await
+        .unwrap();
+    let folder = node.dir().join("reshape");
+    write(&folder.join("cache/old.txt"), "old\n");
+    write(&folder.join("cache/tmp/keep.txt"), "keep\n");
+    write(&folder.join(".ahjo-relay-skip"), "data/tmp\ncache/tmp\n");
+
+    let run = start_relay(&node, "reshape", &folder).await;
+    let waited = node
+        .call("run_wait", json!({"run":run,"until":"final","timeout":30}))
+        .await
+        .unwrap();
+    assert_eq!(waited["outcome"], "final", "{waited}");
+    let shown = show(&node, &run).await;
+    assert_eq!(shown["state"]["status"], "succeeded", "{shown}");
+
+    // `data/` is new: what the step made beside the skipped path landed,
+    // what it made inside it did not.
+    assert_eq!(
+        fs::read_to_string(folder.join("data/x.txt")).unwrap(),
+        "step\n"
+    );
+    assert!(!folder.join("data/tmp").exists(), "data/tmp landed");
+    // Removing `cache/` removed what was copied of it and left the skipped
+    // `cache/tmp` whole, with no conflict claimed.
+    assert!(!folder.join("cache/old.txt").exists());
+    assert_eq!(
+        fs::read_to_string(folder.join("cache/tmp/keep.txt")).unwrap(),
+        "keep\n"
+    );
+    // The step's edit of the declaration landed, and counts from the next
+    // run; this run kept to the paths it first read.
+    assert_eq!(
+        fs::read_to_string(folder.join(".ahjo-relay-skip")).unwrap(),
+        "\n"
+    );
 }
