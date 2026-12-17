@@ -541,8 +541,13 @@ mod tests {
         // The kernel names a process by its file, as it does tmux's
         // server (`tmux: server` once it renames itself).
         let bin = root.join("tmux");
-        std::fs::copy("/bin/sleep", &bin).unwrap();
-        let mut server = std::process::Command::new(&bin).arg("30").spawn().unwrap();
+        // A script, not a copy of `sleep`: uutils' coreutils is one
+        // program that answers to its name, and a copy named tmux exits
+        // at once, leaving only a zombie of that name.
+        std::fs::write(&bin, "#!/bin/sh\nwhile :; do sleep 1; done\n").unwrap();
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let mut server = std::process::Command::new(&bin).spawn().unwrap();
         std::fs::write(inner.join("cgroup.procs"), server.id().to_string()).unwrap();
         assert!(holds_tmux(&root, group));
         let _ = server.kill();

@@ -547,7 +547,8 @@ async fn socket_subscription_starts_with_state_streams_readings_and_stops() {
 /// A unit that holds terminal sessions or runs the node is never stopped
 /// or restarted, by any command: the refusal comes before systemd is
 /// asked. Here the keeper's cgroup is the test's own, where the node runs
-/// and a tmux server (a copy of `sleep` named so) is started.
+/// and a tmux server (a script named so, which the kernel names the
+/// process by) is started.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_unit_holding_sessions_or_the_node_never_reaches_systemctl_stop() {
@@ -557,8 +558,11 @@ async fn a_unit_holding_sessions_or_the_node_never_reaches_systemctl_stop() {
     let dir = ahjo_testkit::fresh_dir("host-keeper");
     let (config, fakes) = fake_machine(&dir);
     let tmux = dir.join("tmux");
-    std::fs::copy("/bin/sleep", &tmux).unwrap();
-    let mut server = std::process::Command::new(&tmux).arg("60").spawn().unwrap();
+    // A script, not a copy of `sleep`: uutils' coreutils is one program
+    // that answers to its name, and a copy named tmux exits at once.
+    std::fs::write(&tmux, "#!/bin/sh\nwhile :; do sleep 1; done\n").unwrap();
+    std::fs::set_permissions(&tmux, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut server = std::process::Command::new(&tmux).spawn().unwrap();
     let node = Node::start(&[ahjo_host::LISTING], &config).await.unwrap();
     let shown = node
         .call("process_show", json!({"id": "user/keeper.service"}))
