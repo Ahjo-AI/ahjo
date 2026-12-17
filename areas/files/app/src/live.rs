@@ -326,7 +326,7 @@ fn bounded(asked: &str) -> Option<String> {
 /// ([`CannotShow`], [`Failure::Media`]).
 pub const PLAYER: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>Player</title>
 <style>html,body{margin:0;height:100%}body{display:flex;align-items:center;justify-content:center}
-video{max-width:100%;max-height:100%}audio{width:min(90%,640px)}</style></head><body><script>
+video{width:100%;height:100%;object-fit:contain}audio{width:min(90%,640px)}</style></head><body><script>
 (() => {
   const asked = new URLSearchParams(location.search);
   const name = asked.get("play");
@@ -338,6 +338,17 @@ video{max-width:100%;max-height:100%}audio{width:min(90%,640px)}</style></head><
   media.id = "media";
   media.controls = true;
   media.preload = "metadata";
+  if (!sound) {
+    const gesture = (action, e) => {
+      e.preventDefault();
+      if (window.ipc && e.isTrusted) window.ipc.postMessage("ahjo-video:" + JSON.stringify({
+        site: location.hostname, name, open_id: Number(asked.get("open")), action,
+        x: e.clientX, y: e.clientY
+      }));
+    };
+    media.addEventListener("dblclick", e => gesture("expand", e));
+    media.addEventListener("contextmenu", e => gesture("menu", e));
+  }
   let told = false;
   const tell = (code, message) => {
     if (told || !window.ipc) return;
@@ -536,13 +547,7 @@ impl CannotShow {
     /// The message a player or model page posted, when it is one.
     pub fn of(message: &str) -> Option<Self> {
         let said: Self = serde_json::from_str(message.strip_prefix("ahjo-files:")?).ok()?;
-        // The site is the host's first name: `ahjo-file.<site>.localhost`.
-        let site = said
-            .site
-            .strip_prefix(&format!("{SCHEME}."))
-            .and_then(|s| s.strip_suffix(".localhost"))
-            .unwrap_or(&said.site)
-            .to_owned();
+        let site = site_of(&said.site).to_owned();
         Some(Self { site, ..said })
     }
 
@@ -577,9 +582,16 @@ impl CannotShow {
     }
 }
 
+/// The site a page's host names: `ahjo-file.<site>.localhost`.
+pub(crate) fn site_of(host: &str) -> &str {
+    host.strip_prefix(&format!("{SCHEME}."))
+        .and_then(|s| s.strip_suffix(".localhost"))
+        .unwrap_or(host)
+}
+
 /// The site a folder serves as: a hash of its node and path, so no page
 /// learns either from its address.
-fn site(node: &str, folder: &str) -> String {
+pub(crate) fn site(node: &str, folder: &str) -> String {
     let hash = Sha256::digest(format!("{node}\n{folder}").as_bytes());
     hex::encode(&hash[..10])
 }

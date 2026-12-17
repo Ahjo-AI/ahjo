@@ -2994,6 +2994,63 @@ fn picture_zoom_can_switch_between_fit_and_actual_size(cx: &mut TestAppContext) 
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn media_layer_returns_to_selection_and_pop_out_keeps_the_file(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-pop-out");
+    std::fs::write(root.join("pixel.png"), include_bytes!("pixel.png")).unwrap();
+    let running = start(root.clone());
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (shell, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[ahjo_files_app::build], Some(url), None, w, cx)
+    });
+    tree(cx, "file-row-pixel.png");
+    click(cx, "file-row-pixel.png");
+    until(cx, "zoom controls", |cx| {
+        cx.debug_bounds("zoom-1").is_some()
+    });
+    let position = cx.debug_bounds("media-preview").unwrap().center();
+    let modifiers = Modifiers::none();
+    let button = gpui::MouseButton::Left;
+    cx.simulate_event(gpui::MouseDownEvent {
+        position,
+        modifiers,
+        button,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        position,
+        modifiers,
+        button,
+        click_count: 2,
+    });
+    tree(cx, "media-view-pixel.png");
+    cx.simulate_keystrokes("escape");
+    until(cx, "back at the same picture", |cx| {
+        cx.debug_bounds("media-view-pixel.png").is_none()
+            && cx.debug_bounds("file-view-pixel.png").is_some()
+    });
+    assert!(
+        kept(&shell, cx)
+            .tree
+            .selected
+            .unwrap()
+            .ends_with("pixel.png")
+    );
+    cx.simulate_mouse_down(position, gpui::MouseButton::Right, modifiers);
+    tree(cx, "menu-label-Pop out");
+    click(cx, "menu-label-Pop out");
+    until(cx, "second window", |cx| cx.windows().len() == 2);
+    let main = gpui::VisualContext::window_handle(&*cx);
+    let pop = cx.windows().into_iter().find(|w| *w != main).unwrap();
+    let mut pop = VisualTestContext::from_window(pop, cx);
+    tree(&mut pop, "media-view-pixel.png");
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A moving picture moves: while it is shown the window is asked for its
 /// next frame, which a still one never needs.
 #[gpui::test]

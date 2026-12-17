@@ -4,6 +4,7 @@ pub mod open;
 pub mod outside;
 pub mod store;
 
+mod media;
 mod page;
 mod picture;
 mod view;

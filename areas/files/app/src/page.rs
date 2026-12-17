@@ -580,9 +580,22 @@ impl FilesPage {
     pub fn new(host: Host, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let kept: store::Kept = host.setting(cx).unwrap_or_default();
         let (said, heard) = async_channel::unbounded::<String>();
+        let owner = window.window_handle();
         cx.spawn(async move |this, cx| {
             while let Ok(message) = heard.recv().await {
-                if this.update(cx, |p, cx| p.hear(&message, cx)).is_err() {
+                if this.upgrade().is_none()
+                    || owner
+                        .update(cx, |_, w, cx| {
+                            let _ = this.update(cx, |p, cx| {
+                                if let Some((action, at)) = p.video_gesture(&message) {
+                                    p.media_action(action, Some(at), w, cx);
+                                } else {
+                                    p.hear(&message, cx);
+                                }
+                            });
+                        })
+                        .is_err()
+                {
                     return;
                 }
             }
@@ -2862,7 +2875,12 @@ impl FilesPage {
     }
 
     /// A file's or folder's rows; its Rename edits the name `rename_in`.
-    fn menu_rows(&self, path: String, folder: bool, rename_in: Option<RenameIn>) -> Vec<MenuRow> {
+    pub(crate) fn menu_rows(
+        &self,
+        path: String,
+        folder: bool,
+        rename_in: Option<RenameIn>,
+    ) -> Vec<MenuRow> {
         let me = self.me.clone();
         let node = self.node();
         let root = self.tree.roots.iter().any(|r| r.path == path);

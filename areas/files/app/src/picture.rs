@@ -245,7 +245,12 @@ impl FilesPage {
 
     /// The picture at the level: centred while it fits, scrolling inside
     /// the room when a percentage makes it bigger.
-    pub(super) fn picture(&self, image: &Arc<RenderImage>, natural: Px, cx: &App) -> AnyElement {
+    pub(super) fn picture(
+        &self,
+        image: &Arc<RenderImage>,
+        natural: Px,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let room = self.room.clone();
         // An id keeps the picture's own state between draws, which is where
         // a moving picture keeps its frame: without one a GIF shows its first.
@@ -271,7 +276,7 @@ impl FilesPage {
                 pane::scroll_both("picture")
                     .absolute()
                     .inset_0()
-                    .child(stage.flex_none().child(picture)),
+                    .child(stage.flex_none().child(self.picture_gestures(picture, cx))),
             )
             .into_any_element()
     }

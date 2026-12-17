@@ -12,7 +12,6 @@ use crate::store::{format, paths, tree::Row};
 use ahjo_app_kit::drag::NodeFile;
 use ahjo_app_kit::popup::{OpensPopup, Spot};
 use ahjo_app_kit::theme::{Theme, size, theme};
-use ahjo_app_kit::web_view::WebViewSetup;
 use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::pane;
 use ahjo_core::NodeId;
@@ -1439,7 +1438,7 @@ impl FilesPage {
     /// model, playing or shown (ADR 0006): inside the window where the system has a web view the
     /// app can lay there; a page else in the system's browser, opened when
     /// the file was.
-    fn live_page(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn live_page(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(opened) = &self.opened else {
             return div().into_any_element();
         };
@@ -1523,18 +1522,10 @@ impl FilesPage {
         div()
             .size_full()
             .debug_selector(|| "files-live-page".into())
-            .child(self.web.element(url, move || {
-                WebViewSetup {
-                    data_dir: std::env::var_os("LOCALAPPDATA")
-                        .map(|d| std::path::PathBuf::from(d).join("Ahjo").join("files-web")),
-                    scheme: Some(live.scheme()),
-                    on_message: Some(Box::new(move |message| {
-                        let _ = said.try_send(message);
-                    })),
-                    focus: Some(focus),
-                    ..WebViewSetup::default()
-                }
-            }))
+            .child(
+                self.web
+                    .element(url, move || crate::media::setup(live, focus, said)),
+            )
             .into_any_element()
     }
 
