@@ -365,6 +365,7 @@ pub struct Popup {
     pub dismiss: Option<Run>,
     may_close: Option<MayClose>,
     leave: Option<Rc<RefCell<Option<gpui::Task<()>>>>>,
+    origin_click: Option<Run>,
 }
 
 impl Popup {
@@ -388,12 +389,22 @@ impl Popup {
             dismiss: None,
             may_close: None,
             leave: None,
+            origin_click: None,
         }
     }
 
     /// Also dismiss when the pointer leaves both the popup and its opener.
     pub fn until_leave(mut self) -> Self {
         self.leave = Some(Rc::default());
+        self
+    }
+
+    /// For a popup the pointer opened ([`Popup::until_leave`]): a press on
+    /// the thing it came from closes it and runs `run`, so the thing's own
+    /// press still acts while its popup covers it (a square that shows its
+    /// hour when pointed at opens it minute by minute when pressed).
+    pub fn on_origin_click(mut self, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.origin_click = Some(Rc::new(run));
         self
     }
 

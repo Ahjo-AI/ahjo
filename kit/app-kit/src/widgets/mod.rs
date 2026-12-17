@@ -1,5 +1,6 @@
 pub mod boundary;
 pub mod calendar;
+pub mod chart;
 pub mod code;
 pub mod cursor;
 pub mod drag;

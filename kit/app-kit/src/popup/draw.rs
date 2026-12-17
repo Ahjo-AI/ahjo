@@ -70,9 +70,15 @@ pub(crate) fn draw(
                 .leave
                 .as_ref()
                 .and_then(|_| open.popup.spot.outlined());
+            let origin_click = (button == MouseButton::Left)
+                .then(|| open.popup.origin_click.clone())
+                .flatten();
             cover = cover.on_mouse_down(button, move |event, window, cx| {
                 if !opener.is_some_and(|bounds| bounds.contains(&event.position)) {
                     ask(window, cx);
+                } else if let Some(run) = &origin_click {
+                    ask(window, cx);
+                    run(window, cx);
                 }
             });
         }

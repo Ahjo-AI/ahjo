@@ -59,6 +59,7 @@ const DRACULA: Palette = Palette {
     ],
     syntax: [0x8390b7, 0xf1fa8c, 0xbd93f9, 0xff79c6],
     identity: [0x8359c0, 0x337887, 0xb54585, 0x307e43],
+    series: [0xd1834b, 0xaa80e4, 0xec5f9a, 0x20a8ce, 0x686e81],
 };
 
 /// Nord, by Sven Greb (MIT), from nordtheme.com's palette and its official
@@ -90,6 +91,7 @@ const NORD: Palette = Palette {
     ],
     syntax: [0x9ba5b8, 0xa3be8c, 0xbc9ab5, 0x8aa8c5],
     identity: [0x476c91, 0x337082, 0x885b80, 0x806530],
+    series: [0xd57f57, 0x409df0, 0xc47bb8, 0x00a3e9, 0x677081],
 };
 
 /// Gruvbox Dark, medium contrast, by Pavel Pertsev (MIT/X11), from
@@ -121,6 +123,7 @@ const GRUVBOX_DARK: Palette = Palette {
     ],
     syntax: [0xa39689, 0xb8bb26, 0xd3869b, 0xfc6755],
     identity: [0x346567, 0x426644, 0x8d4667, 0x735a2b],
+    series: [0xd25f1f, 0x00a3c4, 0xb66087, 0x5fa563, 0x897a6b],
 };
 
 /// Solarized Dark, by Ethan Schoonover (MIT), from its README and
@@ -152,6 +155,7 @@ const SOLARIZED_DARK: Palette = Palette {
     ],
     syntax: [0x7d969d, 0x2aa299, 0x2aa299, 0x889c00],
     identity: [0x366a8e, 0x2a6f6a, 0xa84072, 0x76642d],
+    series: [0xc85d16, 0x288dd4, 0xbc4e7d, 0x1fb097, 0x4d646b],
 };
 
 /// Solarized Light, by Ethan Schoonover (MIT): Solarized Dark with its
@@ -183,6 +187,7 @@ const SOLARIZED_LIGHT: Palette = Palette {
     ],
     syntax: [0x617070, 0x207973, 0x207973, 0x657400],
     identity: [0x6da2c8, 0x41aca4, 0xd185aa, 0xb59a45],
+    series: [0xcb601b, 0x2489d0, 0xb60e6a, 0x159a74, 0x728a92],
 };
 
 /// Catppuccin Mocha, by Catppuccin (MIT), from its palette.json, style
@@ -213,6 +218,7 @@ const CATPPUCCIN_MOCHA: Palette = Palette {
     ],
     syntax: [0x9399b2, 0xa6e3a1, 0xfab387, 0xcba6f7],
     identity: [0x375a92, 0x26645a, 0x923779, 0x6d5829],
+    series: [0xd87a6d, 0x6c98e2, 0xac629b, 0x0ab09f, 0x595b6e],
 };
 
 /// Tokyo Night (night), by enkia (MIT), with the values of folke's
@@ -243,6 +249,7 @@ const TOKYO_NIGHT: Palette = Palette {
     ],
     syntax: [0x7981ab, 0x9ece6a, 0xff9e64, 0x9d7cd8],
     identity: [0x36528e, 0x2b5873, 0x633ea5, 0x694f28],
+    series: [0xd77c63, 0x6e96ea, 0x8654cd, 0x3fa3d8, 0x4a4f60],
 };
 
 /// One Dark, by GitHub's Atom team (MIT), from one-dark-syntax and
@@ -273,6 +280,7 @@ const ONE_DARK: Palette = Palette {
     ],
     syntax: [0x8c93a0, 0x98c379, 0xd19a66, 0xc678dd],
     identity: [0x244560, 0x1d484e, 0x100712, 0x120e07],
+    series: [0xd67e5b, 0x349fee, 0xa85bbe, 0x08aac8, 0x535a68],
 };
 
 /// Monokai, the classic, by Wimer Hazenberg (monokai.nl, 2006): its colours
@@ -304,6 +312,7 @@ const MONOKAI: Palette = Palette {
     ],
     syntax: [0x928e78, 0xe6db74, 0xae81ff, 0xfa4989],
     identity: [0x536abe, 0x347883, 0x7f5ac1, 0x70712b],
+    series: [0xc06d43, 0x7d93e2, 0x8455ce, 0x18a9cb, 0x666666],
 };
 
 /// GitHub Light (Default), by GitHub's Primer team (MIT), from
@@ -335,4 +344,5 @@ const GITHUB_LIGHT: Palette = Palette {
     ],
     syntax: [0x6b737d, 0x0a3069, 0x0550ae, 0xcf222e],
     identity: [0x6490c4, 0x3d9aa1, 0x9a7ece, 0xb18443],
+    series: [0x932d1c, 0x1858ad, 0x8452e1, 0x0588b8, 0x858f99],
 };

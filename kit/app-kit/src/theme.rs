@@ -4,7 +4,8 @@
 //!
 //! A colour carries one meaning, the same on every page: `accent` is what
 //! acts and what has focus; `running`, `done`, `needs` (waits for the
-//! user) and `error` (failed) are states; `chart` draws data. A
+//! user) and `error` (failed) are states; `chart` draws data, and
+//! `series` data of several kinds. A
 //! relay's wires have their own: `wire` carries work, `pass` and `fail`
 //! leave a gate. No colour stands for two of them. The user picks the theme
 //! ([`Direction`], the `theme` setting); every direction fills every token.
@@ -413,6 +414,12 @@ pub struct Theme {
     pub needs: Hsla,
     /// Data drawn: a chart's line and fill.
     pub chart: Hsla,
+    /// Data told apart by kind, as a stacked chart's layers: four hues in
+    /// a fixed order, then a grey for what is context (the rest, the
+    /// system). Neighbours stay apart to the colour-blind and stand 3:1 on
+    /// the surface; the grey stands 2:1. Text beside them stays in text
+    /// colours: the mark carries which, the words say what.
+    pub series: [Hsla; 5],
     /// A relay's wire that carries work from one card to the next, and
     /// its ports.
     pub wire: Hsla,
@@ -526,6 +533,9 @@ struct Palette {
     /// Comment, string, number, keyword.
     syntax: [u32; 4],
     identity: [u32; 4],
+    /// Data told apart by kind, in the order drawn: four hues, then the
+    /// grey of what is context. See [`Theme::series`].
+    series: [u32; 5],
 }
 
 const NIGHT: Palette = Palette {
@@ -553,6 +563,7 @@ const NIGHT: Palette = Palette {
     ],
     syntax: [0x7b889f, 0x5fd3a0, 0xffbf5a, 0xc49bff],
     identity: [0x3f5f8a, 0x2f6b6b, 0x5b4f8a, 0x6a5a3a],
+    series: [0xdf784d, 0x539de4, 0x955fd8, 0x00b0a2, 0x596273],
 };
 
 const SAGA: Palette = Palette {
@@ -580,6 +591,7 @@ const SAGA: Palette = Palette {
     ],
     syntax: [0x998363, 0x9cbf6a, 0xe0a94a, 0xc7849e],
     identity: [0x7a5230, 0x4f6a3a, 0x7a3f36, 0x3f5a6a],
+    series: [0xdd7a45, 0x559ede, 0xb0597e, 0x02b0a1, 0x6a5e4d],
 };
 
 const SIGNAL: Palette = Palette {
@@ -607,6 +619,7 @@ const SIGNAL: Palette = Palette {
     ],
     syntax: [0x88847b, 0x9ee34a, 0xffd000, 0xff4fa0],
     identity: [0x4a4a4a, 0x6b5a1e, 0x1e5a6b, 0x6b1e45],
+    series: [0xd97f1b, 0x4290fe, 0xfa4a9c, 0x1ba5df, 0x5a5751],
 };
 
 macro_rules! art {
@@ -750,6 +763,7 @@ impl Theme {
             done: rgb(p.done),
             needs: rgb(p.needs),
             chart: rgb(p.chart),
+            series: p.series.map(rgb),
             wire: rgb(p.wire),
             pass: rgb(p.done),
             fail: rgb(p.error),
@@ -983,6 +997,66 @@ mod tests {
         assert!(low.is_empty(), "under WCAG AA:\n{}", low.join("\n"));
     }
 
+    /// OKLab, the space the data-viz palette check measures in.
+    fn oklab(c: Hsla) -> [f32; 3] {
+        let c = Rgba::from(c);
+        let lin = |v: f32| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let (r, g, b) = (lin(c.r), lin(c.g), lin(c.b));
+        let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+        let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+        let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+        [
+            0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+            1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+            0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+        ]
+    }
+
+    /// A chart's layers: each hue a mark on the surface, each told from
+    /// its neighbour, the grey seen.
+    /// The palettes were fitted with the data-viz validator (lightness
+    /// band, chroma, colour-blind separation, contrast); this holds what
+    /// a hand edit could break.
+    #[test]
+    fn every_direction_tells_a_charts_layers_apart() {
+        let mut bad = vec![];
+        for d in Direction::ALL {
+            let t = Theme::new(d);
+            let [hues @ .., grey] = t.series;
+            for (i, c) in hues.iter().enumerate() {
+                if contrast(*c, t.surface) < 3. {
+                    bad.push(format!("{}: series {i} under 3:1", d.label()));
+                }
+                if let Some(next) = hues.get(i + 1) {
+                    let (a, b) = (oklab(*c), oklab(*next));
+                    let de = 100.
+                        * a.iter()
+                            .zip(b)
+                            .map(|(x, y)| (x - y).powi(2))
+                            .sum::<f32>()
+                            .sqrt();
+                    if de < 15. {
+                        bad.push(format!(
+                            "{}: series {i} and {} are {de:.1} apart",
+                            d.label(),
+                            i + 1
+                        ));
+                    }
+                }
+            }
+            if contrast(grey, t.surface) < 2. {
+                bad.push(format!("{}: the series grey is not seen", d.label()));
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
     #[test]
     fn every_direction_fills_every_token() {
         for d in Direction::ALL {
@@ -993,6 +1067,7 @@ mod tests {
                 t.cursor,
             ];
             assert!(colours.iter().all(|c| c.a == 1.), "{}", d.label());
+            assert!(t.series.iter().all(|c| c.a == 1.), "{}", d.label());
             assert!(t.selection.a > 0., "{}", d.label());
             assert_eq!(t.identity.len(), 4, "{}", d.label());
             assert_eq!(rgb(t.term_bg_rgb), t.term_bg, "{}", d.label());
