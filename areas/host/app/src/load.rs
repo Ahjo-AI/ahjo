@@ -290,6 +290,9 @@ impl HostPage {
         if let Some(why) = &shown.restarts_unread {
             out = out.child(pane::meta(t, format!("Restarts not read: {why}"), None));
         }
+        if let Some(why) = &shown.heavy_unnamed {
+            out = out.child(pane::meta(t, why.clone(), None));
+        }
         out.child(grids)
     }
 

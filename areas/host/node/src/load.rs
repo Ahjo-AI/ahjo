@@ -25,6 +25,8 @@ pub struct Load {
     pub journalctl: Option<PathBuf>,
     /// The meter's hour so far.
     pub hour: Option<Hour>,
+    /// The list of private workspaces, as the meter has it.
+    pub private: hours::PrivateList,
 }
 
 impl Load {
@@ -66,13 +68,19 @@ impl Load {
             .as_ref()
             .and_then(|h| h.lock().ok().and_then(|h| h.clone()));
         let by_minute = args.hour;
+        let private = self.private.clone();
+        let heavy_unnamed = hours::Privacy::read(&private).unread().map(|why| {
+            format!(
+                "No heavy job is named by its project: the private list could not be read ({why})"
+            )
+        });
         let read = tokio::task::spawn_blocking(move || -> io::Result<_> {
             let (mut hours, recorded_from) = read_hours(&records, from)?;
             hours.retain(|h| h.hour < until);
             let minutes = match by_minute {
                 Some(hour) => {
                     let (worked, minutes) =
-                        hours::work_out(&records, hour, hour + hours::HOUR_MS, true)?;
+                        hours::work_out(&records, &private, hour, hour + hours::HOUR_MS, true)?;
                     if !hours.iter().any(|h| h.hour == hour) {
                         hours.extend(worked.into_iter().filter(|h| h.minutes > 0));
                     }
@@ -111,6 +119,7 @@ impl Load {
             recorded_from,
             restarts,
             restarts_unread,
+            heavy_unnamed,
             minutes,
         })
     }
@@ -131,15 +140,20 @@ fn read_hours(dir: &Path, from: u64) -> io::Result<(Vec<HourLoad>, Option<u64>)>
     let lines = loop {
         let start = length.saturating_sub(piece);
         file.seek(SeekFrom::Start(start))?;
-        let mut text = String::new();
-        file.read_to_string(&mut text)?;
-        let mut lines: Vec<&str> = text.lines().collect();
-        if start > 0 && !lines.is_empty() {
-            // Cut in the middle.
-            lines.remove(0);
-        }
-        let parsed: Vec<HourLoad> = lines
-            .iter()
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        // A piece that starts within a line, maybe within a character,
+        // starts after that line.
+        let whole = match start {
+            0 => &bytes[..],
+            _ => bytes
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(&[][..], |at| &bytes[at + 1..]),
+        };
+        let text = String::from_utf8_lossy(whole);
+        let parsed: Vec<HourLoad> = text
+            .lines()
             .filter_map(|line| serde_json::from_str::<HourLoad>(line).ok())
             .filter(|h| h.v == HOURS_VERSION)
             .collect();
@@ -162,9 +176,9 @@ fn read_hours(dir: &Path, from: u64) -> io::Result<(Vec<HourLoad>, Option<u64>)>
 fn first_measured(path: &Path) -> io::Result<Option<u64>> {
     use std::io::BufRead;
     let file = std::fs::File::open(path)?;
-    for line in io::BufReader::new(file).lines() {
-        let Ok(line) = line else { break };
-        if let Ok(hour) = serde_json::from_str::<HourLoad>(&line)
+    for line in io::BufReader::new(file).split(b'\n') {
+        let line = line?;
+        if let Ok(hour) = serde_json::from_slice::<HourLoad>(&line)
             && hour.minutes > 0
         {
             return Ok(Some(hour.hour));

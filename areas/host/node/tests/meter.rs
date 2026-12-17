@@ -64,6 +64,7 @@ echo "{\"MESSAGE_ID\":\"ae8f7b866b0347b9af31fe1c80b127c0\",\"USER_UNIT\":\"$unit
             proc: "/proc".into(),
             uid: 1000,
             journalctl: Some(journalctl),
+            private: ahjo_host::meter::hours::PrivateList::default(),
             powershell: None,
             sources: Sources {
                 heavy_state: state,

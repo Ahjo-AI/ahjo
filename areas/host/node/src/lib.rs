@@ -19,8 +19,9 @@
 //! - `boot_check`: the boot check's report the software reading shows,
 //!   `/srv/data/landmass-host/boot-check.txt` if not named.
 //! - `private_workspaces`: the shared list of private workspaces, whose
-//!   units' logs are never read, Context Citadel's if not named (as the
-//!   terminals area's key of the same name).
+//!   units' logs are never read and whose heavy jobs the load never names
+//!   by folder, Context Citadel's if not named (as the terminals area's
+//!   key of the same name).
 mod commands;
 pub mod host;
 #[cfg(target_os = "linux")]
@@ -105,12 +106,21 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
         eprintln!("ahjo: {words}");
         setup.events.record("host", true, words);
     }
+    let private_list = section.private_workspaces.as_ref().map_or_else(
+        || PathBuf::from(host::processes::private::SHARED_LIST),
+        |p| setup.config.path(p),
+    );
+    #[cfg(target_os = "linux")]
+    let private = meter::hours::PrivateList {
+        list: private_list.clone(),
+        home: setup.home.clone(),
+    };
     #[cfg(target_os = "linux")]
     let meter = section.records.as_ref().map(|records| {
-        meter::Meter::start(
-            meter::Settings::of_this_machine(setup.config.path(records), setup.node.id.to_string()),
-            setup.events.clone(),
-        )
+        let mut settings =
+            meter::Settings::of_this_machine(setup.config.path(records), setup.node.id.to_string());
+        settings.private = private.clone();
+        meter::Meter::start(settings, setup.events.clone())
     });
     #[cfg(not(target_os = "linux"))]
     if section.records.is_some() {
@@ -125,6 +135,7 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
         records: section.records.as_ref().map(|r| setup.config.path(r)),
         journalctl: meter::journalctl(),
         hour: meter.as_ref().map(meter::Meter::hour),
+        private,
     });
     #[cfg(not(target_os = "linux"))]
     let readings = None;
@@ -138,13 +149,8 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
         #[cfg(target_os = "linux")]
         _meter: meter,
         processes: Arc::new(
-            host::processes::Processes::new(processes_setup, setup.events.clone()).with_private(
-                section.private_workspaces.as_ref().map_or_else(
-                    || PathBuf::from(host::processes::private::SHARED_LIST),
-                    |p| setup.config.path(p),
-                ),
-                setup.home.clone(),
-            ),
+            host::processes::Processes::new(processes_setup, setup.events.clone())
+                .with_private(private_list, setup.home.clone()),
         ),
         #[cfg(unix)]
         software: Arc::new(software::Software::new(

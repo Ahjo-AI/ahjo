@@ -327,6 +327,7 @@ fn load(node: String, hour: Option<u64>) -> LoadShown {
         recorded_from: Some(current - 35 * HOUR),
         restarts: vec![current - 2 * HOUR + 60_000],
         restarts_unread: None,
+        heavy_unnamed: None,
         minutes,
     }
 }

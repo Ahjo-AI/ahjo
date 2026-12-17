@@ -233,6 +233,12 @@ pub struct LoadShown {
     pub restarts: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restarts_unread: Option<String>,
+    /// Why no heavy job is named by its project folder: the list of
+    /// private workspaces could not be read, so each is told only as a
+    /// heavy job. While it reads, a job under a private workspace is told
+    /// as one and the others by their folder's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heavy_unnamed: Option<String>,
     /// With `--hour`: its minutes, oldest first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minutes: Option<Vec<crate::record::MinuteLoad>>,

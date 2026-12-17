@@ -83,6 +83,9 @@ pub struct Settings {
     /// This node's user: only its journal is readable.
     pub uid: u32,
     pub journalctl: Option<PathBuf>,
+    /// The list of private workspaces: a heavy job under one is never
+    /// named by its folder.
+    pub private: hours::PrivateList,
     pub powershell: Option<PathBuf>,
     pub sources: Sources,
     pub job_every: Duration,
@@ -108,6 +111,7 @@ impl Settings {
             proc: "/proc".into(),
             uid: unsafe { libc::getuid() },
             journalctl: journalctl(),
+            private: hours::PrivateList::default(),
             powershell: found(POWERSHELL),
             sources: Sources::of_this_machine(),
             job_every: JOB_EVERY,
@@ -237,14 +241,15 @@ async fn run(
     hour: Hour,
 ) -> Result<(), String> {
     let store = open(&settings.records, events).await?;
-    let sorting = hours::Sorting::read(&settings.records).unwrap_or_else(|error| {
-        events.record(
-            "host",
-            true,
-            format!("Host's meter could not read who its groups belong to: {error}"),
-        );
-        hours::Sorting::default()
-    });
+    let sorting =
+        hours::Sorting::read(&settings.records, &settings.private).unwrap_or_else(|error| {
+            events.record(
+                "host",
+                true,
+                format!("Host's meter could not read who its groups belong to: {error}"),
+            );
+            hours::Sorting::default().private(&settings.private)
+        });
     let boot_id = std::fs::read_to_string(settings.proc.join("sys/kernel/random/boot_id"))
         .map(|id| id.trim().to_owned())
         .map_err(|error| format!("the boot id: {error}"))?;
@@ -472,12 +477,14 @@ impl State {
         }
         self.compress(now);
         let (dir, done) = (self.store.dir().to_owned(), self.done.clone());
+        let private = self.settings.private.clone();
         let before = hours::hour_of(now);
         tokio::spawn(async move {
-            let filled = tokio::task::spawn_blocking(move || hours::missing(&dir, before))
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|r| r.map_err(|error| error.to_string()));
+            let filled =
+                tokio::task::spawn_blocking(move || hours::missing(&dir, &private, before))
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|r| r.map_err(|error| error.to_string()));
             let _ = done.send(Done::Hours(filled, true)).await;
         });
         Ok(())
@@ -493,9 +500,10 @@ impl State {
         }
         // Begun before this meter: its whole hour is in the day files.
         let (dir, done, hour) = (self.store.dir().to_owned(), self.done.clone(), ended.hour);
+        let private = self.settings.private.clone();
         tokio::spawn(async move {
             let worked = tokio::task::spawn_blocking(move || {
-                hours::work_out(&dir, hour, hour + hours::HOUR_MS, false)
+                hours::work_out(&dir, &private, hour, hour + hours::HOUR_MS, false)
             })
             .await
             .map_err(|error| error.to_string())

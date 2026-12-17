@@ -357,6 +357,7 @@ mod tests {
             recorded_from: None,
             restarts,
             restarts_unread: None,
+            heavy_unnamed: None,
             minutes: None,
         }
     }

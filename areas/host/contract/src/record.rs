@@ -49,7 +49,10 @@ pub const RECORD_VERSION: u32 = 1;
 /// The version of `hours.jsonl`'s lines ([`HourLoad`]). It changes when a
 /// field or how an hour is worked out changes; lines at another version
 /// are worked out again from the records.
-pub const HOURS_VERSION: u32 = 1;
+///
+/// 2: a heavy job under a private workspace is told as one, never by
+/// its folder's name.
+pub const HOURS_VERSION: u32 = 2;
 
 /// A value as read, or why it could not be read. Nothing unmeasured is
 /// written as zero.
