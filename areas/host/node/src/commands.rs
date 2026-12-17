@@ -7,10 +7,10 @@ use ahjo_core::{Error, TypedCommand};
 use ahjo_host_contract::{
     BAD_REQUEST, NOT_FOUND, Outcome, Process, ProcessKind, SERVICE_FAILED, SERVICE_UNCONFIRMED,
     commands::{
-        HostShow, LoadShow, ProcessActed, ProcessList, ProcessRestart, ProcessShow,
-        ProcessShown, ProcessStart, ProcessStop, ProcessesListed, ServiceActed, ServiceList,
-        ServiceLogged, ServiceRead, ServiceRestart, ServiceShow, ServiceShown, ServiceStart,
-        ServiceStop, ServicesListed, TimerList, TimersListed,
+        HostShow, LoadShow, ProcessActed, ProcessList, ProcessRestart, ProcessShow, ProcessShown,
+        ProcessStart, ProcessStop, ProcessesListed, ServiceActed, ServiceList, ServiceLogged,
+        ServiceRead, ServiceRestart, ServiceShow, ServiceShown, ServiceStart, ServiceStop,
+        ServicesListed, TimerList, TimersListed,
     },
 };
 use ahjo_node_kit::{Command, Effect, events::Log};
@@ -175,7 +175,7 @@ pub(crate) fn commands(
         command(&ctx, Effect::Reads, |ctx, args: LoadShow| async move {
             #[cfg(target_os = "linux")]
             {
-                let now = host::services::systemd::now_ms();
+                let now = host::units::now_ms();
                 ctx.load.clone().show(args, ctx.node.clone(), now).await
             }
             #[cfg(not(target_os = "linux"))]

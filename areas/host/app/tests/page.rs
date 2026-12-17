@@ -64,8 +64,6 @@ fn readings_and_processes_render_node_data(cx: &mut TestAppContext) {
     });
     assert!(cx.debug_bounds("processes-card-Owner not known").is_some());
     click(cx, "tab-host");
-    until(cx, "a host reading", |cx| {
-        cx.debug_bounds("host-chart").is_some()
-    });
+    until(cx, "a host reading", |cx| cx.debug_bounds("load").is_some());
     let _ = std::fs::remove_dir_all(dir);
 }

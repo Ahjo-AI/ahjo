@@ -14,8 +14,10 @@ use ahjo_host_contract::{
     self as wire, Facts, Gpu, Heavy, Outcome, Point, Process, ProcessKind, ProcessManager,
     ProcessState, Reading, ReadingFrame, State, Usage,
     commands::{
-        ProcessActed, ProcessList, ProcessRestart, ProcessStart, ProcessStop, ProcessesListed,
+        LoadShow, LoadShown, ProcessActed, ProcessList, ProcessRestart, ProcessStart, ProcessStop,
+        ProcessesListed,
     },
+    record::{HOURS_VERSION, HourLoad, LoadGroup, LoadUse, MinuteLoad},
 };
 use ahjo_node_kit::{Area, BoxFuture, Built, Channel, Client, Command, Effect, Listing, Setup};
 use ahjo_testkit::node::Node;
@@ -31,6 +33,8 @@ struct Control {
     restarts: AtomicUsize,
     /// Each action asked, as `verb id`, in order.
     acted: Mutex<Vec<String>>,
+    /// The hours asked for minute by minute.
+    opened: Mutex<Vec<u64>>,
     // One app socket: the test owns the sender and its channel takes the receiver.
     sender: Mutex<Option<UnboundedSender<Vec<u8>>>>,
     receiver: Mutex<Option<UnboundedReceiver<Vec<u8>>>>,
@@ -40,6 +44,7 @@ const FAKE: Listing = Listing {
     name: "host",
     kinds: &[wire::HOST..=wire::HOST_EVENT],
     commands: &[
+        "load_show",
         "process_list",
         "process_start",
         "process_stop",
@@ -145,7 +150,16 @@ impl Area for FakeArea {
         let start = acting("start", self.0.clone(), self.1.clone());
         let stop = acting("stop", self.0.clone(), self.1.clone());
         let restart = acting("restart", self.0.clone(), self.1.clone());
+        let load_node = self.1.clone();
+        let opened = self.0.clone();
         vec![
+            Command::for_request::<LoadShow, _, _>(Effect::Reads, move |args| {
+                let node = load_node.clone();
+                if let Some(hour) = args.hour {
+                    opened.opened.lock().unwrap().push(hour);
+                }
+                async move { Ok(load(node, args.hour)) }
+            }),
             Command::for_request::<ProcessList, _, _>(Effect::Reads, move |_| {
                 let reading = reading.clone();
                 let node = list_node.clone();
@@ -240,6 +254,82 @@ fn sample(cpu: f32) -> ReadingFrame {
         reading,
     }
 }
+const HOUR: u64 = 3_600_000;
+/// A day and a half of hours to now, the agents' harnesses busy in each,
+/// processes killed for memory in this hour; and an hour asked for
+/// minute by minute.
+fn load(node: String, hour: Option<u64>) -> LoadShown {
+    let current = now() / HOUR * HOUR;
+    let hours = (0..36)
+        .rev()
+        .map(|back| {
+            let at = current - back * HOUR;
+            HourLoad {
+                v: HOURS_VERSION,
+                hour: at,
+                minutes: 60,
+                processor_peak: Some(40.),
+                processor: Some(20.),
+                linux_peak: Some(16_000_000_000),
+                linux: Some(12_000_000_000),
+                linux_total: Some(31_000_000_000),
+                windows_peak: Some(50_000_000_000),
+                windows: Some(40_000_000_000),
+                windows_total: Some(62_000_000_000),
+                graphics_peak: Some(5.),
+                graphics: Some(1.),
+                waiting_peak: Some(2.),
+                oom_kills: if back == 0 { 148 } else { 0 },
+                uses: vec![
+                    LoadUse {
+                        group: LoadGroup::AgentHarnesses,
+                        name: "Claude Code".into(),
+                        processor: 12.,
+                        memory: 6_000_000_000,
+                    },
+                    LoadUse {
+                        group: LoadGroup::AgentHarnesses,
+                        name: "Codex".into(),
+                        processor: 4.,
+                        memory: 2_000_000_000,
+                    },
+                    LoadUse {
+                        group: LoadGroup::System,
+                        name: "system and file cache".into(),
+                        processor: 4.,
+                        memory: 4_000_000_000,
+                    },
+                ],
+            }
+        })
+        .collect();
+    let minutes = hour.map(|h| {
+        (0..60)
+            .map(|m| MinuteLoad {
+                t: h + m * 60_000,
+                processor: Some(20.),
+                linux: Some(12_000_000_000),
+                windows: None,
+                graphics: None,
+                waiting: None,
+                oom_kills: 0,
+                processor_by: [16., 0., 0., 0., 4.],
+                memory_by: [8_000_000_000, 0, 0, 0, 4_000_000_000],
+            })
+            .collect()
+    });
+    LoadShown {
+        node,
+        from: current - 35 * HOUR,
+        until: current + HOUR,
+        threads: 24,
+        hours,
+        recorded_from: Some(current - 35 * HOUR),
+        restarts: vec![current - 2 * HOUR + 60_000],
+        restarts_unread: None,
+        minutes,
+    }
+}
 fn frame(kind: u8, body: &impl serde::Serialize) -> Vec<u8> {
     let mut data = vec![kind];
     data.extend(serde_json::to_vec(body).unwrap());
@@ -310,11 +400,6 @@ fn host_journeys(cx: &mut TestAppContext) {
     // processes are the Processes page's, not the machine's verdict.
     let verdict = at(format!("host-verdict-{node}-1 to look at"));
     until(cx, "the verdict", |cx| shows(cx, verdict));
-    for figure in ["cpu-10%", "memory-50%"] {
-        let legend = at(format!("host-legend-{figure}"));
-        until(cx, figure, |cx| shows(cx, legend));
-    }
-    assert!(!shows(cx, "host-legend-gpu-0%"), "no GPU was read");
     let swapping = "host-trouble-Swapping 1.9 MiB/s: memory is short";
     until(cx, "swap churn", |cx| shows(cx, swapping));
     until(cx, "what is heavy", |cx| shows(cx, "host-heavy-rustc ×2"));
@@ -340,63 +425,67 @@ fn host_journeys(cx: &mut TestAppContext) {
             .unwrap()
     };
     send(frame(wire::HOST_READING, &gpu_sample));
-    until(cx, "the pushed reading", |cx| {
-        shows(cx, "host-legend-cpu-31%")
+    until(cx, "the pushed reading", |_| {
+        running.control.forwards.load(Ordering::SeqCst) == 1
     });
-    until(cx, "the GPU reading", |cx| shows(cx, "host-legend-gpu-35%"));
-    assert_eq!(running.control.forwards.load(Ordering::SeqCst), 1);
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(1200.)));
 
-    // Wide, each figure stands beside the chart; in a narrow window the
-    // figures stand above it and the chart takes the whole width.
-    let beside = |cx: &mut VisualTestContext| {
-        let legend = cx.debug_bounds("host-legend-cpu-31%");
-        let chart = cx.debug_bounds("host-chart");
-        legend.zip(chart).map(|(l, c)| l.right() <= c.left())
-    };
-    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(1000.)));
-    until(cx, "the figures beside the chart", |cx| {
-        beside(cx) == Some(true)
+    // The load: the last day as two graphs, who used it by group, and
+    // eight days of hours as squares.
+    until(cx, "the load", |cx| {
+        shows(cx, "chart-load-processor") && shows(cx, "chart-load-grid-processor")
     });
-    cx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(900.)));
-    until(cx, "the figures above the chart", |cx| {
-        let legend = cx.debug_bounds("host-legend-cpu-31%");
-        let chart = cx.debug_bounds("host-chart");
-        legend
-            .zip(chart)
-            .is_some_and(|(l, c)| l.bottom() <= c.top() && l.left() <= c.left())
-    });
-    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(1000.)));
-    until(cx, "the figures beside the chart again", |cx| {
-        beside(cx) == Some(true)
-    });
-
-    // The mouse over the figures reads one moment in all of them.
-    let chart = cx.debug_bounds("host-chart").expect("the figures");
-    let legend = cx.debug_bounds("host-legend-gpu-35%").expect("GPU legend");
-    assert!(
-        legend.size.width > gpui::px(210.),
-        "use available width for the device name"
-    );
-    let pointer = chart.center();
-    cx.simulate_mouse_move(pointer, None, Modifiers::none());
-    until(cx, "the moment under the mouse", |cx| {
-        shows(cx, "host-hover")
-    });
-    let hovered_chart = cx.debug_bounds("host-chart").expect("the figures");
-    assert_eq!(hovered_chart, chart, "hover does not move the time axis");
-    let label = cx.debug_bounds("host-hover").expect("the hovered time");
-    assert!(
-        (f32::from(label.center().x - pointer.x)).abs() < 2.0,
-        "the hovered time stays under the pointer"
-    );
+    for grid in ["linux", "windows", "graphics", "waiting"] {
+        assert!(shows(cx, at(format!("chart-load-grid-{grid}"))), "{grid}");
+    }
+    assert!(shows(cx, "chart-load-memory"));
+    // Pointing at a group shows its split by name.
+    let group = cx
+        .debug_bounds("legend-Agent harnesses")
+        .expect("the legend");
+    cx.simulate_mouse_move(group.center(), None, Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    until(cx, "the agents' split", |cx| shows(cx, "load-split"));
     cx.simulate_mouse_move(
-        gpui::point(gpui::px(10.), gpui::px(10.)),
+        gpui::point(gpui::px(5.), gpui::px(5.)),
         None,
         Modifiers::none(),
     );
-    until(cx, "live figures return after leaving the chart", |cx| {
-        !shows(cx, "host-hover") && shows(cx, "host-legend-cpu-31%")
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    until(cx, "the split put away", |cx| !shows(cx, "load-split"));
+    // Pointing at a graph reads that hour.
+    let graph = cx.debug_bounds("chart-load-processor").expect("the graph");
+    cx.simulate_mouse_move(graph.center(), None, Modifiers::none());
+    until(cx, "the hour under the pointer", |cx| {
+        shows(cx, "load-readout")
     });
+    // This hour's square, today's last row: pointing shows the hour,
+    // pressing opens it minute by minute.
+    let grid = cx
+        .debug_bounds("chart-load-grid-processor")
+        .expect("the squares");
+    let local = time::OffsetDateTime::now_local()
+        .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
+        .hour() as f32;
+    let cell_w = (f32::from(grid.size.width) - 52. - 23. * 2.) / 24.;
+    let square = gpui::point(
+        grid.left() + gpui::px(52. + local * (cell_w + 2.) + cell_w / 2.),
+        grid.top() + gpui::px(16. + 7. * 18. + 8.),
+    );
+    cx.simulate_mouse_move(square, None, Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    until(cx, "the hour's card", |cx| shows(cx, "load-hour"));
+    cx.simulate_click(square, Modifiers::none());
+    until(cx, "the hour minute by minute", |cx| {
+        shows(cx, "load-minutes") && shows(cx, "chart-load-minutes-processor")
+    });
+    let current = now() / HOUR * HOUR;
+    assert_eq!(*running.control.opened.lock().unwrap(), [current]);
+    cx.simulate_keystrokes("escape");
+    until(cx, "the hour put away", |cx| !shows(cx, "load-minutes"));
 
     // Processes: each owner's card, what failed first, and how many run
     // and failed in the head.

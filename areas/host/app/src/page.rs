@@ -1,7 +1,7 @@
 //! The Machine page: is this machine all right now. The list has each
 //! node's machine with its verdict and figures now; the detail has the
-//! chosen one (the verdict, every figure on one time axis, its disks,
-//! what is heavy). Readings come over the host channel while the page
+//! chosen one (the verdict, its load by the hour, its disks, what is
+//! heavy). Readings come over the host channel while the page
 //! shows. What runs on the machine is the Processes page's.
 
 use crate::host_store::Hosts;
@@ -16,14 +16,8 @@ pub struct HostPage {
     pub(crate) hosts: Hosts,
     /// The node whose machine the detail shows.
     chosen: Option<String>,
-    /// The moment under the mouse on the machine's figures.
-    pub(crate) hover: Option<u64>,
-    /// The machine's chart's width as last drawn, which says how many of
-    /// its time labels fit.
-    pub(crate) chart_w: Option<f32>,
-    /// The width the figures and their chart share, as last drawn, which
-    /// says whether the figures stand beside the chart or above it.
-    pub(crate) figures_w: std::rc::Rc<std::cell::Cell<Option<f32>>>,
+    /// Each node's load, as `load_show` last answered.
+    pub(crate) load: crate::load_store::Loads,
     pub(crate) shown: bool,
     pub(crate) sessions: Option<Entity<SessionList>>,
     pub(crate) focus: FocusHandle,
@@ -47,10 +41,8 @@ impl HostPage {
         Self {
             host,
             hosts: Hosts::default(),
+            load: Default::default(),
             chosen: None,
-            hover: None,
-            chart_w: None,
-            figures_w: Default::default(),
             shown: false,
             sessions,
             focus: cx.focus_handle(),
@@ -71,7 +63,6 @@ impl HostPage {
 
     pub(crate) fn choose(&mut self, node: String, cx: &mut Context<Self>) {
         if self.chosen.as_ref() != Some(&node) {
-            self.hover = None;
             self.chosen = Some(node);
         }
         cx.notify();
@@ -115,8 +106,13 @@ impl Page for HostPage {
         Some(self.focus.clone())
     }
 
-    fn shown(&mut self, shown: bool, _: &mut Window, _: &mut Context<Self>) {
+    fn shown(&mut self, shown: bool, _: &mut Window, cx: &mut Context<Self>) {
         self.shown = shown;
+        if shown {
+            for node in self.host.nodes(cx) {
+                self.read_load(node.id.as_str(), cx);
+            }
+        }
     }
 
     fn frame(
@@ -141,6 +137,8 @@ impl Page for HostPage {
             self.host.report(status, cx);
         }
         if self.shown {
+            // The load is asked again once it has stood a while.
+            self.read_load(node.as_str(), cx);
             cx.notify();
         }
     }

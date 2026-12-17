@@ -191,12 +191,6 @@ impl Figure {
         }
     }
 
-    /// Whether it fills up (and is drawn against the whole) rather than
-    /// being busy.
-    pub fn fills(self) -> bool {
-        !matches!(self, Figure::Cpu | Figure::Gpu)
-    }
-
     /// What it fills, in bytes, as the reading has it now.
     pub fn whole(self, r: &Reading) -> Option<Usage> {
         match self {
@@ -245,57 +239,6 @@ pub fn line(minutes: &[Point], figure: Figure, start: u64) -> Vec<(u64, f32)> {
         .filter(|p| p.at >= start)
         .filter_map(|p| Some((p.at, figure.of(p)?)))
         .collect()
-}
-
-/// The line as runs: a missing minute breaks it, since nothing was read
-/// there (the node was down).
-pub fn runs(points: &[(u64, f32)]) -> Vec<Vec<(u64, f32)>> {
-    let mut out: Vec<Vec<(u64, f32)>> = vec![];
-    for &(at, v) in points {
-        match out.last_mut() {
-            Some(run)
-                if run
-                    .last()
-                    .is_some_and(|(l, _)| at.abs_diff(*l) <= 2 * MINUTE) =>
-            {
-                run.push((at, v))
-            }
-            _ => out.push(vec![(at, v)]),
-        }
-    }
-    out
-}
-
-/// The highest point of `points` and when.
-pub fn peak(points: &[(u64, f32)]) -> Option<(u64, f32)> {
-    points
-        .iter()
-        .copied()
-        .fold(None, |best, (at, v)| match best {
-            Some((_, b)) if b >= v => best,
-            _ => Some((at, v)),
-        })
-}
-
-/// The mean of `points`.
-pub fn average(points: &[(u64, f32)]) -> Option<f32> {
-    (!points.is_empty()).then(|| points.iter().map(|(_, v)| v).sum::<f32>() / points.len() as f32)
-}
-
-/// A share of a whole, in bytes.
-pub fn share_of(percent: f32, whole: Usage) -> u64 {
-    (percent.clamp(0., 100.) as f64 / 100. * whole.total as f64) as u64
-}
-
-/// A chart's top: the whole for what fills up; for what is busy, its peak
-/// and a quarter to the next 5%, between 5 and 100, so a quiet day still
-/// shows its shape.
-pub fn ceiling(figure: Figure, points: &[(u64, f32)]) -> f32 {
-    if figure.fills() {
-        return 100.;
-    }
-    let peak = points.iter().fold(0f32, |m, (_, v)| m.max(*v));
-    ((peak * 1.25 / 5.).ceil() * 5.).clamp(5., 100.)
 }
 
 /// When a figure needs the user: memory nearly full, a disk nearly
@@ -613,46 +556,6 @@ pub fn change(grew: i64, total: u64) -> String {
     format!("{sign}{}", bytes(grew.unsigned_abs()))
 }
 
-/// Steps the time axis may take, in minutes: the smallest that leaves at
-/// most six ticks.
-const STEPS: [u64; 8] = [10, 15, 30, 60, 120, 180, 240, 360];
-
-/// The time axis's ticks between `start` and `end` (Unix ms), on whole
-/// steps of the local clock `offset` seconds from UTC, none so near `end`
-/// that it would crowd the now edge.
-pub fn ticks(start: u64, end: u64, offset: i64) -> Vec<u64> {
-    let span = end.saturating_sub(start);
-    let step = STEPS
-        .iter()
-        .map(|m| m * 60_000)
-        .find(|step| span / step <= 6)
-        .unwrap_or(6 * HOUR);
-    let local = |at: u64| at as i64 + offset * 1000;
-    let first = {
-        let l = local(start);
-        let rounded = l.div_euclid(step as i64) * step as i64 + step as i64;
-        (rounded - offset * 1000) as u64
-    };
-    let clear = span / 12;
-    (0..)
-        .map(|i| first + i * step)
-        .take_while(|at| *at + clear < end)
-        .collect()
-}
-
-/// The ticks whose labels stand apart on an axis `width` pixels wide:
-/// every one when they fit, else every second, third and on, each label
-/// wanting `label` pixels.
-pub fn labelled(ticks: &[u64], start: u64, end: u64, width: f32, label: f32) -> Vec<u64> {
-    let span = end.saturating_sub(start).max(1) as f32;
-    let apart = match ticks {
-        [a, b, ..] => width * (b - a) as f32 / span,
-        _ => return ticks.to_vec(),
-    };
-    let every = (label / apart.max(1.)).ceil().max(1.) as usize;
-    ticks.iter().copied().step_by(every).collect()
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -759,13 +662,6 @@ mod tests {
         let events = &h.nodes["n"].state.events;
         assert_eq!(events.len(), EVENTS_KEPT);
         assert!(events.iter().all(|e| e.kind == "peer"), "the oldest went");
-    }
-
-    #[test]
-    fn a_missing_minute_breaks_the_line() {
-        let points = [(0, 1.), (MINUTE, 2.), (5 * MINUTE, 3.), (6 * MINUTE, 4.)];
-        let lens: Vec<usize> = runs(&points).iter().map(Vec::len).collect();
-        assert_eq!(lens, [2, 2]);
     }
 
     fn disk(name: &str, used: u64, total: u64) -> Disk {
@@ -900,35 +796,6 @@ mod tests {
         assert_eq!(change(-(129 << 20), 2 * tb), "unchanged", "within rounding");
         assert_eq!(change(40 << 30, 2 * tb), "+40 GiB");
         assert_eq!(change(-(5 << 30), 2 * tb), "−5.0 GiB");
-    }
-
-    #[test]
-    fn busy_rows_scale_to_their_peak_and_full_ones_to_the_whole() {
-        assert_eq!(ceiling(Figure::Gpu, &[(0, 5.), (1, 17.)]), 25.);
-        assert_eq!(ceiling(Figure::Cpu, &[(0, 0.)]), 5.);
-        assert_eq!(ceiling(Figure::Memory, &[(0, 9.)]), 100.);
-    }
-
-    #[test]
-    fn the_axis_ticks_whole_local_hours_and_leaves_the_now_edge_clear() {
-        let at = |h: u64, m: u64| h * HOUR + m * 60_000;
-        assert_eq!(
-            ticks(at(0, 20), at(24, 20), 0),
-            vec![at(4, 0), at(8, 0), at(12, 0), at(16, 0), at(20, 0)]
-        );
-        let helsinki = ticks(at(20, 0), at(32, 0), 7200);
-        assert_eq!(helsinki[0], at(22, 0));
-    }
-
-    #[test]
-    fn a_narrow_axis_labels_only_the_ticks_that_stand_apart() {
-        let at = |h: u64| h * HOUR;
-        let all: Vec<u64> = (1..=6).map(at).collect();
-        // Seven hours over 700 px: a tick each 100 px, every label fits.
-        assert_eq!(labelled(&all, 0, at(7), 700., 55.), all);
-        // Over 140 px a tick each 20 px: every third label.
-        assert_eq!(labelled(&all, 0, at(7), 140., 55.), vec![at(1), at(4)]);
-        assert_eq!(labelled(&[at(1)], 0, at(7), 10., 55.), vec![at(1)]);
     }
 
     #[test]

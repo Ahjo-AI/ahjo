@@ -1,13 +1,8 @@
-//! The machine: is it all right now. The verdict and what is wrong; every
-//! figure as a band on one time axis, each with its number now, its whole,
-//! its peak and its average, and the moment under the mouse read in all of
-//! them at once; the disks as bars; what is heavy while something is; and
-//! what happened today.
+//! The machine: is it all right now. The verdict and what is wrong; its
+//! load over the last day and eight days of hours (`load`); the disks as
+//! bars; what is heavy while something is; and what happened today.
 
-use crate::chart::{self, Band, Stack};
-use crate::host_store::{
-    self as store, DAY, Figure, HOUR, State, Trouble, average, bands, peak, percent,
-};
+use crate::host_store::{self as store, DAY, Figure, State, Trouble, percent};
 use crate::page::HostPage;
 use crate::tokens;
 use crate::view::title;
@@ -21,8 +16,7 @@ use ahjo_app_kit::{
         pane::{self, Col},
     },
 };
-use ahjo_host_contract::MINUTE;
-use gpui::{Context, Div, Hsla, div, prelude::*, px, relative};
+use gpui::{Context, Div, div, prelude::*, px, relative};
 
 /// What is heavy: the program, where it runs, its CPU and memory.
 const HEAVY: [Col; 4] = [
@@ -34,13 +28,6 @@ const HEAVY: [Col; 4] = [
 const EVENTS: [Col; 2] = [Col::fixed("At", tokens::TIME_COL), Col::fill("What")];
 /// Events the machine shows: today's, newest first.
 const EVENTS_SHOWN: usize = 5;
-
-fn local_offset() -> i64 {
-    time::UtcOffset::current_local_offset()
-        .unwrap_or(time::UtcOffset::UTC)
-        .whole_seconds()
-        .into()
-}
 
 impl HostPage {
     /// How many things on a node's machine need looking at. Its processes
@@ -84,7 +71,7 @@ impl HostPage {
             .flex_col()
             .gap(px(size::SECTION_GAP))
             .child(self.verdict(t, id, s, &troubles))
-            .child(self.figures(t, s, &troubles, cx));
+            .child(self.load_section(t, id, cx));
         if let Some(disks) = disks(t, s, &troubles) {
             body = body.child(disks);
         }
@@ -168,236 +155,6 @@ impl HostPage {
         out
     }
 
-    /// Every figure over the same span, one band each under one axis.
-    fn figures(&self, t: &Theme, s: &State, troubles: &[Trouble], cx: &mut Context<Self>) -> Div {
-        let r = s.latest.as_ref().expect("a reading");
-        let end = r.at;
-        let oldest = s.minutes.first().map_or(end, |p| p.at);
-        let start = oldest
-            .max(end.saturating_sub(DAY))
-            .min(end.saturating_sub(HOUR));
-        let figures = bands(Some(r));
-        let ticks = store::ticks(start, end, local_offset());
-        // Where the room is too small for the legends and a chart worth
-        // reading side by side, the legends stand above the chart, side by
-        // side, and the chart takes the whole width, each band named.
-        let above = self
-            .figures_w
-            .get()
-            .is_some_and(|w| w < tokens::LEGEND_W + size::SECTION_GAP + tokens::CHART_MIN);
-        let mut legends = if above {
-            div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .gap_x(px(size::SECTION_GAP))
-                .gap_y(px(tokens::BAND_GAP))
-        } else {
-            // Keep the chart readable even beside an unusually long device name.
-            div()
-                .min_w(px(tokens::LEGEND_W))
-                .when_some(self.figures_w.get(), |d, width| {
-                    d.max_w(px(width - size::SECTION_GAP - tokens::CHART_MIN))
-                })
-                .flex_none()
-                .flex()
-                .flex_col()
-                .gap(px(tokens::BAND_GAP))
-        };
-        let mut scales = div().absolute().inset_0();
-        let mut drawn = vec![];
-        for (i, figure) in figures.iter().copied().enumerate() {
-            let points = store::line(&s.minutes, figure, start);
-            let top = store::ceiling(figure, &points);
-            let warn = store::warns(troubles, figure);
-            let ink = if warn { t.error } else { t.chart };
-            let legend = self.legend(t, s, figure, &points, warn);
-            legends = legends.child(if above {
-                legend.h_auto().flex_1().min_w(px(tokens::LEGEND_MIN))
-            } else {
-                legend
-            });
-            scales = scales.child(
-                div()
-                    .absolute()
-                    .top(px(
-                        i as f32 * (tokens::BAND_H + tokens::BAND_GAP) + size::LABEL_BOTTOM
-                    ))
-                    .left(px(size::LABEL_BOTTOM))
-                    .text_size(px(size::SMALL))
-                    .text_color(t.dim)
-                    .child(if above {
-                        format!("{} · {top:.0}%", figure.name(Some(r)))
-                    } else {
-                        format!("{top:.0}%")
-                    }),
-            );
-            drawn.push(Band {
-                runs: store::runs(&points),
-                top,
-                ink,
-            });
-        }
-        let stack = Stack {
-            bands: drawn,
-            start,
-            end,
-            ticks: ticks.clone(),
-            hover: self.hover,
-            known_w: self.chart_w,
-            grid: t.divider,
-            hair: ahjo_app_kit::theme::alpha(t.text2, tokens::LINE_ALPHA),
-        };
-        let width = end.saturating_sub(start).max(1) as f32;
-        let place = |at: u64| relative(at.saturating_sub(start) as f32 / width);
-        let mut axis = div().relative().w_full().h(px(tokens::AXIS_H));
-        // The moment under the mouse takes the place of the ticks near it.
-        let room = (end - start) / (ticks.len() as u64 + 1) / 2;
-        let hovered = self.hover.filter(|at| *at >= start);
-        // Only as many labels as stand apart at the chart's width.
-        let labelled = match self.chart_w {
-            Some(w) => store::labelled(&ticks, start, end, w, tokens::TICK_W * 1.25),
-            None => ticks,
-        };
-        for at in labelled {
-            if hovered.is_some_and(|h| h.abs_diff(at) < room) {
-                continue;
-            }
-            axis = axis.child(tick(t, place(at), hhmm(at), t.dim));
-        }
-        if let Some(at) = hovered {
-            axis = axis.child(
-                tick(t, place(at), hhmm(at), t.text)
-                    .bg(t.bg)
-                    .debug_selector(|| "host-hover".into()),
-            );
-        }
-        let hours = (end - start + HOUR / 2) / HOUR;
-        let chart = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .debug_selector(|| "host-chart".into())
-                    .relative()
-                    .w_full()
-                    .h(px(chart::height(figures.len())))
-                    .child(chart::stack(stack, cx.entity().downgrade()))
-                    .child(scales),
-            )
-            .child(axis);
-        // Its width as drawn decides the next frame's arrangement; a new
-        // one draws again at once.
-        let known = self.figures_w.clone();
-        let page = cx.entity().downgrade();
-        let measure = gpui::canvas(
-            move |b, _, cx| {
-                let w = Some(f32::from(b.size.width));
-                if known.replace(w) != w {
-                    cx.defer(move |cx| {
-                        let _ = page.update(cx, |_, cx| cx.notify());
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
-        pane::section(t, format!("Last {hours} h")).child(
-            div()
-                .relative()
-                .flex()
-                .when(above, |d| d.flex_col())
-                .gap(px(size::SECTION_GAP))
-                .child(measure)
-                .child(legends)
-                .child(chart),
-        )
-    }
-
-    /// A band's legend: the figure's name, its number now (or under the
-    /// mouse), what it is of, and its peak and average over the span.
-    fn legend(
-        &self,
-        t: &Theme,
-        s: &State,
-        figure: Figure,
-        points: &[(u64, f32)],
-        warn: bool,
-    ) -> Div {
-        let r = s.latest.as_ref().expect("a reading");
-        let key = key(figure);
-        let hovered = self.hover.map(|at| {
-            points
-                .iter()
-                .min_by_key(|(p, _)| p.abs_diff(at))
-                .filter(|(p, _)| p.abs_diff(at) <= 2 * MINUTE)
-                .map(|(p, v)| (*p, *v))
-        });
-        let (value, historical) = match hovered {
-            // The mouse is over the axis: the figure then.
-            Some(Some((at, v))) => {
-                let of = figure
-                    .whole(r)
-                    .map(|w| format!("{} at {}", store::bytes(store::share_of(v, w)), hhmm(at)))
-                    .unwrap_or_else(|| format!("at {}", hhmm(at)));
-                (Some(v), Some(of))
-            }
-            Some(None) => (None, Some("nothing read then".to_string())),
-            None => (figure.now(r), None),
-        };
-        // The live description sizes the column even while the historical
-        // reading covers it, so the time axis stays put under the pointer.
-        let description = |words: String| {
-            div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_color(t.text2)
-                .child(words)
-        };
-        let whole = div()
-            .relative()
-            .child(description(whole_now(figure, s)).when(historical.is_some(), |d| d.invisible()))
-            .when_some(historical, |d, text| {
-                d.child(description(text).absolute().inset_0())
-            });
-        let now = percent(value);
-        let (number, unit) = match now.strip_suffix('%') {
-            Some(v) => (v.to_string(), "%"),
-            None => (now.clone(), ""),
-        };
-        let colour = (warn && hovered.is_none()).then_some(t.error);
-        let mut spread = vec![];
-        if let Some((at, v)) = peak(points) {
-            spread.push(format!("peak {} at {}", percent(Some(v)), hhmm(at)));
-        }
-        if let Some(v) = average(points) {
-            spread.push(format!("avg {}", percent(Some(v))));
-        }
-        div()
-            .debug_selector(move || format!("host-legend-{key}-{now}"))
-            .h(px(tokens::BAND_H))
-            .flex()
-            .flex_col()
-            .justify_center()
-            .gap(px(tokens::LEGEND_GAP))
-            .child(kit::label(t, figure.name(Some(r))))
-            .child(kit::glance(t, number, unit, colour))
-            .child(whole)
-            .child(
-                div()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(size::SMALL))
-                    .text_color(t.dim)
-                    .child(spread.join(" · ")),
-            )
-    }
-
     /// The programs that weigh on the machine, heaviest first.
     fn heavy(
         &self,
@@ -463,60 +220,6 @@ fn frame(head: Div, body: impl IntoElement) -> Div {
             .inset_0()
             .child(div().w_full().p(px(size::PAD)).child(body)),
     )
-}
-
-/// A figure's key in selectors: `cpu`, `memory`.
-fn key(figure: Figure) -> String {
-    match figure {
-        Figure::Cpu => "cpu".into(),
-        Figure::Memory => "memory".into(),
-        Figure::Swap => "swap".into(),
-        Figure::Gpu => "gpu".into(),
-        Figure::Vram => "vram".into(),
-        Figure::Disk(i) => format!("disk-{i}"),
-    }
-}
-
-/// What a figure is of now: its bytes of the whole, the CPU's threads, the
-/// card and how hot it runs.
-fn whole_now(figure: Figure, s: &State) -> String {
-    let r = s.latest.as_ref().expect("a reading");
-    match figure {
-        Figure::Cpu if s.facts.threads > 0 => format!("{} threads", s.facts.threads),
-        Figure::Gpu => match (r.gpus.first(), &r.gpu_reason) {
-            (Some(g), _) => match g.temp {
-                Some(c) => format!("{c:.0} °C · {}", g.name),
-                None => g.name.clone(),
-            },
-            (None, Some(why)) => format!("Not read: {why}"),
-            (None, None) => String::new(),
-        },
-        f => match (f.whole(r), f) {
-            (Some(w), Figure::Swap) => match r.swap_activity_bps.filter(|b| *b >= 1.) {
-                Some(bps) => format!("{}, moving {}/s", store::of(w), store::bytes(bps as u64)),
-                None => store::of(w),
-            },
-            (Some(w), _) => store::of(w),
-            (None, _) => String::new(),
-        },
-    }
-}
-
-/// A label on the time axis, centred on its moment.
-fn tick(t: &Theme, at: gpui::DefiniteLength, words: String, colour: Hsla) -> Div {
-    div()
-        .absolute()
-        .top_0()
-        .left(at)
-        .ml(px(-tokens::TICK_W / 2.))
-        .w(px(tokens::TICK_W))
-        .flex()
-        .justify_center()
-        .text_size(px(size::SMALL))
-        .text_color(colour)
-        .rounded(px(size::RADIUS))
-        .child(words)
-        .when(colour == t.text, |d| d.font_weight(gpui::FontWeight::BOLD))
 }
 
 /// The disks: how full each is, what is free and how it moved over the

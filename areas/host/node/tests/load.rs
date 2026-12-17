@@ -295,10 +295,7 @@ async fn the_load_is_read_from_the_hours_never_the_series() {
     assert_eq!(shown.recorded_from, Some(HOUR0));
     assert_eq!(shown.from, HOUR0 + 4 * HOUR - 24 * HOUR);
     assert!(shown.threads > 0);
-    assert_eq!(
-        processor_of(&shown.hours[0], LoadGroup::AgentHarnesses) > 0.,
-        true
-    );
+    assert!(processor_of(&shown.hours[0], LoadGroup::AgentHarnesses) > 0.);
     assert!(shown.hours[0].uses.iter().any(|u| u.name == "Codex"));
     assert!(shown.minutes.is_none());
 
