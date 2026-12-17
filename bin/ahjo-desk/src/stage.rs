@@ -1169,7 +1169,7 @@ impl DeskApp {
                     .borrow()
                     .first()
                     .map_or(0., |b| f32::from(b.size.width));
-                let grip = kit::grip(
+                let grip = kit::grip_centred(
                     t,
                     "compare-swipe",
                     GripEdge::Right,
@@ -1204,7 +1204,7 @@ impl DeskApp {
             }
             Compare::Fade => {
                 let bar = tokens::FADE_BAR;
-                let grip = kit::grip(
+                let grip = kit::grip_centred(
                     t,
                     "compare-fade",
                     GripEdge::Right,

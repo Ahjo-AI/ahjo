@@ -778,19 +778,80 @@ pub enum Phase {
 }
 
 /// The one grip for an edge dragged to size what it edges (a panel, a
-/// list): caught [`size::GRIP_HIT`] wide across the edge, lit along it while
-/// hovered or held. A press holds the width `now`; the drag hands `on` the
+/// list): lit along the edge while hovered or held, and caught half
+/// [`size::GRIP_HIT`] past the edge on one side only. A scroll area's thumb
+/// runs along its right and bottom edges, so the grip is caught right of an
+/// upright edge and below a lying one: along a thumb beside the edge, the
+/// pointer finds the thumb or the grip, never both, and the grip reaches no
+/// further over what lies beyond the edge than a centred grip would. Where a grip still lies over a thumb (a corner, where a strip's
+/// thumb starts beside the edge), a press on the thumb is the thumb's: the
+/// thumb marks it before the grip hears it, and the grip lets it pass
+/// (ahjo-nwcx). A handle on a line drawn over a picture, with no thumb
+/// beside it, is [`grip_centred`]. A press holds the width `now`; the drag hands `on` the
 /// width it makes, within `range`, as [`Phase::Moving`], and the release,
 /// caught wherever on the window it happens, as [`Phase::Kept`]; a double
 /// click hands [`Phase::Reset`]. The caller keeps the width. It stands
-/// absolutely at `edge` of the relative box it is put in, half over what
-/// lies beyond the edge, so it is drawn after it (deferred) and caught on
-/// both sides. `name` names it and is its debug selector.
+/// absolutely at `edge` of the relative box it is put in, over what lies
+/// beyond a right edge, so it is drawn after it (deferred). `name` names it
+/// and is its debug selector.
 #[allow(clippy::too_many_arguments)]
 pub fn grip(
     t: &Theme,
     name: impl Into<SharedString>,
     edge: GripEdge,
+    now: f32,
+    range: (f32, f32),
+    window: &mut gpui::Window,
+    cx: &mut App,
+    on: impl Fn(f32, Phase, &mut gpui::Window, &mut App) + 'static,
+) -> gpui::Deferred {
+    grip_at(
+        t,
+        name,
+        edge,
+        (0., size::GRIP_HIT / 2.),
+        now,
+        range,
+        window,
+        cx,
+        on,
+    )
+}
+
+/// [`grip`] caught [`size::GRIP_HIT`] wide centred on its line, for a
+/// handle on a line over what does not scroll (a swipe between two
+/// pictures), where both sides are the handle's.
+#[allow(clippy::too_many_arguments)]
+pub fn grip_centred(
+    t: &Theme,
+    name: impl Into<SharedString>,
+    edge: GripEdge,
+    now: f32,
+    range: (f32, f32),
+    window: &mut gpui::Window,
+    cx: &mut App,
+    on: impl Fn(f32, Phase, &mut gpui::Window, &mut App) + 'static,
+) -> gpui::Deferred {
+    grip_at(
+        t,
+        name,
+        edge,
+        (size::GRIP_HIT / 2., size::GRIP_HIT / 2.),
+        now,
+        range,
+        window,
+        cx,
+        on,
+    )
+}
+
+/// A grip caught from `reach.0` before its edge to `reach.1` past it.
+#[allow(clippy::too_many_arguments)]
+fn grip_at(
+    t: &Theme,
+    name: impl Into<SharedString>,
+    edge: GripEdge,
+    reach: (f32, f32),
     now: f32,
     range: (f32, f32),
     window: &mut gpui::Window,
@@ -817,9 +878,22 @@ pub fn grip(
     };
     let (press, follow) = (held.clone(), held);
     let (on_moving, on_release, on_reset) = (on.clone(), on.clone(), on);
+    // The zone starts `back` before the edge; the line is centred on it.
+    let (back, past) = reach;
     let line = div()
-        .when(!across, |d| d.w(px(size::GRIP)).h_full())
-        .when(across, |d| d.h(px(size::GRIP)).w_full())
+        .absolute()
+        .when(!across, |d| {
+            d.w(px(size::GRIP))
+                .top_0()
+                .bottom_0()
+                .left(px(back - size::GRIP / 2.))
+        })
+        .when(across, |d| {
+            d.h(px(size::GRIP))
+                .left_0()
+                .right_0()
+                .top(px(back - size::GRIP / 2.))
+        })
         .group_hover("grip", |d| d.bg(t.accent_soft()))
         .when(is_held, |d| d.bg(t.accent_soft()));
     let grip = div()
@@ -827,24 +901,20 @@ pub fn grip(
         .debug_selector(move || name.to_string())
         .group("grip")
         .absolute()
-        .when(!across, |d| d.top_0().bottom_0().w(px(size::GRIP_HIT)))
+        .when(!across, |d| d.top_0().bottom_0().w(px(back + past)))
         .when(across, |d| {
-            d.left_0()
-                .right_0()
-                .h(px(size::GRIP_HIT))
-                .top(px(-size::GRIP_HIT / 2.))
+            d.left_0().right_0().h(px(back + past)).top(px(-back))
         })
-        .when(edge == GripEdge::Left, |d| d.left(px(-size::GRIP_HIT / 2.)))
-        .when(edge == GripEdge::Right, |d| {
-            d.right(px(-size::GRIP_HIT / 2.))
-        })
-        .flex()
-        .when(!across, |d| d.justify_center().cursor_col_resize())
-        .when(across, |d| {
-            d.flex_col().justify_center().cursor_row_resize()
-        })
+        .when(edge == GripEdge::Left, |d| d.left(px(-back)))
+        .when(edge == GripEdge::Right, |d| d.right(px(-past)))
+        .when(!across, |d| d.cursor_col_resize())
+        .when(across, |d| d.cursor_row_resize())
         .child(line)
         .on_mouse_down(gpui::MouseButton::Left, move |e, window, cx| {
+            // A thumb under the grip marked the press as its own.
+            if window.default_prevented() {
+                return;
+            }
             cx.stop_propagation();
             if second_press(e) {
                 on_reset(now, Phase::Reset, window, cx);
@@ -875,4 +945,239 @@ pub fn grip(
             .size_full(),
         );
     gpui::deferred(grip)
+}
+
+#[cfg(test)]
+mod grip_beside_a_thumb {
+    //! A grip on an edge beside a scroll area's thumb: a press on the
+    //! thumb scrolls, and a press on the grip's own side sizes (ahjo-nwcx).
+    use super::*;
+    use crate::widgets::pane;
+    use gpui::{
+        Context, Modifiers, MouseButton, Pixels, Point, ScrollHandle, Window, point, size as sz,
+    };
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// A column `width` wide with a grip on `edge`, beside or under an
+    /// area that scrolls toward the edge.
+    struct Edged {
+        edge: GripEdge,
+        width: Rc<Cell<f32>>,
+        scroll: ScrollHandle,
+        /// What scrolls under a lying edge, its thumb starting at the edge.
+        answer: ScrollHandle,
+        /// Presses heard outside the sized column, as a selection that
+        /// clears on a press elsewhere hears them.
+        outside: Rc<Cell<usize>>,
+    }
+
+    fn rows() -> impl Iterator<Item = gpui::Div> {
+        (0..60).map(|n| div().h(px(20.)).w(px(900.)).child(format!("row {n}")))
+    }
+
+    impl Render for Edged {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::default();
+            let width = self.width.clone();
+            let w = width.get();
+            let grip = grip(
+                &t,
+                "grip",
+                self.edge,
+                w,
+                (50., 500.),
+                window,
+                cx,
+                move |w, _, _, _| width.set(w),
+            );
+            let area = |both: bool| {
+                let s = if both {
+                    pane::scroll_both("area")
+                } else {
+                    pane::scroll("area")
+                };
+                s.track_scroll(&self.scroll)
+                    .debug_selector(|| "area".into())
+                    .children(rows())
+            };
+            match self.edge {
+                // The column sized is the one that scrolls, on the left.
+                GripEdge::Right => div()
+                    .size_full()
+                    .flex()
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(w))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(area(false).flex_1())
+                            .child(grip),
+                    )
+                    .child({
+                        let outside = self.outside.clone();
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .on_mouse_down_out(move |_, _, _| outside.set(outside.get() + 1))
+                    }),
+                // A panel on the right; what scrolls is beside it.
+                GripEdge::Left => div()
+                    .size_full()
+                    .flex()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(area(false).flex_1()),
+                    )
+                    .child(div().relative().w(px(w)).h_full().child(grip)),
+                // An answer under what scrolls both ways above it.
+                GripEdge::Top => div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(area(true).flex_1()),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .h(px(w))
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                pane::scroll("answer")
+                                    .track_scroll(&self.answer)
+                                    .debug_selector(|| "answer".into())
+                                    .flex_1()
+                                    .children(rows()),
+                            )
+                            .child(grip),
+                    ),
+            }
+        }
+    }
+
+    fn drag(cx: &mut gpui::VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
+        let none = Modifiers::none();
+        cx.simulate_mouse_move(from, None, none);
+        cx.run_until_parked();
+        cx.simulate_mouse_down(from, MouseButton::Left, none);
+        cx.run_until_parked();
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        cx.run_until_parked();
+        cx.simulate_mouse_up(to, MouseButton::Left, none);
+        cx.run_until_parked();
+    }
+
+    fn open(
+        edge: GripEdge,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Rc<Cell<f32>>, ScrollHandle, &mut gpui::VisualTestContext) {
+        let (width, scroll, _, _, cx) = open_all(edge, cx);
+        (width, scroll, cx)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn open_all(
+        edge: GripEdge,
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Rc<Cell<f32>>,
+        ScrollHandle,
+        ScrollHandle,
+        Rc<Cell<usize>>,
+        &mut gpui::VisualTestContext,
+    ) {
+        cx.update(|cx| cx.set_global(Theme::default()));
+        let width = Rc::new(Cell::new(200.));
+        let (scroll, answer) = (ScrollHandle::new(), ScrollHandle::new());
+        let outside = Rc::new(Cell::new(0));
+        let (w, s, a, o) = (
+            width.clone(),
+            scroll.clone(),
+            answer.clone(),
+            outside.clone(),
+        );
+        let (_, cx) = cx.add_window_view(move |_, _| Edged {
+            edge,
+            width: w,
+            scroll: s,
+            answer: a,
+            outside: o,
+        });
+        cx.simulate_resize(sz(px(800.), px(600.)));
+        cx.run_until_parked();
+        (width, scroll, answer, outside, cx)
+    }
+
+    /// Upright edges: the thumb of the area left of the edge runs along
+    /// it. A press on the thumb drags the rows; a press just right of the
+    /// edge drags the edge.
+    #[gpui::test]
+    fn an_upright_edge_leaves_the_thumb_beside_it_to_the_thumb(cx: &mut gpui::TestAppContext) {
+        for edge in [GripEdge::Right, GripEdge::Left] {
+            let (width, scroll, cx) = open(edge, cx);
+            let area = cx.debug_bounds("area").expect("drawn");
+            // The thumb stands 2 to 6 px in from the area's right edge.
+            let on_thumb = point(area.right() - px(4.), area.top() + px(10.));
+            drag(cx, on_thumb, on_thumb + point(px(0.), px(200.)));
+            assert!(scroll.offset().y < px(0.), "{edge:?}: the thumb scrolled");
+            assert_eq!(width.get(), 200., "{edge:?}: the edge stayed");
+            let on_grip = point(area.right() + px(4.), area.center().y);
+            drag(cx, on_grip, on_grip + point(px(40.), px(0.)));
+            assert_ne!(width.get(), 200., "{edge:?}: the grip sized");
+        }
+    }
+
+    /// A lying edge: the thumb along the bottom of the area above it. A
+    /// press on the thumb pans; a press just below the edge drags it.
+    #[gpui::test]
+    fn a_lying_edge_leaves_the_thumb_above_it_to_the_thumb(cx: &mut gpui::TestAppContext) {
+        let (width, scroll, cx) = open(GripEdge::Top, cx);
+        let area = cx.debug_bounds("area").expect("drawn");
+        let on_thumb = point(area.left() + px(100.), area.bottom() - px(4.));
+        drag(cx, on_thumb, on_thumb + point(px(200.), px(0.)));
+        assert!(scroll.offset().x < px(0.), "the thumb panned");
+        assert_eq!(width.get(), 200., "the edge stayed");
+        let on_grip = point(area.center().x, area.bottom() + px(4.));
+        drag(cx, on_grip, on_grip - point(px(0.), px(40.)));
+        assert_eq!(width.get(), 240., "the grip sized");
+    }
+
+    /// Where a grip still lies over a thumb (the top of the answer's thumb,
+    /// under the edge above it), a press there is the thumb's.
+    #[gpui::test]
+    fn a_thumb_under_a_grip_keeps_its_press(cx: &mut gpui::TestAppContext) {
+        let (width, _, answer, _, cx) = open_all(GripEdge::Top, cx);
+        let area = cx.debug_bounds("answer").expect("drawn");
+        let under_grip = point(area.right() - px(4.), area.top() + px(6.));
+        drag(cx, under_grip, under_grip + point(px(0.), px(60.)));
+        assert!(answer.offset().y < px(0.), "the thumb scrolled");
+        assert_eq!(width.get(), 200., "the edge stayed");
+    }
+
+    /// A press on a thumb is still a press outside what it is outside of:
+    /// a selection elsewhere clears as it would for any press.
+    #[gpui::test]
+    fn a_press_on_a_thumb_is_heard_outside(cx: &mut gpui::TestAppContext) {
+        let (_, scroll, _, outside, cx) = open_all(GripEdge::Right, cx);
+        let area = cx.debug_bounds("area").expect("drawn");
+        let on_thumb = point(area.right() - px(4.), area.top() + px(10.));
+        drag(cx, on_thumb, on_thumb + point(px(0.), px(100.)));
+        assert!(scroll.offset().y < px(0.), "the thumb scrolled");
+        assert_eq!(outside.get(), 1, "the press was heard outside");
+    }
 }

@@ -343,6 +343,20 @@ fn scrollbar(
                 let colour = crate::theme::alpha(dim, if lit { 0.9 } else { 0.55 });
                 window.paint_quad(fill(thumb, colour).corner_radii(px(SCROLLBAR_W / 2.)));
                 window.set_cursor_style(CursorStyle::Arrow, &hitbox);
+                // A press on the strip is the thumb's even where something
+                // stands over it without hiding it, as a grip on the edge
+                // beside it does: marked before anything hears it, which
+                // a grip yields to ([`super::kit::grip`]). What hides the
+                // strip (a popup, a cover) leaves it unhovered.
+                let marked = hitbox.clone();
+                window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _| {
+                    if phase == DispatchPhase::Capture
+                        && e.button == MouseButton::Left
+                        && marked.is_hovered(window)
+                    {
+                        window.prevent_default();
+                    }
+                });
                 let (handle, held) = (handle.clone(), held.clone());
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                     if phase != DispatchPhase::Bubble
