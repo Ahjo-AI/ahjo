@@ -162,7 +162,9 @@ at that thing. The user's eyes and hand stay where they were.
 **Fast and forgiving.**
 
 - A click snaps: the user is there at once. No transition, fade or pause
-  stands between them and where they go.
+  stands between them and where they go. The one exception is the Desk's
+  Send, Drop and Undo, below: there the user did not choose where they go
+  next, so the motion shows them.
 - A page shows what it already has at once, then fills in the rest.
 - Every search shows results as you type, and forgives a mistyped letter.
 - The same gesture does the same thing everywhere: one way to find, one way to
@@ -283,6 +285,16 @@ before it is sent.
   reply never move between asks: an ask with nothing to look at shows its
   world's painting where the pictures go. A smaller window drops that spare
   painting first, and the user can resize the columns.
+- When the Desk, not the user, chooses the ask in front (after Send, Drop
+  or Undo), it shows where that ask came from (AH144). In 0.3 seconds the
+  ask's row in the list opens into the middle, over a column that stays
+  where it is; on Send, the answer is thrown to the foot of the list at the
+  same time. With the list folded away, the answer goes under the left edge
+  and the next ask comes out from under it. The words field and the reply
+  belong to the new ask at once and take typing while it opens, and its
+  pictures arrive as it lands. Text never shows through text. Moving between
+  asks with J, K or a click still snaps, and reduced motion shows the end at
+  once.
 - The list scans in one face, JetBrains Mono, whatever the rows' worlds; the
   answer column wears its world's faces.
 - An ask's pictures show one at a time with the rest on a strip under it,
