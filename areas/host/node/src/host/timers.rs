@@ -26,7 +26,7 @@ use ahjo_host_contract::{
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use super::services::systemd::{self, Manager};
+use super::units::{self, Manager, journal::message};
 
 /// How many calendar times one `systemd-analyze` call asks for: one more
 /// than a listed day holds, so a day that fills it is frequent.
@@ -38,32 +38,16 @@ const READ: Duration = Duration::from_secs(10);
 pub const BACK: u64 = 24 * 3600 * 1000;
 pub const AHEAD: u64 = 7 * BACK;
 
-/// The journal's message ids for a unit's life (systemd's catalog).
-mod message {
-    /// `Starting …`: a start job began.
-    pub const STARTING: &str = "7d4958e842da4a758f6c1cdc7b36dcc5";
-    /// A job ended well: `Finished …`, `Started …`, `Stopped …`.
-    pub const JOB_DONE: &str = "39f53479d3a045ac8e11786248231fbf";
-    /// `Failed to start …`: a job ended badly.
-    pub const JOB_FAILED: &str = "be02cf6855d2428ba40df7e9d022f03d";
-    /// `Main process exited, code=…, status=…`.
-    pub const EXITED: &str = "98e322203f7a4ed290d09fe03c09fe15";
-    /// `Failed with result '…'`: the unit failed.
-    pub const FAILED: &str = "d9b373ed55a64feb8242e02dbe79a49c";
-    /// `Deactivated successfully`.
-    pub const DEACTIVATED: &str = "7ad2d189f7e94e70a38c781354912448";
-    /// `Consumed … CPU time`: logged as the unit goes inactive.
-    pub const CONSUMED: &str = "ae8f7b866b0347b9af31fe1c80b127c0";
-    pub const ALL: [&str; 7] = [
-        STARTING,
-        JOB_DONE,
-        JOB_FAILED,
-        EXITED,
-        FAILED,
-        DEACTIVATED,
-        CONSUMED,
-    ];
-}
+/// The message ids the journal read asks for.
+const MESSAGES: [&str; 7] = [
+    message::STARTING,
+    message::JOB_DONE,
+    message::JOB_FAILED,
+    message::EXITED,
+    message::FAILED,
+    message::DEACTIVATED,
+    message::CONSUMED,
+];
 
 /// The host's own timers with their activations whose start is in
 /// [`from`, `until`) (Unix ms), by `zone`'s days, and what could not be
@@ -105,7 +89,7 @@ fn owned(fragment: &str, config: &Path) -> bool {
         || (!config.as_os_str().is_empty() && Path::new(fragment).starts_with(config))
 }
 
-fn manager(scope: HostTimerScope) -> Manager<'static> {
+fn manager(scope: HostTimerScope) -> Manager {
     match scope {
         HostTimerScope::User => Manager::Own,
         HostTimerScope::System => Manager::System,
@@ -117,8 +101,8 @@ async fn run(
     program: &str,
     args: &[&str],
 ) -> Result<(String, String), String> {
-    let c = systemd::call(manager(scope), program, args)?;
-    systemd::read(c, program, READ).await
+    let c = units::call(&manager(scope), program, args)?;
+    units::read(c, program, READ).await
 }
 
 /// The window read: [`from`, `until`) in Unix ms, and the zone whose days
@@ -309,53 +293,42 @@ struct Shown {
     commands: Vec<String>,
 }
 
-/// `systemctl show`'s answer for several units: a block of `Name=value`
-/// lines each, a blank line between. A timer's triggers come as
-/// `TimersCalendar={ OnCalendar=… ; next_elapse=… }`, one line each, and
-/// monotonic ones in µs words (`OnBootUSec=5min`), which the unit file
-/// writes as `OnBootSec=5min`.
+/// `systemctl show`'s answer for several units ([`units::blocks`]). A
+/// timer's triggers are [`units::Unit::when`]; a service's `ExecStart`
+/// comes as `{ path=/bin/x ; argv[]=/bin/x --y ; … }`, one line each.
 fn shown_units(show: &str) -> Vec<Shown> {
-    let mut units = Vec::new();
-    let mut unit = Shown::default();
-    for line in show.lines().chain([""]) {
-        let Some((name, value)) = line.split_once('=') else {
-            if !unit.id.is_empty() {
-                units.push(std::mem::take(&mut unit));
+    units::blocks(show)
+        .iter()
+        .map(|block| {
+            let unit = units::unit(block, 0, 0);
+            let field = |name: &'static str| block.iter().filter(move |(n, _)| n == name);
+            let calendars = unit
+                .when
+                .iter()
+                .filter_map(|w| w.strip_prefix("OnCalendar=").map(str::to_owned))
+                .collect();
+            Shown {
+                kind: field("Type")
+                    .next()
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default(),
+                commands: field("ExecStart")
+                    .filter_map(|(_, value)| {
+                        value.split(" ; ").find_map(|part| {
+                            part.trim_start_matches('{').trim().strip_prefix("argv[]=")
+                        })
+                    })
+                    .map(|argv| argv.trim().to_owned())
+                    .collect(),
+                id: unit.id,
+                description: unit.description,
+                fragment: unit.fragment,
+                triggers: unit.when,
+                calendars,
             }
-            continue;
-        };
-        match name {
-            "Id" => unit.id = value.to_owned(),
-            "Description" => unit.description = value.to_owned(),
-            "FragmentPath" => unit.fragment = value.to_owned(),
-            "Type" => unit.kind = value.to_owned(),
-            // `{ path=/bin/x ; argv[]=/bin/x --y ; ignore_errors=no ; … }`
-            "ExecStart" => {
-                if let Some(argv) = value
-                    .split(" ; ")
-                    .find_map(|part| part.trim_start_matches('{').trim().strip_prefix("argv[]="))
-                {
-                    unit.commands.push(argv.trim().to_owned());
-                }
-            }
-            "TimersCalendar" | "TimersMonotonic" => {
-                let inner = value.trim_start_matches('{').trim_end_matches('}').trim();
-                let trigger = inner.split(" ; ").next().unwrap_or_default().trim();
-                let Some((kind, spec)) = trigger.split_once('=') else {
-                    continue;
-                };
-                let kind = kind
-                    .strip_suffix("USec")
-                    .map_or(kind.to_owned(), |k| format!("{k}Sec"));
-                if kind == "OnCalendar" {
-                    unit.calendars.push(spec.to_owned());
-                }
-                unit.triggers.push(format!("{kind}={spec}"));
-            }
-            _ => {}
-        }
-    }
-    units
+        })
+        .filter(|u| !u.id.is_empty())
+        .collect()
 }
 
 /// A timer's coming starts in the window by the day they fall in (its
@@ -409,8 +382,8 @@ async fn coming(next: Option<u64>, calendars: &[String], window: &Window<'_>) ->
                 iterations.as_str(),
                 spec.as_str(),
             ];
-            let read = match systemd::call(Manager::System, "systemd-analyze", &args) {
-                Ok(c) => systemd::read(c, "systemd-analyze", READ).await,
+            let read = match units::call(&Manager::System, "systemd-analyze", &args) {
+                Ok(c) => units::read(c, "systemd-analyze", READ).await,
                 Err(error) => Err(error),
             };
             let times = match read {
@@ -582,7 +555,7 @@ async fn journal(
     let matches: Vec<String> = services
         .iter()
         .map(|s| format!("{unit_field}={s}"))
-        .chain(message::ALL.iter().map(|id| format!("MESSAGE_ID={id}")))
+        .chain(MESSAGES.iter().map(|id| format!("MESSAGE_ID={id}")))
         .collect();
     let mut args: Vec<&str> = journal.into_iter().collect();
     args.extend(["-o", "json", "--no-pager", since.as_str(), fields.as_str()]);

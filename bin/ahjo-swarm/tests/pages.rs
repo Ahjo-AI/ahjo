@@ -168,8 +168,9 @@ fn every_alt_key_and_plain_ctrl_letter_is_the_programs(cx: &mut TestAppContext) 
         ("f4", false, "Show Issues"),
         ("f5", false, "Show Relays"),
         ("f6", false, "Show Operations"),
-        ("f7", false, "Show Host"),
-        ("f8", false, "Show Settings"),
+        ("f7", false, "Show Processes"),
+        ("f8", false, "Show Machine"),
+        ("f9", false, "Show Settings"),
         (",", false, "Show Settings"),
     ] {
         assert_eq!(

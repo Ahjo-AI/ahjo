@@ -1,22 +1,154 @@
 //! Host commands and subscriptions through a testkit node.
 use std::time::Duration;
 
-use ahjo_host_contract::{self as contract, ReadingFrame, State, commands::ServicesListed};
+use ahjo_host_contract::{
+    self as contract, ReadingFrame, State,
+    commands::{ProcessesListed, ServicesListed},
+};
 use ahjo_node_kit::{Listing, NodeClient, cli};
 use ahjo_testkit::node::Node;
 use axum::http::{Method, StatusCode};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::Message;
 
 async fn start() -> Node {
     Node::start(&[ahjo_host::LISTING], "").await.unwrap()
 }
 
+#[cfg(unix)]
+/// A fake `systemctl` and `journalctl`: each answers from the files beside
+/// it, by manager, and notes how it was called. No real systemd is touched.
+const SYSTEMCTL: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+scope=system
+if [ "$1" = --user ]; then scope=user; shift; fi
+echo "$scope $*" >>"$here/systemctl.calls"
+case "$1" in
+list-unit-files) cat "$here/$scope.files" ;;
+list-units) echo '[]' ;;
+show) cat "$here/$scope.show" ;;
+start|stop|restart)
+  if [ "$2" = broken.service ]; then echo "Job for broken.service failed." >&2; exit 1; fi ;;
+*) exit 1 ;;
+esac
+"#;
+
+#[cfg(unix)]
+const JOURNALCTL: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+echo "$*" >>"$here/journalctl.calls"
+echo '{"__REALTIME_TIMESTAMP":"1700000000000000","MESSAGE":"listening","PRIORITY":"6"}'
+"#;
+
+#[cfg(unix)]
+/// The name of the user the tests run as.
+fn me() -> String {
+    let out = std::process::Command::new("id")
+        .arg("-un")
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+#[cfg(unix)]
+/// Fakes on the PATH, a setup folder with a boot record and a Windows
+/// task, and the config naming it: the user's web service (running), its
+/// broken one, a sessions keeper with no tmux in it, a nightly backup
+/// timer, and the system's ssh. Returns the config and the fakes' folder.
+fn fake_machine(dir: &std::path::Path) -> (String, std::path::PathBuf) {
+    use ahjo_testkit::tmux::{stubbed_path, write_script};
+    let fakes = dir.join("fakes");
+    let setup = dir.join("host-setup");
+    std::fs::create_dir_all(&fakes).unwrap();
+    std::fs::create_dir_all(setup.join(".git")).unwrap();
+    std::fs::create_dir_all(setup.join("windows")).unwrap();
+    write_script(&fakes.join("systemctl"), SYSTEMCTL);
+    write_script(&fakes.join("journalctl"), JOURNALCTL);
+    let files = |names: &[&str]| {
+        json!(
+            names
+                .iter()
+                .map(|n| json!({"unit_file": n, "state": "enabled", "preset": null}))
+                .collect::<Vec<_>>()
+        )
+        .to_string()
+    };
+    let write = |name: &str, text: String| std::fs::write(fakes.join(name), text).unwrap();
+    write(
+        "user.files",
+        files(&[
+            "web.service",
+            "broken.service",
+            "backup.timer",
+            "backup.service",
+        ]),
+    );
+    write("system.files", files(&["ssh.service"]));
+    let unit = |id: &str, active: &str, more: &str| {
+        format!(
+            "Id={id}\nDescription={id} does its work\nLoadState=loaded\nActiveState={active}\n\
+             SubState={}\nResult=success\nMemoryCurrent=[not set]\nUnitFileState=enabled\n\
+             FragmentPath=/etc/systemd/user/{id}\nTransient=no\n{more}\n",
+            if active == "active" {
+                "running"
+            } else {
+                "dead"
+            }
+        )
+    };
+    write(
+        "user.show",
+        [
+            unit("web.service", "active", "").replace("[not set]", "4096"),
+            unit("broken.service", "failed", ""),
+            unit("backup.timer", "active", "Triggers=backup.service\n"),
+            unit("backup.service", "inactive", ""),
+        ]
+        .join(""),
+    );
+    write(
+        "system.show",
+        unit("ssh.service", "active", "").replace("/etc/systemd/user", "/usr/lib/systemd/system"),
+    );
+    std::fs::write(
+        setup.join("boot.toml"),
+        format!(
+            "[{}]\n\"web.service\" = {{ source = \"units/web.service\", boot = true }}\n\
+             \n[system]\n\"ssh.service\" = {{ boot = true }}\n\
+             \n[files]\n\"wsl.conf\" = {{ source = \"wsl/wsl.conf\" }}\n",
+            me()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        setup.join("windows/autostart.xml"),
+        "<Task><RegistrationInfo><URI>\\Autostart</URI></RegistrationInfo>\
+         <Triggers><BootTrigger/></Triggers>\
+         <Actions><Exec><Command>wsl.exe</Command></Exec></Actions></Task>",
+    )
+    .unwrap();
+    // SAFETY: nextest runs each test in a process of its own.
+    unsafe { std::env::set_var("PATH", stubbed_path(&fakes)) };
+    // A private workspace named like the broken service: its log is not
+    // read.
+    let private = dir.join("private-workspaces.json");
+    let root = dir.join("broken").display().to_string();
+    std::fs::write(&private, json!({"roots": [{"path": root}]}).to_string()).unwrap();
+    let config = format!(
+        "[host]\nsetup = {:?}\nprivate_workspaces = {:?}\n",
+        setup.display().to_string(),
+        private.display().to_string()
+    );
+    (config, fakes)
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn services_and_commands_use_the_same_catalog_and_coded_errors() {
-    let node = start().await;
+async fn processes_and_services_read_one_machine_with_coded_errors() {
+    let dir = ahjo_testkit::fresh_dir("host-processes");
+    let (config, fakes) = fake_machine(&dir);
+    let node = Node::start(&[ahjo_host::LISTING], &config).await.unwrap();
     let client = NodeClient::new(Some(&node.url())).unwrap();
     let post = async |command: &str, input: Value| {
         client
@@ -28,77 +160,161 @@ async fn services_and_commands_use_the_same_catalog_and_coded_errors() {
             )
             .await
     };
-    let missing = post("service_list", json!({})).await.unwrap_err();
-    let missing = missing.downcast_ref::<ahjo_node_kit::NodeError>().unwrap();
-    assert_eq!(missing.code, contract::UNAVAILABLE);
-    assert_eq!(missing.status, StatusCode::SERVICE_UNAVAILABLE);
-    let missing = node.call("service_list", json!({})).await.unwrap_err();
-    assert_eq!(missing.code, contract::UNAVAILABLE);
-    assert!(missing.message.contains("No service catalog"));
+    let code = |e: anyhow::Error| {
+        let e = e.downcast_ref::<ahjo_node_kit::NodeError>().unwrap();
+        (e.code.clone(), e.status)
+    };
 
-    // A loopback fixture answers probes; no real service manager is touched.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let mut request = [0; 512];
-                let _ = socket.read(&mut request).await;
-                let _ = socket
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-                    .await;
-            });
-        }
-    });
-    std::fs::write(
-        node.dir().join("services.json"),
-        json!({"services": [
-            {"id":"fixture", "name":"Fixture", "readOnly":true,
-             "components":[{"kind":"http", "url": format!("http://{addr}/")} ]},
-            {"id":"failing", "name":"Failing", "components":[
-                {"kind":"systemd-user", "user":"\u{0}", "unit":"example.service"}]}
-        ]})
-        .to_string(),
-    )
-    .unwrap();
-
-    let (body, _) = post("service_list", json!({})).await.unwrap();
-    let services: ServicesListed = serde_json::from_value(body.clone()).unwrap();
-    assert_eq!(services.services[0].id, "fixture");
-    assert_eq!(services.services[0].state, "running");
-    assert!(!services.services[0].controllable);
+    let (body, _) = post("process_list", json!({})).await.unwrap();
+    let listed: ProcessesListed = serde_json::from_value(body.clone()).unwrap();
+    assert_eq!(listed.errors, Vec::<String>::new());
+    let mut ids: Vec<&str> = listed.processes.iter().map(|p| p.id.as_str()).collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        [
+            "system/ssh.service",
+            "user/backup.timer",
+            "user/broken.service",
+            "user/web.service",
+            "windows/Autostart"
+        ],
+        "the timer's service is in its row"
+    );
+    let one = |id: &str| listed.processes.iter().find(|p| p.id == id).unwrap();
+    let web = one("user/web.service");
+    assert_eq!(
+        (web.state, web.memory, web.owner.as_deref()),
+        (
+            contract::ProcessState::Running,
+            Some(4096),
+            Some("host-setup")
+        ),
+        "owned by the project whose folder holds its source"
+    );
+    assert_eq!(
+        one("user/broken.service").state,
+        contract::ProcessState::Failed
+    );
+    let backup = one("user/backup.timer");
+    assert_eq!(backup.state, contract::ProcessState::Waiting);
+    assert_eq!(backup.starts.as_deref(), Some("backup.service"));
+    assert!(!one("system/ssh.service").controllable);
+    let task = one("windows/Autostart");
+    assert_eq!(task.state, contract::ProcessState::Recorded);
+    assert_eq!(task.triggers, ["at boot"]);
     let args = ["list", "--node", &node.url(), "--json"].map(String::from);
     let mut out = Vec::new();
-    assert_eq!(cli::run("service", &args, &mut out).await.unwrap(), 0);
+    assert_eq!(cli::run("process", &args, &mut out).await.unwrap(), 0);
     assert_eq!(body, serde_json::from_slice::<Value>(&out).unwrap());
-    let (one, _) = post("service_show", json!({"id":"fixture"})).await.unwrap();
-    assert_eq!(one["service"]["state"], "running");
-    let refused = post("service_restart", json!({"id":"fixture"}))
+
+    // Run now: a timer's start starts its service, never the timer.
+    let (ran, _) = post("process_start", json!({"id": "user/backup.timer"}))
+        .await
+        .unwrap();
+    assert_eq!(ran["outcome"], "done");
+    let calls = std::fs::read_to_string(fakes.join("systemctl.calls")).unwrap();
+    assert!(calls.contains("user start backup.service"), "{calls}");
+    assert!(!calls.contains("start backup.timer"), "{calls}");
+    // The system's and Windows' are not controlled from here.
+    for id in ["system/ssh.service", "windows/Autostart"] {
+        let refused = post("process_stop", json!({"id": id})).await.unwrap_err();
+        assert_eq!(code(refused).0, contract::NOT_CONTROLLABLE, "{id}");
+    }
+    let failed = post("process_restart", json!({"id": "user/broken.service"}))
         .await
         .unwrap_err();
     assert_eq!(
-        refused
-            .downcast_ref::<ahjo_node_kit::NodeError>()
-            .unwrap()
-            .code,
-        contract::BAD_REQUEST
+        code(failed),
+        (contract::SERVICE_FAILED.to_owned(), StatusCode::BAD_GATEWAY)
     );
-    let failed = post("service_start", json!({"id":"failing"}))
-        .await
-        .unwrap_err();
-    let failed = failed.downcast_ref::<ahjo_node_kit::NodeError>().unwrap();
-    assert_eq!(failed.code, contract::SERVICE_FAILED);
-    assert_eq!(failed.status, StatusCode::BAD_GATEWAY);
-    let not_found = post("service_show", json!({"id":"absent"}))
-        .await
-        .unwrap_err();
+    for id in ["user/absent.service", "nothing"] {
+        let missing = post("process_show", json!({"id": id})).await.unwrap_err();
+        let (code, _) = code(missing);
+        assert!(
+            code == contract::NOT_FOUND || code == contract::BAD_REQUEST,
+            "{id}: {code}"
+        );
+    }
+
+    // `ahjo service` keeps its verbs and shapes, over the same processes.
+    let (body, _) = post("service_list", json!({})).await.unwrap();
+    let services: ServicesListed = serde_json::from_value(body).unwrap();
+    let mut ids: Vec<&str> = services.services.iter().map(|s| s.id.as_str()).collect();
+    ids.sort();
     assert_eq!(
-        not_found
-            .downcast_ref::<ahjo_node_kit::NodeError>()
-            .unwrap()
-            .code,
-        contract::NOT_FOUND
+        ids,
+        [
+            "system/ssh.service",
+            "user/broken.service",
+            "user/web.service"
+        ],
+        "services only"
     );
+    let answer = node
+        .call("service_show", json!({"id": "user/web.service"}))
+        .await
+        .unwrap();
+    assert_eq!(answer["node"], node.id());
+    assert_eq!(answer["service"]["state"], "running");
+    assert_eq!(answer["service"]["components"][0]["unit"], "web.service");
+    let (acted, _) = post("service_restart", json!({"id": "user/web.service"}))
+        .await
+        .unwrap();
+    assert_eq!(acted["service"]["id"], "user/web.service");
+    assert_eq!(
+        node.call("service_start", json!({"id": "user/broken.service"}))
+            .await
+            .unwrap_err()
+            .code,
+        contract::SERVICE_FAILED
+    );
+    assert_eq!(
+        node.call("service_stop", json!({"id": "system/ssh.service"}))
+            .await
+            .unwrap_err()
+            .code,
+        contract::NOT_CONTROLLABLE
+    );
+    assert_eq!(
+        node.call("service_show", json!({"id": 42}))
+            .await
+            .unwrap_err()
+            .code,
+        "invalid_argument"
+    );
+    assert_eq!(
+        node.call("service_list", json!({"node": "another-node"}))
+            .await
+            .unwrap_err()
+            .code,
+        "unknown_node"
+    );
+    let log = node
+        .call(
+            "service_read",
+            json!({"id": "user/web.service", "lines": 5}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(log["lines"][0]["text"], "listening", "{log}");
+    let journal = std::fs::read_to_string(fakes.join("journalctl.calls")).unwrap();
+    assert!(
+        journal.contains("-n 5") && journal.contains("-u web.service"),
+        "{journal}"
+    );
+    let refused = node
+        .call("service_read", json!({"id": "user/broken.service"}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, contract::PRIVATE, "{}", refused.message);
+    let journal = std::fs::read_to_string(fakes.join("journalctl.calls")).unwrap();
+    assert!(!journal.contains("broken"), "{journal}");
+    let args = ["show", "user/web.service", "--node", &node.url(), "--json"].map(String::from);
+    let mut output = Vec::new();
+    assert_eq!(cli::run("service", &args, &mut output).await.unwrap(), 0);
+    let cli_answer: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(cli_answer["service"]["id"], "user/web.service");
 
     let list = json!({"jsonrpc":"2.0", "id":1, "method":"tools/list", "params":{"_meta":{"ahjo/outputs":true}}});
     let (body, _) = client
@@ -115,6 +331,11 @@ async fn services_and_commands_use_the_same_catalog_and_coded_errors() {
         names,
         [
             "host_show",
+            "process_list",
+            "process_show",
+            "process_start",
+            "process_stop",
+            "process_restart",
             "service_list",
             "service_show",
             "service_start",
@@ -134,63 +355,7 @@ async fn services_and_commands_use_the_same_catalog_and_coded_errors() {
             assert_eq!(tool["outputSchema"]["type"], "object", "{tool}");
         }
     }
-    let here = json!({"node": node.id()});
-    assert!(node.call("service_list", here).await.is_ok());
-    let listed = node.call("service_list", json!({})).await.unwrap();
-    assert_eq!(listed["services"][0]["state"], "running");
-    let answer = node
-        .call("service_show", json!({"id":"fixture"}))
-        .await
-        .unwrap();
-    assert_eq!(answer["node"], node.id());
-    assert_eq!(answer["service"]["state"], "running");
-    assert_eq!(
-        node.call("service_start", json!({"id":"fixture"}))
-            .await
-            .unwrap_err()
-            .code,
-        contract::BAD_REQUEST
-    );
-    assert_eq!(
-        node.call("service_restart", json!({"id":"fixture"}))
-            .await
-            .unwrap_err()
-            .code,
-        contract::BAD_REQUEST
-    );
-    assert_eq!(
-        node.call("service_show", json!({"id":42}))
-            .await
-            .unwrap_err()
-            .code,
-        "invalid_argument"
-    );
-    assert_eq!(
-        node.call("service_start", json!({"id":"failing"}))
-            .await
-            .unwrap_err()
-            .code,
-        contract::SERVICE_FAILED
-    );
-    assert_eq!(
-        node.call("service_list", json!({"node":"another-node"}))
-            .await
-            .unwrap_err()
-            .code,
-        "unknown_node"
-    );
-    // A probe has no log; a unit whose journal does not read says why.
-    let log = node
-        .call("service_read", json!({"id":"fixture"}))
-        .await
-        .unwrap();
-    assert_eq!(log["lines"], json!([]));
-    assert_eq!(log["errors"], json!([]));
-    let log = node
-        .call("service_read", json!({"id":"failing", "lines": 5}))
-        .await
-        .unwrap();
-    assert_eq!(log["errors"].as_array().unwrap().len(), 1, "{log}");
+
     let host = node.call("host_show", json!({})).await.unwrap();
     assert_eq!(host["node"], node.id());
     assert!(host["facts"]["threads"].as_u64().is_some_and(|n| n > 0));
@@ -205,7 +370,6 @@ async fn services_and_commands_use_the_same_catalog_and_coded_errors() {
         assert!(!full["latest"]["heavy"].as_array().unwrap().is_empty());
         assert!(!host["latest"]["disks"].as_array().unwrap().is_empty());
     }
-
     let host_args = ["show", "--node", &node.url(), "--json"].map(String::from);
     let mut host_output = Vec::new();
     assert_eq!(
@@ -216,14 +380,26 @@ async fn services_and_commands_use_the_same_catalog_and_coded_errors() {
     );
     let cli_host: Value = serde_json::from_slice(&host_output).unwrap();
     assert!(cli_host["latest"].get("gpu_reason").is_some());
-
-    let args = ["show", "fixture", "--node", &node.url(), "--json"].map(String::from);
-    let mut output = Vec::new();
-    assert_eq!(cli::run("service", &args, &mut output).await.unwrap(), 0);
-    let cli_answer: Value = serde_json::from_slice(&output).unwrap();
-    assert_eq!(cli_answer["service"]["id"], "fixture");
-    server.abort();
     node.stop().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_setup_the_processes_are_systemds_word() {
+    // No systemctl at all here: each manager's failure is said, not thrown.
+    let dir = ahjo_testkit::fresh_dir("host-no-systemd");
+    // SAFETY: nextest runs each test in a process of its own.
+    unsafe { std::env::set_var("PATH", &dir) };
+    let node = start().await;
+    let listed = node.call("process_list", json!({})).await.unwrap();
+    assert_eq!(listed["processes"], json!([]));
+    assert_eq!(listed["errors"].as_array().unwrap().len(), 2, "{listed}");
+    assert_eq!(
+        node.call("service_list", json!({})).await.unwrap_err().code,
+        contract::UNAVAILABLE
+    );
+    node.stop().await;
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 type Socket =
@@ -248,9 +424,12 @@ const QUICK: Listing = Listing {
     ..ahjo_host::LISTING
 };
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn socket_subscription_starts_with_state_streams_readings_and_stops() {
-    let node = Node::start(&[QUICK], "").await.unwrap();
+    let dir = ahjo_testkit::fresh_dir("host-socket");
+    let (config, _) = fake_machine(&dir);
+    let node = Node::start(&[QUICK], &config).await.unwrap();
     let (mut socket, _) = tokio_tungstenite::connect_async(node.ws()).await.unwrap();
     let hello = socket.next().await.unwrap().unwrap();
     assert!(matches!(hello, Message::Binary(_)));
@@ -291,18 +470,9 @@ async fn socket_subscription_starts_with_state_streams_readings_and_stops() {
     #[cfg(target_os = "linux")]
     assert!(looked.reading.memory.is_some());
 
-    // A refused systemd invocation logs an event without reaching a manager.
-    std::fs::write(
-        node.dir().join("services.json"),
-        json!({"services": [
-            {"id":"failing", "name":"Failing", "components":[
-                {"kind":"systemd-user", "user":"\u{0}", "unit":"example.service"}]}
-        ]})
-        .to_string(),
-    )
-    .unwrap();
+    // A refused start logs an event; the fake systemctl refuses it.
     assert_eq!(
-        node.call("service_start", json!({"id":"failing"}))
+        node.call("service_start", json!({"id":"user/broken.service"}))
             .await
             .unwrap_err()
             .code,

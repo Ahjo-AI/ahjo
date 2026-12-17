@@ -1,14 +1,16 @@
-//! The host, service and timer commands shared by the app, CLI and MCP.
+//! The host, process, service and timer commands shared by the app, CLI
+//! and MCP.
 
 use std::{sync::Arc, time::Duration};
 
 use ahjo_core::{Error, TypedCommand};
 use ahjo_host_contract::{
-    BAD_REQUEST, Outcome, SERVICE_FAILED, SERVICE_UNCONFIRMED,
+    BAD_REQUEST, NOT_FOUND, Outcome, Process, ProcessKind, SERVICE_FAILED, SERVICE_UNCONFIRMED,
     commands::{
-        HostShow, ServiceActed, ServiceList, ServiceLogged, ServiceRead, ServiceRestart,
-        ServiceShow, ServiceShown, ServiceStart, ServiceStop, ServicesListed, TimerList,
-        TimersListed,
+        HostShow, ProcessActed, ProcessList, ProcessRestart, ProcessShow, ProcessShown,
+        ProcessStart, ProcessStop, ProcessesListed, ServiceActed, ServiceList, ServiceLogged,
+        ServiceRead, ServiceRestart, ServiceShow, ServiceShown, ServiceStart, ServiceStop,
+        ServicesListed, TimerList, TimersListed,
     },
 };
 use ahjo_node_kit::{Command, Effect, events::Log};
@@ -17,12 +19,12 @@ use schemars::JsonSchema;
 
 use crate::host::{
     self,
-    services::{LOG_LINES, Services},
-    timers,
+    processes::{Change, LOG_LINES, Processes, service},
+    timers, units,
 };
 
 struct Ctx {
-    services: Arc<Services>,
+    processes: Arc<Processes>,
     events: Arc<Log>,
     node: String,
 }
@@ -38,9 +40,9 @@ where
     Command::for_request(effect, move |args| handler(ctx.clone(), args))
 }
 
-pub(crate) fn commands(services: Arc<Services>, events: Arc<Log>, node: String) -> Vec<Command> {
+pub(crate) fn commands(processes: Arc<Processes>, events: Arc<Log>, node: String) -> Vec<Command> {
     let ctx = Arc::new(Ctx {
-        services,
+        processes,
         events,
         node,
     });
@@ -54,35 +56,76 @@ pub(crate) fn commands(services: Arc<Services>, events: Arc<Log>, node: String) 
             )
             .await)
         }),
+        command(&ctx, Effect::Reads, |ctx, _: ProcessList| async move {
+            let (processes, errors) = ctx.processes.list().await;
+            Ok(ProcessesListed {
+                node: ctx.node.clone(),
+                processes,
+                errors,
+            })
+        }),
+        command(&ctx, Effect::Reads, |ctx, args: ProcessShow| async move {
+            let process = ctx.processes.one(&args.id).await?;
+            Ok(ProcessShown {
+                node: ctx.node.clone(),
+                process,
+            })
+        }),
+        command(&ctx, Effect::Sets, |ctx, args: ProcessStart| {
+            act(ctx, args.id, Change::Start)
+        })
+        .with_error_status(action_status),
+        command(&ctx, Effect::Sets, |ctx, args: ProcessStop| {
+            act(ctx, args.id, Change::Stop)
+        })
+        .with_error_status(action_status),
+        command(&ctx, Effect::Writes, |ctx, args: ProcessRestart| {
+            act(ctx, args.id, Change::Restart)
+        })
+        .with_error_status(action_status),
         command(&ctx, Effect::Reads, |ctx, _: ServiceList| async move {
-            let services = ctx.services.list().await?;
+            let (processes, errors) = ctx.processes.list().await;
+            let services: Vec<_> = processes
+                .iter()
+                .filter(|p| p.kind == ProcessKind::Service)
+                .map(service)
+                .collect();
+            // A list is refused only when nothing could be read at all.
+            if services.is_empty() && !errors.is_empty() {
+                return Err(Error::new(
+                    ahjo_host_contract::UNAVAILABLE,
+                    errors.join("; "),
+                ));
+            }
             Ok(ServicesListed {
                 node: ctx.node.clone(),
                 services,
             })
         }),
         command(&ctx, Effect::Reads, |ctx, args: ServiceShow| async move {
-            let service = ctx.services.one(&args.id).await?;
+            a_service(&args.id)?;
+            let process = ctx.processes.one(&args.id).await?;
             Ok(ServiceShown {
                 node: ctx.node.clone(),
-                service,
+                service: service(&process),
             })
         }),
         command(&ctx, Effect::Sets, |ctx, args: ServiceStart| {
-            act(ctx, args.id, "start")
+            act_service(ctx, args.id, Change::Start)
         })
         .with_error_status(action_status),
         command(&ctx, Effect::Sets, |ctx, args: ServiceStop| {
-            act(ctx, args.id, "stop")
+            act_service(ctx, args.id, Change::Stop)
         })
         .with_error_status(action_status),
         command(&ctx, Effect::Writes, |ctx, args: ServiceRestart| {
-            act(ctx, args.id, "restart")
+            act_service(ctx, args.id, Change::Restart)
         })
         .with_error_status(action_status),
         command(&ctx, Effect::Reads, |ctx, args: ServiceRead| async move {
+            a_service(&args.id)?;
             let log = ctx
-                .services
+                .processes
                 .log(&args.id, args.lines.unwrap_or(LOG_LINES))
                 .await?;
             Ok(ServiceLogged {
@@ -91,7 +134,7 @@ pub(crate) fn commands(services: Arc<Services>, events: Arc<Log>, node: String) 
             })
         }),
         command(&ctx, Effect::Reads, |ctx, args: TimerList| async move {
-            let now = host::services::systemd::now_ms();
+            let now = units::now_ms();
             let from = args.from.unwrap_or(now.saturating_sub(timers::BACK));
             let until = args.until.unwrap_or(now + timers::AHEAD);
             if from >= until {
@@ -123,21 +166,55 @@ pub(crate) fn commands(services: Arc<Services>, events: Arc<Log>, node: String) 
     ]
 }
 
-async fn act(ctx: Arc<Ctx>, id: String, action: &'static str) -> Result<ServiceActed, Error> {
-    let (service, errors, outcome) = ctx.services.act(&id, action).await?;
+/// Acts on a process: its state after, or the failure as an error whose
+/// code says whether systemd refused or did not answer.
+async fn acted(
+    ctx: &Ctx,
+    id: &str,
+    change: Change,
+) -> Result<(Process, Vec<String>, Outcome), Error> {
+    let (process, errors, outcome) = ctx.processes.act(id, change).await?;
     let code = match outcome {
         Outcome::Failed => SERVICE_FAILED,
         Outcome::Unconfirmed => SERVICE_UNCONFIRMED,
-        Outcome::Done => {
-            return Ok(ServiceActed {
-                node: ctx.node.clone(),
-                service,
-                errors,
-                outcome,
-            });
-        }
+        Outcome::Done => return Ok((process, errors, outcome)),
     };
     Err(Error::new(code, errors.join("; ")))
+}
+
+async fn act(ctx: Arc<Ctx>, id: String, change: Change) -> Result<ProcessActed, Error> {
+    let (process, errors, outcome) = acted(&ctx, &id, change).await?;
+    Ok(ProcessActed {
+        node: ctx.node.clone(),
+        process,
+        errors,
+        outcome,
+    })
+}
+
+/// Refuses an id that names no service: `ahjo service` keeps to the
+/// processes that are services, as `service list` gives them.
+fn a_service(id: &str) -> Result<(), Error> {
+    match ahjo_host_contract::parse_process_id(id) {
+        Some((ahjo_host_contract::ProcessManager::Windows, _)) | None => {}
+        Some((_, unit)) if unit.ends_with(".service") => return Ok(()),
+        Some(_) => {}
+    }
+    Err(Error::new(
+        NOT_FOUND,
+        format!("{id} is no service: `ahjo process` gives and acts on every process"),
+    ))
+}
+
+async fn act_service(ctx: Arc<Ctx>, id: String, change: Change) -> Result<ServiceActed, Error> {
+    a_service(&id)?;
+    let (process, errors, outcome) = acted(&ctx, &id, change).await?;
+    Ok(ServiceActed {
+        node: ctx.node.clone(),
+        service: service(&process),
+        errors,
+        outcome,
+    })
 }
 
 fn action_status(error: &Error) -> Option<StatusCode> {

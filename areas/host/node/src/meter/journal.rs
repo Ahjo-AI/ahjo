@@ -17,18 +17,9 @@ use std::time::Duration;
 
 use ahjo_host_contract::record::GroupEnding;
 
-/// systemd's resources line at a unit's end.
-const RESOURCES: &str = "ae8f7b866b0347b9af31fe1c80b127c0";
-/// A unit failed, with `UNIT_RESULT`.
-const FAILED: &str = "d9b373ed55a64feb8242e02dbe79a49c";
-/// A unit deactivated successfully.
-const DEACTIVATED: &str = "7ad2d189f7e94e70a38c781354912448";
-/// systemd stopped the unit on request.
-const STOPPED: &str = "9d1aaa27d60140bd96365438aad20286";
-/// A process of the unit was killed by the kernel's OOM killer.
-const KERNEL_OOM: &str = "fe6faa94e7774663a0da52717891d8ef";
-/// systemd-oomd killed processes in the unit, `N_PROCESSES`.
-const OOMD: &str = "d989611b15e44c9dbf31e3c81256e4ed";
+use crate::host::units::journal::message::{
+    CONSUMED as RESOURCES, DEACTIVATED, FAILED, KERNEL_OOM, OOMD, STOPPED,
+};
 
 /// How long one journal read may take.
 const TIMEOUT: Duration = Duration::from_secs(20);

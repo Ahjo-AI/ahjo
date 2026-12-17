@@ -8,8 +8,7 @@ use crate::chart::{self, Band, Stack};
 use crate::host_store::{
     self as store, DAY, Figure, HOUR, State, Trouble, average, bands, peak, percent,
 };
-use crate::page::{Chosen, HostPage};
-use crate::services_store::{self as services, Service};
+use crate::page::HostPage;
 use crate::tokens;
 use crate::view::title;
 use ahjo_app_kit::{
@@ -23,7 +22,7 @@ use ahjo_app_kit::{
     },
 };
 use ahjo_host_contract::MINUTE;
-use gpui::{Context, Div, Hsla, SharedString, div, prelude::*, px, relative};
+use gpui::{Context, Div, Hsla, div, prelude::*, px, relative};
 
 /// What is heavy: the program, where it runs, its CPU and memory.
 const HEAVY: [Col; 4] = [
@@ -44,25 +43,10 @@ fn local_offset() -> i64 {
 }
 
 impl HostPage {
-    /// A node's services that need the user: those the list shows
-    /// under Failed.
-    pub(crate) fn failed(&self, node: &str) -> Vec<&Service> {
-        self.sorted(node)
-            .into_iter()
-            .filter(|s| services::needs_you(s))
-            .collect()
-    }
-
-    /// How many things on a node need looking at.
-    pub(crate) fn trouble_count(&self, node: &str, s: &State) -> usize {
+    /// How many things on a node's machine need looking at. Its processes
+    /// are the Processes page's.
+    pub(crate) fn trouble_count(&self, s: &State) -> usize {
         store::troubles(s, now_ms()).len()
-            + self.failed(node).len()
-            + usize::from(self.unread(node).is_some())
-    }
-
-    /// Why a node's services could not be read, when that is a failure.
-    fn unread(&self, node: &str) -> Option<&str> {
-        self.services.nodes.get(node)?.unread()
     }
 
     pub(crate) fn machine(&self, t: &Theme, node: &Node, cx: &mut Context<Self>) -> Div {
@@ -99,7 +83,7 @@ impl HostPage {
             .flex()
             .flex_col()
             .gap(px(size::SECTION_GAP))
-            .child(self.verdict(t, id, s, &troubles, cx))
+            .child(self.verdict(t, id, s, &troubles))
             .child(self.figures(t, s, &troubles, cx));
         if let Some(disks) = disks(t, s, &troubles) {
             body = body.child(disks);
@@ -115,31 +99,14 @@ impl HostPage {
         frame(head, body)
     }
 
-    /// All right, or what is wrong: each trouble in the failed colour, a
-    /// failed service a click from its log.
-    fn verdict(
-        &self,
-        t: &Theme,
-        id: &str,
-        s: &State,
-        troubles: &[Trouble],
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// All right, or what is wrong: each trouble in the failed colour.
+    fn verdict(&self, t: &Theme, id: &str, s: &State, troubles: &[Trouble]) -> Div {
         let r = s.latest.as_ref().expect("a reading");
-        let failed = self.failed(id);
-        let unread = self
-            .unread(id)
-            .map(|e| format!("Services could not be read: {e}"));
         let unread_host = self.hosts.frame_errors(id).count();
-        let n = troubles.len() + failed.len() + usize::from(unread.is_some()) + unread_host;
+        let n = troubles.len() + unread_host;
         let mut facts = vec![];
         if let Some(up) = r.uptime {
             facts.push(format!("Up {}", store::uptime(up)));
-        }
-        let listed = self.sorted(id);
-        if !listed.is_empty() {
-            let running = listed.iter().filter(|s| s.state == "running").count();
-            facts.push(format!("{running} of {} services running", listed.len()));
         }
         // The headline names what to look at; the lines under it say why.
         let mut names: Vec<String> = troubles
@@ -149,13 +116,9 @@ impl HostPage {
                 None => x.text.clone(),
             })
             .collect();
-        if unread.is_some() {
-            names.push("the services".into());
-        }
         if unread_host > 0 {
             names.push("the host readings".into());
         }
-        names.extend(failed.iter().map(|s| s.name.clone()));
         names.dedup();
         let (words, colour) = match n {
             0 => ("All right".to_string(), t.text),
@@ -186,10 +149,7 @@ impl HostPage {
                     )),
             );
         }
-        for text in unread
-            .into_iter()
-            .chain(self.hosts.frame_errors(id).cloned())
-        {
+        for text in self.hosts.frame_errors(id) {
             let selector = format!("host-trouble-{text}");
             out = out.child(
                 // The reason names a path and a parse error: it wraps.
@@ -203,29 +163,6 @@ impl HostPage {
                         format!("unread-{text}"),
                         text.clone(),
                     )),
-            );
-        }
-        for service in failed {
-            let text = match services::unknown_why(service) {
-                Some(why) => format!("{}: {}", service.name, lower_first(&why)),
-                None => format!("Service {} {}", service.name, services::state_word(service)),
-            };
-            let selector = format!("host-trouble-{text}");
-            let chosen = Chosen::Service(id.to_owned(), service.id.clone());
-            out = out.child(
-                pane::row(t, SharedString::from(selector.clone()), false)
-                    .mx_0()
-                    .px_0()
-                    .debug_selector(move || selector)
-                    .gap(px(size::HEAD_GAP))
-                    .text_color(t.error)
-                    .child(div().flex_none().child(text))
-                    .child(pane::meta(t, "Show it", Some(t.text2)))
-                    .on_click(cx.listener(move |page, _, window, cx| {
-                        window.focus(&page.focus, cx);
-                        page.reveal = true;
-                        page.choose(chosen.clone(), cx)
-                    })),
             );
         }
         out
@@ -513,15 +450,6 @@ impl HostPage {
             })
             .collect();
         pane::section(t, "Heavy now").child(pane::table(t, &HEAVY, rows))
-    }
-}
-
-/// A sentence as a clause: "No unit" reads "no unit" after a colon.
-fn lower_first(s: &str) -> String {
-    let mut chars = s.chars();
-    match chars.next() {
-        Some(c) => c.to_lowercase().chain(chars).collect(),
-        None => String::new(),
     }
 }
 

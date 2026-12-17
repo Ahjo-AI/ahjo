@@ -1,10 +1,11 @@
-//! Host and service commands shared by the node and the Host page.
+//! Host, process, service and timer commands shared by the node and the
+//! Machine and Processes pages.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-use crate::{Event, Facts, HostTimer, Outcome, Reading, Service};
+use crate::{Event, Facts, HostTimer, Outcome, Process, Reading, Service};
 
 /// Read this node's host facts and current reading.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -23,7 +24,76 @@ pub struct HostShown {
     pub node: String,
 }
 
-/// List this node's services and their state.
+/// List everything set up to run on this machine, each under the project
+/// that owns it: the services, timers and path units of the system's
+/// systemd, of the node's user and of the other users the host's setup
+/// names (seen from outside: running or not), and the Windows Task Scheduler
+/// jobs the setup records, with no live state. A timer or path unit is one row
+/// with the service it starts. Units with no unit file are left out, and
+/// so are the distribution's own unless the setup's boot record names them.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessList {}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ProcessesListed {
+    pub node: String,
+    pub processes: Vec<Process>,
+    /// What could not be read, such as one manager's units.
+    pub errors: Vec<String>,
+}
+
+/// Show one process as it is now.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessShow {
+    /// The process id from `process list`: `user/gallery.service`.
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ProcessShown {
+    pub node: String,
+    pub process: Process,
+}
+
+/// Start a process. A timer's or path unit's starts the service it
+/// starts, now: the timer keeps its times.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessStart {
+    /// The process id from `process list`.
+    pub id: String,
+}
+
+/// Stop a process: a timer's or path unit's stops the work it started,
+/// never the timer or path. One that holds sessions is refused.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessStop {
+    /// The process id from `process list`.
+    pub id: String,
+}
+
+/// Stop a process and start it again (a timer's or path unit's: the work
+/// it started). One that holds sessions is refused.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessRestart {
+    /// The process id from `process list`.
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ProcessActed {
+    pub node: String,
+    pub process: Process,
+    pub errors: Vec<String>,
+    pub outcome: Outcome,
+}
+
+/// List this node's services and their state: the processes that are
+/// services (`process list` has timers and path units too).
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceList {}
@@ -34,11 +104,11 @@ pub struct ServicesListed {
     pub services: Vec<Service>,
 }
 
-/// Show one service and the state of its units.
+/// Show one service and the state of its unit.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceShow {
-    /// The service id.
+    /// The service id from `service list`: `user/gallery.service`.
     pub id: String,
 }
 
@@ -48,31 +118,34 @@ pub struct ServiceShown {
     pub service: Service,
 }
 
-/// Start every unit of a service.
+/// Start a service.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceStart {
-    /// The service id.
+    /// The service id from `service list`: `user/gallery.service`.
     pub id: String,
 }
 
-/// Stop every unit of a service.
+/// Stop a service. One that holds sessions is refused.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceStop {
-    /// The service id.
+    /// The service id from `service list`: `user/gallery.service`.
     pub id: String,
 }
 
-/// Stop every unit of a service, then start them.
+/// Stop a service, then start it. One that holds sessions is refused.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceRestart {
-    /// The service id.
+    /// The service id from `service list`: `user/gallery.service`.
     pub id: String,
 }
 
 const ACTION_WAIT: Duration = Duration::from_secs(50);
+/// The most a list of processes waits for systemd: each call has a
+/// deadline of its own, and three follow one another.
+const PROCESS_WAIT: Duration = Duration::from_secs(50);
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ServiceActed {
@@ -82,13 +155,13 @@ pub struct ServiceActed {
     pub outcome: Outcome,
 }
 
-/// Read the last lines a service's units logged, oldest first.
+/// Read the last lines a service logged, oldest first.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceRead {
-    /// The service id.
+    /// The service id from `service list`: `user/gallery.service`.
     pub id: String,
-    /// How many lines to read. Defaults to 40 and is capped at 200 per unit.
+    /// How many lines to read. Defaults to 40 and is capped at 200.
     pub lines: Option<usize>,
 }
 
@@ -128,12 +201,17 @@ const TIMER_WAIT: Duration = Duration::from_secs(40);
 ahjo_core::typed_commands! {
     names NAMES;
     HostShow => "host_show", HostShown;
-    ServiceList => "service_list", ServicesListed;
-    ServiceShow => "service_show", ServiceShown;
+    ProcessList => "process_list", ProcessesListed, timeout PROCESS_WAIT;
+    ProcessShow => "process_show", ProcessShown, timeout PROCESS_WAIT;
+    ProcessStart => "process_start", ProcessActed, timeout ACTION_WAIT;
+    ProcessStop => "process_stop", ProcessActed, timeout ACTION_WAIT;
+    ProcessRestart => "process_restart", ProcessActed, timeout ACTION_WAIT;
+    ServiceList => "service_list", ServicesListed, timeout PROCESS_WAIT;
+    ServiceShow => "service_show", ServiceShown, timeout PROCESS_WAIT;
     ServiceStart => "service_start", ServiceActed, timeout ACTION_WAIT;
     ServiceStop => "service_stop", ServiceActed, timeout ACTION_WAIT;
     ServiceRestart => "service_restart", ServiceActed, timeout ACTION_WAIT;
-    ServiceRead => "service_read", ServiceLogged;
+    ServiceRead => "service_read", ServiceLogged, timeout PROCESS_WAIT;
     TimerList => "timer_list", TimersListed, timeout TIMER_WAIT;
 }
 

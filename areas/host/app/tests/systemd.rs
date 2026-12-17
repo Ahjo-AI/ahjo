@@ -1,4 +1,6 @@
-//! A disposable user unit exercised through the app and CLI on a testkit node.
+//! A disposable user unit exercised through the Processes page and the
+//! CLI on a testkit node, against the user's own systemd: a unit linked for
+//! this run only, removed after.
 #![cfg(target_os = "linux")]
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_node_kit::{NodeClient, cli};
@@ -53,20 +55,11 @@ impl Drop for Unit {
 struct Fixture {
     config: PathBuf,
 }
-fn start(unit: &Unit) -> Served<Fixture> {
-    let name = unit.name.clone();
+fn start() -> Served<Fixture> {
     serve(move || async move {
         let node = Node::start(&[ahjo_host::LISTING], "[host]\nenabled = true\n")
             .await
             .unwrap();
-        let user = std::env::var("USER").unwrap();
-        let component = json!({"kind":"systemd-user", "user":user, "unit":name});
-        let missing = json!({"kind":"systemd-user", "user":user, "unit":format!("missing-{name}")});
-        std::fs::write(node.dir().join("services.json"), json!({"services":[
-            {"id":"single", "name":"Disposable", "components":[component.clone()]},
-            {"id":"group", "name":"Disposable group", "components":[component.clone(), component]},
-            {"id":"missing", "name":"Missing unit", "components":[missing]}
-        ]}).to_string()).unwrap();
         let config = node.dir().join("config.toml");
         Started::new(node, Fixture { config })
     })
@@ -92,10 +85,9 @@ fn command(url: &str, noun: &str, args: &[&str]) -> Value {
     .join()
     .unwrap()
 }
-/// An action the node refuses: its words.
-fn refused(url: &str, path: &str) -> String {
-    let url = url.to_owned();
-    let path = path.to_owned();
+/// An action the node refuses: its error's code and words.
+fn refused(url: &str, path: &str, id: &str) -> String {
+    let (url, path, id) = (url.to_owned(), path.to_owned(), id.to_owned());
     std::thread::spawn(move || {
         tokio::runtime::Runtime::new()
             .unwrap()
@@ -105,7 +97,7 @@ fn refused(url: &str, path: &str) -> String {
                     .request(
                         axum::http::Method::POST,
                         &path,
-                        Some(json!({"id":"missing"})),
+                        Some(json!({"id": id})),
                         None,
                     )
                     .await;
@@ -118,103 +110,92 @@ fn refused(url: &str, path: &str) -> String {
 #[gpui::test]
 fn disposable_systemd_service_and_host_health_journey(cx: &mut TestAppContext) {
     let unit = Unit::new();
-    let node = start(&unit);
+    let node = start();
     let temp = ahjo_testkit::fresh_dir("host-service-app");
     cx.executor().allow_parking();
     cx.update(ahjo_app_shell::prepare);
     let url = node.url.clone();
     let settings = temp.join("app.json");
     let (shell, cx) = cx.add_window_view(move |w, cx| {
-        ahjo_app_shell::start(&[ahjo_host_app::build], Some(url), Some(settings), w, cx)
+        ahjo_app_shell::start(
+            &[ahjo_host_app::build_processes, ahjo_host_app::build],
+            Some(url),
+            Some(settings),
+            w,
+            cx,
+        )
     });
     until(cx, "node link", |cx| {
         shell.read_with(cx, |s, cx| {
             s.hub().read(cx).fleet.here().state == LinkState::Open
         })
     });
-    let state = |s| selector(format!("svc-state-{}-single-{s}", node.id));
-    let action = |s| selector(format!("svc-{s}-{}-single", node.id));
-    until(cx, "stopped unit and group", |cx| {
-        cx.debug_bounds(state("stopped")).is_some()
-            && cx
-                .debug_bounds(selector(format!("svc-row-{}-group", node.id)))
-                .is_some()
+    // Linked for this run only and not enabled: set up but off, folded
+    // under the card of the processes no project owns.
+    let id = format!("user/{}", unit.name);
+    let row = selector(format!("process-row-{}-{id}", node.id));
+    let state = |s: &str| selector(format!("process-state-{}-{id}-{s}", node.id));
+    let fold = selector(format!("processes-fold-{}-unknown", node.id));
+    until(cx, "the card that holds it", |cx| {
+        cx.debug_bounds(fold).is_some()
     });
-    let listed = command(&node.url, "service", &["list"]);
-    assert_eq!(listed["services"].as_array().unwrap().len(), 3);
+    click(cx, fold);
+    until(cx, "the stopped unit", |cx| {
+        cx.debug_bounds(row).is_some() && cx.debug_bounds(state("stopped")).is_some()
+    });
+    let listed = command(&node.url, "process", &["list"]);
+    let one = listed["processes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == id.as_str())
+        .unwrap_or_else(|| panic!("{id} listed"))
+        .clone();
     assert_eq!(
-        listed["services"][1]["components"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
+        (one["state"].as_str(), one["off"].as_bool()),
+        (Some("stopped"), Some(true))
     );
-    click(cx, selector(format!("svc-row-{}-single", node.id)));
-    until(cx, "a stopped unit offers Start", |cx| {
-        cx.debug_bounds(action("start")).is_some()
-    });
+    let menu = |cx: &mut gpui::VisualTestContext, label: &'static str| {
+        click(cx, row);
+        until(cx, label, |cx| cx.debug_bounds(label).is_some());
+    };
+    menu(cx, "menu-label-Start");
     assert!(
-        cx.debug_bounds(action("restart")).is_none(),
+        cx.debug_bounds("menu-label-Restart").is_none(),
         "and only Start"
     );
-    click(cx, action("start"));
+    click(cx, "menu-label-Start");
     until(cx, "app start", |cx| {
-        cx.debug_bounds(state("running")).is_some() && cx.debug_bounds(action("restart")).is_some()
+        cx.debug_bounds(state("running")).is_some()
     });
-    click(cx, action("restart"));
-    // The node's event of it says so on the status line.
+    menu(cx, "menu-label-Restart");
+    click(cx, "menu-label-Restart");
+    // The row says it restarts until the manager has answered.
     until(cx, "app restart", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.hub()
-                .read(cx)
-                .frame
-                .read(cx)
-                .status
-                .as_ref()
-                .is_some_and(|v| v.text.contains("restarted"))
-        })
+        cx.debug_bounds(state("running")).is_some()
     });
-    // A running unit keeps Stop under More.
-    until(cx, "More after the restart", |cx| {
-        cx.debug_bounds("svc-more").is_some()
-    });
-    assert!(cx.debug_bounds(action("stop")).is_none());
-    click(cx, "svc-more");
-    until(cx, "Stop under More", |cx| {
-        cx.debug_bounds("menu-label-Stop").is_some()
-    });
+    // Stop is asked before it runs.
+    menu(cx, "menu-label-Stop");
+    click(cx, "menu-label-Stop");
     click(cx, "menu-label-Stop");
     until(cx, "app stop", |cx| {
         cx.debug_bounds(state("stopped")).is_some()
     });
     for verb in ["start", "restart", "stop"] {
-        let answer = command(&node.url, "service", &[verb, "single"]);
+        let answer = command(&node.url, "process", &[verb, &id]);
         assert_eq!(answer["outcome"], "done", "{answer}");
     }
-    // A unit systemd does not know is not known: listed as such, with
-    // nothing to press, and systemd's refusal reaches whoever asks.
-    click(cx, selector(format!("svc-row-{}-missing", node.id)));
-    until(cx, "the missing unit, unknown", |cx| {
-        cx.debug_bounds(selector(format!("svc-state-{}-missing-unknown", node.id)))
-            .is_some()
-            && cx.debug_bounds("pane-title-Missing unit").is_some()
-    });
-    for verb in ["start", "stop", "restart"] {
-        let control = selector(format!("svc-{verb}-{}-missing", node.id));
-        assert!(cx.debug_bounds(control).is_none(), "{verb}");
+    // `ahjo service` keeps working, by the same id.
+    let service = command(&node.url, "service", &["show", &id]);
+    assert_eq!(service["service"]["state"], "stopped", "{service}");
+    for verb in ["start", "stop"] {
+        let answer = command(&node.url, "service", &[verb, &id]);
+        assert_eq!(answer["outcome"], "done", "{answer}");
     }
-    let missing = format!("missing-{}", unit.name);
-    let expected = Command::new("systemctl")
-        .args(["--user", "stop", &missing])
-        .output()
-        .unwrap();
-    assert!(!expected.status.success());
-    let words = String::from_utf8(expected.stderr)
-        .unwrap()
-        .trim()
-        .to_string();
-    let answer = refused(&node.url, "/api/call/service_restart");
-    assert!(answer.contains(&words), "{answer}");
+    // A unit with no file is no process: asked for, it is not found.
+    let missing = format!("user/missing-{}", unit.name);
+    let answer = refused(&node.url, "/api/call/process_restart", &missing);
+    assert!(answer.contains("No process"), "{answer}");
     let host = command(&node.url, "host", &["show", "--full"]);
     assert!(
         host["events"]
@@ -240,9 +221,13 @@ fn disposable_systemd_service_and_host_health_journey(cx: &mut TestAppContext) {
     })
     .join()
     .unwrap();
-    click(cx, selector(format!("host-row-{}-machine", node.id)));
-    until(cx, "service action in Host events", |cx| {
-        cx.debug_bounds("host-event-Disposable stopped").is_some()
+    click(cx, "tab-host");
+    let stopped = selector(format!(
+        "host-event-{} stopped",
+        unit.name.trim_end_matches(".service")
+    ));
+    until(cx, "the action in the machine's events", |cx| {
+        cx.debug_bounds(stopped).is_some()
     });
     let config = command(&node.url, "config", &["show"]);
     assert_eq!(config["sections"]["host"]["enabled"], true);

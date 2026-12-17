@@ -1,0 +1,1111 @@
+//! Processes: everything set up to run on this machine, read from the
+//! machine itself, each under the project that owns it. Read only when
+//! asked, so it costs nothing while nobody looks.
+//!
+//! - The system's units and those of the node's own user, from systemd
+//!   ([`super::units`]): the host's own (a unit file under `/etc`, the
+//!   user's `~/.config/systemd/user` or `/run`, or one the boot record
+//!   names) and transient timers and path units. A unit with no file
+//!   is left out, and so is the distribution's, unless the boot record
+//!   names it (`ssh.service`).
+//! - Another user's units, as the boot record names them: their
+//!   manager does not answer this node's user, so the cgroup tree says
+//!   whether each runs ([`super::units::outside`]).
+//! - The Windows tasks the setup records, as recorded.
+//!
+//! A timer or a path unit is one row with the service it starts; its
+//! state is the work's while that runs, its last run's when that failed,
+//! else waiting or watching.
+//!
+//! The owner of a unit is the project whose folder holds its unit file:
+//! the file a user unit links to, or the source the boot record names.
+//! A template's instance belongs to its template's project and is named
+//! by its instance first (`korpi desk` for `desk@korpi`).
+//!
+//! Only the node's own user's units are started, stopped and restarted
+//! here: the system's and another user's manager do not take this node's
+//! user's word. One that holds terminal sessions (a tmux server runs in
+//! it) is never stopped or restarted, since that would end them.
+
+pub mod private;
+pub mod setup;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use ahjo_core::Error;
+use ahjo_host_contract::{
+    BAD_REQUEST, Component, DISTRIBUTION, NOT_CONTROLLABLE, NOT_FOUND, Outcome, PRIVATE, Process,
+    ProcessKind, ProcessManager, ProcessState, Service, ServiceLog, parse_process_id, process_id,
+};
+use tokio::sync::Mutex;
+
+use super::units::{self, Manager, Refusal, Unit};
+use setup::Entry;
+
+/// The most one action may take: clients wait this long for an answer,
+/// and a little more.
+pub const ACTION: Duration = Duration::from_secs(40);
+
+/// How many log lines a read gives when it does not say.
+pub const LOG_LINES: usize = 40;
+
+/// An action on a process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Start,
+    Stop,
+    Restart,
+}
+
+impl Change {
+    fn verb(self) -> &'static str {
+        match self {
+            Change::Start => "start",
+            Change::Stop => "stop",
+            Change::Restart => "restart",
+        }
+    }
+    fn done(self) -> &'static str {
+        match self {
+            Change::Start => "started",
+            Change::Stop => "stopped",
+            Change::Restart => "restarted",
+        }
+    }
+}
+
+/// The node's processes: where the host's setup is, and one action at a
+/// time.
+pub struct Processes {
+    setup: Option<PathBuf>,
+    events: Arc<ahjo_node_kit::events::Log>,
+    acting: Mutex<()>,
+    /// The list of private workspaces, whose units' logs are not read,
+    /// and the home its `~/` names.
+    private: PathBuf,
+    home: Option<PathBuf>,
+}
+
+impl Processes {
+    /// `setup` is the folder of the host's setup (`[host] setup`).
+    pub fn new(setup: Option<PathBuf>, events: Arc<ahjo_node_kit::events::Log>) -> Processes {
+        Processes {
+            setup,
+            events,
+            acting: Mutex::new(()),
+            private: PathBuf::from(private::SHARED_LIST),
+            home: std::env::var_os("HOME").map(PathBuf::from),
+        }
+    }
+
+    /// The same, reading the private workspaces from `list`, its `~/`
+    /// under `home`.
+    pub fn with_private(mut self, list: PathBuf, home: Option<PathBuf>) -> Processes {
+        self.private = list;
+        self.home = home;
+        self
+    }
+
+    /// Every process, and what could not be read.
+    pub async fn list(&self) -> (Vec<Process>, Vec<String>) {
+        self.read(None).await
+    }
+
+    /// The processes of `only` (every manager when none), and what could
+    /// not be read.
+    async fn read(&self, only: Option<&ProcessManager>) -> (Vec<Process>, Vec<String>) {
+        let wants = |m: &ProcessManager| only.is_none_or(|o| o == m);
+        let mut errors = Vec::new();
+        let boot = match &self.setup {
+            Some(setup) => match setup::boot(setup, |u| units::uid_of(u).is_some()) {
+                Ok(boot) => Some(boot),
+                Err(e) => {
+                    errors.push(format!("the boot record could not be read: {e}"));
+                    None
+                }
+            },
+            None => None,
+        };
+        let boot = boot.unwrap_or_default();
+        let own = units::own_user().unwrap_or_default();
+        let none = BTreeMap::new();
+        let read = |m: Manager, p: ProcessManager| async move {
+            if wants(&p) {
+                Some(units::list(&m).await)
+            } else {
+                None
+            }
+        };
+        let (system, user) = tokio::join!(
+            read(Manager::System, ProcessManager::System),
+            read(Manager::Own, ProcessManager::User)
+        );
+        let machine = Live {
+            setup: self.setup.clone(),
+            cgroups: PathBuf::from("/sys/fs/cgroup"),
+            home_units: std::env::var_os("HOME")
+                .map(|h| PathBuf::from(h).join(".config/systemd/user")),
+            own_group: std::fs::read_to_string("/proc/self/cgroup")
+                .ok()
+                .and_then(|s| {
+                    s.lines()
+                        .find_map(|l| l.strip_prefix("0::").map(str::to_owned))
+                }),
+        };
+        let mut out = Vec::new();
+        for (manager, read, entries) in [
+            (ProcessManager::System, system, &boot.system),
+            (
+                ProcessManager::User,
+                user,
+                boot.users.get(&own).unwrap_or(&none),
+            ),
+        ] {
+            match read {
+                Some(Ok(units)) => out.extend(rows(&manager, &units, entries, &machine)),
+                Some(Err(e)) => errors.push(format!(
+                    "the {} units could not be read: {e}",
+                    match manager {
+                        ProcessManager::System => "system's",
+                        _ => "user's",
+                    }
+                )),
+                None => {}
+            }
+        }
+        for (user, entries) in boot.users.iter().filter(|(u, _)| **u != own) {
+            let manager = ProcessManager::OtherUser(user.clone());
+            if wants(&manager) {
+                out.extend(outside_rows(user, entries, &machine));
+            }
+        }
+        if wants(&ProcessManager::Windows)
+            && let Some(setup) = &self.setup
+        {
+            match setup::tasks(setup) {
+                Ok(tasks) => out.extend(tasks.into_iter().map(|t| task_row(t, setup))),
+                Err(e) => errors.push(format!(
+                    "the Windows Task Scheduler jobs could not be read: {e}"
+                )),
+            }
+        }
+        // What a path unit watches in a private workspace is not named.
+        let roots = private::roots(&self.private, self.home.as_deref()).ok();
+        for p in &mut out {
+            private::hide_paths(&mut p.triggers, roots.as_deref());
+        }
+        (out, errors)
+    }
+
+    /// One process as it is now.
+    pub async fn one(&self, id: &str) -> Result<Process, Error> {
+        let (manager, _) = parse_process_id(id).ok_or_else(|| {
+            Error::new(
+                BAD_REQUEST,
+                format!(
+                    "{id:?} is no process id: `process list` gives them, as manager/unit \
+                     (user/gallery.service)"
+                ),
+            )
+        })?;
+        let (found, errors) = self.read(Some(&manager)).await;
+        found.into_iter().find(|p| p.id == id).ok_or_else(|| {
+            let why = match errors.is_empty() {
+                true => String::new(),
+                false => format!(" ({})", errors.join("; ")),
+            };
+            Error::new(NOT_FOUND, format!("No process {id} on this node{why}"))
+        })
+    }
+
+    /// Starts, stops or restarts a process within [`ACTION`]: a timer's or
+    /// path unit's acts on the service it starts. The process as it is
+    /// after, each failure in systemd's words, and how it ended.
+    pub async fn act(
+        &self,
+        id: &str,
+        change: Change,
+    ) -> Result<(Process, Vec<String>, Outcome), Error> {
+        // One action at a time, each judged on a read taken after the one
+        // before it ended.
+        let _one = self.acting.lock().await;
+        let process = self.one(id).await?;
+        if !process.controllable || (change != Change::Start && !process.stoppable()) {
+            let why = process
+                .refusal
+                .clone()
+                .unwrap_or_else(|| format!("{} is not started or stopped here", process.name));
+            return Err(Error::new(NOT_CONTROLLABLE, why));
+        }
+        let unit = process.starts.clone().unwrap_or(process.unit.clone());
+        let (errors, outcome) = match units::act(&Manager::Own, &unit, change.verb(), ACTION).await
+        {
+            Ok(()) => (vec![], Outcome::Done),
+            Err(Refusal::Failed(e)) => (vec![e], Outcome::Failed),
+            Err(Refusal::Unconfirmed(e)) => (vec![e], Outcome::Unconfirmed),
+        };
+        let name = &process.name;
+        let verb = change.verb();
+        let (failure, text) = match outcome {
+            Outcome::Done => (false, format!("{name} {}", change.done())),
+            Outcome::Failed => (
+                true,
+                format!("{name}: {verb} failed: {}", errors.join("; ")),
+            ),
+            Outcome::Unconfirmed => (
+                true,
+                format!("{name}: {verb} unconfirmed: {}", errors.join("; ")),
+            ),
+        };
+        self.events.record("service", failure, text);
+        let after = self.one(id).await.unwrap_or(process);
+        Ok((after, errors, outcome))
+    }
+
+    /// The last `lines` lines a process's work logged, oldest first.
+    pub async fn log(&self, id: &str, lines: usize) -> Result<ServiceLog, Error> {
+        let process = self.one(id).await?;
+        let manager = match &process.manager {
+            ProcessManager::System => Manager::System,
+            ProcessManager::User => Manager::Own,
+            ProcessManager::OtherUser(user) => Manager::User(user.clone()),
+            ProcessManager::Windows => {
+                return Err(Error::new(
+                    NOT_FOUND,
+                    format!(
+                        "{} is recorded from the Windows side: it has no log here",
+                        process.name
+                    ),
+                ));
+            }
+        };
+        let unit = process.starts.clone().unwrap_or(process.unit.clone());
+        self.not_private(&manager, &process, &unit).await?;
+        Ok(match units::journal::log(&manager, &unit, lines).await {
+            Ok(lines) => ServiceLog {
+                lines,
+                errors: vec![],
+            },
+            Err(e) => ServiceLog {
+                lines: vec![],
+                errors: vec![e],
+            },
+        })
+    }
+}
+
+impl Processes {
+    /// Refuses when `process`, doing its work in `unit`, is a private
+    /// workspace's ([`private`]), or when that cannot be told.
+    async fn not_private(
+        &self,
+        manager: &Manager,
+        process: &Process,
+        unit: &str,
+    ) -> Result<(), Error> {
+        let refuse = |why: String| Err(Error::new(PRIVATE, why));
+        let roots = match private::roots(&self.private, self.home.as_deref()) {
+            Ok(roots) if roots.is_empty() => return Ok(()),
+            Ok(roots) => roots,
+            Err(e) => {
+                return refuse(format!(
+                    "No log is read while the private workspaces are not known: {e}"
+                ));
+            }
+        };
+        let names = [process.unit.as_str(), unit];
+        let mut said = String::new();
+        for name in names {
+            let args = [
+                "show",
+                "--no-pager",
+                "--property=FragmentPath,SourcePath,WorkingDirectory,ExecStart",
+                name,
+            ];
+            let c = units::call(manager, "systemctl", &args).map_err(|e| Error::new(PRIVATE, e))?;
+            match units::read(c, "systemctl", units::SYSTEMCTL).await {
+                Ok((out, _)) => said.push_str(&out),
+                Err(e) => {
+                    return refuse(format!(
+                        "{} is not read: whether it is a private workspace's could not be told: {e}",
+                        process.name
+                    ));
+                }
+            }
+        }
+        if names.iter().any(|n| private::holds(&roots, n, &said)) {
+            return refuse(format!(
+                "{} is a private workspace's: its log is not read",
+                process.name
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A process as `ahjo service` gives it: one component, the unit that
+/// does its work.
+pub fn service(p: &Process) -> Service {
+    let (state, active) = match p.state {
+        ProcessState::Running => ("running", "active"),
+        ProcessState::Failed => ("failed", "failed"),
+        ProcessState::Starting => ("starting", "activating"),
+        ProcessState::Stopping => ("stopping", "deactivating"),
+        ProcessState::Stopped => ("stopped", "inactive"),
+        _ => ("unknown", "unknown"),
+    };
+    Service {
+        id: p.id.clone(),
+        name: p.name.clone(),
+        description: p.description.clone(),
+        link: String::new(),
+        state: state.into(),
+        controllable: p.controllable,
+        components: vec![Component {
+            unit: p.starts.clone().unwrap_or(p.unit.clone()),
+            state: active.into(),
+            sub: p.sub.clone(),
+            since: p.since,
+            restarts: p.restarts,
+        }],
+    }
+}
+
+/// What rows ask of the machine beyond systemd's word: where links lead,
+/// whose repository a file is in, and what runs in a cgroup.
+pub trait Machine {
+    /// Where the file at `path` links to, if it is a link.
+    fn link(&self, path: &Path) -> Option<PathBuf>;
+    /// The project whose folder holds `path`.
+    fn project(&self, path: &Path) -> Option<String>;
+    /// Whether a tmux server runs in the cgroup `group`.
+    fn holds_sessions(&self, group: &str) -> bool;
+    /// Whether this node runs in the cgroup `group`.
+    fn holds_node(&self, group: &str) -> bool;
+    /// The setup's folder, which relative sources are under.
+    fn setup(&self) -> Option<&Path>;
+    /// The user's own unit folder, `~/.config/systemd/user`.
+    fn home_units(&self) -> Option<&Path>;
+    /// Whether something runs in another user's unit, and its memory.
+    fn outside(&self, user: &str, unit: &str) -> Option<(bool, Option<u64>)>;
+    /// A unit file's `Description=`.
+    fn description_in(&self, file: &Path) -> Option<String>;
+}
+
+struct Live {
+    setup: Option<PathBuf>,
+    cgroups: PathBuf,
+    home_units: Option<PathBuf>,
+    /// This node's own cgroup, from `/proc/self/cgroup`.
+    own_group: Option<String>,
+}
+
+impl Machine for Live {
+    fn link(&self, path: &Path) -> Option<PathBuf> {
+        let to = std::fs::read_link(path).ok()?;
+        Some(match to.is_absolute() {
+            true => to,
+            false => path.parent()?.join(to),
+        })
+    }
+    fn project(&self, path: &Path) -> Option<String> {
+        setup::project_of(path)
+    }
+    fn holds_sessions(&self, group: &str) -> bool {
+        units::holds_tmux(&self.cgroups, group)
+    }
+    fn holds_node(&self, group: &str) -> bool {
+        self.own_group
+            .as_deref()
+            .is_some_and(|own| within(own, group))
+    }
+    fn setup(&self) -> Option<&Path> {
+        self.setup.as_deref()
+    }
+    fn home_units(&self) -> Option<&Path> {
+        self.home_units.as_deref()
+    }
+    fn outside(&self, user: &str, unit: &str) -> Option<(bool, Option<u64>)> {
+        units::outside(&self.cgroups, units::uid_of(user)?, unit)
+    }
+    fn description_in(&self, file: &Path) -> Option<String> {
+        setup::description_in(file)
+    }
+}
+
+/// Whether the cgroup `inner` is `group` or below it.
+fn within(inner: &str, group: &str) -> bool {
+    !group.is_empty()
+        && inner
+            .strip_prefix(group)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// A unit's name on the page: without its suffix, an instance before its
+/// template.
+pub fn name_of(unit: &str) -> String {
+    let stem = unit.rsplit_once('.').map_or(unit, |(stem, _)| stem);
+    match stem.split_once('@') {
+        Some((template, instance)) if !instance.is_empty() => format!("{instance} {template}"),
+        _ => stem.to_owned(),
+    }
+}
+
+fn kind_of(unit: &str) -> ProcessKind {
+    if unit.ends_with(".timer") {
+        ProcessKind::Timer
+    } else if unit.ends_with(".path") {
+        ProcessKind::Path
+    } else {
+        ProcessKind::Service
+    }
+}
+
+/// Whether a unit file at `fragment` is the host's own for `manager`:
+/// under `/etc`, a runtime folder (not a generator's), or the user's own.
+fn own_place(fragment: &str, home_units: Option<&Path>) -> bool {
+    if fragment.is_empty() || fragment.contains("/systemd/generator") {
+        return false;
+    }
+    fragment.starts_with("/etc/systemd/")
+        || fragment.starts_with("/run/")
+        || home_units.is_some_and(|h| Path::new(fragment).starts_with(h))
+}
+
+/// The template a unit is an instance of: `desk@.service` for
+/// `desk@korpi.service`.
+fn template_of(unit: &str) -> Option<String> {
+    let (stem, suffix) = unit.rsplit_once('.')?;
+    let (template, instance) = stem.split_once('@')?;
+    (!instance.is_empty()).then(|| format!("{template}@.{suffix}"))
+}
+
+/// The project that owns `unit`: from its boot record entry's source,
+/// else the file its unit file links to, else the distribution's when
+/// its file is the distribution's.
+fn owner(unit: &Unit, entry: Option<&Entry>, m: &dyn Machine) -> Option<String> {
+    if let Some(entry) = entry {
+        return match (&entry.source, m.setup()) {
+            (Some(source), Some(setup)) => m.project(&setup::source_path(setup, source)),
+            (Some(source), None) => m.project(Path::new(source)),
+            (None, _) => distribution(&unit.fragment).then(|| DISTRIBUTION.into()),
+        };
+    }
+    if distribution(&unit.fragment) {
+        return Some(DISTRIBUTION.into());
+    }
+    if unit.fragment.is_empty() || unit.transient {
+        return None;
+    }
+    let file = Path::new(&unit.fragment);
+    m.project(&m.link(file)?)
+}
+
+fn distribution(fragment: &str) -> bool {
+    fragment.starts_with("/usr/lib/") || fragment.starts_with("/lib/")
+}
+
+/// What a unit's state reads as, the work's.
+fn work_state(u: &Unit) -> Option<ProcessState> {
+    Some(match (u.active.as_str(), u.sub.as_str()) {
+        // Dead and waiting to be started again: a crash loop, not a start.
+        ("activating", "auto-restart") => ProcessState::Failed,
+        ("active" | "reloading", _) => ProcessState::Running,
+        ("activating", _) => ProcessState::Starting,
+        ("deactivating", _) => ProcessState::Stopping,
+        ("failed", _) => ProcessState::Failed,
+        _ if !matches!(u.result.as_str(), "" | "success") => ProcessState::Failed,
+        _ => return None,
+    })
+}
+
+/// The rows of one manager's units.
+pub fn rows(
+    manager: &ProcessManager,
+    units: &[Unit],
+    entries: &BTreeMap<String, Entry>,
+    m: &dyn Machine,
+) -> Vec<Process> {
+    let by_id: BTreeMap<&str, &Unit> = units.iter().map(|u| (u.id.as_str(), u)).collect();
+    let shown: Vec<&Unit> = units
+        .iter()
+        .filter(|u| u.is_set_up())
+        .filter(|u| {
+            entries.contains_key(&u.id) || u.transient || own_place(&u.fragment, m.home_units())
+        })
+        .collect();
+    // The services a shown timer or path starts are part of its row.
+    let started: Vec<&str> = shown
+        .iter()
+        .filter(|u| kind_of(&u.id) != ProcessKind::Service)
+        .filter_map(|u| u.triggers.first().map(String::as_str))
+        .collect();
+    let mut out = Vec::new();
+    for unit in shown {
+        let kind = kind_of(&unit.id);
+        if kind == ProcessKind::Service && (started.contains(&unit.id.as_str()) || unit.transient) {
+            continue;
+        }
+        let work = match kind {
+            ProcessKind::Service => Some(unit),
+            _ => unit
+                .triggers
+                .first()
+                .and_then(|s| by_id.get(s.as_str()).copied()),
+        };
+        let entry = entries.get(&unit.id);
+        let state = match kind {
+            _ if unit.is_broken() => ProcessState::Failed,
+            ProcessKind::Service => work_state(unit).unwrap_or(ProcessState::Stopped),
+            _ => work
+                .and_then(work_state)
+                .unwrap_or(match unit.active.as_str() {
+                    "active" if kind == ProcessKind::Timer => ProcessState::Waiting,
+                    "active" => ProcessState::Watching,
+                    "failed" => ProcessState::Failed,
+                    "activating" => ProcessState::Starting,
+                    "deactivating" => ProcessState::Stopping,
+                    _ => ProcessState::Stopped,
+                }),
+        };
+        let starts_at_boot = entry.map_or(unit.file_state == "enabled", |e| e.boot);
+        let running = matches!(
+            state,
+            ProcessState::Running | ProcessState::Starting | ProcessState::Stopping
+        );
+        // A tmux server may outlive its unit's own process in the unit's
+        // group (KillMode=process), so this is asked whatever the state.
+        let group = work
+            .map(|w| w.control_group.as_str())
+            .filter(|g| !g.is_empty() && *manager == ProcessManager::User);
+        let holds_sessions = group.is_some_and(|g| m.holds_sessions(g));
+        let holds_node = group.is_some_and(|g| m.holds_node(g));
+        let (controllable, refusal) = match manager {
+            ProcessManager::User if holds_sessions => (
+                true,
+                Some("It holds terminal sessions: stopping it would end them.".to_owned()),
+            ),
+            ProcessManager::User if holds_node => (
+                true,
+                Some("It runs this node: stopping it here would cut off whoever asked.".to_owned()),
+            ),
+            ProcessManager::User => (true, None),
+            _ => (
+                false,
+                Some("The system's: this node's user does not start or stop it.".to_owned()),
+            ),
+        };
+        // An instance's file is its template's.
+        let template = template_of(&unit.id);
+        let entry_or_template = entry.or_else(|| template.as_ref().and_then(|t| entries.get(t)));
+        let description = match unit.description.as_str() {
+            d if d.is_empty() || d == unit.id => {
+                work.map(|w| w.description.clone()).unwrap_or_default()
+            }
+            d => d.to_owned(),
+        };
+        out.push(Process {
+            id: process_id(manager, &unit.id),
+            manager: manager.clone(),
+            unit: unit.id.clone(),
+            name: name_of(&unit.id),
+            kind,
+            owner: owner(unit, entry_or_template, m),
+            description,
+            state,
+            sub: match unit.is_broken() {
+                true => unit.load.clone(),
+                false => work.map(|w| w.sub.clone()).unwrap_or_default(),
+            },
+            result: work.map(|w| w.result.clone()).unwrap_or_default(),
+            memory: work.filter(|_| running).and_then(|w| w.memory),
+            starts: (kind != ProcessKind::Service)
+                .then(|| unit.triggers.first().cloned())
+                .flatten(),
+            triggers: unit.when.clone(),
+            off: state == ProcessState::Stopped && !starts_at_boot,
+            controllable,
+            refusal,
+            holds_sessions,
+            holds_node,
+            since: work
+                .filter(|_| running)
+                .and(work.and_then(|w| w.since))
+                .or(unit.since),
+            restarts: work.map_or(0, |w| w.restarts),
+        });
+    }
+    out
+}
+
+/// The rows of another user's units, as the boot record names them:
+/// running while something runs in them, else not known.
+fn outside_rows(user: &str, entries: &BTreeMap<String, Entry>, m: &dyn Machine) -> Vec<Process> {
+    let manager = ProcessManager::OtherUser(user.to_owned());
+    entries
+        .iter()
+        .filter(|(unit, e)| {
+            !e.masked
+                && !unit.contains("@.")
+                && [".service", ".timer", ".path"]
+                    .iter()
+                    .any(|k| unit.ends_with(k))
+        })
+        .map(|(unit, entry)| {
+            let file = match (&entry.source, m.setup()) {
+                (Some(source), Some(setup)) => Some(setup::source_path(setup, source)),
+                (Some(source), None) => Some(PathBuf::from(source)),
+                _ => None,
+            };
+            let seen = m.outside(user, unit);
+            Process {
+                id: process_id(&manager, unit),
+                manager: manager.clone(),
+                unit: unit.clone(),
+                name: name_of(unit),
+                kind: kind_of(unit),
+                owner: file.as_deref().and_then(|f| m.project(f)),
+                description: file
+                    .as_deref()
+                    .and_then(|f| m.description_in(f))
+                    .unwrap_or_default(),
+                state: match seen {
+                    Some(_) => ProcessState::Running,
+                    None => ProcessState::Unknown,
+                },
+                sub: String::new(),
+                result: String::new(),
+                memory: seen.and_then(|(_, memory)| memory),
+                starts: None,
+                triggers: vec![],
+                off: false,
+                controllable: false,
+                refusal: Some(format!(
+                    "{user}'s: this node sees only whether it runs, and does not start or stop it."
+                )),
+                holds_sessions: false,
+                holds_node: false,
+                since: None,
+                restarts: 0,
+            }
+        })
+        .collect()
+}
+
+/// A Windows task's row, as recorded.
+fn task_row(task: setup::Task, setup: &Path) -> Process {
+    Process {
+        id: process_id(&ProcessManager::Windows, &task.name),
+        manager: ProcessManager::Windows,
+        name: task.name.clone(),
+        unit: task.name,
+        kind: ProcessKind::Windows,
+        owner: setup::project_of(&setup.join("windows")),
+        description: task.description,
+        state: ProcessState::Recorded,
+        sub: String::new(),
+        result: String::new(),
+        memory: None,
+        starts: None,
+        triggers: task.when,
+        off: false,
+        controllable: false,
+        refusal: Some("Recorded from the Windows side: its state is not read here.".into()),
+        holds_sessions: false,
+        holds_node: false,
+        since: None,
+        restarts: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Fake {
+        links: BTreeMap<PathBuf, PathBuf>,
+        keepers: Vec<String>,
+        running: Vec<String>,
+    }
+
+    impl Machine for Fake {
+        fn link(&self, path: &Path) -> Option<PathBuf> {
+            self.links.get(path).cloned()
+        }
+        fn project(&self, path: &Path) -> Option<String> {
+            // Every project is a folder of /srv, and /srv one itself.
+            let rest = path.strip_prefix("/srv").ok()?;
+            let first = rest.components().next()?.as_os_str().to_string_lossy();
+            Some(match first.as_ref() {
+                "ops" | "tools" => "srv".into(),
+                name => name.into(),
+            })
+        }
+        fn holds_sessions(&self, group: &str) -> bool {
+            self.keepers.iter().any(|k| group.ends_with(k.as_str()))
+        }
+        fn holds_node(&self, group: &str) -> bool {
+            group.ends_with("/ahjo.service")
+        }
+        fn setup(&self) -> Option<&Path> {
+            Some(Path::new("/srv/landmass-host"))
+        }
+        fn home_units(&self) -> Option<&Path> {
+            Some(Path::new("/home/u/.config/systemd/user"))
+        }
+        fn outside(&self, _: &str, unit: &str) -> Option<(bool, Option<u64>)> {
+            self.running
+                .iter()
+                .any(|r| r == unit)
+                .then_some((true, Some(7)))
+        }
+        fn description_in(&self, file: &Path) -> Option<String> {
+            Some(format!("from {}", file.display()))
+        }
+    }
+
+    fn unit(id: &str, active: &str, fragment: &str) -> Unit {
+        Unit {
+            id: id.into(),
+            description: format!("{id} does its work"),
+            load: "loaded".into(),
+            active: active.into(),
+            sub: if active == "active" {
+                "running"
+            } else {
+                "dead"
+            }
+            .into(),
+            result: "success".into(),
+            fragment: fragment.into(),
+            control_group: format!("/app.slice/{id}"),
+            ..Unit::default()
+        }
+    }
+
+    const HOME: &str = "/home/u/.config/systemd/user";
+
+    fn row<'a>(rows: &'a [Process], unit: &str) -> &'a Process {
+        rows.iter()
+            .find(|p| p.unit == unit)
+            .unwrap_or_else(|| panic!("no row for {unit}"))
+    }
+
+    #[test]
+    fn the_hosts_own_units_show_and_the_distributions_and_missing_do_not() {
+        let mut timer = unit("backup.timer", "active", &format!("{HOME}/backup.timer"));
+        timer.triggers = vec!["backup.service".into()];
+        timer.when = vec!["OnCalendar=*-*-* 05:30:00".into()];
+        let mut backup = unit(
+            "backup.service",
+            "inactive",
+            &format!("{HOME}/backup.service"),
+        );
+        backup.result = "exit-code".into();
+        let mut transient = unit(
+            "athena-followup.timer",
+            "active",
+            "/run/user/1000/systemd/transient/athena-followup.timer",
+        );
+        transient.transient = true;
+        transient.triggers = vec!["athena-followup.service".into()];
+        let mut followup = unit("athena-followup.service", "inactive", "");
+        followup.transient = true;
+        let mut path = unit("inbox.path", "active", &format!("{HOME}/inbox.path"));
+        path.triggers = vec!["inbox.service".into()];
+        path.when = vec!["PathChanged=/srv/inbox".into()];
+        let inbox = unit(
+            "inbox.service",
+            "inactive",
+            &format!("{HOME}/inbox.service"),
+        );
+        let mut gone = unit("room.service", "inactive", "");
+        gone.load = "not-found".into();
+        let units = vec![
+            timer,
+            backup,
+            transient,
+            followup,
+            path,
+            inbox,
+            unit(
+                "gallery.service",
+                "inactive",
+                &format!("{HOME}/gallery.service"),
+            ),
+            unit(
+                "desk@korpi.service",
+                "active",
+                &format!("{HOME}/desk@korpi.service"),
+            ),
+            unit(
+                "desk@.service",
+                "inactive",
+                &format!("{HOME}/desk@.service"),
+            ),
+            unit(
+                "dbus.service",
+                "active",
+                "/usr/lib/systemd/user/dbus.service",
+            ),
+            unit(
+                "app-x@autostart.service",
+                "inactive",
+                "/run/user/1000/systemd/generator.late/app-x@autostart.service",
+            ),
+            gone,
+        ];
+        let mut fake = Fake::default();
+        fake.links.insert(
+            format!("{HOME}/backup.timer").into(),
+            "/srv/landmass-host/units/u/backup.timer".into(),
+        );
+        fake.links.insert(
+            format!("{HOME}/gallery.service").into(),
+            "/srv/gallery/systemd/gallery.service".into(),
+        );
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            "desk@.service".to_owned(),
+            Entry {
+                source: Some("/srv/desk/systemd/desk@.service".into()),
+                ..Entry::default()
+            },
+        );
+        let rows = rows(&ProcessManager::User, &units, &entries, &fake);
+        let mut listed: Vec<&str> = rows.iter().map(|p| p.unit.as_str()).collect();
+        listed.sort();
+        assert_eq!(
+            listed,
+            [
+                "athena-followup.timer",
+                "backup.timer",
+                "desk@korpi.service",
+                "gallery.service",
+                "inbox.path"
+            ],
+            "a timer's or path's service is in its row; no template, generated, \
+             distribution's or missing unit shows"
+        );
+        let backup = row(&rows, "backup.timer");
+        assert_eq!(
+            (backup.kind, backup.state, backup.starts.as_deref()),
+            (
+                ProcessKind::Timer,
+                ProcessState::Failed,
+                Some("backup.service")
+            ),
+            "a timer whose last run failed is failed"
+        );
+        assert_eq!(backup.owner.as_deref(), Some("landmass-host"));
+        assert_eq!(backup.triggers, ["OnCalendar=*-*-* 05:30:00"]);
+        let followup = row(&rows, "athena-followup.timer");
+        assert_eq!(followup.state, ProcessState::Waiting);
+        assert_eq!(followup.starts.as_deref(), Some("athena-followup.service"));
+        assert_eq!(
+            followup.owner, None,
+            "a transient unit's owner is not known"
+        );
+        let inbox = row(&rows, "inbox.path");
+        assert_eq!(inbox.state, ProcessState::Watching);
+        let desk = row(&rows, "desk@korpi.service");
+        assert_eq!(
+            (desk.name.as_str(), desk.owner.as_deref()),
+            ("korpi desk", Some("desk")),
+            "an instance belongs to its template's project, named by its instance"
+        );
+        let gallery = row(&rows, "gallery.service");
+        assert!(
+            gallery.off,
+            "stopped and not started at boot: set up but off"
+        );
+        assert_eq!(gallery.owner.as_deref(), Some("gallery"));
+        assert!(rows.iter().all(|p| p.controllable && !p.holds_sessions));
+    }
+
+    #[test]
+    fn a_service_holding_sessions_starts_but_is_never_stopped() {
+        let mut units = vec![
+            unit(
+                "keeper.service",
+                "active",
+                &format!("{HOME}/keeper.service"),
+            ),
+            unit("web.service", "active", &format!("{HOME}/web.service")),
+            unit("ahjo.service", "active", &format!("{HOME}/ahjo.service")),
+            unit(
+                "broken.service",
+                "inactive",
+                &format!("{HOME}/broken.service"),
+            ),
+        ];
+        // A tmux server outlives its unit's own process (KillMode=process).
+        units[0].active = "inactive".into();
+        // A unit file systemd could not take is set up, and failing.
+        units[3].load = "bad-setting".into();
+        let fake = Fake {
+            keepers: vec!["keeper.service".into()],
+            ..Fake::default()
+        };
+        let rows = rows(&ProcessManager::User, &units, &BTreeMap::new(), &fake);
+        let keeper = row(&rows, "keeper.service");
+        assert!(keeper.holds_sessions && keeper.controllable && !keeper.stoppable());
+        assert!(keeper.refusal.as_deref().unwrap().contains("sessions"));
+        assert!(row(&rows, "web.service").stoppable());
+        // The node's own unit starts but is never stopped from the node.
+        let node = row(&rows, "ahjo.service");
+        assert!(node.holds_node && node.controllable && !node.stoppable());
+        assert!(node.refusal.as_deref().unwrap().contains("runs this node"));
+        let broken = row(&rows, "broken.service");
+        assert_eq!(
+            (broken.state, broken.sub.as_str()),
+            (ProcessState::Failed, "bad-setting")
+        );
+    }
+
+    #[test]
+    fn a_group_is_within_itself_and_its_parents_only() {
+        assert!(within(
+            "/user.slice/app.slice/ahjo.service",
+            "/user.slice/app.slice/ahjo.service"
+        ));
+        assert!(within(
+            "/user.slice/app.slice/ahjo.service/x",
+            "/user.slice/app.slice/ahjo.service"
+        ));
+        assert!(!within(
+            "/user.slice/app.slice/ahjo.service-2",
+            "/user.slice/app.slice/ahjo.service"
+        ));
+        assert!(!within("/user.slice", ""));
+    }
+
+    #[test]
+    fn the_systems_units_are_shown_and_never_controlled() {
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            "ssh.service".to_owned(),
+            Entry {
+                boot: true,
+                ..Entry::default()
+            },
+        );
+        entries.insert(
+            "landmass-backup.timer".to_owned(),
+            Entry {
+                source: Some("system/landmass-backup.timer".into()),
+                boot: true,
+                ..Entry::default()
+            },
+        );
+        entries.insert("docker.service".to_owned(), Entry::default());
+        let mut timer = unit(
+            "landmass-backup.timer",
+            "active",
+            "/etc/systemd/system/landmass-backup.timer",
+        );
+        timer.triggers = vec!["landmass-backup.service".into()];
+        let units = vec![
+            unit(
+                "ssh.service",
+                "active",
+                "/usr/lib/systemd/system/ssh.service",
+            ),
+            unit(
+                "docker.service",
+                "inactive",
+                "/usr/lib/systemd/system/docker.service",
+            ),
+            unit(
+                "cron.service",
+                "active",
+                "/usr/lib/systemd/system/cron.service",
+            ),
+            timer,
+            unit(
+                "landmass-backup.service",
+                "inactive",
+                "/etc/systemd/system/landmass-backup.service",
+            ),
+        ];
+        let rows = rows(&ProcessManager::System, &units, &entries, &Fake::default());
+        assert_eq!(rows.len(), 3, "cron is the distribution's and not recorded");
+        assert_eq!(
+            row(&rows, "ssh.service").owner.as_deref(),
+            Some(DISTRIBUTION)
+        );
+        assert!(row(&rows, "docker.service").off);
+        assert_eq!(
+            row(&rows, "landmass-backup.timer").owner.as_deref(),
+            Some("landmass-host")
+        );
+        assert!(rows.iter().all(|p| !p.controllable && p.refusal.is_some()));
+        assert_eq!(row(&rows, "ssh.service").id, "system/ssh.service");
+    }
+
+    #[test]
+    fn another_users_units_run_or_are_not_known_and_masked_ones_do_not_show() {
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            "hermes-gateway.service".to_owned(),
+            Entry {
+                source: Some("units/doubtfire/hermes-gateway.service".into()),
+                boot: true,
+                ..Entry::default()
+            },
+        );
+        entries.insert("idle.service".to_owned(), Entry::default());
+        entries.insert(
+            "openclaw.service".to_owned(),
+            Entry {
+                masked: true,
+                ..Entry::default()
+            },
+        );
+        let fake = Fake {
+            running: vec!["hermes-gateway.service".into()],
+            ..Fake::default()
+        };
+        let rows = outside_rows("doubtfire", &entries, &fake);
+        assert_eq!(rows.len(), 2);
+        let hermes = row(&rows, "hermes-gateway.service");
+        assert_eq!(hermes.id, "user:doubtfire/hermes-gateway.service");
+        assert_eq!(
+            (hermes.state, hermes.memory, hermes.owner.as_deref()),
+            (ProcessState::Running, Some(7), Some("landmass-host"))
+        );
+        assert_eq!(
+            hermes.description,
+            "from /srv/landmass-host/units/doubtfire/hermes-gateway.service"
+        );
+        assert!(!hermes.controllable);
+        assert_eq!(row(&rows, "idle.service").state, ProcessState::Unknown);
+    }
+
+    #[test]
+    fn a_service_is_its_process_with_the_unit_doing_its_work() {
+        let units = vec![unit(
+            "web.service",
+            "active",
+            &format!("{HOME}/web.service"),
+        )];
+        let p = rows(
+            &ProcessManager::User,
+            &units,
+            &BTreeMap::new(),
+            &Fake::default(),
+        )
+        .remove(0);
+        let s = service(&p);
+        assert_eq!(
+            (s.id.as_str(), s.state.as_str()),
+            ("user/web.service", "running")
+        );
+        assert_eq!(s.components[0].unit, "web.service");
+        assert_eq!(s.components[0].state, "active");
+    }
+}

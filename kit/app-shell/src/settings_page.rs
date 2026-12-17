@@ -102,7 +102,7 @@ pub struct SettingsPage {
 impl Page for SettingsPage {
     const ID: &'static str = ID;
     const TITLE: &'static str = "Settings";
-    const F_KEY: Option<u8> = Some(8);
+    const F_KEY: Option<u8> = Some(9);
     const ANSWERS: &'static [Answers] = &[Answers::Reveal("setting")];
 
     /// The fields show what is kept now, and the node's config is read.

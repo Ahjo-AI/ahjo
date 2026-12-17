@@ -1,15 +1,22 @@
-//! Host readings, service management, the host's timers and the meter.
+//! Host readings, the machine's processes, the host's timers and the
+//! meter.
 //!
 //! Its `config.toml` section, `[host]`:
 //!
-//! - `catalog`: the services file, `services.json` in the node's folder
-//!   if not named.
+//! - `setup`: the folder of the host's setup (`/srv/landmass-host` on the
+//!   user's machine), whose `boot.toml` says which units start at boot,
+//!   where each comes from and which other users' units to show, and whose
+//!   `windows/` holds the Windows Task Scheduler jobs it records. Without
+//!   it the processes are systemd's word alone.
 //! - `records`: the folder the meter writes its records to
 //!   (`/srv/data/host` on the user's machine). Without it there is no
 //!   meter. Linux only: the meter reads cgroups. What it writes is
 //!   `ahjo_host_contract::record`.
 //! - `boot_check`: the boot check's report the software reading shows,
 //!   `/srv/data/landmass-host/boot-check.txt` if not named.
+//! - `private_workspaces`: the shared list of private workspaces, whose
+//!   units' logs are never read, Context Citadel's if not named (as the
+//!   terminals area's key of the same name).
 mod commands;
 pub mod host;
 #[cfg(target_os = "linux")]
@@ -33,16 +40,17 @@ pub const LISTING: Listing = Listing {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Section {
-    catalog: Option<PathBuf>,
+    setup: Option<PathBuf>,
     records: Option<PathBuf>,
     #[cfg_attr(not(unix), allow(dead_code))]
     boot_check: Option<PathBuf>,
+    private_workspaces: Option<PathBuf>,
 }
 struct HostArea {
     host: Arc<host::Host>,
     #[cfg(target_os = "linux")]
     _meter: Option<meter::Meter>,
-    services: Arc<host::services::Services>,
+    processes: Arc<host::processes::Processes>,
     #[cfg(unix)]
     software: Arc<software::Software>,
     node: String,
@@ -73,11 +81,7 @@ pub fn build(setup: &Setup) -> anyhow::Result<Built> {
 /// a `build` of its own that calls this.
 pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built> {
     let section: Section = setup.config.section("host")?;
-    let catalog = section
-        .catalog
-        .as_ref()
-        .map(|p| setup.config.path(p))
-        .unwrap_or_else(|| setup.dir.join("services.json"));
+    let processes_setup = section.setup.as_ref().map(|p| setup.config.path(p));
     #[cfg(target_os = "linux")]
     let meter = section.records.as_ref().map(|records| {
         meter::Meter::start(
@@ -104,8 +108,14 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
         )),
         #[cfg(target_os = "linux")]
         _meter: meter,
-        services: Arc::new(
-            host::services::Services::new(catalog).with_events(setup.events.clone()),
+        processes: Arc::new(
+            host::processes::Processes::new(processes_setup, setup.events.clone()).with_private(
+                section.private_workspaces.as_ref().map_or_else(
+                    || PathBuf::from(host::processes::private::SHARED_LIST),
+                    |p| setup.config.path(p),
+                ),
+                setup.home.clone(),
+            ),
         ),
         #[cfg(unix)]
         software: Arc::new(software::Software::new(
@@ -131,7 +141,7 @@ impl Area for HostArea {
     }
     fn commands(&self) -> Vec<Command> {
         let mut commands = commands::commands(
-            self.services.clone(),
+            self.processes.clone(),
             self.events.clone(),
             self.node.clone(),
         );

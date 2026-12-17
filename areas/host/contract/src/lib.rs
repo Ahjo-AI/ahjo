@@ -5,8 +5,13 @@ use serde::{Deserialize, Serialize};
 
 pub mod claims;
 pub mod commands;
+pub mod process;
 pub mod record;
 pub mod software;
+
+pub use process::{
+    DISTRIBUTION, Process, ProcessKind, ProcessManager, ProcessState, parse_process_id, process_id,
+};
 
 pub const HOST: u8 = 0x30;
 pub const HOST_STATE: u8 = 0x31;
@@ -17,10 +22,11 @@ pub const NOT_FOUND: &str = "not_found";
 pub const UNAVAILABLE: &str = "unavailable";
 pub const SERVICE_FAILED: &str = "service_failed";
 pub const SERVICE_UNCONFIRMED: &str = "service_unconfirmed";
-/// How a node with no service catalog begins its refusal: where to write
-/// one follows the colon. A node set up without one is not a failure, so
-/// the app tells this refusal from the others by these words.
-pub const NO_CATALOG: &str = "No service catalog on this node: ";
+/// A process the node does not start, stop or restart: another user's,
+/// the system's, or one that holds sessions.
+pub const NOT_CONTROLLABLE: &str = "not_controllable";
+/// A process of a private workspace: its log is not read.
+pub const PRIVATE: &str = "private";
 
 pub fn encode_on(on: bool) -> Vec<u8> {
     vec![HOST, u8::from(on)]
@@ -295,10 +301,10 @@ pub struct ReadingFrame {
 pub struct EventFrame {
     pub event: Event,
 }
-/// One unit or probe of a service, as systemd says it is.
+/// One unit of a service, as systemd says it is.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 pub struct Component {
-    /// The unit's name, or the probe's URL.
+    /// The unit's name.
     pub unit: String,
     /// `active`, `inactive`, `failed`, `activating`, `deactivating`,
     /// `reloading` or `unknown`.
@@ -314,6 +320,8 @@ pub struct Component {
     #[serde(default)]
     pub restarts: u32,
 }
+/// A service as `ahjo service` gives it: one of the processes
+/// ([`Process`]), its id the process's (`user/gallery.service`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 pub struct Service {
     pub id: String,

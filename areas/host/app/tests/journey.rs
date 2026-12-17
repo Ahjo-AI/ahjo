@@ -1,5 +1,5 @@
-//! The user's Host journeys, with a fake service manager
-//! and controlled readings.
+//! The user's Machine and Processes journeys, with a fake process
+//! manager and controlled readings.
 use ahjo_testkit::app::{Served, Started, click, serve, until};
 use std::{
     sync::{
@@ -9,12 +9,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use ahjo_app_kit::link::client::LinkState;
+use ahjo_app_kit::{Ask, Host, link::client::LinkState};
 use ahjo_host_contract::{
-    self as wire, Component, Facts, Gpu, Heavy, LogLine, Point, Reading, ReadingFrame, Service,
-    State, Usage,
+    self as wire, Facts, Gpu, Heavy, Outcome, Point, Process, ProcessKind, ProcessManager,
+    ProcessState, Reading, ReadingFrame, State, Usage,
     commands::{
-        ServiceList, ServiceLogged, ServiceRead, ServiceRestart, ServiceStop, ServicesListed,
+        ProcessActed, ProcessList, ProcessRestart, ProcessStart, ProcessStop, ProcessesListed,
     },
 };
 use ahjo_node_kit::{Area, BoxFuture, Built, Channel, Client, Command, Effect, Listing, Setup};
@@ -25,13 +25,12 @@ use tokio::sync::mpsc::{self as tokio_mpsc, UnboundedReceiver, UnboundedSender};
 #[derive(Default)]
 struct Control {
     on: AtomicBool,
-    /// The catalog stops reading.
+    /// The processes stop reading.
     unread: AtomicBool,
-    recovered: AtomicBool,
     forwards: AtomicUsize,
     restarts: AtomicUsize,
-    /// The units a Stop was asked of, in order.
-    stopped: Mutex<Vec<String>>,
+    /// Each action asked, as `verb id`, in order.
+    acted: Mutex<Vec<String>>,
     // One app socket: the test owns the sender and its channel takes the receiver.
     sender: Mutex<Option<UnboundedSender<Vec<u8>>>>,
     receiver: Mutex<Option<UnboundedReceiver<Vec<u8>>>>,
@@ -41,10 +40,10 @@ const FAKE: Listing = Listing {
     name: "host",
     kinds: &[wire::HOST..=wire::HOST_EVENT],
     commands: &[
-        "service_list",
-        "service_read",
-        "service_restart",
-        "service_stop",
+        "process_list",
+        "process_start",
+        "process_stop",
+        "process_restart",
     ],
     build: &build,
 };
@@ -54,117 +53,119 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
         setup.node.id.to_string(),
     ))
 }
+
+fn process(unit: &str, kind: ProcessKind, state: ProcessState, owner: Option<&str>) -> Process {
+    Process {
+        id: format!("user/{unit}"),
+        manager: ProcessManager::User,
+        unit: unit.into(),
+        name: unit.rsplit_once('.').map_or(unit, |(n, _)| n).into(),
+        kind,
+        owner: owner.map(str::to_owned),
+        description: format!("{unit} does its work"),
+        state,
+        sub: String::new(),
+        result: String::new(),
+        memory: None,
+        starts: None,
+        triggers: vec![],
+        off: false,
+        controllable: true,
+        refusal: None,
+        holds_sessions: false,
+        holds_node: false,
+        since: None,
+        restarts: 0,
+    }
+}
+
+/// The machine's processes: a web service and its broken sibling, a
+/// sessions keeper, a nightly backup timer, one set up but off, the
+/// system's ssh and a Windows task.
+fn processes() -> Vec<Process> {
+    use ProcessKind::*;
+    use ProcessState::*;
+    let mut web = process("web.service", Service, Running, Some("web"));
+    web.memory = Some(184_000_000);
+    let broken = process("broken.service", Service, Failed, Some("web"));
+    let mut keeper = process("keeper.service", Service, Running, Some("host-setup"));
+    keeper.holds_sessions = true;
+    keeper.refusal = Some("It holds terminal sessions: stopping it would end them.".into());
+    let mut backup = process("backup.timer", Timer, Waiting, Some("host-setup"));
+    backup.starts = Some("backup.service".into());
+    let mut idle = process("idle.service", Service, Stopped, Some("web"));
+    idle.off = true;
+    let mut ssh = process("ssh.service", Service, Running, Some("system"));
+    ssh.id = "system/ssh.service".into();
+    ssh.manager = ProcessManager::System;
+    ssh.controllable = false;
+    ssh.refusal = Some("The system's: this node's user does not start or stop it.".into());
+    let mut task = process("Autostart", Windows, Recorded, Some("host-setup"));
+    task.id = "windows/Autostart".into();
+    task.manager = ProcessManager::Windows;
+    task.name = "Autostart".into();
+    task.controllable = false;
+    task.triggers = vec!["at boot".into()];
+    vec![web, broken, keeper, backup, idle, ssh, task]
+}
+
 struct FakeArea(Arc<Control>, String);
 impl Area for FakeArea {
     fn commands(&self) -> Vec<Command> {
         let reading = self.0.clone();
-        let control = self.0.clone();
         let list_node = self.1.clone();
-        let log_node = self.1.clone();
+        let acting = |verb: &'static str, control: Arc<Control>, node: String| {
+            move |id: String| {
+                control.acted.lock().unwrap().push(format!("{verb} {id}"));
+                let node = node.clone();
+                let control = control.clone();
+                async move {
+                    if verb == "restart" {
+                        control.restarts.fetch_add(1, Ordering::SeqCst);
+                        return Err(ahjo_core::Error::new(
+                            "service_failed",
+                            "Restart refused by fake manager",
+                        ));
+                    }
+                    let mut process = processes().into_iter().find(|p| p.id == id).unwrap();
+                    process.state = match verb {
+                        "stop" => ProcessState::Stopped,
+                        _ if process.kind == ProcessKind::Timer => ProcessState::Waiting,
+                        _ => ProcessState::Running,
+                    };
+                    Ok(ProcessActed {
+                        node,
+                        process,
+                        errors: vec![],
+                        outcome: Outcome::Done,
+                    })
+                }
+            }
+        };
+        let start = acting("start", self.0.clone(), self.1.clone());
+        let stop = acting("stop", self.0.clone(), self.1.clone());
+        let restart = acting("restart", self.0.clone(), self.1.clone());
         vec![
-            Command::for_request::<ServiceList, _, _>(Effect::Reads, move |_| {
+            Command::for_request::<ProcessList, _, _>(Effect::Reads, move |_| {
                 let reading = reading.clone();
                 let node = list_node.clone();
                 async move {
                     if reading.unread.load(Ordering::SeqCst) {
                         return Err(ahjo_core::Error::new(
                             "unavailable",
-                            "The catalog is not JSON",
+                            "systemctl gave no answer",
                         ));
                     }
-                    let unit = |unit: &str, state: &str| Component {
-                        unit: unit.into(),
-                        state: state.into(),
-                        ..Component::default()
-                    };
-                    Ok(ServicesListed {
+                    Ok(ProcessesListed {
                         node,
-                        services: vec![
-                            Service {
-                                id: "fixture".into(),
-                                name: "Fixture service".into(),
-                                state: "running".into(),
-                                controllable: true,
-                                components: vec![unit("fixture.service", "active")],
-                                ..Service::default()
-                            },
-                            Service {
-                                id: "other".into(),
-                                name: "Other".into(),
-                                state: "stopped".into(),
-                                controllable: true,
-                                link: "https://example.invalid/path".into(),
-                                ..Service::default()
-                            },
-                            Service {
-                                id: "missing".into(),
-                                name: "Missing unit".into(),
-                                state: "unknown".into(),
-                                controllable: true,
-                                link: "https://example.invalid/missing".into(),
-                                components: vec![Component {
-                                    unit: "missing.service".into(),
-                                    state: "unknown".into(),
-                                    sub: "not-found".into(),
-                                    ..Component::default()
-                                }],
-                                ..Service::default()
-                            },
-                            Service {
-                                id: "broken".into(),
-                                name: "Broken".into(),
-                                state: if reading.recovered.load(Ordering::SeqCst) {
-                                    "stopped"
-                                } else {
-                                    "failed"
-                                }
-                                .into(),
-                                controllable: true,
-                                components: vec![unit("broken.service", "failed")],
-                                ..Service::default()
-                            },
-                        ],
+                        processes: processes(),
+                        errors: vec![],
                     })
                 }
             }),
-            Command::for_request::<ServiceRead, _, _>(Effect::Reads, move |args| {
-                let node = log_node.clone();
-                async move {
-                    Ok(ServiceLogged {
-                        node,
-                        log: wire::ServiceLog {
-                            lines: vec![LogLine {
-                                at: now(),
-                                text: format!("{} logged this", args.id),
-                                error: args.id == "broken",
-                            }],
-                            errors: vec![],
-                        },
-                    })
-                }
-            }),
-            Command::for_request::<ServiceRestart, _, _>(Effect::Writes, move |_| {
-                let control = control.clone();
-                async move {
-                    control.restarts.fetch_add(1, Ordering::SeqCst);
-                    Err(ahjo_core::Error::new(
-                        "service_refused",
-                        "Restart refused by fake manager",
-                    ))
-                }
-            }),
-            Command::for_request::<ServiceStop, _, _>(Effect::Writes, {
-                let control = self.0.clone();
-                move |args| {
-                    control.stopped.lock().unwrap().push(args.id);
-                    async move {
-                        Err(ahjo_core::Error::new(
-                            "service_refused",
-                            "Stop refused by fake manager",
-                        ))
-                    }
-                }
-            }),
+            Command::for_request::<ProcessStart, _, _>(Effect::Sets, move |a| start(a.id)),
+            Command::for_request::<ProcessStop, _, _>(Effect::Sets, move |a| stop(a.id)),
+            Command::for_request::<ProcessRestart, _, _>(Effect::Writes, move |a| restart(a.id)),
         ]
     }
     fn channel(&self, _: Client) -> Option<Box<dyn Channel>> {
@@ -276,18 +277,6 @@ fn start() -> Served<Fixture> {
 fn selector(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
-fn status(shell: &gpui::Entity<ahjo_app_shell::Shell>, cx: &mut VisualTestContext) -> String {
-    shell.read_with(cx, |s, cx| {
-        s.hub()
-            .read(cx)
-            .frame
-            .read(cx)
-            .status
-            .as_ref()
-            .map(|s| s.text.clone())
-            .unwrap_or_default()
-    })
-}
 #[gpui::test]
 fn host_journeys(cx: &mut TestAppContext) {
     let running = start();
@@ -297,7 +286,7 @@ fn host_journeys(cx: &mut TestAppContext) {
     let (url, settings) = (running.url.clone(), dir.join("app.json"));
     let (shell, cx) = cx.add_window_view(move |window, cx| {
         ahjo_app_shell::start(
-            &[ahjo_host_app::build],
+            &[ahjo_host_app::build, ahjo_host_app::build_processes],
             Some(url),
             Some(settings),
             window,
@@ -317,8 +306,9 @@ fn host_journeys(cx: &mut TestAppContext) {
     });
 
     // Is this machine all right: the list says how much is wrong, the
-    // machine names each trouble, and every figure reads now.
-    let verdict = at(format!("host-verdict-{node}-2 to look at"));
+    // machine names each trouble, and every figure reads now. Its
+    // processes are the Processes page's, not the machine's verdict.
+    let verdict = at(format!("host-verdict-{node}-1 to look at"));
     until(cx, "the verdict", |cx| shows(cx, verdict));
     for figure in ["cpu-10%", "memory-50%"] {
         let legend = at(format!("host-legend-{figure}"));
@@ -327,12 +317,7 @@ fn host_journeys(cx: &mut TestAppContext) {
     assert!(!shows(cx, "host-legend-gpu-0%"), "no GPU was read");
     let swapping = "host-trouble-Swapping 1.9 MiB/s: memory is short";
     until(cx, "swap churn", |cx| shows(cx, swapping));
-    until(cx, "the failed service", |cx| {
-        shows(cx, "host-trouble-Service Broken failed")
-    });
     until(cx, "what is heavy", |cx| shows(cx, "host-heavy-rustc ×2"));
-    // Its failed service offers its one action on the row.
-    assert!(shows(cx, at(format!("svc-row-start-{node}-broken"))));
 
     // A reading as it comes.
     let mut gpu_sample = sample(31.0);
@@ -413,127 +398,143 @@ fn host_journeys(cx: &mut TestAppContext) {
         !shows(cx, "host-hover") && shows(cx, "host-legend-cpu-31%")
     });
 
-    // A failed service is a click from its log; the machine's readings
-    // keep coming while its services are looked at.
-    click(cx, "host-trouble-Service Broken failed");
-    until(cx, "the failed service's detail", |cx| {
-        shows(cx, "pane-title-Broken") && shows(cx, "svc-log-broken logged this")
+    // Processes: each owner's card, what failed first, and how many run
+    // and failed in the head.
+    click(cx, "tab-processes");
+    let row = |id: &str| at(format!("process-row-{node}-{id}"));
+    until(cx, "the processes", |cx| {
+        shows(cx, "processes-counts-3 running · 1 failed") && shows(cx, row("user/web.service"))
     });
-    assert!(running.control.on.load(Ordering::SeqCst));
-    cx.simulate_keystrokes("escape");
-    until(cx, "return from the machine's warning", |cx| {
-        shows(cx, "host-chart")
-    });
-    click(cx, "host-trouble-Service Broken failed");
-
-    // One action per state: a failed or stopped service starts; a
-    // running one restarts or stops.
-    let start = |id: &str| at(format!("svc-start-{node}-{id}"));
-    let restart = |id: &str| at(format!("svc-restart-{node}-{id}"));
-    assert!(shows(cx, start("broken")));
-    assert!(!shows(cx, restart("broken")));
-    click(cx, at(format!("svc-row-{node}-other")));
-    until(cx, "a stopped service", |cx| {
-        shows(cx, start("other")) && shows(cx, "svc-address")
-    });
-    assert!(
-        !shows(cx, restart("other")) && !shows(cx, "svc-more"),
-        "a stopped service offers Start"
-    );
-    assert!(
-        !shows(cx, "svc-open"),
-        "nothing answers at a stopped service's address"
-    );
-    // A running one restarts; Stop waits under More.
-    click(cx, at(format!("svc-row-{node}-fixture")));
-    until(cx, "a running service", |cx| {
-        shows(cx, restart("fixture")) && shows(cx, "svc-more")
-    });
-    assert!(!shows(cx, start("fixture")));
-    assert!(!shows(cx, at(format!("svc-stop-{node}-fixture"))));
-    let more = cx.debug_bounds("svc-more").expect("More");
-    click(cx, "svc-more");
-    until(cx, "Stop under More", |cx| shows(cx, "menu-label-Stop"));
-    let menu = cx.debug_bounds("popup").expect("in a popup");
-    assert!(
-        (menu.top() - more.bottom()).abs() <= gpui::px(1.)
-            && menu.left() < more.right()
-            && menu.right() > more.left(),
-        "{menu:?} hangs from {more:?}"
-    );
-    // Its letter stops the unit named on the page, and no other.
-    cx.simulate_keystrokes("s");
-    until(cx, "Stop asked of the fixture", |cx| {
-        !shows(cx, "menu-label-Stop") && status(&shell, cx) == "Stop refused by fake manager"
-    });
-    assert_eq!(*running.control.stopped.lock().unwrap(), ["fixture"]);
-    click(cx, "svc-more");
-    until(cx, "Stop under More", |cx| shows(cx, "menu-label-Stop"));
-    cx.simulate_keystrokes("escape");
-    until(cx, "the menu closed", |cx| !shows(cx, "menu-label-Stop"));
-    assert!(
-        shows(cx, "pane-title-Fixture service"),
-        "Escape first closes the menu"
-    );
-    cx.simulate_keystrokes("escape");
-    until(cx, "Escape returns to the machine", |cx| {
-        shows(cx, "host-chart") && !shows(cx, "pane-title-Fixture service")
-    });
-    click(cx, at(format!("svc-row-{node}-fixture")));
-    until(cx, "the service reopened", |cx| shows(cx, "svc-back"));
-    click(cx, "svc-back");
-    until(cx, "the return action opens the machine", |cx| {
-        shows(cx, "host-chart") && !shows(cx, "pane-title-Fixture service")
-    });
-    click(cx, at(format!("svc-row-{node}-fixture")));
-    until(cx, "the service reopened for action", |cx| {
-        shows(cx, restart("fixture"))
-    });
-    assert!(!shows(cx, "svc-address"), "it has none");
-    click(cx, restart("fixture"));
-    let failure = at(format!("svc-failure-{node}-fixture"));
-    until(cx, "restart refusal displayed", |cx| shows(cx, failure));
-    assert_eq!(running.control.restarts.load(Ordering::SeqCst), 1);
-    assert_eq!(status(&shell, cx), "Restart refused by fake manager");
-
-    // An absent unit stays visible without adding a machine failure or
-    // offering its address. A real failure still needs attention.
-    let missing_row = at(format!("svc-row-{node}-missing"));
-    assert!(shows(cx, missing_row));
-    assert!(!shows(
+    for card in ["web", "host-setup", "System"] {
+        assert!(shows(cx, at(format!("processes-card-{card}"))), "{card}");
+    }
+    let broken = cx.debug_bounds(row("user/broken.service")).unwrap();
+    let web = cx.debug_bounds(row("user/web.service")).unwrap();
+    assert!(broken.top() < web.top(), "failing first in its card");
+    assert!(shows(
         cx,
-        "host-trouble-Missing unit: no unit named missing.service on this machine"
+        at(format!("process-state-{node}-user/broken.service-failed"))
     ));
-    click(cx, missing_row);
-    until(cx, "the missing unit explained", |cx| {
+    assert!(shows(
+        cx,
+        at(format!("process-state-{node}-windows/Autostart-at boot"))
+    ));
+    // What is set up but off waits folded.
+    assert!(!shows(cx, row("user/idle.service")));
+    let fold = at(format!("processes-fold-{node}-owner-web"));
+    click(cx, fold);
+    until(cx, "the unfolded off service", |cx| {
+        shows(cx, row("user/idle.service"))
+    });
+    click(cx, fold);
+    until(cx, "folded again", |cx| {
+        !shows(cx, row("user/idle.service"))
+    });
+
+    // A refused restart stays on its row in the manager's words.
+    click(cx, row("user/web.service"));
+    until(cx, "the web service's menu", |cx| {
+        shows(cx, "menu-label-Restart")
+    });
+    click(cx, "menu-label-Restart");
+    let said = at(format!("process-said-{node}-user/web.service"));
+    until(cx, "the refusal on its row", |cx| shows(cx, said));
+    assert_eq!(running.control.restarts.load(Ordering::SeqCst), 1);
+    running.control.acted.lock().unwrap().clear();
+    // A running service's menu: Restart, and Stop asked before it runs.
+    click(cx, row("user/web.service"));
+    until(cx, "the web service's menu", |cx| {
+        shows(cx, "menu-label-Restart") && shows(cx, "menu-label-Stop")
+    });
+    assert!(!shows(cx, "menu-label-Start"));
+    click(cx, "menu-label-Stop");
+    assert!(
+        running.control.acted.lock().unwrap().is_empty(),
+        "the first press only arms the stop"
+    );
+    click(cx, "menu-label-Stop");
+    until(cx, "the web service stopped", |cx| {
         shows(
             cx,
-            "svc-detail-state-No unit named missing.service on this machine",
+            at(format!("process-state-{node}-user/web.service-stopped")),
         )
     });
-    assert!(!shows(cx, "svc-open"));
-
-    let mut healthy = sample(10.0);
-    healthy.reading.swap_activity_bps = Some(0.);
-    healthy.point = Point::of(&healthy.reading);
-    send(frame(wire::HOST_READING, &healthy));
-    running.control.recovered.store(true, Ordering::SeqCst);
-    click(cx, at(format!("host-row-{node}-machine")));
-    click(cx, "services-refresh");
-    until(cx, "the recovered machine has no service failures", |cx| {
-        shows(cx, "host-verdict-0") && shows(cx, missing_row)
+    assert_eq!(
+        *running.control.acted.lock().unwrap(),
+        ["stop user/web.service"]
+    );
+    // A failed service starts.
+    click(cx, row("user/broken.service"));
+    until(cx, "the broken service's menu", |cx| {
+        shows(cx, "menu-label-Start")
     });
+    cx.simulate_keystrokes("escape");
+    until(cx, "the menu closed", |cx| !shows(cx, "menu-label-Start"));
+    click(cx, row("user/keeper.service"));
+    // The keeper of sessions offers no stop or restart: the stop says why.
+    until(cx, "the keeper's menu", |cx| shows(cx, "menu-label-Stop"));
+    assert!(!shows(cx, "menu-label-Restart"));
+    click(cx, "menu-label-Stop");
+    click(cx, "menu-label-Stop");
+    cx.simulate_keystrokes("escape");
+    assert!(
+        !running
+            .control
+            .acted
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| a.contains("keeper")),
+        "a session keeper is never stopped"
+    );
+    // A timer runs its job now.
+    click(cx, row("user/backup.timer"));
+    until(cx, "the timer's menu", |cx| shows(cx, "menu-label-Run now"));
+    click(cx, "menu-label-Run now");
+    until(cx, "the timer ran", |_| {
+        running
+            .control
+            .acted
+            .lock()
+            .unwrap()
+            .contains(&"start user/backup.timer".to_owned())
+    });
+    // The system's and the Windows side's offer nothing to press.
+    click(cx, row("system/ssh.service"));
+    until(cx, "the system's menu", |cx| {
+        shows(cx, "menu-label-Copy id")
+    });
+    for verb in ["Start", "Stop", "Restart"] {
+        assert!(!shows(cx, at(format!("menu-label-{verb}"))), "{verb}");
+    }
+    cx.simulate_keystrokes("escape");
 
-    // Services that could not be read are not all right: the machine says
-    // so, as one more thing to look at.
+    // Operations reveals a timer's service: its timer's row, chosen.
+    let node_id = shell.read_with(cx, |s, cx| s.hub().read(cx).live_nodes()[0].id.clone());
+    let operations = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("scheduled", &[]));
+    let ask = Ask::Reveal {
+        what: "service".into(),
+        id: "idle.service".into(),
+        node: Some(node_id),
+        part: None,
+        beside: false,
+    };
+    cx.update(|_, cx| operations.ask(ask, cx)).unwrap();
+    until(cx, "the revealed off service, unfolded", |cx| {
+        shows(cx, row("user/idle.service"))
+    });
+    // The keys move along the rows and open the chosen row's menu.
+    cx.simulate_keystrokes("enter");
+    until(cx, "the menu of the revealed row", |cx| {
+        shows(cx, "menu-label-Start")
+    });
+    cx.simulate_keystrokes("escape");
+
+    // Processes that could not be read say why.
     running.control.unread.store(true, Ordering::SeqCst);
-    click(cx, at(format!("host-row-{node}-machine")));
-    click(cx, "services-refresh");
-    until(cx, "the unread services in the verdict", |cx| {
-        shows(
-            cx,
-            "host-trouble-Services could not be read: The catalog is not JSON",
-        )
+    click(cx, "processes-refresh");
+    until(cx, "the unread processes", |cx| {
+        shows(cx, "processes-unread")
     });
     let _ = std::fs::remove_dir_all(dir);
 }

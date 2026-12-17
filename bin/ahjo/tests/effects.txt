@@ -53,6 +53,11 @@ scheduled_delete destroys
 scheduled_list_capabilities reads
 scheduled_move_send sets
 host_show reads
+process_list reads
+process_show reads
+process_start sets
+process_stop sets
+process_restart writes
 service_list reads
 service_show reads
 service_start sets

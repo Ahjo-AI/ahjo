@@ -22,6 +22,7 @@ pub const PAGES: &[Build] = &[
     ahjo_brain_app::build,
     ahjo_relays_app::build,
     ahjo_scheduled_app::build,
+    ahjo_host_app::build_processes,
     ahjo_host_app::build,
     ahjo_plugins_app::build,
 ];

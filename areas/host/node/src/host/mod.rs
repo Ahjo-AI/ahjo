@@ -21,12 +21,13 @@ mod facts;
 mod gpu;
 mod heavy;
 mod history;
+pub mod processes;
 #[cfg(not(windows))]
 mod procfs;
 mod reading;
 mod ring;
-pub mod services;
 pub mod timers;
+pub mod units;
 #[cfg(windows)]
 mod windows;
 

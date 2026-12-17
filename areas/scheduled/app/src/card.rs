@@ -424,7 +424,7 @@ impl ScheduledPage {
             )))
             .cursor_pointer()
             .hover(|d| d.underline())
-            .tooltip(kit::tip("Show it in Host"))
+            .tooltip(kit::tip("Show it in Processes"))
             .child(timer.service.clone())
             .on_click(move |_, _, cx| {
                 let _ = host.ask(ask.clone(), cx);
