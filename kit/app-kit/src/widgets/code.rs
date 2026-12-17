@@ -5,6 +5,7 @@
 //! coloured by its language ([`super::syntax`]). Any page may make one
 //! (`cx.new(Code::new)`) and hear its [`CodeEvent`]s.
 
+use super::pane;
 use super::syntax::{self, Carry, Lang, Token};
 use super::undo::{TextEdit, TextHistory, TextState, starts_word};
 use crate::theme::{FAMILY, Theme, alpha, size, theme};
@@ -29,7 +30,7 @@ const GO_TO_CONTEXT: usize = 3;
 const MARK_W: f32 = 3.;
 const MARK_WASH: f32 = 0.07;
 /// The ruler at the right edge: the whole file's changes and finds at a
-/// glance, where the view is in it, and a click away.
+/// glance and a click away, beside the scroll thumb.
 const RULER_W: f32 = 10.;
 /// A found stretch's wash, in the terminal's yellow as finds are elsewhere.
 const FOUND_WASH: f32 = 0.22;
@@ -1435,6 +1436,37 @@ impl EntityInputHandler for Code {
     }
 }
 
+/// Code counts wrapped rows, the shared thumb counts pixels.
+#[derive(Clone)]
+struct CodeScroll(Entity<Code>);
+
+impl pane::Scrolled for CodeScroll {
+    fn view(&self, cx: &App) -> Bounds<Pixels> {
+        let code = self.0.read(cx);
+        let mut view = code.area.unwrap_or_default();
+        view.size.width += px(2. * RULER_W);
+        view
+    }
+
+    fn most(&self, cx: &App) -> Point<Pixels> {
+        let code = self.0.read(cx);
+        point(px(0.), code.end_top() * line_height(code.text_px))
+    }
+
+    fn offset(&self, cx: &App) -> Point<Pixels> {
+        let code = self.0.read(cx);
+        point(px(0.), -code.top * line_height(code.text_px))
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>, cx: &mut App) {
+        self.0.update(cx, |code, cx| {
+            code.top = (-offset.y / line_height(code.text_px)).clamp(0., code.end_top());
+            code.tell_moved(cx);
+            cx.notify();
+        });
+    }
+}
+
 struct CodeElement {
     code: Entity<Code>,
 }
@@ -1447,9 +1479,8 @@ struct Painted {
     quads: Vec<gpui::PaintQuad>,
     caret: Option<gpui::PaintQuad>,
     /// The ruler at the right edge and what it marks.
-    ruler: Option<(Bounds<Pixels>, Vec<gpui::PaintQuad>)>,
+    ruler: Vec<gpui::PaintQuad>,
     area: Bounds<Pixels>,
-    char_w: Pixels,
 }
 
 impl IntoElement for CodeElement {
@@ -1500,33 +1531,50 @@ impl Element for CodeElement {
         } else {
             char_w * digits as f32 + px(24.)
         };
-        let all = c.rows_total().max(1) as f32;
-        let ruled = !c.marks.is_empty() || !c.found.is_empty() || all * lh > bounds.size.height;
-        let ruler_w = if ruled { px(RULER_W) } else { px(0.) };
+        // A search result or change mark arriving must not rewrap the
+        // line being read. Reserve both the ruler and the thumb strip.
+        let ruler_w = px(RULER_W);
         let area = Bounds::new(
-            point(bounds.origin.x + gutter_w, bounds.origin.y),
-            sz(bounds.size.width - gutter_w - ruler_w, bounds.size.height),
+            point(bounds.left() + gutter_w, bounds.top()),
+            sz(
+                (bounds.size.width - gutter_w - ruler_w * 2.).max(px(0.)),
+                bounds.size.height,
+            ),
         );
-        let ruler = ruled.then(|| {
-            let r = Bounds::new(
-                point(
-                    bounds.origin.x + bounds.size.width - ruler_w,
-                    bounds.origin.y,
-                ),
-                sz(ruler_w, bounds.size.height),
-            );
+        let ruler = Bounds::new(
+            point(area.right(), area.top()),
+            sz(ruler_w, area.size.height),
+        );
+        // Wrap before both the visible rows and the thumb read this frame.
+        self.code.update(cx, |c, _| {
+            c.area = Some(area);
+            c.ruler = Some(ruler);
+            c.char_w = char_w;
+            let cols = ((area.size.width - char_w) / char_w).floor().max(8.) as usize;
+            if c.wrap && c.cols != cols {
+                let follow = c.cols > 0 && c.at_end();
+                let (line, _) = c.line_at_row(c.top);
+                c.cols = cols;
+                c.rows_again();
+                c.top = if follow {
+                    c.end_top()
+                } else {
+                    c.row_starts[line] as f32
+                };
+            }
+            if std::mem::take(&mut c.end_pending) {
+                c.top = c.end_top();
+            }
+        });
+        let c = self.code.read(cx);
+        let mut marks = Vec::new();
+        if c.end_top() > 0. || !c.marks.is_empty() || !c.found.is_empty() {
+            let r = ruler;
+            let all = c.rows_total().max(1) as f32;
             let h = r.size.height;
             let y_of = |row: usize| r.origin.y + h * (row as f32 / all);
             let tall = (h / all).max(px(2.));
-            let mut marks = vec![fill(r, t.surface)];
-            let view = (bounds.size.height / lh).min(all);
-            marks.push(fill(
-                Bounds::new(
-                    point(r.origin.x, r.origin.y + h * (c.top / all)),
-                    sz(ruler_w, (h * (view / all)).max(px(8.))),
-                ),
-                alpha(t.text, 0.12),
-            ));
+            marks.push(fill(r, t.surface));
             for &(n, mark) in &c.marks {
                 let y = y_of(c.row_starts[n.min(c.starts.len() - 1)]);
                 marks.push(fill(
@@ -1549,8 +1597,7 @@ impl Element for CodeElement {
                     t.accent,
                 ));
             }
-            (r, marks)
-        });
+        }
         let first = c.top.max(0.) as usize;
         let offset = (c.top - first as f32) * lh;
         let rows = (bounds.size.height / lh).ceil() as usize + 1;
@@ -1719,9 +1766,8 @@ impl Element for CodeElement {
             lines,
             quads,
             caret,
-            ruler,
+            ruler: marks,
             area,
-            char_w,
         }
     }
     fn paint(
@@ -1778,55 +1824,15 @@ impl Element for CodeElement {
                     window.paint_quad(c);
                 }
             });
-            if let Some((_, marks)) = p.ruler.as_mut() {
-                for q in marks.drain(..) {
-                    window.paint_quad(q);
-                }
+            for q in p.ruler.drain(..) {
+                window.paint_quad(q);
             }
         });
-        let (area, char_w) = (p.area, p.char_w);
-        let ruler = p.ruler.as_ref().map(|r| r.0);
-        let moved = self.code.update(cx, |c, _| {
-            c.area = Some(area);
-            c.ruler = ruler;
-            c.char_w = char_w;
-            // The width the rows were found for changed: find them again,
-            // keeping the line in view.
-            let cols = ((area.size.width - char_w) / char_w).floor().max(8.) as usize;
-            let rewrapped = c.wrap && c.cols != cols && {
-                let follow = c.cols > 0 && c.at_end();
-                let (line, _) = c.line_at_row(c.top);
-                c.cols = cols;
-                c.rows_again();
-                c.top = if follow {
-                    c.end_top()
-                } else {
-                    c.row_starts[line] as f32
-                };
-                true
-            };
-            rewrapped ||
-            // The end was asked for before the view knew its height.
-            std::mem::take(&mut c.end_pending) && {
-                c.top = c.end_top();
-                true
-            }
-        });
-        if moved {
-            // This frame drew the rows found for the old width: draw again
-            // once it is over. A refresh asked for while drawing is lost,
-            // and a view nothing else redraws would keep the old rows.
-            let code = self.code.clone();
-            window.on_next_frame(move |window, cx| {
-                code.update(cx, |_, cx| cx.notify());
-                window.refresh();
-            });
-        }
     }
 }
 
 impl Render for Code {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         div()
             .id("code")
@@ -1849,6 +1855,12 @@ impl Render for Code {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::wheel))
             .child(CodeElement { code: cx.entity() })
+            .child(pane::scroll_thumb(
+                CodeScroll(cx.entity()),
+                ("code-thumb", cx.entity_id()),
+                window,
+                cx,
+            ))
     }
 }
 
@@ -1983,6 +1995,67 @@ mod tests {
             c.selected = 2..10;
             assert_eq!(c.selected_lines(), Some((1, 3)));
         });
+    }
+
+    #[gpui::test]
+    fn wrapped_code_drags_after_resize(cx: &mut gpui::TestAppContext) {
+        use gpui::Modifiers;
+        cx.update(|cx| cx.set_global(Theme::default()));
+        let (code, cx) = cx.add_window_view(|_, cx| Code::new(cx));
+        cx.simulate_resize(sz(px(800.), px(600.)));
+        code.update(cx, |c, cx| {
+            c.set_wrap(true, cx);
+            c.set(
+                &"a line long enough to wrap across several rows when narrow\n".repeat(100),
+                cx,
+            );
+            c.selected = 2..6;
+        });
+        cx.run_until_parked();
+        let before = code.read_with(cx, |c, _| c.rows());
+        cx.simulate_resize(sz(px(300.), px(400.)));
+        cx.run_until_parked();
+        assert!(code.read_with(cx, |c, _| c.rows()) > before);
+        let grab = point(px(296.), px(5.));
+        let end = point(px(220.), px(396.));
+        cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        code.read_with(cx, |c, _| {
+            assert!(c.at_end(), "dragging off the track reached the last row");
+            assert_eq!(c.selected_text(), "line");
+        });
+        cx.simulate_click(point(px(296.), px(50.)), Modifiers::none());
+        cx.run_until_parked();
+        code.read_with(cx, |c, _| {
+            assert!(
+                !c.at_end() && c.top > c.end_top() / 2.,
+                "track pages up rather than jumping"
+            );
+            assert_eq!(c.selected_text(), "line");
+        });
+    }
+
+    #[gpui::test]
+    fn finding_inside_a_wrapped_line_keeps_the_row_and_ruler_jump(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::default()));
+        let (code, cx) = cx.add_window_view(|_, cx| Code::new(cx));
+        cx.simulate_resize(sz(px(300.), px(400.)));
+        code.update(cx, |c, cx| {
+            c.set_wrap(true, cx);
+            c.set(&"word ".repeat(2000), cx);
+        });
+        cx.run_until_parked();
+        code.update(cx, |c, cx| {
+            c.scroll_lines(40., cx);
+            c.set_found(vec![1000..1004, 2000..2004], cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(code.read_with(cx, |c, _| c.top), 40.);
+        cx.simulate_click(point(px(285.), px(200.)), gpui::Modifiers::none());
+        cx.run_until_parked();
+        code.read_with(cx, |c, _| assert!((c.top - c.end_top() / 2.).abs() < 1.));
     }
 
     #[gpui::test]
