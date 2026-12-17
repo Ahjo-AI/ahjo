@@ -132,7 +132,7 @@ pub fn signed(sel: &RefCell<Selectable>, t: &Theme, reason: &str, by: &str) -> D
 /// the pointer.
 #[allow(clippy::too_many_arguments)]
 pub fn option_card(
-    sel: &RefCell<Selectable>,
+    sel: &std::rc::Rc<RefCell<Selectable>>,
     t: &Theme,
     options: &[Choice],
     i: usize,
@@ -143,45 +143,47 @@ pub fn option_card(
 ) -> Div {
     let letter = model::letter(options, i);
     let label = model::label(options, i);
-    lifted(t, on)
-        .flex()
-        .px(px(tokens::CARD_PAD_X))
-        .py(px(tokens::CARD_PAD_Y))
-        .when(live && !on, |d| {
-            d.hover(|d| d.border_color(alpha(t.accent, 0.6)))
-        })
-        .child(
-            display(t)
-                .flex_none()
-                .w(px(tokens::HANG))
-                .text_color(if on { t.accent } else { t.dim })
-                .child(letter),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(tokens::CARD_LINES))
-                .child(
-                    reading(t)
-                        .text_color(t.text)
-                        .font_weight(FontWeight::BOLD)
-                        .child(readable(sel, t, label, BLOCK)),
-                )
-                .when(!o.why.trim().is_empty(), |d| {
-                    d.child(reading(t).text_color(t.text2).child(readable(
-                        sel,
-                        t,
-                        o.why.trim(),
-                        LINE,
-                    )))
-                })
-                .children(
-                    reason.map(|(r, by)| signed(sel, t, &r, &by).mt(px(tokens::BEFORE_REASON))),
-                ),
-        )
+    ahjo_app_kit::widgets::select::padded(sel, || {
+        lifted(t, on)
+            .flex()
+            .px(px(tokens::CARD_PAD_X))
+            .py(px(tokens::CARD_PAD_Y))
+            .when(live && !on, |d| {
+                d.hover(|d| d.border_color(alpha(t.accent, 0.6)))
+            })
+            .child(
+                display(t)
+                    .flex_none()
+                    .w(px(tokens::HANG))
+                    .text_color(if on { t.accent } else { t.dim })
+                    .child(letter),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(tokens::CARD_LINES))
+                    .child(
+                        reading(t)
+                            .text_color(t.text)
+                            .font_weight(FontWeight::BOLD)
+                            .child(readable(sel, t, label, BLOCK)),
+                    )
+                    .when(!o.why.trim().is_empty(), |d| {
+                        d.child(reading(t).text_color(t.text2).child(readable(
+                            sel,
+                            t,
+                            o.why.trim(),
+                            LINE,
+                        )))
+                    })
+                    .children(
+                        reason.map(|(r, by)| signed(sel, t, &r, &by).mt(px(tokens::BEFORE_REASON))),
+                    ),
+            )
+    })
 }
 
 /// A card, lifted when `on`: the accent's border and a faint tint. The

@@ -40,6 +40,10 @@ pub struct Selectable {
     texts: Vec<Laid>,
     /// Where the button went down, until the pointer leaves its slop.
     pressed: Option<Point<Pixels>>,
+    /// Still a drag when the pointer comes back to the same letter.
+    dragged: bool,
+    /// A press in a padded group, on its way up to the column.
+    padding: Option<Spot>,
     /// A press away from every text selects nothing, so a column whose
     /// texts stand among buttons and fields leaves their presses to them.
     pub on_text_only: bool,
@@ -97,6 +101,7 @@ impl Selectable {
 
     /// A new frame: its texts follow, each found once it is drawn.
     pub fn begin(&mut self) {
+        self.padding = None;
         self.before = self.texts.drain(..).map(|l| l.piece.text).collect();
     }
 
@@ -192,8 +197,9 @@ impl Selectable {
     /// The left button went down at `p`, the `clicks`th press in a row;
     /// whether the selection changed.
     pub fn press(&mut self, p: Point<Pixels>, shift: bool, clicks: usize) -> bool {
+        self.dragged = false;
         let at = if self.on_text_only {
-            self.on_text(p)
+            self.padding.take().or_else(|| self.on_text(p))
         } else {
             self.hit(p)
         };
@@ -236,6 +242,7 @@ impl Selectable {
             self.pressed = None;
         }
         let moved = self.hit(p).is_some_and(|at| self.selection.drag(at));
+        self.dragged |= !self.selection.is_empty();
         self.sync();
         moved
     }
@@ -291,7 +298,7 @@ impl Selectable {
     /// A click let go at `p` is the column's, not what holds the text
     /// there: it ended a selection, or it is on a link.
     pub fn claims(&self, p: Point<Pixels>) -> bool {
-        !self.selection.is_empty() || self.link_at(p).is_some()
+        self.dragged || !self.selection.is_empty() || self.link_at(p).is_some()
     }
 
     /// Where `words` stand in the first text holding them, as last laid
@@ -308,7 +315,9 @@ impl Selectable {
     }
 
     fn sync(&self) {
-        self.shared.selected.set(!self.selection.is_empty());
+        self.shared
+            .selected
+            .set(self.dragged || !self.selection.is_empty());
     }
 
     /// The texts drawn this frame, each with its number and where it is:
@@ -346,6 +355,36 @@ impl Selectable {
         };
         Some(Spot { text: i, at })
     }
+}
+
+/// Let a drag start in the padding of this group of texts, even in an
+/// `on_text_only` column. A press above the first line starts there,
+/// not at the end of the text before the group.
+pub fn padded<E: InteractiveElement>(
+    select: &Rc<RefCell<Selectable>>,
+    build: impl FnOnce() -> E,
+) -> E {
+    let first = select.borrow().texts.len();
+    let el = build();
+    let group = first..select.borrow().texts.len();
+    let select = select.clone();
+    el.on_mouse_down(MouseButton::Left, move |e, _, _| {
+        let mut s = select.borrow_mut();
+        let Some(first) = s
+            .placed()
+            .find(|(i, _, _)| group.contains(i))
+            .map(|(i, _, _)| i)
+        else {
+            return;
+        };
+        s.padding = s.hit(e.position).map(|at| {
+            if at.text < first {
+                Spot { text: first, at: 0 }
+            } else {
+                at
+            }
+        });
+    })
 }
 
 /// `styles` with `over` laid on top: where they meet, `over` wins what it
@@ -620,7 +659,7 @@ mod tests {
             s.begin();
             let first = s.text("drawn first".into(), vec![], "\n", mark);
             let _dropped = s.text("built and never drawn".into(), vec![], "\n", mark);
-            let last = s.text("drawn last".into(), vec![], "\n", mark);
+            let last = s.linked("drawn last https://example.org", vec![], "\n", mark, mark);
             drop(s);
             track(
                 div().id("column").size_full().flex().flex_col(),
@@ -667,5 +706,28 @@ mod tests {
                     .is_some_and(|r| !r.is_empty()),
             "the drag selected from the first text into the last"
         );
+    }
+
+    #[gpui::test]
+    fn a_drag_back_to_its_start_is_not_a_click(cx: &mut gpui::TestAppContext) {
+        let select = Rc::new(RefCell::new(Selectable::default()));
+        let view = select.clone();
+        let (_, cx): (_, &mut VisualTestContext) =
+            cx.add_window_view(move |_, _| Column { select: view });
+        cx.run_until_parked();
+        let mut s = select.borrow_mut();
+        let (start, end) = s.where_is("drawn first").unwrap();
+        let (link, _) = s.where_is("example.org").unwrap();
+        s.press(start, false, 1);
+        s.drag(end);
+        s.drag(start);
+        assert_eq!(s.release(), None);
+        assert!(s.claims(start));
+        s.press(start, false, 1);
+        s.release();
+        assert!(!s.claims(start));
+        s.press(link, false, 1);
+        s.release();
+        assert!(s.claims(link));
     }
 }

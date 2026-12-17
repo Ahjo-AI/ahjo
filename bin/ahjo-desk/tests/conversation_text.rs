@@ -166,3 +166,123 @@ fn a_web_address_in_the_words_is_a_link(cx: &mut gpui::TestAppContext) {
     assert_eq!(picked(&app, cx), None, "the link on the card chose it");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[gpui::test]
+fn a_drag_from_the_card_margin_is_not_a_pick(cx: &mut gpui::TestAppContext) {
+    let desk = FakeDesk::start(vec![picture_ask("AH1")]);
+    let dir = scratch("card-margin");
+    let (app, cx) = open(&desk, &dir, cx);
+    let (mut from, to) = words_at(&app, cx, "Quiet");
+    from.x -= gpui::px(5.);
+    drag(cx, from, to);
+    assert_eq!(picked(&app, cx), None);
+    assert_eq!(copied(&app, cx).as_deref(), Some("Quiet"));
+    // Four pixels of wobble in the margin, never selecting a letter.
+    drag(cx, from, from - gpui::point(gpui::px(4.), gpui::px(0.)));
+    assert_eq!(picked(&app, cx), Some(0));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn copy_the_chosen_passage_after_selecting_conversation_words(cx: &mut gpui::TestAppContext) {
+    let text = "  First café\nwraps.\n\nSecond.\n- One\n  continued\n- Two  ";
+    let expected = "First café wraps.\n\nSecond.\n- One continued\n- Two";
+    let desk = FakeDesk::start(vec![doc_ask("AH1", text)]);
+    let dir = scratch("copy-passage");
+    let (app, cx) = open(&desk, &dir, cx);
+    let (from, to) = words_at(&app, cx, "Mark what is wrong.");
+    drag(cx, from, to);
+    app.update(cx, |a, cx| {
+        a.press_text(0, cx);
+        a.drag_text(text.chars().count() - 1, cx);
+        a.release_text(cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-c");
+    cx.run_until_parked();
+    let clipboard = |cx: &mut VisualTestContext| {
+        cx.read_from_clipboard()
+            .and_then(|c| c.text())
+            .map(|s| s.replace("\r\n", "\n"))
+    };
+    assert_eq!(clipboard(cx).as_deref(), Some(expected));
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel".into()));
+    app.update(cx, |a, cx| {
+        a.context_menu(Target::Paper(4), Spot::point(from), cx)
+    });
+    cx.run_until_parked();
+    click(cx, "menu-label-Copy the passage");
+    assert_eq!(clipboard(cx).as_deref(), Some(expected));
+    drag(cx, from, to);
+    cx.simulate_keystrokes("ctrl-c");
+    cx.run_until_parked();
+    assert_eq!(clipboard(cx).as_deref(), Some("Mark what is wrong."));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_reply_drag_belongs_to_the_field(cx: &mut gpui::TestAppContext) {
+    let desk = FakeDesk::start(vec![grill_ask("AH1", 1)]);
+    let dir = scratch("reply-drag");
+    let (app, cx) = open(&desk, &dir, cx);
+    click(cx, "words-0");
+    let caret = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            app.read(cx)
+                .words
+                .read(cx)
+                .caret()
+                .unwrap()
+                .center()
+                .map(|v| v * window.ui_scale())
+        })
+    };
+    let start = caret(cx);
+    cx.simulate_input("My reply");
+    let end = caret(cx);
+    drag(cx, start, end);
+    assert!(cx.update(|window, cx| app.read(cx).words.read(cx).is_focused(window)));
+    assert_eq!(copied(&app, cx), None);
+    cx.simulate_keystrokes("ctrl-c");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("My reply")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn changing_level_takes_back_copy_but_never_from_a_field(cx: &mut gpui::TestAppContext) {
+    use ahjo_app_desk::{app::Aim, paper::Level};
+    let desk = FakeDesk::start(vec![doc_ask("AH1", "One. Two.")]);
+    let dir = scratch("copy-level");
+    let (app, cx) = open(&desk, &dir, cx);
+    app.update(cx, |a, cx| {
+        a.press_text(1, cx);
+        a.release_text(cx);
+    });
+    let (from, to) = words_at(&app, cx, "Mark what is wrong.");
+    drag(cx, from, to);
+    assert!(copied(&app, cx).is_some());
+    app.update(cx, |a, cx| a.set_level(Level::Paragraph, cx));
+    assert_eq!(copied(&app, cx), None);
+    cx.simulate_keystrokes("ctrl-c");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("One. Two.")
+    );
+    app.update(cx, |a, cx| a.aim(Aim::Words, cx));
+    cx.run_until_parked();
+    cx.simulate_input("My reply");
+    cx.simulate_keystrokes("ctrl-a ctrl-c");
+    cx.run_until_parked();
+    assert!(app.read_with(cx, |a, _| a.grading.chosen.is_some()));
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("My reply")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

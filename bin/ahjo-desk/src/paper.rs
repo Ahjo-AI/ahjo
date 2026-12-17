@@ -1286,6 +1286,42 @@ pub struct Paper {
 }
 
 impl Paper {
+    /// Keep the source between blocks (including list markers), joining
+    /// only the lines that wrap within one paragraph or list item.
+    pub fn copy_passage(&self, range: &Range<usize>) -> String {
+        let r = trimmed(&self.text, range.clone());
+        let mut out = String::new();
+        let mut from = r.start;
+        for shown in &self.plain {
+            let b = &shown.block;
+            if b.start >= r.end {
+                break;
+            }
+            if b.end <= from || !matches!(b.kind, Kind::Para | Kind::Item { .. }) {
+                continue;
+            }
+            let start = b.start.max(from);
+            let end = b.end.min(r.end);
+            out.extend(&self.text[from..start]);
+            let block: String = self.text[start..end].iter().collect();
+            let mut lines = block.lines();
+            if let Some(first) = lines.next() {
+                out.push_str(first);
+                for line in lines {
+                    if out.ends_with("  ") || out.ends_with('\\') {
+                        out.push('\n');
+                    } else {
+                        out.push(' ');
+                    }
+                    out.push_str(line.trim_start());
+                }
+            }
+            from = end;
+        }
+        out.extend(&self.text[from..r.end]);
+        out
+    }
+
     /// `before`: the last earlier round with a document he marked on: its
     /// number, text and marks.
     pub fn new(text: &str, before: Option<(u32, &str, &[Mark])>) -> Self {

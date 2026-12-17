@@ -3243,10 +3243,14 @@ impl DeskApp {
                 "pagedown" => return self.step_ask(cursor::Step::By(1), cx),
                 "pageup" => return self.step_ask(cursor::Step::By(-1), cx),
                 "b" => return self.toggle_fold(cx),
-                // Words selected in the conversation; words selected in a
-                // field are the field's.
+                // A field keeps its own selection. A new passage clears
+                // prose, so any selected conversation words are newer.
                 "c" if !self.typing(window, cx) => {
-                    if let Some(words) = self.prose.borrow().copied() {
+                    let prose = self.prose.borrow().copied();
+                    if let Some(words) = prose.or_else(|| {
+                        let r = self.grading.chosen.clone()?;
+                        Some(self.paper()?.copy_passage(&r))
+                    }) {
                         ahjo_app_kit::widgets::select::copy(words, cx);
                     }
                     return;

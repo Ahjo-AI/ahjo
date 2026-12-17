@@ -226,3 +226,37 @@ fn a_rewrite_round_trips(cx: &mut gpui::TestAppContext) {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Copy in the sheet's head puts the document on the clipboard as its
+/// Markdown source, line breaks and all, whatever is selected.
+#[gpui::test]
+fn copy_takes_the_whole_document_as_markdown(cx: &mut gpui::TestAppContext) {
+    let text = "# Prompt\n\nFirst line\nsecond line.\n\n- **One**\n- Two\n";
+    let desk = FakeDesk::start(vec![doc_ask("AH1", text)]);
+    let dir = scratch("copy-document");
+    let (app, cx) = open(&desk, &dir, cx);
+    app.update(cx, |a, cx| {
+        a.press_text(3, cx);
+        a.release_text(cx);
+    });
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel".into()));
+    click(cx, "document-copy");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|c| c.text())
+            .map(|s| s.replace("\r\n", "\n"))
+            .as_deref(),
+        Some(text)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_saved_document_is_named_as_a_markdown_file() {
+    use ahjo_app_desk::sheet::file_name;
+    assert_eq!(file_name("AGENTS.md"), "AGENTS.md");
+    assert_eq!(file_name("ChatGPT prompt"), "ChatGPT prompt.md");
+    assert_eq!(file_name("plan v2.1"), "plan v2.1.md");
+    assert_eq!(file_name("a/b: c?"), "a-b- c-.md");
+    assert_eq!(file_name("  ..  "), "document.md");
+}

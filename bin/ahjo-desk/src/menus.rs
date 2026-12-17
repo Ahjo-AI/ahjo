@@ -10,7 +10,7 @@ use crate::model::{Compare, Form, MediaKind, Stamp};
 use crate::paper;
 use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::popup::Spot;
-use gpui::{App, ClipboardItem, Context, Pixels, Point, Window};
+use gpui::{App, Context, Pixels, Point, Window};
 
 /// What owns the Desk's right-click menus on its frame.
 const CONTEXT: &str = "desk-context";
@@ -295,7 +295,7 @@ impl DeskApp {
             }
             rows.push(MenuRow::rule());
         }
-        rows.push(copy_row("Copy the passage", paper::quote(&paper.text, &r)));
+        rows.push(copy_row("Copy the passage", paper.copy_passage(&r)));
         rows
     }
 
@@ -579,6 +579,6 @@ impl Act {
 /// A row that puts `words` on the clipboard.
 fn copy_row(label: &str, words: String) -> MenuRow {
     MenuRow::new(label, move |_, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(words.clone()))
+        ahjo_app_kit::widgets::select::copy(words.clone(), cx)
     })
 }

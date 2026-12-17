@@ -264,7 +264,7 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Dragged file | a file on a node, dragged from one page onto another | `drag::NodeFile` |
 | File picking | the desktop's file picker, or a typed path where there is none | `widgets::path_picker::pick`, `pick_folder` |
 | Markdown | prose drawn in the theme | `widgets::markdown` |
-| Selectable text | prose that can be selected and copied | `widgets::select::Selectable` |
+| Selectable text | prose that can be selected and copied | `widgets::select::Selectable`, `widgets::select::padded` (start a selection in card padding) |
 | Tokens | every colour, size, corner, type size and motion | `theme` (`size`, `ty`, `board`, `fade`, `motion`), and a page's own tokens beside the page |
 | Web view | a web page inside the window, on Windows | `web_view::WebSurface`, `WebViewSetup`, `Scheme` |
 | Window evidence | what a report attaches: pixels, pins and the app's state | `Host::capture`, `Host::capture_screen`, `Host::window_state` |

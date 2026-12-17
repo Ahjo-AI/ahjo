@@ -137,6 +137,7 @@ impl DeskApp {
         }
         // The pens' keys go to the paper, not into his words.
         if self.grading.chosen.is_some() {
+            self.prose.borrow_mut().clear();
             self.aim(Aim::Surface, cx);
         }
         cx.notify();
@@ -148,6 +149,7 @@ impl DeskApp {
         if let (Some(at), Some(paper)) = (self.grading.tapped, self.paper())
             && let Some(piece) = piece_of(&paper.plain, at)
         {
+            self.prose.borrow_mut().clear();
             self.grading.chosen = paper::passage_at(piece, at, level);
             self.grading.mark = None;
         }
@@ -245,6 +247,43 @@ impl DeskApp {
     pub fn close_paper(&mut self, cx: &mut Context<Self>) {
         self.grading.close();
         cx.notify();
+    }
+
+    /// The document as the agent wrote it, Markdown and all, on the
+    /// clipboard.
+    pub fn copy_document(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self.current_ask().and_then(|a| a.doc.clone()) else {
+            return;
+        };
+        ahjo_app_kit::widgets::select::copy(doc.text, cx);
+        self.toast(format!("Copied · {}", doc.name), cx);
+    }
+
+    /// The document as a Markdown file where he chooses, from the
+    /// desktop's save dialog.
+    pub fn save_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.current_ask().and_then(|a| a.doc.clone()) else {
+            return;
+        };
+        let asked = cx.prompt_for_new_path(&downloads(), Some(&file_name(&doc.name)));
+        window
+            .spawn(cx, {
+                let app = cx.weak_entity();
+                async move |cx| {
+                    let words = match asked.await {
+                        Ok(Ok(Some(path))) => match std::fs::write(&path, &doc.text) {
+                            Ok(()) => format!("Saved · {}", path.display()),
+                            Err(e) => format!("Not saved · {}: {e}", path.display()),
+                        },
+                        Ok(Ok(None)) => return,
+                        Ok(Err(_)) | Err(_) => {
+                            "No save dialog on this device · Copy it instead".to_string()
+                        }
+                    };
+                    let _ = app.update(cx, |app, cx| app.toast(words, cx));
+                }
+            })
+            .detach();
     }
 
     /// A key while a passage is chosen; whether it was the paper's.
@@ -424,7 +463,7 @@ impl DeskApp {
                 )
                 .on_mouse_up(MouseButton::Left, release.clone())
                 .on_mouse_up_out(MouseButton::Left, release)
-                .child(head(t, &k, &ask))
+                .child(head(t, &k, &ask, self.document_tools(t, &k, cx)))
                 .children(paper.before.as_ref().map(|b| {
                     self.rubric(t, &k, b.round, b.marks.len(), b.acted_on(&paper.text), cx)
                 }))
@@ -609,6 +648,7 @@ impl DeskApp {
                     .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
                         if let Some(m) = app.marks().into_iter().find(|m| m.id == id) {
                             app.grading.close();
+                            app.prose.borrow_mut().clear();
                             app.grading.chosen = paper::range(&m);
                             app.grading.mark = Some(m.id);
                             cx.notify();
@@ -834,6 +874,73 @@ impl DeskApp {
     }
 }
 
+impl DeskApp {
+    /// Copy and Save in the sheet's head: the document as its Markdown
+    /// source, to paste into another program or keep as a file.
+    fn document_tools(&self, t: &Theme, k: &Inks, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .font_family(t.ty.reading)
+            .text_size(px(P::TEXT * 0.8))
+            .line_height(px(P::TEXT * 1.1))
+            .child(
+                pen_button(t, k, "document-copy", "Copy", None, false)
+                    .debug_selector(|| "document-copy".into())
+                    .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.copy_document(cx))),
+            )
+            .child(
+                pen_button(t, k, "document-save", "Save\u{2026}", None, false)
+                    .debug_selector(|| "document-save".into())
+                    .on_click(
+                        cx.listener(|app, _: &ClickEvent, window, cx| {
+                            app.save_document(window, cx)
+                        }),
+                    ),
+            )
+    }
+}
+
+/// Where a saved document goes first: the Downloads folder when there is
+/// one, else home.
+fn downloads() -> std::path::PathBuf {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    let down = home.join("Downloads");
+    if down.is_dir() { down } else { home }
+}
+
+/// A document's name as a file name: what a file system refuses becomes
+/// `-`, and it ends `.md` unless it already names a text file.
+pub fn file_name(name: &str) -> String {
+    let file: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_control() || r#"/\:*?"<>|"#.contains(c) {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let file = file.trim_matches(['.', ' ']).to_string();
+    if file.is_empty() {
+        return "document.md".into();
+    }
+    let ext = std::path::Path::new(&file)
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase());
+    match ext.as_deref() {
+        Some("md" | "markdown" | "txt") => file,
+        _ => format!("{file}.md"),
+    }
+}
+
 /// The theme as it reads on the paper, whose inks are its own whatever
 /// the theme: for a kit control drawn on it.
 fn on_paper(t: &Theme, k: &Inks) -> Theme {
@@ -877,14 +984,15 @@ fn pen_button(
         }))
 }
 
-/// The sheet's head: the document's name, its round, a rule and the
-/// grader's diamond.
-fn head(t: &Theme, k: &Inks, ask: &Ask) -> Div {
+/// The sheet's head: the document's name, `tools`, its round, a rule and
+/// the grader's diamond.
+fn head(t: &Theme, k: &Inks, ask: &Ask, tools: Div) -> Div {
     let name = ask.doc.as_ref().map(|d| d.name.clone()).unwrap_or_default();
     let (ink, grade) = (k.ink, k.grade);
     div()
         .relative()
         .flex()
+        .items_center()
         .justify_between()
         .gap(px(12.))
         .pb(px(10.))
@@ -893,7 +1001,14 @@ fn head(t: &Theme, k: &Inks, ask: &Ask) -> Div {
         .text_size(px(P::HEAD))
         .line_height(px(P::HEAD_LINE))
         .text_color(k.soft)
-        .child(div().min_w_0().truncate().child(name.to_uppercase()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(name.to_uppercase()),
+        )
+        .child(tools)
         .child(div().flex_none().child(format!("ROUND {}", ask.round())))
         .child(
             canvas(
