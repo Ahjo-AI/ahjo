@@ -19,7 +19,9 @@ async fn a_stored_file_that_does_not_upgrade_is_a_failure_among_the_hosts_events
         ahjo_relays::LISTING,
         ahjo_host::LISTING,
     ];
-    let node = Node::start_in(dir, &areas, "").await.unwrap();
+    let node = Node::start_in(dir, &areas, "[host]\nsetup = \"\"\n")
+        .await
+        .unwrap();
     let shown = node.call("host_show", json!({"full": true})).await.unwrap();
     let stuck: Vec<&Value> = (shown["events"].as_array().unwrap().iter())
         .filter(|event| {

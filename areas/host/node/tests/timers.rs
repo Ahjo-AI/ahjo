@@ -228,7 +228,9 @@ fn fakes(dir: &Path) -> std::path::PathBuf {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn timers_are_the_hosts_own_with_what_the_journal_and_calendar_say() {
-    let node = Node::start(&[ahjo_host::LISTING], "").await.unwrap();
+    let node = Node::start(&[ahjo_host::LISTING], "[host]\nsetup = \"\"\n")
+        .await
+        .unwrap();
     let fakes = fakes(node.dir());
     // SAFETY: set before the node runs any program; nothing else in this
     // test process reads the environment meanwhile.
@@ -545,7 +547,9 @@ awk -v base="$base" -v n="$n" '$1 > base && c < n {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_day_of_more_than_twelve_gives_exact_counts_and_what_needs_attention() {
-        let node = Node::start(&[ahjo_host::LISTING], "").await.unwrap();
+        let node = Node::start(&[ahjo_host::LISTING], "[host]\nsetup = \"\"\n")
+            .await
+            .unwrap();
         let fakes = fakes(node.dir());
         // SAFETY: set before the node runs any program; nothing else in
         // this test process reads the environment meanwhile.
@@ -651,7 +655,9 @@ awk -v base="$base" -v n="$n" '$1 > base && c < n {
     /// is listed instead, and the error says why.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_calendar_that_fails_midway_lists_nothing_coming() {
-        let node = Node::start(&[ahjo_host::LISTING], "").await.unwrap();
+        let node = Node::start(&[ahjo_host::LISTING], "[host]\nsetup = \"\"\n")
+            .await
+            .unwrap();
         let fakes = fakes(node.dir());
         let us = |ms: u64| ms * 1000;
         write(
@@ -708,7 +714,9 @@ awk -v base="$base" -v n="$n" '$1 > base && c < n {
 /// and counted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_of_a_past_week_that_ended_since_is_read_as_ended() {
-    let node = Node::start(&[ahjo_host::LISTING], "").await.unwrap();
+    let node = Node::start(&[ahjo_host::LISTING], "[host]\nsetup = \"\"\n")
+        .await
+        .unwrap();
     let fakes = fakes(node.dir());
     let now = jiff::Timestamp::now().as_millisecond() as u64;
     let until = now - now % DAY - 3 * DAY;

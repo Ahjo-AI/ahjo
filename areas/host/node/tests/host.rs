@@ -522,6 +522,46 @@ async fn socket_subscription_starts_with_state_streams_readings_and_stops() {
     node.stop().await;
 }
 
+/// Without the private workspaces' list no unit can be told not to be
+/// private: every log is refused, and the node says why once.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_private_list_no_log_is_read() {
+    let dir = ahjo_testkit::fresh_dir("host-no-private-list");
+    let (config, fakes) = fake_machine(&dir);
+    std::fs::remove_file(dir.join("private-workspaces.json")).unwrap();
+    let node = Node::start(&[ahjo_host::LISTING], &config).await.unwrap();
+    for _ in 0..2 {
+        let refused = node
+            .call("service_read", json!({"id": "user/web.service"}))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, contract::PRIVATE, "{}", refused.message);
+        assert!(
+            refused.message.contains("is missing"),
+            "{}",
+            refused.message
+        );
+    }
+    assert!(
+        !fakes.join("journalctl.calls").exists(),
+        "no journal was read"
+    );
+    let full = node.call("host_show", json!({"full": true})).await.unwrap();
+    let said = full["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| {
+            e["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("private workspaces are not known"))
+        })
+        .count();
+    assert_eq!(said, 1, "{full}");
+    node.stop().await;
+}
+
 /// A config written before the catalog was retired still starts its
 /// node: the key is ignored, and the node says so in its events.
 #[tokio::test(flavor = "multi_thread")]

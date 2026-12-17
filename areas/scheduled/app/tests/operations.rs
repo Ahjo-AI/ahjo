@@ -170,7 +170,7 @@ fn start() -> Served<Fixture> {
                 "updatedAt":"2026-06-27T14:00:00Z"}"#,
         )
         .unwrap();
-        let config = format!("[scheduled]\ndir = {prompts:?}\n");
+        let config = format!("[scheduled]\ndir = {prompts:?}\n[host]\nsetup = \"\"\n");
         let node = Node::start(AREAS, &config).await.expect("a node");
         let fakes = fake_systemd(node.dir());
         // SAFETY: set before the node runs any program; this test process

@@ -10,9 +10,8 @@
 //! A unit is private when its name holds a root's folder name as one of
 //! its words (`desk@retreat`, `tavern-backup`), or when what systemd says
 //! of it (its unit file, working folder, command) names a path at or
-//! below a root. A missing list names no private workspace; a list that
-//! does not read makes every unit private, so a broken list hides logs
-//! rather than shows them.
+//! below a root. A list that is missing or does not read makes every
+//! unit private, so a broken list hides logs rather than shows them.
 
 use std::path::{Path, PathBuf};
 
@@ -31,14 +30,14 @@ struct Root {
     path: String,
 }
 
-/// The private roots `list` names, a leading `~/` under `home`. None when
-/// the list is missing; an error when it does not read.
+/// The private roots `list` names, a leading `~/` under `home`; an error
+/// when the list is missing or does not read, since then no unit can be
+/// told not to be private.
 pub fn roots(list: &Path, home: Option<&Path>) -> Result<Vec<PathBuf>, String> {
-    let text = match std::fs::read_to_string(list) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(e) => return Err(format!("{}: {e}", list.display())),
-    };
+    let text = std::fs::read_to_string(list).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("{} is missing", list.display()),
+        _ => format!("{}: {e}", list.display()),
+    })?;
     let list: List = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", list.display()))?;
     list.roots
         .into_iter()
@@ -132,11 +131,11 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_list_names_none_and_a_broken_one_is_an_error() {
+    fn a_missing_or_broken_list_is_an_error() {
         let dir = std::env::temp_dir().join(format!("ahjo-private-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let list = dir.join("private-workspaces.json");
-        assert_eq!(roots(&list, None), Ok(vec![]));
+        assert!(roots(&list, None).unwrap_err().ends_with("is missing"));
         std::fs::write(
             &list,
             r#"{"roots": [{"path": "~/tavern"}, {"path": "/retreat"}]}"#,

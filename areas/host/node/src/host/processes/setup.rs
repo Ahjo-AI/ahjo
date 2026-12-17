@@ -103,7 +103,7 @@ pub fn description_in(file: &Path) -> Option<String> {
 pub struct Task {
     /// Its name in Task Scheduler.
     pub name: String,
-    /// Its description, or else what it runs.
+    /// Its description, or else its name: never its command line.
     pub description: String,
     /// When it runs: `at boot`, `at logon`, `on a schedule`.
     pub when: Vec<String>,
@@ -160,16 +160,11 @@ pub fn task(xml: &str) -> Option<Task> {
         return None;
     }
     let name = element(xml, "URI")?.rsplit('\\').next()?.to_owned();
+    // Without a description of its own, a task is said by its name: its
+    // command line may carry what is not for every reader.
     let description = element(xml, "Description")
-        .map(str::to_owned)
-        .or_else(|| {
-            let command = element(xml, "Command")?;
-            Some(match element(xml, "Arguments") {
-                Some(args) => format!("{command} {args}"),
-                None => command.to_owned(),
-            })
-        })
-        .unwrap_or_default();
+        .filter(|d| !d.is_empty())
+        .map_or_else(|| name.clone(), str::to_owned);
     let when = [
         ("<BootTrigger", "at boot"),
         ("<LogonTrigger", "at logon"),
@@ -250,7 +245,7 @@ system = ["apt-daily.timer"]
 </Task>"#;
         let t = task(xml).unwrap();
         assert_eq!(t.name, "WSL Ubuntu-chrote Autostart");
-        assert_eq!(t.description, "wsl.exe -d Ubuntu-chrote -- sleep infinity");
+        assert_eq!(t.description, t.name, "not its command line");
         assert_eq!(t.when, ["at boot"]);
         // As Windows writes it: UTF-16 with its mark.
         let mut utf16 = vec![0xFF, 0xFE];

@@ -87,6 +87,8 @@ pub struct Processes {
     /// and the home its `~/` names.
     private: PathBuf,
     home: Option<PathBuf>,
+    /// That the private list could not be read was said.
+    said_unknown: std::sync::atomic::AtomicBool,
 }
 
 impl Processes {
@@ -98,6 +100,7 @@ impl Processes {
             acting: Mutex::new(()),
             private: PathBuf::from(private::SHARED_LIST),
             home: std::env::var_os("HOME").map(PathBuf::from),
+            said_unknown: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -311,9 +314,16 @@ impl Processes {
             Ok(roots) if roots.is_empty() => return Ok(()),
             Ok(roots) => roots,
             Err(e) => {
-                return refuse(format!(
-                    "No log is read while the private workspaces are not known: {e}"
-                ));
+                let words =
+                    format!("No log is read while the private workspaces are not known: {e}");
+                if !self
+                    .said_unknown
+                    .swap(true, std::sync::atomic::Ordering::Relaxed)
+                {
+                    eprintln!("ahjo: {words}");
+                    self.events.record("host", true, words.clone());
+                }
+                return refuse(words);
             }
         };
         let names = [process.unit.as_str(), unit];
