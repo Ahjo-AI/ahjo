@@ -203,8 +203,9 @@ pub fn handover(
                 },
                 then: match limit.when_spent.as_str() {
                     "best" => "the best attempt goes on",
-                    "fail" => "the run fails",
-                    _ => "the run waits for the user",
+                    // Only an older limit waits (AH160); unset means fail.
+                    "stop" => "the run waits for the user",
+                    _ => "the run fails",
                 }
                 .into(),
                 comments: on(comments, &anchors, &limit.id),

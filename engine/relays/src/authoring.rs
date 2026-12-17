@@ -468,7 +468,7 @@ fn waiting_limit_error(relay: &Relay, limits: &[&str]) -> Error {
     Error::new(
         "invalid_when_spent",
         format!(
-            "relay {:?} has limit {} wait for you when it is spent: nobody waits for a person. Make it fail the run, or let the best judged attempt go on",
+            "relay {:?}: limit {} waits for you when it is spent, and nobody waits for a person. Make it fail the run, or let the best judged attempt go on",
             relay.slug,
             names.join(", ")
         ),

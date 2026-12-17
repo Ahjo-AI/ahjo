@@ -112,8 +112,9 @@ pub fn limit_line(l: &ahjo_relays_contract::Limit) -> String {
     }
     let spent = match l.when_spent.as_str() {
         "best" => "then the best",
-        "fail" => "then fail",
-        _ => "then ask",
+        // Only an older limit waits (AH160); unset means fail.
+        "stop" => "then ask",
+        _ => "then fail",
     };
     if caps.is_empty() {
         "no cap yet".into()

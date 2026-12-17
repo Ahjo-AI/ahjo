@@ -404,7 +404,8 @@ pub enum RelayChange {
         /// The token cap.
         #[serde(skip_serializing_if = "Option::is_none")]
         tokens: Option<i64>,
-        /// What to do at the cap: `fail` (also when blank) or `best`. `stop`, waiting for the user, is only read from older relays and runs.
+        /// What to do at the cap: `fail` (also when blank) or `best`.
+        /// `stop`, waiting for the user, is only read from older relays and runs.
         #[serde(default, deserialize_with = "default_on_null")]
         when_spent: WhenSpent,
         /// Horizontal board position.
@@ -522,7 +523,8 @@ pub struct LimitUpdate {
     /// The token cap.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<i64>,
-    /// What to do at the cap: `fail` (also when blank) or `best`. `stop`, waiting for the user, is only read from older relays and runs.
+    /// What to do at the cap: `fail` (also when blank) or `best`.
+    /// `stop`, waiting for the user, is only read from older relays and runs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub when_spent: Option<WhenSpent>,
 }

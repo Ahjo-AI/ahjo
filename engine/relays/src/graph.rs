@@ -197,12 +197,12 @@ pub fn selecting_gate<'a>(relay: &'a Relay, step: &str) -> Result<&'a Gate, Stri
         .collect();
     let gate = match found.as_slice() {
         [] => {
-            return Err("no gate judges it and sends it back: wire a judge gate that only it feeds and whose fail returns to it, or set it to stop or fail".to_owned());
+            return Err("no gate judges it and sends it back: wire a judge gate that only it feeds and whose fail returns to it, or set it to fail".to_owned());
         }
         [gate] => *gate,
         [first, second, ..] => {
             return Err(format!(
-                "{} and {} both judge it and send it back, so neither can pick: keep one, or set it to stop or fail",
+                "{} and {} both judge it and send it back, so neither can pick: keep one, or set it to fail",
                 relay.card_name(&first.id),
                 relay.card_name(&second.id)
             ));
@@ -215,7 +215,7 @@ pub fn selecting_gate<'a>(relay: &'a Relay, step: &str) -> Result<&'a Gate, Stri
         )
     }) {
         return Err(format!(
-            "its gate {} checks with code only, which cannot compare attempts: give it a judge, or set it to stop or fail",
+            "its gate {} checks with code only, which cannot compare attempts: give it a judge, or set it to fail",
             relay.card_name(&gate.id)
         ));
     }

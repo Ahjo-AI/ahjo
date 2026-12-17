@@ -108,7 +108,7 @@ fn when_spent_problem(relay: &Relay, limit: &Limit, name: &str) -> Option<String
     }
     if relay.has_input_card(&limit.scope) {
         return Some(format!(
-            "{name} picks the best attempt when spent, but it covers the whole relay: only a step's card can pick; set it to stop or fail"
+            "{name} picks the best attempt when spent, but it covers the whole relay: only a step's card can pick; set it to fail"
         ));
     }
     relay.step(&limit.scope)?;

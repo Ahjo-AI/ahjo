@@ -289,7 +289,7 @@ impl RelaysPage {
             limit_seconds: cx.new(|cx| TextField::new(cx, "Seconds")),
             limit_warn: cx.new(|cx| TextField::new(cx, "Warn after seconds")),
             limit_tokens: cx.new(|cx| TextField::new(cx, "Tokens")),
-            limit_spent: cx.new(|cx| TextField::new(cx, "stop, best, or fail")),
+            limit_spent: cx.new(|cx| TextField::new(cx, "fail or best")),
             reply_id: None,
             comment_base: String::new(),
             comments_etag: None,
