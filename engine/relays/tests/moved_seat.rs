@@ -137,6 +137,7 @@ async fn a_correction_is_followed_after_the_agent_changed_folder() {
             codex: server.dir().join("codex-sessions"),
             pi: server.dir().join("pi-sessions"),
             grok: server.dir().join("grok-sessions"),
+            grok_host: server.dir().join("grok-host-sessions"),
             antigravity: server.dir().join("antigravity"),
             freehand: server.dir().join("freehand-sessions"),
         },

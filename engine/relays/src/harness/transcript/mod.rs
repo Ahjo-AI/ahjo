@@ -3,6 +3,7 @@ mod claude;
 mod codex;
 mod freehand;
 mod grok;
+mod grok_host;
 mod pi;
 
 use super::adapter::{Pointer, TranscriptRoots, Turn, TurnState};
@@ -14,6 +15,7 @@ use codex::read_codex;
 pub(super) use freehand::is_pointer as freehand_pointer;
 use freehand::read_freehand;
 use grok::read_grok;
+pub(super) use grok_host::{is_store as grok_store, tokens as grok_store_tokens};
 use pi::read_pi;
 use serde_json::Value;
 use std::{
@@ -200,7 +202,10 @@ pub(super) fn find(
         paths.push(path.clone());
     } else {
         match h {
-            Harness::Grok => paths = grok::session_files(&roots.grok, &pointer.cwd)?,
+            Harness::Grok => {
+                paths = grok::session_files(&roots.grok, &pointer.cwd)?;
+                paths.extend(grok_host::session_files(&roots.grok_host, &pointer.cwd)?);
+            }
             Harness::Antigravity => {
                 paths = antigravity::session_files(&roots.antigravity, &pointer.cwd, pointer.pid)?
             }
@@ -213,8 +218,13 @@ pub(super) fn find(
     let mut selected: Option<Turn> = None;
     for path in paths {
         if pointer.transcript.is_none() {
+            let modified = if grok_host::is_store(&path) {
+                grok_host::modified(&path)
+            } else {
+                fs::metadata(&path).and_then(|metadata| metadata.modified())
+            };
             if let Some(since) = pointer.not_before
-                && let Ok(modified) = fs::metadata(&path).and_then(|metadata| metadata.modified())
+                && let Ok(modified) = modified
                 && modified < since
             {
                 continue;
@@ -236,15 +246,19 @@ pub(super) fn find(
                 }
             }
         }
-        let rows = records(&path)?;
-        let mut result = match h {
-            Harness::Claude => read_claude(&rows, pointer, sentinel),
-            Harness::Codex => read_codex(&rows, pointer, sentinel),
-            Harness::Pi => read_pi(&rows, pointer, sentinel),
-            Harness::Grok => read_grok(&path, &rows, pointer, sentinel),
-            Harness::Antigravity => read_antigravity(&path, &rows, pointer, sentinel),
-            Harness::Freehand => read_freehand(&path, &rows, pointer, sentinel),
-        }?;
+        let mut result = if h == Harness::Grok && grok_host::is_store(&path) {
+            grok_host::read(&path, pointer, sentinel)?
+        } else {
+            let rows = records(&path)?;
+            match h {
+                Harness::Claude => read_claude(&rows, pointer, sentinel),
+                Harness::Codex => read_codex(&rows, pointer, sentinel),
+                Harness::Pi => read_pi(&rows, pointer, sentinel),
+                Harness::Grok => read_grok(&path, &rows, pointer, sentinel),
+                Harness::Antigravity => read_antigravity(&path, &rows, pointer, sentinel),
+                Harness::Freehand => read_freehand(&path, &rows, pointer, sentinel),
+            }?
+        };
         if !result.consumed {
             continue;
         }

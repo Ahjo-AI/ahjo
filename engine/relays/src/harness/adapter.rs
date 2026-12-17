@@ -32,6 +32,10 @@ pub struct TranscriptRoots {
     pub codex: PathBuf,
     pub pi: PathBuf,
     pub grok: PathBuf,
+    /// Grok Build 2.0's sessions, `$GROK_HOME/agent-host/sessions`: one
+    /// folder each, its `meta.json` naming the folders it works in, its
+    /// turns in `session.sqlite`.
+    pub grok_host: PathBuf,
     /// Antigravity's own folder, `~/.gemini/antigravity-cli`: its
     /// transcripts are under `brain/`, its folder records under `cache/`.
     pub antigravity: PathBuf,
@@ -65,6 +69,7 @@ impl TranscriptRoots {
             codex: codex.join("sessions"),
             pi: pi.join("sessions"),
             grok: grok.join("sessions"),
+            grok_host: grok.join("agent-host/sessions"),
             antigravity: home.join(".gemini/antigravity-cli"),
             freehand: super::freehand_home()
                 .unwrap_or_else(|| home.join(".freehand"))

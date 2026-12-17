@@ -809,6 +809,7 @@ fn launch_quotes_both_shells_and_trusts_only_this_launch() {
             .command;
         assert!(grok.contains("--effort"));
         assert!(grok.contains("--always-approve"));
+        assert!(grok.contains("--fullscreen"));
         assert!(!grok.contains("trust_level"));
         assert!(!grok.contains("--session-dir"));
         let bare = Grok

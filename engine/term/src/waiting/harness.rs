@@ -206,13 +206,33 @@ fn pi_editor(lines: &[String]) -> Option<bool> {
     )
 }
 
-/// Grok's composer is the last boxed `❯` row (`│ ❯`). History draws the
-/// same glyph in the first cell, so an unboxed `❯` is never the composer.
+/// Grok's composer. Fullscreen draws it as the last boxed `❯` row
+/// (`│ ❯`); history draws the same glyph in the first cell, so there an
+/// unboxed `❯` is never the composer. Minimal mode (`[ui] screen_mode`)
+/// draws it unboxed, wrapped rows indented under it, right above the
+/// status row (`Grok 4.7 (low) · always-approve · 0 / 256k`), which is the
+/// last row on screen; the last unboxed `❯` above that row is the composer.
 fn grok_editor_row(rows: &[String]) -> Option<usize> {
-    rows.iter().rposition(|line| {
+    let boxed = rows.iter().rposition(|line| {
         let line = line.trim();
         line.starts_with('│') && line.contains('❯')
+    });
+    boxed.or_else(|| {
+        let status = rows.iter().rposition(|line| !line.trim().is_empty())?;
+        if !grok_minimal_status(&rows[status]) {
+            return None;
+        }
+        let editor = status.checked_sub(1)?;
+        let top = rows[..=editor]
+            .iter()
+            .rposition(|line| !line.starts_with("  "))?;
+        rows[top].starts_with('❯').then_some(top)
     })
+}
+
+/// Minimal mode's status row: the model, then `·`-separated mode and context.
+fn grok_minimal_status(line: &str) -> bool {
+    line.starts_with("Grok ") && line.contains(" · ") && line.contains(" / ")
 }
 
 fn box_drawing(c: char) -> bool {
@@ -248,6 +268,7 @@ fn grok_input(rows: &[String]) -> Option<String> {
     for line in rows.iter().skip(start + 1) {
         let trimmed = line.trim();
         if trimmed.is_empty()
+            || grok_minimal_status(line)
             || trimmed.starts_with('╰')
             || trimmed.starts_with('└')
             || trimmed.starts_with('─')
@@ -826,5 +847,34 @@ mod tests {
             "❯ old prompt\nDo you trust the contents of this directory?\nYes, proceed\nNo, quit",
         );
         assert!(!ready(Harness::Grok, &over_history));
+    }
+
+    /// Screens from Grok 2.0.21 with `[ui] screen_mode = "minimal"` (ahjo-1x2k).
+    #[test]
+    fn grok_is_ready_at_its_minimal_composer_above_the_status_row() {
+        let status = "Grok 4.7 (low) · always-approve · 20k / 256k (8%) · ctrl+o transcript";
+        let idle = screen(&format!(
+            "╰──╯\nSwitched to Grok 4.7 (low effort)\n❯ hello\nHello.\nWorked for 5.9s\nminimal · /help\n❯\n{status}\n\n"
+        ));
+        assert_eq!(input(Harness::Grok, &idle).as_deref(), Some(""));
+        assert!(ready(Harness::Grok, &idle));
+        assert!(input_clear(Harness::Grok, &idle));
+        let wrapped = screen(&format!("❯ hello\n❯ word word\n  word word\n{status}"));
+        assert_eq!(
+            input(Harness::Grok, &wrapped).as_deref(),
+            Some("wordwordwordword")
+        );
+        let busy = screen(&format!(
+            "❯ hello\n⠧ Waiting for response… 1.5s       1.5s\n❯\n{status}"
+        ));
+        assert!(working(Harness::Grok, &busy));
+        assert!(!ready(Harness::Grok, &busy));
+        // History's `❯` over output that does not end at the status row.
+        let history = screen(&format!("❯ hello\nHello.\n{status}"));
+        assert!(!ready(Harness::Grok, &history));
+        let no_status = screen("❯ hello\nHello.\n❯");
+        assert!(!ready(Harness::Grok, &no_status));
+        let dialog = screen("Do you trust the contents of this directory?\nYes, proceed\nNo, quit");
+        assert!(trust_dialog(Harness::Grok, &dialog));
     }
 }

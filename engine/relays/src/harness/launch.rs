@@ -72,7 +72,15 @@ pub(super) fn render(
                 dir.into(),
             ]);
         }
-        Harness::Grok => argv.extend(["--effort".into(), effort.into(), "--always-approve".into()]),
+        // `--fullscreen` holds for this session only and leaves the user's
+        // `[ui] screen_mode` alone: the seat's screen is the same whatever
+        // mode they chose for their own Grok.
+        Harness::Grok => argv.extend([
+            "--effort".into(),
+            effort.into(),
+            "--always-approve".into(),
+            "--fullscreen".into(),
+        ]),
         // A model named for its effort (`gemini-4-hydrogen-low`) agrees with
         // the effort: `Harnesses::check` holds a seat to that.
         Harness::Antigravity => argv.extend([

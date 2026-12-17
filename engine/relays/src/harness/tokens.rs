@@ -1,6 +1,9 @@
 use super::{
     adapter::{Pointer, TokenUsage},
-    transcript::{antigravity_said, freehand_pointer, pointer_matches, records, s, text},
+    transcript::{
+        antigravity_said, freehand_pointer, grok_store, grok_store_tokens, pointer_matches,
+        records, s, text,
+    },
 };
 use ahjo_term::waiting::harness::Harness;
 use serde_json::Value;
@@ -229,6 +232,7 @@ pub(super) fn read(h: Harness, pointer: &Pointer) -> io::Result<TokenUsage> {
         Harness::Claude => claude(path, &pointer.text),
         Harness::Codex => codex(path, &pointer.text),
         Harness::Pi => pi(path, &pointer.text),
+        Harness::Grok if grok_store(path) => grok_store_tokens(path, &pointer.text),
         Harness::Grok => grok(path, &pointer.text),
         Harness::Antigravity => antigravity(path, &pointer.text),
         Harness::Freehand => freehand(path, &pointer.text),
