@@ -79,8 +79,9 @@ pub mod size {
     /// The least a page keeps beside a panel dragged wide.
     pub const PANEL_PAGE_MIN: f32 = 400.;
     /// A grip on an edge dragged to size what it edges
-    /// ([`crate::widgets::kit::grip`]): the line it lights, and how wide it
-    /// is caught, across the edge.
+    /// ([`crate::widgets::kit::grip`]): the line it lights, centred on the
+    /// edge, and how wide a centred grip is caught across it; a column's grip
+    /// is caught half that, on one side.
     pub const GRIP: f32 = 6.;
     pub const GRIP_HIT: f32 = 16.;
     /// The widest a finder row's other words (a folder that found it) are

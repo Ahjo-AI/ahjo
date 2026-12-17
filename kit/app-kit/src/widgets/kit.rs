@@ -779,21 +779,26 @@ pub enum Phase {
 
 /// The one grip for an edge dragged to size what it edges (a panel, a
 /// list): lit along the edge while hovered or held, and caught half
-/// [`size::GRIP_HIT`] past the edge on one side only. A scroll area's thumb
+/// [`size::GRIP_HIT`] on one side of the edge only. A scroll area's thumb
 /// runs along its right and bottom edges, so the grip is caught right of an
 /// upright edge and below a lying one: along a thumb beside the edge, the
 /// pointer finds the thumb or the grip, never both, and the grip reaches no
-/// further over what lies beyond the edge than a centred grip would. Where a grip still lies over a thumb (a corner, where a strip's
-/// thumb starts beside the edge), a press on the thumb is the thumb's: the
-/// thumb marks it before the grip hears it, and the grip lets it pass
-/// (ahjo-nwcx). A handle on a line drawn over a picture, with no thumb
-/// beside it, is [`grip_centred`]. A press holds the width `now`; the drag hands `on` the
-/// width it makes, within `range`, as [`Phase::Moving`], and the release,
-/// caught wherever on the window it happens, as [`Phase::Kept`]; a double
-/// click hands [`Phase::Reset`]. The caller keeps the width. It stands
-/// absolutely at `edge` of the relative box it is put in, over what lies
-/// beyond a right edge, so it is drawn after it (deferred). `name` names it
-/// and is its debug selector.
+/// further over its neighbour than a centred grip would.
+///
+/// Where a grip still lies over a thumb (a corner, where a strip's thumb
+/// starts beside the edge), a press on the thumb is the thumb's: the thumb
+/// marks it in the capture phase (`prevent_default`) and the grip lets any
+/// marked press pass (ahjo-nwcx). There the grip's cursor and light still
+/// show, as it is drawn last. A handle on a line drawn over a picture, with
+/// no thumb beside it, is [`grip_centred`].
+///
+/// A press holds the width `now`; the drag hands `on` the width it makes,
+/// within `range`, as [`Phase::Moving`], and the release, caught wherever
+/// on the window it happens, as [`Phase::Kept`]; a double click hands
+/// [`Phase::Reset`]. The caller keeps the width. It stands absolutely at
+/// `edge` of the relative box it is put in: over what lies beyond a right
+/// edge, over the box's own content at a left or top edge. It is drawn
+/// after both (deferred). `name` names it and is its debug selector.
 #[allow(clippy::too_many_arguments)]
 pub fn grip(
     t: &Theme,
@@ -845,7 +850,8 @@ pub fn grip_centred(
     )
 }
 
-/// A grip caught from `reach.0` before its edge to `reach.1` past it.
+/// A grip caught from `reach.0` left of (or above) its edge to `reach.1`
+/// right of (or below) it, whichever side of it the box is.
 #[allow(clippy::too_many_arguments)]
 fn grip_at(
     t: &Theme,
@@ -1136,6 +1142,13 @@ mod grip_beside_a_thumb {
             drag(cx, on_thumb, on_thumb + point(px(0.), px(200.)));
             assert!(scroll.offset().y < px(0.), "{edge:?}: the thumb scrolled");
             assert_eq!(width.get(), 200., "{edge:?}: the edge stayed");
+            // Where the pointer finds the grip (its cursor, its light),
+            // it never finds the thumb's strip.
+            let caught = cx.debug_bounds("grip").expect("drawn");
+            assert!(
+                caught.left() >= area.right(),
+                "{edge:?}: the grip is caught right of the edge, clear of the thumb"
+            );
             let on_grip = point(area.right() + px(4.), area.center().y);
             drag(cx, on_grip, on_grip + point(px(40.), px(0.)));
             assert_ne!(width.get(), 200., "{edge:?}: the grip sized");
@@ -1152,6 +1165,11 @@ mod grip_beside_a_thumb {
         drag(cx, on_thumb, on_thumb + point(px(200.), px(0.)));
         assert!(scroll.offset().x < px(0.), "the thumb panned");
         assert_eq!(width.get(), 200., "the edge stayed");
+        let caught = cx.debug_bounds("grip").expect("drawn");
+        assert!(
+            caught.top() >= area.bottom(),
+            "the grip is caught below the edge, clear of the thumb"
+        );
         let on_grip = point(area.center().x, area.bottom() + px(4.));
         drag(cx, on_grip, on_grip - point(px(0.), px(40.)));
         assert_eq!(width.get(), 240., "the grip sized");

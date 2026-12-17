@@ -345,8 +345,9 @@ fn scrollbar(
                 window.set_cursor_style(CursorStyle::Arrow, &hitbox);
                 // A press on the strip is the thumb's even where something
                 // stands over it without hiding it, as a grip on the edge
-                // beside it does: marked before anything hears it, which
-                // a grip yields to ([`super::kit::grip`]). What hides the
+                // beside it does: marked in the capture phase, before any
+                // bubble listener acts, which a grip yields to
+                // ([`super::kit::grip`]). What hides the
                 // strip (a popup, a cover) leaves it unhovered.
                 let marked = hitbox.clone();
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _| {
