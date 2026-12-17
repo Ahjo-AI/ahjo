@@ -81,6 +81,13 @@ impl Default for EngineTimings {
 /// last output where it was.
 const REDRAW_FOR: Duration = Duration::from_secs(1);
 
+/// A pane whose size changed may start its redraw later than
+/// [`REDRAW_FOR`], as a shell on a loaded machine does: its first text
+/// within this long of the new size opens a [`REDRAW_FOR`] of its own, in
+/// which output is a redraw only if the screen shows no text it did not
+/// show before (ahjo-otk5).
+const REDRAW_WAIT: Duration = Duration::from_secs(3);
+
 /// How many layouts back a pane's text is remembered to tell a redraw by.
 const REDRAW_LAYOUTS: usize = 4;
 
@@ -217,6 +224,9 @@ struct Pane {
     /// When Ahjo last typed or sent into the pane: a program shows what it
     /// made of that only a moment later.
     input_at: Option<std::time::Instant>,
+    /// When tmux was last seen to give the pane a new size, and when its
+    /// program first wrote text after that: its redraw for the size began.
+    resized: Option<(tokio::time::Instant, Option<tokio::time::Instant>)>,
 }
 
 /// What a viewer of a pane receives.
@@ -1263,6 +1273,7 @@ fn discover_unfollowed(shared: &Shared, session: &str, name: &str, found: &Disco
                 waiting: None,
                 looked: 0,
                 input_at: None,
+                resized: None,
             }
         });
         if pane.command != *command {
@@ -1820,14 +1831,27 @@ async fn follow_inner(
                         // Setting modes, as Claude Code does when a client
                         // attaches, shows nothing.
                         let shows = writes_text(&data);
+                        // A resized pane slow to start its redraw: its first
+                        // text opens a window of its own, where only what
+                        // shows nothing new is a redraw (checked below).
+                        let late = !redraw
+                            && shows
+                            && layout_changed.is_some()
+                            && pane.synced
+                            && shown_before.contains_key(&id)
+                            && pane.resized.as_mut().is_some_and(|(at, began)| {
+                                at.elapsed() < REDRAW_WAIT
+                                    && began.get_or_insert_with(tokio::time::Instant::now).elapsed() < REDRAW_FOR
+                            });
                         if redraw && repaints(&data) {
                             repainting.insert(id);
                         }
+                        redraw |= late;
                         if pane.synced {
                             let data = pane.utf8.pass(data);
                             pane.screen.process(&data);
                             if redraw
-                                && !repainting.contains(&id)
+                                && (late || !repainting.contains(&id))
                                 && let Some(before) = shown_before.get(&id)
                             {
                                 let after = pane.screen.screen().contents();
@@ -2335,6 +2359,7 @@ fn on_reply(
                         waiting: None,
                         looked: 0,
                         input_at: None,
+                        resized: None,
                     }
                 });
                 if pane.owner != session {
@@ -2349,6 +2374,9 @@ fn on_reply(
                 // A new pane needs seeding. A resized one does too, because
                 // tmux reflows the pane itself and sends no output for that.
                 if (!pane.synced && !pane.seeding) || size != (rows, cols) {
+                    if size != (rows, cols) {
+                        pane.resized = Some((tokio::time::Instant::now(), None));
+                    }
                     pane.screen.set_size(rows, cols);
                     reseed(pane, id, out, pending);
                     changed = true;

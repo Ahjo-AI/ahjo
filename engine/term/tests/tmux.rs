@@ -1562,6 +1562,101 @@ async fn a_repaint_for_a_new_size_is_not_activity() {
     engine.stop().await;
 }
 
+/// A pane given a new size whose program writes late, as a shell on a
+/// loaded machine redraws: its WINCH runs `trap` after 1.6 s, well past
+/// the engine's one-second redraw window. Lets the session go idle, claims
+/// the window larger and returns once the engine has read what `drawn`
+/// looks for, with the session's last output from before.
+async fn late_after_a_resize(
+    server: &Server,
+    trap: &str,
+    drawn: impl Fn(&str) -> bool,
+) -> (Engine, std::time::SystemTime) {
+    server.new_session("alpha", 100, 30);
+    let script = server.dir().join("late.sh");
+    write_script(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '\\033[H\\033[2Jprompt$ ready'\ntrap 'sleep 1.6; {trap}' WINCH\nwhile :; do sleep 0.1; done\n"
+        ),
+    );
+    server.run(&[
+        "respawn-pane",
+        "-k",
+        "-t",
+        "alpha",
+        script.to_str().unwrap(),
+    ]);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    eventually("idle", || {
+        (!engine.sessions()[0].activity.active).then_some(())
+    })
+    .await;
+    let idle = engine.sessions()[0]
+        .activity
+        .last_output
+        .expect("it wrote once");
+    engine.claim(pane, 1, 100, 50).await.unwrap();
+    eventually("the engine read the late write", || {
+        drawn(&engine.text(pane)?).then_some(())
+    })
+    .await;
+    (engine, idle)
+}
+
+/// A program slow to redraw for its new size has still written nothing
+/// new: a redraw that comes well after tmux reported the size, showing
+/// only what it showed before, leaves the session idle (ahjo-otk5).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_redraw_for_a_new_size_is_not_activity() {
+    let Some(server) = Server::start_in("terminal-late-redraw") else {
+        return;
+    };
+    // The same prompt, two lines lower: the redraw has been read.
+    let (engine, idle) = late_after_a_resize(
+        &server,
+        "printf \"\\033[H\\033[2J\\n\\nprompt\\$ ready\"",
+        |text| {
+            text.lines()
+                .nth(2)
+                .is_some_and(|l| l.starts_with("prompt$"))
+        },
+    )
+    .await;
+    let session = &engine.sessions()[0];
+    assert!(!session.activity.active, "a late redraw made it active");
+    assert_eq!(
+        session.activity.last_output,
+        Some(idle),
+        "a late redraw moved its last output"
+    );
+    engine.stop().await;
+}
+
+/// New text that comes as late after a resize is news, even from a program
+/// that clears its screen first, as a test watcher does when it reruns.
+#[tokio::test(flavor = "multi_thread")]
+async fn new_text_late_after_a_new_size_is_activity() {
+    let Some(server) = Server::start_in("terminal-late-news") else {
+        return;
+    };
+    let (engine, idle) = late_after_a_resize(
+        &server,
+        "printf \"\\033[H\\033[2Jtests passed: 42 fresh results\"",
+        |text| text.contains("fresh results"),
+    )
+    .await;
+    let session = &engine.sessions()[0];
+    assert!(session.activity.active, "new text left it idle");
+    assert_ne!(
+        session.activity.last_output,
+        Some(idle),
+        "new text kept its last output"
+    );
+    engine.stop().await;
+}
+
 /// What changes as a window resizes still shows: a program that changes
 /// folder in its redraw (or a `cd` typed in another client just then) is
 /// read as a redraw, not news, yet the session's folder follows it. The
