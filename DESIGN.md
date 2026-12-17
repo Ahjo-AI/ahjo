@@ -134,6 +134,11 @@ it, or they drag an edge. A page showing, the panel's content changing and
 Peek never resize it. The panel still makes room rather than covering the
 windows, because what it shows is used while working in a terminal.
 
+When a column or the whole window changes size, a scrolled page, list or
+text keeps the user's place: the line or item at the top stays at the top,
+and one scrolled to its end stays at its end. A terminal is not one of
+these: its program decides what it shows at the new size.
+
 **Act where it is.** When you start an action from a thing, the action happens
 at that thing. The user's eyes and hand stay where they were.
 
