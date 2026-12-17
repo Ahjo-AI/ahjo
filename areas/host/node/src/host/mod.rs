@@ -18,6 +18,7 @@ mod channel;
 mod cpu;
 mod disk;
 mod facts;
+#[cfg(target_os = "linux")]
 pub(crate) use facts::threads;
 mod gpu;
 mod heavy;
