@@ -14,7 +14,7 @@ use crate::paper::{self, Extra, Followed, Kind as Block, Level, Piece, Rect, Sho
 use crate::tokens::{self, paper as P};
 use ahjo_app_kit::popup::{OpensPopup, Spot};
 use ahjo_app_kit::theme::{FAMILY, Theme, alpha, rgb, rgba};
-use ahjo_app_kit::widgets::kit;
+use ahjo_app_kit::widgets::{kit, path_picker};
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontStyle, FontWeight, HighlightStyle, Hsla, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, SharedString,
@@ -260,30 +260,25 @@ impl DeskApp {
     }
 
     /// The document as a Markdown file where he chooses, from the
-    /// desktop's save dialog.
+    /// desktop's save dialog or a typed path where there is none.
     pub fn save_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.current_ask().and_then(|a| a.doc.clone()) else {
             return;
         };
-        let asked = cx.prompt_for_new_path(&downloads(), Some(&file_name(&doc.name)));
-        window
-            .spawn(cx, {
-                let app = cx.weak_entity();
-                async move |cx| {
-                    let words = match asked.await {
-                        Ok(Ok(Some(path))) => match std::fs::write(&path, &doc.text) {
-                            Ok(()) => format!("Saved · {}", path.display()),
-                            Err(e) => format!("Not saved · {}: {e}", path.display()),
-                        },
-                        Ok(Ok(None)) => return,
-                        Ok(Err(_)) | Err(_) => {
-                            "No save dialog on this device · Copy it instead".to_string()
-                        }
-                    };
-                    let _ = app.update(cx, |app, cx| app.toast(words, cx));
-                }
-            })
-            .detach();
+        let frame = self.frame.clone();
+        let name = file_name(&doc.name);
+        path_picker::save(
+            &frame,
+            "Save the document",
+            &downloads(),
+            &name,
+            window,
+            cx,
+            move |app, path, cx| match std::fs::write(&path, &doc.text) {
+                Ok(()) => app.toast(format!("Saved · {}", path.display()), cx),
+                Err(e) => app.fail(format!("Not saved · {}: {e}", path.display()), cx),
+            },
+        );
     }
 
     /// A key while a passage is chosen; whether it was the paper's.
@@ -889,11 +884,15 @@ impl DeskApp {
             .child(
                 pen_button(t, k, "document-copy", "Copy", None, false)
                     .debug_selector(|| "document-copy".into())
+                    // The sheet's press lets go of the chosen passage.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.copy_document(cx))),
             )
             .child(
                 pen_button(t, k, "document-save", "Save\u{2026}", None, false)
                     .debug_selector(|| "document-save".into())
+                    // The sheet's press lets go of the chosen passage.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(
                         cx.listener(|app, _: &ClickEvent, window, cx| {
                             app.save_document(window, cx)

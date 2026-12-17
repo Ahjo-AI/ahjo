@@ -186,7 +186,7 @@ fn a_drag_from_the_card_margin_is_not_a_pick(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn copy_the_chosen_passage_after_selecting_conversation_words(cx: &mut gpui::TestAppContext) {
     let text = "  First café\nwraps.\n\nSecond.\n- One\n  continued\n- Two  ";
-    let expected = "First café wraps.\n\nSecond.\n- One continued\n- Two";
+    let expected = "First café\nwraps.\n\nSecond.\n- One\n  continued\n- Two";
     let desk = FakeDesk::start(vec![doc_ask("AH1", text)]);
     let dir = scratch("copy-passage");
     let (app, cx) = open(&desk, &dir, cx);

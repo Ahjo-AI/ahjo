@@ -1,17 +1,66 @@
 //! Native file picking with an in-app fallback when the desktop has no picker.
-use crate::frame::Layer;
+use crate::frame::{AppFrame, Layer, Surface};
 use crate::host::Host;
 use crate::theme::{board, size, theme};
 use crate::widgets::field::{FieldEvent, TextField};
 use crate::widgets::kit::{self, Kind};
 use gpui::{
-    App, AppContext, Context, Entity, Focusable, PathPromptOptions, Render, Window, div,
-    prelude::*, px,
+    App, AppContext, Context, Entity, Focusable, PathPromptOptions, Render, WeakEntity, Window,
+    div, prelude::*, px,
 };
 use std::path::{Path, PathBuf};
 
 const LAYER: &str = "path-picker";
 type Picked = Box<dyn FnOnce(Vec<PathBuf>, &mut App)>;
+
+/// Where the typed path field opens when the desktop has no picker: a
+/// page's host, or the frame of an app that holds its own.
+#[derive(Clone)]
+pub enum Over {
+    Host(Host),
+    Frame(WeakEntity<AppFrame>),
+}
+
+impl From<Host> for Over {
+    fn from(host: Host) -> Self {
+        Over::Host(host)
+    }
+}
+
+impl From<&Entity<AppFrame>> for Over {
+    fn from(frame: &Entity<AppFrame>) -> Self {
+        Over::Frame(frame.downgrade())
+    }
+}
+
+impl Over {
+    fn layer(&self, layer: Layer, cx: &mut App) {
+        match self {
+            Over::Host(host) => host.layer(layer, cx),
+            Over::Frame(frame) => {
+                let _ = frame.update(cx, |f, cx| f.open(Surface::Layer(layer), cx));
+            }
+        }
+    }
+
+    fn close(&self, cx: &mut App) {
+        match self {
+            Over::Host(host) => host.close_layer(LAYER, cx),
+            Over::Frame(frame) => {
+                let _ = frame.update(cx, |f, cx| f.close(LAYER, cx));
+            }
+        }
+    }
+}
+
+/// What the person is choosing.
+#[derive(Clone, Copy, PartialEq)]
+enum Want {
+    Files,
+    Folder,
+    /// A file to write, which need not exist yet.
+    New,
+}
 
 /// Opens the native picker. A picker error opens a path field; cancellation
 /// does nothing. The callback runs only when files have been selected.
@@ -22,7 +71,7 @@ pub fn pick<T: 'static>(
     cx: &mut Context<T>,
     selected: impl FnOnce(&mut T, Vec<PathBuf>, &mut Context<T>) + 'static,
 ) {
-    pick_paths(host, prompt, false, window, cx, selected)
+    pick_paths(host, prompt, Want::Files, window, cx, selected)
 }
 
 /// [`pick`] for one folder.
@@ -33,7 +82,45 @@ pub fn pick_folder<T: 'static>(
     cx: &mut Context<T>,
     selected: impl FnOnce(&mut T, Vec<PathBuf>, &mut Context<T>) + 'static,
 ) {
-    pick_paths(host, prompt, true, window, cx, selected)
+    pick_paths(host, prompt, Want::Folder, window, cx, selected)
+}
+
+/// The native save dialog in `directory`, suggesting `name`; the path field,
+/// filled with both, when the desktop has none. Cancellation does nothing;
+/// `chosen` runs with the path to write.
+pub fn save<T: 'static>(
+    over: impl Into<Over>,
+    prompt: &'static str,
+    directory: &Path,
+    name: &str,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    chosen: impl FnOnce(&mut T, PathBuf, &mut Context<T>) + 'static,
+) {
+    let over = over.into();
+    let page = cx.weak_entity();
+    let suggested = directory.join(name);
+    let asked = cx.prompt_for_new_path(directory, Some(name));
+    window
+        .spawn(cx, async move |cx| {
+            let answer = asked.await.map(|a| a.map(|p| p.map(|p| vec![p])));
+            let _ = cx.update(|window, cx| {
+                let callback: Picked = Box::new(move |paths, cx| {
+                    if let Some(path) = paths.into_iter().next() {
+                        let _ = page.update(cx, |page, cx| chosen(page, path, cx));
+                    }
+                });
+                match choice(answer) {
+                    Choice::Selected(paths) => callback(paths, cx),
+                    Choice::Cancelled => {}
+                    Choice::Fallback => {
+                        let text = suggested.to_string_lossy().into_owned();
+                        open(over, prompt, Want::New, Some(text), callback, window, cx)
+                    }
+                }
+            });
+        })
+        .detach();
 }
 
 /// The path field straight away, without the native picker first: what
@@ -50,18 +137,19 @@ pub fn field<T: 'static>(
     let callback: Picked = Box::new(move |paths, cx| {
         let _ = page.update(cx, |page, cx| selected(page, paths, cx));
     });
-    open(host, prompt, false, callback, window, cx);
+    open(host.into(), prompt, Want::Files, None, callback, window, cx);
 }
 
 fn pick_paths<T: 'static>(
     host: Host,
     prompt: &'static str,
-    folders: bool,
+    want: Want,
     window: &mut Window,
     cx: &mut Context<T>,
     selected: impl FnOnce(&mut T, Vec<PathBuf>, &mut Context<T>) + 'static,
 ) {
     let page = cx.weak_entity();
+    let folders = want == Want::Folder;
     let picked = cx.prompt_for_paths(PathPromptOptions {
         files: !folders,
         directories: folders,
@@ -78,7 +166,7 @@ fn pick_paths<T: 'static>(
                 match choice(answer) {
                     Choice::Selected(paths) => callback(paths, cx),
                     Choice::Cancelled => {}
-                    Choice::Fallback => open(host, prompt, folders, callback, window, cx),
+                    Choice::Fallback => open(host.into(), prompt, want, None, callback, window, cx),
                 }
             });
         })
@@ -100,41 +188,47 @@ fn choice<E, C>(answer: Result<Result<Option<Vec<PathBuf>>, E>, C>) -> Choice {
 }
 
 fn open(
-    host: Host,
+    over: Over,
     prompt: &'static str,
-    folders: bool,
+    want: Want,
+    text: Option<String>,
     picked: Picked,
     window: &mut Window,
     cx: &mut App,
 ) {
     let opener = window.focused(cx);
-    let view = cx.new(|cx| Picker::new(host.clone(), prompt, folders, picked, window, cx));
+    let view = cx.new(|cx| Picker::new(over.clone(), prompt, want, picked, window, cx));
+    if let Some(text) = text {
+        let field = view.read(cx).field.clone();
+        field.update(cx, |f, cx| f.set(&text, false, cx));
+    }
     let focus = view.read(cx).field.focus_handle(cx);
     let dropped_on = view.downgrade();
-    host.layer(
-        Layer::new(LAYER, view)
-            .card()
-            // A file dropped anywhere over the window is picked, as on the
-            // card itself.
-            .takes_drops(move |paths, _, cx| {
-                let _ =
-                    dropped_on.update(cx, |picker, cx| picker.finish(paths.paths().to_vec(), cx));
-            })
-            .focus(focus.clone())
-            .on_dismiss(move |window, cx| {
-                if let Some(opener) = &opener {
-                    window.focus(opener, cx);
-                }
-            }),
-        cx,
-    );
+    let layer = Layer::new(LAYER, view)
+        .card()
+        .focus(focus.clone())
+        .on_dismiss(move |window, cx| {
+            if let Some(opener) = &opener {
+                window.focus(opener, cx);
+            }
+        });
+    // A file dropped anywhere over the window is picked, as on the card
+    // itself; never as the file to save over.
+    let layer = if want == Want::New {
+        layer
+    } else {
+        layer.takes_drops(move |paths, _, cx| {
+            let _ = dropped_on.update(cx, |picker, cx| picker.finish(paths.paths().to_vec(), cx));
+        })
+    };
+    over.layer(layer, cx);
     window.focus(&focus, cx);
 }
 
 struct Picker {
-    host: Host,
+    over: Over,
     title: &'static str,
-    folders: bool,
+    want: Want,
     field: Entity<TextField>,
     error: Option<String>,
     picked: Option<Picked>,
@@ -142,9 +236,9 @@ struct Picker {
 
 impl Picker {
     fn new(
-        host: Host,
+        over: Over,
         title: &'static str,
-        folders: bool,
+        want: Want,
         picked: Picked,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -165,9 +259,9 @@ impl Picker {
         )
         .detach();
         Self {
-            host,
+            over,
             title,
-            folders,
+            want,
             field,
             error: None,
             picked: Some(picked),
@@ -176,13 +270,17 @@ impl Picker {
 
     fn submit(&mut self, cx: &mut Context<Self>) {
         let path = PathBuf::from(self.field.read(cx).text.trim());
-        if self.folders && !path.is_dir() {
-            self.error = Some("Enter a path to a folder on this device.".into());
-            cx.notify();
-            return;
-        }
-        if !self.folders && !path.is_file() {
-            self.error = Some("Enter a path to a file on this device.".into());
+        let wrong = match self.want {
+            Want::Folder => (!path.is_dir()).then_some("Enter a path to a folder on this device."),
+            Want::Files => (!path.is_file()).then_some("Enter a path to a file on this device."),
+            Want::New => (path.is_dir()
+                || !path
+                    .parent()
+                    .is_some_and(|d| d.as_os_str().is_empty() || d.is_dir()))
+            .then_some("Enter a file path in a folder on this device."),
+        };
+        if let Some(wrong) = wrong {
+            self.error = Some(wrong.into());
             cx.notify();
             return;
         }
@@ -194,7 +292,7 @@ impl Picker {
             return;
         }
         let callback = self.picked.take();
-        self.host.close_layer(LAYER, cx);
+        self.over.close(cx);
         if let Some(callback) = callback {
             callback(paths, cx);
         }
@@ -270,10 +368,12 @@ impl Render for Picker {
                 .child(kit::label(&t, self.title))
                 .child(kit::note(
                     &t,
-                    if self.folders {
-                        "Enter a folder path, or drop a folder here. Tab completes."
-                    } else {
-                        "Enter a file path, or drop files here. Tab completes."
+                    match self.want {
+                        Want::Folder => {
+                            "Enter a folder path, or drop a folder here. Tab completes."
+                        }
+                        Want::Files => "Enter a file path, or drop files here. Tab completes.",
+                        Want::New => "Enter the path to save to. Tab completes.",
                     },
                     Some(t.dim),
                 ))
@@ -290,13 +390,21 @@ impl Render for Picker {
                         .flex()
                         .gap(px(board::GAP))
                         .child(
-                            kit::button(&t, "path-picker-select", "Select", Kind::Primary)
-                                .on_click(cx.listener(|picker, _, _, cx| picker.submit(cx))),
+                            kit::button(
+                                &t,
+                                "path-picker-select",
+                                if self.want == Want::New {
+                                    "Save"
+                                } else {
+                                    "Select"
+                                },
+                                Kind::Primary,
+                            )
+                            .on_click(cx.listener(|picker, _, _, cx| picker.submit(cx))),
                         )
                         .child(
-                            kit::button(&t, "path-picker-cancel", "Cancel", Kind::Quiet).on_click(
-                                cx.listener(|picker, _, _, cx| picker.host.close_layer(LAYER, cx)),
-                            ),
+                            kit::button(&t, "path-picker-cancel", "Cancel", Kind::Quiet)
+                                .on_click(cx.listener(|picker, _, _, cx| picker.over.close(cx))),
                         ),
                 ),
         )
@@ -356,9 +464,9 @@ mod tests {
         let selected = received.clone();
         let (picker, cx) = cx.add_window_view(move |window, cx| {
             Picker::new(
-                host,
+                host.into(),
                 "Attach",
-                false,
+                Want::Files,
                 Box::new(move |paths, _| *selected.borrow_mut() = paths),
                 window,
                 cx,
@@ -374,6 +482,49 @@ mod tests {
             picker.read_with(cx, |p, cx| p.field.read(cx).text.clone()),
             path.to_string_lossy()
         );
+        cx.simulate_keystrokes("enter");
+        assert_eq!(*received.borrow(), vec![path]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn save_field_takes_a_new_file_in_a_folder_that_exists(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("ahjo-save-field-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        cx.update(|cx| {
+            cx.set_global(crate::theme::Theme::default());
+            crate::widgets::field::bind_keys(cx);
+        });
+        let (tx, _rx) = async_channel::unbounded();
+        let hub = cx.new(|cx| crate::Hub::new(crate::link::socket::Net::start(), tx, None, cx));
+        let host = Host::new(&hub);
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let selected = received.clone();
+        let (picker, cx) = cx.add_window_view(move |window, cx| {
+            Picker::new(
+                host.into(),
+                "Save",
+                Want::New,
+                Box::new(move |paths, _| *selected.borrow_mut() = paths),
+                window,
+                cx,
+            )
+        });
+        cx.update(|window, cx| {
+            let focus = picker.read(cx).field.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.simulate_input(&format!("{}/missing/new.md", dir.display()));
+        cx.simulate_keystrokes("enter");
+        assert!(received.borrow().is_empty(), "no folder to save in");
+        assert!(picker.read_with(cx, |p, _| p.error.is_some()));
+        let path = dir.join("new.md");
+        picker.update_in(cx, |p, window, cx| {
+            p.field
+                .update(cx, |f, cx| f.set(&path.to_string_lossy(), false, cx));
+            let focus = p.field.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
         cx.simulate_keystrokes("enter");
         assert_eq!(*received.borrow(), vec![path]);
         std::fs::remove_dir_all(dir).unwrap();

@@ -239,8 +239,15 @@ fn copy_takes_the_whole_document_as_markdown(cx: &mut gpui::TestAppContext) {
         a.press_text(3, cx);
         a.release_text(cx);
     });
+    let chosen = app.read_with(cx, |a, _| a.grading.chosen.clone());
+    assert!(chosen.is_some());
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel".into()));
     click(cx, "document-copy");
+    assert_eq!(
+        app.read_with(cx, |a, _| a.grading.chosen.clone()),
+        chosen,
+        "Copy keeps the passage he chose"
+    );
     assert_eq!(
         cx.read_from_clipboard()
             .and_then(|c| c.text())
@@ -259,4 +266,44 @@ fn a_saved_document_is_named_as_a_markdown_file() {
     assert_eq!(file_name("plan v2.1"), "plan v2.1.md");
     assert_eq!(file_name("a/b: c?"), "a-b- c-.md");
     assert_eq!(file_name("  ..  "), "document.md");
+}
+
+/// Save writes the document's source where the save dialog says, opening
+/// in a folder of his own with a Markdown name; a cancelled dialog writes
+/// nothing.
+#[gpui::test]
+fn save_writes_the_document_where_he_says(cx: &mut gpui::TestAppContext) {
+    let text = "# Prompt\n\nFirst line\nsecond line.\n";
+    let desk = FakeDesk::start(vec![doc_ask("AH1", text)]);
+    let dir = scratch("save-document");
+    let (_app, cx) = open(&desk, &dir, cx);
+    let path = dir.join("saved.md");
+    click(cx, "document-save");
+    let to = path.clone();
+    cx.simulate_new_path_selection(move |_| Some(to));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    std::fs::remove_file(&path).unwrap();
+    click(cx, "document-save");
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert!(!path.exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// With nothing selected and no passage chosen, Ctrl+C leaves the
+/// clipboard as it was (AH158).
+#[gpui::test]
+fn ctrl_c_with_nothing_selected_leaves_the_clipboard(cx: &mut gpui::TestAppContext) {
+    let desk = FakeDesk::start(vec![doc_ask("AH1", "One. Two.")]);
+    let dir = scratch("copy-nothing");
+    let (_app, cx) = open(&desk, &dir, cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel".into()));
+    cx.simulate_keystrokes("ctrl-c");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("sentinel")
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
