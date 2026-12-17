@@ -6,15 +6,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-/// Read what software this machine has: Ubuntu's waiting updates (and how
+/// Read what software this machine has: Ubuntu's pending updates (and how
 /// many come from a security origin), whether a restart is needed and the
-/// kernel; Homebrew's outdated formulae; npm globals behind; the agent
-/// harnesses' and agent tools' versions; commands on the user's login
-/// `PATH` whose first copy is older than one later on it (shadowed); and
-/// the boot check's findings. A reading is reused for up to an hour; each
-/// part that cannot be read says why in `not_read`. Nothing it runs
-/// changes the machine: it reads apt's lists as they are, without
-/// updating them.
+/// kernel; Homebrew's outdated formulae; npm globals behind; the
+/// versions of the coding harnesses (claude, codex) and their tools;
+/// commands on the user's login `PATH` whose first copy is older than one
+/// later on it (shadowed); and the boot check's findings. A reading is
+/// reused for up to an hour; each part that cannot be read says why in
+/// `not_read`. No part of it changes the machine: apt's lists are read as
+/// they are, without updating them.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SoftwareShow {
