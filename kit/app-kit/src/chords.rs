@@ -370,7 +370,7 @@ mod tests {
             c("Remove a window").ctrl_shift("-").or_layout(&["_"]),
             c("Launcher").ctrl_shift("n"),
             c("View 2").ctrl_shift("2").or_layout(&["\"", "@"]),
-            c("Settings").ctrl("f8").ctrl(","),
+            c("Settings").ctrl("f9").ctrl(","),
         ]);
         list
     }
@@ -442,13 +442,13 @@ mod tests {
             Some("Remove a window")
         );
         // Two keys, one chord.
-        assert_eq!(got(ctrl("f8", "", false)).as_deref(), Some("Settings"));
+        assert_eq!(got(ctrl("f9", "", false)).as_deref(), Some("Settings"));
         assert_eq!(got(ctrl(",", ",", false)).as_deref(), Some("Settings"));
         let Verdict::Direct(r) = route(&ctrl(",", ",", false), &KEYBOARD, &t) else {
             panic!("Ctrl+, is Settings");
         };
         assert_eq!(r.caps, ["Ctrl", ","], "the keys typed, for the echo");
-        assert_eq!(r.keys, "Ctrl+F8 or Ctrl+,");
+        assert_eq!(r.keys, "Ctrl+F9 or Ctrl+,");
     }
 
     #[test]
@@ -617,12 +617,12 @@ mod tests {
         let c = |label: &str| Chord::new(label, |_, _| {});
         let listed = as_they_work(vec![
             c("Find a file").ctrl_shift("o").everywhere(),
-            c("Settings").ctrl("f8").ctrl(","),
+            c("Settings").ctrl("f9").ctrl(","),
             c("Go to a symbol").ctrl_shift("o").taken_by_page(),
             c("Comma").ctrl(","),
         ]);
         let keys: Vec<String> = rows(&listed).into_iter().map(|r| r.keys).collect();
-        assert_eq!(keys, ["", "Ctrl+F8", "Ctrl+Shift+O", "Ctrl+,"]);
+        assert_eq!(keys, ["", "Ctrl+F9", "Ctrl+Shift+O", "Ctrl+,"]);
     }
 
     #[test]

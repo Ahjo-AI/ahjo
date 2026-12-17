@@ -244,8 +244,8 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Pick list | a list whose rows are taken by a click or Enter | `widgets::pick::Highlight`, `pick::Rows`, `pick::Pick`, `pane::pick_row` |
 | Calendar | timed things on a week of days and hours | `widgets::calendar::Calendar`, `calendar::Frame`, `calendar::Item`, `calendar::Moving`, `calendar::Dropped`, `calendar::OnSlot`, `calendar::OnMenu` |
 | Charts | a measure over time on a fixed scale, its kinds stacked in the theme's series colours; days of hours as squares by level with problem and restart marks; a legend whose kinds open their split on hover; the squares' key | `widgets::chart::time_stack`, `chart::hour_grid`, `chart::legend`, `chart::split`, `chart::key`, `chart::Level`, `Theme::series`; `Popup::on_origin_click` for a press under a hover popup |
-| Tiles | things of one kind shown side by side or one under another, such as runs; the one that waits on the user edged | `pane::tile`, `pane::grid` |
-| Page skeleton | a list beside the thing, with heads, rows, tables, empty states and Send | `pane::page`, `list`, `detail`, `row`, `table`, `empty`, `send` |
+| Tiles | things of one kind shown side by side or one under another, such as runs; the one that waits on the user edged | `pane::tile`, `pane::grid`, `pane::columns` (balanced columns of cards) |
+| Page skeleton | a list beside the thing, with heads, rows, tables, empty states and Send | `pane::page`, `list`, `detail`, `detail_wide_scrolled`, `row`, `table`, `empty`, `send` |
 | Text field | any typed text, one line or a wrapping note, with undo and an edit menu | `widgets::field::TextField`, `widgets::undo`, `frame::of` |
 | Code | a file's text: line numbers, syntax colours, find, edits | `widgets::code::Code` |
 | Rename in place | a name renamed where it is shown | `widgets::inline_edit::InlineEdit` |
