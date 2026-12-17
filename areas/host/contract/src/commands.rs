@@ -244,6 +244,10 @@ pub struct LoadShown {
     /// as one and the others by their folder's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heavy_unnamed: Option<String>,
+    /// Why the hours since one could not be worked out are not shown yet:
+    /// the meter holds them, in order, and tries again when the hour ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hours_held: Option<String>,
     /// With `--hour`: its minutes, oldest first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minutes: Option<Vec<crate::record::MinuteLoad>>,

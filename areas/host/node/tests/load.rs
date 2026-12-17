@@ -123,6 +123,7 @@ impl Records {
             records: Some(self.dir.clone()),
             journalctl,
             hour: None,
+            held: None,
             private: self.private(&[]),
         })
     }
@@ -488,6 +489,7 @@ async fn without_the_private_list_no_heavy_job_is_named() {
         records: Some(r.dir.clone()),
         journalctl: None,
         hour: None,
+        held: None,
         private: r.no_private(),
     });
     let shown = load

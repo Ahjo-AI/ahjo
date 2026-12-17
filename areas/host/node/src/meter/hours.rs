@@ -819,9 +819,7 @@ pub fn work_out(
     minutes.retain(|m| m.t >= from && m.t < until);
     let mut start = from;
     while start < until {
-        hours
-            .entry(start)
-            .or_insert_with(|| Hour::new(start).summary(&Sorting::default()));
+        hours.entry(start).or_insert_with(|| empty_hour(start));
         start += HOUR_MS;
     }
     Ok((hours.into_values().collect(), minutes))
@@ -864,29 +862,27 @@ pub fn first_day(dir: &Path) -> io::Result<Option<u64>> {
     }))
 }
 
-/// The hours before `before` the records hold but `hours.jsonl` does not,
-/// worked out: what a start fills in once.
+/// An hour nothing was recorded in: the machine was off or asleep.
+pub fn empty_hour(hour: u64) -> HourLoad {
+    Hour::new(hour).summary(&Sorting::default())
+}
+
+/// The hours after the last in `hours.jsonl` (at this version) and before
+/// `before`, worked out from the day files: what a start fills in. An
+/// hour they hold nothing of comes back empty, so once written the file
+/// has no holes and the next start wants only what came after.
 pub fn missing(dir: &Path, private: &PrivateList, before: u64) -> io::Result<Vec<HourLoad>> {
-    let Some(first) = first_day(dir)? else {
-        return Ok(vec![]);
+    let from = match summed(dir)?.into_iter().max() {
+        Some(last) => last + HOUR_MS,
+        None => match first_day(dir)? {
+            Some(first) => first,
+            None => return Ok(vec![]),
+        },
     };
-    let have = summed(dir)?;
-    let mut wanted = vec![];
-    let mut hour = first;
-    while hour < before {
-        if !have.contains(&hour) {
-            wanted.push(hour);
-        }
-        hour += HOUR_MS;
+    if from >= before {
+        return Ok(vec![]);
     }
-    let (Some(from), Some(last)) = (wanted.first().copied(), wanted.last().copied()) else {
-        return Ok(vec![]);
-    };
-    let (hours, _) = work_out(dir, private, from, last + HOUR_MS, false)?;
-    Ok(hours
-        .into_iter()
-        .filter(|h| wanted.binary_search(&h.hour).is_ok())
-        .collect())
+    Ok(work_out(dir, private, from, before, false)?.0)
 }
 
 #[cfg(test)]

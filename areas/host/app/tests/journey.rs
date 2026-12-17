@@ -328,6 +328,7 @@ fn load(node: String, hour: Option<u64>) -> LoadShown {
         restarts: vec![current - 2 * HOUR + 60_000],
         restarts_unread: None,
         heavy_unnamed: None,
+        hours_held: None,
         minutes,
     }
 }

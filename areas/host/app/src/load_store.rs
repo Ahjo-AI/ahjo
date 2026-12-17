@@ -137,6 +137,12 @@ impl NodeLoad {
                 failure: false,
             });
         }
+        if let Some(why) = &shown.hours_held {
+            notes.push(Note {
+                words: why.clone(),
+                failure: true,
+            });
+        }
         if let Some(why) = &shown.heavy_unnamed {
             notes.push(Note {
                 words: why.clone(),
@@ -224,41 +230,82 @@ pub fn days(now: u64, zone: &TimeZone) -> Vec<u64> {
         .collect()
 }
 
-/// The hour that starts at `hour` o'clock on the day of `midnight`: on
-/// the day clocks go forward the hour skipped is the one after, and on
-/// the day they go back the hour told twice is its first.
-pub fn hour_at(midnight: u64, hour: usize, zone: &TimeZone) -> u64 {
-    zoned(midnight, zone)
-        .and_then(|z| z.date().at(hour as i8, 0, 0, 0).to_zoned(zone.clone()).ok())
-        .map_or(midnight + hour as u64 * HOUR, |z| ms(&z))
+/// Where a graph from `from` to `until` is ticked: each moment the
+/// user's clock reads a whole multiple of `every` (a quarter hour at the
+/// least), each in its own offset, so a clock change between moves the
+/// ticks after it.
+pub fn ticks(from: u64, until: u64, every: u64, zone: &TimeZone) -> Vec<u64> {
+    const QUARTER: u64 = 15 * 60_000;
+    let mut out = vec![];
+    let mut t = from.div_ceil(QUARTER) * QUARTER;
+    while t < until {
+        let clock = t as i64 + offset_at(t, zone);
+        if clock.rem_euclid(every as i64) == 0 {
+            out.push(t);
+        }
+        t += QUARTER;
+    }
+    out
 }
 
-/// The squares of one measure: a row per day, each hour shaded by its
-/// level, marked when something was killed for memory in it or the
-/// machine started in it, striped when it is past and nothing was
-/// recorded, empty while it is to come.
+/// The hours of the day that starts at `midnight`, by the clock hour each
+/// starts in: one for most, none for the hour skipped when clocks go
+/// forward, two for the hour told twice when they go back. A zone off
+/// the hour by half has each hour in the clock hour it starts in.
+pub fn clock_hours(midnight: u64, zone: &TimeZone) -> [Vec<u64>; 24] {
+    let mut out: [Vec<u64>; 24] = Default::default();
+    let Some(date) = zoned(midnight, zone).map(|z| z.date()) else {
+        return out;
+    };
+    let next = date
+        .tomorrow()
+        .ok()
+        .and_then(|d| d.to_zoned(zone.clone()).ok())
+        .map_or(midnight + DAY, |z| ms(&z));
+    let mut t = midnight.div_ceil(HOUR) * HOUR;
+    while t < next {
+        if let Some(z) = zoned(t, zone).filter(|z| z.date() == date) {
+            out[z.hour() as usize].push(t);
+        }
+        t += HOUR;
+    }
+    out
+}
+
+/// The squares of one measure: a row per day, a square per clock hour,
+/// shaded by its level, marked when something was killed for memory in
+/// it or the machine started in it, striped when it is past and nothing
+/// was recorded, empty while it is to come. The hour the clocks skip is
+/// empty; the hour they tell twice is one square holding both, at the
+/// higher level, with the marks of either.
 pub fn squares(shown: &LoadShown, m: Measure, now: u64, zone: &TimeZone) -> Vec<[Hour; 24]> {
     let by_hour: HashMap<u64, &HourLoad> = shown.hours.iter().map(|h| (h.hour, h)).collect();
     let current = hour_of(now);
     days(now, zone)
         .into_iter()
         .map(|day| {
+            let clock = clock_hours(day, zone);
             std::array::from_fn(|i| {
-                let at = hour_at(day, i, zone);
-                let restart = shown.restarts.iter().any(|r| hour_of(*r) == at);
-                if at > current {
+                let starts = &clock[i];
+                let Some(first) = starts.first() else {
+                    return Hour::default();
+                };
+                if *first > current {
                     return Hour::default();
                 }
-                let Some(h) = by_hour.get(&at).filter(|h| h.minutes > 0) else {
-                    return Hour {
-                        shade: Shade::Off,
-                        restart,
-                        problem: false,
-                    };
-                };
+                let restart = shown.restarts.iter().any(|r| starts.contains(&hour_of(*r)));
+                let recorded: Vec<&HourLoad> = starts
+                    .iter()
+                    .filter_map(|t| by_hour.get(t).copied())
+                    .filter(|h| h.minutes > 0)
+                    .collect();
+                let peak = recorded
+                    .iter()
+                    .filter_map(|h| m.peak(h))
+                    .max_by(f32::total_cmp);
                 Hour {
-                    shade: m.peak(h).map_or(Shade::Off, |p| Shade::Level(Level::of(p))),
-                    problem: h.oom_kills > 0,
+                    shade: peak.map_or(Shade::Off, |p| Shade::Level(Level::of(p))),
+                    problem: recorded.iter().any(|h| h.oom_kills > 0),
                     restart,
                 }
             })
@@ -266,9 +313,11 @@ pub fn squares(shown: &LoadShown, m: Measure, now: u64, zone: &TimeZone) -> Vec<
         .collect()
 }
 
-/// The hour a square stands for.
-pub fn square_hour(now: u64, zone: &TimeZone, row: usize, col: usize) -> u64 {
-    hour_at(days(now, zone)[row], col, zone)
+/// The hour a square stands for: the first, where the clock tells it
+/// twice; `None` for the hour the clocks skip.
+pub fn square_hour(now: u64, zone: &TimeZone, row: usize, col: usize) -> Option<u64> {
+    let day = *days(now, zone).get(row)?;
+    clock_hours(day, zone)[col].first().copied()
 }
 
 /// The last day by hour: its first hour, and each hour's share of the
@@ -436,6 +485,7 @@ mod tests {
             restarts,
             restarts_unread: None,
             heavy_unnamed: None,
+            hours_held: None,
             minutes: None,
         }
     }
@@ -490,7 +540,7 @@ mod tests {
         let d = days(now, zone);
         assert_eq!(d.len(), DAYS as usize);
         assert_eq!(*d.last().unwrap(), MON);
-        assert_eq!(square_hour(now, zone, 7, 9), MON + 9 * HOUR);
+        assert_eq!(square_hour(now, zone, 7, 9), Some(MON + 9 * HOUR));
     }
 
     /// Across the night clocks go back (Helsinki, 25 October 2026, 04:00
@@ -510,8 +560,95 @@ mod tests {
         assert_eq!(offset_at(d[4], zone), 3 * HOUR as i64);
         assert_eq!(offset_at(d[7], zone), 2 * HOUR as i64);
         // Sunday's 12:00 square is noon on the clock, 13 hours after midnight.
-        assert_eq!(square_hour(now, zone, 5, 12), d[5] + 13 * HOUR);
-        assert_eq!(day_label(square_hour(now, zone, 5, 23), zone), "Sun 25");
+        assert_eq!(square_hour(now, zone, 5, 12), Some(d[5] + 13 * HOUR));
+        assert_eq!(
+            day_label(square_hour(now, zone, 5, 23).unwrap(), zone),
+            "Sun 25"
+        );
+    }
+
+    /// Ticks stand on the clock's 00, 06, 12 and 18 on each side of the
+    /// night clocks go back, not at the offset the graph started in.
+    #[test]
+    fn ticks_follow_the_clock_across_a_change() {
+        let zone = &helsinki();
+        let october = 1_792_886_400_000;
+        // From Saturday 12:00 local (09:00 UTC, summer) a day and a half.
+        let from = october - 15 * HOUR;
+        let got = ticks(from, from + 36 * HOUR, 6 * HOUR, zone);
+        let utc = |h: i64| (october as i64 + h * HOUR as i64) as u64;
+        assert_eq!(
+            got,
+            [
+                utc(-15), // Sat 12:00 EEST
+                utc(-9),  // Sat 18:00 EEST
+                utc(-3),  // Sun 00:00 EEST
+                utc(4),   // Sun 06:00 EET
+                utc(10),  // Sun 12:00 EET
+                utc(16),  // Sun 18:00 EET
+            ]
+        );
+    }
+
+    /// Helsinki's 03:00 is skipped on 29 March 2026: its square is empty,
+    /// not a copy of 04:00's. On 25 October it comes twice: one square
+    /// holds both, at the higher level, with the second one's marks.
+    #[test]
+    fn the_clock_hours_skipped_and_told_twice() {
+        let zone = &helsinki();
+        let level = |p: f32| Shade::Level(Level::of(p));
+        // Sunday 29 March 2026: 00:00 local is 22:00 UTC the day before;
+        // 03:00 local does not exist, 04:00 local is 01:00 UTC.
+        let march = 1_774_742_400_000;
+        let midnight = march - 2 * HOUR;
+        let clock = clock_hours(midnight, zone);
+        assert_eq!(clock[2], [march]);
+        assert!(clock[3].is_empty());
+        assert_eq!(clock[4], [march + HOUR]);
+        let now = march + 2 * DAY;
+        let row = days(now, zone).iter().position(|d| *d == midnight).unwrap();
+        let s = shown(
+            vec![hour(march, 60, 30., 0), hour(march + HOUR, 60, 90., 1)],
+            vec![],
+        );
+        let sunday = squares(&s, Measure::Processor, now, zone)[row];
+        assert_eq!(sunday[2].shade, level(30.));
+        assert_eq!(sunday[3], Hour::default(), "skipped: empty");
+        assert_eq!(
+            sunday[4],
+            Hour {
+                shade: level(90.),
+                problem: true,
+                restart: false,
+            }
+        );
+        assert_eq!(square_hour(now, zone, row, 3), None);
+
+        // Sunday 25 October 2026: 00:00 local is 21:00 UTC the day
+        // before; 03:00 local is 00:00 UTC, then 01:00 UTC again.
+        let october = 1_792_886_400_000;
+        let midnight = october - 3 * HOUR;
+        let clock = clock_hours(midnight, zone);
+        assert_eq!(clock[3], [october, october + HOUR]);
+        assert_eq!(clock[4], [october + 2 * HOUR]);
+        assert_eq!(clock.iter().map(Vec::len).sum::<usize>(), 25);
+        let now = october + 2 * DAY;
+        let row = days(now, zone).iter().position(|d| *d == midnight).unwrap();
+        let s = shown(
+            vec![hour(october, 60, 20., 0), hour(october + HOUR, 60, 60., 2)],
+            vec![october + HOUR + 60_000],
+        );
+        let sunday = squares(&s, Measure::Processor, now, zone)[row];
+        assert_eq!(
+            sunday[3],
+            Hour {
+                shade: level(60.),
+                problem: true,
+                restart: true,
+            },
+            "the second 03:00 is not hidden"
+        );
+        assert_eq!(square_hour(now, zone, row, 3), Some(october));
     }
 
     /// An hour recorded takes its level and its marks; one past and not

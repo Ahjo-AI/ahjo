@@ -512,3 +512,157 @@ async fn a_start_sums_up_the_hours_before_it_and_keeps_the_hour_so_far() {
     }
     std::fs::remove_dir_all(&machine.dir).unwrap();
 }
+
+/// A machine line of the records, `busy` microseconds into its counters.
+fn machine_line(t: u64, busy: u64) -> String {
+    serde_json::json!({"v": 1, "t": t,
+        "wsl": {"total": 100, "available": 60, "swap_total": 0, "swap_free": 0},
+        "cpu": {"busy_usec": busy, "total_usec": busy * 4},
+        "pressure": {"not_measured": "x"}, "windows": {"not_measured": "x"},
+        "gpu": {"not_measured": "x"}, "slices": {}, "disks": []})
+    .to_string()
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+const HOUR_MS: u64 = 3_600_000;
+
+/// Two minutes in `hour` and two in the hour four later, on a day file of
+/// their own: the machine asleep between.
+fn two_hours_apart(records: &Path, hour: u64) {
+    let dir = records.join("machine");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (at, busy) in [
+        (hour + 60_000, 1000),
+        (hour + 120_000, 2000),
+        (hour + 4 * HOUR_MS + 60_000, 3000),
+        (hour + 4 * HOUR_MS + 120_000, 4000),
+    ] {
+        let day = ahjo_host::meter::hours::day(at);
+        let path = dir.join(format!("{day}.jsonl"));
+        let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+        text += &machine_line(at, busy);
+        text.push('\n');
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+fn kept_out(machine: &Machine) -> Vec<String> {
+    machine
+        .events
+        .listen()
+        .0
+        .into_iter()
+        .map(|e| e.text)
+        .filter(|t| t.contains("kept out") || t.contains("could not work out"))
+        .collect()
+}
+
+/// The hours `hours.jsonl` holds at this version: one line for each from
+/// the records' first day to the hour the meter started in, none twice,
+/// the asleep ones empty.
+fn every_hour_once(hours: &[HourLoad], first: u64, before: u64) {
+    let v = ahjo_host_contract::record::HOURS_VERSION;
+    let starts: Vec<u64> = hours.iter().filter(|h| h.v == v).map(|h| h.hour).collect();
+    let wanted: Vec<u64> = (first..before).step_by(HOUR_MS as usize).collect();
+    assert_eq!(starts, wanted, "every hour once, in order, no holes");
+}
+
+/// Hours with nothing in them (the machine asleep) are written empty, so
+/// the next start wants only what came after: nothing is worked out twice
+/// and nothing kept out.
+#[tokio::test(flavor = "multi_thread")]
+async fn hours_asleep_are_written_once_and_never_wanted_again() {
+    let machine = Machine::new("meter-asleep");
+    let records = machine.settings.records.clone();
+    let now = now_ms();
+    let hour = (now - 2 * 86_400_000) / HOUR_MS * HOUR_MS;
+    two_hours_apart(&records, hour);
+    let first = hour / 86_400_000 * 86_400_000;
+    let before = now / HOUR_MS * HOUR_MS;
+
+    let meter = machine.start();
+    let hours = machine
+        .until::<HourLoad>("hours.jsonl", "the hours before the start", |lines| {
+            lines.last().is_some_and(|h| h.hour + HOUR_MS == before)
+        })
+        .await;
+    every_hour_once(&hours, first, before);
+    let at = |h: u64| hours.iter().find(|x| x.hour == h).unwrap().minutes;
+    assert_eq!(at(hour), 2);
+    assert_eq!(at(hour + HOUR_MS), 0, "asleep, written empty");
+    assert_eq!(at(hour + 4 * HOUR_MS), 2);
+    drop(meter);
+
+    // The next start: the day files are gone, so anything it worked out
+    // again would come back empty and change the file. It wants nothing.
+    std::fs::remove_dir_all(records.join("machine")).unwrap();
+    let written = std::fs::read_to_string(records.join("hours.jsonl")).unwrap();
+    let again = machine.start();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    drop(again);
+    let after = std::fs::read_to_string(records.join("hours.jsonl")).unwrap();
+    let now_before = now_ms() / HOUR_MS * HOUR_MS;
+    if now_before == before {
+        assert_eq!(after, written, "nothing worked out again");
+    }
+    every_hour_once(&machine.lines::<HourLoad>("hours.jsonl"), first, now_before);
+    assert!(kept_out(&machine).is_empty(), "{:?}", kept_out(&machine));
+    std::fs::remove_dir_all(&machine.dir).unwrap();
+}
+
+/// Hours at an older version stay as they are; a start works every hour
+/// out again at this one after them, in order, and keeps none out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_version_works_the_hours_out_again_after_the_old() {
+    let machine = Machine::new("meter-version");
+    let records = machine.settings.records.clone();
+    let now = now_ms();
+    let hour = (now - 2 * 86_400_000) / HOUR_MS * HOUR_MS;
+    two_hours_apart(&records, hour);
+    let first = hour / 86_400_000 * 86_400_000;
+    let before = now / HOUR_MS * HOUR_MS;
+    // The older version's lines, the last one later than any at this.
+    let old: String = [hour, hour + HOUR_MS, before - HOUR_MS]
+        .iter()
+        .map(|h| {
+            let mut line = serde_json::to_value(ahjo_host::meter::hours::empty_hour(*h)).unwrap();
+            line["v"] = 2.into();
+            line["minutes"] = 60.into();
+            format!("{line}\n")
+        })
+        .collect();
+    std::fs::write(records.join("hours.jsonl"), &old).unwrap();
+
+    let meter = machine.start();
+    let hours = machine
+        .until::<HourLoad>("hours.jsonl", "the hours at this version", |lines| {
+            lines
+                .last()
+                .is_some_and(|h| h.v != 2 && h.hour + HOUR_MS == before)
+        })
+        .await;
+    drop(meter);
+    assert!(
+        std::fs::read_to_string(records.join("hours.jsonl"))
+            .unwrap()
+            .starts_with(&old),
+        "the old lines stay first, as they were"
+    );
+    every_hour_once(&hours, first, before);
+    assert_eq!(
+        hours
+            .iter()
+            .find(|h| h.v != 2 && h.hour == hour)
+            .unwrap()
+            .minutes,
+        2
+    );
+    assert!(kept_out(&machine).is_empty(), "{:?}", kept_out(&machine));
+    std::fs::remove_dir_all(&machine.dir).unwrap();
+}

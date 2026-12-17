@@ -38,6 +38,7 @@ mod cgroup;
 pub mod hours;
 mod journal;
 mod machine;
+mod order;
 pub(crate) mod store;
 mod tree;
 
@@ -132,11 +133,15 @@ pub fn journalctl() -> Option<PathBuf> {
 pub struct Meter {
     readings: mpsc::Sender<Reading>,
     hour: Hour,
+    held: Held,
     task: JoinHandle<()>,
 }
 
 /// The hour so far, as the meter has summed it.
 pub type Hour = Arc<Mutex<Option<HourLoad>>>;
+
+/// Why ended hours are held back from `hours.jsonl`, while they are.
+pub type Held = Arc<Mutex<Option<String>>>;
 
 impl Meter {
     /// Starts measuring into `settings.records`. A failure it cannot get
@@ -144,7 +149,8 @@ impl Meter {
     pub fn start(settings: Settings, events: Arc<Log>) -> Meter {
         let (readings, received) = mpsc::channel(4);
         let hour = Hour::default();
-        let shared = hour.clone();
+        let held = Held::default();
+        let shared = (hour.clone(), held.clone());
         let task = tokio::spawn(async move {
             if let Err(why) = run(settings, &events, received, shared).await {
                 events.record("host", true, format!("Host's meter stopped: {why}"));
@@ -153,8 +159,14 @@ impl Meter {
         Meter {
             readings,
             hour,
+            held,
             task,
         }
+    }
+
+    /// Why ended hours are held back, while they are.
+    pub fn held(&self) -> Held {
+        self.held.clone()
     }
 
     /// The hour so far, kept as each machine line is written.
@@ -209,9 +221,8 @@ enum Done {
     Ended(String, Measured<GroupEnding>),
     Machine(Box<MachineSample>),
     Compressed(Result<usize, String>),
-    /// Hours worked out from the day files; `true` for what a start
-    /// filled in.
-    Hours(Result<Vec<HourLoad>, String>, bool),
+    /// Hours worked out from the day files, as [`order::Order`] asked.
+    Hours(Result<Vec<HourLoad>, String>),
 }
 
 enum Wake {
@@ -238,7 +249,7 @@ async fn run(
     settings: Settings,
     events: &Arc<Log>,
     mut readings: mpsc::Receiver<Reading>,
-    hour: Hour,
+    (hour, held): (Hour, Held),
 ) -> Result<(), String> {
     let store = open(&settings.records, events).await?;
     let sorting =
@@ -256,6 +267,7 @@ async fn run(
     let mut tree = Tree::open(&settings.root, &settings.tops)
         .map_err(|error| format!("watching {}: {error}", settings.root.display()))?;
     let (done, mut finished) = mpsc::channel(256);
+    let (order, fill) = order::Order::start(now_ms());
     let mut meter = State {
         settings,
         boot_id,
@@ -269,14 +281,12 @@ async fn run(
         last_minute: None,
         compressed_before: None,
         fold: hours::Fold::new(sorting),
-        since: now_ms(),
+        order,
         hour,
-        filled: false,
-        first_pending: false,
-        stalled: false,
-        held: vec![],
+        held,
     };
     meter.start(&tree)?;
+    meter.ask(fill);
     events.record(
         "host",
         false,
@@ -351,20 +361,10 @@ struct State {
     compressed_before: Option<String>,
     /// The lines written, summed by the hour.
     fold: hours::Fold,
-    /// When this meter started: an hour that began before it is worked out
-    /// from the day files.
-    since: u64,
+    /// The order ended hours are written in.
+    order: order::Order,
     hour: Hour,
-    /// Whether the start has filled in the hours before it, and whether
-    /// the hour begun before this meter is still being worked out; until
-    /// both are in, ended hours wait in `held`, so `hours.jsonl` stays in
-    /// time order and is read back from its end.
-    filled: bool,
-    first_pending: bool,
-    /// An earlier hour could not be worked out: this run's hours wait in
-    /// `held` and are worked out at the next start, after it, in order.
-    stalled: bool,
-    held: Vec<HourLoad>,
+    held: Held,
 }
 
 fn written(error: std::io::Error) -> String {
@@ -484,18 +484,26 @@ impl State {
             self.ask_journal(open.group, &rel, tree::uid(&rel), from, now);
         }
         self.compress(now);
+        Ok(())
+    }
+
+    /// Works out what the order asks for beside the loop.
+    fn ask(&mut self, ask: order::Ask) {
         let (dir, done) = (self.store.dir().to_owned(), self.done.clone());
         let private = self.settings.private.clone();
-        let before = hours::hour_of(now);
         tokio::spawn(async move {
-            let filled =
-                tokio::task::spawn_blocking(move || hours::missing(&dir, &private, before))
-                    .await
-                    .map_err(|error| error.to_string())
-                    .and_then(|r| r.map_err(|error| error.to_string()));
-            let _ = done.send(Done::Hours(filled, true)).await;
+            let worked = tokio::task::spawn_blocking(move || match ask {
+                order::Ask::After { before } => hours::missing(&dir, &private, before),
+                order::Ask::Hour(hour) => {
+                    hours::work_out(&dir, &private, hour, hour + hours::HOUR_MS, false)
+                        .map(|(hours, _)| hours)
+                }
+            })
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|r| r.map_err(|error| error.to_string()));
+            let _ = done.send(Done::Hours(worked)).await;
         });
-        Ok(())
     }
 
     /// Sums a written line's hour; an hour it ends is kept.
@@ -503,33 +511,15 @@ impl State {
         let Some(ended) = ended else {
             return Ok(());
         };
-        if ended.hour >= self.since {
-            return self.keep_hours(vec![ended]);
+        if let Some(ask) = self.order.ended(ended) {
+            self.ask(ask);
         }
-        // Begun before this meter: its whole hour is in the day files.
-        self.first_pending = true;
-        let (dir, done, hour) = (self.store.dir().to_owned(), self.done.clone(), ended.hour);
-        let private = self.settings.private.clone();
-        tokio::spawn(async move {
-            let worked = tokio::task::spawn_blocking(move || {
-                hours::work_out(&dir, &private, hour, hour + hours::HOUR_MS, false)
-            })
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(|r| r.map(|(hours, _)| hours).map_err(|error| error.to_string()));
-            let _ = done.send(Done::Hours(worked, false)).await;
-        });
-        Ok(())
+        self.keep_hours()
     }
 
-    /// Keeps ended hours, written once every hour before them is.
-    fn keep_hours(&mut self, hours: Vec<HourLoad>) -> Result<(), String> {
-        self.held.extend(hours);
-        if !self.filled || self.first_pending || self.stalled {
-            return Ok(());
-        }
-        self.held.sort_by_key(|h| h.hour);
-        for hour in std::mem::take(&mut self.held) {
+    /// Writes the hours the order has ready, and says why any are held.
+    fn keep_hours(&mut self) -> Result<(), String> {
+        for hour in self.order.ready() {
             if !self.store.hour(&hour).map_err(written)? {
                 self.events.record(
                     "host",
@@ -540,6 +530,9 @@ impl State {
                     ),
                 );
             }
+        }
+        if let Ok(mut held) = self.held.lock() {
+            *held = self.order.held();
         }
         Ok(())
     }
@@ -806,31 +799,19 @@ impl State {
                     *hour = now;
                 }
             }
-            Done::Hours(Ok(hours), filled) => {
-                if filled {
-                    self.filled = true;
-                } else {
-                    self.first_pending = false;
+            Done::Hours(answer) => {
+                if let Err(error) = &answer {
+                    self.events.record(
+                        "host",
+                        true,
+                        format!(
+                            "Host's meter could not work out the machine's hours: {error}; \
+                             tried again when this hour ends"
+                        ),
+                    );
                 }
-                self.keep_hours(hours)?;
-            }
-            Done::Hours(Err(error), filled) => {
-                // Written now, the hours after would come before these when
-                // the next start works them out: all of this run's wait.
-                self.events.record(
-                    "host",
-                    true,
-                    format!(
-                        "Host's meter could not work out the machine's hours: {error}; \
-                         this run's hours are worked out at the next start"
-                    ),
-                );
-                self.stalled = true;
-                if filled {
-                    self.filled = true;
-                } else {
-                    self.first_pending = false;
-                }
+                self.order.answered(answer);
+                self.keep_hours()?;
             }
             // A closed day left uncompressed loses nothing; it is said, and
             // tried again the next day.

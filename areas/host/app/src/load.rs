@@ -250,7 +250,9 @@ impl HostPage {
             let (point_zone, press_zone) = (zone.clone(), zone.clone());
             let grid = chart::hour_grid(format!("load-grid-{}", m.key()), rows)
                 .on_point(move |row, col, spot, _, cx| {
-                    let hour = store::square_hour(now, &point_zone, row, col);
+                    let Some(hour) = store::square_hour(now, &point_zone, row, col) else {
+                        return;
+                    };
                     let (node, press) = (point_node.clone(), point_page.clone());
                     let _ = point_page.update(cx, |p, cx| {
                         let view = popup::drawn(
@@ -273,7 +275,9 @@ impl HostPage {
                     });
                 })
                 .on_press(move |row, col, window, cx| {
-                    let hour = store::square_hour(now, &press_zone, row, col);
+                    let Some(hour) = store::square_hour(now, &press_zone, row, col) else {
+                        return;
+                    };
                     let node = press_node.clone();
                     let spot = Spot::point(window.mouse_position());
                     let _ = press_page.update(cx, |p, cx| p.open_hour(&node, hour, spot, cx));
@@ -602,12 +606,8 @@ fn stack(
     }
     let span = step * count as u64;
     let every = if span >= DAY { 6 * HOUR } else { 15 * 60_000 };
-    // On the user's whole hours, not UTC's.
-    let offset = store::offset_at(start, &zone()).rem_euclid(every as i64) as u64;
-    let mut at = (start + offset).div_ceil(every) * every - offset;
-    while at < start + span {
+    for at in store::ticks(start, start + span, every, &zone()) {
         s = s.tick(at, when(at));
-        at += every;
     }
     let read = layers.clone();
     s.readout(move |pointed, _| {

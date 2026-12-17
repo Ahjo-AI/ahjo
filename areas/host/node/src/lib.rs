@@ -135,6 +135,7 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
         records: section.records.as_ref().map(|r| setup.config.path(r)),
         journalctl: meter::journalctl(),
         hour: meter.as_ref().map(meter::Meter::hour),
+        held: meter.as_ref().map(meter::Meter::held),
         private,
     });
     #[cfg(not(target_os = "linux"))]

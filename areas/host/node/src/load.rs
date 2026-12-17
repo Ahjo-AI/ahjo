@@ -25,6 +25,8 @@ pub struct Load {
     pub journalctl: Option<PathBuf>,
     /// The meter's hour so far.
     pub hour: Option<Hour>,
+    /// Why the meter holds ended hours back, while it does.
+    pub held: Option<crate::meter::Held>,
     /// The list of private workspaces, as the meter has it.
     pub private: hours::PrivateList,
 }
@@ -65,6 +67,10 @@ impl Load {
         };
         let so_far = self
             .hour
+            .as_ref()
+            .and_then(|h| h.lock().ok().and_then(|h| h.clone()));
+        let hours_held = self
+            .held
             .as_ref()
             .and_then(|h| h.lock().ok().and_then(|h| h.clone()));
         let by_minute = args.hour;
@@ -120,6 +126,7 @@ impl Load {
             restarts,
             restarts_unread,
             heavy_unnamed,
+            hours_held,
             minutes,
         })
     }
@@ -159,14 +166,16 @@ fn read_hours(dir: &Path, from: u64) -> io::Result<(Vec<HourLoad>, Option<u64>)>
     Ok((by_hour.into_values().collect(), recorded_from))
 }
 
-/// The first hour in `hours.jsonl` with anything measured, read from the
-/// file's start until it is found.
+/// The first hour in `hours.jsonl` at this version with anything
+/// measured, read from the file's start until it is found: none while a
+/// start after the version changed is still working the hours out.
 fn first_measured(path: &Path) -> io::Result<Option<u64>> {
     use std::io::BufRead;
     let file = std::fs::File::open(path)?;
     for line in io::BufReader::new(file).split(b'\n') {
         let line = line?;
         if let Ok(hour) = serde_json::from_slice::<HourLoad>(&line)
+            && hour.v == HOURS_VERSION
             && hour.minutes > 0
         {
             return Ok(Some(hour.hour));
