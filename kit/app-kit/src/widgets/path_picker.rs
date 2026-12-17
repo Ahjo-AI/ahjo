@@ -231,6 +231,8 @@ struct Picker {
     want: Want,
     field: Entity<TextField>,
     error: Option<String>,
+    /// A file that exists, named once: the next Save replaces it.
+    replacing: Option<PathBuf>,
     picked: Option<Picked>,
 }
 
@@ -252,6 +254,7 @@ impl Picker {
                 FieldEvent::Tab => picker.complete(cx),
                 FieldEvent::Changed => {
                     picker.error = None;
+                    picker.replacing = None;
                     cx.notify();
                 }
                 _ => {}
@@ -264,6 +267,7 @@ impl Picker {
             want,
             field,
             error: None,
+            replacing: None,
             picked: Some(picked),
         }
     }
@@ -273,14 +277,20 @@ impl Picker {
         let wrong = match self.want {
             Want::Folder => (!path.is_dir()).then_some("Enter a path to a folder on this device."),
             Want::Files => (!path.is_file()).then_some("Enter a path to a file on this device."),
-            Want::New => (path.is_dir()
-                || !path
-                    .parent()
-                    .is_some_and(|d| d.as_os_str().is_empty() || d.is_dir()))
-            .then_some("Enter a file path in a folder on this device."),
+            Want::New => {
+                (!path.is_absolute() || path.is_dir() || !path.parent().is_some_and(Path::is_dir))
+                    .then_some("Enter a whole file path, in a folder on this device.")
+            }
         };
         if let Some(wrong) = wrong {
             self.error = Some(wrong.into());
+            cx.notify();
+            return;
+        }
+        // A native save dialog asks before it replaces a file; so does this.
+        if self.want == Want::New && path.exists() && self.replacing.as_ref() != Some(&path) {
+            self.error = Some("A file of that name is there. Save again to replace it.".into());
+            self.replacing = Some(path);
             cx.notify();
             return;
         }
@@ -393,10 +403,10 @@ impl Render for Picker {
                             kit::button(
                                 &t,
                                 "path-picker-select",
-                                if self.want == Want::New {
-                                    "Save"
-                                } else {
-                                    "Select"
+                                match (self.want, &self.replacing) {
+                                    (Want::New, Some(_)) => "Replace",
+                                    (Want::New, None) => "Save",
+                                    _ => "Select",
                                 },
                                 Kind::Primary,
                             )
@@ -487,10 +497,12 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[gpui::test]
-    fn save_field_takes_a_new_file_in_a_folder_that_exists(cx: &mut gpui::TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("ahjo-save-field-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+    type Received = Rc<RefCell<Vec<PathBuf>>>;
+
+    /// A save field in a window of its own, focused, and what it chose.
+    fn save_field(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<Picker>, &mut gpui::VisualTestContext, Received) {
         cx.update(|cx| {
             cx.set_global(crate::theme::Theme::default());
             crate::widgets::field::bind_keys(cx);
@@ -514,17 +526,49 @@ mod tests {
             let focus = picker.read(cx).field.focus_handle(cx);
             window.focus(&focus, cx);
         });
-        cx.simulate_input(&format!("{}/missing/new.md", dir.display()));
-        cx.simulate_keystrokes("enter");
-        assert!(received.borrow().is_empty(), "no folder to save in");
-        assert!(picker.read_with(cx, |p, _| p.error.is_some()));
-        let path = dir.join("new.md");
-        picker.update_in(cx, |p, window, cx| {
+        (picker, cx, received)
+    }
+
+    fn submit(picker: &Entity<Picker>, cx: &mut gpui::VisualTestContext, path: &Path) {
+        picker.update(cx, |p, cx| {
             p.field
-                .update(cx, |f, cx| f.set(&path.to_string_lossy(), false, cx));
-            let focus = p.field.focus_handle(cx);
-            window.focus(&focus, cx);
+                .update(cx, |f, cx| f.set(&path.to_string_lossy(), false, cx))
         });
+        cx.simulate_keystrokes("enter");
+    }
+
+    #[gpui::test]
+    fn save_field_takes_a_whole_path_in_a_folder_that_exists(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("ahjo-save-field-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (picker, cx, received) = save_field(cx);
+        submit(&picker, cx, Path::new("relative.md"));
+        assert!(
+            picker.read_with(cx, |p, _| p.error.is_some()),
+            "a relative path"
+        );
+        submit(&picker, cx, &dir.join("missing/new.md"));
+        assert!(
+            picker.read_with(cx, |p, _| p.error.is_some()),
+            "no such folder"
+        );
+        assert!(received.borrow().is_empty());
+        let path = dir.join("new.md");
+        submit(&picker, cx, &path);
+        assert_eq!(*received.borrow(), vec![path]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn save_field_asks_before_it_replaces_a_file(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("ahjo-save-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("kept.md");
+        std::fs::write(&path, b"kept").unwrap();
+        let (picker, cx, received) = save_field(cx);
+        submit(&picker, cx, &path);
+        assert!(received.borrow().is_empty(), "asked first");
+        assert!(picker.read_with(cx, |p, _| p.replacing.is_some()));
         cx.simulate_keystrokes("enter");
         assert_eq!(*received.borrow(), vec![path]);
         std::fs::remove_dir_all(dir).unwrap();
