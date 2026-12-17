@@ -1272,8 +1272,9 @@ fn primary_output(run: &RunProjection) -> Option<String> {
 
 pub(super) fn state_word(state: Option<run_state::CardState>, asks_you: bool) -> &'static str {
     use run_state::CardState;
+    // Only a user gate an older node left open waits for a person.
     if asks_you {
-        return "needs you";
+        return "waits for you";
     }
     match state {
         Some(CardState::Running) => "running",
@@ -1286,15 +1287,15 @@ pub(super) fn state_word(state: Option<run_state::CardState>, asks_you: bool) ->
     }
 }
 
-/// Colour means state: running, failed, needs you. Done and not yet are
-/// quiet.
+/// Colour means state: running, failed, blocked or waiting. Done and not
+/// yet are quiet.
 pub(super) fn state_colour(
     t: &Theme,
     state: Option<run_state::CardState>,
     word: &str,
 ) -> gpui::Hsla {
     use run_state::CardState;
-    if word == "needs you" {
+    if word == "waits for you" {
         return t.needs;
     }
     match state {
@@ -1326,7 +1327,7 @@ impl RelaysPage {
                 .filter(|title| !title.trim().is_empty())
                 .unwrap_or("Review")
                 .to_owned();
-            let mut row = pane::section(t, format!("Needs you · {gate_title}"))
+            let mut row = pane::section(t, format!("Waits for you · {gate_title}"))
                 .debug_selector(|| "run-gate".into())
                 .gap(px(size::HEAD_GAP))
                 .child(div().debug_selector({

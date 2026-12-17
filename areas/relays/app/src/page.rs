@@ -393,7 +393,9 @@ impl RelaysPage {
                         SystemNotification {
                             tag: format!("relay-{}-{}-{}", node, run.run_id, gate.requested_seq)
                                 .into(),
-                            title: format!("{} needs you", run.relay_slug).into(),
+                            // Only a run an older node left at a user gate
+                            // waits for a person; there it is true.
+                            title: format!("{} waits for you", run.relay_slug).into(),
                             body: format!("Gate {} is waiting for your answer", gate.gate_id)
                                 .into(),
                             actions: vec![],
@@ -434,8 +436,13 @@ impl RelaysPage {
                     SystemNotification {
                         tag: format!("relay-{}-{}-blocked-{}", node, run.run_id, run.event_count)
                             .into(),
-                        title: format!("{} needs you", run.relay_slug).into(),
-                        body: "Run is blocked".into(),
+                        title: format!("{} is blocked", run.relay_slug).into(),
+                        body: crate::store::run_state::points(run)
+                            .first()
+                            .map(|p| p.reason.clone())
+                            .filter(|why| !why.is_empty())
+                            .unwrap_or_else(|| "The run stopped; open it to see why.".into())
+                            .into(),
                         actions: vec![],
                     },
                     move |_, cx| {

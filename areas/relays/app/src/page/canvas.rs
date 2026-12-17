@@ -2277,7 +2277,9 @@ fn state_words(
     match state {
         Some(CardState::Done) => ("done", t.done),
         Some(CardState::Running) => ("running", t.running),
-        Some(CardState::Waiting) => ("needs you", t.needs),
+        // Waiting on its inputs, or on an answer at a gate an older node left
+        // open: the gate's own panel says which.
+        Some(CardState::Waiting) => ("waiting", t.needs),
         Some(CardState::Blocked) => ("blocked", t.error),
         Some(CardState::Failed) => ("failed", t.error),
         Some(CardState::Canceled) => ("canceled", t.dim),

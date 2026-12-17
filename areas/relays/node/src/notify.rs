@@ -126,7 +126,12 @@ impl Dispatch {
                     "relay",
                     false,
                     format!(
-                        "run needs you: {id}: {}",
+                        "run {}: {id}: {}",
+                        if kind == "user_gate" {
+                            "waits for you"
+                        } else {
+                            "blocked"
+                        },
                         ask["text"].as_str().unwrap_or("")
                     ),
                 );
@@ -308,7 +313,7 @@ mod tests {
             log.listen()
                 .0
                 .iter()
-                .any(|event| event.text.starts_with("run needs you:"))
+                .any(|event| event.text.starts_with("run waits for you:"))
         );
         drop(d);
         let mut restarted = dispatcher(&root, &command, BTreeSet::from(["run_old".into()]), log);

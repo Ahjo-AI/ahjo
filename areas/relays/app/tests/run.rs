@@ -533,6 +533,11 @@ fn starts_a_run_sees_active_step_answers_gate_and_shows_admission_findings(
         !cx.shown_system_notifications().is_empty()
     });
     assert_eq!(cx.shown_system_notifications().len(), 1);
+    // An older node's user gate is the one thing that waits for a person.
+    assert_eq!(
+        cx.shown_system_notifications()[0].title.as_ref(),
+        "gated waits for you"
+    );
     let tag = cx.shown_system_notifications()[0].tag.clone();
     cx.simulate_system_notification_response(SystemNotificationResponse {
         tag,

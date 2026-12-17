@@ -73,11 +73,11 @@ impl Coordinator {
             for event in &escalations {
                 let reason = field(event, "reason");
                 let subject = format!(
-                    "Ahjo needs you: {} escalated ({})",
+                    "Ahjo run blocked: {} escalated ({})",
                     event.card_id, relay.title
                 );
                 let body = format!(
-                    "Run {id} needs you: {reason}\n\nahjo run resume {id} --reason 'how it was resolved'\n"
+                    "Run {id} is blocked: {reason}\n\nahjo run resume {id} --reason 'how it was resolved'\n"
                 );
                 asks.push(message(
                     &run,

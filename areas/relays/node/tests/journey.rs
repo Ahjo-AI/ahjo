@@ -293,7 +293,7 @@ async fn cli_authors_two_steps_answers_gate_and_finishes_with_fake_sessions() {
             .listen()
             .0
             .iter()
-            .any(|event| event.text.starts_with("run needs you:"))
+            .any(|event| event.text.starts_with("run waits for you:"))
     );
     let cursor = waiting["cursor"].as_u64().unwrap();
     let seq = request["requested_seq"].as_u64().unwrap();

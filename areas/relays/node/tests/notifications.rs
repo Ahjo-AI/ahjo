@@ -146,7 +146,7 @@ async fn node_restart_does_not_resend_and_old_final_runs_are_ignored() {
             .listen()
             .0
             .iter()
-            .any(|event| event.text.starts_with("run needs you:"))
+            .any(|event| event.text.starts_with("run waits for you:"))
     })
     .await;
     third.stop().await.unwrap();
