@@ -18,7 +18,8 @@ pub fn build(
         let mut page = FilesPage::new(host.clone(), window, cx);
         // Files in the window's panel, on the other pages: a Files of its
         // own in one column, the list or the file opened from it.
-        let panel = gpui::AppContext::new(cx, |cx| FilesPage::panel(host, window, cx));
+        let owner = cx.weak_entity();
+        let panel = gpui::AppContext::new(cx, |cx| FilesPage::panel(owner, host, window, cx));
         page.panel = Some(panel);
         page
     })

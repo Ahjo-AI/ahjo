@@ -25,9 +25,6 @@ use gpui::{
 /// least needed words. The Files panel is often about 420 wide,
 /// where the name needs the room the zoom steps would take.
 const HEAD_NARROW: [f32; 3] = [640., 520., 440.];
-/// In the panel the head stands between the panel's Back and Close: their
-/// room counts toward the widths above, as when the head held them.
-const PANEL_HEAD_AROUND: f32 = 120.;
 /// JetBrains Mono's advance, as a share of its size: how many letters of a
 /// name fit a width.
 const ADVANCE: f32 = 0.6;
@@ -1065,11 +1062,6 @@ impl FilesPage {
         // the percentage, then the zoom steps; the name gives way in the
         // middle, keeping its extension.
         let narrow = self.head_room.get().map_or(0, |w| {
-            let w = if self.is_panel {
-                w + PANEL_HEAD_AROUND
-            } else {
-                w
-            };
             HEAD_NARROW.iter().filter(|&&at| w < at).count() as u8
         });
         let room = self.name_room.get().map(letters);
@@ -1162,16 +1154,26 @@ impl FilesPage {
             let path = o.path.clone();
             head = head.children(self.provenance(&path, t, cx));
         }
-        if narrow < 3 || !self.is_panel {
+        // In the panel Open in Files takes the head's end, so Send is short
+        // there; a text file keeps it, which sends the lines selected.
+        if narrow < 3 || !self.is_panel || text {
             head = head.child(
-                pane::act(t, "files-send", "Send to session")
-                    .debug_selector(|| "files-send".into())
-                    .tooltip(kit::tip(if text {
-                        "Send it, or the lines selected, to a session"
+                pane::act(
+                    t,
+                    "files-send",
+                    if self.is_panel {
+                        "Send"
                     } else {
-                        "Send it to a session"
-                    }))
-                    .on_click(cx.listener(|p, _, _, cx| p.send(cx))),
+                        "Send to session"
+                    },
+                )
+                .debug_selector(|| "files-send".into())
+                .tooltip(kit::tip(if text {
+                    "Send it, or the lines selected, to a session"
+                } else {
+                    "Send it to a session"
+                }))
+                .on_click(cx.listener(|p, _, _, cx| p.send(cx))),
             );
         }
         if let Some(zoom) = self.zoom_bar(t, narrow, cx) {
@@ -1625,11 +1627,23 @@ fn panel_row() -> Div {
 impl ahjo_app_kit::panel::PanelView for FilesPage {
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme(cx).clone();
-        if self.opened.is_some() {
-            self.viewer_head(&t, cx).into_any_element()
+        let head = if self.opened.is_some() {
+            self.viewer_head(&t, cx)
         } else {
-            self.list_head(&t, cx).into_any_element()
-        }
+            self.list_head(&t, cx)
+        };
+        // Only saved contents cross to Files: an edit or a name being typed
+        // stays where it is until it is done.
+        let busy = self.opened.as_ref().is_some_and(|o| o.editing) || self.naming.is_some();
+        head.when(!busy, |head| {
+            head.child(
+                pane::act(&t, "panel-to-files", "Open in Files")
+                    .debug_selector(|| "panel-to-files".into())
+                    .tooltip(kit::tip("Browse here in the Files tab"))
+                    .on_click(cx.listener(|page, _, w, cx| page.open_in_files(w, cx))),
+            )
+        })
+        .into_any_element()
     }
     fn can_go_back(&self, _: &gpui::App) -> bool {
         self.opened.is_some()

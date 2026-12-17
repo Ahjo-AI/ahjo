@@ -19,8 +19,10 @@ fn observed_files_panel(
 ) -> ahjo_app_kit::Mounted {
     ahjo_app_kit::mount(host, window, cx, |host, window, cx| {
         let mut page = ahjo_files_app::FilesPage::new(host.clone(), window, cx);
-        let panel =
-            gpui::AppContext::new(cx, |cx| ahjo_files_app::FilesPage::panel(host, window, cx));
+        let owner = cx.weak_entity();
+        let panel = gpui::AppContext::new(cx, |cx| {
+            ahjo_files_app::FilesPage::panel(owner, host, window, cx)
+        });
         FILES_PANEL.with(|p| *p.borrow_mut() = Some(panel.clone()));
         page.panel = Some(panel);
         page
@@ -196,6 +198,7 @@ fn the_files_panel_browses_sends_and_remembers_on_any_page(cx: &mut TestAppConte
     std::fs::create_dir(root.join("folder")).unwrap();
     let file = root.join("folder/note.txt");
     std::fs::write(&file, "hello").unwrap();
+    std::fs::write(root.join("folder/next.txt"), "next").unwrap();
     let running = start(root.clone());
     cx.executor().allow_parking();
     cx.update(ahjo_app_shell::prepare);
@@ -293,6 +296,27 @@ fn the_files_panel_browses_sends_and_remembers_on_any_page(cx: &mut TestAppConte
     until(cx, "put away", |cx| {
         cx.debug_bounds("panel-right").is_none()
     });
+    cx.simulate_keystrokes("ctrl-shift-i");
+    slid(cx);
+    tree(cx, "panel-to-files");
+    click(cx, "file-row-note.txt");
+    tree(cx, "file-view-note.txt");
+    // An edit stays in the panel until it is done: only saved contents cross.
+    click(cx, "files-edit");
+    until(cx, "editing, no hop", |cx| {
+        cx.debug_bounds("files-save").is_some() && cx.debug_bounds("panel-to-files").is_none()
+    });
+    click(cx, "files-discard");
+    tree(cx, "panel-to-files");
+    click(cx, "panel-to-files");
+    slid(cx);
+    until(cx, "same file beside its siblings in Files", |cx| {
+        shell.read_with(cx, |s, _| s.shown_page()) == Some("files")
+            && cx.debug_bounds("file-view-note.txt").is_some()
+            && cx.debug_bounds("file-row-next.txt").is_some()
+    });
+    click(cx, "file-row-next.txt");
+    tree(cx, "file-view-next.txt");
     drop(running);
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -203,6 +203,7 @@ pub struct FilesPage {
     pub shown: bool,
     /// The page's: the Files panel it lends the other pages.
     pub panel: Option<Entity<FilesPage>>,
+    owner: Option<WeakEntity<FilesPage>>,
     restored: bool,
     pub(crate) me: WeakEntity<FilesPage>,
     pub(crate) sessions: Option<Entity<ahjo_terminals_contract::SessionList>>,
@@ -748,6 +749,7 @@ impl FilesPage {
             is_panel: false,
             shown: false,
             panel: None,
+            owner: None,
             no_node: false,
             restored: false,
             me: cx.weak_entity(),
@@ -841,12 +843,50 @@ impl FilesPage {
     /// The window's Files panel: a Files of its own in one column (the
     /// list, or the file opened from it), which the page lends the other
     /// pages at the edge its setting says.
-    pub fn panel(host: Host, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn panel(
+        owner: WeakEntity<Self>,
+        host: Host,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let kept: store::Kept = host.setting(cx).unwrap_or_default();
         let mut panel = Self::new(host, window, cx);
         panel.is_panel = true;
+        panel.owner = Some(owner);
         panel.tree = Tree::from_kept(&kept.panel_tree);
         panel
+    }
+
+    /// Reopen the panel's selection beside its siblings. The two views keep
+    /// their own tabs and edits; only saved contents cross between them.
+    pub fn open_in_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(owner) = self.owner.as_ref().and_then(WeakEntity::upgrade) else {
+            return;
+        };
+        let query = self.query.read(cx).text.clone();
+        owner.update(cx, |page, cx| {
+            page.clear_find(cx);
+            page.on_node(&self.tree.node, cx);
+            page.set_side(Side::Folders, window, cx);
+            page.palette = false;
+            page.tree.open.extend(self.tree.open.iter().cloned());
+            page.read_unread(cx);
+            if let Some(o) = &self.opened {
+                page.show_in_tree(&o.path, cx);
+                page.open_as(o.path.clone(), false, window, cx);
+            } else if let Some(path) = &self.tree.selected {
+                page.show_in_tree(path, cx);
+            }
+            if !query.is_empty() {
+                page.search_inside = self.search_inside;
+                page.query
+                    .update(cx, |field, cx| field.set(&query, false, cx));
+                page.typed(query, cx);
+            }
+            page.keep(cx);
+            cx.notify();
+        });
+        self.host.show(cx);
     }
 
     /// Ctrl+Shift+I, and Ctrl+Shift+O for its find: the Files panel opens,
