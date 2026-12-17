@@ -150,7 +150,13 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
         _meter: meter,
         processes: Arc::new(
             host::processes::Processes::new(processes_setup, setup.events.clone())
-                .with_private(private_list, setup.home.clone()),
+                .with_private(private_list, setup.home.clone())
+                // Tests give a cgroup tree of their own, as they give
+                // systemctl on the PATH.
+                .with_cgroups(
+                    std::env::var_os("AHJO_HOST_CGROUPS")
+                        .map_or_else(|| PathBuf::from(host::processes::CGROUPS), PathBuf::from),
+                ),
         ),
         #[cfg(unix)]
         software: Arc::new(software::Software::new(

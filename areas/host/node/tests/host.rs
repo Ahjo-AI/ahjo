@@ -55,23 +55,13 @@ fn me() -> String {
 }
 
 #[cfg(unix)]
-/// The test process's own cgroup (`/proc/self/cgroup`), which the node
-/// in it shares; empty where there is none.
-fn own_group() -> String {
-    std::fs::read_to_string("/proc/self/cgroup")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find_map(|l| l.strip_prefix("0::").map(str::to_owned))
-        })
-        .unwrap_or_default()
-}
-
-#[cfg(unix)]
 /// Fakes on the PATH, a setup folder with a boot record and a Windows
-/// task, and the config naming it: the user's web service (running), its
-/// broken one, a sessions keeper with no tmux in it, a nightly backup
-/// timer, and the system's ssh. Returns the config and the fakes' folder.
+/// task, a cgroup tree, a private workspaces' list and the config naming
+/// them: the user's web service (running), its broken one, a keeper in
+/// whose cgroup this test (and so its node) runs, a sessions service whose
+/// cgroup is empty until a test puts a tmux server in it
+/// ([`SESSIONS_PROCS`]), a nightly backup timer, and the system's ssh.
+/// Returns the config and the fakes' folder.
 fn fake_machine(dir: &std::path::Path) -> (String, std::path::PathBuf) {
     use ahjo_testkit::tmux::{stubbed_path, write_script};
     let fakes = dir.join("fakes");
@@ -99,6 +89,7 @@ fn fake_machine(dir: &std::path::Path) -> (String, std::path::PathBuf) {
             "backup.timer",
             "backup.service",
             "keeper.service",
+            "sessions.service",
         ]),
     );
     write("system.files", files(&["ssh.service"]));
@@ -121,11 +112,15 @@ fn fake_machine(dir: &std::path::Path) -> (String, std::path::PathBuf) {
             unit("broken.service", "failed", ""),
             unit("backup.timer", "active", "Triggers=backup.service\n"),
             unit("backup.service", "inactive", ""),
-            // In the test's own cgroup, where the node runs too.
             unit(
                 "keeper.service",
                 "active",
-                &format!("ControlGroup={}\n", own_group()),
+                "ControlGroup=/user.slice/keeper.service\n",
+            ),
+            unit(
+                "sessions.service",
+                "active",
+                "ControlGroup=/user.slice/sessions.service\n",
             ),
         ]
         .join(""),
@@ -151,8 +146,20 @@ fn fake_machine(dir: &std::path::Path) -> (String, std::path::PathBuf) {
          <Actions><Exec><Command>wsl.exe</Command></Exec></Actions></Task>",
     )
     .unwrap();
+    // The cgroup tree: this test's process runs the keeper.
+    let cgroups = dir.join("cgroup/user.slice");
+    for (unit, procs) in [
+        ("keeper.service", std::process::id().to_string()),
+        ("sessions.service", String::new()),
+    ] {
+        std::fs::create_dir_all(cgroups.join(unit)).unwrap();
+        std::fs::write(cgroups.join(unit).join("cgroup.procs"), procs).unwrap();
+    }
     // SAFETY: nextest runs each test in a process of its own.
-    unsafe { std::env::set_var("PATH", stubbed_path(&fakes)) };
+    unsafe {
+        std::env::set_var("PATH", stubbed_path(&fakes));
+        std::env::set_var("AHJO_HOST_CGROUPS", dir.join("cgroup"));
+    }
     // A private workspace named like the broken service: its log is not
     // read.
     let private = dir.join("private-workspaces.json");
@@ -200,6 +207,7 @@ async fn processes_and_services_read_one_machine_with_coded_errors() {
             "user/backup.timer",
             "user/broken.service",
             "user/keeper.service",
+            "user/sessions.service",
             "user/web.service",
             "windows/Autostart"
         ],
@@ -272,6 +280,7 @@ async fn processes_and_services_read_one_machine_with_coded_errors() {
             "system/ssh.service",
             "user/broken.service",
             "user/keeper.service",
+            "user/sessions.service",
             "user/web.service"
         ],
         "services only"
@@ -544,68 +553,87 @@ async fn socket_subscription_starts_with_state_streams_readings_and_stops() {
     node.stop().await;
 }
 
-/// A unit that holds terminal sessions or runs the node is never stopped
-/// or restarted, by any command: the refusal comes before systemd is
-/// asked. Here the keeper's cgroup is the test's own, where the node runs
-/// and a tmux server (a script named so, which the kernel names the
-/// process by) is started.
+/// Where [`fake_machine`]'s sessions service lists its processes.
+#[cfg(unix)]
+const SESSIONS_PROCS: &str = "cgroup/user.slice/sessions.service/cgroup.procs";
+
+/// A fake tmux server, killed when dropped. A script, not a copy of
+/// `sleep`: uutils' coreutils is one program that answers to its name,
+/// and a copy named tmux exits at once. It waits on its open stdin, so no
+/// child of it outlives it.
+#[cfg(unix)]
+struct FakeTmux(std::process::Child);
+
+#[cfg(unix)]
+impl FakeTmux {
+    fn start(dir: &std::path::Path) -> FakeTmux {
+        let bin = dir.join("tmux");
+        std::fs::write(&bin, "#!/bin/sh\nread _\n").unwrap();
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let server = std::process::Command::new(&bin)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        FakeTmux(server)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for FakeTmux {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A unit that holds terminal sessions, and one that runs the node, is
+/// never stopped or restarted by any command: each refusal comes before
+/// systemd is asked. The cgroup tree is the test's own, so this holds
+/// whatever the machine's cgroups are.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_unit_holding_sessions_or_the_node_never_reaches_systemctl_stop() {
-    if own_group().is_empty() {
-        return;
-    }
     let dir = ahjo_testkit::fresh_dir("host-keeper");
     let (config, fakes) = fake_machine(&dir);
-    let tmux = dir.join("tmux");
-    // A script, not a copy of `sleep`: uutils' coreutils is one program
-    // that answers to its name, and a copy named tmux exits at once.
-    std::fs::write(&tmux, "#!/bin/sh\nwhile :; do sleep 1; done\n").unwrap();
-    std::fs::set_permissions(&tmux, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let mut server = std::process::Command::new(&tmux).spawn().unwrap();
+    let tmux = FakeTmux::start(&dir);
+    std::fs::write(dir.join(SESSIONS_PROCS), tmux.0.id().to_string()).unwrap();
     let node = Node::start(&[ahjo_host::LISTING], &config).await.unwrap();
-    let shown = node
-        .call("process_show", json!({"id": "user/keeper.service"}))
-        .await
-        .unwrap();
-    let keeper = &shown["process"];
-    assert_eq!(
-        (
-            &keeper["holds_sessions"],
-            &keeper["holds_node"],
-            &keeper["controllable"]
-        ),
-        (&json!(true), &json!(true), &json!(true)),
-        "{shown}"
-    );
-    for command in [
-        "process_stop",
-        "process_restart",
-        "service_stop",
-        "service_restart",
+    for (id, sessions, runs_node) in [
+        ("user/sessions.service", true, false),
+        ("user/keeper.service", false, true),
     ] {
-        let refused = node
-            .call(command, json!({"id": "user/keeper.service"}))
-            .await
-            .unwrap_err();
+        let shown = node.call("process_show", json!({"id": id})).await.unwrap();
+        let p = &shown["process"];
         assert_eq!(
-            refused.code,
-            contract::NOT_CONTROLLABLE,
-            "{command}: {}",
-            refused.message
+            (&p["holds_sessions"], &p["holds_node"], &p["controllable"]),
+            (&json!(sessions), &json!(runs_node), &json!(true)),
+            "{shown}"
         );
+        for command in [
+            "process_stop",
+            "process_restart",
+            "service_stop",
+            "service_restart",
+        ] {
+            let refused = node.call(command, json!({"id": id})).await.unwrap_err();
+            assert_eq!(
+                refused.code,
+                contract::NOT_CONTROLLABLE,
+                "{id} {command}: {}",
+                refused.message
+            );
+        }
     }
     let calls = std::fs::read_to_string(fakes.join("systemctl.calls")).unwrap();
     assert!(
         !calls.contains("stop") && !calls.contains("restart"),
         "{calls}"
     );
-    // It still starts.
-    node.call("process_start", json!({"id": "user/keeper.service"}))
-        .await
-        .unwrap();
-    server.kill().unwrap();
-    server.wait().unwrap();
+    // Each still starts.
+    for id in ["user/sessions.service", "user/keeper.service"] {
+        node.call("process_start", json!({"id": id})).await.unwrap();
+    }
     node.stop().await;
 }
 

@@ -77,6 +77,9 @@ impl Change {
     }
 }
 
+/// Where the cgroup tree is mounted.
+pub const CGROUPS: &str = "/sys/fs/cgroup";
+
 /// The node's processes: where the host's setup is, and one action at a
 /// time.
 pub struct Processes {
@@ -89,6 +92,8 @@ pub struct Processes {
     home: Option<PathBuf>,
     /// That the private list could not be read was said.
     said_unknown: std::sync::atomic::AtomicBool,
+    /// Where the cgroup tree is mounted: which processes run in a unit.
+    cgroups: PathBuf,
 }
 
 impl Processes {
@@ -101,7 +106,15 @@ impl Processes {
             private: PathBuf::from(private::SHARED_LIST),
             home: std::env::var_os("HOME").map(PathBuf::from),
             said_unknown: std::sync::atomic::AtomicBool::new(false),
+            cgroups: PathBuf::from(CGROUPS),
         }
+    }
+
+    /// The same, reading which processes run in a unit from the cgroup
+    /// tree at `root` rather than [`CGROUPS`].
+    pub fn with_cgroups(mut self, root: PathBuf) -> Processes {
+        self.cgroups = root;
+        self
     }
 
     /// The same, reading the private workspaces from `list`, its `~/`
@@ -148,15 +161,9 @@ impl Processes {
         );
         let machine = Live {
             setup: self.setup.clone(),
-            cgroups: PathBuf::from("/sys/fs/cgroup"),
+            cgroups: self.cgroups.clone(),
             home_units: std::env::var_os("HOME")
                 .map(|h| PathBuf::from(h).join(".config/systemd/user")),
-            own_group: std::fs::read_to_string("/proc/self/cgroup")
-                .ok()
-                .and_then(|s| {
-                    s.lines()
-                        .find_map(|l| l.strip_prefix("0::").map(str::to_owned))
-                }),
         };
         let mut out = Vec::new();
         for (manager, read, entries) in [
@@ -414,8 +421,6 @@ struct Live {
     setup: Option<PathBuf>,
     cgroups: PathBuf,
     home_units: Option<PathBuf>,
-    /// This node's own cgroup, from `/proc/self/cgroup`.
-    own_group: Option<String>,
 }
 
 impl Machine for Live {
@@ -433,9 +438,7 @@ impl Machine for Live {
         units::holds_tmux(&self.cgroups, group)
     }
     fn holds_node(&self, group: &str) -> bool {
-        self.own_group
-            .as_deref()
-            .is_some_and(|own| within(own, group))
+        units::holds_pid(&self.cgroups, group, std::process::id())
     }
     fn setup(&self) -> Option<&Path> {
         self.setup.as_deref()
@@ -449,14 +452,6 @@ impl Machine for Live {
     fn description_in(&self, file: &Path) -> Option<String> {
         setup::description_in(file)
     }
-}
-
-/// Whether the cgroup `inner` is `group` or below it.
-fn within(inner: &str, group: &str) -> bool {
-    !group.is_empty()
-        && inner
-            .strip_prefix(group)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// A unit's name on the page: without its suffix, an instance before its
@@ -980,23 +975,6 @@ mod tests {
             (broken.state, broken.sub.as_str()),
             (ProcessState::Failed, "bad-setting")
         );
-    }
-
-    #[test]
-    fn a_group_is_within_itself_and_its_parents_only() {
-        assert!(within(
-            "/user.slice/app.slice/ahjo.service",
-            "/user.slice/app.slice/ahjo.service"
-        ));
-        assert!(within(
-            "/user.slice/app.slice/ahjo.service/x",
-            "/user.slice/app.slice/ahjo.service"
-        ));
-        assert!(!within(
-            "/user.slice/app.slice/ahjo.service-2",
-            "/user.slice/app.slice/ahjo.service"
-        ));
-        assert!(!within("/user.slice", ""));
     }
 
     #[test]

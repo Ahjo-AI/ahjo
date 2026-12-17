@@ -356,6 +356,22 @@ pub fn outside(root: &Path, uid: u32, unit: &str) -> Option<(bool, Option<u64>)>
 /// `ControlGroup`) under `root`: the unit holds terminal sessions, and
 /// stopping it would end them.
 pub fn holds_tmux(root: &Path, group: &str) -> bool {
+    runs_in(root, group, |pid| {
+        std::fs::read_to_string(format!("/proc/{pid}/comm"))
+            .is_ok_and(|comm| comm.starts_with("tmux"))
+    })
+}
+
+/// Whether the process `pid` runs anywhere in the cgroup `group` under
+/// `root`: for this node's own, the unit runs the node.
+pub fn holds_pid(root: &Path, group: &str, pid: u32) -> bool {
+    let pid = pid.to_string();
+    runs_in(root, group, |p| p == pid)
+}
+
+/// Whether a process `wanted` picks is listed in `group`'s `cgroup.procs`
+/// or a group below it, under `root`.
+fn runs_in(root: &Path, group: &str, wanted: impl Fn(&str) -> bool) -> bool {
     if group.is_empty() {
         return false;
     }
@@ -370,10 +386,7 @@ pub fn holds_tmux(root: &Path, group: &str) -> bool {
             }
         }
         let procs = std::fs::read_to_string(dir.join("cgroup.procs")).unwrap_or_default();
-        if procs.lines().any(|pid| {
-            std::fs::read_to_string(format!("/proc/{}/comm", pid.trim()))
-                .is_ok_and(|comm| comm.starts_with("tmux"))
-        }) {
+        if procs.lines().any(|pid| wanted(pid.trim())) {
             return true;
         }
     }
@@ -538,16 +551,27 @@ mod tests {
         std::fs::write(inner.join("cgroup.procs"), &me).unwrap();
         assert!(!holds_tmux(&root, group));
         assert!(!holds_tmux(&root, ""));
+        // But it is this process, in the unit's group.
+        assert!(holds_pid(&root, group, std::process::id()));
+        assert!(!holds_pid(
+            &root,
+            "/u.slice/other.service",
+            std::process::id()
+        ));
         // The kernel names a process by its file, as it does tmux's
         // server (`tmux: server` once it renames itself).
         let bin = root.join("tmux");
         // A script, not a copy of `sleep`: uutils' coreutils is one
         // program that answers to its name, and a copy named tmux exits
-        // at once, leaving only a zombie of that name.
-        std::fs::write(&bin, "#!/bin/sh\nwhile :; do sleep 1; done\n").unwrap();
+        // at once, leaving only a zombie of that name. It waits on its
+        // open stdin, so no child of it outlives it.
+        std::fs::write(&bin, "#!/bin/sh\nread _\n").unwrap();
         std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
-        let mut server = std::process::Command::new(&bin).spawn().unwrap();
+        let mut server = std::process::Command::new(&bin)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
         std::fs::write(inner.join("cgroup.procs"), server.id().to_string()).unwrap();
         assert!(holds_tmux(&root, group));
         let _ = server.kill();
