@@ -9,9 +9,10 @@
 //!
 //! A unit is private when its name holds a root's folder name as one of
 //! its words (`desk@retreat`, `tavern-backup`), or when what systemd says
-//! of it (its unit file, working folder, command) names a path at or
-//! below a root. A list that is missing or does not read makes every
-//! unit private, so a broken list hides logs rather than shows them.
+//! of it (its unit file and drop-ins, folders, environment files or
+//! commands) names a path at or below a root. A list that is missing or
+//! does not read makes every unit private, so a broken list hides logs
+//! rather than shows them.
 
 use std::path::{Path, PathBuf};
 
@@ -51,38 +52,66 @@ pub fn roots(list: &Path, home: Option<&Path>) -> Result<Vec<PathBuf>, String> {
 }
 
 /// Whether the unit `name`, of which systemd said `said`, belongs to a
-/// private workspace under `roots`. A path in what systemd said counts
-/// with its prefixes taken off (`-/x`, `!/x`, `+/x`, `@/x`), `~/` read
-/// under `home`, and, where it is there, with its links resolved.
+/// private workspace under `roots`. Each path in what systemd said counts:
+/// split at lists (`a,b`, `a:b`), its prefixes taken off (`-/x`, `!/x`,
+/// `+/x`, `@/x`), after a flag letter (`-v/x`), `~/` read under `home`.
+/// A path not already under a root is also taken with its links resolved,
+/// as far as it exists; one under a root is never looked at on disk.
 pub fn holds(roots: &[PathBuf], home: Option<&Path>, name: &str, said: &str) -> bool {
     let words: Vec<&str> = name
         .split(['@', '-', '_', '.'])
         .filter(|w| !w.is_empty())
         .collect();
-    let paths: Vec<PathBuf> = said
-        .split(|c: char| c.is_whitespace() || matches!(c, '=' | ';' | '"' | '\'' | '(' | ')'))
-        .map(|w| w.trim_start_matches(['-', '!', '+', '@', ':']))
-        .filter_map(|w| match w.strip_prefix('~') {
-            Some(rest) if rest.is_empty() || rest.starts_with('/') => {
-                home.map(|h| h.join(rest.trim_start_matches('/')))
-            }
-            _ => w.starts_with('/').then(|| PathBuf::from(w)),
-        })
-        .collect();
-    let resolved: Vec<PathBuf> = paths
-        .iter()
-        .filter_map(|p| std::fs::canonicalize(p).ok())
-        .collect();
-    roots.iter().any(|root| {
-        let real = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+    let under = |p: &Path, reals: &[PathBuf]| roots.iter().chain(reals).any(|r| p.starts_with(r));
+    if roots.iter().any(|root| {
         let folder = root.file_name().and_then(|f| f.to_str());
         folder.is_some_and(|f| words.contains(&f))
-            || paths
-                .iter()
-                .any(|p| p.starts_with(root) || p.starts_with(&real))
-            || resolved
-                .iter()
-                .any(|p| p.starts_with(root) || p.starts_with(&real))
+    }) {
+        return true;
+    }
+    let paths: Vec<PathBuf> = said
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, '=' | ';' | '"' | '\'' | '(' | ')' | ',' | ':')
+        })
+        .filter_map(|w| path_in(w, home))
+        .collect();
+    if paths.iter().any(|p| under(p, &[])) {
+        return true;
+    }
+    let reals: Vec<PathBuf> = roots
+        .iter()
+        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .collect();
+    paths
+        .iter()
+        .any(|p| under(p, &reals) || resolved(p).is_some_and(|r| under(&r, &reals)))
+}
+
+/// The path a word of a unit's settings names, if any: `/x`, `~/x` under
+/// `home`, `-/x`, `!/x`, `+/x`, `@/x`, or a flag's `-v/x`.
+fn path_in(word: &str, home: Option<&Path>) -> Option<PathBuf> {
+    let flagged = word.starts_with('-');
+    let mut w = word.trim_start_matches(['-', '!', '+', '@']);
+    if flagged && !w.starts_with(['/', '~']) {
+        let letters = w
+            .find('/')
+            .filter(|&i| i > 0 && w[..i].chars().all(|c| c.is_ascii_alphanumeric()))?;
+        w = &w[letters..];
+    }
+    match w.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            home.map(|h| h.join(rest.trim_start_matches('/')))
+        }
+        _ => w.starts_with('/').then(|| PathBuf::from(w)),
+    }
+}
+
+/// `path` with its links resolved as far as it exists: its longest
+/// existing parent resolved, and the rest joined on.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    path.ancestors().find_map(|a| {
+        let real = std::fs::canonicalize(a).ok()?;
+        Some(real.join(path.strip_prefix(a).ok()?))
     })
 }
 
@@ -127,6 +156,19 @@ mod tests {
         ] {
             assert!(holds("quiet.service", said), "{said}");
         }
+        // In a list, after a flag, or among a search path.
+        for said in [
+            "ExecStart={ path=/usr/bin/docker ; argv[]=/usr/bin/docker run -v/retreat:/data ; }",
+            "ExecStart={ argv[]=/bin/x --dirs=/a,/retreat/x ; }",
+            "ExecStart={ argv[]=/usr/bin/env PATH=/usr/bin:/retreat/bin x ; }",
+            "ExecCondition={ argv[]=/bin/test -d /retreat/up ; }",
+        ] {
+            assert!(holds("quiet.service", said), "{said}");
+        }
+        assert!(!holds(
+            "quiet.service",
+            "ExecStart={ argv[]=/bin/x -v/srv/data:/data relative/retreat ; }"
+        ));
         assert!(!holds("desk@korpi.service", "WorkingDirectory=/srv/desk"));
         assert!(!holds("desk@korpi.service", "WorkingDirectory=~"));
         // A neighbour of a root is not under it, nor a word that only
@@ -147,6 +189,14 @@ mod tests {
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(&root, &link).unwrap();
         let said = format!("WorkingDirectory={}", link.display());
+        assert!(holds(
+            std::slice::from_ref(&root),
+            None,
+            "quiet.service",
+            &said
+        ));
+        // A link whose target is not there yet: its parent is resolved.
+        let said = format!("ExecStartPost=/bin/x {}/later/out.log", link.display());
         assert!(holds(
             std::slice::from_ref(&root),
             None,

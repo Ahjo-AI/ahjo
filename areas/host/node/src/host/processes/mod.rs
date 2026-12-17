@@ -333,7 +333,7 @@ impl Processes {
                 "show",
                 "--no-pager",
                 "--property=FragmentPath,SourcePath,DropInPaths,WorkingDirectory,\
-                 RootDirectory,EnvironmentFiles,ExecStartPre,ExecStart,ExecStartPost,\
+                 RootDirectory,EnvironmentFiles,ExecCondition,ExecStartPre,ExecStart,ExecStartPost,\
                  ExecReload,ExecStop,ExecStopPost",
                 name,
             ];
