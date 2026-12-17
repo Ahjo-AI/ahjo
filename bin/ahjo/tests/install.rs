@@ -852,3 +852,62 @@ async fn an_upgrade_puts_the_windows_apps_beside_the_node_which_hands_them_out()
     machine.succeeded(&machine.ahjo(&machine.installed(), "uninstall", &[]));
     assert!(!machine.dir.join("root/apps").exists());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_answered_and_then_went_quiet_is_named_in_the_failure() {
+    let Some(tmux) = Server::start_in("ahjo-quiet") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.build("first");
+    // What holds the port answers its first health check as another build,
+    // then takes every later one and never answers, as a node on a busy
+    // machine may. The failure must still say what it answered.
+    let port = TcpListener::bind(machine.listen).unwrap();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let mut held = Vec::new();
+        for (n, stream) in port.incoming().enumerate() {
+            let Ok(mut stream) = stream else { return };
+            if n == 0 {
+                let mut request = [0; 4096];
+                let _ = stream.read(&mut request);
+                let body = r#"{"status":"ok","version":"squatter"}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            } else {
+                held.push(stream);
+            }
+        }
+    });
+
+    let root = machine.dir.join("root");
+    let config = machine.dir.join("config.toml");
+    let out = machine.ahjo(
+        &first,
+        "install",
+        &[
+            "--root",
+            root.to_str().unwrap(),
+            "--listen",
+            &machine.listen(),
+            "--config",
+            config.to_str().unwrap(),
+            "--timeout",
+            "5",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "install_unhealthy", "{error}");
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(
+            "it answers as version squatter, status \"ok\", then /api/health did not answer"
+        ),
+        "{message}"
+    );
+}

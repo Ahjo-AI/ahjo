@@ -381,33 +381,45 @@ async fn healthy(
 ) -> Result<Answered, String> {
     let client = NodeClient::new(Some(&health_url(listen))).map_err(|e| format!("{e:#}"))?;
     let deadline = Instant::now() + timeout;
+    // What a node last answered. A busy machine's later silence must not
+    // hide it: the answer says why the wait failed, the silence does not.
+    let mut said_last: Option<String> = None;
     loop {
         let asked = client.request(Method::GET, "/api/health", None, None);
-        let last = match tokio::time::timeout(Duration::from_secs(2), asked).await {
+        let heard = match tokio::time::timeout(Duration::from_secs(2), asked).await {
             Ok(Ok((health, _))) => {
                 let answered = health["version"].as_str().unwrap_or("none");
-                if health["status"] == "ok" && version.is_none_or(|v| v == answered) {
-                    match (health["pid"].as_u64(), main_pid(service)) {
-                        (None, _) if version_alone => return Ok(Answered::VersionAlone),
-                        (None, _) => format!(
-                            "a node answers as version {answered} without its process, \
+                Ok(
+                    if health["status"] == "ok" && version.is_none_or(|v| v == answered) {
+                        match (health["pid"].as_u64(), main_pid(service)) {
+                            (None, _) if version_alone => return Ok(Answered::VersionAlone),
+                            (None, _) => format!(
+                                "a node answers as version {answered} without its process, \
                              so it cannot be told from another node"
-                        ),
-                        (Some(_), Err(why)) => why,
-                        (Some(pid), Ok(unit)) if pid == unit => return Ok(Answered::Unit),
-                        (Some(pid), Ok(unit)) => format!(
-                            "another node answers on it, process {pid}, not {service}'s ({unit})"
-                        ),
-                    }
-                } else {
-                    format!(
-                        "it answers as version {answered}, status {}",
-                        health["status"]
-                    )
-                }
+                            ),
+                            (Some(_), Err(why)) => why,
+                            (Some(pid), Ok(unit)) if pid == unit => return Ok(Answered::Unit),
+                            (Some(pid), Ok(unit)) => format!(
+                                "another node answers on it, process {pid}, not {service}'s ({unit})"
+                            ),
+                        }
+                    } else {
+                        format!(
+                            "it answers as version {answered}, status {}",
+                            health["status"]
+                        )
+                    },
+                )
             }
-            Ok(Err(error)) => format!("{error:#}"),
-            Err(_) => "/api/health did not answer within 2 s".into(),
+            Ok(Err(error)) => Err(format!("{error:#}")),
+            Err(_) => Err("/api/health did not answer within 2 s".to_owned()),
+        };
+        let last = match heard {
+            Ok(said) => said_last.insert(said).clone(),
+            Err(silence) => match &said_last {
+                Some(said) => format!("{said}, then {silence}"),
+                None => silence,
+            },
         };
         if Instant::now() >= deadline {
             return Err(format!(
