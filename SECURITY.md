@@ -60,15 +60,18 @@ The deployment provides:
   (`ToolSet::changes`); no connector's does. No set reaches the `brain_*`
   commands: the sets that forward the brain's MCP bridge list the bridge's
   tools instead, and what they may do is Context Citadel's.
-- **The machine's processes.** Through `swarm_change` a connector can
-  start, stop and restart any of the user's own units the Processes page
-  can, and run a timer's job now (`process_*`, `service_*`), except a unit
-  that holds terminal sessions or runs the node, which no client stops or
-  restarts. The system's and other users' units are never acted on.
-- **A private workspace's logs are never read.** A unit of a private
-  workspace (named on Context Citadel's list) shows by its name, state and
-  description; `service_read` refuses its log to every caller (code
-  `private`), and refuses every unit's while the list cannot be read.
+- **The machine's processes.** Through `swarm_change` a connector
+  reaches the `process_*` and `service_*` commands as an agent here does
+  (AH135): it can start, stop and restart the user's own units and run a
+  timer's job now. These commands never stop or restart a unit that holds
+  terminal sessions or runs the node, and never act on the system's or
+  other users' units.
+- **A private workspace's logs are not read.** A private workspace's unit
+  shows by its name, state and description. `service_read` refuses (code
+  `private`) the log of a unit it recognises as a private workspace's on
+  Context Citadel's list: by its name, or by a path in its unit file,
+  folders, environment files or commands. While the list cannot be read
+  it refuses every unit's log.
 - **Confirmation is the client's.** Each command declares its effect, and its
   MCP tool carries it; a command marked as a read must only read
   (`bin/ahjo/tests/effects.txt` is the reviewed list). A client may ask

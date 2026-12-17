@@ -155,7 +155,10 @@ pub struct ServiceActed {
     pub outcome: Outcome,
 }
 
-/// Read the last lines a service logged, oldest first.
+/// Read the last lines a service logged, oldest first. A private
+/// workspace's unit is refused (`private`), and so is every unit until
+/// the private workspaces' list exists: a node with none needs one
+/// saying `{"roots":[]}`.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceRead {
