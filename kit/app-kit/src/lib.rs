@@ -14,6 +14,7 @@ pub mod hub;
 pub mod layers;
 pub mod link;
 pub mod menu;
+pub mod own_window;
 pub mod page;
 pub mod panel;
 pub mod pin_layer;

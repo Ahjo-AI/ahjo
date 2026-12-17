@@ -269,6 +269,7 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Web view | a web page inside the window, on Windows | `web_view::WebSurface`, `WebViewSetup`, `Scheme` |
 | Window evidence | what a report attaches: pixels, pins and the app's state | `Host::capture`, `Host::capture_screen`, `Host::window_state` |
 | Pin layer | pointing at what a report is about, over a frozen picture | `pin_layer::open`, `PinLayer::set_report`, `PinLayerEvent`, `pin_layer::close` |
+| Own window | content in its own window, with the kit frame | `own_window::open` |
 | App zoom | the whole app's size, the window's own scale | `zoom::app` |
 | AppFrame and Hub | a window's stack and notices with no node; Swarm's shared state (App pages) | `frame::AppFrame`, `hub::Hub` |
 

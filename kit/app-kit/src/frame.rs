@@ -281,6 +281,9 @@ pub enum FrameEvent {
     Layers { closed: Vec<Surface> },
 }
 
+/// Where a surface was drawn, and its place in the paint order.
+type Drawn = (Bounds<Pixels>, u64);
+
 /// The stack, the status line and the toast of one window.
 pub struct AppFrame {
     pub stack: Stack<Surface>,
@@ -293,7 +296,7 @@ pub struct AppFrame {
     status_task: Option<Task<()>>,
     /// Where each surface on the stack was last drawn, by its name: what a
     /// web view under it must not cover.
-    drawn: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    drawn: Rc<RefCell<HashMap<String, Drawn>>>,
     /// The popups of pages not shown, bottom first, by page: kept as they
     /// were, to stand again when the page is shown.
     parked: HashMap<String, Vec<Surface>>,
@@ -1063,7 +1066,7 @@ fn web_views(frame: &Entity<AppFrame>) -> AnyElement {
                 let names: Vec<&str> = f.stack.iter().map(layers::Layer::kind).collect();
                 let mut drawn = f.drawn.borrow_mut();
                 drawn.retain(|name, _| names.contains(&name.as_str()));
-                let covers: Vec<Bounds<Pixels>> = drawn.values().copied().collect();
+                let covers: Vec<_> = drawn.values().copied().collect();
                 drop(drawn);
                 crate::web_view::settle(&covers, window);
                 window.on_mouse_event(|_: &MouseDownEvent, phase, window, _| {
@@ -1084,10 +1087,12 @@ fn web_views(frame: &Entity<AppFrame>) -> AnyElement {
 fn record(frame: &Entity<AppFrame>, name: String, cx: &App) -> impl IntoElement {
     let drawn = frame.read(cx).drawn.clone();
     canvas(
-        move |bounds, _, _| {
-            drawn.borrow_mut().insert(name, bounds);
+        |_, _, _| {},
+        move |bounds, _, _, _| {
+            drawn
+                .borrow_mut()
+                .insert(name, (bounds, crate::web_view::paint_order()));
         },
-        |_, _, _, _| {},
     )
     .absolute()
     .inset_0()
@@ -1123,6 +1128,8 @@ fn render_layer(frame: &Entity<AppFrame>, layer: Layer, cx: &mut App) -> AnyElem
         // under it never hears one.
         Shape::Cover => drops(div().absolute().inset_0())
             .occlude()
+            // Recorded before its view: a web view the layer carries is
+            // painted after the record, so the layer does not hide it.
             .child(record(frame, layer.name.clone(), cx))
             .child(layer.view)
             .child(

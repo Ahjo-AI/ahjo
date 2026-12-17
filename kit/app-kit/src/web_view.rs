@@ -219,7 +219,9 @@ struct Inner {
     panel_key: Rc<std::cell::Cell<Option<&'static str>>>,
     /// Where it was painted since the last [`settle`]: its url, bounds and
     /// the window's zoom then.
-    painted: Option<(String, Bounds<Pixels>, f32)>,
+    painted: Option<(String, Bounds<Pixels>, f32, u64)>,
+    /// Where it was last painted, kept past [`settle`].
+    drawn: Option<Bounds<Pixels>>,
     window: Option<WindowId>,
 }
 
@@ -235,6 +237,22 @@ enum Slot {
 thread_local! {
     /// Every surface painted once and not dropped, for [`settle`].
     static LIVE: RefCell<Vec<Weak<RefCell<Inner>>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Native children sit above GPUI. Only surfaces painted *after* the
+/// child cover it: a layer may have a web view of its own.
+pub(crate) fn paint_order() -> u64 {
+    thread_local! {static ORDER: std::cell::Cell<u64> = const {std::cell::Cell::new(0)};}
+    ORDER.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    })
+}
+
+fn covered(bounds: Bounds<Pixels>, order: u64, covers: &[(Bounds<Pixels>, u64)]) -> bool {
+    covers
+        .iter()
+        .any(|(b, n)| *n > order && bounds.intersects(b))
 }
 
 impl WebSurface {
@@ -266,7 +284,8 @@ impl WebSurface {
                     me.window = Some(window.window_handle().window_id());
                     LIVE.with(|live| live.borrow_mut().push(Rc::downgrade(&inner)));
                 }
-                me.painted = Some((url.clone(), bounds, window.ui_scale()));
+                me.painted = Some((url.clone(), bounds, window.ui_scale(), paint_order()));
+                me.drawn = Some(bounds);
                 if !matches!(me.slot, Slot::Closed) {
                     return;
                 }
@@ -309,6 +328,12 @@ impl WebSurface {
     }
 
     /// Why the view did not open, once it tried and failed.
+    /// Where its page was last laid, in the app's pixels: a point its page
+    /// reports in CSS pixels is this origin plus the point over the zoom.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.inner.borrow().drawn
+    }
+
     pub fn failed(&self) -> Option<Error> {
         match &self.inner.borrow().slot {
             Slot::Failed(e) => Some(e.clone()),
@@ -475,7 +500,7 @@ fn hear(
 /// Once a frame, after everything else is drawn: each surface of this
 /// window painted this frame lies over its bounds unless one of `covers`
 /// (what the stack drew) overlaps them; the others hide.
-pub fn settle(covers: &[Bounds<Pixels>], window: &mut Window) {
+pub(crate) fn settle(covers: &[(Bounds<Pixels>, u64)], window: &mut Window) {
     let here = window.window_handle().window_id();
     let live: Vec<Rc<RefCell<Inner>>> = LIVE.with(|live| {
         let mut live = live.borrow_mut();
@@ -492,7 +517,7 @@ pub fn settle(covers: &[Bounds<Pixels>], window: &mut Window) {
             continue;
         };
         match painted {
-            Some((url, bounds, ui)) if !covers.iter().any(|c| c.intersects(&bounds)) => {
+            Some((url, bounds, ui, order)) if !covered(bounds, order, covers) => {
                 view.show(&url, bounds, ui)
             }
             _ => view.hide(),
@@ -824,6 +849,17 @@ mod imp {
 mod tests {
     use super::*;
     use gpui::{ParentElement, TestAppContext, Window, div};
+
+    #[test]
+    fn only_a_later_overlapping_surface_hides_an_embedded_player() {
+        use gpui::px;
+        let room = Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(300.), px(200.)));
+        let layer = paint_order();
+        let player = paint_order();
+        let menu = paint_order();
+        assert!(!covered(room, player, &[(room, layer)]));
+        assert!(covered(room, player, &[(room, layer), (room, menu)]));
+    }
 
     /// Off Windows there is no system web view; on Windows the test
     /// platform's window has no handle to lay one in. Either way the surface
