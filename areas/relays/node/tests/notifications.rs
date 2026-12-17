@@ -153,3 +153,50 @@ async fn node_restart_does_not_resend_and_old_final_runs_are_ignored() {
     assert_eq!(std::fs::read_to_string(&output).unwrap(), before);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// Relays mail no one by default: a node whose config names no
+/// `[relays] notify_command` logs a run that waits for the user and runs
+/// nothing for it (ahjo-jdvz; Perttu, 2026-12-17: email is his to add).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_without_a_notify_command_sends_nothing() {
+    let root = ahjo_testkit::fresh_dir("notify-none-node");
+    let folder = root.join("relays/relays");
+    std::fs::create_dir_all(&folder).unwrap();
+    let base =
+        include_str!("../../../../engine/relays/tests/parity/runs/relays/solo-lab.relay.toml");
+    let review = base.replace("msn_hello", "msn_review").replace("slug = \"hello\"", "slug = \"review\"")
+        .replace("[[end]]", "[[gate]]\nid = \"gate_review\"\ntitle = \"Review\"\nkinds = [\"user\"]\ncriterion = \"Ready?\"\n\n[[end]]")
+        .replace("to = \"end_done:in\"", "to = \"gate_review:in\"\n\n[[wire]]\nid = \"edge_pass\"\nfrom = \"gate_review:pass\"\nto = \"end_done:in\"\n\n[[end]]\nid = \"end_rejected\"\ntitle = \"Rejected\"\noutcome = \"rejected\"\n\n[[wire]]\nid = \"edge_fail\"\nfrom = \"gate_review:fail\"\nto = \"end_rejected:in\"");
+    std::fs::write(folder.join("review.relay.toml"), review).unwrap();
+    std::fs::write(root.join("relays/old-node-runs"), "").unwrap();
+    let (node, log) = start(&root, "[relays]\n").await;
+    let started = cli(
+        &node,
+        "relay",
+        &["run", "review", "--inputs", r#"{"brief":"hi"}"#],
+    )
+    .await;
+    let id = started["run_id"].as_str().unwrap();
+    assert_eq!(
+        cli(&node, "run", &["wait", id, "--timeout", "10"]).await["outcome"],
+        "needs-you"
+    );
+    until(|| {
+        log.get()
+            .unwrap()
+            .listen()
+            .0
+            .iter()
+            .any(|event| event.text.starts_with("run waits for you:"))
+    })
+    .await;
+    node.stop().await.unwrap();
+    // A receipt is written only for an ask a notifier took.
+    assert!(
+        !root
+            .join("relays/runs")
+            .join(format!("{id}.needs-you.json"))
+            .exists()
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}

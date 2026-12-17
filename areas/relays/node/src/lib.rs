@@ -45,6 +45,10 @@ pub const COMMENT_VERBS: &[&str] = &["comment", "annotate"];
 struct Section {
     repositories: BTreeMap<String, PathBuf>,
     run_workspace_root: Option<PathBuf>,
+    /// A program run with each ask that needs the user (a run waiting on
+    /// them, a run blocked) as JSON on stdin. Relays mail no one unless the
+    /// user names one here: sending mail is a separate system they add
+    /// where they choose (ahjo-jdvz).
     notify_command: Option<PathBuf>,
 }
 
