@@ -227,6 +227,10 @@ impl RenderOnce for Scroll {
                 .read(cx)
                 .clone(),
         };
+        // As the area is resized (a column dragged, the window), the reader
+        // keeps their place: the row or paragraph at the top stays there,
+        // and an area at its end stays at its end (AH157, ahjo-nwcx.1).
+        handle.keep_place();
         let held = held(self.id, window, cx);
         // Last, so it is drawn over the rows; it paints where the area
         // is, wherever its own place among the rows scrolled to.
@@ -1477,5 +1481,131 @@ mod tests {
             15
         );
         assert!(middle("/home/me/project/src/main.rs", 15).ends_with("main.rs"));
+    }
+}
+
+#[cfg(test)]
+mod keeps_place {
+    //! A scroll area resized keeps the reader's place (AH157 Q2,
+    //! ahjo-nwcx.1).
+    use super::*;
+    use gpui::{Context, size as sz};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// Paragraphs that wrap, in a scroll area `width` wide.
+    struct Reading {
+        width: Rc<Cell<f32>>,
+        scroll: ScrollHandle,
+    }
+
+    impl Render for Reading {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let words = "the quick brown fox jumps over the lazy dog ".repeat(6);
+            div().size_full().flex().child(
+                div()
+                    .w(px(self.width.get()))
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        scroll("reading")
+                            .track_scroll(&self.scroll)
+                            .flex_1()
+                            .p(px(12.))
+                            .children(
+                                (0..40).map(|n| div().pb(px(10.)).child(format!("{n}: {words}"))),
+                            ),
+                    ),
+            )
+        }
+    }
+
+    fn open(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Rc<Cell<f32>>, ScrollHandle, &mut gpui::VisualTestContext) {
+        cx.update(|cx| cx.set_global(crate::theme::Theme::default()));
+        let width = Rc::new(Cell::new(600.));
+        let scroll = ScrollHandle::new();
+        let (w, s) = (width.clone(), scroll.clone());
+        let (_, cx) = cx.add_window_view(move |_, _| Reading {
+            width: w,
+            scroll: s,
+        });
+        cx.simulate_resize(sz(px(900.), px(500.)));
+        cx.run_until_parked();
+        (width, scroll, cx)
+    }
+
+    fn redraw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+
+    /// Where paragraph `n` stands below the view's top, as a share of it.
+    fn at_top(scroll: &ScrollHandle, n: usize) -> f32 {
+        let b = scroll.bounds_for_item(n).expect("laid out");
+        let top = scroll.bounds().top() - scroll.offset().y;
+        (top - b.top()) / b.size.height
+    }
+
+    #[gpui::test]
+    fn a_narrowed_area_keeps_the_paragraph_at_its_top(cx: &mut gpui::TestAppContext) {
+        let (width, scroll, cx) = open(cx);
+        // A third of the way into paragraph 20.
+        let b = scroll.bounds_for_item(20).unwrap();
+        let y = scroll.bounds().top() - b.top() - b.size.height / 3.;
+        scroll.set_offset(point(px(0.), y));
+        redraw(cx);
+        assert_eq!(scroll.top_item(), 20);
+        let before = at_top(&scroll, 20);
+        for w in [300., 800., 450.] {
+            width.set(w);
+            redraw(cx);
+            assert_eq!(
+                scroll.top_item(),
+                20,
+                "at {w}: the same paragraph at the top"
+            );
+            assert!(
+                (at_top(&scroll, 20) - before).abs() < 0.01,
+                "at {w}: as far into it as before"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn an_area_at_its_end_stays_at_its_end(cx: &mut gpui::TestAppContext) {
+        let (width, scroll, cx) = open(cx);
+        assert!(scroll.max_offset().y > px(0.), "it scrolls");
+        scroll.set_offset(point(px(0.), -scroll.max_offset().y));
+        redraw(cx);
+        let wide = scroll.max_offset().y;
+        for w in [300., 800.] {
+            width.set(w);
+            redraw(cx);
+            assert_ne!(scroll.max_offset().y, wide, "at {w}: it reflowed");
+            assert_eq!(
+                scroll.offset().y,
+                -scroll.max_offset().y,
+                "at {w}: the end in view"
+            );
+        }
+        // A shorter window too: the end stays in view.
+        cx.simulate_resize(sz(px(900.), px(300.)));
+        cx.run_until_parked();
+        assert_eq!(
+            scroll.offset().y,
+            -scroll.max_offset().y,
+            "shorter: the end in view"
+        );
+    }
+
+    #[gpui::test]
+    fn an_area_at_its_top_stays_at_its_top(cx: &mut gpui::TestAppContext) {
+        let (width, scroll, cx) = open(cx);
+        width.set(300.);
+        redraw(cx);
+        assert_eq!(scroll.offset().y, px(0.));
     }
 }

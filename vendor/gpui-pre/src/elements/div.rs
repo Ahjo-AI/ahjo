@@ -2041,12 +2041,18 @@ impl Element for Div {
             bounds.size
         } else if let Some(scroll_handle) = self.interactivity.tracked_scroll_handle.as_ref() {
             let mut state = scroll_handle.0.borrow_mut();
+            // Ahjo patch: where the reader was, read off the last layout
+            // before this one replaces it (`ScrollHandle::keep_place`).
+            let place = state.place_before(bounds);
             state.child_bounds = Vec::with_capacity(request_layout.child_layout_ids.len());
             for child_layout_id in &request_layout.child_layout_ids {
                 let child_bounds = window.layout_bounds(*child_layout_id);
                 child_min = child_min.min(&child_bounds.origin);
                 child_max = child_max.max(&child_bounds.bottom_right());
                 state.child_bounds.push(child_bounds);
+            }
+            if let Some(place) = place {
+                state.keep(place, bounds);
             }
             (child_max - child_min).into()
         } else {
@@ -4288,6 +4294,76 @@ struct ScrollHandleState {
     scroll_to_bottom: bool,
     overflow: Point<Overflow>,
     active_item: Option<ScrollActiveItem>,
+    /// Ahjo patch: keep the reader's place when the view changes size.
+    keep_place: bool,
+}
+
+/// Ahjo patch: where a reader was in a scrolled view, to find again after
+/// the view changes size and its children reflow.
+#[derive(Debug, Clone, Copy)]
+enum Place {
+    /// Scrolled to the end: the end stays in view.
+    End,
+    /// Child `index` stood at the view's top, `share` of the way down it,
+    /// or `gap` above it (in the padding or space before it).
+    Item {
+        index: usize,
+        share: f32,
+        gap: Pixels,
+    },
+}
+
+impl ScrollHandleState {
+    /// Where the reader is, read from the last layout, if the view is
+    /// about to be laid out at another size than `next` and nothing else
+    /// asked to move it.
+    fn place_before(&self, next: Bounds<Pixels>) -> Option<Place> {
+        let last = self.bounds;
+        if !self.keep_place
+            || self.active_item.is_some()
+            || self.scroll_to_bottom
+            || last.size.width <= px(0.)
+            || last.size == next.size
+            || self.max_offset.y <= px(0.5)
+            || self.child_bounds.is_empty()
+        {
+            return None;
+        }
+        let y = self.offset.borrow().y;
+        if y <= -self.max_offset.y + px(0.5) {
+            return Some(Place::End);
+        }
+        if last.size.width == next.size.width || y >= px(0.) {
+            // Nothing reflows, or the top is in view: the place holds.
+            return None;
+        }
+        let top = last.top() - y;
+        let index = self
+            .child_bounds
+            .iter()
+            .position(|b| b.bottom() > top)?;
+        let b = self.child_bounds[index];
+        let share = if b.size.height > px(0.) {
+            ((top - b.top()) / b.size.height).clamp(0., 1.)
+        } else {
+            0.
+        };
+        let gap = (b.top() - top).max(px(0.));
+        Some(Place::Item { index, share, gap })
+    }
+
+    /// Scrolls the newly laid out view in `bounds` back to `place`.
+    fn keep(&mut self, place: Place, bounds: Bounds<Pixels>) {
+        match place {
+            Place::End => self.scroll_to_bottom = true,
+            Place::Item { index, share, gap } => {
+                if let Some(b) = self.child_bounds.get(index) {
+                    let top = b.top() + b.size.height * share - gap;
+                    self.offset.borrow_mut().y = (bounds.top() - top).min(px(0.));
+                }
+            }
+        }
+    }
 }
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -4447,6 +4523,15 @@ impl ScrollHandle {
             None => Some(active_item),
         };
         state.active_item = active_item;
+    }
+
+    /// Ahjo patch: when the view changes size, keep the reader's place: the
+    /// child at the top stays at the top, as far down it as it was (its
+    /// share, so a reflowed paragraph keeps about the same line), and a
+    /// view scrolled to its end stays at its end. Nothing moves while the
+    /// view keeps its size, or when the page asked for a child this frame.
+    pub fn keep_place(&self) {
+        self.0.borrow_mut().keep_place = true;
     }
 
     /// Scrolls to the bottom.
