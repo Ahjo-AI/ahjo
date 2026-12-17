@@ -103,6 +103,16 @@ impl Events {
                 format!("--from {from} is not before --until {until}"),
             ));
         }
+        let limit = args.limit.unwrap_or(EVENTS_LIMIT);
+        if limit > EVENTS_MOST {
+            return Err(Error::new(
+                BAD_REQUEST,
+                format!(
+                    "--limit {limit} is more than one answer gives ({EVENTS_MOST}): \
+                     narrow the window with --from and --until"
+                ),
+            ));
+        }
         let window = Window { from, until, now };
         let kinds: Option<HashSet<MachineEventKind>> = args
             .kinds
@@ -129,14 +139,20 @@ impl Events {
                 }
             },
             async {
-                match wants(K::Job) {
-                    true => Some(records::read(
-                        self.records.as_deref(),
-                        &self.private,
-                        window,
-                    )),
-                    false => None,
+                if !wants(K::Job) {
+                    return None;
                 }
+                let (records, private) = (self.records.clone(), self.private.clone());
+                let read = tokio::task::spawn_blocking(move || {
+                    records::read(records.as_deref(), &private, window)
+                })
+                .await;
+                Some(read.unwrap_or_else(|e| {
+                    Read::not_read(
+                        MachineEventSource::JobRecords,
+                        format!("reading the records stopped: {e}"),
+                    )
+                }))
             },
             async {
                 match wants(K::Software) {
@@ -146,7 +162,10 @@ impl Events {
             },
         );
         let journal = journal.into_events(&self.processes, &rows).await;
-        let setup = setup.map(|s| s.into_events(&rows));
+        let setup = match setup {
+            Some(s) => Some(s.into_events(&self.processes, &rows).await),
+            None => None,
+        };
         let mut events = Vec::new();
         let mut sources = Vec::new();
         for read in journal
@@ -165,7 +184,6 @@ impl Events {
             .filter(|u| !u.is_empty());
         events.retain(|e| wants(e.kind) && window.holds(e.at) && unit.is_none_or(|u| is_of(e, u)));
         events.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
-        let limit = args.limit.unwrap_or(EVENTS_LIMIT).min(EVENTS_MOST);
         let left_out = events.len().saturating_sub(limit);
         events.truncate(limit);
         Ok(EventsListed {
@@ -187,11 +205,17 @@ pub(crate) fn command(events: Arc<Events>, node: String) -> ahjo_node_kit::Comma
     })
 }
 
-/// Whether `event` is about `unit`: a unit's name, or a process id (a
-/// timer's row gives its service's events too).
+/// Whether `event` is about `unit`: a unit's name, of any systemd, or a
+/// process id, of that one systemd (a timer's row gives its service's
+/// events too).
 fn is_of(event: &MachineEvent, unit: &str) -> bool {
-    let named = parse_process_id(unit).map_or(unit, |(_, name)| name);
-    event.process.as_deref() == Some(unit) || event.unit.as_deref() == Some(named)
+    match parse_process_id(unit) {
+        Some((manager, name)) => {
+            event.process.as_deref() == Some(unit)
+                || (event.unit.as_deref() == Some(name) && event.manager.as_ref() == Some(&manager))
+        }
+        None => event.unit.as_deref() == Some(unit),
+    }
 }
 
 /// The row `unit` of `manager` shows as in the process list: its own, or

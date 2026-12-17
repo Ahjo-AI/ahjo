@@ -367,23 +367,30 @@ impl Processes {
         let mut args = vec![
             "show",
             "--no-pager",
-            "--property=Id,FragmentPath,SourcePath,DropInPaths,WorkingDirectory,\
+            "--property=Id,Names,FragmentPath,SourcePath,DropInPaths,WorkingDirectory,\
              RootDirectory,EnvironmentFiles,ExecCondition,ExecStartPre,ExecStart,ExecStartPost,\
              ExecReload,ExecStop,ExecStopPost",
         ];
+        args.push("--");
         args.extend(&asked);
         let c = units::call(manager, "systemctl", &args).map_err(Unknown::Systemd)?;
         let (out, _) = units::read(c, "systemctl", units::SYSTEMCTL)
             .await
             .map_err(Unknown::Systemd)?;
-        // One block a unit, found by its `Id`: a name systemd tells
-        // nothing of cannot be told not to be private.
+        // One block a unit, found by its `Id` or, for an alias, its
+        // `Names`: a name systemd tells nothing of cannot be told not to
+        // be private.
         let blocks = units::blocks(&out);
         let mut private = BTreeSet::new();
         for name in asked {
             let said = blocks
                 .iter()
-                .find(|block| block.iter().any(|(k, v)| k == "Id" && v == name))
+                .find(|block| {
+                    block.iter().any(|(k, v)| {
+                        (k == "Id" && v == name)
+                            || (k == "Names" && v.split_whitespace().any(|n| n == name))
+                    })
+                })
                 .ok_or_else(|| Unknown::Systemd(format!("systemctl told nothing of {name}")))?;
             let said: String = said.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
             if private::holds(&roots, self.home.as_deref(), name, &said) {

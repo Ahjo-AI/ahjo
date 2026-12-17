@@ -5,7 +5,10 @@
 //! process exiting badly and its restart being scheduled are read, by
 //! their message ids and the window's times. The lines of one run of a
 //! unit (its invocation id) are one event: a failure that systemd answers
-//! with a restart is one restart, not a failure and a restart.
+//! with a restart is one restart, not a failure and a restart. Only
+//! systemd's own lines are read, so no program can log one as if it were
+//! systemd's. A heavy job's scope is left to Host's records
+//! ([`super::records`]), which know whose it is.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,6 +28,17 @@ use crate::host::units::{
 /// The message ids read: a unit failed, its main process exited badly,
 /// systemd scheduled its restart.
 const MESSAGES: [&str; 3] = [message::FAILED, message::EXITED, message::RESTART];
+
+/// How much earlier than the window the journal is read, so that a run
+/// whose first line is just before it is still seen as one and left out
+/// whole, and a run is told the same way whatever window reads it.
+const MARGIN: u64 = 3_600_000;
+
+/// Whether `unit` is a heavy job's scope (`heavy-<id>.scope`), which
+/// Host's records tell.
+fn is_heavy_job(unit: &str) -> bool {
+    unit.starts_with("heavy-") && unit.ends_with(".scope")
+}
 
 /// One of the two journals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -56,6 +70,15 @@ impl Scope {
         match self {
             Scope::User => &[],
             Scope::System => &["--system"],
+        }
+    }
+
+    /// The match for systemd's own lines in this journal: the system
+    /// manager is process 1, the user's runs as its `init.scope`.
+    fn systemds(self) -> &'static str {
+        match self {
+            Scope::User => "_SYSTEMD_USER_UNIT=init.scope",
+            Scope::System => "_PID=1",
         }
     }
 
@@ -114,11 +137,21 @@ struct Boot {
 
 /// Reads the journals for `window`: their runs that went wrong when
 /// `units` is asked, and their lists of boots, which say how far back
-/// each reaches.
+/// each reaches, when `units` or `boots` is.
 pub(super) async fn read(window: Window, units: bool, boots: bool) -> Journal {
     let scopes = [Scope::User, Scope::System];
     let (lists, occurrences) = tokio::join!(
-        futures_util::future::join_all(scopes.map(|s| async move { (s, boots_of(s).await) })),
+        async {
+            match units || boots {
+                true => {
+                    futures_util::future::join_all(
+                        scopes.map(|s| async move { (s, boots_of(s).await) }),
+                    )
+                    .await
+                }
+                false => vec![],
+            }
+        },
         async {
             match units {
                 true => {
@@ -152,11 +185,15 @@ async fn boots_of(scope: Scope) -> Result<Vec<Boot>, String> {
     serde_json::from_str(&out).map_err(|e| format!("the list of boots does not read: {e}"))
 }
 
-/// The runs in `window` of `scope`'s units that failed or were restarted.
+/// The runs that began in `window` of `scope`'s units that failed or
+/// were restarted.
 async fn runs(scope: Scope, window: Window) -> Result<Vec<Occurrence>, String> {
     let (unit_field, invocation_field) = scope.fields();
-    let since = format!("--since=@{}", window.from / 1000);
-    let until = format!("--until=@{}", window.until.div_ceil(1000));
+    let since = format!("--since=@{}", window.from.saturating_sub(MARGIN) / 1000);
+    let until = format!(
+        "--until=@{}",
+        window.until.saturating_add(MARGIN).div_ceil(1000)
+    );
     let fields = format!(
         "--output-fields=MESSAGE_ID,MESSAGE,{unit_field},{invocation_field},UNIT_RESULT,N_RESTARTS"
     );
@@ -172,13 +209,16 @@ async fn runs(scope: Scope, window: Window) -> Result<Vec<Occurrence>, String> {
         fields.as_str(),
     ];
     args.extend(ids.iter().map(String::as_str));
+    args.push(scope.systemds());
     let out = call(scope, &args).await?;
-    Ok(occurrences(&out, unit_field, invocation_field))
+    let mut runs = occurrences(&out, unit_field, invocation_field);
+    runs.retain(|o| window.holds(o.at));
+    Ok(runs)
 }
 
 /// The journal's lines (`--output=json`) as runs that went wrong, oldest
 /// first. Lines with no unit are not a unit's; a line with no invocation
-/// id is a run of its own.
+/// id is a run of its own. A heavy job's scope is not read here.
 fn occurrences(out: &str, unit_field: &str, invocation_field: &str) -> Vec<Occurrence> {
     let mut runs: BTreeMap<(String, String), Occurrence> = BTreeMap::new();
     for line in out.lines() {
@@ -191,6 +231,9 @@ fn occurrences(out: &str, unit_field: &str, invocation_field: &str) -> Vec<Occur
         else {
             continue;
         };
+        if is_heavy_job(unit) {
+            continue;
+        }
         let Some(at) = field("__REALTIME_TIMESTAMP").and_then(|t| t.parse::<u64>().ok()) else {
             continue;
         };
@@ -259,7 +302,15 @@ impl Journal {
                             let is_private = private.as_ref().map_or(true, |p| p.contains(&o.unit));
                             event(*scope, o, rows, is_private)
                         }));
-                        reaches.extend(oldest(*scope));
+                        // Each journal reaches as far as its own list of
+                        // boots goes back.
+                        match oldest(*scope) {
+                            Some(at) => reaches.push(at),
+                            None => not_read.push(format!(
+                                "how far back {} reaches could not be read",
+                                scope.word()
+                            )),
+                        }
                     }
                     Err(e) => not_read.push(format!("{}: {e}", scope.word())),
                 }
@@ -268,7 +319,7 @@ impl Journal {
                 events,
                 source: EventSourceRead {
                     source: MachineEventSource::SystemdJournal,
-                    // Both journals hold all from the later of their starts.
+                    // The journals read hold all from the later of their starts.
                     holds_from: self.window.short(reaches.into_iter().max()),
                     not_read: (!not_read.is_empty()).then(|| not_read.join("; ")),
                 },
@@ -326,6 +377,7 @@ impl Journal {
                     at: first,
                     kind: MachineEventKind::Boot,
                     unit: None,
+                    manager: None,
                     process: None,
                     owner: None,
                     text: format!("The machine started (boot {short})"),
@@ -393,6 +445,7 @@ fn event(scope: Scope, o: &Occurrence, rows: &[Process], is_private: bool) -> Ma
         at: o.at,
         kind,
         unit: Some(o.unit.clone()),
+        manager: Some(manager.clone()),
         process: row.map(|r| r.id.clone()),
         owner: row.and_then(|r| r.owner.clone()),
         text,

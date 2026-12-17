@@ -1,8 +1,9 @@
-//! Units the host's setup added, removed or renamed, from the history of
-//! its `boot.toml`: each commit's file before and after, in one `git log`.
-//! A unit is added when a section names it that did not, removed when it
-//! no longer does, and renamed when one commit removes a unit and adds
-//! another of the same file in the same section.
+//! Units the host's setup added, removed, renamed or changed, from the
+//! history of its `boot.toml`: each commit's file before and after, in one
+//! `git log`. A unit is added when a section names it that did not,
+//! removed when it no longer does, renamed when one commit removes a unit
+//! and adds another of the same file in the same section, and changed
+//! when its file, its start at boot or its masking changes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -17,10 +18,10 @@ use ahjo_host_contract::{
 
 use super::{Read, Window, row_of, whose};
 use crate::host::processes::{
-    name_of, private,
+    Processes, name_of, private,
     setup::{self, Entry},
 };
-use crate::host::units;
+use crate::host::units::{self, Manager};
 use crate::meter::hours::PrivateList;
 
 /// The most a `git log` of the setup may take.
@@ -40,6 +41,8 @@ struct Change {
     /// The unit's name before, when it was renamed.
     was: Option<String>,
     entry: Entry,
+    /// What the boot record said of it before, when it changed in place.
+    before: Option<Entry>,
     /// The units changed with it under the same name: a timer's service.
     with: Vec<String>,
 }
@@ -83,6 +86,7 @@ pub(super) async fn read(setup: Option<&Path>, list: &PrivateList, window: Windo
         "--diff-merges=first-parent",
         "--no-color",
         "--no-ext-diff",
+        "--no-textconv",
         "--no-renames",
         "--unified=100000",
         "--format=%x1e%H %ct",
@@ -167,6 +171,7 @@ fn changes(out: &str) -> (Vec<Change>, Vec<String>) {
                 unit: unit.to_owned(),
                 was: was.map(str::to_owned),
                 entry: entry.clone(),
+                before: None,
                 with: vec![],
             };
             for gone in removed {
@@ -190,6 +195,16 @@ fn changes(out: &str) -> (Vec<Change>, Vec<String>) {
             for new in added {
                 found.push(change(MachineEventKind::Added, new, None, &after[new]));
             }
+            for (unit, now) in after {
+                if let Some(was) = before.get(unit)
+                    && was != now
+                {
+                    found.push(Change {
+                        before: Some(was.clone()),
+                        ..change(MachineEventKind::Changed, unit, None, now)
+                    });
+                }
+            }
         }
     }
     let mut found = together(found);
@@ -210,6 +225,7 @@ fn together(changes: Vec<Change>) -> Vec<Change> {
                 && o.kind == c.kind
                 && stem(&o.unit) == stem(&c.unit)
                 && o.was.as_deref().map(stem) == c.was.as_deref().map(stem)
+                && o.before.is_some() == c.before.is_some()
         });
         match same {
             None => out.push(c),
@@ -254,8 +270,10 @@ fn sides<'a>(lines: impl Iterator<Item = &'a str>) -> (String, String) {
 
 impl History {
     /// The events, each unit named by its process list's row where it
-    /// has one.
-    pub(super) fn into_events(self, rows: &[Process]) -> Read {
+    /// has one. A unit is private by its name or its file in the boot
+    /// record, or by what systemd says of it now
+    /// ([`Processes::private_units`]); when either cannot be told, it is.
+    pub(super) async fn into_events(self, processes: &Processes, rows: &[Process]) -> Read {
         let changes = match self.changes {
             Ok(changes) => changes,
             Err(e) => return Read::not_read(MachineEventSource::SetupHistory, e),
@@ -265,38 +283,89 @@ impl History {
             || "the host's setup".to_owned(),
             |f| f.to_string_lossy().into_owned(),
         );
+        // Each manager's units, asked of systemd at once. A template
+        // (`desk@.service`) is no unit systemd can say anything of: it is
+        // told by its name and file alone.
+        let mut names: BTreeMap<&ProcessManager, BTreeSet<&str>> = BTreeMap::new();
+        for c in &changes {
+            names
+                .entry(&c.manager)
+                .or_default()
+                .extend(c.names().map(String::as_str).filter(|n| !is_template(n)));
+        }
+        let mut told: BTreeMap<&ProcessManager, Option<BTreeSet<String>>> = BTreeMap::new();
+        for (manager, names) in names {
+            let private = match manager_of(manager) {
+                Some(m) => {
+                    let names: Vec<&str> = names.into_iter().collect();
+                    processes.private_units(&m, &names).await.ok()
+                }
+                None => None,
+            };
+            told.insert(manager, private);
+        }
         let events = changes
             .iter()
             .map(|c| {
-                let source = c.entry.source.as_deref();
-                let path = source.map(|s| match setup {
-                    Some(setup) => setup::source_path(setup, s),
-                    None => PathBuf::from(s),
-                });
-                let is_private = match &self.roots {
-                    Err(_) => true,
-                    Ok(roots) => [Some(c.unit.as_str()), c.was.as_deref()]
-                        .into_iter()
-                        .flatten()
-                        .any(|name| {
-                            let said = path
-                                .as_ref()
-                                .map(|p| format!("FragmentPath={}", p.display()))
-                                .unwrap_or_default();
+                let path_of = |source: &str| match setup {
+                    Some(setup) => setup::source_path(setup, source),
+                    None => PathBuf::from(source),
+                };
+                let path = c.entry.source.as_deref().map(path_of);
+                let paths: Vec<PathBuf> = path
+                    .iter()
+                    .cloned()
+                    .chain(
+                        c.before
+                            .as_ref()
+                            .and_then(|b| b.source.as_deref())
+                            .map(path_of),
+                    )
+                    .collect();
+                let by_systemd = match told.get(&c.manager) {
+                    Some(Some(private)) => c.names().any(|n| private.contains(n)),
+                    _ => c.names().any(|n| !is_template(n)),
+                };
+                let is_private = by_systemd
+                    || match &self.roots {
+                        Err(_) => true,
+                        Ok(roots) => c.names().any(|name| {
+                            let said: String = paths
+                                .iter()
+                                .map(|p| format!("FragmentPath={}\n", p.display()))
+                                .collect();
                             private::holds(roots, self.home.as_deref(), name, &said)
                         }),
-                };
+                    };
                 let row = row_of(rows, &c.manager, &c.unit);
                 let name = row.map_or_else(|| name_of(&c.unit), |r| r.name.clone());
                 let short: String = c.commit.chars().take(7).collect();
                 let whose = whose(&c.manager);
                 let with: String = c.with.iter().map(|u| format!(" and {u}")).collect();
-                let (text, done) = match (&c.kind, c.was.as_deref()) {
-                    (MachineEventKind::Changed, Some(was)) => (
+                let how = |e: &Entry| match (e.masked, e.boot) {
+                    (true, _) => "masked",
+                    (_, true) => "started at boot",
+                    _ => "started when asked",
+                };
+                let (text, done) = match (&c.kind, c.was.as_deref(), &c.before) {
+                    (MachineEventKind::Changed, Some(was), _) => (
                         format!("{} renamed {name}", name_of(was)),
                         format!("renamed {was} to {}{with}", c.unit),
                     ),
-                    (MachineEventKind::Removed, _) => (
+                    (MachineEventKind::Changed, None, Some(before)) => {
+                        let mut what = Vec::new();
+                        if before.source != c.entry.source {
+                            what.push("its file".to_owned());
+                        }
+                        if how(before) != how(&c.entry) {
+                            what.push(format!("{} to {}", how(before), how(&c.entry)));
+                        }
+                        (
+                            format!("{name} changed in the host's setup"),
+                            format!("changed {}{with} ({})", c.unit, what.join(", ")),
+                        )
+                    }
+                    (MachineEventKind::Removed, _, _) => (
                         format!("{name} removed from the host's setup"),
                         format!("removed {}{with}", c.unit),
                     ),
@@ -304,11 +373,6 @@ impl History {
                         format!("{name} added to the host's setup"),
                         format!("added {}{with}", c.unit),
                     ),
-                };
-                let how = match (c.entry.masked, c.entry.boot) {
-                    (true, _) => "masked",
-                    (_, true) => "started at boot",
-                    _ => "started when asked",
                 };
                 let detail = match (is_private, &path) {
                     (true, _) => format!(
@@ -318,15 +382,17 @@ impl History {
                     ),
                     (false, Some(path)) => format!(
                         "Commit {short} of {folder}'s boot.toml {done} for {whose} systemd, \
-                         {how}, from {}.",
+                         {}, from {}.",
+                        how(&c.entry),
                         path.display()
                     ),
                     (false, None) => format!(
-                        "Commit {short} of {folder}'s boot.toml {done} for {whose} systemd, {how}."
+                        "Commit {short} of {folder}'s boot.toml {done} for {whose} systemd, {}.",
+                        how(&c.entry)
                     ),
                 };
                 let owner = match is_private {
-                    true => row.and_then(|r| r.owner.clone()),
+                    true => None,
                     false => row
                         .and_then(|r| r.owner.clone())
                         .or_else(|| path.as_deref().and_then(setup::project_of)),
@@ -337,6 +403,7 @@ impl History {
                     at: c.at,
                     kind: c.kind,
                     unit: Some(c.unit.clone()),
+                    manager: Some(c.manager.clone()),
                     process: row.map(|r| r.id.clone()),
                     owner,
                     text,
@@ -359,6 +426,31 @@ impl History {
                 not_read,
             },
         }
+    }
+}
+
+impl Change {
+    /// Every unit name the change is about: its own, the one it had, the
+    /// ones changed with it.
+    fn names(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.unit)
+            .chain(&self.was)
+            .chain(&self.with)
+    }
+}
+
+/// Whether `unit` is a template, `desk@.service`, rather than a unit.
+fn is_template(unit: &str) -> bool {
+    unit.contains("@.")
+}
+
+/// The systemd a process list's manager is, to ask; none for Windows'.
+fn manager_of(manager: &ProcessManager) -> Option<Manager> {
+    match manager {
+        ProcessManager::System => Some(Manager::System),
+        ProcessManager::User => Some(Manager::Own),
+        ProcessManager::OtherUser(user) => Some(Manager::User(user.clone())),
+        ProcessManager::Windows => None,
     }
 }
 

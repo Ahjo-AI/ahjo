@@ -21,39 +21,65 @@ const EXITED: &str = "98e322203f7a4ed290d09fe03c09fe15";
 const RESTART: &str = "5eb03494b6584870a536b337290809b3";
 const JOB_DONE: &str = "39f53479d3a045ac8e11786248231fbf";
 
-/// The user's journal, as journalctl matches it: only lines from
-/// `--since` to `--until` whose `MESSAGE_ID` is one of those asked. The
-/// system's journal and the system's list of boots may not be read.
+/// The journals, as journalctl matches them: only lines from `--since`
+/// to `--until` whose `MESSAGE_ID` is one of those asked and that hold
+/// every other field match asked, with only the fields `--output-fields`
+/// names (and the `__` ones). A journal the test wrote no file for may
+/// not be read. Its lines are flat objects of strings with no comma.
 const JOURNALCTL: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 scope=system
 if [ "$1" = --user ]; then scope=user; shift; fi
 echo "$scope $*" >>"$here/journalctl.calls"
-if [ "$1" = --system ]; then
+if [ "$1" = --system ]; then shift; fi
+if [ ! -f "$here/$scope.journal" ]; then
   echo 'No journal files were opened due to insufficient permissions.' >&2
   exit 1
 fi
 for a; do
-  if [ "$a" = --list-boots ]; then cat "$here/user.boots"; exit 0; fi
+  if [ "$a" = --list-boots ]; then cat "$here/$scope.boots"; exit 0; fi
 done
 since=0
 until=99999999999
 ids=
+matches=
+fields=
 for a; do
   case "$a" in
   --since=@*) since=${a#--since=@} ;;
   --until=@*) until=${a#--until=@} ;;
+  --output-fields=*) fields=$(echo "${a#--output-fields=}" | tr , ' ') ;;
   MESSAGE_ID=*) ids="$ids ${a#MESSAGE_ID=}" ;;
+  [A-Z_]*=*) matches="$matches $a" ;;
   esac
 done
 [ -n "$ids" ] || { echo 'a whole journal was asked for' >&2; exit 1; }
-awk -v since="$since" -v until="$until" -v ids="$ids" '{
+[ -n "$fields" ] || { echo 'every field was asked for' >&2; exit 1; }
+awk -v since="$since" -v until="$until" -v ids="$ids" -v matches="$matches" -v fields="$fields" '
+function only(line,   body, n, parts, i, key, out) {
+  body = substr(line, 3, length(line) - 4)
+  n = split(body, parts, "\",\"")
+  out = ""
+  for (i = 1; i <= n; i++) {
+    key = parts[i]
+    sub(/":".*/, "", key)
+    if (key ~ /^__/ || index(" " fields " ", " " key " ")) out = out (out == "" ? "" : "\",\"") parts[i]
+  }
+  return "{\"" out "\"}"
+}
+{
   if (!match($0, /"__REALTIME_TIMESTAMP":"[0-9]+"/)) next
   at = substr($0, RSTART + 24, RLENGTH - 25) / 1000000
   if (!match($0, /"MESSAGE_ID":"[0-9a-f]+"/)) next
   id = substr($0, RSTART + 14, RLENGTH - 15)
-  if (at >= since && at <= until && index(ids, id)) print
-}' "$here/user.journal"
+  if (at < since || at > until || !index(ids, id)) next
+  n = split(matches, m, " ")
+  for (i = 1; i <= n; i++) {
+    eq = index(m[i], "=")
+    if (!index($0, "\"" substr(m[i], 1, eq - 1) "\":\"" substr(m[i], eq + 1) "\"")) next
+  }
+  print only($0)
+}' "$here/$scope.journal"
 "#;
 
 /// systemctl as it answers this node's user: the unit files it lists, and
@@ -104,7 +130,7 @@ fn me() -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
-/// A line of the user's journal.
+/// A line the user's systemd logged in its journal.
 fn line(cursor: &str, at: u64, id: &str, unit: &str, run: &str, more: Value) -> String {
     let mut e = json!({
         "__CURSOR": cursor,
@@ -113,6 +139,8 @@ fn line(cursor: &str, at: u64, id: &str, unit: &str, run: &str, more: Value) -> 
         "USER_UNIT": unit,
         "USER_INVOCATION_ID": run,
         "MESSAGE": format!("{unit}: said {cursor}"),
+        "_SYSTEMD_USER_UNIT": "init.scope",
+        "_COMM": "systemd",
     });
     e.as_object_mut()
         .unwrap()
@@ -290,18 +318,41 @@ fn machine(dir: &Path) -> Machine {
             "f",
             json!({"N_RESTARTS": "4", "MESSAGE": secret}),
         ),
+        // A program of the user's that logs a line as if systemd did:
+        // not systemd's, never read.
+        line(
+            "c9",
+            now - 5 * HOUR,
+            FAILED,
+            "web.service",
+            "x",
+            json!({"UNIT_RESULT": "exit-code", "_SYSTEMD_USER_UNIT": "forger.service"}),
+        ),
+        // A heavy job's scope, which Host's records tell.
+        line(
+            "c10",
+            now - 7 * HOUR,
+            FAILED,
+            "heavy-abc.scope",
+            "h",
+            json!({"UNIT_RESULT": "oom-kill"}),
+        ),
     ];
     m.write("user.journal", journal.join("\n") + "\n");
     m.boots(40 * DAY);
 
     // boot.toml's history: made with web.service, then a private desk
-    // added and a unit gone, then a desk renamed.
+    // added and a unit gone, then a desk renamed, quiet.service added
+    // (private by where systemd says it works) and web.service no longer
+    // started at boot.
     let user = me();
     let secs = |ms: u64| ms / 1000;
     let hidden_source = format!("{}/desk@.service", m.hideaway.display());
     let log = format!(
-        "\u{1e}c3333333 {t3}\n\ndiff --git a/boot.toml b/boot.toml\n@@ -1,4 +1,4 @@\n [{user}]\n \
-         \"web.service\" = {{ source = \"units/web.service\", boot = true }}\n\
+        "\u{1e}c3333333 {t3}\n\ndiff --git a/boot.toml b/boot.toml\n@@ -1,4 +1,5 @@\n [{user}]\n\
+         -\"web.service\" = {{ source = \"units/web.service\", boot = true }}\n\
+         +\"web.service\" = {{ source = \"units/web.service\", boot = false }}\n\
+         +\"quiet.service\" = {{ source = \"units/quiet.service\" }}\n\
          -\"desk@one.service\" = {{ source = \"/srv/desk/desk@.service\", boot = true }}\n\
          +\"desk@two.service\" = {{ source = \"/srv/desk/desk@.service\", boot = true }}\n \
          \"desk@hideaway.service\" = {{ source = \"{hidden_source}\", boot = true }}\n\
@@ -381,11 +432,24 @@ async fn events_are_read_from_their_sources_once_each_newest_first() {
                 None,
                 "file wsl.conf: differs from wsl/wsl.conf"
             ),
+            // One commit's, by id.
             (
                 K::Changed,
                 S::SetupHistory,
                 Some("desk@two.service"),
                 "one desk renamed two desk"
+            ),
+            (
+                K::Added,
+                S::SetupHistory,
+                Some("quiet.service"),
+                "quiet added to the host's setup"
+            ),
+            (
+                K::Changed,
+                S::SetupHistory,
+                Some("web.service"),
+                "web changed in the host's setup"
             ),
             (
                 K::Restart,
@@ -491,6 +555,7 @@ async fn events_are_read_from_their_sources_once_each_newest_first() {
         "journal:c7",
         "journal:c8",
         "setup:c2222222:user/desk@hideaway.service",
+        "setup:c3333333:user/quiet.service",
     ] {
         let e = listed
             .events
@@ -498,6 +563,7 @@ async fn events_are_read_from_their_sources_once_each_newest_first() {
             .find(|e| e.id == *id)
             .unwrap_or_else(|| panic!("{id}"));
         assert!(e.is_private, "{id}");
+        assert_eq!(e.owner, None, "{id}");
         for words in [&e.text, &e.detail] {
             assert!(
                 !words.contains("cannot open")
@@ -515,8 +581,21 @@ async fn events_are_read_from_their_sources_once_each_newest_first() {
     assert!(!web.is_private);
     assert!(web.detail.contains("units/web.service"), "{}", web.detail);
     assert_eq!(web.owner.as_deref(), Some("host-setup"));
+    let changed = listed
+        .events
+        .iter()
+        .find(|e| e.id == "setup:c3333333:user/web.service")
+        .unwrap();
+    assert!(
+        changed
+            .detail
+            .contains("changed web.service (started at boot to started when asked)"),
+        "{}",
+        changed.detail
+    );
 
-    // The journal is read by message id and time, never whole.
+    // The journal is read by message id, time and systemd's own lines,
+    // never whole.
     let calls = std::fs::read_to_string(m.fakes.join("journalctl.calls")).unwrap();
     for asked in calls.lines().filter(|l| !l.contains("--list-boots")) {
         assert!(
@@ -525,6 +604,21 @@ async fn events_are_read_from_their_sources_once_each_newest_first() {
                 && asked.contains("--since=@"),
             "{asked}"
         );
+    }
+    assert!(
+        calls.contains("user --output=json") && calls.contains("_SYSTEMD_USER_UNIT=init.scope"),
+        "{calls}"
+    );
+    // systemctl is told where the names it is asked whether private
+    // begin.
+    let shown = std::fs::read_to_string(m.fakes.join("systemctl.calls")).unwrap();
+    let asked: Vec<_> = shown
+        .lines()
+        .filter(|l| l.contains("--property=Id,Names,"))
+        .collect();
+    assert!(!asked.is_empty(), "{shown}");
+    for show in asked {
+        assert!(show.contains(" -- "), "{show}");
     }
 
     // What each source reaches: the user's journal from its oldest boot,
@@ -590,7 +684,16 @@ async fn events_are_filtered_by_kind_unit_time_and_limit() {
     let ids: Vec<_> = web.events.iter().map(|e| e.id.as_str()).collect();
     assert_eq!(ids, ["journal:c5", "journal:c1"]);
     let by_name = list(&node, json!({"unit": "web.service"})).await;
-    assert_eq!(by_name.events.len(), 3, "its failures and its setup entry");
+    assert_eq!(
+        by_name.events.len(),
+        4,
+        "its failures and its setup's adding and changing"
+    );
+    let elsewhere = list(&node, json!({"unit": "system/web.service"})).await;
+    assert!(
+        elsewhere.events.is_empty(),
+        "the system's web.service is another unit"
+    );
     let timer = list(&node, json!({"unit": "user/backup.timer"})).await;
     assert_eq!(
         timer.events.len(),
@@ -605,9 +708,24 @@ async fn events_are_filtered_by_kind_unit_time_and_limit() {
     .await;
     let ids: Vec<_> = window.events.iter().map(|e| e.id.as_str()).collect();
     assert_eq!(ids, ["journal:c5", "journal:c1"]);
+    // A run that began before the window is not in it, though its later
+    // lines are: one occurrence, one time, whatever the window.
+    let later = list(
+        &node,
+        json!({"from": m.now - 3 * DAY + 50, "until": m.now - 2 * DAY + 1, "kinds": ["failure", "restart"]}),
+    )
+    .await;
+    let ids: Vec<_> = later.events.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["journal:c5"]);
 
     let cut = list(&node, json!({"limit": 3})).await;
-    assert_eq!((cut.events.len(), cut.left_out), (3, 12));
+    assert_eq!((cut.events.len(), cut.left_out), (3, 14));
+    let too_many = node
+        .call("event_list", json!({"limit": 5001}))
+        .await
+        .unwrap_err();
+    assert_eq!(too_many.code, ahjo_host_contract::BAD_REQUEST);
+    assert!(too_many.message.contains("5000"), "{}", too_many.message);
 
     let refused = node
         .call("event_list", json!({"from": m.now, "until": m.now - 1}))
@@ -645,4 +763,71 @@ async fn without_the_private_list_every_unit_is_told_as_private() {
             "{e:?}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_systems_journal_is_read_by_its_own_fields() {
+    let m = machine(&ahjo_testkit::fresh_dir("host-events-system"));
+    let system = |cursor: &str, at: u64, pid: &str| {
+        json!({
+            "__CURSOR": cursor,
+            "__REALTIME_TIMESTAMP": (at * 1000).to_string(),
+            "MESSAGE_ID": FAILED,
+            "UNIT": "web.service",
+            "INVOCATION_ID": cursor,
+            "UNIT_RESULT": "exit-code",
+            "MESSAGE": "web.service: Failed with result 'exit-code'.",
+            "_PID": pid,
+        })
+        .to_string()
+    };
+    let journal = [
+        system("s1", m.now - 2 * HOUR, "1"),
+        // Any other process's line is not systemd's.
+        system("s2", m.now - HOUR, "4242"),
+    ];
+    m.write("system.journal", journal.join("\n") + "\n");
+    let us = |ms: u64| ms * 1000;
+    m.write(
+        "system.boots",
+        json!([
+            {"index": -1, "boot_id": "bbbbbbbb22", "first_entry": us(m.now - 30 * DAY), "last_entry": us(m.now - 5 * DAY)},
+            {"index": 0, "boot_id": "cccccccc33", "first_entry": us(m.now - 5 * DAY + HOUR), "last_entry": us(m.now)},
+        ])
+        .to_string(),
+    );
+    let node = start(&m).await;
+    let listed = list(&node, json!({"unit": "system/web.service"})).await;
+    let seen: Vec<_> = listed
+        .events
+        .iter()
+        .map(|e| (e.id.as_str(), e.text.as_str(), e.manager.clone()))
+        .collect();
+    assert_eq!(
+        seen,
+        [(
+            "journal:s1",
+            "web failed: exit-code",
+            Some(ahjo_host_contract::ProcessManager::System)
+        )]
+    );
+    assert!(
+        listed.events[0].detail.contains("of the system's systemd"),
+        "{}",
+        listed.events[0].detail
+    );
+    let calls = std::fs::read_to_string(m.fakes.join("journalctl.calls")).unwrap();
+    assert!(
+        calls.contains("--system") && calls.contains("_PID=1"),
+        "{calls}"
+    );
+    // Both journals are read: they hold all from the later of their
+    // starts, the system's 30 days back.
+    let journal = listed
+        .sources
+        .iter()
+        .find(|s| s.source == MachineEventSource::SystemdJournal)
+        .unwrap();
+    assert_eq!(journal.not_read, None);
+    assert_eq!(journal.holds_from, Some(m.now - 30 * DAY));
 }

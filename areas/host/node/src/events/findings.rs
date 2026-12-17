@@ -35,6 +35,7 @@ fn finding(
         at,
         kind: MachineEventKind::Software,
         unit: None,
+        manager: None,
         process: None,
         owner: None,
         text: one_line(text, 80),

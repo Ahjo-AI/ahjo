@@ -71,7 +71,10 @@ The deployment provides:
   `private`) the log of a unit it recognises as a private workspace's on
   Context Citadel's list: by its name, or by a path in its unit file,
   folders, environment files or commands. While the list cannot be read
-  it refuses every unit's log.
+  it refuses every unit's log. `event_list` tells such a unit's events,
+  and a private workspace's heavy or GPU job's, by name and state only,
+  never with a line it logged, a command or a path, and while the list
+  cannot be read it tells every unit and job that way.
 - **Confirmation is the client's.** Each command declares its effect, and its
   MCP tool carries it; a command marked as a read must only read
   (`bin/ahjo/tests/effects.txt` is the reviewed list). A client may ask

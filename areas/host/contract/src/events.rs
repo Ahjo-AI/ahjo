@@ -20,7 +20,8 @@ pub const EVENTS_MOST: usize = 5000;
 
 /// List what happened on this machine, newest first: units that failed or
 /// that systemd restarted on its own (from the systemd journal), units the
-/// host's setup added, removed or renamed (from `boot.toml`'s history),
+/// host's setup added, removed, renamed or changed (from `boot.toml`'s
+/// history),
 /// the machine's boots (the journal's list of boots), heavy and GPU jobs
 /// that failed or were stopped for memory (Host's records), and software
 /// findings (the boot check, and the software reading when one was taken).
@@ -41,11 +42,11 @@ pub struct EventList {
     /// Only these kinds. Defaults to every kind.
     pub kinds: Option<Vec<MachineEventKind>>,
     /// Only one unit's events: its process id from `process list`
-    /// (`user/gallery.service`; a timer's also gives its service's) or its
-    /// unit's name (`gallery.service`).
+    /// (`user/gallery.service`, only that systemd's; a timer's also gives
+    /// its service's) or its unit's name (`gallery.service`, any systemd's).
     pub unit: Option<String>,
-    /// How many events to give, newest first. Defaults to 200, at most
-    /// 5000.
+    /// How many events to give, newest first. Defaults to 200; more than
+    /// 5000 is refused.
     pub limit: Option<usize>,
 }
 
@@ -80,6 +81,9 @@ pub struct MachineEvent {
     /// The unit it is about: `gallery.service`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
+    /// Whose systemd the unit is, where that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager: Option<crate::ProcessManager>,
     /// The process id the unit shows as in `process list`, when it is one
     /// now: a timer's for its service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,7 +113,8 @@ pub enum MachineEventKind {
     Added,
     /// The host's setup stopped naming a unit.
     Removed,
-    /// The host's setup renamed a unit: the same file under a new name.
+    /// The host's setup renamed a unit (the same file under a new name),
+    /// or changed its file or whether it starts at boot or is masked.
     Changed,
     /// The machine started.
     Boot,
