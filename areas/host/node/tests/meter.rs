@@ -600,16 +600,27 @@ async fn hours_asleep_are_written_once_and_never_wanted_again() {
     drop(meter);
 
     // The next start: the day files are gone, so anything it worked out
-    // again would come back empty and change the file. It wants nothing.
+    // again would come back empty. It wants only the hours after the last
+    // written: none, or the hours begun since (empty, with no lines).
     std::fs::remove_dir_all(records.join("machine")).unwrap();
     let written = std::fs::read_to_string(records.join("hours.jsonl")).unwrap();
     let again = machine.start();
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let held = again.held();
+    let deadline = tokio::time::Instant::now() + ahjo_testkit::timeout(Duration::from_secs(10));
+    while held.lock().unwrap().working {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the start's fill never ended"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let now_before = now_ms() / HOUR_MS * HOUR_MS;
     drop(again);
     let after = std::fs::read_to_string(records.join("hours.jsonl")).unwrap();
-    let now_before = now_ms() / HOUR_MS * HOUR_MS;
-    if now_before == before {
-        assert_eq!(after, written, "nothing worked out again");
+    let added = after.strip_prefix(&written).expect("nothing written over");
+    for line in added.lines() {
+        let h: HourLoad = serde_json::from_str(line).unwrap();
+        assert!(h.hour >= before && h.minutes == 0, "only hours begun since");
     }
     every_hour_once(&machine.lines::<HourLoad>("hours.jsonl"), first, now_before);
     assert!(kept_out(&machine).is_empty(), "{:?}", kept_out(&machine));

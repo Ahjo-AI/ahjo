@@ -123,18 +123,17 @@ impl Store {
         write_line(&mut self.attribution, line)
     }
 
-    /// Appends an hour after the last, and before it an empty one for
-    /// each hour between, so `hours.jsonl` stays in time order with no
-    /// holes. One at or before the last is kept out (`false`).
+    /// The last hour written at this version.
+    pub fn last_hour(&self) -> Option<u64> {
+        self.last_hour
+    }
+
+    /// Appends an hour after the last; one at or before it is kept out
+    /// (`false`), so `hours.jsonl` stays in time order. The hours between
+    /// are the order's to work out first ([`super::order`]).
     pub fn hour(&mut self, line: &HourLoad) -> io::Result<bool> {
-        if let Some(last) = self.last_hour {
-            if line.hour <= last {
-                return Ok(false);
-            }
-            let hour = super::hours::HOUR_MS;
-            for gap in (last + hour..line.hour).step_by(hour as usize) {
-                write_line(&mut self.hours, &super::hours::empty_hour(gap))?;
-            }
+        if self.last_hour.is_some_and(|last| line.hour <= last) {
+            return Ok(false);
         }
         write_line(&mut self.hours, line)?;
         self.last_hour = Some(line.hour);

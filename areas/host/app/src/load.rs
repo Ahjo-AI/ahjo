@@ -25,7 +25,7 @@ use ahjo_app_kit::{
     },
 };
 use ahjo_core::NodeId;
-use ahjo_host_contract::commands::LoadShow;
+use ahjo_host_contract::commands::{LoadShow, LoadShown};
 use ahjo_host_contract::record::{HourLoad, LoadGroup, MinuteLoad};
 use gpui::{AnyElement, App, Context, Div, IntoElement, SharedString, div, prelude::*, px};
 
@@ -250,14 +250,15 @@ impl HostPage {
             let (point_zone, press_zone) = (zone.clone(), zone.clone());
             let grid = chart::hour_grid(format!("load-grid-{}", m.key()), rows)
                 .on_point(move |row, col, spot, _, cx| {
-                    let Some(hour) = store::square_hour(now, &point_zone, row, col) else {
+                    let told = store::square_hours(now, &point_zone, row, col);
+                    let Some(&hour) = told.first() else {
                         return;
                     };
                     let (node, press) = (point_node.clone(), point_page.clone());
                     let _ = point_page.update(cx, |p, cx| {
                         let view = popup::drawn(
                             &cx.entity(),
-                            move |page, _, cx| page.hour_card(&node, hour, cx),
+                            move |page, _, cx| page.hour_card(&node, &told, cx),
                             cx,
                         );
                         let node = point_node.clone();
@@ -344,16 +345,26 @@ impl HostPage {
     }
 
     /// An hour's card: its peaks, its problems and restarts, and who used
-    /// the most.
-    fn hour_card(&mut self, node: &str, hour: u64, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// the most. The hour the clocks tell twice has both, one after the
+    /// other.
+    fn hour_card(
+        &mut self,
+        node: &str,
+        told: &[u64],
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let t = theme(cx).clone();
         let shown = self.load.nodes.get(node)?.shown.as_ref()?;
-        let label = format!(
+        let first = *told.first()?;
+        let mut label = format!(
             "{} · {}–{}",
-            store::day_label(hour, &zone()),
-            hhmm(hour),
-            hhmm(hour + HOUR)
+            store::day_label(first, &zone()),
+            hhmm(first),
+            hhmm(first + HOUR)
         );
+        if told.len() > 1 {
+            label.push_str(" · told twice, as the clocks went back");
+        }
         let mut card = div()
             .w(px(HOUR_W))
             .p(px(size::PAD / 2.))
@@ -367,63 +378,22 @@ impl HostPage {
                     .text_color(t.text)
                     .child(label),
             );
-        let restarts: Vec<String> = shown
-            .restarts
-            .iter()
-            .filter(|r| store::hour_of(**r) == hour)
-            .map(|r| format!("The machine started at {}", hhmm(*r)))
-            .collect();
-        let h = shown.hours.iter().find(|h| h.hour == hour && h.minutes > 0);
-        let Some(h) = h else {
-            let words = if hour > now_ms() {
-                "Still to come"
-            } else {
-                "The machine was off, or nothing was recorded"
-            };
-            return Some(
-                card.child(kit::note(&t, words, None))
-                    .children(restarts.into_iter().map(|r| kit::note(&t, r, None)))
-                    .into_any_element(),
-            );
-        };
-        let line = |name: &str, value: String| {
-            div()
-                .flex()
-                .text_size(px(size::NOTE))
-                .child(div().flex_1().text_color(t.text2).child(name.to_string()))
-                .child(div().text_color(t.text).child(value))
-        };
-        let of = |used: Option<u64>, total: Option<u64>| match (used, total) {
-            (Some(u), Some(t)) => format!("{} of {}", store::gb_fine(u), store::gb(t)),
-            (Some(u), None) => store::gb_fine(u),
-            _ => "not measured".into(),
-        };
-        let p = |v: Option<f32>| v.map_or("not measured".into(), pct);
-        card = card
-            .child(line("Processor peak", p(h.processor_peak)))
-            .child(line("Linux memory peak", of(h.linux_peak, h.linux_total)))
-            .child(line(
-                "Windows memory peak",
-                of(h.windows_peak, h.windows_total),
-            ))
-            .child(line("Graphics card busy", p(h.graphics_peak)))
-            .child(line("Waiting for memory or disk", p(h.waiting_peak)));
-        if h.oom_kills > 0 {
-            let n = h.oom_kills;
-            let words = if n == 1 {
-                "1 process killed for want of memory".to_string()
-            } else {
-                format!("{n} processes killed for want of memory")
-            };
-            card = card.child(kit::note(&t, words, Some(t.error)));
+        for (i, hour) in told.iter().enumerate() {
+            if told.len() > 1 {
+                let which = if i == 0 { "The first" } else { "The second" };
+                card = card.child(kit::label(&t, which));
+            }
+            card = card.children(hour_figures(&t, shown, *hour));
         }
-        card = card.children(restarts.into_iter().map(|r| kit::note(&t, r, None)));
-        card = card.child(top_users(&t, h)).child(kit::note(
-            &t,
-            "Press the square for the hour minute by minute",
-            Some(t.dim),
-        ));
-        Some(card.into_any_element())
+        let press = if told.len() > 1 {
+            "Press the square for the first of the two minute by minute"
+        } else {
+            "Press the square for the hour minute by minute"
+        };
+        Some(
+            card.child(kit::note(&t, press, Some(t.dim)))
+                .into_any_element(),
+        )
     }
 
     /// The hour opened minute by minute.
@@ -507,6 +477,57 @@ impl HostPage {
 }
 
 /// The hour's top users of the processor, with their memory.
+/// One hour's figures for its card: its peaks, its problems and
+/// restarts, and who used the most; or that nothing was recorded.
+fn hour_figures(t: &Theme, shown: &LoadShown, hour: u64) -> Vec<Div> {
+    let restarts: Vec<Div> = shown
+        .restarts
+        .iter()
+        .filter(|r| store::hour_of(**r) == hour)
+        .map(|r| kit::note(t, format!("The machine started at {}", hhmm(*r)), None))
+        .collect();
+    let Some(h) = shown.hours.iter().find(|h| h.hour == hour && h.minutes > 0) else {
+        let words = if hour > now_ms() {
+            "Still to come"
+        } else {
+            "The machine was off, or nothing was recorded"
+        };
+        let mut out = vec![kit::note(t, words, None)];
+        out.extend(restarts);
+        return out;
+    };
+    let line = |name: &str, value: String| {
+        div()
+            .flex()
+            .text_size(px(size::NOTE))
+            .child(div().flex_1().text_color(t.text2).child(name.to_string()))
+            .child(div().text_color(t.text).child(value))
+    };
+    let of = |used: Option<u64>, total: Option<u64>| match (used, total) {
+        (Some(u), Some(t)) => format!("{} of {}", store::gb_fine(u), store::gb(t)),
+        (Some(u), None) => store::gb_fine(u),
+        _ => "not measured".into(),
+    };
+    let p = |v: Option<f32>| v.map_or("not measured".into(), pct);
+    let mut out = vec![
+        line("Processor peak", p(h.processor_peak)),
+        line("Linux memory peak", of(h.linux_peak, h.linux_total)),
+        line("Windows memory peak", of(h.windows_peak, h.windows_total)),
+        line("Graphics card busy", p(h.graphics_peak)),
+        line("Waiting for memory or disk", p(h.waiting_peak)),
+    ];
+    if h.oom_kills > 0 {
+        let words = match h.oom_kills {
+            1 => "1 process killed for want of memory".to_string(),
+            n => format!("{n} processes killed for want of memory"),
+        };
+        out.push(kit::note(t, words, Some(t.error)));
+    }
+    out.extend(restarts);
+    out.push(top_users(t, h));
+    out
+}
+
 fn top_users(t: &Theme, h: &HourLoad) -> Div {
     let mut uses: Vec<_> = h
         .uses

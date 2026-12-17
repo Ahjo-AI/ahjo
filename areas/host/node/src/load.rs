@@ -72,7 +72,7 @@ impl Load {
         let hours_held = self
             .held
             .as_ref()
-            .and_then(|h| h.lock().ok().and_then(|h| h.clone()));
+            .and_then(|h| h.lock().ok().and_then(|h| h.why.clone()));
         let by_minute = args.hour;
         let private = self.private.clone();
         let heavy_unnamed = hours::Privacy::read(&private).unread().map(|why| {

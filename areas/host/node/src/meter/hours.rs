@@ -879,6 +879,8 @@ pub fn missing(dir: &Path, private: &PrivateList, before: u64) -> io::Result<Vec
             None => return Ok(vec![]),
         },
     };
+    // Longer than this, the clock jumped: the gap stays.
+    let from = from.max(before.saturating_sub(super::order::MOST_GAP));
     if from >= before {
         return Ok(vec![]);
     }

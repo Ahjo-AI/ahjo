@@ -140,8 +140,17 @@ pub struct Meter {
 /// The hour so far, as the meter has summed it.
 pub type Hour = Arc<Mutex<Option<HourLoad>>>;
 
-/// Why ended hours are held back from `hours.jsonl`, while they are.
-pub type Held = Arc<Mutex<Option<String>>>;
+/// Whether the meter is working hours out from the day files, and why
+/// ended hours are held back from `hours.jsonl`, while they are.
+pub type Held = Arc<Mutex<Holding>>;
+
+#[derive(Clone, Debug, Default)]
+pub struct Holding {
+    /// Hours are being worked out: what a start fills in, or a gap.
+    pub working: bool,
+    /// Why ended hours wait: an earlier one could not be worked out.
+    pub why: Option<String>,
+}
 
 impl Meter {
     /// Starts measuring into `settings.records`. A failure it cannot get
@@ -149,7 +158,10 @@ impl Meter {
     pub fn start(settings: Settings, events: Arc<Log>) -> Meter {
         let (readings, received) = mpsc::channel(4);
         let hour = Hour::default();
-        let held = Held::default();
+        let held = Arc::new(Mutex::new(Holding {
+            working: true,
+            why: None,
+        }));
         let shared = (hour.clone(), held.clone());
         let task = tokio::spawn(async move {
             if let Err(why) = run(settings, &events, received, shared).await {
@@ -164,7 +176,7 @@ impl Meter {
         }
     }
 
-    /// Why ended hours are held back, while they are.
+    /// Whether hours are being worked out, and why any are held back.
     pub fn held(&self) -> Held {
         self.held.clone()
     }
@@ -519,7 +531,26 @@ impl State {
 
     /// Writes the hours the order has ready, and says why any are held.
     fn keep_hours(&mut self) -> Result<(), String> {
-        for hour in self.order.ready() {
+        let ready = self.order.ready(self.store.last_hour());
+        if let Some((last, next)) = ready.jumped {
+            let at = |t: u64| {
+                jiff::Timestamp::from_millisecond(t as i64).map_or(t.to_string(), |t| t.to_string())
+            };
+            self.events.record(
+                "host",
+                true,
+                format!(
+                    "Host's meter has no hours from {} to {}, longer than it fills in: \
+                     the clock jumped or the machine was off; the gap stays",
+                    at(last + hours::HOUR_MS),
+                    at(next)
+                ),
+            );
+        }
+        if let Some(ask) = ready.ask {
+            self.ask(ask);
+        }
+        for hour in ready.write {
             if !self.store.hour(&hour).map_err(written)? {
                 self.events.record(
                     "host",
@@ -532,7 +563,10 @@ impl State {
             }
         }
         if let Ok(mut held) = self.held.lock() {
-            *held = self.order.held();
+            *held = Holding {
+                working: self.order.working(),
+                why: self.order.held(),
+            };
         }
         Ok(())
     }

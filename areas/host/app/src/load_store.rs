@@ -313,11 +313,19 @@ pub fn squares(shown: &LoadShown, m: Measure, now: u64, zone: &TimeZone) -> Vec<
         .collect()
 }
 
-/// The hour a square stands for: the first, where the clock tells it
-/// twice; `None` for the hour the clocks skip.
+/// The hours a square stands for: one, two where the clock tells it
+/// twice, none for the hour the clocks skip.
+pub fn square_hours(now: u64, zone: &TimeZone, row: usize, col: usize) -> Vec<u64> {
+    days(now, zone)
+        .get(row)
+        .map(|day| std::mem::take(&mut clock_hours(*day, zone)[col]))
+        .unwrap_or_default()
+}
+
+/// The hour a square opens minute by minute: the first, where the clock
+/// tells it twice; `None` for the hour the clocks skip.
 pub fn square_hour(now: u64, zone: &TimeZone, row: usize, col: usize) -> Option<u64> {
-    let day = *days(now, zone).get(row)?;
-    clock_hours(day, zone)[col].first().copied()
+    square_hours(now, zone, row, col).first().copied()
 }
 
 /// The last day by hour: its first hour, and each hour's share of the
@@ -649,6 +657,7 @@ mod tests {
             "the second 03:00 is not hidden"
         );
         assert_eq!(square_hour(now, zone, row, 3), Some(october));
+        assert_eq!(square_hours(now, zone, row, 3), [october, october + HOUR]);
     }
 
     /// An hour recorded takes its level and its marks; one past and not

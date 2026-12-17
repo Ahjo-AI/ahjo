@@ -7,10 +7,31 @@
 //!
 //! [`Order`] only decides; the meter does the asking and the writing. An
 //! answer that failed is asked again, all of it, when the next hour ends.
+//! An hour that follows one not yet written waits while the hours between
+//! are worked out from the day files, empty where nothing was recorded;
+//! only a gap longer than [`MOST_GAP`] (the clock jumped) is left as it
+//! is.
 
 use ahjo_host_contract::record::HourLoad;
 
 use super::hours::HOUR_MS;
+
+/// The longest run of hours worked out to close a gap: longer, the clock
+/// jumped, and the gap stays.
+pub const MOST_GAP: u64 = 31 * 24 * HOUR_MS;
+
+/// What [`Order::ready`] has for the meter.
+#[derive(Debug, Default)]
+pub struct Ready {
+    /// To write, oldest first.
+    pub write: Vec<HourLoad>,
+    /// To work out first: the hours between the last written and the
+    /// next held.
+    pub ask: Option<Ask>,
+    /// A gap left as it is: the last hour written before it, the first
+    /// after.
+    pub jumped: Option<(u64, u64)>,
+}
 
 /// What the meter is to work out from the day files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +52,9 @@ pub struct Order {
     /// Why the last ask failed; the next ended hour asks again.
     failed: Option<String>,
     held: Vec<HourLoad>,
+    /// The first hour of each answer: an answer holds every hour the day
+    /// files can give, so a gap before one is one they would not fill.
+    answered_from: Vec<u64>,
 }
 
 impl Order {
@@ -41,6 +65,7 @@ impl Order {
             out: 1,
             failed: None,
             held: vec![],
+            answered_from: vec![],
         };
         (
             order,
@@ -68,22 +93,55 @@ impl Order {
     pub fn answered(&mut self, answer: Result<Vec<HourLoad>, String>) {
         self.out = self.out.saturating_sub(1);
         match answer {
-            Ok(hours) => self.held.extend(hours),
+            Ok(hours) => {
+                self.answered_from
+                    .extend(hours.iter().map(|h| h.hour).min());
+                self.held.extend(hours);
+            }
             Err(why) => self.failed = Some(why),
         }
     }
 
-    /// The hours to write now, oldest first, each once: none while an ask
-    /// is out or the last one failed.
-    pub fn ready(&mut self) -> Vec<HourLoad> {
+    /// The hours to write now, after `last` (the last written), oldest
+    /// first, each once: none while an ask is out or the last one failed.
+    /// The hours after one missing wait, and the hours between are asked
+    /// for.
+    pub fn ready(&mut self, last: Option<u64>) -> Ready {
+        let mut ready = Ready::default();
         if self.out > 0 || self.failed.is_some() {
-            return vec![];
+            return ready;
         }
         let mut hours = std::mem::take(&mut self.held);
         // Stable: of two for one hour, the first kept is the meter's own.
         hours.sort_by_key(|h| h.hour);
         hours.dedup_by_key(|h| h.hour);
-        hours
+        let mut next = last.map(|l| l + HOUR_MS);
+        let mut hours = hours.into_iter();
+        while let Some(hour) = hours.next() {
+            if let Some(expected) = next
+                && hour.hour > expected
+            {
+                if hour.hour - expected > MOST_GAP || self.answered_from.contains(&hour.hour) {
+                    ready.jumped = Some((expected - HOUR_MS, hour.hour));
+                } else {
+                    let before = hour.hour;
+                    self.held.push(hour);
+                    self.held.extend(hours);
+                    self.out += 1;
+                    ready.ask = Some(Ask::After { before });
+                    return ready;
+                }
+            }
+            next = Some(next.map_or(hour.hour + HOUR_MS, |n| n.max(hour.hour + HOUR_MS)));
+            ready.write.push(hour);
+        }
+        self.answered_from.clear();
+        ready
+    }
+
+    /// Whether hours are being worked out from the day files now.
+    pub fn working(&self) -> bool {
+        self.out > 0
     }
 
     /// Why ended hours are not written yet, while some are held for an
@@ -126,8 +184,10 @@ mod tests {
     /// The meter's part: each ready hour to the store, and whether the
     /// store kept any out.
     fn write(order: &mut Order, store: &mut Store) -> bool {
+        let ready = order.ready(store.last_hour());
+        assert_eq!(ready.ask, None, "no gap here");
         let mut all_in = true;
-        for h in order.ready() {
+        for h in ready.write {
             all_in &= store.hour(&h).unwrap();
         }
         all_in
@@ -243,21 +303,100 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Hours with no lines between two written (the machine asleep) are
-    /// written empty, so the file has no holes and a start does not want
-    /// them again.
+    /// The node restarts two seconds before hour 10 ends: its fill is
+    /// for the hours before 10, and its first line comes after 11:00, so
+    /// nothing of its own ends hour 10. Hour 11 waits while 10 is worked
+    /// out from the day files, its minutes and all.
     #[test]
-    fn a_gap_is_written_as_empty_hours() {
+    fn an_hour_the_meter_never_ended_is_worked_out_before_the_next() {
+        let (dir, mut store) = fresh("order-restart-at-the-hour");
+        let (mut order, ask) = Order::start(11 * H - 2_000);
+        assert_eq!(ask, Ask::After { before: 10 * H });
+        order.answered(Ok(vec![hour(9, 60)]));
+        assert!(write(&mut order, &mut store));
+        assert_eq!(order.ended(hour(11, 60)), None);
+        let ready = order.ready(store.last_hour());
+        assert!(ready.write.is_empty(), "11 waits for 10");
+        assert_eq!(ready.ask, Some(Ask::After { before: 11 * H }));
+        order.answered(Ok(vec![hour(10, 59)]));
+        assert!(write(&mut order, &mut store));
+        assert_eq!(written(&dir), [(9, 60), (10, 59), (11, 60)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Hours with no lines between two (the machine asleep) are worked out
+    /// from the day files, and come back empty: the file has no holes and
+    /// a start does not want them again.
+    #[test]
+    fn a_gap_is_worked_out_as_empty_hours() {
         let (dir, mut store) = fresh("order-gap");
         let (mut order, _) = Order::start(START);
-        order.answered(Ok(vec![]));
+        order.answered(Ok(vec![hour(9, 60)]));
+        assert_eq!(order.ended(hour(10, 45)), Some(Ask::Hour(10 * H)));
+        order.answered(Ok(vec![hour(10, 60)]));
         assert_eq!(order.ended(hour(11, 30)), None);
+        assert!(write(&mut order, &mut store));
         assert_eq!(order.ended(hour(15, 20)), None);
+        let ready = order.ready(store.last_hour());
+        assert_eq!(ready.ask, Some(Ask::After { before: 15 * H }));
+        order.answered(Ok(vec![hour(12, 0), hour(13, 0), hour(14, 0)]));
         assert!(write(&mut order, &mut store));
         assert_eq!(
             written(&dir),
-            [(11, 30), (12, 0), (13, 0), (14, 0), (15, 20)]
+            [
+                (9, 60),
+                (10, 60),
+                (11, 30),
+                (12, 0),
+                (13, 0),
+                (14, 0),
+                (15, 20)
+            ]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A start after more than a month off fills in only the last month:
+    /// the gap before it is said and stays, and is not asked for again.
+    #[test]
+    fn a_start_after_long_off_fills_in_only_the_last_month() {
+        let (dir, mut store) = fresh("order-long-off");
+        let (mut first, _) = Order::start(START);
+        first.answered(Ok(vec![hour(9, 60)]));
+        assert!(write(&mut first, &mut store));
+        let now = 10 * H + 24 * 50 * H;
+        let (mut order, ask) = Order::start(now);
+        assert_eq!(ask, Ask::After { before: now });
+        // What missing() gives: the month before the start.
+        let month: Vec<HourLoad> = (now - MOST_GAP..now)
+            .step_by(H as usize)
+            .map(|t| hour(t / H, 0))
+            .collect();
+        order.answered(Ok(month));
+        let ready = order.ready(store.last_hour());
+        assert_eq!(ready.ask, None, "not asked again");
+        assert_eq!(ready.jumped, Some((9 * H, now - MOST_GAP)));
+        assert_eq!(ready.write.len(), 31 * 24);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A gap longer than a month is a clock that jumped: it is said, and
+    /// not filled with hundreds of empty hours.
+    #[test]
+    fn a_clock_that_jumped_leaves_its_gap() {
+        let (dir, mut store) = fresh("order-jump");
+        let (mut order, _) = Order::start(START);
+        order.answered(Ok(vec![hour(9, 60)]));
+        assert!(write(&mut order, &mut store));
+        let later = 9 + 24 * 40;
+        assert_eq!(order.ended(hour(later, 60)), None);
+        let ready = order.ready(store.last_hour());
+        assert_eq!(ready.ask, None);
+        assert_eq!(ready.jumped, Some((9 * H, later * H)));
+        for h in ready.write {
+            assert!(store.hour(&h).unwrap());
+        }
+        assert_eq!(written(&dir), [(9, 60), (later, 60)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
