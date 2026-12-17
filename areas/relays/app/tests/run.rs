@@ -538,14 +538,14 @@ fn starts_a_run_sees_active_step_answers_gate_and_shows_admission_findings(
         tag,
         action_id: None,
     });
-    until(cx, "needs-you group", |cx| {
-        cx.debug_bounds("needs-you-group").is_some()
+    until(cx, "the Blocked section", |cx| {
+        cx.debug_bounds("relays-section-blocked").is_some()
     });
-    let group = cx.debug_bounds("needs-you-group").unwrap();
+    let group = cx.debug_bounds("relays-section-blocked").unwrap();
     let relay_selector = Box::leak(format!("relay-{}-gated", running.id).into_boxed_str());
     let relay = cx.debug_bounds(relay_selector).unwrap();
-    assert!(group.origin.y < relay.origin.y, "the board under Needs you");
-    // And above the next section, so it is in Needs you, not after it.
+    assert!(group.origin.y < relay.origin.y, "the board under Blocked");
+    // And above the next section, so it is in Blocked, not after it.
     let next = ["running", "recent", "other"]
         .iter()
         .filter_map(|name| {

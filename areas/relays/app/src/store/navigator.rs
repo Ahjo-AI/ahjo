@@ -193,9 +193,9 @@ mod tests {
     }
 
     /// A board with a blocked run and a newer running one waits on the user:
-    /// it is filed under Needs you, with the blocked run first.
+    /// it is filed under Blocked, with the blocked run first.
     #[test]
-    fn a_blocked_run_puts_its_board_under_needs_you_before_a_running_one() {
+    fn a_blocked_run_puts_its_board_under_blocked_before_a_running_one() {
         let mut store = Store::default();
         let runs = [
             run("run_old", "2026-01-01T00:00:00Z", "blocked", false),

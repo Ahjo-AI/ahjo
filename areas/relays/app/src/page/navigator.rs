@@ -177,13 +177,12 @@ impl RelaysPage {
             let section = model::section(group);
             if last != Some(section) {
                 last = Some(section);
-                let name = ["Needs you", "Running", "Recent", "Other"][section];
+                // A relay never waits for a person (VISION.md): the first
+                // section holds runs that stopped and need putting right.
+                let name = ["Blocked", "Running", "Recent", "Other"][section];
                 rows = rows.child(
                     div()
-                        .debug_selector(move || match section {
-                            0 => "needs-you-group".into(),
-                            _ => format!("relays-section-{}", name.to_lowercase()),
-                        })
+                        .debug_selector(move || format!("relays-section-{}", name.to_lowercase()))
                         .child(pane::label(t, name)),
                 );
             }
