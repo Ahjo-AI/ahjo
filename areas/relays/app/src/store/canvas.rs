@@ -67,6 +67,7 @@ pub enum Kind {
     End,
     Limit,
 }
+use ahjo_relays_contract::flow::{columns, dropped_ends};
 
 /// One card on the canvas.
 #[derive(Clone, Debug, PartialEq)]
@@ -218,72 +219,6 @@ pub fn wrapped_lines(text: &str, width: f32) -> usize {
 /// falls back to.
 pub fn arranged(m: &Relay, flow: &Flow) -> Vec<LayoutCard> {
     shaped(m, flow, (f32::MAX, f32::MAX), 0., &|_| 0.)
-}
-
-/// The run-order columns, each top to bottom: Input cards, each numbered
-/// step (siblings stacked), Ends, then the cards wired to nothing yet, so one just
-/// added moves none of the rest.
-fn columns(m: &Relay, flow: &Flow) -> Vec<Vec<String>> {
-    let wired = |id: &str| {
-        m.wires
-            .iter()
-            .any(|c| port_of(&c.from).0 == id || port_of(&c.to).0 == id)
-    };
-    let mut loose = vec![];
-    let mut columns: Vec<Vec<String>> = vec![m.input_cards.iter().map(|c| c.id.clone()).collect()];
-    let mut by_number: Vec<(usize, String)> = flow
-        .numbers
-        .iter()
-        .map(|(id, n)| (*n, id.clone()))
-        .collect();
-    by_number.sort();
-    let dropped = dropped_ends(m);
-    for (n, id) in by_number {
-        if !wired(&id) && !m.ends.iter().any(|e| e.id == id) {
-            loose.push(id);
-            continue;
-        }
-        while columns.len() <= n {
-            columns.push(vec![]);
-        }
-        columns[n].push(id.clone());
-        for (end, gate) in &dropped {
-            if *gate == id {
-                columns[n].push(end.clone());
-            }
-        }
-    }
-    columns.push(
-        m.ends
-            .iter()
-            .filter(|e| !dropped.contains_key(&e.id))
-            .map(|e| e.id.clone())
-            .collect(),
-    );
-    columns.push(loose);
-    columns.retain(|c| !c.is_empty());
-    columns
-}
-
-/// The ends only a gate's fail reaches, each with its gate: they stand
-/// under the gate, so the fail drops straight into them.
-fn dropped_ends(m: &Relay) -> HashMap<String, String> {
-    m.ends
-        .iter()
-        .filter_map(|e| {
-            let into: Vec<_> = m
-                .wires
-                .iter()
-                .filter(|c| port_of(&c.to).0 == e.id)
-                .collect();
-            match into.as_slice() {
-                [c] if port_of(&c.from).1 == "fail" => {
-                    Some((e.id.clone(), port_of(&c.from).0.to_owned()))
-                }
-                _ => None,
-            }
-        })
-        .collect()
 }
 
 /// A column's cards with where each sits in it (across, down), then its
@@ -627,15 +562,59 @@ pub fn board_under(
             })
         })
         .collect();
-    let card = |id: &str| cards.iter().find(|c| c.id == id);
-    let number = |id: &str| flow.numbers.get(id).copied();
+    let wires = routes(
+        &cards,
+        m.wires.iter().filter_map(|c| {
+            let (from_card, from_port) = port_of(&c.from);
+            let (to_card, to_port) = port_of(&c.to);
+            let from = cards.iter().position(|v| v.id == from_card)?;
+            let to = cards.iter().position(|v| v.id == to_card)?;
+            Some(Route {
+                id: &c.id,
+                from,
+                to,
+                from_port,
+                to_port,
+                back: flow.is_back(from_card, to_card),
+            })
+        }),
+        m,
+    );
+    // The room under a card was the wires' to pass round, not the card's.
+    let cards = cards
+        .into_iter()
+        .map(|c| Card {
+            h: c.h - under(&c.id),
+            ..c
+        })
+        .collect();
+    Board { cards, wires }
+}
+
+struct Route<'a> {
+    id: &'a str,
+    from: usize,
+    to: usize,
+    from_port: &'a str,
+    to_port: &'a str,
+    back: bool,
+}
+
+/// The same routing for the full board and its text-free listing.
+fn routes<'a>(cards: &[Card], links: impl Iterator<Item = Route<'a>>, m: &Relay) -> Vec<Wire> {
     let mut wires = vec![];
     let mut loops = vec![];
     let mut under_row = vec![];
-    for c in &m.wires {
-        let (from_card, from_port) = port_of(&c.from);
-        let (to_card, to_port) = port_of(&c.to);
-        let (Some(a), Some(b)) = (card(from_card), card(to_card)) else {
+    for Route {
+        id,
+        from,
+        to,
+        from_port,
+        to_port,
+        back,
+    } in links
+    {
+        let (Some(a), Some(b)) = (cards.get(from), cards.get(to)) else {
             continue;
         };
         let route = match from_port {
@@ -644,10 +623,6 @@ pub fn board_under(
         };
         let from = port_at(m, a, from_port, true);
         let to = port_at(m, b, to_port, false);
-        // Back is told by the run's order, not by where the cards stand:
-        // a chain wrapped onto a second row still reads forward.
-        let back = matches!((number(from_card), number(to_card)), (Some(a), Some(b)) if b <= a)
-            || (from_card == to_card);
         let others: Vec<&Card> = cards
             .iter()
             .filter(|o| o.id != a.id && o.id != b.id)
@@ -679,25 +654,70 @@ pub fn board_under(
             }
         };
         wires.push(Wire {
-            id: c.id.clone(),
+            id: id.to_owned(),
             points,
             back,
             route,
-            from_card: from_card.to_string(),
-            to_card: to_card.to_string(),
+            from_card: a.id.clone(),
+            to_card: b.id.clone(),
         });
     }
     // A loop that finds no clear way under goes over, as other loops do.
-    loops.extend(route_under(&mut wires, &under_row, &cards));
-    route_loops(&mut wires, &loops, &cards);
-    // The room under a card was the wires' to pass round, not the card's.
-    let cards = cards
-        .into_iter()
-        .map(|c| Card {
-            h: c.h - under(&c.id),
-            ..c
-        })
-        .collect();
+    loops.extend(route_under(&mut wires, &under_row, cards));
+    route_loops(&mut wires, &loops, cards);
+    wires
+}
+
+/// A listing has no words or individual ports. Keep the board's columns,
+/// with a single socket per side and the gate's fail at its foot.
+pub fn miniature(shape: &ahjo_relays_contract::flow::BoardShape) -> Board {
+    let mut cards = Vec::new();
+    let mut x = 0.;
+    for column in &shape.columns {
+        let mut width = 0f32;
+        for (row, &card) in column.iter().enumerate() {
+            use ahjo_relays_contract::flow::CardKind;
+            let kind = match card {
+                CardKind::Step => Kind::Step,
+                CardKind::Gate => Kind::Gate,
+                CardKind::Input => Kind::Input,
+                CardKind::End => Kind::End,
+            };
+            let (w, h) = match kind {
+                Kind::Gate => {
+                    let f = gate_frame("");
+                    (f.w, f.h)
+                }
+                Kind::Step => (STEP_W, STEP_H),
+                Kind::Input => (START, START),
+                Kind::End | Kind::Limit => (END_W, END_H),
+            };
+            width = width.max(w);
+            let centre =
+                (row as f32 - (column.len() as f32 - 1.) / 2.) * (gate_frame("").h + GAP_Y);
+            cards.push(Card {
+                id: cards.len().to_string(),
+                kind,
+                x,
+                y: centre - h / 2.,
+                w,
+                h,
+            });
+        }
+        x += width + GAP_X;
+    }
+    let wires = routes(
+        &cards,
+        shape.wires.iter().map(|w| Route {
+            id: "",
+            from: w.from,
+            to: w.to,
+            from_port: if w.fail { "fail" } else { "pass" },
+            to_port: "in",
+            back: w.back,
+        }),
+        &Relay::default(),
+    );
     Board { cards, wires }
 }
 
@@ -1236,6 +1256,34 @@ mod tests {
     use super::*;
     use crate::store::flow_tests::delivery;
     use ahjo_relays_contract::flow::build;
+
+    #[test]
+    fn miniature_routes_the_same_wires_as_the_full_board() {
+        use ahjo_relays_contract::flow::shape;
+        let m = delivery();
+        let full = board(&m, &build(&m), &[], false);
+        let small = miniature(&shape(&m).unwrap());
+        for kind in [Kind::Input, Kind::Step, Kind::Gate, Kind::Limit, Kind::End] {
+            let count = |b: &Board| b.cards.iter().filter(|c| c.kind == kind).count();
+            assert_eq!(count(&small), count(&full));
+        }
+        assert!(full.wires.iter().any(|w| w.back));
+        let edges = |b: &Board| {
+            b.wires
+                .iter()
+                .map(|w| {
+                    let kind = |id: &str| b.cards.iter().find(|c| c.id == id).unwrap().kind;
+                    (
+                        kind(&w.from_card),
+                        kind(&w.to_card),
+                        w.back,
+                        w.route == "fail",
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(edges(&small), edges(&full));
+    }
 
     #[test]
     fn an_unarranged_relay_reads_left_to_right_in_run_order() {

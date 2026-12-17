@@ -48,6 +48,7 @@ pub(super) struct RunUi {
     pub(super) graph: bool,
     /// Every file the run left in its folder shows, not the first few.
     pub(super) all_written: bool,
+    pub(super) expanded_inputs: std::collections::BTreeSet<usize>,
     /// The problem (by its event's seq) whose reason shows every path it names.
     pub(super) whole_reason: Option<u64>,
     pub(super) reasons: BTreeMap<String, Entity<TextField>>,
@@ -99,6 +100,7 @@ impl RunUi {
             ticking: false,
             graph: false,
             all_written: false,
+            expanded_inputs: Default::default(),
             whole_reason: None,
             reasons: BTreeMap::new(),
             error: None,
@@ -140,6 +142,7 @@ impl RelaysPage {
         self.end_start(cx);
         self.end_attempts(cx);
         self.run = RunUi::new(self.host.clone(), cx);
+        self.inspect_when_read = None;
     }
     pub(super) fn reveal_run(&mut self, id: String, part: Option<String>, cx: &mut Context<Self>) {
         self.show_run(id, cx);
@@ -192,6 +195,7 @@ impl RelaysPage {
         self.run.evidence = Default::default();
         self.run.conversations = Default::default();
         self.run.all_written = false;
+        self.run.expanded_inputs.clear();
         self.run.whole_reason = None;
         self.run.gates.clear();
         self.run.reasons.clear();

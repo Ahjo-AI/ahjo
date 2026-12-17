@@ -780,6 +780,12 @@ impl Theme {
         alpha(self.accent, 0.07)
     }
 
+    /// What waits on the user, tinted as faintly as [`Self::accent_soft`]:
+    /// the ground of a card that asks.
+    pub fn needs_soft(&self) -> Hsla {
+        alpha(self.needs, 0.07)
+    }
+
     /// The faint rule between a table's rows.
     pub fn rule(&self) -> Hsla {
         alpha(self.divider, 0.5)

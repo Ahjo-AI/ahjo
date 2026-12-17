@@ -84,6 +84,7 @@ impl Store {
             .into_iter()
             .map(|slug| match self.read_relay(&slug) {
                 Ok(relay) => RelayListing {
+                    shape: ahjo_relay_model::flow::shape(&relay),
                     steps: relay.steps.len(),
                     id: relay.id,
                     title: relay.title,
@@ -96,6 +97,7 @@ impl Store {
                     id: String::new(),
                     title: String::new(),
                     rev: None,
+                    shape: None,
                     steps: 0,
                     broken: Some(if err.code == "broken_link" {
                         err.message

@@ -127,6 +127,12 @@ pub struct RelayListing {
     /// no work in it yet.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub steps: usize,
+    /// The board's small shape for lists: its cards' kinds in run-order
+    /// columns and the wires between them, worked out from the relay and
+    /// never stored. No names, text or hand-placed positions. None for an
+    /// empty board or one whose wires name missing cards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<crate::flow::BoardShape>,
     /// Why the file cannot be read, such as a symlink whose target moved;
     /// the other fields are then empty but the slug.
     #[serde(skip_serializing_if = "Option::is_none")]

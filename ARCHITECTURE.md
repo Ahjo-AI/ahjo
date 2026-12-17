@@ -243,6 +243,7 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | List cursor | the keyboard cursor of a list or a grid | `widgets::cursor::step`, `cursor::Step`, `cursor::page_rows`, `cursor::page_in`, `cursor::grid` |
 | Pick list | a list whose rows are taken by a click or Enter | `widgets::pick::Highlight`, `pick::Rows`, `pick::Pick`, `pane::pick_row` |
 | Calendar | timed things on a week of days and hours | `widgets::calendar::Calendar`, `calendar::Frame`, `calendar::Item`, `calendar::Moving`, `calendar::Dropped`, `calendar::OnSlot`, `calendar::OnMenu` |
+| Tiles | things of one kind shown side by side or one under another, such as runs; the one that waits on the user edged | `pane::tile`, `pane::grid` |
 | Page skeleton | a list beside the thing, with heads, rows, tables, empty states and Send | `pane::page`, `list`, `detail`, `row`, `table`, `empty`, `send` |
 | Text field | any typed text, one line or a wrapping note, with undo and an edit menu | `widgets::field::TextField`, `widgets::undo`, `frame::of` |
 | Code | a file's text: line numbers, syntax colours, find, edits | `widgets::code::Code` |

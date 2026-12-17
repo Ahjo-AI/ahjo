@@ -17,6 +17,7 @@ mod run_card;
 mod run_conversation;
 mod run_panel;
 mod run_step;
+mod run_summary;
 mod run_timeline;
 mod run_view;
 mod staffing;
@@ -148,6 +149,9 @@ pub struct RelaysPage {
     wanted: Option<Wanted>,
     /// A run output on its way into the start form of the relay opening.
     carry: Option<(String, String)>,
+    /// A step to inspect in the run shown once its board is read: an attempt
+    /// link pressed on a board not yet open.
+    pub(super) inspect_when_read: Option<String>,
     reveal_card: Option<String>,
     /// A step or End being added: once it exists, wire it from this port
     /// (if any); a step then opens in the editor.
@@ -292,6 +296,7 @@ impl RelaysPage {
             comment_saving: false,
             wanted: None,
             carry: None,
+            inspect_when_read: None,
             reveal_card: None,
             flow_focus: None,
             flow_scroll: Default::default(),
@@ -617,24 +622,31 @@ impl RelaysPage {
             cx.notify();
         }
     }
-    fn open(&mut self, node: String, slug: String, cx: &mut Context<Self>) {
-        if self.unsaved(cx).is_some() && !self.start_uncertain(cx) {
-            self.state.error =
-                Some("Save or discard the current draft before opening another relay.".into());
-            cx.notify();
-            return;
-        }
+    /// Whether the page may leave what it shows; when not, it says why.
+    fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
         if self.start_uncertain(cx) {
             let words = "The start outcome is unknown. Retry it before leaving.";
             self.run
                 .start
                 .update(cx, |form, cx| form.say(words.into(), cx));
-            cx.notify();
+        } else if self.unsaved(cx).is_some() {
+            self.state.error = Some("Save or discard the current draft before leaving it.".into());
+        } else if self.run.busy {
+            self.state.error =
+                Some("A gate answer is being sent; open it again once it is answered.".into());
+        } else if self.writing || self.editor.as_ref().is_some_and(|e| e.busy) {
+            self.state.error = Some("The relay is being saved; open it again once saved.".into());
+        } else {
+            return true;
+        }
+        cx.notify();
+        false
+    }
+    fn open(&mut self, node: String, slug: String, cx: &mut Context<Self>) {
+        if !self.can_leave(cx) {
             return;
         }
-        if self.writing || self.editor.as_ref().is_some_and(|e| e.busy) {
-            return;
-        }
+        self.navigator.back = None;
         self.reset_run(cx);
         if self.state.selected.as_ref() != Some(&(node.clone(), slug.clone())) {
             self.canvas = canvas::View::default();
@@ -681,6 +693,9 @@ impl RelaysPage {
                     Ok(v) => {
                         page.state.relay_etag = Some(v.etag);
                         page.state.relay = Some(v.relay);
+                        if let Some(step) = page.inspect_when_read.take() {
+                            page.open_run_card(&step, cx);
+                        }
                         if let Some((value, folder)) = page.carry.take() {
                             page.start_with(&value, &folder, cx);
                         }
@@ -2351,11 +2366,11 @@ impl Render for RelaysPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_validation(cx);
         let t = theme(cx).clone();
-        self.choose_first(cx);
+        let listing = self.listing(cx);
         self.lend_card_panel(cx);
         let side = self.host.side_room(cx);
         let room = f32::from(window.viewport_size().width) - side - size::LIST;
-        let list = self.render_navigator(&t, cx);
+        let list = self.render_navigator(&t, &listing, cx);
         let board_was = self.board_shown.take();
         let mut errors = self
             .state
@@ -2375,6 +2390,14 @@ impl Render for RelaysPage {
                     ))
                 }))
         });
+        // A relay that will not read takes the detail's place; with nothing
+        // chosen, a failing feed is said above the overview, which still
+        // shows every other node's runs.
+        let (error, error_above) = if self.state.selected.is_some() {
+            (error, None)
+        } else {
+            (None, error)
+        };
         let detail: Div = if let Some((head, body)) = self.run_detail(&t, cx) {
             match self
                 .run
@@ -2483,18 +2506,22 @@ impl Render for RelaysPage {
                 pane::meta(&t, "Reading the relay…", None),
             )
         } else {
-            let none = !self.state.nodes.is_empty()
+            // A failing feed is said on the overview, not hidden by the landing.
+            let none = error_above.is_none()
+                && !self.state.nodes.is_empty()
                 && self.state.nodes.values().all(|feed| {
                     feed.relays.as_ref().is_some_and(Vec::is_empty) && feed.runs.is_empty()
                 });
-            pane::detail(
-                &t,
-                "relays-detail",
-                pane::head(&t),
-                if none {
+            if none {
+                let words =
+                    "No relays yet. A relay is steps that agents carry out, one after another.";
+                pane::detail(
+                    &t,
+                    "relays-detail",
+                    pane::head(&t),
                     pane::vacant(
                         &t,
-                        "No relays yet. A relay is steps that agents carry out, one after another.",
+                        words,
                         Some(
                             kit::button(&t, "landing-new-relay", "New relay", Kind::Primary)
                                 .on_popup_click(popup::to_page(
@@ -2504,16 +2531,11 @@ impl Render for RelaysPage {
                                 .into_any_element(),
                         ),
                     )
-                    .debug_selector(|| "relays-landing".into())
-                } else {
-                    pane::vacant(
-                        &t,
-                        "Choose a relay to change it, or a run to follow it.",
-                        None,
-                    )
-                    .debug_selector(|| "relays-landing".into())
-                },
-            )
+                    .debug_selector(|| "relays-landing".into()),
+                )
+            } else {
+                self.overview(&t, &listing, room, error_above, cx)
+            }
         };
         // A drag held on a board that is no longer drawn, or swapped for
         // another, ends without a word: nothing follows it while it is

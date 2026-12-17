@@ -1,157 +1,36 @@
-//! The list: runs that need the user, what is running, what finished
-//! lately, then the relays to set off.
+//! The sidebar and overview read the same groups. Only an explicit choice
+//! or reveal opens a definition or run.
+use super::run_summary::RunSummary;
 use super::*;
 use crate::store::{navigator as model, words};
 use ahjo_app_kit::popup::{self, OpensPopupOnClick};
-use ahjo_app_kit::text::fuzzy;
 use ahjo_app_kit::theme::Theme;
-use ahjo_app_kit::widgets::pane;
 use gpui::SharedString;
 
-/// Finished runs the list keeps; older ones stay under their relay.
-const RECENT: usize = 8;
+const GROUP_MIN: f32 = 340.;
+const RECENT: usize = 6;
+/// Boards side by side on the overview, at most.
+const GROUP_MOST: usize = 4;
 
 pub(super) struct Navigator {
     filter: Entity<TextField>,
+    pub(super) back: Option<ReturnToRun>,
+}
+pub(super) struct ReturnToRun {
+    run: String,
+    step: Option<String>,
+    reveal: Option<String>,
+    graph: bool,
 }
 impl Navigator {
     pub(super) fn new(cx: &mut Context<RelaysPage>) -> Self {
         let filter = cx.new(|cx| TextField::new(cx, "Filter"));
         cx.observe(&filter, |_, _, cx| cx.notify()).detach();
-        Self { filter }
-    }
-}
-
-/// What the list shows, in its order: each run under the group it stands
-/// in, then the relays.
-pub(super) struct Listing {
-    pub needs: Vec<(model::Row, String)>,
-    pub running: Vec<(model::Row, String)>,
-    pub finished: Vec<(model::Row, String)>,
-    pub relays: Vec<model::Group>,
-}
-
-impl Listing {
-    pub(super) fn new(store: &crate::store::Store, query: &str) -> Self {
-        let groups = model::groups(store);
-        let mut needs = Vec::new();
-        let mut running = Vec::new();
-        let mut finished = Vec::new();
-        for group in &groups {
-            let title_hit = fuzzy::matches(query, &[&group.title, &group.slug]).is_some();
-            for row in &group.runs {
-                if !(title_hit || model::matches(query, row)) {
-                    continue;
-                }
-                let entry = (row.clone(), group.title.clone());
-                if words::needs_you(&row.run) {
-                    needs.push(entry);
-                } else if !row.run.r#final {
-                    running.push(entry);
-                } else {
-                    finished.push(entry);
-                }
-            }
-        }
-        let newest = |a: &(model::Row, String), b: &(model::Row, String)| {
-            words::parse_time(&b.0.run.updated_at).cmp(&words::parse_time(&a.0.run.updated_at))
-        };
-        needs.sort_by(newest);
-        running.sort_by(newest);
-        finished.sort_by(newest);
-        if query.is_empty() {
-            finished.truncate(RECENT);
-        }
-        // Best first while something is typed, else by title.
-        let relays = fuzzy::filter(query, &groups, |g| vec![g.title.clone(), g.slug.clone()])
-            .into_iter()
-            .map(|found| groups[found.index].clone())
-            .collect();
-        Self {
-            needs,
-            running,
-            finished,
-            relays,
-        }
-    }
-
-    /// The first thing in the list, which the page shows when nothing is
-    /// chosen: `(node, slug, run)`.
-    pub(super) fn first(&self) -> Option<(String, String, Option<String>)> {
-        self.needs
-            .iter()
-            .chain(&self.running)
-            .chain(&self.finished)
-            .map(|(row, _)| {
-                (
-                    row.node.clone(),
-                    row.run.relay_slug.clone(),
-                    Some(row.run.run_id.clone()),
-                )
-            })
-            .next()
-            .or_else(|| {
-                self.relays
-                    .first()
-                    .map(|g| (g.node.clone(), g.slug.clone(), None))
-            })
+        Self { filter, back: None }
     }
 }
 
 impl RelaysPage {
-    fn run_row(
-        &self,
-        t: &Theme,
-        row: &model::Row,
-        title: &str,
-        now: time::OffsetDateTime,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        let chosen = self
-            .selected_run()
-            .is_some_and(|run| run.run_id == row.run.run_id)
-            || self.run.selected.as_deref() == Some(row.run.run_id.as_str());
-        let (node, slug, id) = (
-            row.node.clone(),
-            row.run.relay_slug.clone(),
-            row.run.run_id.clone(),
-        );
-        let selector = format!("run-row-{id}");
-        let (meta, colour) = match row.run.status.as_str() {
-            "waiting_user" => ("your answer".to_owned(), Some(t.needs)),
-            "blocked" => ("blocked".to_owned(), Some(t.needs)),
-            "failed" => ("failed".to_owned(), Some(t.error)),
-            "sent_back" => ("sent back".to_owned(), Some(t.text2)),
-            "canceled" => ("stopped".to_owned(), None),
-            _ if !row.run.r#final => (words::run_span(&row.run, now), Some(t.running)),
-            _ => (words::short_time(&row.run.updated_at, now), None),
-        };
-        // What the run was given tells two runs of one relay apart.
-        let given = row.about.trim().to_owned();
-        let name = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(pane::cell(title.to_owned()))
-            .when(!given.is_empty(), |d| {
-                d.child(
-                    pane::cell(given)
-                        .text_size(px(size::SMALL))
-                        .text_color(t.dim)
-                        .font_weight(gpui::FontWeight::NORMAL),
-                )
-            });
-        pane::row(t, SharedString::from(format!("nav-{node}-{id}")), chosen)
-            .debug_selector(move || selector.clone())
-            .py(px(size::ROW_INSET))
-            .child(name)
-            .child(pane::meta(t, meta, colour))
-            .on_click(cx.listener(move |page, _, _, cx| {
-                page.choose_run(node.clone(), slug.clone(), id.clone(), cx)
-            }))
-    }
-
     /// Show a run: open its relay, then the run in it.
     pub(super) fn choose_run(
         &mut self,
@@ -168,47 +47,106 @@ impl RelaysPage {
         }
     }
 
-    /// With nothing chosen, show the first thing in the list, so the page
-    /// answers what is going on without a click.
-    pub(super) fn choose_first(&mut self, cx: &mut Context<Self>) {
-        if self.state.selected.is_some()
-            || self.run.selected.is_some()
-            || self.wanted.is_some()
-            || self.manage_is_open()
-            || self.state.error.is_some()
-        {
-            return;
-        }
-        // Relays and runs arrive apart; choosing before every node's runs
-        // are read would open a relay over its newest run.
-        if self.state.nodes.values().any(|feed| !feed.runs_read) {
-            return;
-        }
-        let query = self.navigator.filter.read(cx).text.trim().to_lowercase();
-        match Listing::new(&self.state, &query).first() {
-            Some((node, slug, Some(run))) => self.choose_run(node, slug, run, cx),
-            Some((node, slug, None)) => self.choose_relay(node, slug, cx),
-            None => {}
+    /// A run's latest step, inspected in the run once its board is read.
+    /// Only the overview offers it, where no board is read yet.
+    pub(super) fn choose_attempt(
+        &mut self,
+        node: String,
+        slug: String,
+        id: String,
+        step: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose_run(node, slug, id.clone(), cx);
+        if self.run.selected.as_ref() == Some(&id) {
+            self.inspect_when_read = Some(step);
         }
     }
 
-    /// Show a relay as it is defined.
     pub(super) fn choose_relay(&mut self, node: String, slug: String, cx: &mut Context<Self>) {
-        let target = Some((node.clone(), slug.clone()));
-        if self.state.selected != target || self.run.selected.is_some() || self.run.starting {
-            if self.state.selected == target && self.run_unsaved(cx).is_none() {
-                self.reset_run(cx);
-                cx.notify();
-            } else {
-                self.open(node, slug, cx);
-            }
+        if self.state.selected.as_ref() != Some(&(node.clone(), slug.clone())) {
+            self.open(node, slug, cx);
+            return;
         }
+        if !self.is_showing_run() || !self.can_leave(cx) {
+            return;
+        }
+        self.navigator.back = self.run.selected.clone().map(|run| ReturnToRun {
+            run,
+            step: self.run.inspect.clone(),
+            reveal: self.run.reveal_step.clone(),
+            graph: self.run.graph,
+        });
+        self.reset_run(cx);
+        self.canvas.invalidate_fit();
+        self.refresh_selected_if_newer(cx);
+        cx.notify();
     }
 
-    pub(super) fn render_navigator(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
-        let query = self.navigator.filter.read(cx).text.trim().to_lowercase();
-        let listing = Listing::new(&self.state, &query);
-        let now = time::OffsetDateTime::now_utc();
+    pub(super) fn return_to_run(
+        &self,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
+        let back = self.navigator.back.as_ref()?;
+        let (node, slug) = self.state.selected.as_ref()?;
+        let group = model::groups(&self.state)
+            .into_iter()
+            .find(|g| &g.node == node && &g.slug == slug)?;
+        let row = group.runs.iter().find(|r| r.run.run_id == back.run)?;
+        Some(
+            pane::act(t, "return-run", format!("Run {}", row.number))
+                .debug_selector(|| "return-run".into())
+                .on_click(cx.listener(|p, _, _, cx| {
+                    if !p.can_leave(cx) {
+                        return;
+                    }
+                    if let Some(back) = p.navigator.back.take() {
+                        p.editor = None;
+                        p.canvas.wire = None;
+                        p.run.graph = back.graph;
+                        p.reveal_run(back.run, back.reveal, cx);
+                        if let Some(step) = back.step {
+                            p.open_run_card(&step, cx);
+                        }
+                    }
+                })),
+        )
+    }
+
+    fn show_overview(&mut self, cx: &mut Context<Self>) {
+        if !self.can_leave(cx) || self.manage_is_open() {
+            return;
+        }
+        self.generation += 1;
+        self.reset_run(cx);
+        self.navigator.back = None;
+        self.state.selected = None;
+        self.state.relay = None;
+        self.state.relay_etag = None;
+        self.state.clear_layout();
+        self.editor = None;
+        self.canvas = canvas::View::default();
+        self.wanted = None;
+        self.state.error = None;
+        self.validation.clear();
+        self.comments = None;
+        cx.notify();
+    }
+
+    pub(super) fn listing(&self, cx: &gpui::App) -> Vec<model::Group> {
+        model::listing(
+            &self.state,
+            &self.navigator.filter.read(cx).text.trim().to_lowercase(),
+        )
+    }
+
+    pub(super) fn render_navigator(
+        &self,
+        t: &Theme,
+        groups: &[model::Group],
+        cx: &mut Context<Self>,
+    ) -> Div {
         let head = pane::list_head(
             t,
             Some(
@@ -227,82 +165,255 @@ impl RelaysPage {
                     |p, spot, window, cx| p.open_relay_create(spot, window, cx),
                 )),
         );
-        let mut rows = div().flex().flex_col();
-        let reading = self.state.nodes.values().all(|feed| feed.relays.is_none());
-        if reading {
-            if self.state.frame_errors().next().is_none() {
-                rows = rows.child(pane::label(t, "Reading relays…"));
+
+        let mut rows = div().flex().flex_col().child(
+            pane::row(t, "relay-overview", self.state.selected.is_none())
+                .debug_selector(|| "relay-overview".into())
+                .child("Recent runs")
+                .on_click(cx.listener(|p, _, _, cx| p.show_overview(cx))),
+        );
+        let mut last = None;
+        for group in groups {
+            let section = model::section(group);
+            if last != Some(section) {
+                last = Some(section);
+                let name = ["Needs you", "Running", "Recent", "Other"][section];
+                rows = rows.child(
+                    div()
+                        .debug_selector(move || match section {
+                            0 => "needs-you-group".into(),
+                            _ => format!("relays-section-{}", name.to_lowercase()),
+                        })
+                        .child(pane::label(t, name)),
+                );
             }
-            return pane::list(t, "relays-list", head, rows)
-                .debug_selector(|| "relays-rail".into());
-        }
-        if !listing.needs.is_empty() {
-            rows =
-                rows.child(pane::label(t, "Needs you").debug_selector(|| "needs-you-group".into()));
-            for (row, title) in &listing.needs {
-                rows = rows.child(self.run_row(t, row, title, now, cx));
-            }
-        }
-        rows = rows.child(pane::label(t, "Running"));
-        if listing.running.is_empty() {
-            rows = rows.child(
-                div()
-                    .debug_selector(|| "nothing-running".into())
-                    .px(px(size::ROW_PAD))
-                    .min_h(px(size::ROW))
-                    .flex()
-                    .items_center()
-                    .text_color(t.dim)
-                    .child("Nothing running"),
-            );
-        }
-        for (row, title) in &listing.running {
-            rows = rows.child(self.run_row(t, row, title, now, cx));
-        }
-        if !listing.finished.is_empty() {
-            rows = rows.child(pane::label(t, "Finished"));
-            for (row, title) in &listing.finished {
-                rows = rows.child(self.run_row(t, row, title, now, cx));
-            }
-        }
-        rows = rows.child(pane::label(t, "Relays"));
-        if listing.relays.is_empty() {
-            rows = rows.child(div().px(px(size::ROW_PAD)).text_color(t.dim).child(
-                if query.is_empty() {
-                    "None yet"
-                } else {
-                    "None match"
-                },
-            ));
-        }
-        for group in &listing.relays {
             let (node, slug) = (group.node.clone(), group.slug.clone());
-            let chosen = self.state.selected.as_ref() == Some(&(node.clone(), slug.clone()))
-                && self.run.selected.is_none()
-                && !self.run.starting;
+            let chosen = self.state.selected.as_ref() == Some(&(node.clone(), slug.clone()));
             let selector = format!("relay-{node}-{slug}");
-            let (meta, colour) = if group.broken.is_some() {
-                ("unreadable", Some(t.error))
-            } else if group.steps == 0 {
-                ("empty", None)
+            let subtitle = if group.broken.is_some() {
+                "Unreadable".into()
+            } else if let Some(r) = group.runs.first() {
+                format!("Run {} · {}", r.number, words::state_word(&r.run.status))
             } else {
-                ("", None)
+                match group.steps {
+                    0 => "Empty".into(),
+                    1 => "1 step".into(),
+                    n => format!("{n} steps"),
+                }
             };
             rows = rows.child(
-                pane::row(
-                    t,
-                    SharedString::from(format!("nav-relay-{node}-{slug}")),
-                    chosen,
-                )
-                .debug_selector(move || selector.clone())
-                .when_some(group.broken.clone(), |d, why| d.tooltip(kit::tip(why)))
-                .child(pane::cell(group.title.clone()))
-                .child(pane::meta(t, meta, colour))
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    page.choose_relay(node.clone(), slug.clone(), cx)
-                })),
+                pane::row(t, SharedString::from(selector.clone()), chosen)
+                    .py(px(size::ROW_INSET))
+                    .debug_selector(move || selector.clone())
+                    .when_some(group.broken.clone(), |d, why| d.tooltip(kit::tip(why)))
+                    .when_some(group.miniature.clone(), |d, board| {
+                        d.child(canvas::miniature(t, board))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                pane::cell(group.title.clone())
+                                    .flex_none()
+                                    .text_color(t.text),
+                            )
+                            .child(pane::meta(
+                                t,
+                                subtitle,
+                                match section {
+                                    0 => Some(t.needs),
+                                    1 => Some(t.running),
+                                    _ => None,
+                                },
+                            )),
+                    )
+                    .on_click(cx.listener(move |p, _, _, cx| {
+                        p.choose_relay(node.clone(), slug.clone(), cx)
+                    })),
             );
         }
+        if groups.is_empty() {
+            let reading = self.state.nodes.values().all(|f| f.relays.is_none());
+            let filtered = !self.navigator.filter.read(cx).text.trim().is_empty();
+            // A feed that fails says so above the page; reading it does not
+            // go on for ever.
+            let empty = if reading && self.state.frame_errors().next().is_some() {
+                None
+            } else if reading {
+                Some(("reading", "Reading relays…"))
+            } else if filtered {
+                Some(("no-match", "No matches"))
+            } else {
+                Some(("none", "No relays yet"))
+            };
+            if let Some((kind, words)) = empty {
+                let selector = format!("relays-list-{kind}");
+                rows = rows.child(
+                    div()
+                        .debug_selector(move || selector)
+                        .child(pane::label(t, words)),
+                );
+            }
+        }
         pane::list(t, "relays-list", head, rows).debug_selector(|| "relays-rail".into())
+    }
+
+    pub(super) fn overview(
+        &self,
+        t: &Theme,
+        groups: &[model::Group],
+        room: f32,
+        error: Option<Div>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut body = div()
+            .debug_selector(|| "relays-landing".into())
+            .flex()
+            .flex_col()
+            .gap(px(size::SECTION_GAP))
+            .children(error);
+        let active: Vec<_> = groups.iter().filter(|g| !g.runs.is_empty()).collect();
+        let filtered = !self.navigator.filter.read(cx).text.trim().is_empty();
+        let now = time::OffsetDateTime::now_utc();
+        let mut columns = Vec::new();
+        for group in &active {
+            let (node, slug) = (group.node.clone(), group.slug.clone());
+            let mut column = div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(size::HEAD_GAP))
+                .child(
+                    pane::row(
+                        t,
+                        SharedString::from(format!("recent-{node}-{slug}")),
+                        false,
+                    )
+                    .mx_0()
+                    .px_0()
+                    .child(
+                        pane::cell(format!("{}  ›", group.title))
+                            .text_color(t.text)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .when_some(group.rev, |d, rev| {
+                        d.child(pane::meta(t, format!("Board v{rev}"), None))
+                    })
+                    .on_click(cx.listener(move |p, _, _, cx| {
+                        p.choose_relay(node.clone(), slug.clone(), cx)
+                    })),
+                );
+            for r in group
+                .runs
+                .iter()
+                .take_while(|r| filtered || !r.run.r#final)
+                .chain(
+                    group
+                        .runs
+                        .iter()
+                        .filter(|r| !filtered && r.run.r#final)
+                        .take(RECENT),
+                )
+            {
+                column = column.child(self.recent_run(t, r, now, cx));
+            }
+            columns.push(column.into_any_element());
+        }
+        body = body.child(pane::grid(
+            room - size::PAD * 2.,
+            GROUP_MIN,
+            GROUP_MOST,
+            columns,
+        ));
+        if active.is_empty() {
+            body = body.child(pane::empty(
+                t,
+                if self.state.nodes.is_empty()
+                    || self
+                        .state
+                        .nodes
+                        .values()
+                        .any(|f| !f.runs_read || f.relays.is_none())
+                {
+                    "Reading runs…"
+                } else if filtered {
+                    "No matching runs"
+                } else if groups.is_empty() {
+                    "No relays yet. Choose New to make a board."
+                } else {
+                    "No runs yet. Open a relay to start one."
+                },
+                None,
+            ));
+        }
+        pane::detail_wide(
+            t,
+            "recent-runs",
+            pane::head(t).child(pane::title(t, "Recent runs")),
+            body,
+        )
+    }
+
+    fn recent_run(
+        &self,
+        t: &Theme,
+        row: &model::Row,
+        now: time::OffsetDateTime,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let run = &row.run;
+        let (node, slug, id) = (row.node.clone(), run.relay_slug.clone(), run.run_id.clone());
+        let selector = format!("run-row-{id}");
+        let told = RunSummary::of(t, run, row.number, None, now);
+        let mut card = pane::tile(t, told.asks);
+        card = card.child(
+            pane::row(
+                t,
+                SharedString::from(format!("overview-{node}-{id}")),
+                false,
+            )
+            .debug_selector(move || selector.clone())
+            .mx_0()
+            .p(px(size::ROW_PAD))
+            .child(told.lines(t))
+            .on_click(cx.listener(move |p, _, _, cx| {
+                p.choose_run(node.clone(), slug.clone(), id.clone(), cx)
+            })),
+        );
+        if let Some(event) = run
+            .events
+            .iter()
+            .rev()
+            .find(|e| {
+                matches!(e.kind.as_str(), "card_started" | "seat_dispatch")
+                    && e.attempt > 0
+                    && !e.card_id.is_empty()
+            })
+            // Where it helps: a run still going, or a step tried again. A
+            // finished run on its first attempts has nothing more to show.
+            .filter(|e| !run.r#final || e.attempt > 1)
+        {
+            let (node, slug, id) = (row.node.clone(), run.relay_slug.clone(), run.run_id.clone());
+            let (step, attempt) = (event.card_id.clone(), event.attempt);
+            let key = format!("latest-step-{id}-{attempt}");
+            card = card.child(
+                div().flex().child(
+                    pane::act(
+                        t,
+                        SharedString::from(key.clone()),
+                        format!("Latest step · Attempt {attempt} ›"),
+                    )
+                    .debug_selector(move || key.clone())
+                    .tooltip(kit::tip("Inspect the step this run is on"))
+                    .on_click(cx.listener(move |p, _, _, cx| {
+                        p.choose_attempt(node.clone(), slug.clone(), id.clone(), step.clone(), cx)
+                    })),
+                ),
+            );
+        }
+        card
     }
 }

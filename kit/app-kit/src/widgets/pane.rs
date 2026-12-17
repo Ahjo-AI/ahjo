@@ -936,6 +936,47 @@ pub fn section(t: &Theme, title: impl Into<SharedString>) -> Div {
         .child(label(t, title).px_0().pt_0())
 }
 
+/// A tile: one thing among others of its kind (a run, a result), on the
+/// raised surface with a hairline edge and the kit's corners, its lines in
+/// a column. `asks` marks the one that waits on the user, edged and tinted
+/// in the attention colour. Put a [`row`] or [`pick_row`] in it to make it
+/// a link; lay several out with [`grid`] or one under another.
+pub fn tile(t: &Theme, asks: bool) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .bg(if asks { t.needs_soft() } else { t.surface })
+        .border_1()
+        .border_color(if asks { t.needs } else { t.divider })
+        .rounded(px(size::RADIUS))
+}
+
+/// Columns of equal width across `room` (the width the grid stands in):
+/// as many as fit at `least` wide each, at most `most`, never fewer than
+/// one; `items` fill them row by row, and a short row (or a grid of
+/// fewer items than columns) keeps the columns' width rather than
+/// stretching. Each item is a column of its own, such as a heading over
+/// its [`tile`]s.
+pub fn grid(room: f32, least: f32, most: usize, items: Vec<AnyElement>) -> Div {
+    let count = ((room / least).floor() as usize).clamp(1, most.max(1));
+    let mut grid = div().flex().flex_col().gap(px(size::SECTION_GAP));
+    let mut items = items.into_iter().peekable();
+    while items.peek().is_some() {
+        let mut line = div().flex().gap(px(size::SECTION_GAP));
+        let mut filled = 0;
+        for item in items.by_ref().take(count) {
+            line = line.child(div().min_w_0().flex_1().child(item));
+            filled += 1;
+        }
+        for _ in filled..count {
+            line = line.child(div().flex_1());
+        }
+        grid = grid.child(line);
+    }
+    grid
+}
+
 /// One row of a list: [`size::ROW`] high, inset from the list's sides. The
 /// chosen one on a quiet fill with its name in weight; never a strip or a
 /// bar. Give it a [`cell`] for the name and [`meta`] for what follows.

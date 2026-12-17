@@ -347,6 +347,7 @@ impl RelaysPage {
                     })),
             )
             // Start stays where it is whatever the head folds.
+            .children(self.return_to_run(t, cx))
             .child(actions)
             .child(foldable)
             .child(

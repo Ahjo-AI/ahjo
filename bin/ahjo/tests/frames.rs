@@ -486,6 +486,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
                     id: "relay_1".into(),
                     title: "Hello".into(),
                     rev: Some(2),
+                    shape: None,
                     steps: 3,
                     broken: Some("its file moved".into()),
                 }],

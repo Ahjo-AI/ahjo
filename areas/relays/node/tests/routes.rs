@@ -22,6 +22,23 @@ async fn relay_commands_on_a_node_with_fake_sessions() {
     assert_eq!(initial["relay"]["title"], "Example");
     let listed = node.call("relay_list", json!({})).await.unwrap();
     assert_eq!(listed["relays"][0]["slug"], "example");
+    // The small shape is the app's, from the Relays frame; the answer
+    // agents read stays short, even for a board with cards.
+    std::fs::write(
+        node.dir().join("relays/relays/solo-lab.relay.toml"),
+        include_str!("fixtures/solo-lab.relay.toml"),
+    )
+    .unwrap();
+    let listed = node.call("relay_list", json!({})).await.unwrap();
+    let solo = listed["relays"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["slug"] == "solo-lab")
+        .unwrap_or_else(|| panic!("solo-lab listed: {listed}"));
+    assert!(solo["steps"].as_u64() > Some(0), "{solo}");
+    assert!(solo.get("shape").is_none(), "{solo}");
+    std::fs::remove_file(node.dir().join("relays/relays/solo-lab.relay.toml")).unwrap();
     let edited = node.call("relay_edit", json!({"relay":"example", "changes":[{"title":"Renamed"}], "rev":1, "etag":initial["etag"]})).await.unwrap();
     assert_eq!(edited["relay"]["title"], "Renamed");
     let wire = node

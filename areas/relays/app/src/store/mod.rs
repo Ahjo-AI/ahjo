@@ -26,6 +26,17 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub struct Feed {
+    /// Each board's small graph by slug, with the shape it was routed from.
+    /// Routed again only when that shape changes, never while typing or
+    /// following a run; the shape, not the revision, decides, since a file
+    /// edited by hand can keep its revision.
+    miniatures: BTreeMap<
+        String,
+        (
+            ahjo_relays_contract::flow::BoardShape,
+            std::rc::Rc<canvas::Board>,
+        ),
+    >,
     pub relays: Option<Vec<RelayListing>>,
     pub runs: BTreeMap<String, RunProjection>,
     /// The node has sent its runs at least once, so an empty `runs` means
@@ -130,7 +141,24 @@ impl Store {
     pub(crate) fn apply_frame(&mut self, node: &str, frame: Frame) {
         let feed = self.nodes.entry(node.to_owned()).or_default();
         match frame {
-            Frame::Relays(snapshot) => feed.relays = Some(snapshot.relays),
+            Frame::Relays(snapshot) => {
+                feed.miniatures = snapshot
+                    .relays
+                    .iter()
+                    .filter_map(|relay| {
+                        let shape = relay.shape.as_ref()?;
+                        let kept = feed
+                            .miniatures
+                            .remove(&relay.slug)
+                            .filter(|(was, _)| was == shape);
+                        let routed = kept.unwrap_or_else(|| {
+                            (shape.clone(), std::rc::Rc::new(canvas::miniature(shape)))
+                        });
+                        Some((relay.slug.clone(), routed))
+                    })
+                    .collect();
+                feed.relays = Some(snapshot.relays);
+            }
             Frame::Runs(runs) => {
                 feed.runs_read = true;
                 for run in runs {
@@ -169,6 +197,36 @@ mod tests {
         assert!(store.nodes["node"].errors.contains_key(&SNAPSHOT));
     }
 
+    /// A small graph is routed again when its board's shape changes, even
+    /// at the same revision, and reused while the shape holds.
+    #[test]
+    fn small_graphs_follow_the_shape_not_the_revision() {
+        let shaped = |shape: &ahjo_relays_contract::flow::BoardShape| RelayListing {
+            slug: "demo".into(),
+            id: "m".into(),
+            title: "Demo".into(),
+            rev: Some(1),
+            shape: Some(shape.clone()),
+            steps: 0,
+            broken: None,
+        };
+        let shape = ahjo_relays_contract::flow::shape(&flow_tests::delivery()).unwrap();
+        let mut longer = shape.clone();
+        longer
+            .columns
+            .push(vec![ahjo_relays_contract::flow::CardKind::End]);
+        let mut store = Store::default();
+        let mut send = |listing: RelayListing| {
+            let frame = serde_json::to_vec(&json!({"relays": [listing]})).unwrap();
+            let frame = store.read_frame("node", SNAPSHOT, &frame).unwrap();
+            store.apply_frame("node", frame);
+            store.nodes["node"].miniatures["demo"].1.clone()
+        };
+        let first = send(shaped(&shape));
+        assert!(std::rc::Rc::ptr_eq(&first, &send(shaped(&shape))));
+        assert!(!std::rc::Rc::ptr_eq(&first, &send(shaped(&longer))));
+    }
+
     #[test]
     fn reveals_use_named_node_or_serving_node_first() {
         let mut s = Store::default();
@@ -178,6 +236,7 @@ mod tests {
                 id: title.into(),
                 title: title.into(),
                 rev: Some(1),
+                shape: None,
                 steps: 0,
                 broken: None,
             }]

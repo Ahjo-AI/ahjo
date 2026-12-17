@@ -542,12 +542,20 @@ fn starts_a_run_sees_active_step_answers_gate_and_shows_admission_findings(
         cx.debug_bounds("needs-you-group").is_some()
     });
     let group = cx.debug_bounds("needs-you-group").unwrap();
-    let row_selector = Box::leak(format!("run-row-{run_id}").into_boxed_str());
-    let row = cx.debug_bounds(row_selector).unwrap();
-    assert!(row.origin.y > group.origin.y);
     let relay_selector = Box::leak(format!("relay-{}-gated", running.id).into_boxed_str());
     let relay = cx.debug_bounds(relay_selector).unwrap();
-    assert!(row.origin.y < relay.origin.y);
+    assert!(group.origin.y < relay.origin.y, "the board under Needs you");
+    // And above the next section, so it is in Needs you, not after it.
+    let next = ["running", "recent", "other"]
+        .iter()
+        .filter_map(|name| {
+            let selector = Box::leak(format!("relays-section-{name}").into_boxed_str());
+            cx.debug_bounds(selector)
+        })
+        .map(|b| b.origin.y)
+        .min_by(|a, b| a.partial_cmp(b).unwrap())
+        .expect("the other boards fall in a later section");
+    assert!(relay.origin.y < next, "the board before the next section");
     until(cx, "user gate", |cx| cx.debug_bounds("run-gate").is_some());
     assert!(cx.debug_bounds("run-relay-Gated").is_some());
     assert!(cx.debug_bounds("gate-title-Review").is_some());
@@ -1264,5 +1272,48 @@ fn the_panel_over_a_step_editor_keeps_its_draft(cx: &mut TestAppContext) {
         .unwrap()
     });
     assert_eq!(doc["relay"]["step"][0]["brief"]["goal"], "Keep this draft");
+    release.send(()).unwrap();
+}
+
+/// A live run's latest-step link on the overview opens that run with its latest
+/// step inspected, although the run's board is read only after the press.
+#[gpui::test]
+fn the_latest_step_link_opens_the_run_with_that_step_inspected(cx: &mut TestAppContext) {
+    let (release, receiver) = mpsc::channel();
+    let lab = Lab::new(receiver);
+    let running = start(false, &lab);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let client = NodeClient::new(Some(&format!("{}/", running.url))).unwrap();
+    let run = runtime.block_on(async {
+        common::call(
+            &client,
+            "relay_run",
+            json!({"relay": "gated", "input": "inp_start", "inputs": {"brief": "held"}}),
+        )
+        .await
+        .unwrap()
+    })["run_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (shell, cx) = panel_app(cx, &running);
+    shell.update(cx, |s, cx| {
+        Host::new(s.hub()).for_page("relays", &[]).show(cx);
+    });
+    let link = Box::leak(format!("latest-step-{run}-1").into_boxed_str());
+    until(cx, "the run's latest-step link on the overview", |cx| {
+        cx.debug_bounds(link).is_some()
+    });
+    assert!(
+        cx.debug_bounds("relays-board").is_none(),
+        "no board read before the press"
+    );
+    click(cx, link);
+    let detail = Box::leak(format!("run-detail-{run}").into_boxed_str());
+    until(cx, "the run with its latest step inspected", |cx| {
+        cx.debug_bounds(detail).is_some()
+            && cx.debug_bounds("run-card-fmn_work").is_some()
+            && cx.debug_bounds("run-attempt-1").is_some()
+    });
     release.send(()).unwrap();
 }

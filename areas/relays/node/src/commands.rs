@@ -40,9 +40,16 @@ pub fn commands(m: &Relays) -> Vec<Command> {
     let start = m.clone();
     let mut commands = vec![
         command(m, Reads, |m, _: RelayList| {
+            // The small shape is drawn by the app's lists from the Relays
+            // frame; a reader of this answer, often an agent, has no use
+            // for it.
+            let mut relays = m.store.list_relays()?;
+            for relay in &mut relays {
+                relay.shape = None;
+            }
             Ok(RelaysListed {
                 node: m.node.clone(),
-                relays: m.store.list_relays()?,
+                relays,
             })
         }),
         command(m, Reads, |m, _: RelayRepositories| {

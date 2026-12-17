@@ -67,8 +67,10 @@ impl RelaysPage {
         } else {
             body.child(self.run_facts(&t, id, false, cx)?)
         };
+        let selector = format!("run-card-{id}");
         Some(
             div()
+                .debug_selector(move || selector)
                 .size_full()
                 .flex()
                 .flex_col()

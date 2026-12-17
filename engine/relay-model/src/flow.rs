@@ -73,6 +73,157 @@ pub struct Flow {
     pub judge_of: HashMap<String, String>,
 }
 
+fn endpoint(s: &str) -> (&str, &str) {
+    s.split_once(':').unwrap_or((s, ""))
+}
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CardKind {
+    Input,
+    Step,
+    Gate,
+    End,
+}
+
+/// The run-order columns, each top to bottom: Input cards, each numbered
+/// step (siblings stacked), Ends, then the cards wired to nothing yet, so one just
+/// added moves none of the rest.
+pub fn columns(m: &Relay, flow: &Flow) -> Vec<Vec<String>> {
+    let wired = |id: &str| {
+        m.wires
+            .iter()
+            .any(|c| endpoint(&c.from).0 == id || endpoint(&c.to).0 == id)
+    };
+    let mut loose = vec![];
+    let mut columns: Vec<Vec<String>> = vec![m.input_cards.iter().map(|c| c.id.clone()).collect()];
+    let mut by_number: Vec<(usize, String)> = flow
+        .numbers
+        .iter()
+        .map(|(id, n)| (*n, id.clone()))
+        .collect();
+    by_number.sort();
+    let dropped = dropped_ends(m);
+    for (n, id) in by_number {
+        if !wired(&id) && !m.ends.iter().any(|e| e.id == id) {
+            loose.push(id);
+            continue;
+        }
+        while columns.len() <= n {
+            columns.push(vec![]);
+        }
+        columns[n].push(id.clone());
+        for (end, gate) in &dropped {
+            if *gate == id {
+                columns[n].push(end.clone());
+            }
+        }
+    }
+    columns.push(
+        m.ends
+            .iter()
+            .filter(|e| !dropped.contains_key(&e.id))
+            .map(|e| e.id.clone())
+            .collect(),
+    );
+    columns.push(loose);
+    columns.retain(|c| !c.is_empty());
+    columns
+}
+
+/// The ends only a gate's fail reaches, each with its gate: they stand
+/// under the gate, so the fail drops straight into them.
+pub fn dropped_ends(m: &Relay) -> HashMap<String, String> {
+    m.ends
+        .iter()
+        .filter_map(|e| {
+            let into: Vec<_> = m
+                .wires
+                .iter()
+                .filter(|c| endpoint(&c.to).0 == e.id)
+                .collect();
+            match into.as_slice() {
+                [c] if endpoint(&c.from).1 == "fail" => {
+                    Some((e.id.clone(), endpoint(&c.from).0.to_owned()))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+impl Flow {
+    pub fn is_back(&self, from: &str, to: &str) -> bool {
+        from == to
+            || matches!((self.numbers.get(from), self.numbers.get(to)), (Some(a),Some(b)) if b<=a)
+    }
+}
+
+/// The board without text or identifiers. Wires index the cards in column order.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct BoardShape {
+    pub columns: Vec<Vec<CardKind>>,
+    pub wires: Vec<ShapeWire>,
+}
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct ShapeWire {
+    pub from: usize,
+    pub to: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fail: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub back: bool,
+}
+
+/// Use the same reading order as the canvas. Judges and limits belong
+/// to the cards that show them, not separate columns.
+pub fn shape(m: &Relay) -> Option<BoardShape> {
+    let flow = build(m);
+    let mut index = HashMap::new();
+    let mut kinds = Vec::new();
+    for column in columns(m, &flow) {
+        let mut cards = Vec::new();
+        for id in column {
+            let kind = if m.has_input_card(&id) {
+                CardKind::Input
+            } else if m.gate(&id).is_some() {
+                CardKind::Gate
+            } else if m.end(&id).is_some() {
+                CardKind::End
+            } else {
+                CardKind::Step
+            };
+            if index.insert(id, index.len()).is_some() {
+                return None;
+            }
+            cards.push(kind);
+        }
+        kinds.push(cards);
+    }
+    if index.is_empty() {
+        return None;
+    }
+    let mut wires = vec![];
+    for w in &m.wires {
+        let (a, port) = endpoint(&w.from);
+        let (b, _) = endpoint(&w.to);
+        if flow.judge_of.contains_key(a) || flow.judge_of.contains_key(b) {
+            continue;
+        }
+        wires.push(ShapeWire {
+            from: *index.get(a)?,
+            to: *index.get(b)?,
+            fail: port == "fail",
+            back: flow.is_back(a, b),
+        });
+    }
+    Some(BoardShape {
+        columns: kinds,
+        wires,
+    })
+}
+
 fn card_of(endpoint: &str) -> &str {
     endpoint.split(':').next().unwrap_or("")
 }
@@ -304,5 +455,90 @@ pub fn build(m: &Relay) -> Flow {
         sections,
         numbers,
         judge_of,
+    }
+}
+
+#[cfg(test)]
+mod shape_tests {
+    use super::*;
+    use crate::{End, Gate, InputCard, Limit, Step};
+
+    #[test]
+    fn shape_follows_the_boards_columns_fail_drops_and_loops() {
+        use CardKind as K;
+        let step = |id: &str| Step {
+            id: id.into(),
+            ..Default::default()
+        };
+        let wire = |from: &str, to: &str| Wire {
+            from: from.into(),
+            to: to.into(),
+            ..Default::default()
+        };
+        let mut m = Relay {
+            input_cards: vec![InputCard {
+                id: "start".into(),
+                ..Default::default()
+            }],
+            steps: vec![step("a"), step("b"), step("loose")],
+            gates: vec![Gate {
+                id: "check".into(),
+                ..Default::default()
+            }],
+            ends: vec![End {
+                id: "stop".into(),
+                ..Default::default()
+            }],
+            limits: vec![Limit::default()],
+            wires: vec![
+                wire("start:out", "a:in"),
+                wire("start:out", "b:in"),
+                wire("b:out", "check:in"),
+                wire("check:fail", "stop:in"),
+            ],
+            ..Default::default()
+        };
+        let ids = columns(&m, &build(&m));
+        assert_eq!(
+            ids,
+            vec![
+                vec!["start"],
+                vec!["a", "b"],
+                vec!["check", "stop"],
+                vec!["loose"]
+            ]
+        );
+        let small = shape(&m).unwrap();
+        assert_eq!(
+            small.columns,
+            vec![
+                vec![K::Input],
+                vec![K::Step, K::Step],
+                vec![K::Gate, K::End],
+                vec![K::Step]
+            ]
+        );
+        assert_eq!(
+            small.wires[3],
+            ShapeWire {
+                from: 3,
+                to: 4,
+                fail: true,
+                back: false
+            }
+        );
+        m.wires[3].to = "a:in".into();
+        assert_eq!(
+            shape(&m).unwrap().wires[3],
+            ShapeWire {
+                from: 3,
+                to: 1,
+                fail: true,
+                back: true
+            }
+        );
+        m.wires[3].to = "missing:in".into();
+        assert!(shape(&m).is_none());
+        assert!(shape(&Relay::default()).is_none());
     }
 }

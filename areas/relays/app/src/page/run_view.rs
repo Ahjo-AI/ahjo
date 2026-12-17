@@ -107,7 +107,7 @@ impl RelaysPage {
                     ))
             }),
         };
-        body = body.child(self.run_standing(t, &run, &name_of, &node, timeline, cx));
+        body = body.child(self.run_standing(t, &run, &name_of, timeline));
         if let Some(error) = &self.run.error {
             body = body.child(
                 div()
@@ -143,6 +143,7 @@ impl RelaysPage {
         }
         body = body.children(self.run_gates(t, &run, relay.as_ref(), &node_name, cx));
         body = body.children(self.run_result(t, &run, &node, &node_name, &name_of, cx));
+        body = body.child(self.run_inputs(t, &run, &node, cx));
         if let Some(relay) = &relay {
             body = body.child(self.run_steps(t, &run, relay, &node, cx));
         }
@@ -179,7 +180,15 @@ impl RelaysPage {
             Some(n) => format!("{title} · run {n}"),
             None => title.clone(),
         };
+        let board = (node.to_owned(), run.relay_slug.clone());
         let mut head = pane::head(t)
+            .child(
+                pane::act(t, "edit-board", "Board")
+                    .debug_selector(|| "edit-board".into())
+                    .on_click(cx.listener(move |p, _, _, cx| {
+                        p.choose_relay(board.0.clone(), board.1.clone(), cx)
+                    })),
+            )
             .child(pane::title(t, heading).debug_selector(move || format!("run-relay-{title}")))
             .child(
                 pane::send(
@@ -299,16 +308,13 @@ impl RelaysPage {
             .collect()
     }
 
-    /// Where the run stands, in one line coloured by its state, then what it
-    /// was given and where it works.
+    /// Where the run stands and where it spent its time.
     fn run_standing(
         &self,
         t: &Theme,
         run: &RunProjection,
         name_of: &dyn Fn(&str) -> String,
-        node: &str,
         timeline: Option<Div>,
-        cx: &mut Context<Self>,
     ) -> Div {
         let now = time::OffsetDateTime::now_utc();
         let (words, colour) = standing(self, t, run, name_of, now);
@@ -364,13 +370,57 @@ impl RelaysPage {
                     .child(timeline),
             );
         }
+        out
+    }
+
+    fn run_inputs(
+        &self,
+        t: &Theme,
+        run: &RunProjection,
+        node: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut out = div().flex().flex_col();
         for (index, value) in run.inputs.iter().enumerate() {
             if !matches!(value.kind.as_str(), "file" | "folder") {
-                out = out.child(pane::line(
-                    t,
-                    value.name.clone(),
-                    ahjo_app_kit::widgets::select::words(value.value.clone()),
-                ));
+                const PREVIEW: usize = 120;
+                let long = value.value.contains('\n') || value.value.chars().nth(PREVIEW).is_some();
+                let expanded = self.run.expanded_inputs.contains(&index);
+                let text = if long && !expanded {
+                    let first = value.value.trim_start().lines().next().unwrap_or_default();
+                    format!("{}…", first.chars().take(PREVIEW).collect::<String>())
+                } else {
+                    value.value.clone()
+                };
+                let mut field = div()
+                    .flex()
+                    .flex_col()
+                    .child(ahjo_app_kit::widgets::select::words(text));
+                if long {
+                    let key = SharedString::from(format!("expand-input-{index}"));
+                    field = field.child(
+                        div().flex().child(
+                            pane::act(
+                                t,
+                                key,
+                                if expanded {
+                                    "Show less"
+                                } else {
+                                    "Show full input"
+                                },
+                            )
+                            .on_click(cx.listener(
+                                move |page, _, _, cx| {
+                                    if !page.run.expanded_inputs.remove(&index) {
+                                        page.run.expanded_inputs.insert(index);
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                    );
+                }
+                out = out.child(pane::line(t, value.name.clone(), field));
                 continue;
             }
             let (owner, open) = (node.to_owned(), value.value.clone());
@@ -704,13 +754,22 @@ impl RelaysPage {
                 .child({
                     let revealed = self.run.reveal_step.as_deref() == Some(step.id.as_str());
                     let marker = format!("run-reveal-{}", step.id);
-                    pane::cell(format!("{}  {}", step.number, relay.card_name(&step.id))).when(
-                        revealed,
-                        |d| {
-                            d.font_weight(FontWeight::SEMIBOLD)
-                                .debug_selector(move || marker.clone())
-                        },
-                    )
+                    let id = step.id.clone();
+                    let cell =
+                        pane::cell(format!("{}  {}  ›", step.number, relay.card_name(&step.id)))
+                            .when(revealed, |d| {
+                                d.font_weight(FontWeight::SEMIBOLD)
+                                    .debug_selector(move || marker.clone())
+                            })
+                            .id(SharedString::from(format!("inspect-{id}")))
+                            .cursor_pointer()
+                            .hover(|d| d.underline())
+                            .tooltip(kit::tip("Inspect this card"))
+                            .on_click(
+                                cx.listener(move |page, _, _, cx| page.open_run_card(&id, cx)),
+                            );
+                    let inspect = format!("inspect-{}", step.id);
+                    div().debug_selector(move || inspect).child(cell)
                 });
             // A gate's answer, and the words given with it.
             if let Some(event) = run.events.iter().rfind(|e| {

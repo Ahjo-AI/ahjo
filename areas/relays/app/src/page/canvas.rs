@@ -1489,16 +1489,14 @@ fn wires(
                         _ => work,
                     }
                 };
-                let mut path = PathBuilder::stroke(px(if picked { WIRE * 2. } else { WIRE }));
-                // A loop back is dashed.
-                if w.back {
-                    path = path.dash_array(&[px(DASH_LONG * 1.2), px(DASH_LONG)]);
-                }
-                let points: Vec<_> = w.points.iter().map(|p| at(*p)).collect();
-                rounded(&mut path, &points, px(board::CORNER * z));
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, colour);
-                }
+                paint_wire(
+                    window,
+                    w,
+                    &at,
+                    z,
+                    colour,
+                    if picked { WIRE * 2. } else { WIRE },
+                );
             }
             if let Some((from, to)) = loose {
                 let (a, end) = (at(from), at(to));
@@ -1516,6 +1514,87 @@ fn wires(
     .absolute()
     .inset_0()
     .size_full()
+}
+
+fn paint_wire(
+    window: &mut Window,
+    w: &board::Wire,
+    at: &impl Fn((f32, f32)) -> Point<Pixels>,
+    z: f32,
+    colour: Hsla,
+    width: f32,
+) {
+    let dash = DASH_LONG * z.clamp(0.35, 1.);
+    let mut path = PathBuilder::stroke(px(width));
+    // A loop back is dashed.
+    if w.back {
+        path = path.dash_array(&[px(dash * 1.2), px(dash)]);
+    }
+    let points: Vec<_> = w.points.iter().map(|p| at(*p)).collect();
+    rounded(&mut path, &points, px(board::CORNER * z));
+    if let Ok(path) = path.build() {
+        window.paint_path(path, colour);
+    }
+}
+
+const MINI_WIDTH: f32 = 72.;
+const MINI_MARK: f32 = 5.;
+/// The small graph never draws larger than a tenth of the board.
+const MINI_ZOOM_MAX: f32 = 0.1;
+/// At list size, only the card silhouettes and wires survive.
+pub(super) fn miniature(
+    t: &ahjo_app_kit::theme::Theme,
+    board: std::rc::Rc<board::Board>,
+) -> impl IntoElement {
+    // Kinds differ by shape, not colour: the colours that mean something
+    // (DESIGN.md) would say a board needs the user or runs when it does not.
+    // A fail wire keeps the failed colour, as on the full board.
+    let (work, fail, step, gate, end) = (t.dim, t.fail, t.text2, t.text, t.text2);
+    canvas(
+        |_, _, _| (),
+        boundary::paint(move |b: Bounds<Pixels>, _, window, _| {
+            let (x, y, w, h) = board::extent(&board);
+            let (width, height) = (f32::from(b.size.width), f32::from(b.size.height));
+            let z = ((width - MINI_MARK) / w)
+                .min((height - MINI_MARK) / h)
+                .min(MINI_ZOOM_MAX);
+            let at = |(a, d): (f32, f32)| {
+                point(
+                    b.origin.x + px(width / 2. + (a - x - w / 2.) * z),
+                    b.origin.y + px(height / 2. + (d - y - h / 2.) * z),
+                )
+            };
+            for wire in &board.wires {
+                paint_wire(
+                    window,
+                    wire,
+                    &at,
+                    z,
+                    if wire.route == "fail" { fail } else { work },
+                    WIRE,
+                );
+            }
+            for c in &board.cards {
+                let centre = at((c.x + c.w / 2., c.y + c.h / 2.));
+                let (colour, radius) = match c.kind {
+                    board::Kind::Gate => (gate, size::RADIUS_TAG * z),
+                    board::Kind::Step => (step, size::RADIUS_TAG / 2.),
+                    board::Kind::End => (end, MINI_MARK),
+                    _ => (work, MINI_MARK),
+                };
+                let w = (c.w * z).max(MINI_MARK);
+                let h = (c.h * z).max(MINI_MARK);
+                let bounds = Bounds::new(
+                    point(centre.x - px(w / 2.), centre.y - px(h / 2.)),
+                    gpui::size(px(w), px(h)),
+                );
+                window.paint_quad(gpui::fill(bounds, colour).corner_radii(px(radius)));
+            }
+        }),
+    )
+    .flex_none()
+    .w(px(MINI_WIDTH))
+    .h(px(size::ROW))
 }
 
 /// A course of straight runs, its corners rounded to `radius` (less where a

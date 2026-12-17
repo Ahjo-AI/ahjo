@@ -38,10 +38,10 @@ fn run_is_only_emphasized_for_a_current_runnable_relay(cx: &mut TestAppContext) 
             s.hub().read(cx).fleet.here().state == LinkState::Open
         })
     });
-    // With nothing chosen the page opens the first thing in its list, here
-    // the only relay, without a click.
     let selector = Box::leak(format!("relay-{}-hello", running.id).into_boxed_str());
-    until(cx, "the relay opened on its own", |cx| {
+    until(cx, "relay listed", |cx| cx.debug_bounds(selector).is_some());
+    ahjo_testkit::app::click(cx, selector);
+    until(cx, "the selected relay opens", |cx| {
         cx.debug_bounds(selector).is_some() && cx.debug_bounds("relay-card-inp_hello").is_some()
     });
     let rt = tokio::runtime::Runtime::new().unwrap();

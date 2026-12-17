@@ -11,6 +11,7 @@
 //! never touched. Back goes to the view the user came from; putting the
 //! panel away keeps the view, so reopening shows the run being followed.
 
+use super::run_summary::{RunSummary, run_title, state_colour};
 use super::start_form::{StartAsk, StartAt, StartEvent, StartForm, StartFrom};
 use super::*;
 use crate::store::panel::{self as model, StepLine, Trail, View};
@@ -51,15 +52,7 @@ impl Key {
 /// A run as its card shows it, read out of the store.
 struct Card {
     key: Key,
-    title: String,
-    /// The relay's title, in a list of several relays' runs.
-    relay: Option<String>,
-    state: String,
-    colour: Hsla,
-    meta: String,
-    summary: String,
-    time: String,
-    needs_you: bool,
+    told: RunSummary,
 }
 
 /// A relay as its row shows it.
@@ -325,13 +318,7 @@ impl RelaysPanel {
             .collect();
         relays.sort_by_key(|r| r.title.to_lowercase());
         if !query.is_empty() {
-            let found = ahjo_app_kit::text::fuzzy::filter(&query, &live, |c| {
-                vec![
-                    c.title.clone(),
-                    c.relay.clone().unwrap_or_default(),
-                    c.summary.clone(),
-                ]
-            });
+            let found = ahjo_app_kit::text::fuzzy::filter(&query, &live, |c| c.told.words());
             let keep: Vec<usize> = found.iter().map(|f| f.index).collect();
             live = take(live, &keep);
             let found =
@@ -1200,27 +1187,6 @@ fn with_version(title: &str, rev: i64) -> String {
     }
 }
 
-fn run_title(number: usize, run: &Run) -> String {
-    let about = words::input_excerpt(run);
-    let about = about.lines().next().unwrap_or("").trim();
-    if about.is_empty() {
-        format!("Run {number}")
-    } else {
-        format!("Run {number} · {about}")
-    }
-}
-
-/// A run state's colour: each of the fixed meanings, else quiet.
-fn state_colour(t: &Theme, run: &Run) -> Hsla {
-    match run.status.as_str() {
-        "failed" => t.error,
-        "blocked" | "waiting_user" => t.needs,
-        "succeeded" => t.done,
-        _ if !run.r#final => t.running,
-        _ => t.text2,
-    }
-}
-
 fn card_colour(t: &Theme, state: Option<CardState>) -> Hsla {
     match state {
         Some(CardState::Running) => t.running,
@@ -1249,40 +1215,13 @@ fn card(
     now: time::OffsetDateTime,
 ) -> Card {
     let number = numbers.get(&run.run_id).copied().unwrap_or(1);
-    let name = |id: &str| names.map_or(id, |r| r.card_name(id)).to_owned();
-    let points = run_state::points(run);
-    let summary = points
-        .first()
-        .map(|p| {
-            if !p.reason.is_empty() {
-                p.reason.clone()
-            } else if p.attempt > 1 {
-                format!("{} · attempt {}", name(&p.card), p.attempt)
-            } else {
-                name(&p.card)
-            }
-        })
-        .filter(|v| !v.is_empty())
-        .or_else(|| {
-            run.outputs
-                .first()
-                .map(|o| format!("{} · {}", o.name, words::output_excerpt(o)))
-        })
-        .unwrap_or_default();
+    let told = RunSummary::of(t, run, number, names, now);
     Card {
         key: Key::Run(node.to_owned(), run.run_id.clone()),
-        title: run_title(number, run),
-        relay,
-        state: words::state_word(&run.status).to_owned(),
-        colour: state_colour(t, run),
-        meta: if run.relay_rev > 1 {
-            format!("v{} · {}", run.relay_rev, words::run_span(run, now))
-        } else {
-            words::run_span(run, now)
+        told: match relay {
+            Some(title) => told.in_relay(title),
+            None => told,
         },
-        summary,
-        time: words::short_time(&run.started_at, now),
-        needs_you: words::needs_you(run),
     }
 }
 
@@ -1291,52 +1230,17 @@ fn run_card(t: &Theme, rows: &ahjo_app_kit::widgets::pick::Rows<Key>, c: &Card) 
         Key::Run(_, run) => format!("relays-panel-run-{run}"),
         Key::Relay(..) => String::new(),
     };
-    // Only a run that needs the user stands in a box; the rest read as
-    // rows, each a few lines.
-    rows.row(c.key.clone())
-        .debug_selector(move || selector)
+    pane::tile(t, c.told.asks)
         .mx(px(size::ROW_INSET))
         .mb(px(size::ROW_INSET))
-        .px(px(size::ROW_PAD))
-        .py(px(size::ROW_INSET))
-        .flex()
-        .flex_col()
-        .rounded(px(size::RADIUS))
-        .border_1()
-        .border_color(if c.needs_you {
-            t.needs
-        } else {
-            gpui::transparent_black()
-        })
-        .when(c.needs_you, |d| d.bg(t.needs.opacity(0.08)))
         .child(
-            div()
-                .flex()
-                .gap(px(size::HEAD_GAP))
-                .child(
-                    pane::cell(c.title.clone())
-                        .text_color(t.text)
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(pane::meta(t, c.time.clone(), None)),
+            rows.row(c.key.clone())
+                .debug_selector(move || selector)
+                .mx_0()
+                .px(px(size::ROW_PAD))
+                .py(px(size::ROW_INSET))
+                .child(c.told.lines(t)),
         )
-        .child(
-            div()
-                .flex()
-                .gap(px(size::HEAD_GAP))
-                .child(pane::meta(t, c.state.clone(), Some(c.colour)))
-                .child(pane::meta(t, c.meta.clone(), None)),
-        )
-        .when(!c.summary.is_empty(), |d| {
-            d.child(pane::cell(c.summary.clone()).text_color(t.text2))
-        })
-        .when_some(c.relay.clone(), |d, relay| {
-            d.child(
-                pane::cell(relay)
-                    .text_size(px(size::SMALL))
-                    .text_color(t.dim),
-            )
-        })
         .into_any_element()
 }
 

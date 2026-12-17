@@ -61,7 +61,7 @@ fn selector(cx: &mut VisualTestContext, selector: &str) -> bool {
         .is_some()
 }
 #[gpui::test]
-fn the_list_opens_the_latest_run_and_reaches_every_run_of_a_relay(cx: &mut TestAppContext) {
+fn the_overview_selects_nothing_and_a_reveal_opens_the_exact_run(cx: &mut TestAppContext) {
     let running = start();
     let settings = std::env::temp_dir()
         .join(format!("ahjo-nav-{}", std::process::id()))
@@ -70,7 +70,7 @@ fn the_list_opens_the_latest_run_and_reaches_every_run_of_a_relay(cx: &mut TestA
     cx.executor().allow_parking();
     cx.update(ahjo_app_shell::prepare);
     let url = running.url.clone();
-    let (_, cx) = cx.add_window_view(move |window, cx| {
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
         ahjo_app_shell::start(
             &[ahjo_relays_app::build],
             Some(url),
@@ -82,14 +82,47 @@ fn the_list_opens_the_latest_run_and_reaches_every_run_of_a_relay(cx: &mut TestA
     let title = format!("relay-{}-hello", running.id);
     let oldest = format!("run-row-{}", running.oldest);
     let latest = format!("run-row-{}", running.latest);
-    // Nothing chosen: the page shows the newest finished run without a click.
-    until(cx, "latest run shown", |cx| {
-        selector(cx, &title)
-            && selector(cx, &latest)
-            && selector(cx, &oldest)
-            && selector(cx, &format!("run-detail-{}", running.latest))
-            && selector(cx, "run-finished-succeeded")
+    until(cx, "both feeds on the overview", |cx| {
+        selector(cx, &title) && selector(cx, &latest) && selector(cx, &oldest)
     });
+    assert!(selector(cx, "relays-landing"));
+    assert!(!selector(cx, "relays-board"));
+    assert!(!selector(cx, &format!("run-detail-{}", running.latest)));
+    shell.update(cx, |s, cx| {
+        ahjo_app_kit::Host::new(s.hub())
+            .for_page("test", &[])
+            .ask(
+                ahjo_app_kit::ask::Ask::Reveal {
+                    what: "run".into(),
+                    id: running.oldest.clone(),
+                    node: Some(ahjo_core::NodeId(running.id.clone())),
+                    part: Some("fmn_work".into()),
+                    beside: false,
+                },
+                cx,
+            )
+            .unwrap();
+    });
+    until(cx, "deep-linked run and step", |cx| {
+        selector(cx, &format!("run-detail-{}", running.oldest))
+            && selector(cx, "run-reveal-fmn_work")
+            && !selector(cx, "relays-landing")
+    });
+    assert!(selector(cx, "run-step-fmn_work-done"));
+    click(cx, "inspect-fmn_work");
+    until(cx, "inspect from the steps table", |cx| {
+        selector(cx, "run-attempt-1")
+    });
+    click(cx, "edit-board");
+    until(cx, "board", |cx| selector(cx, "return-run"));
+    click(cx, "return-run");
+    until(cx, "same run and inspected step", |cx| {
+        selector(cx, "run-attempt-1")
+            && selector(cx, &format!("run-detail-{}", running.oldest))
+            && selector(cx, "run-reveal-fmn_work")
+    });
+    click(cx, "relay-overview");
+    until(cx, "overview again", |cx| selector(cx, &latest));
     click(cx, &title);
     until(cx, "relay opened by its name", |cx| {
         selector(cx, "relay-card-fmn_work")
@@ -101,6 +134,8 @@ fn the_list_opens_the_latest_run_and_reaches_every_run_of_a_relay(cx: &mut TestA
     until(cx, "older run", |cx| {
         selector(cx, &format!("run-detail-{}", running.oldest)) && !selector(cx, "activity-write")
     });
+    click(cx, "relay-overview");
+    until(cx, "back at runs", |cx| selector(cx, &latest));
     click(cx, "relay-filter");
     cx.simulate_input(&running.oldest);
     until(cx, "filtered run", |cx| {
@@ -114,5 +149,11 @@ fn the_list_opens_the_latest_run_and_reaches_every_run_of_a_relay(cx: &mut TestA
     });
     cx.simulate_keystrokes("ctrl-a backspace");
     cx.simulate_input("zebra");
-    until(cx, "nothing else is", |cx| !selector(cx, &title));
+    until(cx, "nothing else is, and the list says so", |cx| {
+        !selector(cx, &title) && selector(cx, "relays-list-no-match")
+    });
+    assert!(
+        !selector(cx, "relays-list-none"),
+        "a filter that matches nothing is not an empty node"
+    );
 }
