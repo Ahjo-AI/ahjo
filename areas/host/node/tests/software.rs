@@ -1,0 +1,306 @@
+//! `software_show` through a testkit node, against a fake login shell and
+//! fake apt, brew, npm and tools the test writes: no real package manager
+//! runs, and the node finds them only on the login shell's `PATH`.
+#![cfg(unix)]
+
+use std::path::Path;
+
+use ahjo_host_contract::software::{
+    AptUpdate, BrewFormula, NpmPackage, Probed, SoftwareShown, SoftwareToolKind, VersionSource,
+};
+use ahjo_testkit::{node::Node, tmux::write_script};
+use serde_json::json;
+
+/// A login shell as bash is one: its profile sets `PATH`, it greets, and
+/// it runs what `-c` gives it.
+fn login_shell(path: &str) -> String {
+    format!(
+        "#!/bin/sh\necho 'Welcome back'\nPATH='{path}'; export PATH\n\
+         for a; do cmd=$a; done\neval \"$cmd\"\n"
+    )
+}
+
+/// A program that notes how it was called and answers `text` on stdout.
+fn answering(calls: &Path, name: &str, text: &str, code: i32) -> String {
+    format!(
+        "#!/bin/sh\necho \"{name} $*\" >>'{calls}'\n/bin/cat <<'EOF'\n{text}\nEOF\nexit {code}\n",
+        calls = calls.display()
+    )
+}
+
+/// A program that must never run: it leaves a mark if it does.
+fn never(calls: &Path, name: &str) -> String {
+    format!(
+        "#!/bin/sh\necho \"RAN {name} $*\" >>'{calls}'\n",
+        calls = calls.display()
+    )
+}
+
+const APT: &str = "Listing...\n\
+dirmngr/noble-updates,noble-security 2.4.4-2ubuntu17.7 amd64 [upgradable from: 2.4.4-2ubuntu17.6]\n\
+openssl/noble-security 3.0.13-0ubuntu3.7 amd64 [upgradable from: 3.0.13-0ubuntu3.6]\n\
+docker-ce/noble 5:29.10.2-1~ubuntu.24.04~noble amd64 [upgradable from: 5:29.8.2-1~ubuntu.24.04~noble]";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn software_reads_the_login_path_and_finds_an_older_copy_shadowing_a_newer() {
+    let dir = ahjo_testkit::fresh_dir("ahjo-software");
+    let (early, fakes, late) = (dir.join("early"), dir.join("fakes"), dir.join("late"));
+    let calls = dir.join("calls");
+    for d in [&early, &fakes, &late] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let script = |at: &Path, text: String| write_script(at, text);
+
+    // The July 2025 case: an old gh in ~/.local/bin ahead of Homebrew's.
+    script(
+        &early.join("gh"),
+        answering(&calls, "gh", "gh version 2.45.0 (2025-07-18)", 0),
+    );
+    script(
+        &late.join("gh"),
+        answering(&calls, "gh", "gh version 2.108.0 (2026-12-16)", 0),
+    );
+    // A first copy newer than the later one is not shadowed.
+    script(
+        &early.join("git"),
+        answering(&calls, "git", "git version 2.55.0", 0),
+    );
+    script(
+        &late.join("git"),
+        answering(&calls, "git", "git version 2.40.0", 0),
+    );
+    // Any other command is dated by its path and never run.
+    for (side, version) in [(&early, "1.5.0"), (&late, "1.6.0")] {
+        let cellar = side.join(format!("Cellar/zstd/{version}/bin"));
+        std::fs::create_dir_all(&cellar).unwrap();
+        script(&cellar.join("zstd"), never(&calls, "zstd"));
+        std::os::unix::fs::symlink(cellar.join("zstd"), side.join("zstd")).unwrap();
+    }
+    // Two copies with nothing to date them by are not compared.
+    script(&early.join("fzf"), never(&calls, "fzf"));
+    script(&late.join("fzf"), never(&calls, "fzf"));
+
+    script(
+        &fakes.join("claude"),
+        answering(&calls, "claude", "2.1.352 (Claude Code)", 0),
+    );
+    script(
+        &fakes.join("tmux"),
+        answering(&calls, "tmux", "tmux 3.6a", 0),
+    );
+    script(
+        &fakes.join("grok"),
+        "#!/bin/sh\necho 'grok: no config' >&2\nexit 3\n".to_owned(),
+    );
+    script(&fakes.join("apt"), answering(&calls, "apt", APT, 0));
+    script(
+        &fakes.join("brew"),
+        answering(
+            &calls,
+            "brew",
+            &json!({"formulae": [
+                {"name": "dolt", "installed_versions": ["2.0.6"], "current_version": "2.8.4", "pinned": false, "pinned_version": null},
+                {"name": "node@22", "installed_versions": ["22.1.0"], "current_version": "22.23.4", "pinned": true, "pinned_version": "22.1.0"},
+            ], "casks": []})
+            .to_string(),
+            0,
+        ),
+    );
+    // npm exits 1 when something is behind.
+    script(
+        &fakes.join("npm"),
+        answering(
+            &calls,
+            "npm",
+            &json!({"opencode-ai": {"current": "1.15.10", "wanted": "1.19.6", "latest": "1.19.6"}})
+                .to_string(),
+            1,
+        ),
+    );
+    let report = dir.join("boot-check.txt");
+    std::fs::write(
+        &report,
+        "file freehand skills (link): differs\nunit backup.service: failed\n",
+    )
+    .unwrap();
+
+    let login_path = format!("{}:{}:{}", early.display(), fakes.display(), late.display());
+    let shell = dir.join("login-shell");
+    script(&shell, login_shell(&login_path));
+    // SAFETY: set before the node runs any program; nothing else in this
+    // test process reads the environment meanwhile. The node's own PATH
+    // stays as it is, without the fakes.
+    unsafe { std::env::set_var("SHELL", &shell) };
+
+    let node = Node::start(
+        &[ahjo_host::LISTING],
+        &format!("[host]\nboot_check = {:?}\n", report.display().to_string()),
+    )
+    .await
+    .unwrap();
+    let shown: SoftwareShown =
+        serde_json::from_value(node.call("software_show", json!({})).await.unwrap()).unwrap();
+
+    assert!(shown.path.is_login, "{:?}", shown.path.not_read);
+    assert_eq!(shown.path.dirs.join(":"), login_path);
+
+    let updates = shown.ubuntu.updates.read().expect("apt was read");
+    assert_eq!(updates.security, 2);
+    assert_eq!(
+        updates.packages[2],
+        AptUpdate {
+            package: "docker-ce".into(),
+            installed: "5:29.8.2-1~ubuntu.24.04~noble".into(),
+            available: "5:29.10.2-1~ubuntu.24.04~noble".into(),
+            is_security: false,
+        }
+    );
+    assert_eq!(
+        shown.ubuntu.is_restart_needed,
+        Path::new("/var/run/reboot-required").exists()
+    );
+
+    let brew = shown.homebrew.read().expect("brew was read");
+    assert_eq!(
+        brew.formulae[1],
+        BrewFormula {
+            name: "node@22".into(),
+            installed: "22.1.0".into(),
+            available: "22.23.4".into(),
+            is_pinned: true,
+        }
+    );
+    assert_eq!(
+        shown.npm.read().expect("npm was read").packages,
+        [NpmPackage {
+            name: "opencode-ai".into(),
+            installed: "1.15.10".into(),
+            latest: "1.19.6".into(),
+        }]
+    );
+
+    let tool = |name: &str| shown.tools.iter().find(|t| t.name == name).unwrap();
+    assert_eq!(tool("claude").kind, SoftwareToolKind::Harness);
+    assert_eq!(tool("claude").version.as_deref(), Some("2.1.352"));
+    assert_eq!(tool("tmux").version.as_deref(), Some("3.6a"));
+    assert_eq!(
+        tool("gh").version.as_deref(),
+        Some("2.45.0"),
+        "the first runs"
+    );
+    assert_eq!(
+        (
+            tool("codex").path.as_deref(),
+            tool("codex").not_read.as_deref()
+        ),
+        (None, None),
+        "a harness not installed is no failure"
+    );
+    assert_eq!(
+        tool("grok").not_read.as_deref(),
+        Some("grok --version: grok: no config")
+    );
+
+    let shadowed: Vec<(&str, &str, &str, VersionSource)> = shown
+        .shadowed
+        .iter()
+        .map(|s| {
+            (
+                s.name.as_str(),
+                s.first.version.as_str(),
+                s.newer.version.as_str(),
+                s.newer.version_from,
+            )
+        })
+        .collect();
+    assert_eq!(
+        shadowed,
+        [
+            ("gh", "2.45.0", "2.108.0", VersionSource::Program),
+            ("zstd", "1.5.0", "1.6.0", VersionSource::Path),
+        ]
+    );
+    assert_eq!(
+        shown.shadowed[0].first.path,
+        early.join("gh").display().to_string()
+    );
+    assert_eq!(shown.not_compared, ["fzf"]);
+
+    let boot = shown.boot_check.read().expect("the report was read");
+    assert_eq!(
+        boot.findings,
+        [
+            "file freehand skills (link): differs",
+            "unit backup.service: failed"
+        ]
+    );
+
+    let ran = std::fs::read_to_string(&calls).unwrap();
+    assert!(!ran.contains("RAN"), "only the tools are run: {ran}");
+    let asked = |program: &str| -> Vec<&str> {
+        ran.lines()
+            .filter_map(|l| l.strip_prefix(program)?.strip_prefix(' '))
+            .collect()
+    };
+    assert_eq!(asked("apt"), ["list --upgradable"], "never apt update");
+    assert_eq!(asked("brew"), ["outdated --json=v2"]);
+    assert_eq!(asked("npm"), ["outdated --global --json"]);
+
+    // Asked again within the hour, the reading is the one kept; asked
+    // fresh, it is read anew.
+    let again: SoftwareShown =
+        serde_json::from_value(node.call("software_show", json!({})).await.unwrap()).unwrap();
+    assert_eq!(again, shown);
+    let fresh: SoftwareShown = serde_json::from_value(
+        node.call("software_show", json!({"fresh": true}))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(fresh.read_at >= shown.read_at);
+    let ran = std::fs::read_to_string(&calls).unwrap();
+    assert_eq!(ran.lines().filter(|l| l.starts_with("apt ")).count(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_shell_that_fails_leaves_the_nodes_path_and_says_so() {
+    let dir = ahjo_testkit::fresh_dir("ahjo-software-shell");
+    let shell = dir.join("broken-shell");
+    write_script(
+        &shell,
+        "#!/bin/sh\necho 'profile: syntax error' >&2\nexit 2\n",
+    );
+    // The node's own PATH, the fallback, holds nothing to run: no real
+    // package manager runs here either.
+    let empty = dir.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    // SAFETY: as above.
+    unsafe {
+        std::env::set_var("SHELL", &shell);
+        std::env::set_var("PATH", &empty);
+    }
+    let node = Node::start(
+        &[ahjo_host::LISTING],
+        &format!(
+            "[host]\nboot_check = {:?}\n",
+            dir.join("none.txt").display().to_string()
+        ),
+    )
+    .await
+    .unwrap();
+    let shown: SoftwareShown =
+        serde_json::from_value(node.call("software_show", json!({})).await.unwrap()).unwrap();
+    assert!(!shown.path.is_login);
+    assert!(
+        shown
+            .path
+            .not_read
+            .as_deref()
+            .is_some_and(|why| why.contains("profile: syntax error")),
+        "{:?}",
+        shown.path.not_read
+    );
+    assert_eq!(shown.path.dirs, [empty.display().to_string()]);
+    assert!(matches!(shown.ubuntu.updates, Probed::NotRead(ref why) if why == "no apt on PATH"));
+    assert!(matches!(shown.boot_check, Probed::NotRead(ref why) if why.contains("none.txt")));
+}

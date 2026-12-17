@@ -60,6 +60,7 @@ service_stop sets
 service_restart writes
 service_read reads
 timer_list reads
+software_show reads open-world
 issue_list reads open-world
 issue_search reads open-world
 issue_show reads open-world

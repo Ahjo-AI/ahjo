@@ -8,10 +8,14 @@
 //!   (`/srv/data/host` on the user's machine). Without it there is no
 //!   meter. Linux only: the meter reads cgroups. What it writes is
 //!   `ahjo_host_contract::record`.
+//! - `boot_check`: the boot check's report the software reading shows,
+//!   `/srv/data/landmass-host/boot-check.txt` if not named.
 mod commands;
 pub mod host;
 #[cfg(target_os = "linux")]
 pub mod meter;
+#[cfg(unix)]
+mod software;
 use ahjo_node_kit::{Area, BoxFuture, Built, Channel, Client, Command, Listing, Setup};
 use serde::Deserialize;
 use std::{path::PathBuf, sync::Arc};
@@ -20,7 +24,10 @@ use tokio::{sync::mpsc, task::JoinHandle};
 pub const LISTING: Listing = Listing {
     name: "host",
     kinds: &[ahjo_host_contract::HOST..=ahjo_host_contract::HOST_EVENT],
-    commands: ahjo_host_contract::commands::NAMES,
+    commands: ahjo_core::command_names!(
+        ahjo_host_contract::commands::NAMES,
+        ahjo_host_contract::software::NAMES
+    ),
     build: &build,
 };
 #[derive(Default, Deserialize)]
@@ -28,12 +35,16 @@ pub const LISTING: Listing = Listing {
 struct Section {
     catalog: Option<PathBuf>,
     records: Option<PathBuf>,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    boot_check: Option<PathBuf>,
 }
 struct HostArea {
     host: Arc<host::Host>,
     #[cfg(target_os = "linux")]
     _meter: Option<meter::Meter>,
     services: Arc<host::services::Services>,
+    #[cfg(unix)]
+    software: Arc<software::Software>,
     node: String,
     events: Arc<ahjo_node_kit::events::Log>,
 }
@@ -96,6 +107,14 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
         services: Arc::new(
             host::services::Services::new(catalog).with_events(setup.events.clone()),
         ),
+        #[cfg(unix)]
+        software: Arc::new(software::Software::new(
+            section.boot_check.as_ref().map_or_else(
+                || PathBuf::from(software::BOOT_CHECK),
+                |p| setup.config.path(p),
+            ),
+            setup.node.id.to_string(),
+        )),
         node: setup.node.id.to_string(),
         events: setup.events.clone(),
     })
@@ -111,11 +130,24 @@ impl Area for HostArea {
         }))
     }
     fn commands(&self) -> Vec<Command> {
-        commands::commands(
+        let mut commands = commands::commands(
             self.services.clone(),
             self.events.clone(),
             self.node.clone(),
-        )
+        );
+        #[cfg(unix)]
+        commands.extend(software::commands(self.software.clone()));
+        #[cfg(not(unix))]
+        commands.push(Command::for_request(
+            ahjo_node_kit::Effect::Reads,
+            |_: ahjo_host_contract::software::SoftwareShow| async {
+                Err::<ahjo_host_contract::software::SoftwareShown, _>(ahjo_core::Error::new(
+                    ahjo_host_contract::UNAVAILABLE,
+                    "the software reading needs a Unix host",
+                ))
+            },
+        ));
+        commands
     }
 }
 struct Stream {
