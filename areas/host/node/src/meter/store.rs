@@ -369,6 +369,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A line of `hours.jsonl` cut inside a character is passed over: the
+    /// hours after it are still read, so the last is the last.
+    #[test]
+    fn a_broken_line_does_not_hide_the_hours_after_it() {
+        let dir = ahjo_testkit::fresh_dir("meter-store-broken");
+        let (worked, _) = super::super::hours::work_out(
+            &dir,
+            &Default::default(),
+            0,
+            3 * super::super::hours::HOUR_MS,
+            false,
+        )
+        .unwrap();
+        let line = |h: &HourLoad| serde_json::to_vec(h).unwrap();
+        let mut bytes = line(&worked[0]);
+        bytes.extend(b"\n{\"hour\":\"\xc3");
+        bytes.push(b'\n');
+        bytes.extend(line(&worked[2]));
+        bytes.push(b'\n');
+        std::fs::write(dir.join(super::super::hours::HOURS), bytes).unwrap();
+        let mut store = Store::open(&dir).unwrap();
+        assert_eq!(store.last_hour(), Some(worked[2].hour));
+        assert!(!store.hour(&worked[1]).unwrap(), "before the last");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A file read back from within a character reads from the next line.
     #[test]
     fn a_tail_starts_at_a_whole_line() {

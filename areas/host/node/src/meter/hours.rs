@@ -734,10 +734,11 @@ fn lines(path: &Path) -> io::Result<Vec<String>> {
         Err(error) => return Err(error),
     };
     let mut out = vec![];
-    for line in BufReader::new(reader).lines() {
+    for line in BufReader::new(reader).split(b'\n') {
         match line {
-            Ok(line) => out.push(line),
-            // A cut or broken line ends what can be read of a file.
+            // A line cut within a character is skipped; the rest are read.
+            Ok(bytes) => out.extend(String::from_utf8(bytes).ok()),
+            // A file that cannot be read on (a broken packed day) ends.
             Err(_) => break,
         }
     }

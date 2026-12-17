@@ -476,7 +476,6 @@ impl HostPage {
     }
 }
 
-/// The hour's top users of the processor, with their memory.
 /// One hour's figures for its card: its peaks, its problems and
 /// restarts, and who used the most; or that nothing was recorded.
 fn hour_figures(t: &Theme, shown: &LoadShown, hour: u64) -> Vec<Div> {
@@ -528,6 +527,7 @@ fn hour_figures(t: &Theme, shown: &LoadShown, hour: u64) -> Vec<Div> {
     out
 }
 
+/// The hour's top users of the processor, with their memory.
 fn top_users(t: &Theme, h: &HourLoad) -> Div {
     let mut uses: Vec<_> = h
         .uses

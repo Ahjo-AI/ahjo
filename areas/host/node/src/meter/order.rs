@@ -10,7 +10,8 @@
 //! An hour that follows one not yet written waits while the hours between
 //! are worked out from the day files, empty where nothing was recorded;
 //! only a gap longer than [`MOST_GAP`] (the clock jumped) is left as it
-//! is.
+//! is. So a fill that fails for longer than [`MOST_GAP`] leaves its gap for
+//! good, said only by the meter's event.
 
 use ahjo_host_contract::record::HourLoad;
 

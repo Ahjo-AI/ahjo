@@ -532,10 +532,10 @@ impl State {
     /// Writes the hours the order has ready, and says why any are held.
     fn keep_hours(&mut self) -> Result<(), String> {
         let ready = self.order.ready(self.store.last_hour());
+        let at = |t: u64| {
+            jiff::Timestamp::from_millisecond(t as i64).map_or(t.to_string(), |t| t.to_string())
+        };
         if let Some((last, next)) = ready.jumped {
-            let at = |t: u64| {
-                jiff::Timestamp::from_millisecond(t as i64).map_or(t.to_string(), |t| t.to_string())
-            };
             self.events.record(
                 "host",
                 true,
@@ -547,10 +547,22 @@ impl State {
                 ),
             );
         }
-        if let Some(ask) = ready.ask {
-            self.ask(ask);
-        }
+        // An hour ending more than an hour from now came from a clock run
+        // ahead; written, it would keep out every real hour after it.
+        let latest = now_ms() + hours::HOUR_MS;
         for hour in ready.write {
+            if hour.hour + hours::HOUR_MS > latest {
+                self.events.record(
+                    "host",
+                    true,
+                    format!(
+                        "Host's meter kept out the hour from {} for ending after now: \
+                         the clock ran ahead",
+                        at(hour.hour)
+                    ),
+                );
+                continue;
+            }
             if !self.store.hour(&hour).map_err(written)? {
                 self.events.record(
                     "host",
@@ -561,6 +573,11 @@ impl State {
                     ),
                 );
             }
+        }
+        // Asked after what is ready is written, so the gap is worked out
+        // from what the file holds.
+        if let Some(ask) = ready.ask {
+            self.ask(ask);
         }
         if let Ok(mut held) = self.held.lock() {
             *held = Holding {
