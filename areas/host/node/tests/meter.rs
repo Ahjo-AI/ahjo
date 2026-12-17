@@ -12,7 +12,8 @@ use std::time::Duration;
 use ahjo_host::meter::{Meter, Settings, Sources};
 use ahjo_host_contract::Reading;
 use ahjo_host_contract::record::{
-    FoundBy, GroupAttribution, GroupEvent, GroupSample, MachineSample, Measured, SampleCadence,
+    FoundBy, GroupAttribution, GroupEvent, GroupSample, HourLoad, MachineSample, Measured,
+    SampleCadence,
 };
 use ahjo_node_kit::events::Log;
 
@@ -443,4 +444,70 @@ fn boot_id() -> String {
         .unwrap()
         .trim()
         .to_owned()
+}
+
+/// A start works out the hours its records hold and `hours.jsonl` lacks,
+/// once; the hour so far is kept as each machine line is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_sums_up_the_hours_before_it_and_keeps_the_hour_so_far() {
+    let machine = Machine::new("meter-hours");
+    let records = &machine.settings.records;
+    std::fs::create_dir_all(records.join("machine")).unwrap();
+    // Two days ago, two minutes of one hour, the machine a quarter busy.
+    let day_ms = 86_400_000;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let hour = (now - 2 * day_ms) / 3_600_000 * 3_600_000;
+    let day = ahjo_host::meter::hours::day(hour);
+    let line = |t: u64, busy: u64| {
+        serde_json::json!({"v": 1, "t": t,
+            "wsl": {"total": 100, "available": 60, "swap_total": 0, "swap_free": 0},
+            "cpu": {"busy_usec": busy, "total_usec": busy * 4},
+            "pressure": {"not_measured": "x"}, "windows": {"not_measured": "x"},
+            "gpu": {"not_measured": "x"}, "slices": {}, "disks": []})
+        .to_string()
+    };
+    std::fs::write(
+        records.join("machine").join(format!("{day}.jsonl")),
+        format!(
+            "{}\n{}\n",
+            line(hour + 60_000, 1000),
+            line(hour + 120_000, 2000)
+        ),
+    )
+    .unwrap();
+
+    let meter = machine.start();
+    let hours = machine
+        .until::<HourLoad>("hours.jsonl", "the hours before the start", |lines| {
+            lines.iter().any(|h| h.hour == hour)
+        })
+        .await;
+    let summed = hours.iter().find(|h| h.hour == hour).unwrap();
+    assert_eq!(summed.minutes, 2);
+    assert_eq!(summed.processor, Some(25.));
+    assert_eq!(summed.linux_peak, Some(40));
+    assert!(
+        hours.iter().all(|h| h.hour < now / 3_600_000 * 3_600_000),
+        "the hour the meter started in is summed when it ends"
+    );
+    let mut starts: Vec<u64> = hours.iter().map(|h| h.hour).collect();
+    starts.dedup();
+    assert_eq!(starts.len(), hours.len(), "each hour once, in order");
+
+    meter.readings().send(Reading::default()).await.unwrap();
+    let deadline = tokio::time::Instant::now() + ahjo_testkit::timeout(Duration::from_secs(10));
+    loop {
+        let so_far = meter.hour().lock().unwrap().clone();
+        if let Some(so_far) = so_far {
+            assert_eq!(so_far.hour, now / 3_600_000 * 3_600_000);
+            assert_eq!(so_far.minutes, 1);
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no hour so far");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    std::fs::remove_dir_all(&machine.dir).unwrap();
 }

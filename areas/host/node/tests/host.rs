@@ -346,6 +346,7 @@ async fn processes_and_services_read_one_machine_with_coded_errors() {
             "service_restart",
             "service_read",
             "timer_list",
+            "load_show",
             "software_show",
         ]
     );

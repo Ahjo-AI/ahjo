@@ -198,6 +198,49 @@ pub struct TimersListed {
 /// its own, and three follow one another.
 const TIMER_WAIT: Duration = Duration::from_secs(40);
 
+/// Show this machine's load hour by hour from its records: each hour's
+/// processor, Linux and Windows memory, graphics card and waiting, its
+/// out-of-memory kills, and who used it in five groups (agent harnesses,
+/// desks, heavy jobs, services and the rest, system and file cache), with
+/// the machine's restarts. Hours are read from their summaries, never the
+/// series; `--hour` reads that one hour minute by minute from the records.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoadShow {
+    /// How many days back from now, 1 to 31. Defaults to 8.
+    pub days: Option<u32>,
+    /// An hour's start, Unix ms: that hour minute by minute instead.
+    pub hour: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct LoadShown {
+    pub node: String,
+    /// The span asked about, Unix ms: on the hour, the last one the
+    /// current, unfinished hour.
+    pub from: u64,
+    pub until: u64,
+    /// The machine's processor threads: what 100 percent of the processor is.
+    pub threads: usize,
+    /// The hours the records hold in the span, oldest first; an hour the
+    /// records do not hold (the node was off, or the records had not begun)
+    /// is not listed. The current hour is as far as it has gone.
+    pub hours: Vec<crate::record::HourLoad>,
+    /// When the records begin, Unix ms; `None` when there are none.
+    pub recorded_from: Option<u64>,
+    /// When the machine started, from the journal's list of boots, in the
+    /// span; why that list could not be read in `restarts_unread`.
+    pub restarts: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restarts_unread: Option<String>,
+    /// With `--hour`: its minutes, oldest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<Vec<crate::record::MinuteLoad>>,
+}
+
+/// Reading an hour minute by minute reads a day of the records.
+const LOAD_WAIT: Duration = Duration::from_secs(30);
+
 ahjo_core::typed_commands! {
     names NAMES;
     HostShow => "host_show", HostShown;
@@ -213,6 +256,7 @@ ahjo_core::typed_commands! {
     ServiceRestart => "service_restart", ServiceActed, timeout ACTION_WAIT;
     ServiceRead => "service_read", ServiceLogged, timeout PROCESS_WAIT;
     TimerList => "timer_list", TimersListed, timeout TIMER_WAIT;
+    LoadShow => "load_show", LoadShown, timeout LOAD_WAIT;
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]

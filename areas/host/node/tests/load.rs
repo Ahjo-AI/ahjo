@@ -1,0 +1,377 @@
+//! The machine's load hour by hour, worked out from records written here
+//! as the meter writes them, and read back as `load_show` reads it. The
+//! journal is a script; nothing of the machine's own is read.
+#![cfg(target_os = "linux")]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use ahjo_host::load::Load;
+use ahjo_host::meter::hours;
+use ahjo_host_contract::commands::LoadShow;
+use ahjo_host_contract::record::{HourLoad, LoadGroup};
+use serde_json::{Value, json};
+
+const GIB: u64 = 1 << 30;
+const MINUTE: u64 = 60_000;
+const HOUR: u64 = 3_600_000;
+/// 2026-12-14 06:00 UTC.
+const HOUR0: u64 = 1_797_228_000_000;
+
+struct Records {
+    dir: PathBuf,
+}
+
+impl Records {
+    fn new(label: &str) -> Records {
+        let dir = ahjo_testkit::fresh_dir(label);
+        std::fs::create_dir_all(dir.join("series")).unwrap();
+        std::fs::create_dir_all(dir.join("machine")).unwrap();
+        Records { dir }
+    }
+
+    fn add(&self, file: &str, line: Value) {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(file))
+            .unwrap();
+        writeln!(f, "{line}").unwrap();
+    }
+
+    fn group(&self, group: &str, path: &str, harness: Option<&str>, at: u64) {
+        let unit = path.rsplit('/').next().unwrap();
+        self.add(
+            "groups.jsonl",
+            json!({"event": "appeared", "v": 1, "group": group, "at": at, "path": path,
+                   "unit": unit, "uid": 1000, "cadence": "minute", "found": "event"}),
+        );
+        let session = match harness {
+            Some(h) => json!({"name": "s", "tmux_id": "$1", "harness": h, "key": null}),
+            None => json!({"not_measured": "no session"}),
+        };
+        self.add(
+            "attribution.jsonl",
+            json!({"v": 1, "group": group, "at": at, "pid": 1, "program": "x",
+                   "user": {"uid": 1000, "name": null}, "project_folder": "/srv/ahjo",
+                   "session": session, "heavy": null, "gpu": null}),
+        );
+    }
+
+    fn ended(&self, group: &str, at: u64) {
+        self.add(
+            "groups.jsonl",
+            json!({"event": "ended", "v": 1, "group": group, "at": at, "noticed_at": at,
+                   "last_sample_at": at, "ending": {"not_measured": "x"}}),
+        );
+    }
+
+    fn sample(&self, group: &str, t: u64, cpu_usec: u64, memory: u64) {
+        let day = hours::day(t);
+        self.add(
+            &format!("series/{day}.jsonl"),
+            json!({"v": 1, "group": group, "t": t, "current": memory, "memory_peak": memory,
+                   "anon": memory, "shmem": 0, "kernel": 0, "file": 0, "file_mapped": 0,
+                   "swap": 0, "swap_peak": 0, "ceiling": null, "ceiling_hits": 0, "oom_kills": 0,
+                   "refaults_file": 0, "major_faults": 0, "mem_pressure_some_us": 0,
+                   "mem_pressure_full_us": 0, "io_pressure_some_us": 0, "cpu_usec": cpu_usec,
+                   "pids": 1}),
+        );
+    }
+
+    /// The machine at `t`: `busy` of `total` CPU microseconds so far,
+    /// `used` of 32 GiB, and the user slice's OOM kills so far.
+    fn machine(&self, t: u64, busy: u64, total: u64, used: u64, oom: u64) {
+        let day = hours::day(t);
+        self.add(
+            &format!("machine/{day}.jsonl"),
+            json!({"v": 1, "t": t,
+                   "wsl": {"total": 32 * GIB, "available": 32 * GIB - used, "swap_total": 0, "swap_free": 0},
+                   "cpu": {"busy_usec": busy, "total_usec": total},
+                   "pressure": {"memory_some_us": 0, "memory_full_us": 0, "io_some_us": 0, "io_full_us": 0, "cpu_some_us": 0},
+                   "windows": {"total": 64 * GIB, "available": 40 * GIB, "committed": 0, "commit_limit": 0, "vm_working_set": 0},
+                   "gpu": [{"name": "card", "used": 0, "total": 16, "util": 10.0}],
+                   "slices": {"user.slice": {"current": 0, "anon": 0, "file": 0, "swap": 0, "ceiling": null,
+                       "oom_kills": oom, "mem_pressure_some_us": 0, "mem_pressure_full_us": 0, "cpu_usec": 0}},
+                   "disks": []}),
+        );
+    }
+
+    fn load(&self, journalctl: Option<PathBuf>) -> Arc<Load> {
+        Arc::new(Load {
+            records: Some(self.dir.clone()),
+            journalctl,
+            hour: None,
+        })
+    }
+}
+
+impl Drop for Records {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A journal whose boots are the machine starting at `at`, Unix ms.
+fn journal(dir: &Path, at: &[u64]) -> PathBuf {
+    let boots: Vec<Value> = at
+        .iter()
+        .map(|t| json!({"index": 0, "boot_id": "b", "first_entry": t * 1000, "last_entry": t * 1000}))
+        .collect();
+    let path = dir.join("journalctl");
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\necho '{}'\n",
+            serde_json::to_string(&boots).unwrap()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn memory_of(hour: &HourLoad, group: LoadGroup) -> u64 {
+    hour.uses
+        .iter()
+        .filter(|u| u.group == group)
+        .map(|u| u.memory)
+        .sum()
+}
+
+fn processor_of(hour: &HourLoad, group: LoadGroup) -> f32 {
+    hour.uses
+        .iter()
+        .filter(|u| u.group == group)
+        .map(|u| u.processor)
+        .sum()
+}
+
+/// An agent's harness holds 2 GiB all hour; a heavy job holds 8 GiB for
+/// the hour's first five minutes and ends. Each minute's groups are summed
+/// and the hour is their average, so the job counts for its five minutes;
+/// an hour where the groups hold more than the machine said it used is
+/// held to the machine's reading.
+#[test]
+fn an_hours_memory_is_each_minutes_sum_averaged() {
+    let r = Records::new("load-minutes");
+    let manager = "user.slice/user-1000.slice/user@1000.service";
+    r.group(
+        "agent",
+        &format!("{manager}/agents.slice/run-r1.scope"),
+        Some("claude-code"),
+        HOUR0 - MINUTE,
+    );
+    r.group(
+        "job",
+        &format!("{manager}/heavyjobs.slice/heavy-1.scope"),
+        None,
+        HOUR0 - MINUTE,
+    );
+    r.group(
+        "desk",
+        &format!("{manager}/app.slice/app-desk.slice/desk@ahjo.service"),
+        None,
+        HOUR0 - MINUTE,
+    );
+    r.ended("job", HOUR0 + 4 * MINUTE + 1000);
+    for m in 0..60u64 {
+        let t = HOUR0 + m * MINUTE;
+        r.sample("agent", t, m * 60_000_000, 2 * GIB);
+        r.sample("desk", t, 0, GIB / 2);
+        if m < 5 {
+            r.sample("job", t, m * 120_000_000, 8 * GIB);
+        }
+        // 24 threads: 1440 s of CPU a minute, a quarter busy; 12 GiB used.
+        r.machine(t + 500, m * 360_000_000, m * 1_440_000_000, 12 * GIB, 0);
+    }
+    // The next hour: the groups say more than the machine uses.
+    for m in 0..60u64 {
+        let t = HOUR0 + HOUR + m * MINUTE;
+        r.sample("agent", t, 0, 20 * GIB);
+        r.sample("desk", t, 0, 20 * GIB);
+        r.machine(t + 500, 0, 0, 10 * GIB, 0);
+    }
+    let (hours, _) = hours::work_out(&r.dir, HOUR0, HOUR0 + 2 * HOUR, false).unwrap();
+    let first = &hours[0];
+    assert_eq!(first.minutes, 60);
+    assert_eq!(memory_of(first, LoadGroup::AgentHarnesses), 2 * GIB);
+    // Five of sixty minutes at 8 GiB, never 8 GiB over the hour.
+    let job = memory_of(first, LoadGroup::HeavyJobs);
+    assert!(job.abs_diff(8 * GIB * 5 / 60) < GIB / 100, "{job}");
+    assert_eq!(memory_of(first, LoadGroup::Desks), GIB / 2);
+    let all: u64 = first.uses.iter().map(|u| u.memory).sum();
+    assert_eq!(
+        all,
+        12 * GIB,
+        "the system holds the rest of what the machine used"
+    );
+    let names: Vec<&str> = first
+        .uses
+        .iter()
+        .filter(|u| u.group == LoadGroup::AgentHarnesses)
+        .map(|u| u.name.as_str())
+        .collect();
+    assert_eq!(names, ["Claude Code"]);
+    assert!((first.processor.unwrap() - 25.).abs() < 0.01);
+    // The agent's minute: 60 of 1440 CPU seconds.
+    assert!((processor_of(first, LoadGroup::AgentHarnesses) - 100. / 24.).abs() < 0.01);
+    let second = &hours[1];
+    let groups: u64 = second
+        .uses
+        .iter()
+        .filter(|u| u.group != LoadGroup::System)
+        .map(|u| u.memory)
+        .sum();
+    assert!(groups <= 10 * GIB, "{groups} is more than the machine used");
+    assert!(groups > 10 * GIB - GIB / 100);
+}
+
+/// The load is read from the hours' summaries: with the series gone, the
+/// hours read the same, out-of-memory kills in the hour they happened,
+/// restarts from the journal, an hour nothing recorded left out.
+#[tokio::test]
+async fn the_load_is_read_from_the_hours_never_the_series() {
+    let r = Records::new("load-show");
+    let manager = "user.slice/user-1000.slice/user@1000.service";
+    r.group(
+        "agent",
+        &format!("{manager}/agents.slice/run-r1.scope"),
+        Some("openai-codex"),
+        HOUR0,
+    );
+    for m in 0..60u64 {
+        let t = HOUR0 + m * MINUTE;
+        r.sample("agent", t, m * 1_000_000, GIB);
+        // Two kills at 06:51, one at 06:52.
+        let oom = match m {
+            0..51 => 3,
+            51 => 5,
+            _ => 6,
+        };
+        r.machine(t, m * 100, m * 1000, 4 * GIB, oom);
+    }
+    // 07:00 is off; 08:00 is recorded again.
+    for m in 0..60u64 {
+        r.machine(HOUR0 + 2 * HOUR + m * MINUTE, m * 100, m * 1000, 4 * GIB, 0);
+    }
+    let worked = hours::missing(&r.dir, HOUR0 + 3 * HOUR).unwrap();
+    let mut text = String::new();
+    for hour in &worked {
+        text += &serde_json::to_string(hour).unwrap();
+        text.push('\n');
+    }
+    std::fs::write(r.dir.join("hours.jsonl"), text).unwrap();
+    std::fs::remove_dir_all(r.dir.join("series")).unwrap();
+    std::fs::remove_dir_all(r.dir.join("machine")).unwrap();
+
+    let restart = HOUR0 + 2 * HOUR + 20 * MINUTE;
+    let shown = r
+        .load(Some(journal(&r.dir, &[HOUR0 - 40 * 24 * HOUR, restart])))
+        .show(
+            LoadShow {
+                days: Some(1),
+                hour: None,
+            },
+            "n".into(),
+            HOUR0 + 3 * HOUR + 1,
+        )
+        .await
+        .unwrap();
+    let starts: Vec<u64> = shown.hours.iter().map(|h| h.hour).collect();
+    assert_eq!(
+        starts,
+        [HOUR0, HOUR0 + 2 * HOUR],
+        "the hour with nothing recorded is left out"
+    );
+    assert_eq!(shown.hours[0].oom_kills, 3);
+    assert_eq!(
+        shown.hours[1].oom_kills, 0,
+        "nothing is differenced across the hour the node was off"
+    );
+    assert_eq!(shown.restarts, [restart]);
+    assert_eq!(shown.recorded_from, Some(HOUR0));
+    assert_eq!(shown.from, HOUR0 + 4 * HOUR - 24 * HOUR);
+    assert!(shown.threads > 0);
+    assert_eq!(
+        processor_of(&shown.hours[0], LoadGroup::AgentHarnesses) > 0.,
+        true
+    );
+    assert!(shown.hours[0].uses.iter().any(|u| u.name == "Codex"));
+    assert!(shown.minutes.is_none());
+
+    // Without a journal the restarts say why, and the hours still come.
+    let shown = r
+        .load(None)
+        .show(
+            LoadShow {
+                days: Some(1),
+                hour: None,
+            },
+            "n".into(),
+            HOUR0 + 3 * HOUR + 1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(shown.hours.len(), 2);
+    assert!(shown.restarts_unread.is_some());
+}
+
+/// An hour opened is read minute by minute, each group's part in each.
+#[tokio::test]
+async fn an_hour_opens_minute_by_minute() {
+    let r = Records::new("load-hour");
+    let manager = "user.slice/user-1000.slice/user@1000.service";
+    r.group(
+        "agent",
+        &format!("{manager}/agents.slice/run-r1.scope"),
+        Some("claude-code"),
+        HOUR0,
+    );
+    for m in 0..60u64 {
+        let t = HOUR0 + m * MINUTE;
+        r.sample("agent", t, m * 72_000_000, 3 * GIB);
+        r.machine(t + 500, m * 144_000_000, m * 1_440_000_000, 5 * GIB, 0);
+    }
+    let shown = r
+        .load(None)
+        .show(
+            LoadShow {
+                days: None,
+                hour: Some(HOUR0),
+            },
+            "n".into(),
+            HOUR0 + 2 * HOUR,
+        )
+        .await
+        .unwrap();
+    let minutes = shown.minutes.unwrap();
+    assert_eq!(minutes.len(), 60);
+    let agents = 0;
+    let later = &minutes[10];
+    assert!((later.processor.unwrap() - 10.).abs() < 0.01);
+    assert!((later.processor_by[agents] - 5.).abs() < 0.01);
+    assert_eq!(later.memory_by[agents], 3 * GIB);
+    assert_eq!(later.memory_by.iter().sum::<u64>(), 5 * GIB);
+    assert_eq!(
+        shown.hours.len(),
+        1,
+        "the hour opened, worked out though not yet summed"
+    );
+
+    let refused = r
+        .load(None)
+        .show(
+            LoadShow {
+                days: None,
+                hour: Some(HOUR0 + 1),
+            },
+            "n".into(),
+            HOUR0 + 2 * HOUR,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, ahjo_host_contract::BAD_REQUEST);
+}

@@ -14,7 +14,8 @@
 //! - `records`: the folder the meter writes its records to
 //!   (`/srv/data/host` on the user's machine). Without it there is no
 //!   meter. Linux only: the meter reads cgroups. What it writes is
-//!   `ahjo_host_contract::record`.
+//!   `ahjo_host_contract::record`. The machine's load hour by hour
+//!   (`load_show`) is read from there.
 //! - `boot_check`: the boot check's report the software reading shows,
 //!   `/srv/data/landmass-host/boot-check.txt` if not named.
 //! - `private_workspaces`: the shared list of private workspaces, whose
@@ -22,6 +23,8 @@
 //!   terminals area's key of the same name).
 mod commands;
 pub mod host;
+#[cfg(target_os = "linux")]
+pub mod load;
 #[cfg(target_os = "linux")]
 pub mod meter;
 #[cfg(unix)]
@@ -60,6 +63,8 @@ struct HostArea {
     software: Arc<software::Software>,
     node: String,
     events: Arc<ahjo_node_kit::events::Log>,
+    #[cfg(target_os = "linux")]
+    load: Arc<load::Load>,
 }
 /// How often the host is read, while someone looks (`every`) and while
 /// nobody does (`idle`); a test may want them shorter than a node's.
@@ -115,6 +120,12 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
     }
     #[cfg(target_os = "linux")]
     let readings = meter.as_ref().map(meter::Meter::readings);
+    #[cfg(target_os = "linux")]
+    let load = Arc::new(load::Load {
+        records: section.records.as_ref().map(|r| setup.config.path(r)),
+        journalctl: meter::journalctl(),
+        hour: meter.as_ref().map(meter::Meter::hour),
+    });
     #[cfg(not(target_os = "linux"))]
     let readings = None;
     Built::now(HostArea {
@@ -145,6 +156,8 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
         )),
         node: setup.node.id.to_string(),
         events: setup.events.clone(),
+        #[cfg(target_os = "linux")]
+        load,
     })
 }
 impl Area for HostArea {
@@ -162,6 +175,8 @@ impl Area for HostArea {
             self.processes.clone(),
             self.events.clone(),
             self.node.clone(),
+            #[cfg(target_os = "linux")]
+            self.load.clone(),
         );
         #[cfg(unix)]
         commands.extend(software::commands(self.software.clone()));

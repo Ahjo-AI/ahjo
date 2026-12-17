@@ -13,7 +13,7 @@ use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use ahjo_host_contract::record::{
-    GroupAttribution, GroupEvent, GroupSample, MachineSample, OpenGroup,
+    GroupAttribution, GroupEvent, GroupSample, HourLoad, MachineSample, OpenGroup,
 };
 use serde::Serialize;
 
@@ -27,6 +27,7 @@ pub struct Store {
     _lock: File,
     groups: File,
     attribution: File,
+    hours: File,
     series: Option<(String, File)>,
     machine: Option<(String, File)>,
 }
@@ -61,6 +62,7 @@ impl Store {
         Ok(Store {
             groups: appending(&dir.join(GROUPS))?,
             attribution: appending(&dir.join(ATTRIBUTION))?,
+            hours: appending(&dir.join(super::hours::HOURS))?,
             dir: dir.to_owned(),
             _lock: lock,
             series: None,
@@ -116,6 +118,10 @@ impl Store {
 
     pub fn attribution(&mut self, line: &GroupAttribution) -> io::Result<()> {
         write_line(&mut self.attribution, line)
+    }
+
+    pub fn hour(&mut self, line: &HourLoad) -> io::Result<()> {
+        write_line(&mut self.hours, line)
     }
 
     pub fn sample(&mut self, line: &GroupSample) -> io::Result<()> {

@@ -33,7 +33,8 @@ pub fn read() -> Facts {
     }
 }
 
-fn threads() -> usize {
+/// The processor's threads, as the system offers them to the node.
+pub(crate) fn threads() -> usize {
     std::thread::available_parallelism().map_or(0, usize::from)
 }
 

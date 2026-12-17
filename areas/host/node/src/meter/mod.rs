@@ -19,6 +19,14 @@
 //!   groups that ended in the gap are written as ended then, with what the
 //!   journal says of them.
 //!
+//! - **Hours.** Each line written is also summed into the hour it falls
+//!   in (`hours.rs`); as an hour ends, its summary is added to
+//!   `hours.jsonl`. An hour the meter did not see whole (it started during
+//!   it) is worked out from the day files instead, and a start works out
+//!   once every earlier hour the file lacks. The hour so far is kept for
+//!   the load command ([`Meter::hour`]), so reading the load never reads
+//!   the series.
+//!
 //! One loop owns the records and writes every line; what takes time
 //! (attribution, the journal, Windows) runs beside it, a few at a time,
 //! and sends its lines back. A group is known by its cgroup's inode, not
@@ -27,6 +35,7 @@
 
 mod attribution;
 mod cgroup;
+pub mod hours;
 mod journal;
 mod machine;
 mod store;
@@ -35,13 +44,13 @@ mod tree;
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ahjo_host_contract::Reading;
 use ahjo_host_contract::record::{
     FoundBy, GroupAppeared, GroupAttribution, GroupEnded, GroupEnding, GroupEvent, GroupSample,
-    MachineSample, Measured, MeterStarted, OpenGroup, RECORD_VERSION, SampleCadence,
+    HourLoad, MachineSample, Measured, MeterStarted, OpenGroup, RECORD_VERSION, SampleCadence,
 };
 use ahjo_node_kit::events::Log;
 use tokio::sync::{Semaphore, mpsc};
@@ -98,7 +107,7 @@ impl Settings {
             job_slices: vec!["heavyjobs.slice".into()],
             proc: "/proc".into(),
             uid: unsafe { libc::getuid() },
-            journalctl: found("/usr/bin/journalctl").or_else(|| found("/bin/journalctl")),
+            journalctl: journalctl(),
             powershell: found(POWERSHELL),
             sources: Sources::of_this_machine(),
             job_every: JOB_EVERY,
@@ -109,23 +118,44 @@ impl Settings {
     }
 }
 
+/// This machine's `journalctl`, where it has one.
+pub fn journalctl() -> Option<PathBuf> {
+    let found = |path: &str| Some(PathBuf::from(path)).filter(|p| p.is_file());
+    found("/usr/bin/journalctl").or_else(|| found("/bin/journalctl"))
+}
+
 /// The meter while it runs; dropping it stops it.
 pub struct Meter {
     readings: mpsc::Sender<Reading>,
+    hour: Hour,
     task: JoinHandle<()>,
 }
+
+/// The hour so far, as the meter has summed it.
+pub type Hour = Arc<Mutex<Option<HourLoad>>>;
 
 impl Meter {
     /// Starts measuring into `settings.records`. A failure it cannot get
     /// past stops it, with a failure in the node's events.
     pub fn start(settings: Settings, events: Arc<Log>) -> Meter {
         let (readings, received) = mpsc::channel(4);
+        let hour = Hour::default();
+        let shared = hour.clone();
         let task = tokio::spawn(async move {
-            if let Err(why) = run(settings, &events, received).await {
+            if let Err(why) = run(settings, &events, received, shared).await {
                 events.record("host", true, format!("Host's meter stopped: {why}"));
             }
         });
-        Meter { readings, task }
+        Meter {
+            readings,
+            hour,
+            task,
+        }
+    }
+
+    /// The hour so far, kept as each machine line is written.
+    pub fn hour(&self) -> Hour {
+        self.hour.clone()
     }
 
     /// Where the node sends each of its readings: the meter's minute,
@@ -175,6 +205,9 @@ enum Done {
     Ended(String, Measured<GroupEnding>),
     Machine(Box<MachineSample>),
     Compressed(Result<usize, String>),
+    /// Hours worked out from the day files; `true` for what a start
+    /// filled in.
+    Hours(Result<Vec<HourLoad>, String>, bool),
 }
 
 enum Wake {
@@ -201,8 +234,17 @@ async fn run(
     settings: Settings,
     events: &Arc<Log>,
     mut readings: mpsc::Receiver<Reading>,
+    hour: Hour,
 ) -> Result<(), String> {
     let store = open(&settings.records, events).await?;
+    let sorting = hours::Sorting::read(&settings.records).unwrap_or_else(|error| {
+        events.record(
+            "host",
+            true,
+            format!("Host's meter could not read who its groups belong to: {error}"),
+        );
+        hours::Sorting::default()
+    });
     let boot_id = std::fs::read_to_string(settings.proc.join("sys/kernel/random/boot_id"))
         .map(|id| id.trim().to_owned())
         .map_err(|error| format!("the boot id: {error}"))?;
@@ -221,6 +263,11 @@ async fn run(
         machine_pending: false,
         last_minute: None,
         compressed_before: None,
+        fold: hours::Fold::new(sorting),
+        since: now_ms(),
+        hour,
+        filled: false,
+        held: vec![],
     };
     meter.start(&tree)?;
     events.record(
@@ -295,6 +342,16 @@ struct State {
     machine_pending: bool,
     last_minute: Option<u64>,
     compressed_before: Option<String>,
+    /// The lines written, summed by the hour.
+    fold: hours::Fold,
+    /// When this meter started: an hour that began before it is worked out
+    /// from the day files.
+    since: u64,
+    hour: Hour,
+    /// Whether the start has filled in the hours before it; until then
+    /// ended hours wait in `held`, so `hours.jsonl` stays in time order.
+    filled: bool,
+    held: Vec<HourLoad>,
 }
 
 fn written(error: std::io::Error) -> String {
@@ -414,6 +471,48 @@ impl State {
             self.ask_journal(open.group, &rel, tree::uid(&rel), from, now);
         }
         self.compress(now);
+        let (dir, done) = (self.store.dir().to_owned(), self.done.clone());
+        let before = hours::hour_of(now);
+        tokio::spawn(async move {
+            let filled = tokio::task::spawn_blocking(move || hours::missing(&dir, before))
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|r| r.map_err(|error| error.to_string()));
+            let _ = done.send(Done::Hours(filled, true)).await;
+        });
+        Ok(())
+    }
+
+    /// Sums a written line's hour; an hour it ends is kept.
+    fn summed(&mut self, ended: Option<HourLoad>) -> Result<(), String> {
+        let Some(ended) = ended else {
+            return Ok(());
+        };
+        if ended.hour >= self.since {
+            return self.keep_hours(vec![ended]);
+        }
+        // Begun before this meter: its whole hour is in the day files.
+        let (dir, done, hour) = (self.store.dir().to_owned(), self.done.clone(), ended.hour);
+        tokio::spawn(async move {
+            let worked = tokio::task::spawn_blocking(move || {
+                hours::work_out(&dir, hour, hour + hours::HOUR_MS, false)
+            })
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|r| r.map(|(hours, _)| hours).map_err(|error| error.to_string()));
+            let _ = done.send(Done::Hours(worked, false)).await;
+        });
+        Ok(())
+    }
+
+    fn keep_hours(&mut self, hours: Vec<HourLoad>) -> Result<(), String> {
+        if !self.filled {
+            self.held.extend(hours);
+            return Ok(());
+        }
+        for hour in hours {
+            self.store.hour(&hour).map_err(written)?;
+        }
         Ok(())
     }
 
@@ -463,18 +562,18 @@ impl State {
 
     fn appear(&mut self, rel: PathBuf, inode: u64, found: FoundBy, at: u64) -> Result<(), String> {
         let live = self.live(&rel, inode, at);
-        self.store
-            .group(&GroupEvent::Appeared(GroupAppeared {
-                v: RECORD_VERSION,
-                group: live.group.clone(),
-                at,
-                path: rel.to_string_lossy().into_owned(),
-                unit: live.unit.clone(),
-                uid: live.uid,
-                cadence: live.cadence,
-                found,
-            }))
-            .map_err(written)?;
+        let line = GroupEvent::Appeared(GroupAppeared {
+            v: RECORD_VERSION,
+            group: live.group.clone(),
+            at,
+            path: rel.to_string_lossy().into_owned(),
+            unit: live.unit.clone(),
+            uid: live.uid,
+            cadence: live.cadence,
+            found,
+        });
+        self.store.group(&line).map_err(written)?;
+        self.fold.sorting.group(&line);
         let sources = self.settings.sources.clone();
         let dir = self.settings.root.join(&rel);
         let after = self.settings.attribute_after;
@@ -564,6 +663,7 @@ impl State {
     fn sample(&mut self, cadence: SampleCadence, tree: &Tree) -> Result<(), String> {
         let t = now_ms();
         let mut changed = Vec::new();
+        let mut written_samples = Vec::new();
         for (rel, live) in self.live.iter_mut().filter(|(_, l)| l.cadence == cadence) {
             let dir = self.settings.root.join(rel);
             if inode_at(&dir) != Some(live.inode) {
@@ -574,9 +674,14 @@ impl State {
                 Ok(sample) if inode_at(&dir) == Some(live.inode) => {
                     self.store.sample(&sample).map_err(written)?;
                     live.last_sample_at = Some(t);
+                    written_samples.push(sample);
                 }
                 Ok(_) | Err(cgroup::Gone) => changed.push(rel.clone()),
             }
+        }
+        for sample in written_samples {
+            let ended = self.fold.sample(&sample);
+            self.summed(ended)?;
         }
         for rel in changed {
             self.reconcile(rel, tree, t)?;
@@ -635,8 +740,11 @@ impl State {
             Done::Attributed(attributed) => {
                 let (attribution, sample) = *attributed;
                 self.store.attribution(&attribution).map_err(written)?;
+                self.fold.sorting.attribution(&attribution);
                 if let Some(sample) = sample {
                     self.store.sample(&sample).map_err(written)?;
+                    let ended = self.fold.sample(&sample);
+                    self.summed(ended)?;
                     let t = Some(sample.t);
                     if let Some(live) = self.live.values_mut().find(|l| l.group == sample.group) {
                         live.last_sample_at = live.last_sample_at.max(t);
@@ -649,20 +757,50 @@ impl State {
                 let Some(gone) = self.gone.remove(&group) else {
                     return Ok(());
                 };
-                self.store
-                    .group(&GroupEvent::Ended(GroupEnded {
-                        v: RECORD_VERSION,
-                        group,
-                        at: gone.at,
-                        noticed_at: gone.noticed_at,
-                        last_sample_at: gone.last_sample_at,
-                        ending,
-                    }))
-                    .map_err(written)?;
+                let line = GroupEvent::Ended(GroupEnded {
+                    v: RECORD_VERSION,
+                    group,
+                    at: gone.at,
+                    noticed_at: gone.noticed_at,
+                    last_sample_at: gone.last_sample_at,
+                    ending,
+                });
+                self.store.group(&line).map_err(written)?;
+                self.fold.sorting.group(&line);
             }
             Done::Machine(line) => {
                 self.machine_pending = false;
                 self.store.machine(&line).map_err(written)?;
+                let ended = self.fold.machine(&line);
+                self.summed(ended)?;
+                let now = self.fold.current();
+                if let Ok(mut hour) = self.hour.lock() {
+                    *hour = now;
+                }
+            }
+            Done::Hours(Ok(hours), filled) => {
+                if filled {
+                    self.filled = true;
+                    let mut all = hours;
+                    all.append(&mut self.held);
+                    all.sort_by_key(|h| h.hour);
+                    self.keep_hours(all)?;
+                } else {
+                    self.keep_hours(hours)?;
+                }
+            }
+            Done::Hours(Err(error), filled) => {
+                // The hours stay missing and are worked out at the next start.
+                self.events.record(
+                    "host",
+                    true,
+                    format!("Host's meter could not work out the machine's hours: {error}"),
+                );
+                if filled {
+                    self.filled = true;
+                    let held = std::mem::take(&mut self.held);
+                    self.keep_hours(held)?;
+                }
             }
             // A closed day left uncompressed loses nothing; it is said, and
             // tried again the next day.

@@ -7,10 +7,10 @@ use ahjo_core::{Error, TypedCommand};
 use ahjo_host_contract::{
     BAD_REQUEST, NOT_FOUND, Outcome, Process, ProcessKind, SERVICE_FAILED, SERVICE_UNCONFIRMED,
     commands::{
-        HostShow, ProcessActed, ProcessList, ProcessRestart, ProcessShow, ProcessShown,
-        ProcessStart, ProcessStop, ProcessesListed, ServiceActed, ServiceList, ServiceLogged,
-        ServiceRead, ServiceRestart, ServiceShow, ServiceShown, ServiceStart, ServiceStop,
-        ServicesListed, TimerList, TimersListed,
+        HostShow, LoadShow, ProcessActed, ProcessList, ProcessRestart, ProcessShow,
+        ProcessShown, ProcessStart, ProcessStop, ProcessesListed, ServiceActed, ServiceList,
+        ServiceLogged, ServiceRead, ServiceRestart, ServiceShow, ServiceShown, ServiceStart,
+        ServiceStop, ServicesListed, TimerList, TimersListed,
     },
 };
 use ahjo_node_kit::{Command, Effect, events::Log};
@@ -27,6 +27,8 @@ struct Ctx {
     processes: Arc<Processes>,
     events: Arc<Log>,
     node: String,
+    #[cfg(target_os = "linux")]
+    load: Arc<crate::load::Load>,
 }
 
 fn command<C, F, Fut>(ctx: &Arc<Ctx>, effect: Effect, handler: F) -> Command
@@ -40,11 +42,18 @@ where
     Command::for_request(effect, move |args| handler(ctx.clone(), args))
 }
 
-pub(crate) fn commands(processes: Arc<Processes>, events: Arc<Log>, node: String) -> Vec<Command> {
+pub(crate) fn commands(
+    processes: Arc<Processes>,
+    events: Arc<Log>,
+    node: String,
+    #[cfg(target_os = "linux")] load: Arc<crate::load::Load>,
+) -> Vec<Command> {
     let ctx = Arc::new(Ctx {
         processes,
         events,
         node,
+        #[cfg(target_os = "linux")]
+        load,
     });
     vec![
         command(&ctx, Effect::Reads, |ctx, args: HostShow| async move {
@@ -162,6 +171,21 @@ pub(crate) fn commands(processes: Arc<Processes>, events: Arc<Log>, node: String
                 timers,
                 errors,
             })
+        }),
+        command(&ctx, Effect::Reads, |ctx, args: LoadShow| async move {
+            #[cfg(target_os = "linux")]
+            {
+                let now = host::services::systemd::now_ms();
+                ctx.load.clone().show(args, ctx.node.clone(), now).await
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (ctx, args);
+                Err(Error::new(
+                    ahjo_host_contract::UNAVAILABLE,
+                    "The machine's records are kept on Linux only",
+                ))
+            }
         }),
     ]
 }

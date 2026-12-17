@@ -15,9 +15,16 @@
 //! | `attribution.jsonl` | who a group belongs to, read once soon after it appears ([`GroupAttribution`]) |
 //! | `series/<day>.jsonl` | one group's counters at one moment ([`GroupSample`]) |
 //! | `machine/<day>.jsonl` | the machine each minute ([`MachineSample`]) |
+//! | `hours.jsonl` | one hour of the lines above, summed up as the hour ends ([`HourLoad`]) |
 //!
 //! `claims.jsonl` in the same folder is not the meter's: heavy and gpu-lock
 //! write there what they were asked and answered ([`crate::claims`]).
+//!
+//! `hours.jsonl` alone is not a measurement: it is worked out from the
+//! lines above, so a reader of the machine's load over days never reads the
+//! series. It is kept at its own [`HOURS_VERSION`]; a line at another
+//! version is worked out again from the lines it came from, and the file
+//! may be removed to rebuild it whole.
 //!
 //! A day is a UTC date, `2026-12-11`. A day that has ended is compressed to
 //! `<day>.jsonl.gz`. Times are Unix milliseconds; sizes are bytes; CPU and
@@ -38,6 +45,11 @@ use serde::{Deserialize, Serialize};
 /// The version of the record's shape. It changes when a field is renamed
 /// or its meaning changes; an added optional field leaves it as it is.
 pub const RECORD_VERSION: u32 = 1;
+
+/// The version of `hours.jsonl`'s lines ([`HourLoad`]). It changes when a
+/// field or how an hour is worked out changes; lines at another version
+/// are worked out again from the records.
+pub const HOURS_VERSION: u32 = 1;
 
 /// A value as read, or why it could not be read. Nothing unmeasured is
 /// written as zero.
@@ -410,6 +422,107 @@ pub struct DiskSample {
     pub name: String,
     pub used: u64,
     pub total: u64,
+}
+
+/// Who used the machine, as the load is told: the five groups every
+/// part of the processor and Linux memory falls in.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LoadGroup {
+    /// The agents' own work: a group whose process carries an agent
+    /// session's harness, or one in `agents.slice`.
+    AgentHarnesses,
+    /// The decision desks (`desk@<name>` units).
+    Desks,
+    /// What heavy admitted (`heavyjobs.slice`).
+    HeavyJobs,
+    /// Every other measured group: services, the user's programs, logins.
+    Services,
+    /// What no measured group holds: the system's own services, the
+    /// kernel and memory the kernel keeps for files.
+    System,
+}
+
+impl LoadGroup {
+    pub const ALL: [LoadGroup; 5] = [
+        LoadGroup::AgentHarnesses,
+        LoadGroup::Desks,
+        LoadGroup::HeavyJobs,
+        LoadGroup::Services,
+        LoadGroup::System,
+    ];
+}
+
+/// One user's part of an hour: a harness, a desk, a heavy job's project,
+/// a service. Names are unit, harness and project folder names only.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LoadUse {
+    pub group: LoadGroup,
+    pub name: String,
+    /// Its processor time, as a share of the whole machine's over the
+    /// span, in percent: 100 is every thread busy throughout.
+    pub processor: f32,
+    /// Its Linux memory (anonymous, shared and kernel memory; page cache
+    /// is not its own), the average of what it held each minute, bytes.
+    pub memory: u64,
+}
+
+/// One hour of the machine, from `hour` (Unix ms, on the hour, UTC) to
+/// the next, worked out from the machine's minute lines and the groups'
+/// samples. A figure no minute measured is `None`. Each minute's groups
+/// are summed first and the hour is the average of those sums, so a short
+/// job counts for the minutes it ran, and the groups together never hold
+/// more than the machine said it used that minute.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HourLoad {
+    pub v: u32,
+    pub hour: u64,
+    /// The machine lines it was worked out from: 60 for a whole hour, fewer
+    /// when the node was down for part of it.
+    pub minutes: u32,
+    /// The processor: the busiest minute, and the hour's average, in
+    /// percent of every thread.
+    pub processor_peak: Option<f32>,
+    pub processor: Option<f32>,
+    /// Linux memory in use (total less available): the most of any minute,
+    /// the average, and the total then, bytes.
+    pub linux_peak: Option<u64>,
+    pub linux: Option<u64>,
+    pub linux_total: Option<u64>,
+    /// Windows memory in use (the WSL VM's included), as Linux's.
+    pub windows_peak: Option<u64>,
+    pub windows: Option<u64>,
+    pub windows_total: Option<u64>,
+    /// The graphics card's busiest minute and average, percent.
+    pub graphics_peak: Option<f32>,
+    pub graphics: Option<f32>,
+    /// The minute with the most waiting: the share of it in which some
+    /// work stood waiting for memory or for the disk (pressure), percent.
+    pub waiting_peak: Option<f32>,
+    /// Processes the kernel's OOM killer killed, in the user's and the
+    /// system's slices.
+    pub oom_kills: u32,
+    /// Who used it, heaviest first in each group; [`LoadGroup::System`]
+    /// holds what no group did.
+    pub uses: Vec<LoadUse>,
+}
+
+/// One minute of an hour, read from the records when an hour is opened.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MinuteLoad {
+    /// The machine line's time, Unix ms.
+    pub t: u64,
+    pub processor: Option<f32>,
+    pub linux: Option<u64>,
+    pub windows: Option<u64>,
+    pub graphics: Option<f32>,
+    pub waiting: Option<f32>,
+    pub oom_kills: u32,
+    /// Each group's part that minute, in [`LoadGroup::ALL`]'s order.
+    pub processor_by: [f32; 5],
+    pub memory_by: [u64; 5],
 }
 
 #[cfg(test)]
