@@ -2041,7 +2041,7 @@ impl Element for Div {
             bounds.size
         } else if let Some(scroll_handle) = self.interactivity.tracked_scroll_handle.as_ref() {
             let mut state = scroll_handle.0.borrow_mut();
-            // Ahjo patch: where the reader was, read off the last layout
+            // Ahjo: where the reader was, read off the last layout
             // before this one replaces it (`ScrollHandle::keep_place`).
             let place = state.place_before(bounds);
             state.child_bounds = Vec::with_capacity(request_layout.child_layout_ids.len());
@@ -4294,11 +4294,11 @@ struct ScrollHandleState {
     scroll_to_bottom: bool,
     overflow: Point<Overflow>,
     active_item: Option<ScrollActiveItem>,
-    /// Ahjo patch: keep the reader's place when the view changes size.
+    /// Ahjo: keep the reader's place when the view changes size.
     keep_place: bool,
 }
 
-/// Ahjo patch: where a reader was in a scrolled view, to find again after
+/// Ahjo: where a reader was in a scrolled view, to find again after
 /// the view changes size and its children reflow.
 #[derive(Debug, Clone, Copy)]
 enum Place {
@@ -4323,6 +4323,7 @@ impl ScrollHandleState {
             || self.active_item.is_some()
             || self.scroll_to_bottom
             || last.size.width <= px(0.)
+            || next.size.width <= px(0.)
             || last.size == next.size
             || self.max_offset.y <= px(0.5)
             || self.child_bounds.is_empty()
@@ -4525,11 +4526,15 @@ impl ScrollHandle {
         state.active_item = active_item;
     }
 
-    /// Ahjo patch: when the view changes size, keep the reader's place: the
+    /// Ahjo: when the view changes size, keep the reader's place: the
     /// child at the top stays at the top, as far down it as it was (its
     /// share, so a reflowed paragraph keeps about the same line), and a
     /// view scrolled to its end stays at its end. Nothing moves while the
-    /// view keeps its size, or when the page asked for a child this frame.
+    /// view keeps its size, or when the page asked for a child this frame,
+    /// or while the view has no width (a column squeezed shut keeps the
+    /// place it had for when it opens). The place is a child's index: a page
+    /// that changes its children in the same frame as the size, or sets an
+    /// offset for new content then, should ask for a child instead.
     pub fn keep_place(&self) {
         self.0.borrow_mut().keep_place = true;
     }

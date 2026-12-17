@@ -1608,4 +1608,29 @@ mod keeps_place {
         redraw(cx);
         assert_eq!(scroll.offset().y, px(0.));
     }
+
+    /// The top in the area's padding, above the first paragraph: the same
+    /// sliver of padding shows after it reflows.
+    #[gpui::test]
+    fn a_top_in_the_padding_stays_in_the_padding(cx: &mut gpui::TestAppContext) {
+        let (width, scroll, cx) = open(cx);
+        scroll.set_offset(point(px(0.), px(-5.)));
+        redraw(cx);
+        width.set(300.);
+        redraw(cx);
+        assert_eq!(scroll.offset().y, px(-5.));
+    }
+
+    /// A page asking for a row in the frame the area resizes gets it.
+    #[gpui::test]
+    fn a_row_asked_for_while_resizing_wins(cx: &mut gpui::TestAppContext) {
+        let (width, scroll, cx) = open(cx);
+        let b = scroll.bounds_for_item(20).unwrap();
+        scroll.set_offset(point(px(0.), scroll.bounds().top() - b.top()));
+        redraw(cx);
+        width.set(300.);
+        scroll.scroll_to_top_of_item(5);
+        redraw(cx);
+        assert_eq!(scroll.top_item(), 5);
+    }
 }
