@@ -33,6 +33,7 @@ mod document_migrate;
 mod error;
 mod examples;
 mod executor;
+mod folder_skip;
 mod folder_snapshot;
 mod gate_replay;
 mod gate_request;

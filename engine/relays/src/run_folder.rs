@@ -10,6 +10,8 @@ use std::sync::atomic::Ordering;
 use std::{fs, io};
 
 const COPY: &str = "folder_attempt_started";
+/// A copy of the run folder left out the paths the folder declares.
+const SKIPPED: &str = "folder_skipped";
 const PENDING: &str = "folder_verdict_pending";
 pub(crate) const CONFLICT: &str = "folder_workspace_conflict";
 
@@ -136,6 +138,9 @@ fn step_dir(c: &Coordinator, id: &str, node: &str) -> PathBuf {
     run_dir(c, id).join(hex::encode(Sha256::digest(node.as_bytes())))
 }
 
+/// What a step's copy of `workspace` leaves out and its landing never
+/// touches: the coordinator's own state when it lies inside, and the paths
+/// the folder declares ([`crate::folder_skip`]).
 fn excluded(c: &Coordinator, workspace: &Path) -> io::Result<Vec<PathBuf>> {
     let state = c.inner.root.canonicalize()?;
     if state == workspace {
@@ -143,11 +148,49 @@ fn excluded(c: &Coordinator, workspace: &Path) -> io::Result<Vec<PathBuf>> {
             "a retrying step cannot use the coordinator's state directory as its run folder",
         ));
     }
+    let declared = crate::folder_skip::declared(workspace)
+        .map_err(|error| io::Error::new(error.kind(), format!("folder_skip_invalid: {error}")))?;
     Ok(state
         .starts_with(workspace)
         .then_some(state)
         .into_iter()
+        .chain(declared.iter().map(|path| workspace.join(path)))
         .collect())
+}
+
+/// Says in the run what a copy of the folder left out, and how large it
+/// was, when the folder declares paths to skip.
+fn record_skipped(
+    c: &Coordinator,
+    id: &str,
+    control: &Control,
+    (node, attempt): (&str, i64),
+    workspace: &Path,
+) -> io::Result<()> {
+    let paths = crate::folder_skip::declared(workspace)?;
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let (bytes, files) = crate::folder_skip::size(workspace, &paths);
+    let names: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+    let detail = format!(
+        "the copy left out {} ({}, {files} files), as {} declares",
+        names.join(", "),
+        crate::folder_skip::bytes_text(bytes),
+        crate::folder_skip::FILE
+    );
+    append_live(
+        c,
+        id,
+        control,
+        event(
+            SKIPPED,
+            node,
+            attempt,
+            json!({"paths": names, "bytes": bytes, "files": files, "detail": detail}),
+        ),
+    )?;
+    Ok(())
 }
 
 pub(crate) fn prepare(
@@ -220,6 +263,7 @@ pub(crate) fn prepare(
             crate::folder_snapshot::publish_changes(&work, &incoming, &checkpoint, &[]).map_err(
                 |error| io::Error::other(format!("{CONFLICT}: updating {node} workspace: {error}")),
             )?;
+            record_skipped(c, id, control, (node, attempt), &source)?;
             fs::rename(&incoming, &baseline)?;
             crate::kept_copy::remove_tree(&checkpoint)?;
             crate::kept_copy::remove_tree(&checkpoint.with_extension("publication"))?;
@@ -231,6 +275,7 @@ pub(crate) fn prepare(
             )?;
             fs::rename(staged_base, &baseline)?;
             fs::rename(staged_work, &work)?;
+            record_skipped(c, id, control, (node, attempt), &source)?;
         }
     }
     fs::create_dir_all(&dir)?;

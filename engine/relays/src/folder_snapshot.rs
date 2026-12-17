@@ -497,11 +497,17 @@ fn relative_exclusions(source: &Path, excluded: &[PathBuf]) -> Vec<PathBuf> {
     excluded
         .iter()
         .filter_map(|path| {
-            let path = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-            path.strip_prefix(source)
-                .ok()
-                .filter(|p| !p.as_os_str().is_empty())
-                .map(Path::to_owned)
+            // A path named inside the folder is left out as named, even
+            // when it is a link that leads elsewhere.
+            let relative = match path.strip_prefix(source) {
+                Ok(relative) => relative.to_owned(),
+                Err(_) => fs::canonicalize(path)
+                    .ok()?
+                    .strip_prefix(source)
+                    .ok()?
+                    .to_owned(),
+            };
+            (!relative.as_os_str().is_empty()).then_some(relative)
         })
         .collect()
 }

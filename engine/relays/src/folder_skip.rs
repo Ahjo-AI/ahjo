@@ -1,0 +1,138 @@
+//! The paths a run folder tells relay copies to leave out (ahjo-x2lg).
+//!
+//! A folder declares them in [`FILE`] at its top, one path inside the folder
+//! a line, such as `archive/` or `data/tmp`; a blank line or one starting
+//! with `#` says nothing. A step's copy holds none of them, and landing the
+//! step never deletes or writes inside one, so a large archive is not copied
+//! for every step. A seat whose brief names one may still read it at its
+//! live path. The declaration is read from the live folder at each copy and
+//! landing; the file itself is copied like any other.
+
+use std::{
+    fs, io,
+    path::{Component, Path, PathBuf},
+};
+
+/// The declaration's name, at the run folder's top.
+pub(crate) const FILE: &str = ".ahjo-relay-skip";
+
+/// The paths `folder` declares, relative to it, in the order written. A
+/// line naming anything but a path inside the folder is refused, so a typo
+/// never copies what the user meant to leave out.
+pub(crate) fn declared(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let text = match fs::read_to_string(folder.join(FILE)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut paths = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let path = Path::new(line.trim_end_matches('/'));
+        let inside = !path.as_os_str().is_empty()
+            && path.components().all(|c| matches!(c, Component::Normal(_)));
+        if !inside {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{FILE} line {}: {line:?} is not a path inside the folder (write it as `archive/` or `data/tmp`)",
+                    number + 1
+                ),
+            ));
+        }
+        if !paths.iter().any(|p: &PathBuf| p == path) {
+            paths.push(path.to_owned());
+        }
+    }
+    Ok(paths)
+}
+
+/// How much of `folder` the declared `paths` hold now: bytes and files,
+/// counted without following a link.
+pub(crate) fn size(folder: &Path, paths: &[PathBuf]) -> (u64, u64) {
+    fn walk(path: &Path, total: &mut (u64, u64)) {
+        let Ok(metadata) = fs::symlink_metadata(path) else {
+            return;
+        };
+        if metadata.is_dir() {
+            for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+                walk(&entry.path(), total);
+            }
+        } else {
+            total.0 += metadata.len();
+            total.1 += 1;
+        }
+    }
+    let mut total = (0, 0);
+    for path in paths {
+        walk(&folder.join(path), &mut total);
+    }
+    total
+}
+
+/// `bytes` for a person: `1.1 GB`, `340 KB`, `12 B`.
+pub(crate) fn bytes_text(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1000 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1000.0;
+    let mut unit = 0;
+    while value >= 1000.0 && unit + 1 < UNITS.len() {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if value < 10.0 {
+        format!("{value:.1} {}", UNITS[unit])
+    } else {
+        format!("{value:.0} {}", UNITS[unit])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str, declaration: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ahjo-x2lg-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(FILE), declaration).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_declaration_names_paths_inside_the_folder() {
+        let dir = folder("parse", "# large\narchive/\n\n  data/tmp \narchive\n");
+        assert_eq!(
+            declared(&dir).unwrap(),
+            [PathBuf::from("archive"), PathBuf::from("data/tmp")]
+        );
+        for bad in ["../outside", "/abs", "a/../b", "./", "."] {
+            fs::write(dir.join(FILE), format!("ok\n{bad}\n")).unwrap();
+            let error = declared(&dir).unwrap_err().to_string();
+            assert!(error.contains("line 2"), "{bad}: {error}");
+        }
+        fs::remove_file(dir.join(FILE)).unwrap();
+        assert!(declared(&dir).unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_size_counts_what_the_paths_hold_now() {
+        let dir = folder("size", "archive/\nmissing/\n");
+        fs::create_dir_all(dir.join("archive/deep")).unwrap();
+        fs::write(dir.join("archive/a"), vec![0; 1500]).unwrap();
+        fs::write(dir.join("archive/deep/b"), vec![0; 500]).unwrap();
+        let paths = declared(&dir).unwrap();
+        assert_eq!(size(&dir, &paths), (2000, 2));
+        assert_eq!(bytes_text(12), "12 B");
+        assert_eq!(bytes_text(2000), "2.0 KB");
+        assert_eq!(bytes_text(1_100_000_000), "1.1 GB");
+        assert_eq!(bytes_text(340_000), "340 KB");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
