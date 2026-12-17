@@ -202,6 +202,7 @@ const RULES: &[Rule] = &[
             "`threads`",
             "walk thread",
             "proc thread",
+            "thread-hours",
         ]),
         why: "a thread of a process stays a thread, named as one (a host's `threads`, Windows' Proc Thread Attribute); a project, a conversation and a comment are not",
     },

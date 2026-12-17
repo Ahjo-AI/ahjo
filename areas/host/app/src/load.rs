@@ -39,11 +39,9 @@ const HOUR_W: f32 = 340.;
 /// The hour minute by minute: its width.
 const MINUTES_W: f32 = 640.;
 
-fn local_offset() -> i64 {
-    time::UtcOffset::current_local_offset()
-        .unwrap_or(time::UtcOffset::UTC)
-        .whole_seconds()
-        .into()
+/// The zone the page runs in, which days and hours are told in.
+fn zone() -> jiff::tz::TimeZone {
+    jiff::tz::TimeZone::system()
 }
 
 fn card(t: &Theme, title: impl Into<SharedString>) -> Div {
@@ -160,8 +158,18 @@ impl HostPage {
             };
             return section.child(words);
         };
+        let notes: Vec<Div> = state
+            .map(NodeLoad::notes)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|n| pane::meta(t, n.words, n.failure.then_some(t.error)))
+            .collect();
+        if state.is_some_and(NodeLoad::counting) {
+            // Nothing summed yet: no day drawn as the machine off.
+            return section.gap(px(size::SECTION_GAP)).children(notes);
+        }
         let now = now_ms();
-        let offset = local_offset();
+        let zone = zone();
         let day = store::last_day(shown, now);
         let (linux, windows) = store::totals(shown);
         let threads = shown.threads;
@@ -222,13 +230,13 @@ impl HostPage {
                 p.host.popup(Popup::beside(spot, view).until_leave(), cx);
             });
         });
-        let labels: Vec<SharedString> = store::days(now, offset)
+        let labels: Vec<SharedString> = store::days(now, &zone)
             .into_iter()
-            .map(|d| store::day_label(d, offset).into())
+            .map(|d| store::day_label(d, &zone).into())
             .collect();
         let mut grids = div().flex().flex_wrap().gap(px(size::SECTION_GAP));
         for m in Measure::ALL {
-            let squares = store::squares(shown, m, now, offset);
+            let squares = store::squares(shown, m, now, &zone);
             let rows: Vec<(SharedString, [Hour; 24])> =
                 labels.iter().cloned().zip(squares).collect();
             let title = match (m, windows) {
@@ -239,9 +247,10 @@ impl HostPage {
             };
             let (point_page, press_page) = (cx.entity().downgrade(), cx.entity().downgrade());
             let (point_node, press_node) = (node.to_owned(), node.to_owned());
+            let (point_zone, press_zone) = (zone.clone(), zone.clone());
             let grid = chart::hour_grid(format!("load-grid-{}", m.key()), rows)
                 .on_point(move |row, col, spot, _, cx| {
-                    let hour = store::square_hour(now, offset, row, col);
+                    let hour = store::square_hour(now, &point_zone, row, col);
                     let (node, press) = (point_node.clone(), point_page.clone());
                     let _ = point_page.update(cx, |p, cx| {
                         let view = popup::drawn(
@@ -264,7 +273,7 @@ impl HostPage {
                     });
                 })
                 .on_press(move |row, col, window, cx| {
-                    let hour = store::square_hour(now, offset, row, col);
+                    let hour = store::square_hour(now, &press_zone, row, col);
                     let node = press_node.clone();
                     let spot = Spot::point(window.mouse_position());
                     let _ = press_page.update(cx, |p, cx| p.open_hour(&node, hour, spot, cx));
@@ -283,17 +292,12 @@ impl HostPage {
                 .min_w(px(GRID_MIN))
                 .child(chart::key(t)),
         );
-        let mut out = section
+        section
             .gap(px(size::SECTION_GAP))
+            .children(notes)
             .child(graphs)
-            .child(legend);
-        if let Some(why) = &shown.restarts_unread {
-            out = out.child(pane::meta(t, format!("Restarts not read: {why}"), None));
-        }
-        if let Some(why) = &shown.heavy_unnamed {
-            out = out.child(pane::meta(t, why.clone(), None));
-        }
-        out.child(grids)
+            .child(legend)
+            .child(grids)
     }
 
     /// A group's split over the last day, as its legend entry opens it.
@@ -326,7 +330,7 @@ impl HostPage {
             chart::split(
                 &t,
                 format!("{} · last 24 hours", group_name(g)),
-                format!("{total:.1} core-hours of processor; memory on average"),
+                format!("{total:.1} thread-hours of processor; memory on average"),
                 t.series[k],
                 rows,
             )
@@ -340,10 +344,9 @@ impl HostPage {
     fn hour_card(&mut self, node: &str, hour: u64, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = theme(cx).clone();
         let shown = self.load.nodes.get(node)?.shown.as_ref()?;
-        let offset = local_offset();
         let label = format!(
             "{} · {}–{}",
-            store::day_label(store::midnight(hour, offset), offset),
+            store::day_label(hour, &zone()),
             hhmm(hour),
             hhmm(hour + HOUR)
         );
@@ -433,10 +436,9 @@ impl HostPage {
         let Some(opened) = state.and_then(|s| s.opened.as_ref()) else {
             return shell;
         };
-        let offset = local_offset();
         let title = format!(
             "{} · {}–{}, minute by minute",
-            store::day_label(store::midnight(opened.hour, offset), offset),
+            store::day_label(opened.hour, &zone()),
             hhmm(opened.hour),
             hhmm(opened.hour + HOUR)
         );
@@ -601,7 +603,7 @@ fn stack(
     let span = step * count as u64;
     let every = if span >= DAY { 6 * HOUR } else { 15 * 60_000 };
     // On the user's whole hours, not UTC's.
-    let offset = (local_offset() * 1000).rem_euclid(every as i64) as u64;
+    let offset = store::offset_at(start, &zone()).rem_euclid(every as i64) as u64;
     let mut at = (start + offset).div_ceil(every) * every - offset;
     while at < start + span {
         s = s.tick(at, when(at));

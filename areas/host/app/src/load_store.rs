@@ -7,6 +7,8 @@
 use ahjo_app_kit::widgets::chart::{Hour, Level, Shade};
 use ahjo_host_contract::commands::LoadShown;
 use ahjo_host_contract::record::{HourLoad, LoadGroup, MinuteLoad};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use std::collections::HashMap;
 
 pub const HOUR: u64 = 3_600_000;
@@ -23,7 +25,7 @@ pub fn group_name(g: LoadGroup) -> &'static str {
         LoadGroup::Desks => "Desks",
         LoadGroup::HeavyJobs => "Heavy jobs",
         LoadGroup::Services => "Services and the rest",
-        LoadGroup::System => "System and file cache",
+        LoadGroup::System => "System",
     }
 }
 
@@ -94,6 +96,57 @@ pub struct NodeLoad {
     pub opened: Option<Opened>,
 }
 
+/// A line said above or beside the load, and whether it is a failure.
+#[derive(Debug, PartialEq)]
+pub struct Note {
+    pub words: String,
+    pub failure: bool,
+}
+
+impl NodeLoad {
+    /// Whether no hour has been summed yet: the hours are being counted,
+    /// not missing.
+    pub fn counting(&self) -> bool {
+        self.shown
+            .as_ref()
+            .is_some_and(|s| s.recorded_from.is_none())
+    }
+
+    /// What is said beside what is shown: a failed ask again over an
+    /// answer that still shows, and what the answer could not read.
+    pub fn notes(&self) -> Vec<Note> {
+        let Some(shown) = &self.shown else {
+            return vec![];
+        };
+        let mut notes = vec![];
+        if let Some((_, e)) = &self.error {
+            notes.push(Note {
+                words: format!("Not read again, so this is as it was: {e}"),
+                failure: true,
+            });
+        }
+        if self.counting() {
+            notes.push(Note {
+                words: "The hours are still being counted: each shows here once it ends.".into(),
+                failure: false,
+            });
+        }
+        if let Some(why) = &shown.restarts_unread {
+            notes.push(Note {
+                words: format!("Restarts not read: {why}"),
+                failure: false,
+            });
+        }
+        if let Some(why) = &shown.heavy_unnamed {
+            notes.push(Note {
+                words: why.clone(),
+                failure: false,
+            });
+        }
+        notes
+    }
+}
+
 /// An hour opened minute by minute: its start and what came back.
 pub struct Opened {
     pub hour: u64,
@@ -121,54 +174,77 @@ pub fn hour_of(at: u64) -> u64 {
     at / HOUR * HOUR
 }
 
-/// The local midnight before `at`, for a zone `offset` seconds east.
-pub fn midnight(at: u64, offset: i64) -> u64 {
-    let local = at as i64 + offset * 1000;
-    let day = local.div_euclid(DAY as i64) * DAY as i64;
-    (day - offset * 1000).max(0) as u64
+fn zoned(at: u64, zone: &TimeZone) -> Option<jiff::Zoned> {
+    Timestamp::from_millisecond(at as i64)
+        .ok()
+        .map(|t| t.to_zoned(zone.clone()))
 }
 
-/// A day's label, its weekday and its date (`Tue 8`), for the local
-/// midnight `at`.
-pub fn day_label(at: u64, offset: i64) -> String {
-    let local = (at as i64 + offset * 1000).div_euclid(1000);
-    let Ok(d) = time::OffsetDateTime::from_unix_timestamp(local) else {
+fn ms(z: &jiff::Zoned) -> u64 {
+    z.timestamp().as_millisecond().max(0) as u64
+}
+
+/// How far `zone` is ahead of UTC at `at`, in ms.
+pub fn offset_at(at: u64, zone: &TimeZone) -> i64 {
+    Timestamp::from_millisecond(at as i64)
+        .map_or(0, |t| i64::from(zone.to_offset(t).seconds()) * 1000)
+}
+
+/// A day's label, its weekday and its date (`Tue 8`), for the day that
+/// holds `at` in `zone`.
+pub fn day_label(at: u64, zone: &TimeZone) -> String {
+    let Some(d) = zoned(at, zone) else {
         return String::new();
     };
     let day = match d.weekday() {
-        time::Weekday::Monday => "Mon",
-        time::Weekday::Tuesday => "Tue",
-        time::Weekday::Wednesday => "Wed",
-        time::Weekday::Thursday => "Thu",
-        time::Weekday::Friday => "Fri",
-        time::Weekday::Saturday => "Sat",
-        time::Weekday::Sunday => "Sun",
+        jiff::civil::Weekday::Monday => "Mon",
+        jiff::civil::Weekday::Tuesday => "Tue",
+        jiff::civil::Weekday::Wednesday => "Wed",
+        jiff::civil::Weekday::Thursday => "Thu",
+        jiff::civil::Weekday::Friday => "Fri",
+        jiff::civil::Weekday::Saturday => "Sat",
+        jiff::civil::Weekday::Sunday => "Sun",
     };
     format!("{day} {}", d.day())
 }
 
-/// The hours each square stands for: `DAYS` local days, today last, each
-/// from its midnight.
-pub fn days(now: u64, offset: i64) -> Vec<u64> {
-    let today = midnight(now, offset);
-    (0..DAYS as u64)
+/// The days the squares stand for: `DAYS` days in `zone`, today last,
+/// each as its midnight. A day may be 23 or 25 hours long.
+pub fn days(now: u64, zone: &TimeZone) -> Vec<u64> {
+    let Some(today) = zoned(now, zone).map(|z| z.date()) else {
+        return vec![];
+    };
+    (0..i64::from(DAYS))
         .rev()
-        .map(|back| today.saturating_sub(back * DAY))
+        .filter_map(|back| {
+            let date = today.checked_sub(jiff::Span::new().days(back)).ok()?;
+            let z = date.to_zoned(zone.clone()).ok()?;
+            Some(ms(&z))
+        })
         .collect()
+}
+
+/// The hour that starts at `hour` o'clock on the day of `midnight`: on
+/// the day clocks go forward the hour skipped is the one after, and on
+/// the day they go back the hour told twice is its first.
+pub fn hour_at(midnight: u64, hour: usize, zone: &TimeZone) -> u64 {
+    zoned(midnight, zone)
+        .and_then(|z| z.date().at(hour as i8, 0, 0, 0).to_zoned(zone.clone()).ok())
+        .map_or(midnight + hour as u64 * HOUR, |z| ms(&z))
 }
 
 /// The squares of one measure: a row per day, each hour shaded by its
 /// level, marked when something was killed for memory in it or the
 /// machine started in it, striped when it is past and nothing was
 /// recorded, empty while it is to come.
-pub fn squares(shown: &LoadShown, m: Measure, now: u64, offset: i64) -> Vec<[Hour; 24]> {
+pub fn squares(shown: &LoadShown, m: Measure, now: u64, zone: &TimeZone) -> Vec<[Hour; 24]> {
     let by_hour: HashMap<u64, &HourLoad> = shown.hours.iter().map(|h| (h.hour, h)).collect();
     let current = hour_of(now);
-    days(now, offset)
+    days(now, zone)
         .into_iter()
         .map(|day| {
             std::array::from_fn(|i| {
-                let at = day + i as u64 * HOUR;
+                let at = hour_at(day, i, zone);
                 let restart = shown.restarts.iter().any(|r| hour_of(*r) == at);
                 if at > current {
                     return Hour::default();
@@ -191,8 +267,8 @@ pub fn squares(shown: &LoadShown, m: Measure, now: u64, offset: i64) -> Vec<[Hou
 }
 
 /// The hour a square stands for.
-pub fn square_hour(now: u64, offset: i64, row: usize, col: usize) -> u64 {
-    days(now, offset)[row] + col as u64 * HOUR
+pub fn square_hour(now: u64, zone: &TimeZone, row: usize, col: usize) -> u64 {
+    hour_at(days(now, zone)[row], col, zone)
 }
 
 /// The last day by hour: its first hour, and each hour's share of the
@@ -305,7 +381,9 @@ mod tests {
 
     /// 2026-12-14 00:00 in Helsinki (UTC+2).
     const MON: u64 = 1_797_199_200_000;
-    const EET: i64 = 7200;
+    fn helsinki() -> TimeZone {
+        TimeZone::get("Europe/Helsinki").unwrap()
+    }
 
     fn hour(at: u64, minutes: u32, cpu: f32, oom: u32) -> HourLoad {
         HourLoad {
@@ -339,7 +417,7 @@ mod tests {
                 },
                 LoadUse {
                     group: LoadGroup::System,
-                    name: "system and file cache".into(),
+                    name: "system".into(),
                     processor: 1.,
                     memory: 2_000_000_000,
                 },
@@ -362,16 +440,78 @@ mod tests {
         }
     }
 
+    fn node(shown: LoadShown, error: Option<&str>) -> NodeLoad {
+        NodeLoad {
+            shown: Some(shown),
+            error: error.map(|e| ("unavailable".into(), e.into())),
+            reading: false,
+            asked_at: 1,
+            opened: None,
+        }
+    }
+
+    /// Nothing summed yet is told as being counted, not as days off; a
+    /// failed ask again is said beside the answer that still shows.
+    #[test]
+    fn what_is_said_beside_the_load() {
+        let empty = node(shown(vec![], vec![]), None);
+        assert!(empty.counting());
+        assert_eq!(
+            empty.notes(),
+            [Note {
+                words: "The hours are still being counted: each shows here once it ends.".into(),
+                failure: false,
+            }]
+        );
+        let recorded = || {
+            let mut s = shown(vec![hour(MON, 60, 10., 0)], vec![]);
+            s.recorded_from = Some(MON);
+            s
+        };
+        let fresh = node(recorded(), None);
+        assert!(!fresh.counting());
+        assert!(fresh.notes().is_empty());
+        let stale = node(recorded(), Some("the node went quiet"));
+        assert_eq!(
+            stale.notes(),
+            [Note {
+                words: "Not read again, so this is as it was: the node went quiet".into(),
+                failure: true,
+            }]
+        );
+    }
+
     #[test]
     fn days_are_the_users_from_midnight() {
-        assert_eq!(midnight(MON + 5 * HOUR, EET), MON);
-        assert_eq!(midnight(MON - 1, EET), MON - DAY);
-        assert_eq!(day_label(MON, EET), "Mon 14");
+        let zone = &helsinki();
+        assert_eq!(*days(MON - 1, zone).last().unwrap(), MON - DAY);
+        assert_eq!(day_label(MON, zone), "Mon 14");
         let now = MON + 10 * HOUR + 5;
-        let d = days(now, EET);
+        let d = days(now, zone);
         assert_eq!(d.len(), DAYS as usize);
         assert_eq!(*d.last().unwrap(), MON);
-        assert_eq!(square_hour(now, EET, 7, 9), MON + 9 * HOUR);
+        assert_eq!(square_hour(now, zone, 7, 9), MON + 9 * HOUR);
+    }
+
+    /// Across the night clocks go back (Helsinki, 25 October 2026, 04:00
+    /// back to 03:00), each day starts at its own midnight and each square
+    /// is its hour on the clock.
+    #[test]
+    fn days_hold_their_own_hours_across_a_clock_change() {
+        let zone = &helsinki();
+        // Tuesday 27 October 2026, 10:00 in Helsinki (UTC+2).
+        let now = 1_793_052_000_000 + 10 * HOUR;
+        let d = days(now, zone);
+        assert_eq!(day_label(d[7], zone), "Tue 27");
+        assert_eq!(day_label(d[5], zone), "Sun 25");
+        // Sunday was 25 hours long; Saturday's midnight was still summer time.
+        assert_eq!(d[6] - d[5], 25 * HOUR);
+        assert_eq!(d[5] - d[4], DAY);
+        assert_eq!(offset_at(d[4], zone), 3 * HOUR as i64);
+        assert_eq!(offset_at(d[7], zone), 2 * HOUR as i64);
+        // Sunday's 12:00 square is noon on the clock, 13 hours after midnight.
+        assert_eq!(square_hour(now, zone, 5, 12), d[5] + 13 * HOUR);
+        assert_eq!(day_label(square_hour(now, zone, 5, 23), zone), "Sun 25");
     }
 
     /// An hour recorded takes its level and its marks; one past and not
@@ -386,7 +526,7 @@ mod tests {
             ],
             vec![MON + 9 * HOUR + 22 * 60_000],
         );
-        let today = squares(&s, Measure::Processor, now, EET)[7];
+        let today = squares(&s, Measure::Processor, now, &helsinki())[7];
         assert_eq!(
             today[8],
             Hour {
@@ -406,9 +546,9 @@ mod tests {
         assert_eq!(today[10].shade, Shade::Level(Level::Working));
         assert_eq!(today[11], Hour::default());
         assert_eq!(today[0].shade, Shade::Off);
-        let memory = squares(&s, Measure::Linux, now, EET)[7];
+        let memory = squares(&s, Measure::Linux, now, &helsinki())[7];
         assert_eq!(memory[8].shade, Shade::Level(Level::Working), "16 of 32 GB");
-        let windows = squares(&s, Measure::Windows, now, EET)[7];
+        let windows = squares(&s, Measure::Windows, now, &helsinki())[7];
         assert_eq!(windows[8].shade, Shade::Off, "not measured is not idle");
         assert!(windows[8].problem);
     }

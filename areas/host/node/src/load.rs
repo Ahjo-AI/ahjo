@@ -3,7 +3,7 @@
 //! minute, from that hour's day files, when it is asked for. Restarts come
 //! from the journal's list of boots.
 
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -139,19 +139,7 @@ fn read_hours(dir: &Path, from: u64) -> io::Result<(Vec<HourLoad>, Option<u64>)>
     let mut piece = 256 * 1024u64;
     let lines = loop {
         let start = length.saturating_sub(piece);
-        file.seek(SeekFrom::Start(start))?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        // A piece that starts within a line, maybe within a character,
-        // starts after that line.
-        let whole = match start {
-            0 => &bytes[..],
-            _ => bytes
-                .iter()
-                .position(|b| *b == b'\n')
-                .map_or(&[][..], |at| &bytes[at + 1..]),
-        };
-        let text = String::from_utf8_lossy(whole);
+        let text = crate::meter::store::tail_text(&mut file, start)?;
         let parsed: Vec<HourLoad> = text
             .lines()
             .filter_map(|line| serde_json::from_str::<HourLoad>(line).ok())

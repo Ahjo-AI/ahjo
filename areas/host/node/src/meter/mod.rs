@@ -38,7 +38,7 @@ mod cgroup;
 pub mod hours;
 mod journal;
 mod machine;
-mod store;
+pub(crate) mod store;
 mod tree;
 
 use std::collections::HashMap;
@@ -272,6 +272,8 @@ async fn run(
         since: now_ms(),
         hour,
         filled: false,
+        first_pending: false,
+        stalled: false,
         held: vec![],
     };
     meter.start(&tree)?;
@@ -353,9 +355,15 @@ struct State {
     /// from the day files.
     since: u64,
     hour: Hour,
-    /// Whether the start has filled in the hours before it; until then
-    /// ended hours wait in `held`, so `hours.jsonl` stays in time order.
+    /// Whether the start has filled in the hours before it, and whether
+    /// the hour begun before this meter is still being worked out; until
+    /// both are in, ended hours wait in `held`, so `hours.jsonl` stays in
+    /// time order and is read back from its end.
     filled: bool,
+    first_pending: bool,
+    /// An earlier hour could not be worked out: this run's hours wait in
+    /// `held` and are worked out at the next start, after it, in order.
+    stalled: bool,
     held: Vec<HourLoad>,
 }
 
@@ -499,6 +507,7 @@ impl State {
             return self.keep_hours(vec![ended]);
         }
         // Begun before this meter: its whole hour is in the day files.
+        self.first_pending = true;
         let (dir, done, hour) = (self.store.dir().to_owned(), self.done.clone(), ended.hour);
         let private = self.settings.private.clone();
         tokio::spawn(async move {
@@ -513,13 +522,24 @@ impl State {
         Ok(())
     }
 
+    /// Keeps ended hours, written once every hour before them is.
     fn keep_hours(&mut self, hours: Vec<HourLoad>) -> Result<(), String> {
-        if !self.filled {
-            self.held.extend(hours);
+        self.held.extend(hours);
+        if !self.filled || self.first_pending || self.stalled {
             return Ok(());
         }
-        for hour in hours {
-            self.store.hour(&hour).map_err(written)?;
+        self.held.sort_by_key(|h| h.hour);
+        for hour in std::mem::take(&mut self.held) {
+            if !self.store.hour(&hour).map_err(written)? {
+                self.events.record(
+                    "host",
+                    true,
+                    format!(
+                        "Host's meter kept out the hour from {} for coming after a later one",
+                        hour.hour
+                    ),
+                );
+            }
         }
         Ok(())
     }
@@ -789,25 +809,27 @@ impl State {
             Done::Hours(Ok(hours), filled) => {
                 if filled {
                     self.filled = true;
-                    let mut all = hours;
-                    all.append(&mut self.held);
-                    all.sort_by_key(|h| h.hour);
-                    self.keep_hours(all)?;
                 } else {
-                    self.keep_hours(hours)?;
+                    self.first_pending = false;
                 }
+                self.keep_hours(hours)?;
             }
             Done::Hours(Err(error), filled) => {
-                // The hours stay missing and are worked out at the next start.
+                // Written now, the hours after would come before these when
+                // the next start works them out: all of this run's wait.
                 self.events.record(
                     "host",
                     true,
-                    format!("Host's meter could not work out the machine's hours: {error}"),
+                    format!(
+                        "Host's meter could not work out the machine's hours: {error}; \
+                         this run's hours are worked out at the next start"
+                    ),
                 );
+                self.stalled = true;
                 if filled {
                     self.filled = true;
-                    let held = std::mem::take(&mut self.held);
-                    self.keep_hours(held)?;
+                } else {
+                    self.first_pending = false;
                 }
             }
             // A closed day left uncompressed loses nothing; it is said, and

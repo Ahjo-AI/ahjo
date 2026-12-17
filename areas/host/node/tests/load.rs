@@ -456,6 +456,24 @@ fn a_heavy_job_under_a_private_workspace_is_not_named() {
     assert!(!text.contains("secret-subproject"), "{text}");
 }
 
+/// A private root that is a link counts at its real path too: a job's
+/// folder is read from its working folder, which is always the real path.
+#[test]
+fn a_private_root_that_is_a_link_holds_the_real_folder() {
+    let r = Records::new("load-private-link");
+    let real = r.dir.join("real-tavern");
+    std::fs::create_dir_all(real.join("secret-subproject")).unwrap();
+    let link = r.dir.join("tavern");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    heavy_jobs(&r, &real);
+    let (hours, _) =
+        hours::work_out(&r.dir, &r.private(&[&link]), HOUR0, HOUR0 + HOUR, false).unwrap();
+    assert_eq!(
+        heavy_names(&hours[0]),
+        ["ahjo", "private workspace", "public-tool"]
+    );
+}
+
 /// Without the private list no heavy job is named by its folder, and
 /// `load_show` says why once.
 #[tokio::test]
@@ -554,4 +572,49 @@ async fn hours_read_back_from_within_a_character() {
     assert_eq!(shown.hours.len(), 23, "from 22 hours before HOUR0 on");
     assert_eq!(shown.hours.last().unwrap().hour, HOUR0);
     assert_eq!(shown.recorded_from, Some(first));
+}
+
+fn gzip(path: &Path) {
+    use std::io::Write;
+    let text = std::fs::read(path).unwrap();
+    let packed = std::fs::File::create(path.with_extension("jsonl.gz")).unwrap();
+    let mut encoder = flate2::write::GzEncoder::new(packed, flate2::Compression::default());
+    encoder.write_all(&text).unwrap();
+    encoder.finish().unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
+/// The hour after UTC midnight is differenced from the last minutes of the
+/// day before, read from that day's packed file.
+#[test]
+fn the_first_hour_of_a_day_reads_the_packed_day_before() {
+    let r = Records::new("load-midnight");
+    let manager = "user.slice/user-1000.slice/user@1000.service";
+    let midnight = HOUR0 + 18 * HOUR;
+    r.group(
+        "agent",
+        &format!("{manager}/agents.slice/run-r1.scope"),
+        Some("claude-code"),
+        midnight - HOUR,
+    );
+    for m in 0..70u64 {
+        let t = midnight - 10 * MINUTE + m * MINUTE;
+        // A whole thread busy throughout: 60 of 1440 CPU seconds a minute.
+        r.sample("agent", t, m * 60_000_000, GIB);
+        r.machine(t + 500, m * 60_000_000, m * 1_440_000_000, 4 * GIB, 0);
+    }
+    let before = hours::day(midnight - 1);
+    assert_ne!(before, hours::day(midnight));
+    gzip(&r.dir.join("series").join(format!("{before}.jsonl")));
+    gzip(&r.dir.join("machine").join(format!("{before}.jsonl")));
+    let (worked, _) =
+        hours::work_out(&r.dir, &r.private(&[]), midnight, midnight + HOUR, false).unwrap();
+    let hour = &worked[0];
+    assert_eq!(hour.hour, midnight);
+    assert_eq!(hour.minutes, 60);
+    // The 00:00 minute is differenced from 23:59's sample, so every one of
+    // the hour's sixty minutes counts.
+    let agent = processor_of(hour, LoadGroup::AgentHarnesses);
+    assert!((agent - 100. / 24.).abs() < 0.01, "{agent}");
+    assert!((hour.processor.unwrap() - 100. / 24.).abs() < 0.01);
 }

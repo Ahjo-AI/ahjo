@@ -7,7 +7,8 @@
 //! minute by minute.
 //!
 //! - **Memory** is a group's anonymous, shared and kernel memory; its page
-//!   cache is the kernel's to take back, and stays in the system's part.
+//!   cache is the kernel's to take back, and is in no part: the machine's
+//!   use is its total less what it has available.
 //!   At each machine line every group's latest sample is summed, and the
 //!   hour is the average of those sums: a job that ran for five minutes
 //!   counts for five minutes, not for its own average over the hour. When
@@ -80,11 +81,24 @@ impl Default for Privacy {
 }
 
 impl Privacy {
-    /// The roots `list` names, as the processes read them. Only the list
-    /// is read: nothing under a root is looked at.
+    /// The roots `list` names, as the processes read them, each also as
+    /// its real path when it is a link: a job's folder is its real path.
+    /// Only the list and the roots themselves are looked at, never
+    /// anything under a root.
     pub fn read(list: &PrivateList) -> Privacy {
         match crate::host::processes::private::roots(&list.list, list.home.as_deref()) {
-            Ok(roots) => Privacy::Roots(roots),
+            Ok(roots) => {
+                let mut both = Vec::with_capacity(roots.len() * 2);
+                for root in roots {
+                    if let Ok(real) = std::fs::canonicalize(&root)
+                        && real != root
+                    {
+                        both.push(real);
+                    }
+                    both.push(root);
+                }
+                Privacy::Roots(both)
+            }
             Err(why) => Privacy::Unread(why),
         }
     }
@@ -410,7 +424,7 @@ impl Hour {
         let groups_memory: u64 = kept.iter().map(|u| u.memory).sum();
         let system = LoadUse {
             group: LoadGroup::System,
-            name: "system and file cache".into(),
+            name: "system".into(),
             processor: processor.map_or(0., |p| (p - groups_processor).max(0.)),
             memory: linux.map_or(0, |l| l.saturating_sub(groups_memory)),
         };
@@ -497,8 +511,11 @@ impl Fold {
                     .replace(Hour::new(start))
                     .map(|h| h.summary(&self.sorting));
                 // An hour that ended is told from what the groups were
-                // then; groups gone long before are forgotten.
-                self.sorting.forget_before(start.saturating_sub(HOUR_MS));
+                // then; groups gone long before are forgotten, and so is
+                // a group's last sample once it is too old to difference.
+                let before = start.saturating_sub(HOUR_MS);
+                self.sorting.forget_before(before);
+                self.groups.retain(|_, last| last.t + GAP_MS >= start);
                 ended
             }
         }
@@ -886,6 +903,28 @@ mod tests {
             "ahjo-test-host-service-unit"
         );
         assert_eq!(unit_name("session-3.scope"), "session");
+    }
+
+    fn sample(group: &str, t: u64) -> GroupSample {
+        serde_json::from_value(serde_json::json!({"v": 1, "group": group, "t": t,
+            "current": 1, "memory_peak": 1, "anon": 1, "shmem": 0, "kernel": 0, "file": 0,
+            "file_mapped": 0, "swap": 0, "swap_peak": 0, "ceiling": null, "ceiling_hits": 0,
+            "oom_kills": 0, "refaults_file": 0, "major_faults": 0, "mem_pressure_some_us": 0,
+            "mem_pressure_full_us": 0, "io_pressure_some_us": 0, "cpu_usec": t, "pids": 1}))
+        .unwrap()
+    }
+
+    /// A group's last sample is let go once it is too old to difference,
+    /// so a meter that runs for weeks keeps only the groups of its hour.
+    #[test]
+    fn a_group_long_quiet_is_let_go() {
+        let mut fold = Fold::new(Sorting::default());
+        fold.sample(&sample("short", 10 * HOUR_MS));
+        for m in 0..(3 * 60) {
+            fold.sample(&sample("long", 10 * HOUR_MS + m * 60_000));
+        }
+        assert!(fold.groups.contains_key("long"));
+        assert!(!fold.groups.contains_key("short"));
     }
 
     #[test]

@@ -295,7 +295,7 @@ fn load(node: String, hour: Option<u64>) -> LoadShown {
                     },
                     LoadUse {
                         group: LoadGroup::System,
-                        name: "system and file cache".into(),
+                        name: "system".into(),
                         processor: 4.,
                         memory: 4_000_000_000,
                     },
@@ -467,9 +467,7 @@ fn host_journeys(cx: &mut TestAppContext) {
     let grid = cx
         .debug_bounds("chart-load-grid-processor")
         .expect("the squares");
-    let local = time::OffsetDateTime::now_local()
-        .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
-        .hour() as f32;
+    let local = f32::from(jiff::Zoned::now().hour());
     let cell_w = (f32::from(grid.size.width) - 52. - 23. * 2.) / 24.;
     let square = gpui::point(
         grid.left() + gpui::px(52. + local * (cell_w + 2.) + cell_w / 2.),

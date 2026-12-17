@@ -202,11 +202,12 @@ pub struct TimersListed {
 const TIMER_WAIT: Duration = Duration::from_secs(40);
 
 /// Show this machine's load hour by hour: each hour's processor, Linux
-/// and Windows memory, graphics card and stalls on memory or disk, its
-/// out-of-memory deaths, and how much went to each of five groups (coding
-/// harnesses, desks, the heavy queue, services and the rest, system and
-/// page cache), with the boots between. Hours come from their summaries,
-/// never the series; `--hour` gives that one hour minute by minute.
+/// and Windows memory, graphics card and memory or disk pressure, its
+/// out-of-memory kills, and its use split into agent harnesses, desks,
+/// heavy jobs, services and the rest, and system (page cache is not
+/// counted as used), with the machine's restarts. Hours come from their
+/// summaries, never the series; `--hour` gives that one hour minute by
+/// minute.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LoadShow {
@@ -229,7 +230,8 @@ pub struct LoadShown {
     /// records do not hold (the node was off, or the records had not begun)
     /// is not listed. The current hour is as far as it has gone.
     pub hours: Vec<crate::record::HourLoad>,
-    /// When the records begin, Unix ms; `None` when there are none.
+    /// The first hour summed, Unix ms; `None` while the hours are still
+    /// being counted.
     pub recorded_from: Option<u64>,
     /// When the machine started, from the journal's list of boots, in the
     /// span; why that list could not be read in `restarts_unread`.

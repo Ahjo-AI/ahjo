@@ -51,8 +51,8 @@ pub const RECORD_VERSION: u32 = 1;
 /// are worked out again from the records.
 ///
 /// 2: a heavy job under a private workspace is told as one, never by
-/// its folder's name.
-pub const HOURS_VERSION: u32 = 2;
+/// its folder's name. 3: what no group holds is named `system`.
+pub const HOURS_VERSION: u32 = 3;
 
 /// A value as read, or why it could not be read. Nothing unmeasured is
 /// written as zero.
@@ -443,8 +443,10 @@ pub enum LoadGroup {
     HeavyJobs,
     /// Every other measured group: services, the user's programs, logins.
     Services,
-    /// What no measured group holds: the system's own services, the
-    /// kernel and memory the kernel keeps for files.
+    /// What no measured group holds: the system's own services and the
+    /// kernel. The machine's memory in use is its total less what it has
+    /// available, so the page cache the kernel can take back is in no
+    /// group, this one included.
     System,
 }
 

@@ -28,6 +28,8 @@ pub struct Store {
     groups: File,
     attribution: File,
     hours: File,
+    /// The last hour `hours.jsonl` holds at this version: it only grows.
+    last_hour: Option<u64>,
     series: Option<(String, File)>,
     machine: Option<(String, File)>,
 }
@@ -63,6 +65,7 @@ impl Store {
             groups: appending(&dir.join(GROUPS))?,
             attribution: appending(&dir.join(ATTRIBUTION))?,
             hours: appending(&dir.join(super::hours::HOURS))?,
+            last_hour: super::hours::summed(dir)?.into_iter().max(),
             dir: dir.to_owned(),
             _lock: lock,
             series: None,
@@ -120,8 +123,15 @@ impl Store {
         write_line(&mut self.attribution, line)
     }
 
-    pub fn hour(&mut self, line: &HourLoad) -> io::Result<()> {
-        write_line(&mut self.hours, line)
+    /// Appends an hour after the last; one at or before it is kept out
+    /// (`false`), so `hours.jsonl` stays in time order.
+    pub fn hour(&mut self, line: &HourLoad) -> io::Result<bool> {
+        if self.last_hour.is_some_and(|last| line.hour <= last) {
+            return Ok(false);
+        }
+        write_line(&mut self.hours, line)?;
+        self.last_hour = Some(line.hour);
+        Ok(true)
     }
 
     pub fn sample(&mut self, line: &GroupSample) -> io::Result<()> {
@@ -231,6 +241,23 @@ pub fn compress_closed(dir: &Path, today: &str) -> io::Result<usize> {
     Ok(done)
 }
 
+/// A file from `from` to its end, from the first whole line on when
+/// `from` is within one, maybe within a character; read as bytes and
+/// decoded lossily.
+pub fn tail_text(file: &mut File, from: u64) -> io::Result<String> {
+    file.seek(SeekFrom::Start(from))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let whole = match from {
+        0 => &bytes[..],
+        _ => bytes
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(&[][..], |at| &bytes[at + 1..]),
+    };
+    Ok(String::from_utf8_lossy(whole).into_owned())
+}
+
 /// The lines of the groups' record from its last `started` line on, read
 /// back from the end in growing pieces. A line that does not parse (cut
 /// short by a crash) is skipped.
@@ -244,15 +271,9 @@ fn since_last_start(path: &Path) -> io::Result<Vec<GroupEvent>> {
     let mut piece = 256 * 1024u64;
     loop {
         let from = length.saturating_sub(piece);
-        file.seek(SeekFrom::Start(from))?;
-        let mut text = String::new();
-        file.read_to_string(&mut text)?;
-        let mut lines: Vec<&str> = text.lines().collect();
-        if from > 0 && !lines.is_empty() {
-            lines.remove(0);
-        }
-        let parsed: Vec<GroupEvent> = lines
-            .iter()
+        let text = tail_text(&mut file, from)?;
+        let parsed: Vec<GroupEvent> = text
+            .lines()
             .filter_map(|line| serde_json::from_str(line).ok())
             .collect();
         if let Some(at) = parsed
@@ -272,10 +293,7 @@ fn since_last_start(path: &Path) -> io::Result<Vec<GroupEvent>> {
 fn last_t(path: &Path) -> Option<u64> {
     let mut file = File::open(path).ok()?;
     let length = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(length.saturating_sub(64 * 1024)))
-        .ok()?;
-    let mut text = String::new();
-    file.read_to_string(&mut text).ok()?;
+    let text = tail_text(&mut file, length.saturating_sub(64 * 1024)).ok()?;
     text.lines()
         .rev()
         .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok()?["t"].as_u64())
@@ -317,6 +335,45 @@ mod tests {
                 })
                 .collect(),
         })
+    }
+
+    /// `hours.jsonl` only grows forward: an hour at or before the last,
+    /// at this version, is kept out, also after a restart.
+    #[test]
+    fn the_hours_stay_in_time_order() {
+        let dir = ahjo_testkit::fresh_dir("meter-store-hours");
+        let (worked, _) = super::super::hours::work_out(
+            &dir,
+            &Default::default(),
+            0,
+            4 * super::super::hours::HOUR_MS,
+            false,
+        )
+        .unwrap();
+        {
+            let mut store = Store::open(&dir).unwrap();
+            assert!(store.hour(&worked[1]).unwrap());
+            assert!(!store.hour(&worked[0]).unwrap(), "before the last");
+            assert!(!store.hour(&worked[1]).unwrap(), "the last again");
+            assert!(store.hour(&worked[2]).unwrap());
+        }
+        let mut store = Store::open(&dir).unwrap();
+        assert!(!store.hour(&worked[2]).unwrap(), "read back at the start");
+        assert!(store.hour(&worked[3]).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file read back from within a character reads from the next line.
+    #[test]
+    fn a_tail_starts_at_a_whole_line() {
+        let dir = ahjo_testkit::fresh_dir("meter-store-tail");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("f");
+        std::fs::write(&path, "ää\nnext\n").unwrap();
+        let mut file = File::open(&path).unwrap();
+        assert_eq!(tail_text(&mut file, 1).unwrap(), "next\n");
+        assert_eq!(tail_text(&mut file, 0).unwrap(), "ää\nnext\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
