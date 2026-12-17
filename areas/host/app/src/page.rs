@@ -1,15 +1,15 @@
-//! The Machine page: is this machine all right now. The list has each
-//! node's machine with its verdict and figures now; the detail has the
-//! chosen one (the verdict, its load by the hour, its disks, what is
-//! heavy). Readings come over the host channel while the page
-//! shows. What runs on the machine is the Processes page's.
+//! The Machine page: is this machine all right now. It shows the chosen
+//! node's machine across the page (the verdict, its load by the hour, a
+//! column of its software and disks, what is heavy); with several nodes,
+//! the head chooses among them. Readings come over the host channel while
+//! the page shows. What runs on the machine is the Processes page's.
 
 use crate::host_store::Hosts;
 use ahjo_app_kit::{Host, Page, frame::Status, widgets::cursor};
 use ahjo_core::NodeId;
 use ahjo_host_contract::{HOST, HOST_EVENT, HOST_STATE};
 use ahjo_terminals_contract::SessionList;
-use gpui::{App, Context, Entity, FocusHandle, KeyDownEvent, ScrollHandle, Window};
+use gpui::{App, Context, Entity, FocusHandle, KeyDownEvent, Window};
 
 pub struct HostPage {
     pub(crate) host: Host,
@@ -18,13 +18,15 @@ pub struct HostPage {
     chosen: Option<String>,
     /// Each node's load, as `load_show` last answered.
     pub(crate) load: crate::load_store::Loads,
+    /// Each node's software, as `software_show` last answered.
+    pub(crate) software: std::collections::HashMap<String, crate::software_store::NodeSoftware>,
+    /// The keyboard of a column entry's card, while it is open.
+    pub(crate) card_focus: FocusHandle,
+    /// The node options the head has no room for, in its "…" menu.
+    pub(crate) node_fold: ahjo_app_kit::widgets::pane::Fold<usize>,
     pub(crate) shown: bool,
     pub(crate) sessions: Option<Entity<SessionList>>,
     pub(crate) focus: FocusHandle,
-    /// The list's scroll, and whether the row the keys reached is to be
-    /// brought into view at the next draw.
-    pub(crate) list_scroll: ScrollHandle,
-    pub(crate) reveal: bool,
 }
 
 impl HostPage {
@@ -42,12 +44,13 @@ impl HostPage {
             host,
             hosts: Hosts::default(),
             load: Default::default(),
+            software: Default::default(),
+            card_focus: cx.focus_handle(),
+            node_fold: Default::default(),
             chosen: None,
             shown: false,
             sessions,
             focus: cx.focus_handle(),
-            list_scroll: ScrollHandle::new(),
-            reveal: false,
         }
     }
 
@@ -63,34 +66,51 @@ impl HostPage {
 
     pub(crate) fn choose(&mut self, node: String, cx: &mut Context<Self>) {
         if self.chosen.as_ref() != Some(&node) {
-            self.chosen = Some(node);
+            self.chosen = Some(node.clone());
+        }
+        if self.shown {
+            self.read_software(&node, false, cx);
         }
         cx.notify();
     }
+}
 
+impl HostPage {
+    /// The arrows go from one node to the next, as its options in the head
+    /// stand: up and left back, down and right on, Home and End to the
+    /// ends. With one node they are left to the page.
     pub(crate) fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         if event.keystroke.modifiers.modified() {
             return;
         }
-        let Some(step) = cursor::Step::of_key(
-            &event.keystroke.key,
-            cursor::page_rows(self.list_scroll.bounds().size.height),
-        ) else {
-            return;
-        };
         let order: Vec<String> = self
             .host
             .nodes(cx)
             .iter()
             .map(|n| n.id.to_string())
             .collect();
+        if order.len() < 2 {
+            return;
+        }
+        let Some(step) = node_step(&event.keystroke.key) else {
+            return;
+        };
         let at = self.chosen(cx);
         if let Some(to) = cursor::step(&order, at.as_ref(), step) {
-            self.reveal = true;
             self.choose(to, cx);
         }
         cx.stop_propagation();
-        cx.notify();
+    }
+}
+
+/// How a key moves between nodes: up and left back, down and right on,
+/// Home and End to the ends; any other key not at all.
+fn node_step(key: &str) -> Option<cursor::Step> {
+    match key {
+        "left" => Some(cursor::Step::By(-1)),
+        "right" => Some(cursor::Step::By(1)),
+        "pageup" | "pagedown" => None,
+        key => cursor::Step::of_key(key, 1),
     }
 }
 
@@ -111,6 +131,10 @@ impl Page for HostPage {
         if shown {
             for node in self.host.nodes(cx) {
                 self.read_load(node.id.as_str(), cx);
+            }
+            // The software only for the machine shown: it is slow to read.
+            if let Some(chosen) = self.chosen(cx) {
+                self.read_software(&chosen, false, cx);
             }
         }
     }
@@ -139,7 +163,30 @@ impl Page for HostPage {
         if self.shown {
             // The load is asked again once it has stood a while.
             self.read_load(node.as_str(), cx);
+            if self.chosen(cx).as_ref() == Some(&node.to_string()) {
+                self.read_software(node.as_str(), false, cx);
+            }
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_arrows_go_from_node_to_node() {
+        let order = ["a".to_string(), "b".into(), "c".into()];
+        let go = |at: &str, key: &str| {
+            node_step(key).and_then(|s| cursor::step(&order, Some(&at.to_string()), s))
+        };
+        assert_eq!(go("a", "right").as_deref(), Some("b"));
+        assert_eq!(go("b", "down").as_deref(), Some("c"));
+        assert_eq!(go("b", "left").as_deref(), Some("a"));
+        assert_eq!(go("b", "up").as_deref(), Some("a"));
+        assert_eq!(go("a", "end").as_deref(), Some("c"));
+        assert_eq!(go("c", "home").as_deref(), Some("a"));
+        assert_eq!(go("a", "x"), None);
     }
 }

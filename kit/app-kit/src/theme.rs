@@ -420,6 +420,12 @@ pub struct Theme {
     /// the surface; the grey stands 2:1. Text beside them stays in text
     /// colours: the mark carries which, the words say what.
     pub series: [Hsla; 5],
+    /// An amount, least to most, as an hour's square shades by how busy
+    /// it was: greys from the surface's brightness toward the text's, in
+    /// every theme, so no colour that means a state (accent, done, failed,
+    /// needs, running) ever stands for an amount. The most stands 3:1 on
+    /// the surface, and each step is seen from the one before.
+    pub ramp: [Hsla; 5],
     /// A relay's wire that carries work from one card to the next, and
     /// its ports.
     pub wire: Hsla,
@@ -466,6 +472,25 @@ pub fn rgba(c: u32, a: f32) -> Hsla {
 
 pub fn alpha(c: Hsla, a: f32) -> Hsla {
     Hsla { a, ..c }
+}
+
+/// The shares of the way from the surface to the text, least to most.
+const RAMP: [f32; 5] = [0.1, 0.27, 0.45, 0.63, 0.82];
+
+/// [`Theme::ramp`]: the surface mixed toward the text in [`RAMP`]'s steps,
+/// each made a true grey as bright as the mix (a theme's surface and text
+/// can be tinted, and a tint would be a colour).
+fn ramp(p: &Palette) -> [Hsla; 5] {
+    RAMP.map(|share| {
+        let y = luminance(rgb(mix(p.surface, p.text, share)));
+        let v = if y <= 0.003_130_8 {
+            y * 12.92
+        } else {
+            1.055 * y.powf(1. / 2.4) - 0.055
+        };
+        let v = (v * 255.).round().clamp(0., 255.) as u32;
+        rgb(v << 16 | v << 8 | v)
+    })
 }
 
 /// `a` moved `share` of the way to `b`, as 0xRRGGBB.
@@ -764,6 +789,7 @@ impl Theme {
             needs: rgb(p.needs),
             chart: rgb(p.chart),
             series: p.series.map(rgb),
+            ramp: ramp(p),
             wire: rgb(p.wire),
             pass: rgb(p.done),
             fail: rgb(p.error),
@@ -1057,6 +1083,65 @@ mod tests {
         assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
+    /// The ramp reads as more or less in every direction: its most a mark
+    /// on the surface, each step apart from the one before. And no step is
+    /// taken for a state: every step is a grey, and every state colour
+    /// (accent, done, failed, needs, running) is at least 0.04 from it in
+    /// OKLab's a/b, the plane of colour without lightness. Lightness is no
+    /// measure here: a grey and a state can be equally light and still be
+    /// told apart by their colour. The closest are Gruvbox Dark's accent,
+    /// 0.041 from a grey, and Nord's running, 0.048.
+    #[test]
+    fn every_direction_ramps_an_amount() {
+        let mut bad = vec![];
+        for d in Direction::ALL {
+            let t = Theme::new(d);
+            if contrast(t.ramp[4], t.surface) < 3. {
+                bad.push(format!("{}: the ramp's most under 3:1", d.label()));
+            }
+            for i in 1..5 {
+                let (a, b) = (oklab(t.ramp[i - 1]), oklab(t.ramp[i]));
+                let de = 100.
+                    * a.iter()
+                        .zip(b)
+                        .map(|(x, y)| (x - y).powi(2))
+                        .sum::<f32>()
+                        .sqrt();
+                if de < 6. {
+                    bad.push(format!(
+                        "{}: ramp {} and {i} are {de:.1} apart",
+                        d.label(),
+                        i - 1
+                    ));
+                }
+            }
+            let states = [
+                ("accent", t.accent),
+                ("done", t.done),
+                ("failed", t.error),
+                ("needs", t.needs),
+                ("running", t.running),
+            ];
+            for (i, step) in t.ramp.iter().enumerate() {
+                let [_, sa, sb] = oklab(*step);
+                if sa.hypot(sb) >= 0.01 {
+                    bad.push(format!("{}: ramp {i} is not a grey", d.label()));
+                }
+                for (name, state) in states {
+                    let [_, a, b] = oklab(state);
+                    let apart = (a - sa).hypot(b - sb);
+                    if apart < 0.04 {
+                        bad.push(format!(
+                            "{}: ramp {i} is {apart:.3} from {name} in colour",
+                            d.label()
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
     #[test]
     fn every_direction_fills_every_token() {
         for d in Direction::ALL {
@@ -1068,6 +1153,7 @@ mod tests {
             ];
             assert!(colours.iter().all(|c| c.a == 1.), "{}", d.label());
             assert!(t.series.iter().all(|c| c.a == 1.), "{}", d.label());
+            assert!(t.ramp.iter().all(|c| c.a == 1.), "{}", d.label());
             assert!(t.selection.a > 0., "{}", d.label());
             assert_eq!(t.identity.len(), 4, "{}", d.label());
             assert_eq!(rgb(t.term_bg_rgb), t.term_bg, "{}", d.label());

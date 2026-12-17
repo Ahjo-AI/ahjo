@@ -274,8 +274,9 @@ pub fn clock_hours(midnight: u64, zone: &TimeZone) -> [Vec<u64>; 24] {
 
 /// The squares of one measure: a row per day, a square per clock hour,
 /// shaded by its level, marked when something was killed for memory in
-/// it or the machine started in it, striped when it is past and nothing
-/// was recorded, empty while it is to come. The hour the clocks skip is
+/// it or the machine started in it; past with nothing recorded, hatched
+/// when the journal says the machine was off and dotted when it was up or
+/// nobody can tell; empty while it is to come. The hour the clocks skip is
 /// empty; the hour they tell twice is one square holding both, at the
 /// higher level, with the marks of either.
 pub fn squares(shown: &LoadShown, m: Measure, now: u64, zone: &TimeZone) -> Vec<[Hour; 24]> {
@@ -303,14 +304,37 @@ pub fn squares(shown: &LoadShown, m: Measure, now: u64, zone: &TimeZone) -> Vec<
                     .iter()
                     .filter_map(|h| m.peak(h))
                     .max_by(f32::total_cmp);
+                let shade = match peak {
+                    Some(p) => Shade::Level(Level::of(p)),
+                    None if recorded.is_empty() && off(shown, starts) => Shade::Off,
+                    None => Shade::NotRecorded,
+                };
                 Hour {
-                    shade: peak.map_or(Shade::Off, |p| Shade::Level(Level::of(p))),
+                    shade,
                     problem: recorded.iter().any(|h| h.oom_kills > 0),
                     restart,
                 }
             })
         })
         .collect()
+}
+
+/// Whether the machine was off all through the hours starting at
+/// `starts`, which hold no record: the journal reaches back to them, and
+/// no boot was up in them. Where the journal says nothing, nobody can
+/// tell, and the hours are only not recorded.
+pub fn off(shown: &LoadShown, starts: &[u64]) -> bool {
+    let (Some(first), Some(last)) = (starts.first(), starts.last()) else {
+        return false;
+    };
+    let until = last + HOUR;
+    let known_from = shown.up.iter().map(|[from, _]| *from).min();
+    shown.restarts_unread.is_none()
+        && known_from.is_some_and(|k| k <= *first)
+        && !shown
+            .up
+            .iter()
+            .any(|[from, to]| *from < until && *to >= *first)
 }
 
 /// The hours a square stands for: one, two where the clock tells it
@@ -492,6 +516,7 @@ mod tests {
             recorded_from: None,
             restarts,
             restarts_unread: None,
+            up: vec![],
             heavy_unnamed: None,
             hours_held: None,
             minutes: None,
@@ -661,11 +686,12 @@ mod tests {
     }
 
     /// An hour recorded takes its level and its marks; one past and not
-    /// recorded is off, a restart still marked on it; one to come is empty.
+    /// recorded is only that, a restart still marked on it, unless the
+    /// journal says the machine was off all of it; one to come is empty.
     #[test]
     fn each_hour_is_shaded_marked_or_left() {
         let now = MON + 10 * HOUR + 5;
-        let s = shown(
+        let mut s = shown(
             vec![
                 hour(MON + 8 * HOUR, 60, 90., 148),
                 hour(MON + 10 * HOUR, 1, 30., 0),
@@ -684,19 +710,39 @@ mod tests {
         assert_eq!(
             today[9],
             Hour {
-                shade: Shade::Off,
+                shade: Shade::NotRecorded,
                 problem: false,
                 restart: true
             }
         );
         assert_eq!(today[10].shade, Shade::Level(Level::Working));
         assert_eq!(today[11], Hour::default());
-        assert_eq!(today[0].shade, Shade::Off);
+        assert_eq!(today[0].shade, Shade::NotRecorded, "no journal");
         let memory = squares(&s, Measure::Linux, now, &helsinki())[7];
         assert_eq!(memory[8].shade, Shade::Level(Level::Working), "16 of 32 GB");
         let windows = squares(&s, Measure::Windows, now, &helsinki())[7];
-        assert_eq!(windows[8].shade, Shade::Off, "not measured is not idle");
+        assert_eq!(
+            windows[8].shade,
+            Shade::NotRecorded,
+            "not measured is not idle"
+        );
         assert!(windows[8].problem);
+
+        // The journal: up until 02:10, then off until the restart at 09:22.
+        s.up = vec![
+            [MON - 3 * DAY, MON + 2 * HOUR + 10 * 60_000],
+            [MON + 9 * HOUR + 22 * 60_000, now],
+        ];
+        let today = squares(&s, Measure::Processor, now, &helsinki())[7];
+        let row = |h: usize| today[h].shade;
+        assert_eq!(row(4), Shade::Off, "between the boots");
+        assert_eq!(row(9), Shade::NotRecorded, "up from the restart");
+        assert_eq!(row(8), Shade::Level(Level::Full));
+        let windows = squares(&s, Measure::Windows, now, &helsinki())[7];
+        assert_eq!(windows[8].shade, Shade::NotRecorded, "recorded, so up");
+        s.restarts_unread = Some("no journal".into());
+        let today = squares(&s, Measure::Processor, now, &helsinki())[7];
+        assert_eq!(today[4].shade, Shade::NotRecorded, "nobody can tell");
     }
 
     #[test]

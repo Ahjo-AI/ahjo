@@ -18,6 +18,10 @@ use ahjo_host_contract::{
         ProcessesListed,
     },
     record::{HOURS_VERSION, HourLoad, LoadGroup, LoadUse, MinuteLoad},
+    software::{
+        AptUpdate, AptUpdates, BootCheck, BrewOutdated, NpmBehind, Probed, SoftwarePath,
+        SoftwareShow, SoftwareShown, SoftwareTool, SoftwareToolKind, Ubuntu,
+    },
 };
 use ahjo_node_kit::{Area, BoxFuture, Built, Channel, Client, Command, Effect, Listing, Setup};
 use ahjo_testkit::node::Node;
@@ -35,6 +39,9 @@ struct Control {
     acted: Mutex<Vec<String>>,
     /// The hours asked for minute by minute.
     opened: Mutex<Vec<u64>>,
+    /// The software readings taken anew, as `fresh` asks. Until one is,
+    /// the node keeps the reading that failed and answers with it.
+    software_read: AtomicUsize,
     // One app socket: the test owns the sender and its channel takes the receiver.
     sender: Mutex<Option<UnboundedSender<Vec<u8>>>>,
     receiver: Mutex<Option<UnboundedReceiver<Vec<u8>>>>,
@@ -49,6 +56,7 @@ const FAKE: Listing = Listing {
         "process_start",
         "process_stop",
         "process_restart",
+        "software_show",
     ],
     build: &build,
 };
@@ -151,6 +159,8 @@ impl Area for FakeArea {
         let stop = acting("stop", self.0.clone(), self.1.clone());
         let restart = acting("restart", self.0.clone(), self.1.clone());
         let load_node = self.1.clone();
+        let software_node = self.1.clone();
+        let software_asked = self.0.clone();
         let opened = self.0.clone();
         vec![
             Command::for_request::<LoadShow, _, _>(Effect::Reads, move |args| {
@@ -159,6 +169,26 @@ impl Area for FakeArea {
                     opened.opened.lock().unwrap().push(hour);
                 }
                 async move { Ok(load(node, args.hour)) }
+            }),
+            Command::for_request::<SoftwareShow, _, _>(Effect::Reads, move |args| {
+                let node = software_node.clone();
+                let read = &software_asked.software_read;
+                let taken = match args.fresh {
+                    Some(true) => read.fetch_add(1, Ordering::SeqCst) + 1,
+                    _ => read.load(Ordering::SeqCst),
+                };
+                async move {
+                    let mut shown = match taken {
+                        0 => {
+                            return Err(ahjo_core::Error::new("unavailable", "apt gave no answer"));
+                        }
+                        _ => software(node),
+                    };
+                    if args.fresh == Some(true) && taken > 1 {
+                        shown.fresh_refused = Some("one was taken less than a minute ago".into());
+                    }
+                    Ok(shown)
+                }
             }),
             Command::for_request::<ProcessList, _, _>(Effect::Reads, move |_| {
                 let reading = reading.clone();
@@ -237,6 +267,12 @@ fn sample(cpu: f32) -> ReadingFrame {
         at: now(),
         cpu: Some(cpu),
         memory: Some(Usage { used: 2, total: 4 }),
+        disks: vec![wire::Disk {
+            name: "/".into(),
+            mount: "/".into(),
+            used: 52 << 30,
+            total: 100 << 30,
+        }],
         swap: Some(Usage { used: 1, total: 4 }),
         swap_activity_bps: Some(2_000_000.),
         gpu_reason: Some("nvidia-smi failed".into()),
@@ -252,6 +288,47 @@ fn sample(cpu: f32) -> ReadingFrame {
     ReadingFrame {
         point: Point::of(&reading),
         reading,
+    }
+}
+/// A software reading: a boot check finding, Ubuntu a package behind
+/// for security, one harness.
+fn software(node: String) -> SoftwareShown {
+    SoftwareShown {
+        node,
+        read_at: now(),
+        age_seconds: 0,
+        fresh_refused: None,
+        is_reading_again: false,
+        path: SoftwarePath::default(),
+        ubuntu: Ubuntu {
+            kernel: Some("6.18.58.1".into()),
+            is_restart_needed: false,
+            restart_for: vec![],
+            updates: Probed::Read(AptUpdates {
+                security: 1,
+                packages: vec![AptUpdate {
+                    package: "openssl".into(),
+                    installed: "3.0.1".into(),
+                    available: "3.0.2".into(),
+                    is_security: true,
+                }],
+            }),
+        },
+        homebrew: Probed::Read(BrewOutdated::default()),
+        npm: Probed::Read(NpmBehind::default()),
+        tools: vec![SoftwareTool {
+            name: "claude".into(),
+            kind: SoftwareToolKind::Harness,
+            path: Some("/usr/local/bin/claude".into()),
+            version: Some("2.1.352".into()),
+            not_read: None,
+        }],
+        shadowed: vec![],
+        not_compared: vec![],
+        boot_check: Probed::Read(BootCheck {
+            checked_at: now(),
+            findings: vec!["Skills link differs".into()],
+        }),
     }
 }
 const HOUR: u64 = 3_600_000;
@@ -327,6 +404,7 @@ fn load(node: String, hour: Option<u64>) -> LoadShown {
         recorded_from: Some(current - 35 * HOUR),
         restarts: vec![current - 2 * HOUR + 60_000],
         restarts_unread: None,
+        up: vec![],
         heavy_unnamed: None,
         hours_held: None,
         minutes,
@@ -397,11 +475,12 @@ fn host_journeys(cx: &mut TestAppContext) {
         running.control.on.load(Ordering::SeqCst)
     });
 
-    // Is this machine all right: the list says how much is wrong, the
+    // Is this machine all right: the verdict says how much is wrong, the
     // machine names each trouble, and every figure reads now. Its
-    // processes are the Processes page's, not the machine's verdict.
-    let verdict = at(format!("host-verdict-{node}-1 to look at"));
-    until(cx, "the verdict", |cx| shows(cx, verdict));
+    // processes are the Processes page's, not the machine's verdict. With
+    // one node there is nothing to choose: no list, no options.
+    until(cx, "the verdict", |cx| shows(cx, "host-verdict-1"));
+    assert!(!shows(cx, "host-nodes"), "one node, nothing to choose");
     let swapping = "host-trouble-Swapping 1.9 MiB/s: memory is short";
     until(cx, "swap churn", |cx| shows(cx, swapping));
     until(cx, "what is heavy", |cx| shows(cx, "host-heavy-rustc ×2"));
@@ -486,6 +565,129 @@ fn host_journeys(cx: &mut TestAppContext) {
     assert_eq!(*running.control.opened.lock().unwrap(), [current]);
     cx.simulate_keystrokes("escape");
     until(cx, "the hour put away", |cx| !shows(cx, "load-minutes"));
+
+    // Beside the load, a column of the other parts, each a few lines:
+    // pressing one opens it in full beside it. The first software reading
+    // fails, and the entry says so.
+    let line = |words: &str| selector(format!("machine-line-Software-{words}"));
+    until(cx, "the software not read", |cx| {
+        shows(cx, line("Not read: apt gave no answer"))
+    });
+    let column = cx.debug_bounds("machine-column").expect("the column");
+    let load = cx.debug_bounds("load").expect("the load");
+    assert!(
+        column.left() >= load.right(),
+        "the column stands beside the load"
+    );
+    assert!(column.top() <= load.top(), "at the load's top");
+    assert!(shows(cx, "machine-entry-Disks"));
+    assert!(shows(cx, "machine-line-Disks-/ 52% full, 48 GiB free"));
+    // The hour's card put away first: the pointer leaves the squares.
+    cx.simulate_mouse_move(
+        gpui::point(gpui::px(5.), gpui::px(5.)),
+        None,
+        Modifiers::none(),
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    until(cx, "the hour's card put away", |cx| !shows(cx, "load-hour"));
+    // Each entry opens its card beside the column, to its left and level
+    // with the entry, which the kit outlines while the card is open.
+    let beside = |cx: &mut VisualTestContext, card: &'static str, entry: &'static str| {
+        let card = cx.debug_bounds(card).expect("the card");
+        let entry = cx.debug_bounds(entry).expect("the entry");
+        let outline = cx.debug_bounds("popup-origin").expect("the entry outlined");
+        // Measured inside the entry's border.
+        let near = |a: gpui::Pixels, b: gpui::Pixels| (a - b).abs() <= gpui::px(2.);
+        assert!(
+            near(outline.left(), entry.left()) && near(outline.top(), entry.top()),
+            "the entry outlined: {outline:?}, {entry:?}"
+        );
+        assert!(card.right() <= entry.left(), "{card:?} left of {entry:?}");
+        assert!(
+            (card.top() - entry.top()).abs() < gpui::px(40.),
+            "{card:?} level with {entry:?}"
+        );
+    };
+    click(cx, "machine-entry-Software");
+    until(cx, "the software card, not read", |cx| {
+        shows(cx, "machine-software-card")
+    });
+    beside(cx, "machine-software-card", "machine-entry-Software");
+    // Read again from the card: now it reads, and the entry has its lines.
+    click(cx, "machine-software-again");
+    until(cx, "the software's lines", |cx| {
+        shows(cx, line("Skills link differs"))
+            && shows(cx, line("1 Ubuntu behind, 1 for security"))
+            && shows(cx, line("claude 2.1.352"))
+    });
+    assert!(!shows(cx, line("Nothing behind")), "one is behind");
+    assert!(!shows(cx, "machine-software-refused"));
+    // Again at once: the node declines, and the card says why.
+    click(cx, "machine-software-again");
+    until(cx, "the node's refusal", |cx| {
+        shows(cx, "machine-software-refused")
+    });
+    cx.simulate_keystrokes("escape");
+    until(cx, "the software put away", |cx| {
+        !shows(cx, "machine-software-card")
+    });
+    click(cx, "machine-entry-Disks");
+    until(cx, "the disks in full", |cx| {
+        shows(cx, "machine-disks-card") && shows(cx, "host-disk-/-52%")
+    });
+    beside(cx, "machine-disks-card", "machine-entry-Disks");
+    cx.simulate_keystrokes("escape");
+    until(cx, "the disks put away", |cx| {
+        !shows(cx, "machine-disks-card")
+    });
+
+    // A window where the column still stands beside the load but the
+    // card is wider than the room on its left: it opens under its entry.
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(1200.)));
+    until(cx, "the column still beside the load", |cx| {
+        let (Some(column), Some(load)) =
+            (cx.debug_bounds("machine-column"), cx.debug_bounds("load"))
+        else {
+            return false;
+        };
+        column.left() >= load.right() && column.left() < gpui::px(560.)
+    });
+    click(cx, "machine-entry-Disks");
+    until(cx, "the disks with no room on the left", |cx| {
+        shows(cx, "machine-disks-card")
+    });
+    let card = cx.debug_bounds("machine-disks-card").unwrap();
+    let entry = cx.debug_bounds("machine-entry-Disks").unwrap();
+    assert!(card.top() >= entry.bottom(), "{card:?} under {entry:?}");
+    cx.simulate_keystrokes("escape");
+    until(cx, "the disks put away", |cx| {
+        !shows(cx, "machine-disks-card")
+    });
+
+    // A narrow window: the column wraps above the load, and a card opens
+    // under its entry, the window having no room on its left.
+    cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(1200.)));
+    until(cx, "the column above the load", |cx| {
+        let (Some(column), Some(load)) =
+            (cx.debug_bounds("machine-column"), cx.debug_bounds("load"))
+        else {
+            return false;
+        };
+        column.bottom() <= load.top()
+    });
+    click(cx, "machine-entry-Disks");
+    until(cx, "the disks in a narrow window", |cx| {
+        shows(cx, "machine-disks-card")
+    });
+    let card = cx.debug_bounds("machine-disks-card").unwrap();
+    let entry = cx.debug_bounds("machine-entry-Disks").unwrap();
+    assert!(card.top() >= entry.bottom(), "under the entry");
+    cx.simulate_keystrokes("escape");
+    until(cx, "the disks put away", |cx| {
+        !shows(cx, "machine-disks-card")
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(1200.)));
 
     // Processes: each owner's card, what failed first, and how many run
     // and failed in the head.

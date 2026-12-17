@@ -135,11 +135,12 @@ impl Drop for Records {
     }
 }
 
-/// A journal whose boots are the machine starting at `at`, Unix ms.
+/// A journal whose boots are the machine starting at `at`, Unix ms, each
+/// with its last line half an hour later.
 fn journal(dir: &Path, at: &[u64]) -> PathBuf {
     let boots: Vec<Value> = at
         .iter()
-        .map(|t| json!({"index": 0, "boot_id": "b", "first_entry": t * 1000, "last_entry": t * 1000}))
+        .map(|t| json!({"index": 0, "boot_id": "b", "first_entry": t * 1000, "last_entry": (t + HOUR / 2) * 1000}))
         .collect();
     let path = dir.join("journalctl");
     std::fs::write(
@@ -315,6 +316,15 @@ async fn the_load_is_read_from_the_hours_never_the_series() {
         "nothing is differenced across the hour the node was off"
     );
     assert_eq!(shown.restarts, [restart]);
+    assert_eq!(
+        shown.up,
+        [
+            [HOUR0 - 40 * 24 * HOUR, HOUR0 - 40 * 24 * HOUR + HOUR / 2],
+            [restart, HOUR0 + 3 * HOUR + 1]
+        ],
+        "the boots in the span and the last before it, first line to last; \
+         the one running up until now"
+    );
     assert_eq!(shown.recorded_from, Some(HOUR0));
     assert_eq!(shown.from, HOUR0 + 4 * HOUR - 24 * HOUR);
     assert!(shown.threads > 0);
@@ -337,6 +347,35 @@ async fn the_load_is_read_from_the_hours_never_the_series() {
         .unwrap();
     assert_eq!(shown.hours.len(), 2);
     assert!(shown.restarts_unread.is_some());
+}
+
+/// A boot that began before the span and runs still is up across all of
+/// it, though the journal's last line is older than now.
+#[tokio::test]
+async fn a_boot_from_before_the_span_is_up_until_now() {
+    let r = Records::new("load-straddle");
+    let booted = HOUR0 - 30 * HOUR;
+    let now = HOUR0 + 3 * HOUR + 1;
+    let shown = r
+        .load(Some(journal(&r.dir, &[HOUR0 - 40 * 24 * HOUR, booted])))
+        .show(
+            LoadShow {
+                days: Some(1),
+                hour: None,
+            },
+            "n".into(),
+            now,
+        )
+        .await
+        .unwrap();
+    assert!(booted < shown.from, "the boot straddles the span's start");
+    assert!(shown.restarts.is_empty(), "no restart inside the span");
+    let before = HOUR0 - 40 * 24 * HOUR;
+    assert_eq!(
+        shown.up,
+        [[before, before + HOUR / 2], [booted, now]],
+        "the boot before, then this one up from its start until now"
+    );
 }
 
 /// An hour opened is read minute by minute, each group's part in each.

@@ -6,6 +6,8 @@ mod load_store;
 mod machine;
 mod page;
 mod processes;
+mod software;
+mod software_store;
 mod tokens;
 mod view;
 

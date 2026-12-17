@@ -165,8 +165,9 @@ at that thing. The user's eyes and hand stay where they were.
     straight in the panel, since that is reading.
   - Operations shows its prompts and timers in cards, and opens the editor
     where the card stood; nothing of it opens in the panel.
-  - A page whose detail already stands beside its list (Issues, Host) keeps
-    it there and needs no card.
+  - A page whose detail already stands beside its list (Issues) keeps it
+    there and needs no card. Machine's column opens Software and Disks in
+    cards beside it.
 
 **Fast and forgiving.**
 

@@ -8,8 +8,9 @@
 //!   scale, each kind a [`Theme::series`] colour; the span pointed at is
 //!   read in its readout line.
 //! - [`hour_grid`]: days as rows of 24 hours, each hour a square shaded by
-//!   its [`Level`], marked for a problem or a restart, striped when
-//!   nothing was recorded and empty while still to come. Pointing at a
+//!   its [`Level`], marked for a problem or a restart, hatched when the
+//!   machine was off, edged in dots when it was up with nothing recorded,
+//!   and empty while still to come. Pointing at a
 //!   square opens what the page shows for it; pressing it acts.
 //! - [`legend`]: the kinds a chart shows, each a swatch and its name;
 //!   pointing at one opens its split, which [`split`] draws.
@@ -46,6 +47,8 @@ const HOURS_H: f32 = 16.;
 const MARK: f32 = 1.5;
 /// The stripes of an hour nothing was recorded in: their spacing.
 const STRIPE: f32 = 4.;
+/// A dot of a not-recorded square's edge.
+const DOT: f32 = 1.5;
 /// A legend's swatch, and a split's bar at its longest.
 const SWATCH: f32 = 10.;
 const SPLIT_BAR: f32 = 120.;
@@ -76,17 +79,11 @@ impl Level {
         }
     }
 
-    /// Its square's shade: the done colour, deeper as it works, then the
-    /// colour of what waits for the user when busy and of failure when
-    /// full.
+    /// Its square's shade: the theme's grey ramp, nearer the text the more
+    /// there was. A level is an amount, not a state, so no level takes a
+    /// state's colour; a problem is its own mark.
     pub fn ink(self, t: &Theme) -> Hsla {
-        match self {
-            Self::Idle => alpha(t.done, 0.16),
-            Self::Light => alpha(t.done, 0.45),
-            Self::Working => alpha(t.done, 0.85),
-            Self::Busy => t.needs,
-            Self::Full => t.error,
-        }
+        t.ramp[self as usize]
     }
 
     pub const ALL: [Level; 5] = [
@@ -114,8 +111,12 @@ pub enum Shade {
     /// Still to come: an empty square.
     #[default]
     Future,
-    /// The machine was off, or nothing was recorded: striped.
+    /// The machine was off: hatched.
     Off,
+    /// Nothing was recorded, and the machine is not known to have been
+    /// off: up with the meter not running, or before what the journal
+    /// tells. Empty, with a dotted edge.
+    NotRecorded,
     Level(Level),
 }
 
@@ -550,6 +551,32 @@ fn paint_hour(hour: Hour, b: Bounds<Pixels>, pointed: bool, t: &Theme, window: &
                 }
             });
         }
+        Shade::NotRecorded => {
+            // Dots along the edge, a dot's width apart.
+            let ink = alpha(t.text2, 0.7);
+            let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+            let dot = |x: f32, y: f32, window: &mut Window| {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(b.origin.x + px(x), b.origin.y + px(y)),
+                        sz(px(DOT), px(DOT)),
+                    ),
+                    ink,
+                ));
+            };
+            let mut x = 0.;
+            while x <= w - DOT {
+                dot(x, 0., window);
+                dot(x, h - DOT, window);
+                x += DOT * 2.5;
+            }
+            let mut y = DOT * 2.5;
+            while y <= h - DOT * 2. {
+                dot(0., y, window);
+                dot(w - DOT, y, window);
+                y += DOT * 2.5;
+            }
+        }
         Shade::Level(level) => {
             window.paint_quad(fill(b, level.ink(t)).corner_radii(radius));
         }
@@ -594,6 +621,10 @@ fn paint_hour(hour: Hour, b: Bounds<Pixels>, pointed: bool, t: &Theme, window: &
             .max(4.);
         let c = b.center();
         let ring = Bounds::new(point(c.x - px(d / 2.), c.y - px(d / 2.)), sz(px(d), px(d)));
+        // On a plate of the ground, as the problem's mark is, so it reads
+        // on any shade.
+        let plate = ring.dilate(px(1.5));
+        window.paint_quad(fill(plate, t.surface).corner_radii(Corners::all(px(d / 2. + 1.5))));
         window.paint_quad(quad(
             ring,
             Corners::all(px(d / 2.)),
@@ -900,8 +931,8 @@ pub fn split(
 }
 
 /// What an hour grid's squares mean: each level's shade, a problem, a
-/// restart, and an hour nothing was recorded in, each drawn as a grid
-/// draws it.
+/// restart, an hour the machine was off and one it was up with nothing
+/// recorded, each drawn as a grid draws it.
 pub fn key(t: &Theme) -> gpui::Div {
     let mut list = div().flex().flex_col().gap(px(size::POPUP_GAP * 1.5));
     let mut rows: Vec<(Hour, &'static str)> = Level::ALL
@@ -938,7 +969,14 @@ pub fn key(t: &Theme) -> gpui::Div {
             shade: Shade::Off,
             ..Hour::default()
         },
-        "off, or nothing recorded",
+        "off",
+    ));
+    rows.push((
+        Hour {
+            shade: Shade::NotRecorded,
+            ..Hour::default()
+        },
+        "nothing recorded",
     ));
     for (hour, words) in rows {
         let drawn = t.clone();

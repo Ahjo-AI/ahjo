@@ -48,6 +48,9 @@ pub struct Spot {
     /// opened from one ([`OpensPopup`], [`Opener`]): the popup moves with
     /// it as the page lays it out again ([`follow`]).
     follows: Option<u64>,
+    /// Beside the thing on its left rather than under it, for a popup
+    /// this wide ([`Spot::to_left`]).
+    left: Option<Pixels>,
 }
 
 impl Spot {
@@ -58,6 +61,7 @@ impl Spot {
             thing: Some(thing),
             at,
             follows: None,
+            left: None,
         }
     }
 
@@ -68,6 +72,7 @@ impl Spot {
             thing: Some(thing),
             at: thing.origin,
             follows: None,
+            left: None,
         }
     }
 
@@ -77,6 +82,20 @@ impl Spot {
             thing: None,
             at,
             follows: None,
+            left: None,
+        }
+    }
+
+    /// The same thing, a popup `width` wide beside it on its left: its
+    /// right edge at the thing's left edge and its top at the thing's top,
+    /// as a card from an entry in a page's right-hand column. Where the
+    /// window leaves less than `width` on the thing's left (a narrow
+    /// window, the column wrapped above the page), it hangs under the
+    /// thing as any popup does.
+    pub fn to_left(self, width: Pixels) -> Self {
+        Spot {
+            left: Some(width),
+            ..self
         }
     }
 
@@ -499,7 +518,8 @@ impl Open {
 /// The one placement of every popup and menu (AH84 Q1): flush under the
 /// thing it came from, from where it was pressed along it, or from its
 /// left edge in the window's left half and its right edge in the right
-/// half, so it grows into the window; at a bare point, its corner there.
+/// half, so it grows into the window; beside it on its left when the spot
+/// asks ([`Spot::to_left`]); at a bare point, its corner there.
 /// Kept inside the window by [`size::POPUP_EDGE`].
 pub fn beside(spot: Spot, viewport: Size<Pixels>) -> Anchored {
     let place = anchored().snap_to_window_with_margin(px(size::POPUP_EDGE));
@@ -516,6 +536,14 @@ pub fn beside(spot: Spot, viewport: Size<Pixels>) -> Anchored {
     let Some(thing) = spot.thing else {
         return place.position(spot.at).anchor(hang(spot.at.x));
     };
+    if spot
+        .left
+        .is_some_and(|width| thing.left() >= width + px(size::POPUP_EDGE))
+    {
+        return place
+            .position(point(thing.left(), thing.top()))
+            .anchor(Anchor::TopRight);
+    }
     let pressed_along =
         spot.at != thing.origin && spot.at.x > thing.left() && spot.at.x < thing.right();
     if pressed_along {

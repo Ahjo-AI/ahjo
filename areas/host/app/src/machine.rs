@@ -1,22 +1,25 @@
-//! The machine: is it all right now. The verdict and what is wrong; its
-//! load over the last day and eight days of hours (`load`); the disks as
-//! bars; what is heavy while something is; and what happened today.
+//! The machine: is it all right now. The verdict and what is wrong; then
+//! its load filling the page (`load`), what is heavy while something is
+//! and what happened today, beside a narrow column of the other parts
+//! (the software, the disks), each a few lines that open it in full.
 
 use crate::host_store::{self as store, DAY, Figure, State, Trouble, percent};
 use crate::page::HostPage;
+use crate::software_store::{self, Mark, NodeSoftware};
 use crate::tokens;
 use crate::view::title;
 use ahjo_app_kit::{
     clock::hhmm,
     host::Node,
     hub::now_ms,
-    theme::{Theme, size},
+    popup::{self, OpensPopupOnClick, Popup, Spot},
+    theme::{Theme, size, theme},
     widgets::{
         kit,
         pane::{self, Col},
     },
 };
-use gpui::{Context, Div, div, prelude::*, px, relative};
+use gpui::{Context, Div, Hsla, div, prelude::*, px, relative};
 
 /// What is heavy: the program, where it runs, its CPU and memory.
 const HEAVY: [Col; 4] = [
@@ -28,6 +31,8 @@ const HEAVY: [Col; 4] = [
 const EVENTS: [Col; 2] = [Col::fixed("At", tokens::TIME_COL), Col::fill("What")];
 /// Events the machine shows: today's, newest first.
 const EVENTS_SHOWN: usize = 5;
+/// The disks' card: wide enough for two disks side by side.
+const DISKS_CARD_W: f32 = 560.;
 
 impl HostPage {
     /// How many things on a node's machine need looking at. Its processes
@@ -36,10 +41,25 @@ impl HostPage {
         store::troubles(s, now_ms()).len()
     }
 
-    pub(crate) fn machine(&self, t: &Theme, node: &Node, cx: &mut Context<Self>) -> Div {
+    /// The machine across the page, its node named in the head's title;
+    /// `switcher`, beside the title, chooses another of several nodes.
+    pub(crate) fn machine(
+        &self,
+        t: &Theme,
+        node: &Node,
+        switcher: Option<Div>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let id = node.id.as_str();
         let state = self.hosts.nodes.get(id).map(|n| &n.state);
         let head = pane::head(t).px(px(size::PAD));
+        // The title fills the head, unless other nodes' options stand
+        // beside it and take the room.
+        let name = pane::title(t, title(node));
+        let head = match switcher {
+            Some(others) => head.child(name.flex_none()).child(others),
+            None => head.child(name),
+        };
         let Some(s) = state.filter(|s| s.latest.is_some()) else {
             let mut errors = self.hosts.frame_errors(id).peekable();
             let body = if errors.peek().is_some() {
@@ -55,35 +75,184 @@ impl HostPage {
             } else {
                 pane::empty(t, "Waiting for the first reading…", None).p_0()
             };
-            return frame(head.child(pane::title(t, title(node))), body);
+            return frame(head, body);
         };
         let now = now_ms();
         let reference = store::reference(&node.device, &node.environment, s, now);
-        let head = head.child(pane::title(t, title(node))).child(pane::send(
-            t,
-            "host-send",
-            &self.host,
-            reference,
-        ));
+        let head = head.child(pane::send(t, "host-send", &self.host, reference));
         let troubles = store::troubles(s, now);
-        let mut body = div()
+        let mut main = div()
+            .flex_grow(1.)
+            .flex_shrink(1.)
+            .flex_basis(px(size::MEASURE_MIN))
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(size::SECTION_GAP))
+            .child(self.load_section(t, id, cx));
+        // Named only while something weighs on the machine.
+        let weighing = store::weighing(s.latest.as_ref().expect("a reading"));
+        if !weighing.is_empty() {
+            main = main.child(self.heavy(t, id, s, &weighing, cx));
+        }
+        if let Some(today) = today(t, s, now) {
+            main = main.child(today);
+        }
+        let column = div()
+            .debug_selector(|| "machine-column".into())
+            .flex_none()
+            .w(px(size::ASIDE))
+            .flex()
+            .flex_col()
+            .gap(px(size::HEAD_PAD))
+            .child(self.software_entry(t, id, cx))
+            .children(self.disks_entry(t, id, s, &troubles, cx));
+        // The load fills the page; the column of the other parts stands
+        // beside it, and above it where the two do not fit side by side.
+        let parts = div()
+            .w_full()
+            .flex()
+            .flex_wrap_reverse()
+            // Wrapped in reverse, the cross axis runs up: its end is the
+            // top, where both columns start.
+            .items_end()
+            .gap(px(size::SECTION_GAP))
+            .child(main)
+            .child(column);
+        let body = div()
             .flex()
             .flex_col()
             .gap(px(size::SECTION_GAP))
             .child(self.verdict(t, id, s, &troubles))
-            .child(self.load_section(t, id, cx));
-        if let Some(disks) = disks(t, s, &troubles) {
-            body = body.child(disks);
-        }
-        // Named only while something weighs on the machine.
-        let weighing = store::weighing(s.latest.as_ref().expect("a reading"));
-        if !weighing.is_empty() {
-            body = body.child(self.heavy(t, id, s, &weighing, cx));
-        }
-        if let Some(today) = today(t, s, now) {
-            body = body.child(today);
-        }
+            .child(parts);
         frame(head, body)
+    }
+
+    /// The software's entry in the column: a few lines, the whole reading
+    /// in a card beside it when pressed.
+    fn software_entry(&self, t: &Theme, node: &str, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let state = self.software.get(node);
+        let lines: Vec<(Hsla, String)> = match state {
+            Some(NodeSoftware { shown: Some(s), .. }) => {
+                let mut lines: Vec<(Hsla, String)> = software_store::lines(s)
+                    .into_iter()
+                    .map(|l| {
+                        let dot = match l.mark {
+                            Mark::Look => t.needs,
+                            Mark::Fine => t.done,
+                            Mark::Unread => t.dim,
+                        };
+                        (dot, l.words)
+                    })
+                    .collect();
+                if state.is_some_and(|s| s.error.is_some()) {
+                    lines.truncate(software_store::LINES - 1);
+                    lines.push((t.error, "Not read again".into()));
+                }
+                lines
+            }
+            Some(NodeSoftware { error: Some(e), .. }) => {
+                vec![(t.error, format!("Not read: {e}"))]
+            }
+            _ => vec![(t.dim, "Reading…".into())],
+        };
+        let node = node.to_owned();
+        let page = cx.entity();
+        entry(t, "Software", lines).on_popup_click(move |spot, _, cx| {
+            let node = node.clone();
+            page.update(cx, |page, cx| {
+                let view = popup::drawn(
+                    &cx.entity(),
+                    move |page, _, cx| page.software_card(&node, cx),
+                    cx,
+                );
+                page.open_card(spot, crate::software::CARD_W, view.into(), cx);
+            });
+        })
+    }
+
+    /// Opens an entry's card beside the column, on its left, the entry
+    /// outlined while it is open.
+    fn open_card(&mut self, spot: Spot, width: f32, view: gpui::AnyView, cx: &mut Context<Self>) {
+        let card = Popup::beside(spot.to_left(px(width)), view).focus(self.card_focus.clone());
+        self.host.popup(card, cx);
+    }
+
+    /// The disks' entry in the column: each disk's fullness and what is
+    /// free, their bars and how they moved in a card beside it when
+    /// pressed.
+    fn disks_entry(
+        &self,
+        t: &Theme,
+        node: &str,
+        s: &State,
+        troubles: &[Trouble],
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
+        let r = s.latest.as_ref()?;
+        if r.disks.is_empty() {
+            return None;
+        }
+        let lines = r
+            .disks
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let Some(share) = d.usage().percent() else {
+                    return (t.dim, format!("{} not read", d.name));
+                };
+                let free = d.total.saturating_sub(d.used);
+                let dot = if store::warns(troubles, Figure::Disk(i)) {
+                    t.error
+                } else {
+                    t.done
+                };
+                let words = format!(
+                    "{} {} full, {} free",
+                    d.name,
+                    percent(Some(share)),
+                    store::bytes(free)
+                );
+                (dot, words)
+            })
+            .collect();
+        let node = node.to_owned();
+        let page = cx.entity();
+        Some(entry(t, "Disks", lines).on_popup_click(move |spot, _, cx| {
+            let node = node.clone();
+            page.update(cx, |page, cx| {
+                let view = popup::drawn(
+                    &cx.entity(),
+                    move |page, _, cx| page.disks_card(&node, cx),
+                    cx,
+                );
+                page.open_card(spot, DISKS_CARD_W, view.into(), cx);
+            });
+        }))
+    }
+
+    /// The disks in full, for the card their entry opens.
+    fn disks_card(&self, node: &str, cx: &gpui::App) -> Option<gpui::AnyElement> {
+        let t = theme(cx).clone();
+        let s = &self.hosts.nodes.get(node)?.state;
+        let troubles = store::troubles(s, now_ms());
+        let disks = disks(&t, s, &troubles)?;
+        let head = div().text_size(px(size::TEXT)).child("Disks");
+        Some(
+            popup::card(
+                &t,
+                "machine-disks-card",
+                &self.card_focus,
+                head,
+                disks,
+                None,
+                vec![],
+            )
+            .debug_selector(|| "machine-disks-card".into())
+            .w(px(DISKS_CARD_W))
+            .text_color(t.text)
+            .into_any_element(),
+        )
     }
 
     /// All right, or what is wrong: each trouble in the failed colour.
@@ -210,6 +379,49 @@ impl HostPage {
     }
 }
 
+/// A part's entry in the column: its name, a few lines each with its
+/// dot, pressed to open the part in full beside it.
+fn entry(t: &Theme, title: &'static str, lines: Vec<(Hsla, String)>) -> gpui::Stateful<Div> {
+    let named = format!("machine-entry-{title}");
+    pane::tile(t, false)
+        .id(title)
+        .debug_selector(move || named)
+        .cursor_pointer()
+        .hover(|d| d.border_color(t.accent))
+        .p(px(size::HEAD_PAD))
+        .gap(px(size::POPUP_GAP * 1.5))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .child(div().flex_1().child(kit::label(t, title)))
+                .child(
+                    div()
+                        .text_size(px(size::SMALL))
+                        .text_color(t.dim)
+                        .child("more ›"),
+                ),
+        )
+        .children(lines.into_iter().map(|(dot, words)| {
+            let selector = format!("machine-line-{title}-{words}");
+            div()
+                .debug_selector(move || selector)
+                .flex()
+                .items_center()
+                .gap(px(size::HEAD_GAP))
+                .text_size(px(size::NOTE))
+                .child(kit::state_dot(dot))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(t.text)
+                        .child(words),
+                )
+        }))
+}
+
 /// The machine's detail: its head, and its body scrolling under it, as
 /// wide as the page (the figures want the room a reading column would cut).
 fn frame(head: Div, body: impl IntoElement) -> Div {
@@ -238,7 +450,10 @@ fn disks(t: &Theme, s: &State, troubles: &[Trouble]) -> Option<Div> {
     let mut row = div().flex().flex_wrap().gap(px(size::SECTION_GAP));
     for (i, d) in r.disks.iter().enumerate() {
         let warn = store::warns(troubles, Figure::Disk(i));
-        let share = d.usage().percent().unwrap_or(0.);
+        // A disk whose use could not be read says so, never 0%.
+        let read = d.usage().percent();
+        let share = read.unwrap_or(0.);
+        let shown = read.map_or_else(|| "not read".to_string(), |p| percent(Some(p)));
         let free = d.total.saturating_sub(d.used);
         let mut moved = format!("{} free", store::bytes(free));
         if let Some((grew, at)) = store::grew(s, i, start) {
@@ -249,7 +464,7 @@ fn disks(t: &Theme, s: &State, troubles: &[Trouble]) -> Option<Div> {
             ));
         }
         let ink = if warn { t.error } else { t.chart };
-        let selector = format!("host-disk-{}-{}", d.name, percent(Some(share)));
+        let selector = format!("host-disk-{}-{shown}", d.name);
         row = row.child(
             div()
                 .debug_selector(move || selector)
@@ -274,7 +489,7 @@ fn disks(t: &Theme, s: &State, troubles: &[Trouble]) -> Option<Div> {
                         .child(
                             div()
                                 .text_color(if warn { t.error } else { t.text })
-                                .child(percent(Some(share))),
+                                .child(shown),
                         ),
                 )
                 .child(
@@ -305,7 +520,7 @@ fn disks(t: &Theme, s: &State, troubles: &[Trouble]) -> Option<Div> {
                 ),
         );
     }
-    Some(pane::section(t, "Disks").child(row))
+    Some(row)
 }
 
 /// Today's events, newest first.

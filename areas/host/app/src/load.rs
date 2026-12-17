@@ -488,8 +488,10 @@ fn hour_figures(t: &Theme, shown: &LoadShown, hour: u64) -> Vec<Div> {
     let Some(h) = shown.hours.iter().find(|h| h.hour == hour && h.minutes > 0) else {
         let words = if hour > now_ms() {
             "Still to come"
+        } else if store::off(shown, &[hour]) {
+            "The machine was off"
         } else {
-            "The machine was off, or nothing was recorded"
+            "Nothing was recorded"
         };
         let mut out = vec![kit::note(t, words, None)];
         out.extend(restarts);

@@ -106,15 +106,17 @@ impl Load {
         }
         hours.retain(|h| h.minutes > 0);
         hours.sort_by_key(|h| h.hour);
-        let (restarts, restarts_unread) = match boots(self.journalctl.as_deref()).await {
+        let (restarts, up, restarts_unread) = match boots(self.journalctl.as_deref()).await {
             Ok(boots) => (
                 boots
-                    .into_iter()
+                    .iter()
+                    .map(|[first, _]| *first)
                     .filter(|t| *t >= from && *t < until)
                     .collect(),
+                up_spans(running_now(boots, now), from, until),
                 None,
             ),
-            Err(why) => (vec![], Some(why)),
+            Err(why) => (vec![], vec![], Some(why)),
         };
         Ok(LoadShown {
             node,
@@ -125,6 +127,7 @@ impl Load {
             recorded_from,
             restarts,
             restarts_unread,
+            up,
             heavy_unnamed,
             hours_held,
             minutes,
@@ -184,8 +187,31 @@ fn first_measured(path: &Path) -> io::Result<Option<u64>> {
     Ok(None)
 }
 
-/// When the machine started, each time the journal kept: Unix ms.
-async fn boots(journalctl: Option<&Path>) -> Result<Vec<u64>, String> {
+/// The boots that reach into `from..until`, and the last before it, so
+/// that the journal is seen to reach back past the span's start.
+fn up_spans(mut boots: Vec<[u64; 2]>, from: u64, until: u64) -> Vec<[u64; 2]> {
+    boots.sort_unstable();
+    let before = boots.iter().rposition(|[_, last]| *last < from);
+    boots
+        .into_iter()
+        .enumerate()
+        .filter(|(i, [first, last])| Some(*i) == before || (*last >= from && *first < until))
+        .map(|(_, boot)| boot)
+        .collect()
+}
+
+/// The boots with the latest, the one the node runs in, up until `now`
+/// rather than until the journal's last line, which may be hours old on a
+/// quiet machine.
+fn running_now(mut boots: Vec<[u64; 2]>, now: u64) -> Vec<[u64; 2]> {
+    if let Some(current) = boots.iter_mut().max_by_key(|[first, _]| *first) {
+        current[1] = current[1].max(now);
+    }
+    boots
+}
+
+/// Each boot the journal lists, as its first and last line's time in ms.
+async fn boots(journalctl: Option<&Path>) -> Result<Vec<[u64; 2]>, String> {
     let Some(journalctl) = journalctl else {
         return Err("no journal on this node".into());
     };
@@ -208,8 +234,12 @@ async fn boots(journalctl: Option<&Path>) -> Result<Vec<u64>, String> {
     #[derive(serde::Deserialize)]
     struct Boot {
         first_entry: u64,
+        last_entry: u64,
     }
     let list: Vec<Boot> = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("the journal's list of boots: {error}"))?;
-    Ok(list.into_iter().map(|b| b.first_entry / 1000).collect())
+    Ok(list
+        .into_iter()
+        .map(|b| [b.first_entry / 1000, b.last_entry / 1000])
+        .collect())
 }

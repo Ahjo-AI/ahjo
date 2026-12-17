@@ -92,7 +92,7 @@ pub(crate) fn now(spot: Spot) -> Spot {
             Spot {
                 thing: Some(at),
                 at: point(spot.at.x + moved.x, spot.at.y + moved.y),
-                follows: spot.follows,
+                ..spot
             }
         }
         None => spot,
