@@ -140,6 +140,7 @@ fn publish_inner(
         }
     }
     excluded.push(scratch_relative);
+    holder_kept(&initial, &chosen, &excluded)?;
     let operations = if strict {
         plan(&initial, &chosen, &excluded)
     } else {
@@ -198,7 +199,13 @@ fn publish_inner(
                 return Err(changed_error(std::slice::from_ref(path)));
             }
             record_progress(&journal, index + 1)?;
-            replace(&source, &staged, &scratch.join("backup"), path, &initial)?;
+            replace(
+                &source,
+                &staged,
+                (&scratch.join("backup"), &journal),
+                path,
+                &initial,
+            )?;
         }
         let done = File::create(journal.join("done-next"))?;
         done.sync_all()?;
@@ -349,17 +356,17 @@ fn recover(
         }
         if old_exists {
             fs::rename(old, target)?;
-        } else {
-            remove_made_parents(source, path, baseline)?;
         }
     }
+    remove_made_parents(source, journal)?;
     crate::kept_copy::remove_tree(scratch)?;
     crate::kept_copy::remove_tree(journal)
 }
 
 /// Makes the folders above `path` in `source` that are missing, each with
-/// its mode in `staged`.
-fn make_parents(source: &Path, staged: &Path, path: &Path) -> io::Result<()> {
+/// its mode in `staged`, naming each in the journal before making it so
+/// that a rollback removes only folders the publication made.
+fn make_parents(source: &Path, staged: &Path, journal: &Path, path: &Path) -> io::Result<()> {
     let mut missing: Vec<&Path> = path
         .ancestors()
         .skip(1)
@@ -368,6 +375,14 @@ fn make_parents(source: &Path, staged: &Path, path: &Path) -> io::Result<()> {
         .collect();
     missing.reverse();
     for parent in missing {
+        use std::io::Write;
+        let mut made = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(journal.join("made"))?;
+        made.write_all(parent.as_os_str().as_encoded_bytes())?;
+        made.write_all(b"\n")?;
+        made.sync_all()?;
         fs::create_dir(source.join(parent))?;
         if let Ok(metadata) = fs::metadata(staged.join(parent)) {
             fs::set_permissions(source.join(parent), metadata.permissions())?;
@@ -376,22 +391,17 @@ fn make_parents(source: &Path, staged: &Path, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Removes the folders above `path` that the publication made and that are
-/// empty again once it is rolled back.
-fn remove_made_parents(
-    source: &Path,
-    path: &Path,
-    baseline: &BTreeMap<PathBuf, Entry>,
-) -> io::Result<()> {
-    for parent in path.ancestors().skip(1) {
-        if parent.as_os_str().is_empty() || baseline.contains_key(parent) {
-            break;
-        }
-        match fs::remove_dir(source.join(parent)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => break,
-        }
+/// Removes the folders the publication made, as its journal names them,
+/// that are empty again once it is rolled back; the deepest first.
+fn remove_made_parents(source: &Path, journal: &Path) -> io::Result<()> {
+    let made = match fs::read_to_string(journal.join("made")) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for parent in made.lines().rev().filter(|line| !line.is_empty()) {
+        // A folder someone has put something in since is theirs now.
+        let _ = fs::remove_dir(source.join(parent));
     }
     Ok(())
 }
@@ -417,6 +427,32 @@ fn subtree_has_expected(
         return Ok(!expected.contains_key(path));
     }
     subtree_matches(root, path, expected)
+}
+
+/// Refuses an attempt that made a folder holding an excluded path into
+/// something else (a file, a link): landing leaves that folder as it is, so
+/// the attempt's own result could not land.
+fn holder_kept(
+    baseline: &BTreeMap<PathBuf, Entry>,
+    chosen: &BTreeMap<PathBuf, Entry>,
+    excluded: &[PathBuf],
+) -> io::Result<()> {
+    for (path, entry) in chosen {
+        let holds = excluded.iter().any(|e| e.starts_with(path) && e != path);
+        let was = baseline.get(path).map(|old| old.kind == Kind::Directory);
+        if holds && entry.kind != Kind::Directory && was != Some(false) {
+            let made = if matches!(entry.kind, Kind::Link(_)) {
+                "link"
+            } else {
+                "file"
+            };
+            return Err(io::Error::other(format!(
+                "the attempt made {} a {made}, but the folder skips a path inside it, so it cannot land",
+                path.display(),
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Select whole subtrees whenever they contain no excluded private state.
@@ -475,7 +511,7 @@ fn plan_changes(
 fn replace(
     source: &Path,
     staged: &Path,
-    backup: &Path,
+    (backup, journal): (&Path, &Path),
     path: &Path,
     initial: &BTreeMap<PathBuf, Entry>,
 ) -> io::Result<()> {
@@ -490,7 +526,7 @@ fn replace(
     if has_new {
         // A new path below a folder that holds an excluded one: the folder
         // was not replaced whole, so it may not be there yet.
-        make_parents(source, staged, path)?;
+        make_parents(source, staged, journal, path)?;
     }
     if had_old {
         fs::rename(&target, &old)?;
@@ -960,7 +996,7 @@ mod tests {
         replace(
             &workspace,
             &staging.join("selected"),
-            &staging.join("backup"),
+            (&staging.join("backup"), &journal),
             Path::new("file"),
             &initial,
         )

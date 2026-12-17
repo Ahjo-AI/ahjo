@@ -201,3 +201,45 @@ async fn landing_around_a_skipped_path_never_reaches_into_it() {
         "\n"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_that_makes_a_skipped_path_s_folder_a_file_is_refused_not_lost() {
+    let node = Node::start(AREAS, "").await.unwrap();
+    let relay = RELAY
+        .replace(r#"id = "rel_skip""#, r#"id = "rel_flatten""#)
+        .replace(r#"slug = "skip""#, r#"slug = "flatten""#);
+    let command = relay.lines().find(|l| l.starts_with("command = ")).unwrap();
+    let relay = relay.replace(
+        command,
+        "command = 'rm -rf data; echo step > data; echo done'",
+    );
+    node.call("relay_apply", json!({"document": relay}))
+        .await
+        .unwrap();
+    let folder = node.dir().join("flatten");
+    write(&folder.join("data/kept.txt"), "mine\n");
+    write(&folder.join("data/tmp/x.txt"), "x\n");
+    write(&folder.join(".ahjo-relay-skip"), "data/tmp\n");
+
+    let run = start_relay(&node, "flatten", &folder).await;
+    let waited = node
+        .call("run_wait", json!({"run":run,"timeout":30}))
+        .await
+        .unwrap();
+    let shown = show(&node, &run).await;
+    assert_ne!(shown["state"]["status"], "succeeded", "{waited} {shown}");
+    assert!(
+        shown
+            .to_string()
+            .contains("the folder skips a path inside it"),
+        "{shown}"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.join("data/kept.txt")).unwrap(),
+        "mine\n"
+    );
+    assert_eq!(
+        fs::read_to_string(folder.join("data/tmp/x.txt")).unwrap(),
+        "x\n"
+    );
+}

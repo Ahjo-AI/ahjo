@@ -17,13 +17,13 @@ use std::{
 /// The declaration's name, at the run folder's top.
 pub(crate) const FILE: &str = ".ahjo-relay-skip";
 
-/// How many files [`size`] counts before it stops, so a huge archive costs
-/// a bounded walk once a run.
+/// How many entries [`size`] visits before it stops, so a huge archive
+/// costs a bounded walk once a run.
 pub(crate) const COUNTED: u64 = 200_000;
 
 /// What a run keeps of the declaration: its paths, and their size when
 /// the run first read it.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Frozen {
     pub paths: Vec<PathBuf>,
     pub bytes: u64,
@@ -67,25 +67,27 @@ pub(crate) fn declared(folder: &Path) -> io::Result<Vec<PathBuf>> {
 
 /// How much of `folder` the declared `paths` hold now: bytes and files,
 /// counted without following a link, inside or above a declared path, and
-/// up to [`COUNTED`] files.
+/// over the first [`COUNTED`] entries; the second is [`COUNTED`] or more
+/// when the walk stopped.
 pub(crate) fn size(folder: &Path, paths: &[PathBuf]) -> (u64, u64) {
-    fn walk(path: &Path, total: &mut (u64, u64)) {
-        if total.1 >= COUNTED {
+    fn walk(path: &Path, total: &mut (u64, u64), visited: &mut u64) {
+        if *visited >= COUNTED {
             return;
         }
+        *visited += 1;
         let Ok(metadata) = fs::symlink_metadata(path) else {
             return;
         };
         if metadata.is_dir() {
             for entry in fs::read_dir(path).into_iter().flatten().flatten() {
-                walk(&entry.path(), total);
+                walk(&entry.path(), total, visited);
             }
         } else if metadata.is_file() {
             total.0 += metadata.len();
             total.1 += 1;
         }
     }
-    let mut total = (0, 0);
+    let (mut total, mut visited) = ((0, 0), 0);
     for path in paths {
         // A link on the way (`data` in `data/tmp`) leads out of the folder.
         let through_link = path
@@ -94,8 +96,11 @@ pub(crate) fn size(folder: &Path, paths: &[PathBuf]) -> (u64, u64) {
             .filter(|parent| !parent.as_os_str().is_empty())
             .any(|parent| fs::symlink_metadata(folder.join(parent)).is_ok_and(|m| m.is_symlink()));
         if !through_link {
-            walk(&folder.join(path), &mut total);
+            walk(&folder.join(path), &mut total, &mut visited);
         }
+    }
+    if visited >= COUNTED {
+        total.1 = total.1.max(COUNTED);
     }
     total
 }

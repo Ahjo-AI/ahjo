@@ -142,13 +142,24 @@ fn step_dir(c: &Coordinator, id: &str, node: &str) -> PathBuf {
 /// touches: the coordinator's own state when it lies inside, and the paths
 /// the folder declares ([`crate::folder_skip`]) as the run first read them.
 fn excluded(c: &Coordinator, id: &str, workspace: &Path) -> io::Result<Vec<PathBuf>> {
+    excluding(c, id, workspace, false)
+}
+
+/// [`excluded`], reading the declaration when `first_copy` is the run's
+/// first copy and the run has not kept one yet.
+fn excluding(
+    c: &Coordinator,
+    id: &str,
+    workspace: &Path,
+    first_copy: bool,
+) -> io::Result<Vec<PathBuf>> {
     let state = c.inner.root.canonicalize()?;
     if state == workspace {
         return Err(io::Error::other(
             "a retrying step cannot use the coordinator's state directory as its run folder",
         ));
     }
-    let skip = skipped(c, id, workspace)?;
+    let skip = skipped(c, id, workspace, first_copy)?;
     Ok(state
         .starts_with(workspace)
         .then_some(state)
@@ -160,12 +171,20 @@ fn excluded(c: &Coordinator, id: &str, workspace: &Path) -> io::Result<Vec<PathB
 /// The paths the run folder declared when the run first copied it, with
 /// their size then. Kept in the run's state so that an edit of the
 /// declaration during the run (a step may land one) cannot change what
-/// landing, recovery or cleanup leave alone halfway through.
-fn skipped(c: &Coordinator, id: &str, workspace: &Path) -> io::Result<crate::folder_skip::Frozen> {
+/// landing, recovery or cleanup leave alone halfway through. Only a copy
+/// reads the declaration: a run whose copies were made before it kept one
+/// (an older build made them) skips nothing until it ends.
+fn skipped(
+    c: &Coordinator,
+    id: &str,
+    workspace: &Path,
+    copying: bool,
+) -> io::Result<crate::folder_skip::Frozen> {
     let path = run_dir(c, id).join("skip.json");
     match fs::read(&path) {
         Ok(bytes) => return serde_json::from_slice(&bytes).map_err(io::Error::other),
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        Err(_) if !copying => return Ok(crate::folder_skip::Frozen::default()),
         Err(_) => {}
     }
     let paths = crate::folder_skip::declared(workspace)
@@ -190,7 +209,7 @@ fn skipped(c: &Coordinator, id: &str, workspace: &Path) -> io::Result<crate::fol
 /// The declared paths inside a step's own copy at `work`, so that bringing
 /// other steps' landings into it keeps what the step made there.
 fn skipped_in(c: &Coordinator, id: &str, source: &Path, work: &Path) -> io::Result<Vec<PathBuf>> {
-    Ok(skipped(c, id, source)?
+    Ok(skipped(c, id, source, false)?
         .paths
         .iter()
         .map(|path| work.join(path))
@@ -210,7 +229,7 @@ fn record_skipped(
         paths,
         bytes,
         files,
-    } = skipped(c, id, workspace)?;
+    } = skipped(c, id, workspace, false)?;
     if paths.is_empty() {
         return Ok(());
     }
@@ -256,7 +275,9 @@ pub(crate) fn prepare(
     };
     let _workspace = c.inner.folder_workspace.lock().unwrap();
     let source = workspace.canonicalize()?;
-    let excluded = excluded(c, id, &source)?;
+    // The run's first copy: no step has a copy of the folder yet.
+    let first_copy = !run_dir(c, id).exists();
+    let excluded = excluding(c, id, &source, first_copy)?;
     let step = step_dir(c, id, node);
     let work = step.join("work");
     let baseline = step.join("base");
