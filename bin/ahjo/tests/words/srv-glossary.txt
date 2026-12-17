@@ -1,7 +1,7 @@
 **User**:
 _Avoid_: operator (as a name for the user), human (as a name for the user)
 **srv**:
-**Tavern**:
+**Retreat**:
 **Ahjo AI Oy**:
 _Avoid_: Ahjo (for the company), Ahjo-AI (that is its GitHub organisation).
 **Ahjo**:
