@@ -580,6 +580,18 @@ pub fn detail_scrolled(
     reading(t, head, scroll(id).track_scroll(held), body)
 }
 
+/// [`detail_wide`] whose scroll the page holds, to bring a part into view
+/// ([`reveal`]).
+pub fn detail_wide_scrolled(
+    t: &Theme,
+    id: impl Into<ElementId>,
+    held: &ScrollHandle,
+    head: Div,
+    body: impl IntoElement,
+) -> Div {
+    framed(t, Some(head), scroll(id).track_scroll(held), body, None)
+}
+
 /// [`detail`] with a second column: `body` is what the thing says, kept to
 /// a reading measure ([`size::MEASURE`]); `aside` is what it stands among
 /// (its relations, its runs, its history). Where the detail has room for
@@ -994,6 +1006,38 @@ pub fn grid(room: f32, least: f32, most: usize, items: Vec<AnyElement>) -> Div {
         grid = grid.child(line);
     }
     grid
+}
+
+/// [`grid`]'s columns for items of differing heights, such as cards of
+/// rows: as many columns as fit at `least` wide each across `room`, at
+/// most `most`, and each item, in order, goes to the column that is
+/// shortest so far by its `weight` (its rows, say), so the columns end
+/// near one another. Items keep their order down each column.
+pub fn columns(room: f32, least: f32, most: usize, items: Vec<(f32, AnyElement)>) -> Div {
+    let count = ((room / least).floor() as usize).clamp(1, most.max(1));
+    let mut heights = vec![0f32; count];
+    let mut cols: Vec<Vec<AnyElement>> = (0..count).map(|_| Vec::new()).collect();
+    for (weight, item) in items {
+        let shortest = (0..count)
+            .min_by(|a, b| heights[*a].total_cmp(&heights[*b]))
+            .unwrap_or(0);
+        heights[shortest] += weight;
+        cols[shortest].push(item);
+    }
+    div()
+        .w_full()
+        .flex()
+        .items_start()
+        .gap(px(size::SECTION_GAP))
+        .children(cols.into_iter().map(|col| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(size::SECTION_GAP))
+                .children(col)
+        }))
 }
 
 /// One row of a list: [`size::ROW`] high, inset from the list's sides. The
