@@ -3,11 +3,14 @@
 //!
 //! Its `config.toml` section, `[host]`:
 //!
-//! - `setup`: the folder of the host's setup (`/srv/landmass-host` on the
-//!   user's machine), whose `boot.toml` says which units start at boot,
-//!   where each comes from and which other users' units to show, and whose
-//!   `windows/` holds the Windows Task Scheduler jobs it records. Without
-//!   it the processes are systemd's word alone.
+//! - `setup`: the folder of the host's setup, whose `boot.toml` says
+//!   which units start at boot, where each comes from and which other
+//!   users' units to show, and whose `windows/` holds the Windows Task
+//!   Scheduler jobs it records. `/srv/landmass-host` when not named and
+//!   that folder is there; `""` names none, and the processes are then
+//!   systemd's word alone.
+//! - `catalog`: the retired service catalog. Still accepted, so a config
+//!   that names it keeps its node starting, and ignored with a warning.
 //! - `records`: the folder the meter writes its records to
 //!   (`/srv/data/host` on the user's machine). Without it there is no
 //!   meter. Linux only: the meter reads cgroups. What it writes is
@@ -41,6 +44,8 @@ pub const LISTING: Listing = Listing {
 #[serde(default, deny_unknown_fields)]
 struct Section {
     setup: Option<PathBuf>,
+    /// Retired: read the processes from the machine instead.
+    catalog: Option<serde::de::IgnoredAny>,
     records: Option<PathBuf>,
     #[cfg_attr(not(unix), allow(dead_code))]
     boot_check: Option<PathBuf>,
@@ -73,6 +78,9 @@ impl Default for HostTimings {
     }
 }
 
+/// The host's setup when `[host] setup` does not name one.
+pub const DEFAULT_SETUP: &str = "/srv/landmass-host";
+
 pub fn build(setup: &Setup) -> anyhow::Result<Built> {
     build_timed(setup, HostTimings::default())
 }
@@ -81,7 +89,17 @@ pub fn build(setup: &Setup) -> anyhow::Result<Built> {
 /// a `build` of its own that calls this.
 pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built> {
     let section: Section = setup.config.section("host")?;
-    let processes_setup = section.setup.as_ref().map(|p| setup.config.path(p));
+    let processes_setup = match &section.setup {
+        Some(p) if p.as_os_str().is_empty() => None,
+        Some(p) => Some(setup.config.path(p)),
+        None => Some(PathBuf::from(DEFAULT_SETUP)).filter(|p| p.is_dir()),
+    };
+    if section.catalog.is_some() {
+        let words = "[host] catalog is retired and ignored: the processes are read \
+                     from the machine; remove the key from config.toml";
+        eprintln!("ahjo: {words}");
+        setup.events.record("host", true, words);
+    }
     #[cfg(target_os = "linux")]
     let meter = section.records.as_ref().map(|records| {
         meter::Meter::start(

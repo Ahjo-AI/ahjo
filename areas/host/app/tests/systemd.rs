@@ -57,9 +57,12 @@ struct Fixture {
 }
 fn start() -> Served<Fixture> {
     serve(move || async move {
-        let node = Node::start(&[ahjo_host::LISTING], "[host]\nenabled = true\n")
-            .await
-            .unwrap();
+        let node = Node::start(
+            &[ahjo_host::LISTING],
+            "[host]\nenabled = true\nsetup = \"\"\n",
+        )
+        .await
+        .unwrap();
         let config = node.dir().join("config.toml");
         Started::new(node, Fixture { config })
     })

@@ -12,8 +12,11 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
+/// A node with no host setup: the machine's own setup folder is not read.
 async fn start() -> Node {
-    Node::start(&[ahjo_host::LISTING], "").await.unwrap()
+    Node::start(&[ahjo_host::LISTING], "[host]\nsetup = \"\"\n")
+        .await
+        .unwrap()
 }
 
 #[cfg(unix)]
@@ -515,6 +518,26 @@ async fn socket_subscription_starts_with_state_streams_readings_and_stops() {
         .unwrap();
     assert_eq!(read(&mut socket).await[0], contract::HOST_STATE);
     drop(socket);
+    node.stop().await;
+}
+
+/// A config written before the catalog was retired still starts its
+/// node: the key is ignored, and the node says so in its events.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_config_naming_the_retired_catalog_starts_with_a_warning() {
+    let node = Node::start(
+        &[ahjo_host::LISTING],
+        "[host]\nsetup = \"\"\ncatalog = \"/home/u/.config/chrote-service-control/catalog.json\"\n",
+    )
+    .await
+    .unwrap();
+    let full = node.call("host_show", json!({"full": true})).await.unwrap();
+    let said = full["events"].as_array().unwrap().iter().any(|e| {
+        e["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("catalog is retired"))
+    });
+    assert!(said, "{full}");
     node.stop().await;
 }
 

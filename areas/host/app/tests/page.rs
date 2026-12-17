@@ -26,7 +26,9 @@ fn start() -> Served<()> {
     // SAFETY: nextest runs each test in a process of its own.
     unsafe { std::env::set_var("PATH", stubbed_path(&fakes)) };
     serve(move || async move {
-        let node = Node::start(&[ahjo_host::LISTING], "").await.unwrap();
+        let node = Node::start(&[ahjo_host::LISTING], "[host]\nsetup = \"\"\n")
+            .await
+            .unwrap();
         Started::new(node, ())
     })
 }
