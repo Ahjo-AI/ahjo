@@ -143,12 +143,19 @@ One thing is not Swarm's job:
 - **Resident agents**: agents that live on the machine and keep running on
   their own.
 
-The brain and the decision desk are separate apps, each with one purpose:
+Ahjo Brain and Ahjo Desk are separate products, each with one purpose and
+each useful without Swarm:
 
-- **Ahjo Brain** is for exploring what we know.
+- **Ahjo Brain** is for exploring what we know. It provides the mechanisms;
+  what a brain holds and how it is tended belong to that brain.
 - **Ahjo Desk** is the shared place where an agent publishes something, such
   as a picture, a video, a rendered page or a question. The user answers
-  freely, in their own words and by marking what they see.
+  freely, in their own words and by marking what they see. A browser is
+  enough to answer, on a phone too; the Desk app is the richer place to
+  answer at a desk.
+
+Used together they connect: a relay ends in a Desk ask, an answer reaches the
+session that asked, and agents read the brain through `ahjo brain`.
 
 Both apps look like Swarm, and Swarm does not build them in. Like any local
 page the user names, either may be a plugin in Swarm's panel.
@@ -157,3 +164,11 @@ Swarm has no Brain tab. Swarm's agents reach the brain through `ahjo brain`.
 In Swarm, Ctrl+Shift+B opens a Brain panel at the window's edge, beside the
 terminals. In that panel you can search the brain, read a page and send the
 page to a session.
+
+Ahjo is built for its author and written for any user. The first it is made
+adoptable for is a developer who runs coding agents on their own machine and
+installs Ahjo with one command, by hand or through their agent. Ahjo's own
+programs come in that one download. They rely on tools such a developer has
+or installs in minutes: Git, tmux and Beads; the optional parts use the
+user's own coding agent. What a user keeps in Ahjo (their brain, their asks
+and answers, their issues) is theirs and never part of Ahjo.
