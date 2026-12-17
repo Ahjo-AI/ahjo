@@ -295,3 +295,133 @@ fn grok_2_tokens_count_the_turns_from_the_brief_on() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_grok_2_store_in_wal_mode_is_found_by_its_newest_write_while_grok_holds_it() {
+    let root = scratch("wal");
+    let seat = Session::new(&root, "seat", "/work");
+    seat.conversation(&[system(), query("brief"), reply(DONE)]);
+    // Grok keeps its store in WAL mode and open: what it writes stays in
+    // the `-wal` and the store's own time stays old.
+    let writer = seat.db();
+    let mode: String = writer
+        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    writer.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    writer
+        .execute(
+            "INSERT INTO ItemTable (key, value) VALUES ('agentHost:listingProjection', '{}')",
+            [],
+        )
+        .unwrap();
+    let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    for old in ["session.sqlite", "meta.json"] {
+        fs::File::options()
+            .write(true)
+            .open(seat.dir.join(old))
+            .unwrap()
+            .set_modified(hour_ago)
+            .unwrap();
+    }
+    assert!(seat.dir.join("session.sqlite-wal").is_file());
+    let roots = TranscriptRoots {
+        grok_host: root.clone(),
+        ..TranscriptRoots::default()
+    };
+    let pointer = Pointer {
+        not_before: Some(std::time::SystemTime::now() - std::time::Duration::from_secs(60)),
+        ..pointer("brief", "/work")
+    };
+    let turn = Grok.turn(&roots, &pointer, "run_1").unwrap();
+    assert!(
+        matches!(turn.state, TurnState::Completed { .. }),
+        "{turn:?}"
+    );
+    drop(writer);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_grok_2_store_not_yet_made_holds_no_turn() {
+    let root = scratch("unmade");
+    let dir = root.join("seat");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("meta.json"),
+        json!({"sessionId": "seat", "workspacePaths": ["/work"]}).to_string(),
+    )
+    .unwrap();
+    Connection::open(dir.join("session.sqlite"))
+        .unwrap()
+        .execute_batch("CREATE TABLE ItemTable (key TEXT, value BLOB);")
+        .unwrap();
+    let roots = TranscriptRoots {
+        grok_host: root.clone(),
+        ..TranscriptRoots::default()
+    };
+    let turn = Grok
+        .turn(&roots, &pointer("brief", "/work"), "run_1")
+        .unwrap();
+    assert!(!turn.consumed);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_compacted_grok_2_session_keeps_the_brief_and_its_compaction_spends_no_query_s_turn() {
+    let root = scratch("compact");
+    let seat = Session::new(&root, "seat", "/work");
+    // As Grok 2.0.21 leaves a session after /compact: the summary, then
+    // every query kept and the replies before the compaction dropped.
+    let summary = json!({"role": "user", "content": "[Previous conversation summary]: …"});
+    seat.conversation(&[
+        system(),
+        context(),
+        summary,
+        query("earlier"),
+        query("brief"),
+        reply(DONE),
+    ]);
+    // Turns: earlier, the compaction, brief.
+    let mut usage: Vec<Value> = [(1000, 1, 0, 0), (0, 0, 0, 0), (100, 5, 40, 10)]
+        .iter()
+        .enumerate()
+        .map(|(i, &(input, output, cached, created))| {
+            json!({"turnNumber": i + 1, "inputTokens": input, "outputTokens": output,
+                   "cachedReadTokens": cached, "cacheCreationTokens": created,
+                   "modelCalls": if input == 0 { 0 } else { 1 }})
+        })
+        .collect();
+    fs::write(
+        seat.dir.join("usage.json"),
+        json!({"turns": usage}).to_string(),
+    )
+    .unwrap();
+    let pointer = Pointer {
+        transcript: Some(seat.dir.join("session.sqlite")),
+        ..pointer("brief", "/work")
+    };
+    let turn = Grok
+        .turn(&TranscriptRoots::default(), &pointer, "run_1")
+        .unwrap();
+    assert!(matches!(turn.state, TurnState::Completed { .. }));
+    let spent = TokenUsage {
+        input: 50,
+        cache_write: 10,
+        cache_read: 40,
+        output: 5,
+    };
+    assert_eq!(Grok.tokens_since(&pointer).unwrap(), spent);
+    usage.truncate(2);
+    fs::write(
+        seat.dir.join("usage.json"),
+        json!({"turns": usage}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        Grok.tokens_since(&pointer).unwrap(),
+        TokenUsage::default(),
+        "the brief's turn has not ended"
+    );
+    fs::remove_dir_all(root).unwrap();
+}

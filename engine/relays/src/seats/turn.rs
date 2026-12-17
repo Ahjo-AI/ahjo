@@ -114,9 +114,8 @@ impl TurnWatch<'_> {
             }
             let mut activity = false;
             if let Some(path) = &pointer.transcript {
-                let meta = std::fs::metadata(path)
+                let stamp = crate::harness::activity_stamp(path)
                     .map_err(|e| format!("selected transcript unavailable: {e}"))?;
-                let stamp = (meta.len(), meta.modified().ok());
                 if transcript_stamp != Some(stamp) {
                     transcript_stamp = Some(stamp);
                     activity = true;

@@ -7,7 +7,10 @@
 //! and effort; `usage.json` holds the tokens of each turn that ended.
 //!
 //! A turn ends with an assistant message that calls no tool: Grok runs the
-//! next model call only to answer a tool call.
+//! next model call only to answer a tool call, and saves a reply only whole
+//! (watched on 2.0.21: an 18 s streamed reply reached the store at once,
+//! with its turn in `usage.json`). Compaction keeps every query, the brief
+//! too, drops the replies before it and records a turn of no model call.
 
 use super::super::adapter::{Pointer, TokenUsage, Turn, TurnState};
 use super::{changed, cwd_matches, matches_sentinel, pointer_matches, s, text};
@@ -62,6 +65,16 @@ pub(super) fn session_files(root: &Path, cwd: &Path) -> io::Result<Vec<PathBuf>>
     Ok(out)
 }
 
+/// How large the session's store is and when it was last written, to tell
+/// that the agent is still at work: SQLite writes to its `-wal` until a
+/// checkpoint, so the store's own size and time can stay as they were.
+pub(in crate::harness) fn stamp(store: &Path) -> io::Result<(u64, Option<SystemTime>)> {
+    let mut wal = store.as_os_str().to_owned();
+    wal.push("-wal");
+    let wal = fs::metadata(PathBuf::from(wal)).map_or(0, |m| m.len());
+    Ok((fs::metadata(store)?.len() + wal, modified(store).ok()))
+}
+
 /// When the session was last written: SQLite writes to its `-wal` until a
 /// checkpoint, so the store's own time can be older than its last turn.
 pub(super) fn modified(store: &Path) -> io::Result<SystemTime> {
@@ -89,16 +102,29 @@ fn unreadable(what: &str, error: impl std::fmt::Display) -> io::Error {
     changed(&format!("Grok session store: {what}: {error}"))
 }
 
-/// Reads the session's messages in order. `None` while Grok has not yet
-/// written its first root.
+/// Reads the session's messages in order, in one read transaction so the
+/// root and the messages it names are of one moment. `None` while Grok has
+/// not yet made its tables, written its first root, or every message it
+/// names.
 fn open(store: &Path) -> io::Result<Option<Session>> {
-    let db = Connection::open_with_flags(
+    let mut db = Connection::open_with_flags(
         store,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| unreadable("open", e))?;
     db.busy_timeout(Duration::from_secs(2))
         .map_err(|e| unreadable("open", e))?;
+    let db = db.transaction().map_err(|e| unreadable("read", e))?;
+    let tables: i64 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('ItemTable', 'cursorDiskKV')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| unreadable("tables", e))?;
+    if tables < 2 {
+        return Ok(None);
+    }
     let item = |key: &str| -> io::Result<Option<Value>> {
         let found: Option<String> = db
             .query_row("SELECT value FROM ItemTable WHERE key = ?1", [key], |row| {
@@ -134,8 +160,9 @@ fn open(store: &Path) -> io::Result<Option<Session>> {
     };
     let mut messages = Vec::new();
     for message in message_ids(&root)? {
-        let bytes =
-            blob(message)?.ok_or_else(|| changed("Grok session names a missing message"))?;
+        let Some(bytes) = blob(message)? else {
+            return Ok(None);
+        };
         messages.push(serde_json::from_slice(&bytes).map_err(|e| unreadable("message", e))?);
     }
     let (mut model, mut effort) = (String::new(), String::new());
@@ -275,8 +302,9 @@ pub(super) fn read(store: &Path, pointer: &Pointer, sentinel: &str) -> io::Resul
     Ok(turn)
 }
 
-/// The tokens of the turns from the last one that took `pointer` on:
-/// `usage.json` numbers the turns that ended, one for each query.
+/// The tokens of the turns from the last one that took `pointer` on.
+/// `usage.json` lists the turns that ended in order, one for each query and
+/// one of no model call for each compaction, which belongs to no query.
 pub(in crate::harness) fn tokens(store: &Path, pointer: &str) -> io::Result<TokenUsage> {
     let Some(session) = open(store)? else {
         return Ok(TokenUsage::default());
@@ -294,10 +322,15 @@ pub(in crate::harness) fn tokens(store: &Path, pointer: &str) -> io::Result<Toke
     };
     let num = |v: &Value, key: &str| v[key].as_i64().unwrap_or(0);
     let mut total = TokenUsage::default();
-    for turn in usage["turns"].as_array().into_iter().flatten() {
-        if num(turn, "turnNumber") <= i64::try_from(before).unwrap_or(i64::MAX) {
-            continue;
-        }
+    let queried = usage["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|turn| {
+            turn.get("modelCalls")
+                .is_none_or(|calls| calls.as_i64() != Some(0))
+        });
+    for turn in queried.skip(before) {
         // `inputTokens` already includes the cache, as in 1.x.
         let cache_read = num(turn, "cachedReadTokens");
         let cache_write = num(turn, "cacheCreationTokens");

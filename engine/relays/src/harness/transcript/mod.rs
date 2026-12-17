@@ -16,6 +16,16 @@ pub(super) use freehand::is_pointer as freehand_pointer;
 use freehand::read_freehand;
 use grok::read_grok;
 pub(super) use grok_host::{is_store as grok_store, tokens as grok_store_tokens};
+
+/// How large a conversation file is and when it was last written, to tell
+/// that its agent is still at work.
+pub(crate) fn activity_stamp(path: &Path) -> io::Result<(u64, Option<std::time::SystemTime>)> {
+    if grok_host::is_store(path) {
+        return grok_host::stamp(path);
+    }
+    let meta = fs::metadata(path)?;
+    Ok((meta.len(), meta.modified().ok()))
+}
 use pi::read_pi;
 use serde_json::Value;
 use std::{

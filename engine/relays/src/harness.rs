@@ -912,3 +912,4 @@ pub use adapter::{
 };
 
 pub use conversation::codex_threads;
+pub(crate) use transcript::activity_stamp;
