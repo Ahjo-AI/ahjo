@@ -110,9 +110,11 @@ _Avoid_: run (for this)
 ## Host
 
 **Timer**:
-A systemd timer of the host's own, the user's or the system's, whose unit
-file is under `~/.config/systemd/user` or `/etc`: it starts a service at its
-times. The distribution's timers, under `/usr/lib`, are not the host's own.
+A systemd timer of the host's own, the user's or the system's, as Processes
+lists it: its unit file under `~/.config/systemd/user`, `/etc/systemd` or
+`/run`, made by `systemd-run` (transient), or named in the boot record. It
+starts a service at its times. The distribution's timers, under `/usr/lib`,
+are not the host's own unless the boot record names them.
 
 **Activation**:
 One time a timer starts its service: a past one as the journal recorded it,
