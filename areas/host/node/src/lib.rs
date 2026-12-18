@@ -152,7 +152,7 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
     let readings = None;
     let processes = Arc::new(
         host::processes::Processes::new(processes_setup, setup.events.clone())
-            .with_private(private_list, setup.home.clone())
+            .with_private(private_list.clone(), setup.home.clone())
             // Tests give a cgroup tree of their own, as they give
             // systemctl on the PATH.
             .with_cgroups(
@@ -167,6 +167,8 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
             |p| setup.config.path(p),
         ),
         setup.node.id.to_string(),
+        private_list.clone(),
+        setup.home.clone(),
     ));
     #[cfg(target_os = "linux")]
     let machine_events = Arc::new(events::Events {

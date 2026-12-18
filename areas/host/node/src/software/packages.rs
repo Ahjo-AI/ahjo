@@ -20,7 +20,14 @@ pub(crate) async fn apt_updates(env: &Env) -> Probed<AptUpdates> {
     let Some(apt) = env.find("apt") else {
         return Probed::NotRead("no apt on PATH".into());
     };
-    let ran = match output(env.command(apt, &["list", "--upgradable"]), "apt", APT).await {
+    let ran = match output(
+        env.command(apt, &["list", "--upgradable"]),
+        "apt",
+        APT,
+        env.private(),
+    )
+    .await
+    {
         Ok(ran) if ran.code == Some(0) => ran,
         Ok(ran) => return Probed::NotRead(ran.failure("apt")),
         Err(e) => return Probed::NotRead(e),
@@ -60,6 +67,7 @@ pub(crate) async fn brew_outdated(env: &Env) -> Probed<BrewOutdated> {
         env.command(brew, &["outdated", "--json=v2"]),
         "brew outdated",
         BREW,
+        env.private(),
     )
     .await
     {
@@ -106,6 +114,7 @@ pub(crate) async fn npm_behind(env: &Env) -> Probed<NpmBehind> {
         env.command(npm, &["outdated", "--global", "--json"]),
         "npm outdated",
         NPM,
+        env.private(),
     )
     .await
     {

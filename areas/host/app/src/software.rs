@@ -106,6 +106,28 @@ impl HostPage {
     }
 }
 
+/// A boot check finding: what is wrong, as the column says it, over the
+/// report's line in full, its paths wrapped rather than cut. From a node
+/// that gives no few words, the line alone.
+fn boot_finding(t: &Theme, says: &str, line: &str) -> Div {
+    let selector = format!("machine-software-boot-{says}");
+    div()
+        .flex()
+        .flex_col()
+        .child(row(t, t.needs, "Boot check", says.to_owned(), None))
+        .when(says != line, |d| {
+            d.child(
+                div()
+                    .pl(px(size::DOT + 2. * size::HEAD_GAP + NAME_W))
+                    .pb(px(size::HEAD_GAP))
+                    .text_size(px(size::NOTE))
+                    .text_color(t.dim)
+                    .child(line.to_owned()),
+            )
+        })
+        .debug_selector(move || selector)
+}
+
 /// A row: a dot, a name, what it is, and how it stands on the right.
 fn row(t: &Theme, dot: Hsla, name: &str, what: String, stands: Option<(String, Hsla)>) -> Div {
     div()
@@ -151,8 +173,8 @@ fn parts(t: &Theme, s: &SoftwareShown, state: &NodeSoftware) -> Vec<Div> {
     let mut out = vec![];
     let mut look = vec![];
     if let Probed::Read(check) = &s.boot_check {
-        for finding in &check.findings {
-            look.push(row(t, t.needs, "Boot check", finding.clone(), None));
+        for (says, line) in check.said() {
+            look.push(boot_finding(t, says, line));
         }
     }
     if s.ubuntu.is_restart_needed {

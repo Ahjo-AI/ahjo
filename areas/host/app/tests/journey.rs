@@ -370,7 +370,8 @@ fn software(node: String) -> SoftwareShown {
         not_compared: vec![],
         boot_check: Probed::Read(BootCheck {
             checked_at: now(),
-            findings: vec!["Skills link differs".into()],
+            findings: vec!["file skills (link): /home/u/.skills differs from /srv/skills".into()],
+            says: vec!["Skills link differs".into()],
         }),
     }
 }
@@ -675,6 +676,8 @@ fn host_journeys(cx: &mut TestAppContext) {
             && shows(cx, line("claude 2.1.352"))
     });
     assert!(!shows(cx, line("Nothing behind")), "one is behind");
+    // The column says what is wrong; the card also has its path.
+    assert!(shows(cx, "machine-software-boot-Skills link differs"));
     assert!(!shows(cx, "machine-software-refused"));
     // Again at once: the node declines, and the card says why.
     click(cx, "machine-software-again");

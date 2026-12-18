@@ -445,18 +445,8 @@ async fn events_are_read_from_their_sources_once_each_newest_first() {
     assert_eq!(
         seen,
         [
-            (
-                K::Software,
-                S::BootCheck,
-                None,
-                "unit gone.service: not linked"
-            ),
-            (
-                K::Software,
-                S::BootCheck,
-                None,
-                "file wsl.conf: differs from wsl/wsl.conf"
-            ),
+            (K::Software, S::BootCheck, None, "gone.service not linked"),
+            (K::Software, S::BootCheck, None, "wsl.conf differs"),
             // One commit's, by id.
             (
                 K::Changed,
@@ -795,6 +785,17 @@ async fn without_the_private_list_every_unit_is_told_as_private() {
             "{e:?}"
         );
     }
+    // Nor does the boot check's finding name its path.
+    let software = list(&node, json!({"kinds": ["software"]})).await;
+    let found = software
+        .events
+        .iter()
+        .find(|e| e.text == "wsl.conf differs")
+        .expect("the boot check's finding");
+    assert_eq!(
+        found.detail,
+        "The boot check found: file wsl.conf: differs from wsl[private]"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

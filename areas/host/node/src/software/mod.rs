@@ -17,6 +17,7 @@
 //! The user's private folders are never listed, probed or named
 //! ([`private`]).
 
+mod boot;
 mod kept;
 mod packages;
 mod path;
@@ -46,8 +47,6 @@ pub const BOOT_CHECK: &str = "/srv/data/landmass-host/boot-check.txt";
 /// the packages that asked for it.
 const REBOOT_REQUIRED: &str = "/var/run/reboot-required";
 const REBOOT_PACKAGES: &str = "/var/run/reboot-required.pkgs";
-/// What a boot check writes when it found nothing.
-const BOOT_CLEAN: &str = "startup matches boot.toml";
 
 /// The agent harnesses, then the tools agents use, as the reading lists
 /// them, each with the argument that makes it say its version. Only these
@@ -74,25 +73,43 @@ pub(crate) const TOOLS: &[(&str, SoftwareToolKind, &str)] = &[
 pub struct Software {
     boot_check: PathBuf,
     node: String,
+    /// The shared list of private workspaces (`[host] private_workspaces`)
+    /// and the home a `~/` in it is under, read afresh for each reading.
+    private_list: PathBuf,
+    home: Option<PathBuf>,
     kept: Arc<kept::Kept<SoftwareShown>>,
 }
 
 impl Software {
-    pub fn new(boot_check: PathBuf, node: String) -> Software {
+    pub fn new(
+        boot_check: PathBuf,
+        node: String,
+        private_list: PathBuf,
+        home: Option<PathBuf>,
+    ) -> Software {
         Software {
             boot_check,
             node,
+            private_list,
+            home,
             kept: kept::Kept::new(),
         }
+    }
+
+    fn private(&self) -> Private {
+        Private::read(&self.private_list, self.home.as_deref())
     }
 
     /// The reading for a caller asking `fresh` or not, with how old it is
     /// and why a fresh one was not taken.
     pub async fn show(&self, fresh: bool) -> Result<SoftwareShown, Error> {
         let (boot_check, node) = (self.boot_check.clone(), self.node.clone());
+        let private = self.private();
         let got = self
             .kept
-            .get(fresh, Instant::now(), move || read(boot_check, node))
+            .get(fresh, Instant::now(), move || {
+                read(boot_check, node, private)
+            })
             .await
             .ok_or_else(|| Error::new(UNAVAILABLE, "the software reading failed; ask again"))?;
         Ok(SoftwareShown {
@@ -113,13 +130,12 @@ impl Software {
     /// The boot check's last report, read now, private paths said as
     /// `[private]`.
     pub(crate) async fn boot_check(&self) -> Probed<BootCheck> {
-        boot_check(self.boot_check.clone(), &Private::of_this_user()).await
+        boot::read(self.boot_check.clone(), &self.private()).await
     }
 }
 
-async fn read(boot_check_at: PathBuf, node: String) -> SoftwareShown {
+async fn read(boot_check_at: PathBuf, node: String, private: Private) -> SoftwareShown {
     let read_at = now_ms();
-    let private = Private::of_this_user();
     let search = path::login(&private).await;
     let env = run::Env::on(&search.dirs, private.clone());
     let (copies, (ubuntu, homebrew, npm), boot_check) = tokio::join!(
@@ -131,7 +147,7 @@ async fn read(boot_check_at: PathBuf, node: String) -> SoftwareShown {
                 packages::npm_behind(&env)
             )
         },
-        boot_check(boot_check_at, &private),
+        boot::read(boot_check_at, &private),
     );
     let (tools, shadowed, not_compared) = path::judge(&copies, &env).await;
     SoftwareShown {
@@ -178,37 +194,6 @@ async fn ubuntu(env: &run::Env) -> Ubuntu {
     }
 }
 
-async fn boot_check(file: PathBuf, private: &Private) -> Probed<BootCheck> {
-    let read = async {
-        let text = tokio::fs::read_to_string(&file).await?;
-        let changed = tokio::fs::metadata(&file).await?.modified()?;
-        Ok::<_, std::io::Error>((text, changed))
-    };
-    match read.await {
-        Ok((text, changed)) => Probed::Read(BootCheck {
-            checked_at: changed
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64),
-            findings: findings(&private.scrub(&text)),
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Probed::NotRead(format!("no boot check report at {}", file.display()))
-        }
-        Err(e) => Probed::NotRead(format!("{}: {e}", file.display())),
-    }
-}
-
-/// The report's findings, one a line, without the line a clean check
-/// writes.
-fn findings(report: &str) -> Vec<String> {
-    report
-        .lines()
-        .map(str::trim_end)
-        .filter(|line| !line.trim().is_empty() && line.trim() != BOOT_CLEAN)
-        .map(str::to_owned)
-        .collect()
-}
-
 pub(crate) fn commands(software: Arc<Software>) -> Vec<Command> {
     vec![
         Command::for_request(Effect::Reads, move |args: SoftwareShow| {
@@ -224,18 +209,4 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_clean_boot_check_has_no_findings() {
-        assert!(findings("startup matches boot.toml\n").is_empty());
-        assert_eq!(
-            findings("file x: differs\n\nunit y: failed\n"),
-            ["file x: differs", "unit y: failed"]
-        );
-    }
 }

@@ -203,6 +203,21 @@ pub struct BootCheck {
     pub checked_at: u64,
     /// One finding a line; none when startup matched.
     pub findings: Vec<String>,
+    /// Each of `findings`, in the same order, as what is wrong in a few
+    /// words naming no path: `Freehand skills link differs`. Empty from a
+    /// node that does not give them: then each finding's line stands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub says: Vec<String>,
+}
+
+impl BootCheck {
+    /// Each finding's few words, or its line where none were given.
+    pub fn said(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.findings.iter().enumerate().map(|(i, line)| {
+            let says = self.says.get(i).map_or(line.as_str(), String::as_str);
+            (says, line.as_str())
+        })
+    }
 }
 
 /// The longest a reading takes: its probes run side by side, the slowest

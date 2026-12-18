@@ -52,14 +52,13 @@ async fn boot_check(software: &Software, window: Window) -> Read {
     };
     let at = report.checked_at;
     let events = report
-        .findings
-        .iter()
-        .map(|line| {
+        .said()
+        .map(|(says, line)| {
             finding(
                 source,
                 format!("boot-check:{at}:{:016x}", stable_hash(line)),
                 at,
-                line,
+                says,
                 format!("The boot check found: {line}"),
             )
         })

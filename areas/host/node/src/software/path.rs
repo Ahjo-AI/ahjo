@@ -43,6 +43,15 @@ const MARK: &str = "<<ahjo-path>>";
 /// name. When that fails the node's own `PATH` is used, and said. A
 /// folder in a private one, or a link into one, is left out of either.
 pub(crate) async fn login(private: &Private) -> SoftwarePath {
+    if let Some(why) = private.unread() {
+        return SoftwarePath {
+            dirs: vec![],
+            is_login: false,
+            not_read: Some(format!(
+                "the list of private workspaces did not read ({why}), so no folder is searched"
+            )),
+        };
+    }
     let shell = login_shell(private);
     let mut c = tokio::process::Command::new(&shell);
     c.args([
@@ -61,7 +70,7 @@ pub(crate) async fn login(private: &Private) -> SoftwarePath {
         }
     }
     let what = format!("the login shell {}", shell.display());
-    let said = match output(c, &what, LOGIN).await {
+    let said = match output(c, &what, LOGIN, private).await {
         Ok(ran) => ran
             .stdout
             .split(MARK)
@@ -191,7 +200,14 @@ pub(crate) async fn judge(
         .collect();
     let said = join_all(asked.iter().map(|(name, _, copy, flag)| async move {
         let what = format!("{name} {flag}");
-        match output(env.command(&copy.on_path, &[flag]), &what, VERSION).await {
+        match output(
+            env.command(&copy.on_path, &[flag]),
+            &what,
+            VERSION,
+            env.private(),
+        )
+        .await
+        {
             Ok(ran) if ran.code == Some(0) => {
                 let answer = if ran.stdout.trim().is_empty() {
                     &ran.stderr
@@ -347,7 +363,14 @@ async fn package_versions(files: Vec<PathBuf>, env: &Env) -> Packages {
     args.extend(&paths);
     // dpkg-query exits 1 when one of them is no package's, and still
     // names the packages of the rest.
-    let owners = match output(env.command(&dpkg, &args), "dpkg-query -S", VERSION).await {
+    let owners = match output(
+        env.command(&dpkg, &args),
+        "dpkg-query -S",
+        VERSION,
+        env.private(),
+    )
+    .await
+    {
         Ok(ran) if matches!(ran.code, Some(0 | 1)) => ran,
         Ok(ran) => return failed(ran.failure("dpkg-query -S")),
         Err(e) => return failed(e),
@@ -377,7 +400,14 @@ async fn package_versions(files: Vec<PathBuf>, env: &Env) -> Packages {
         "${binary:Package} ${source:Package} ${Version}\\n",
     ];
     args.extend(&packages);
-    let listed = match output(env.command(&dpkg, &args), "dpkg-query -W", VERSION).await {
+    let listed = match output(
+        env.command(&dpkg, &args),
+        "dpkg-query -W",
+        VERSION,
+        env.private(),
+    )
+    .await
+    {
         Ok(ran) if matches!(ran.code, Some(0 | 1)) => ran,
         Ok(ran) => return failed(ran.failure("dpkg-query -W")),
         Err(e) => return failed(e),
@@ -421,8 +451,12 @@ mod tests {
 
     #[test]
     fn a_path_keeps_each_absolute_folder_once() {
+        let dir = ahjo_testkit::fresh_dir("software-path-dirs");
+        let list = dir.join("private-workspaces.json");
+        std::fs::write(&list, r#"{"roots": []}"#).unwrap();
+        let private = Private::read(&list, None);
         assert_eq!(
-            dirs("/a:.:/b::/a:bin:/c", &Private::of_this_user()),
+            dirs("/a:.:/b::/a:bin:/c", &private),
             ["/a", "/b", "/c"].map(String::from)
         );
     }

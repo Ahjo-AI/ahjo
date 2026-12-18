@@ -89,20 +89,27 @@ async fn software_reads_the_login_path_and_finds_an_older_copy_shadowing_a_newer
         &fakes.join("tmux"),
         answering(&calls, "tmux", "tmux 3.6a", 0),
     );
-    // The user's private folders: a PATH entry in one, a PATH entry that
-    // links into one, and a program that links into one. None is listed
-    // or run, and a program naming one is not quoted.
+    // The user's private folders, as the shared list names them: a PATH
+    // entry in one, a PATH entry that links into one, and a program that
+    // links into one. None is listed or run, and a program naming one is
+    // not quoted.
     let home = dir.join("home");
-    let tavern = home.join("tavern/bin");
-    std::fs::create_dir_all(&tavern).unwrap();
-    script(&tavern.join("gh"), never(&calls, "private gh"));
-    script(&tavern.join("agy"), never(&calls, "private agy"));
-    std::os::unix::fs::symlink(&tavern, dir.join("linked")).unwrap();
-    std::os::unix::fs::symlink(tavern.join("agy"), early.join("agy")).unwrap();
+    let list = dir.join("private-workspaces.json");
+    std::fs::write(
+        &list,
+        json!({"roots": [{"path": "~/hideaway"}]}).to_string(),
+    )
+    .unwrap();
+    let hideaway = home.join("hideaway/bin");
+    std::fs::create_dir_all(&hideaway).unwrap();
+    script(&hideaway.join("gh"), never(&calls, "private gh"));
+    script(&hideaway.join("agy"), never(&calls, "private agy"));
+    std::os::unix::fs::symlink(&hideaway, dir.join("linked")).unwrap();
+    std::os::unix::fs::symlink(hideaway.join("agy"), early.join("agy")).unwrap();
     script(
         &fakes.join("grok"),
         format!(
-            "#!/bin/sh\necho 'grok: no config at {}/tavern/.secrets/grok.toml' >&2\nexit 3\n",
+            "#!/bin/sh\necho 'grok: no config at {}/hideaway/.secrets/grok.toml' >&2\nexit 3\n",
             home.display()
         ),
     );
@@ -135,8 +142,9 @@ async fn software_reads_the_login_path_and_finds_an_older_copy_shadowing_a_newer
     std::fs::write(
         &report,
         format!(
-            "file freehand skills (link): differs\nunit backup.service: failed\n\
-             file {}/tavern/notes.md: missing\n",
+            "file freehand skills (link): /srv/a/skills differs from /srv/b/skills\n\
+             unit backup.service: failed\n\
+             file {}/hideaway/notes.md: missing\n",
             home.display()
         ),
     )
@@ -146,7 +154,7 @@ async fn software_reads_the_login_path_and_finds_an_older_copy_shadowing_a_newer
     let with_private = format!(
         "{}:{}:{}:{}:{}",
         early.display(),
-        tavern.display(),
+        hideaway.display(),
         dir.join("linked").display(),
         fakes.display(),
         late.display()
@@ -161,13 +169,17 @@ async fn software_reads_the_login_path_and_finds_an_older_copy_shadowing_a_newer
     let node = Node::start_at_home(
         home.clone(),
         &[ahjo_host::LISTING],
-        &format!("[host]\nboot_check = {:?}\n", report.display().to_string()),
+        &format!(
+            "[host]\nboot_check = {:?}\nprivate_workspaces = {:?}\n",
+            report.display().to_string(),
+            list.display().to_string()
+        ),
     )
     .await
     .unwrap();
     let answer = node.call("software_show", json!({})).await.unwrap();
     assert!(
-        !answer.to_string().contains("tavern"),
+        !answer.to_string().contains("hideaway"),
         "a private folder is named: {answer}"
     );
     let shown: SoftwareShown = serde_json::from_value(answer).unwrap();
@@ -266,12 +278,16 @@ async fn software_reads_the_login_path_and_finds_an_older_copy_shadowing_a_newer
     );
 
     let boot = shown.boot_check.read().expect("the report was read");
+    let found: Vec<(&str, &str)> = boot.said().collect();
     assert_eq!(
-        boot.findings,
+        found,
         [
-            "file freehand skills (link): differs",
-            "unit backup.service: failed",
-            "file [private]: missing"
+            (
+                "Freehand skills link differs",
+                "file freehand skills (link): /srv/a/skills differs from /srv/b/skills"
+            ),
+            ("backup.service failed", "unit backup.service: failed"),
+            ("A private one is missing", "file [private]: missing"),
         ]
     );
 
@@ -328,11 +344,14 @@ async fn a_login_shell_that_fails_leaves_the_nodes_path_and_says_so() {
         std::env::set_var("SHELL", &shell);
         std::env::set_var("PATH", &empty);
     }
+    let list = dir.join("private-workspaces.json");
+    std::fs::write(&list, json!({"roots": []}).to_string()).unwrap();
     let node = Node::start(
         &[ahjo_host::LISTING],
         &format!(
-            "[host]\nboot_check = {:?}\n",
-            dir.join("none.txt").display().to_string()
+            "[host]\nboot_check = {:?}\nprivate_workspaces = {:?}\n",
+            dir.join("none.txt").display().to_string(),
+            list.display().to_string()
         ),
     )
     .await
@@ -352,4 +371,66 @@ async fn a_login_shell_that_fails_leaves_the_nodes_path_and_says_so() {
     assert_eq!(shown.path.dirs, [empty.display().to_string()]);
     assert!(matches!(shown.ubuntu.updates, Probed::NotRead(ref why) if why == "no apt on PATH"));
     assert!(matches!(shown.boot_check, Probed::NotRead(ref why) if why.contains("none.txt")));
+}
+
+/// Without the shared list of private workspaces nothing can be told not
+/// to be private: no program runs, and the boot check's findings show
+/// without their paths.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_private_list_nothing_runs_and_no_path_shows() {
+    let dir = ahjo_testkit::fresh_dir("ahjo-software-no-list");
+    let calls = dir.join("calls");
+    let fakes = dir.join("fakes");
+    std::fs::create_dir_all(&fakes).unwrap();
+    for name in ["apt", "brew", "npm", "claude", "gh"] {
+        write_script(&fakes.join(name), never(&calls, name));
+    }
+    let shell = dir.join("login-shell");
+    write_script(&shell, never(&calls, "the login shell"));
+    // SAFETY: as above.
+    unsafe {
+        std::env::set_var("SHELL", &shell);
+        std::env::set_var("PATH", &fakes);
+    }
+    let report = dir.join("boot-check.txt");
+    std::fs::write(
+        &report,
+        "file freehand skills (link): /srv/a/skills differs from ~/b/skills\n",
+    )
+    .unwrap();
+    let node = Node::start(
+        &[ahjo_host::LISTING],
+        &format!(
+            "[host]\nboot_check = {:?}\nprivate_workspaces = {:?}\n",
+            report.display().to_string(),
+            dir.join("missing.json").display().to_string()
+        ),
+    )
+    .await
+    .unwrap();
+    let answer = node.call("software_show", json!({})).await.unwrap();
+    assert!(!answer.to_string().contains("/srv/a"), "{answer}");
+    assert!(!answer.to_string().contains("~/b"), "{answer}");
+    let shown: SoftwareShown = serde_json::from_value(answer).unwrap();
+    assert!(shown.path.dirs.is_empty(), "{:?}", shown.path.dirs);
+    assert!(
+        shown
+            .path
+            .not_read
+            .as_deref()
+            .is_some_and(|why| why.contains("missing.json")),
+        "{:?}",
+        shown.path.not_read
+    );
+    let boot = shown.boot_check.read().expect("the report was read");
+    assert_eq!(boot.says, ["Freehand skills link differs"]);
+    assert_eq!(
+        boot.findings[0],
+        "file freehand skills (link): [private] differs from [private]"
+    );
+    assert!(
+        !calls.exists(),
+        "nothing ran: {:?}",
+        std::fs::read_to_string(&calls)
+    );
 }

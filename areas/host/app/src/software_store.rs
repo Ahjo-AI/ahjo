@@ -64,7 +64,11 @@ pub fn lines(s: &SoftwareShown) -> Vec<Line> {
     match &s.boot_check {
         Probed::Read(check) => match check.findings.as_slice() {
             [] => {}
-            [one] => out.push(line(Mark::Look, one.clone())),
+            [_] => {
+                if let Some((says, _)) = check.said().next() {
+                    out.push(line(Mark::Look, says));
+                }
+            }
             many => out.push(line(
                 Mark::Look,
                 format!("{} boot check findings", many.len()),
@@ -221,7 +225,8 @@ mod tests {
         let mut s = reading();
         s.boot_check = Probed::Read(BootCheck {
             checked_at: 0,
-            findings: vec!["Skills link differs".into()],
+            findings: vec!["file skills (link): /home/u/.skills differs from /srv/skills".into()],
+            says: vec!["Skills link differs".into()],
         });
         s.ubuntu.is_restart_needed = true;
         s.ubuntu.updates = Probed::Read(apt(67, 2));
@@ -255,6 +260,24 @@ mod tests {
                 line(Mark::Look, "1 command runs an older copy first on PATH"),
                 line(Mark::Look, "67 Ubuntu, 1 Homebrew behind, 2 for security"),
             ]
+        );
+    }
+
+    /// A node that gives no few words, and an app that reads none, still
+    /// meet: the finding's line stands, and `says` is left out of the
+    /// wire when empty.
+    #[test]
+    fn a_finding_without_few_words_shows_its_line() {
+        let old: BootCheck = serde_json::from_value(
+            serde_json::json!({"checked_at": 1, "findings": ["unit x: failed"]}),
+        )
+        .unwrap();
+        let mut s = reading();
+        s.boot_check = Probed::Read(old.clone());
+        assert_eq!(lines(&s)[0], line(Mark::Look, "unit x: failed"));
+        assert_eq!(
+            serde_json::to_value(&old).unwrap(),
+            serde_json::json!({"checked_at": 1, "findings": ["unit x: failed"]})
         );
     }
 

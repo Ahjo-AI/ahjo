@@ -38,6 +38,11 @@ impl Env {
         Env { vars, private }
     }
 
+    /// What it keeps out of every probe and its words.
+    pub(crate) fn private(&self) -> &Private {
+        &self.private
+    }
+
     /// `program` (a name looked up on the `PATH`, or a path) with `args`.
     pub(crate) fn command(&self, program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Command {
         let mut c = Command::new(program);
@@ -71,9 +76,15 @@ pub(crate) struct Ran {
 }
 
 /// Runs `c` (`what` names it in a failure) for at most `within`, in a
-/// session and process group of its own. A failure is one that kept it from finishing:
+/// session and process group of its own, with what `private` holds
+/// scrubbed from what it says. A failure is one that kept it from finishing:
 /// not found, or the deadline.
-pub(crate) async fn output(mut c: Command, what: &str, within: Duration) -> Result<Ran, String> {
+pub(crate) async fn output(
+    mut c: Command,
+    what: &str,
+    within: Duration,
+    private: &Private,
+) -> Result<Ran, String> {
     c.stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -98,7 +109,6 @@ pub(crate) async fn output(mut c: Command, what: &str, within: Duration) -> Resu
         .await
         .map_err(|_| format!("{what} gave no answer in {} s", within.as_secs()))?
         .map_err(|e| format!("{what}: {e}"))?;
-    let private = Private::of_this_user();
     Ok(Ran {
         stdout: private.scrub(&String::from_utf8_lossy(&out.stdout)),
         stderr: private.scrub(&String::from_utf8_lossy(&out.stderr)),
@@ -153,7 +163,8 @@ mod tests {
             .arg("sleep 300 & echo $! > \"$1\"; wait")
             .arg("sh")
             .arg(&pid_file);
-        let ran = output(c, "the probe", Duration::from_secs(1)).await;
+        let private = Private::read(&dir.join("list.json"), None);
+        let ran = output(c, "the probe", Duration::from_secs(1), &private).await;
         assert_eq!(
             ran.err().as_deref(),
             Some("the probe gave no answer in 1 s")
