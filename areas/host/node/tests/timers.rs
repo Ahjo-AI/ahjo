@@ -816,11 +816,11 @@ fn private_fakes(dir: &Path, hideaway: &Path) -> std::path::PathBuf {
     write(&fakes, "user.list", serde_json::to_string(&list).unwrap());
     let mut show = std::fs::read_to_string(fakes.join("user.show")).unwrap();
     show.push_str(&format!(
-        "\nId=sweep.timer\nDescription=Sweep the drop\nFragmentPath={config}/systemd/user/sweep.timer\n\
+        "\nId=sweep.timer\nDescription=Sweep /srv/drop\nFragmentPath={config}/systemd/user/sweep.timer\n\
          TimersCalendar={{ OnCalendar=*-*-* 05:30:00 ; next_elapse=Sat 2026-12-05 07:30:00 EET }}\n\n\
          Id=sweep.service\nDescription=Sweep\nType=oneshot\nWorkingDirectory={hideaway}\n\
          ExecStart={{ path={hideaway}/sweep ; argv[]={hideaway}/sweep --all ; ignore_errors=no }}\n\n\
-         Id=hideaway-tidy.timer\nDescription=Tidy up\nFragmentPath={config}/systemd/user/hideaway-tidy.timer\n\
+         Id=hideaway-tidy.timer\nDescription=Tidy up {hideaway}/old\nFragmentPath={config}/systemd/user/hideaway-tidy.timer\n\
          TimersCalendar={{ OnCalendar=*-*-* 05:30:00 ; next_elapse=Sat 2026-12-05 07:30:00 EET }}\n\n\
          Id=tidy.service\nDescription=Tidy\nType=oneshot\n\
          ExecStart={{ path=/usr/local/bin/tidy ; argv[]=/usr/local/bin/tidy --old ; ignore_errors=no }}\n"
@@ -863,6 +863,15 @@ async fn a_private_workspaces_timer_says_no_command_or_path() {
         assert!(!text.contains("/usr/local/bin/tidy"), "{text}");
     }
     assert_eq!(named("sweep.timer").last, Some(FROM + 8 * HOUR));
+    // Its description names no path, a private root's or not.
+    assert_eq!(
+        named("sweep.timer").description,
+        "Sweep a private workspace's file"
+    );
+    assert_eq!(
+        named("hideaway-tidy.timer").description,
+        "Tidy up a private workspace's file"
+    );
     // The rest say what they run.
     assert_eq!(
         named("backup.timer").commands,
@@ -886,5 +895,6 @@ async fn without_the_private_list_no_timer_says_its_command() {
     for timer in &listed.timers {
         assert_eq!(timer.commands, Vec::<String>::new(), "{}", timer.unit);
         assert!(!timer.description.is_empty(), "{}", timer.unit);
+        assert!(!timer.description.contains('/'), "{}", timer.description);
     }
 }

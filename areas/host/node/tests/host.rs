@@ -29,7 +29,7 @@ if [ "$1" = --user ]; then scope=user; shift; fi
 echo "$scope $*" >>"$here/systemctl.calls"
 case "$1" in
 list-unit-files) cat "$here/$scope.files" ;;
-list-units) echo '[]' ;;
+list-units) if [ -f "$here/$scope.loaded" ]; then cat "$here/$scope.loaded"; else echo '[]'; fi ;;
 show) cat "$here/$scope.show" ;;
 start|stop|restart)
   if [ "$2" = broken.service ]; then echo "Job for broken.service failed." >&2; exit 1; fi ;;
@@ -636,6 +636,107 @@ async fn a_unit_holding_sessions_or_the_node_never_reaches_systemctl_stop() {
     for id in ["user/sessions.service", "user/keeper.service"] {
         node.call("process_start", json!({"id": id})).await.unwrap();
     }
+    node.stop().await;
+}
+
+/// A private workspace's unit says no path in its description, and a
+/// transient one, whose description is the command `systemd-run` was
+/// given, says none; others say theirs. Without the private list every
+/// unit asked of is taken as private.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_workspaces_description_names_no_path_and_a_transient_ones_nothing() {
+    let dir = ahjo_testkit::fresh_dir("host-private-description");
+    let (config, fakes) = fake_machine(&dir);
+    let root = dir.join("broken").display().to_string();
+    let block = |id: &str, more: &str| {
+        format!(
+            "Id={id}\nLoadState=loaded\nActiveState=inactive\nSubState=dead\nResult=success\n\
+             MemoryCurrent=[not set]\n{more}\n\n"
+        )
+    };
+    let transient = |id: &str, more: &str| {
+        block(
+            id,
+            &format!(
+                "UnitFileState=transient\nTransient=yes\n\
+                 FragmentPath=/run/user/1000/systemd/transient/{id}\n{more}"
+            ),
+        )
+    };
+    let shown = std::fs::read_to_string(fakes.join("user.show")).unwrap()
+        + &transient(
+            "run-r5.timer",
+            &format!("Description={root}/bin/sweep --all\nTriggers=run-r5.service"),
+        )
+        + &transient(
+            "run-r5.service",
+            &format!(
+                "Description={root}/bin/sweep --all\nWorkingDirectory={root}\n\
+                 ExecStart={{ path={root}/bin/sweep ; argv[]={root}/bin/sweep --all ; }}"
+            ),
+        )
+        + &transient(
+            "run-r6.timer",
+            "Description=/usr/bin/true --x\nTriggers=run-r6.service",
+        )
+        + &transient("run-r6.service", "Description=/usr/bin/true --x")
+        + &block(
+            "quiet.service",
+            &format!(
+                "Description=Tidy {root}/old and /srv/tmp\nUnitFileState=enabled\n\
+                 Transient=no\nFragmentPath=/etc/systemd/user/quiet.service\n\
+                 WorkingDirectory={root}"
+            ),
+        )
+        + &block(
+            "open.service",
+            "Description=Serve /srv/www\nUnitFileState=enabled\nTransient=no\n\
+             FragmentPath=/etc/systemd/user/open.service",
+        );
+    std::fs::write(fakes.join("user.show"), shown).unwrap();
+    let files = std::fs::read_to_string(fakes.join("user.files")).unwrap();
+    let files = files.replacen(
+        '[',
+        r#"[{"unit_file":"quiet.service","state":"enabled"},{"unit_file":"open.service","state":"enabled"},"#,
+        1,
+    );
+    std::fs::write(fakes.join("user.files"), files).unwrap();
+    std::fs::write(
+        fakes.join("user.loaded"),
+        json!([{"unit": "run-r5.timer"}, {"unit": "run-r5.service"}, {"unit": "run-r6.timer"}, {"unit": "run-r6.service"}])
+            .to_string(),
+    )
+    .unwrap();
+    let node = Node::start(&[ahjo_host::LISTING], &config).await.unwrap();
+    let described = async || {
+        let listed: ProcessesListed =
+            serde_json::from_value(node.call("process_list", json!({})).await.unwrap()).unwrap();
+        let text = serde_json::to_string(&listed).unwrap();
+        assert!(!text.contains(&root), "{text}");
+        listed
+            .processes
+            .into_iter()
+            .map(|p| (p.unit, p.description))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+
+    let said = described().await;
+    assert_eq!(said["run-r5.timer"], "", "a private transient timer");
+    assert_eq!(said["run-r6.timer"], "/usr/bin/true --x", "not private");
+    assert_eq!(
+        said["quiet.service"],
+        "Tidy a private workspace's file and a private workspace's file"
+    );
+    assert_eq!(said["open.service"], "Serve /srv/www");
+    assert_eq!(said["web.service"], "web.service does its work");
+
+    std::fs::remove_file(dir.join("private-workspaces.json")).unwrap();
+    let said = described().await;
+    assert_eq!(said["run-r5.timer"], "");
+    assert_eq!(said["run-r6.timer"], "", "no transient one can be told");
+    assert_eq!(said["open.service"], "Serve a private workspace's file");
+    assert_eq!(said["web.service"], "web.service does its work", "no path");
     node.stop().await;
 }
 

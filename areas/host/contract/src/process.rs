@@ -163,7 +163,9 @@ pub struct Process {
     /// the distribution's; none when not known (a transient unit).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
-    /// Its unit's `Description=`, or the task's.
+    /// Its unit's `Description=`, or the task's. A private workspace's
+    /// names no path, and a private transient unit's, which is its
+    /// command line, is empty: such a unit is titled by its name.
     #[serde(default)]
     pub description: String,
     pub state: ProcessState,

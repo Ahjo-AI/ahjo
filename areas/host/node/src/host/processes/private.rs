@@ -1,5 +1,7 @@
 //! Private workspaces' units: they show by name, state and description,
-//! but their logs are never read for anyone. The roots are those of the
+//! but their logs are never read for anyone. A description names no path
+//! of theirs, and a transient one's, which is its command line, is not
+//! said. The roots are those of the
 //! list Context Citadel's transcript readers share, which the terminals
 //! area also reads to keep private sessions' screens out of reports:
 //!
@@ -132,6 +134,43 @@ pub fn hide_paths(triggers: &mut [String], roots: Option<&[PathBuf]>) {
     }
 }
 
+/// `text`, a unit's description, with each word that names a path at or
+/// below a private root (any path, when `roots` is none) said only as a
+/// private workspace's: `Sweep /home/u/tavern/drop` becomes `Sweep a
+/// private workspace's file`.
+pub fn hide_paths_in(text: &str, roots: Option<&[PathBuf]>, home: Option<&Path>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let space = rest.len() - rest.trim_start().len();
+        out.push_str(&rest[..space]);
+        rest = &rest[space..];
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let word = &rest[..end];
+        let private = paths_in(word, home)
+            .any(|p| roots.is_none_or(|roots| roots.iter().any(|r| p.starts_with(r))));
+        out.push_str(match private {
+            true => "a private workspace's file",
+            false => word,
+        });
+        rest = &rest[end..];
+    }
+    out
+}
+
+/// Whether `text` names a path anywhere, as [`hide_paths_in`] reads it.
+pub fn names_a_path(text: &str, home: Option<&Path>) -> bool {
+    text.split_whitespace()
+        .any(|w| paths_in(w, home).next().is_some())
+}
+
+/// The paths one word names, split at lists and settings as [`holds`]
+/// splits them.
+fn paths_in<'a>(word: &'a str, home: Option<&'a Path>) -> impl Iterator<Item = PathBuf> + 'a {
+    word.split(['=', ';', '"', '\'', '(', ')', ',', ':'])
+        .filter_map(move |w| path_in(w, home))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +265,28 @@ mod tests {
         hide_paths(&mut triggers, None);
         assert_eq!(triggers[1], "PathChanged=a private workspace's file");
         assert_eq!(triggers[2], "OnCalendar=*-*-* 05:30:00");
+    }
+
+    #[test]
+    fn a_description_names_no_private_path() {
+        let roots = vec![PathBuf::from("/home/u/tavern"), PathBuf::from("/retreat")];
+        let home = Some(Path::new("/home/u"));
+        let hide = |text: &str, roots: Option<&[PathBuf]>| hide_paths_in(text, roots, home);
+        assert_eq!(
+            hide(
+                "Sweep  /retreat/drop --dir=~/tavern/x into /srv/out",
+                Some(&roots)
+            ),
+            "Sweep  a private workspace's file a private workspace's file into /srv/out"
+        );
+        assert_eq!(hide("Nightly backup", Some(&roots)), "Nightly backup");
+        assert_eq!(
+            hide("Copy /srv/a to /retreats", None),
+            "Copy a private workspace's file to a private workspace's file"
+        );
+        assert!(names_a_path("/usr/bin/true", home));
+        assert!(names_a_path("run x --in=~/notes", home));
+        assert!(!names_a_path("Back up the desk", home));
     }
 
     #[test]

@@ -198,7 +198,7 @@ async fn scope(
     let services: Vec<&str> = timers.iter().map(|(t, _)| t.service.as_str()).collect();
     // A private workspace's timer, or one starting a private workspace's
     // service, says its name, state, description and run times only:
-    // never its command or a path. When that cannot be told, every one
+    // never its command or a path, its description's included. When that cannot be told, every one
     // is taken as private.
     let names: Vec<&str> = timers
         .iter()
@@ -269,7 +269,7 @@ async fn scope(
                 unit: t.unit,
                 scope,
                 service: t.service,
-                description: s.description,
+                description: processes.without_private_paths(&s.description, !open),
                 commands,
                 triggers,
                 next: t.next,

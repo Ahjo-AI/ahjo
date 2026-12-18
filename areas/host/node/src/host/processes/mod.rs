@@ -166,6 +166,9 @@ impl Processes {
                 .map(|h| PathBuf::from(h).join(".config/systemd/user")),
         };
         let mut out = Vec::new();
+        // The transient units, by process id: their description is their
+        // command line.
+        let mut transient = BTreeSet::new();
         for (manager, read, entries) in [
             (ProcessManager::System, system, &boot.system),
             (
@@ -175,7 +178,15 @@ impl Processes {
             ),
         ] {
             match read {
-                Some(Ok(units)) => out.extend(rows(&manager, &units, entries, &machine)),
+                Some(Ok(units)) => {
+                    transient.extend(
+                        units
+                            .iter()
+                            .filter(|u| u.transient)
+                            .map(|u| process_id(&manager, &u.id)),
+                    );
+                    out.extend(rows(&manager, &units, entries, &machine))
+                }
                 Some(Err(e)) => errors.push(format!(
                     "the {} units could not be read: {e}",
                     match manager {
@@ -202,12 +213,77 @@ impl Processes {
                 )),
             }
         }
-        // What a path unit watches in a private workspace is not named.
+        // What a path unit watches, or a description says, in a private
+        // workspace is not named.
         let roots = private::roots(&self.private, self.home.as_deref()).ok();
         for p in &mut out {
             private::hide_paths(&mut p.triggers, roots.as_deref());
+            p.description =
+                private::hide_paths_in(&p.description, roots.as_deref(), self.home.as_deref());
         }
+        self.private_descriptions(&mut out, &transient).await;
         (out, errors)
+    }
+
+    /// `text` with each path at or below a private root said only as a
+    /// private workspace's ([`private::hide_paths_in`]): every path, when
+    /// `private` or while the roots are not known.
+    pub fn without_private_paths(&self, text: &str, private: bool) -> String {
+        let roots = private::roots(&self.private, self.home.as_deref()).ok();
+        let roots = roots.as_deref().filter(|_| !private);
+        private::hide_paths_in(text, roots, self.home.as_deref())
+    }
+
+    /// A private workspace's unit says no path in its description, and a
+    /// transient one, whose description is its command line, says none:
+    /// the app then titles it by its name. Only a unit that is transient
+    /// or whose description names a path is asked of; one that cannot be
+    /// told, or whose manager cannot be asked, is taken as private.
+    async fn private_descriptions(&self, out: &mut [Process], transient: &BTreeSet<String>) {
+        let home = self.home.as_deref();
+        let started = |p: &Process| {
+            p.starts
+                .as_ref()
+                .map(|s| process_id(&p.manager, s))
+                .is_some_and(|s| transient.contains(&s))
+        };
+        let made = |p: &Process| transient.contains(&p.id) || started(p);
+        let asked = |p: &Process| {
+            !p.description.is_empty() && (made(p) || private::names_a_path(&p.description, home))
+        };
+        let mut private: BTreeMap<String, bool> = BTreeMap::new();
+        for (manager, systemd) in [
+            (ProcessManager::System, Manager::System),
+            (ProcessManager::User, Manager::Own),
+        ] {
+            let rows: Vec<&Process> = out
+                .iter()
+                .filter(|p| p.manager == manager && asked(p))
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            let names: Vec<&str> = rows
+                .iter()
+                .flat_map(|p| std::iter::once(p.unit.as_str()).chain(p.starts.as_deref()))
+                .collect();
+            let found = self.private_units(&systemd, &names).await.ok();
+            for p in rows {
+                let is = found.as_ref().is_none_or(|found| {
+                    found.contains(&p.unit) || p.starts.as_ref().is_some_and(|s| found.contains(s))
+                });
+                private.insert(p.id.clone(), is);
+            }
+        }
+        for p in out.iter_mut().filter(|p| asked(p)) {
+            if !private.get(&p.id).copied().unwrap_or(true) {
+                continue;
+            }
+            p.description = match made(p) {
+                true => String::new(),
+                false => private::hide_paths_in(&p.description, None, home),
+            };
+        }
     }
 
     /// One process as it is now.

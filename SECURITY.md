@@ -67,7 +67,10 @@ The deployment provides:
   terminal sessions or runs the node, and never act on the system's or
   other users' units.
 - **A private workspace's logs are not read.** A private workspace's unit
-  shows by its name, state and description. `service_read` refuses (code
+  shows by its name, state and its own description, with no path in it;
+  a transient one's description, which is the command it was started
+  with, is not said. While the list cannot be read, no description names
+  a path and no transient unit's is said. `service_read` refuses (code
   `private`) the log of a unit it recognises as a private workspace's on
   Context Citadel's list: by its name, or by a path in its unit file,
   folders, environment files or commands. While the list cannot be read
