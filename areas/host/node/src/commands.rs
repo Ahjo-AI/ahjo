@@ -163,7 +163,7 @@ pub(crate) fn commands(
                     )
                 })?,
             };
-            let (timers, errors) = timers::list(from, until, &zone).await;
+            let (timers, errors) = timers::list(&ctx.processes, from, until, &zone).await;
             Ok(TimersListed {
                 node: ctx.node.clone(),
                 from,

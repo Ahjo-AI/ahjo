@@ -403,7 +403,8 @@ pub struct HostTimer {
     /// The timer's description.
     pub description: String,
     /// What its service runs: each `ExecStart` command line, as systemd
-    /// gives its arguments; none when systemd did not say.
+    /// gives its arguments; none when systemd did not say, and none for a
+    /// private workspace's timer or while that cannot be told.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<String>,
     /// When it starts its service, in its unit file's words:

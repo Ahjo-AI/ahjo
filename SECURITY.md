@@ -74,7 +74,10 @@ The deployment provides:
   it refuses every unit's log. `event_list` tells such a unit's events,
   and a private workspace's heavy or GPU job's, by name and state only,
   never with a line it logged, a command or a path, and while the list
-  cannot be read it tells every unit and job that way. `heavy_show` gives
+  cannot be read it tells every unit and job that way. `timer_list` shows
+  a private workspace's timer, or one starting its service, by name,
+  description and run times only, never its command or a path, and while
+  the list cannot be read it shows every timer that way. `heavy_show` gives
   heavy's jobs as counts and durations only, so a private workspace's
   jobs show as numbers among the rest.
 - **Confirmation is the client's.** Each command declares its effect, and its

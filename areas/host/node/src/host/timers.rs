@@ -14,7 +14,10 @@
 //!
 //! A timer is the host's own when its unit file is under
 //! `~/.config/systemd/user` or `/etc`; the distribution's, under
-//! `/usr/lib`, are left out. Read only when asked.
+//! `/usr/lib`, are left out. A private workspace's timer, or one that
+//! starts a private workspace's service, says its name, description and
+//! run times only, never its command or a path; when that cannot be told,
+//! every timer is taken as private. Read only when asked.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -26,6 +29,7 @@ use ahjo_host_contract::{
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
+use super::processes::{Processes, private};
 use super::units::{self, Manager, journal::message};
 
 /// How many calendar times one `systemd-analyze` call asks for: one more
@@ -52,12 +56,17 @@ const MESSAGES: [&str; 7] = [
 /// The host's own timers with their activations whose start is in
 /// [`from`, `until`) (Unix ms), by `zone`'s days, and what could not be
 /// read.
-pub async fn list(from: u64, until: u64, zone: &TimeZone) -> (Vec<HostTimer>, Vec<String>) {
+pub async fn list(
+    processes: &Processes,
+    from: u64,
+    until: u64,
+    zone: &TimeZone,
+) -> (Vec<HostTimer>, Vec<String>) {
     let config = user_config();
     let window = Window { from, until, zone };
     let (user, system) = tokio::join!(
-        scope(HostTimerScope::User, &config, &window),
-        scope(HostTimerScope::System, &config, &window),
+        scope(HostTimerScope::User, &config, processes, &window),
+        scope(HostTimerScope::System, &config, processes, &window),
     );
     let mut timers = Vec::new();
     let mut errors = Vec::new();
@@ -142,6 +151,7 @@ impl Window<'_> {
 async fn scope(
     scope: HostTimerScope,
     config: &Path,
+    processes: &Processes,
     window: &Window<'_>,
 ) -> Result<(Vec<HostTimer>, Vec<String>), String> {
     let (from, until) = (window.from, window.until);
@@ -186,6 +196,22 @@ async fn scope(
         return Ok(Default::default());
     }
     let services: Vec<&str> = timers.iter().map(|(t, _)| t.service.as_str()).collect();
+    // A private workspace's timer, or one starting a private workspace's
+    // service, says its name, state, description and run times only:
+    // never its command or a path. When that cannot be told, every one
+    // is taken as private.
+    let names: Vec<&str> = timers
+        .iter()
+        .flat_map(|(t, _)| [t.unit.as_str(), t.service.as_str()])
+        .filter(|n| !n.is_empty())
+        .collect();
+    let private = processes.private_units(&manager(scope), &names).await.ok();
+    let open = |t: &Listed| {
+        private
+            .as_ref()
+            .is_some_and(|p| !p.contains(&t.unit) && !p.contains(&t.service))
+    };
+    let open: Vec<bool> = timers.iter().map(|(t, _)| open(t)).collect();
     let journal = journal(scope, &services, &oneshot, from).await;
     let comings = timers
         .iter()
@@ -199,7 +225,8 @@ async fn scope(
     let timers = timers
         .into_iter()
         .zip(comings)
-        .map(|((t, s), coming)| {
+        .zip(open)
+        .map(|(((t, s), coming), open)| {
             let (past, journal_error) = match &journal {
                 Err(error) => (
                     Vec::new(),
@@ -231,16 +258,20 @@ async fn scope(
             let days = days(past, coming.days, window);
             let commands = shown
                 .iter()
-                .find(|u| u.id == t.service)
+                .find(|u| u.id == t.service && open)
                 .map(|u| u.commands.clone())
                 .unwrap_or_default();
+            let mut triggers = s.triggers;
+            if !open {
+                private::hide_paths(&mut triggers, None);
+            }
             HostTimer {
                 unit: t.unit,
                 scope,
                 service: t.service,
                 description: s.description,
                 commands,
-                triggers: s.triggers,
+                triggers,
                 next: t.next,
                 last: t.last,
                 days,

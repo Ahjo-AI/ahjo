@@ -21,7 +21,8 @@ const FROM: u64 = NEXT - 3 * DAY;
 const UNTIL: u64 = NEXT + 2 * DAY + HOUR;
 
 /// Each fake answers from the files beside it, by scope, and notes how it
-/// was called.
+/// was called. systemctl shows each unit asked for by its block in
+/// `$scope.show`.
 const SYSTEMCTL: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 scope=system
@@ -29,7 +30,14 @@ if [ "$1" = --user ]; then scope=user; shift; fi
 echo "$scope $*" >>"$here/systemctl.calls"
 case "$1" in
 list-timers) cat "$here/$scope.list" ;;
-show) cat "$here/$scope.show" ;;
+show)
+  shift
+  for a; do
+    case "$a" in -*) continue ;; esac
+    awk -v id="Id=$a" 'BEGIN { RS = ""; ORS = "\n\n" }
+      index($0 "\n", id "\n") == 1 { print; found = 1 }
+      END { if (!found) print id "\nLoadState=not-found" }' "$here/$scope.show"
+  done ;;
 *) exit 1 ;;
 esac
 "#;
@@ -79,6 +87,22 @@ fn entry(at: u64, id: &str, unit: &str, invocation: &str, more: Value) -> String
         .unwrap()
         .extend(more.as_object().unwrap().clone());
     e.to_string()
+}
+
+/// A node whose private workspaces' list names `hideaway`, a folder of
+/// the test's own; the list is `private-workspaces.json` beside it.
+async fn a_node() -> (Node, std::path::PathBuf) {
+    let here = ahjo_testkit::fresh_dir("timers-private");
+    let hideaway = here.join("hideaway");
+    std::fs::create_dir_all(&hideaway).unwrap();
+    let list = here.join("private-workspaces.json");
+    std::fs::write(&list, json!({"roots": [{"path": hideaway}]}).to_string()).unwrap();
+    let config = format!(
+        "[host]\nsetup = \"\"\nprivate_workspaces = {:?}\n",
+        list.display().to_string()
+    );
+    let node = Node::start(&[ahjo_host::LISTING], &config).await.unwrap();
+    (node, hideaway)
 }
 
 fn write(fakes: &Path, name: &str, text: impl AsRef<str>) {
@@ -228,9 +252,7 @@ fn fakes(dir: &Path) -> std::path::PathBuf {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn timers_are_the_hosts_own_with_what_the_journal_and_calendar_say() {
-    let node = Node::start(&[ahjo_host::LISTING], "[host]\nsetup = \"\"\n")
-        .await
-        .unwrap();
+    let (node, _) = a_node().await;
     let fakes = fakes(node.dir());
     // SAFETY: set before the node runs any program; nothing else in this
     // test process reads the environment meanwhile.
@@ -547,9 +569,7 @@ awk -v base="$base" -v n="$n" '$1 > base && c < n {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_day_of_more_than_twelve_gives_exact_counts_and_what_needs_attention() {
-        let node = Node::start(&[ahjo_host::LISTING], "[host]\nsetup = \"\"\n")
-            .await
-            .unwrap();
+        let (node, _) = a_node().await;
         let fakes = fakes(node.dir());
         // SAFETY: set before the node runs any program; nothing else in
         // this test process reads the environment meanwhile.
@@ -655,9 +675,7 @@ awk -v base="$base" -v n="$n" '$1 > base && c < n {
     /// is listed instead, and the error says why.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_calendar_that_fails_midway_lists_nothing_coming() {
-        let node = Node::start(&[ahjo_host::LISTING], "[host]\nsetup = \"\"\n")
-            .await
-            .unwrap();
+        let (node, _) = a_node().await;
         let fakes = fakes(node.dir());
         let us = |ms: u64| ms * 1000;
         write(
@@ -714,9 +732,7 @@ awk -v base="$base" -v n="$n" '$1 > base && c < n {
 /// and counted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_of_a_past_week_that_ended_since_is_read_as_ended() {
-    let node = Node::start(&[ahjo_host::LISTING], "[host]\nsetup = \"\"\n")
-        .await
-        .unwrap();
+    let (node, _) = a_node().await;
     let fakes = fakes(node.dir());
     let now = jiff::Timestamp::now().as_millisecond() as u64;
     let until = now - now % DAY - 3 * DAY;
@@ -782,4 +798,93 @@ async fn a_run_of_a_past_week_that_ended_since_is_read_as_ended() {
         )],
         "ended, not running now"
     );
+}
+
+/// Beside the user's own timers, two of a private workspace's: one whose
+/// service works in it, and one named for it whose service does not.
+fn private_fakes(dir: &Path, hideaway: &Path) -> std::path::PathBuf {
+    let fakes = fakes(dir);
+    let config = std::env::var("HOME").unwrap() + "/.config";
+    let hideaway = hideaway.display();
+    let us = |ms: u64| ms * 1000;
+    let mut list: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(fakes.join("user.list")).unwrap()).unwrap();
+    list.extend([
+        json!({"next": us(NEXT), "last": us(FROM + 8 * HOUR), "unit": "sweep.timer", "activates": "sweep.service"}),
+        json!({"next": us(NEXT), "last": 0, "unit": "hideaway-tidy.timer", "activates": "tidy.service"}),
+    ]);
+    write(&fakes, "user.list", serde_json::to_string(&list).unwrap());
+    let mut show = std::fs::read_to_string(fakes.join("user.show")).unwrap();
+    show.push_str(&format!(
+        "\nId=sweep.timer\nDescription=Sweep the drop\nFragmentPath={config}/systemd/user/sweep.timer\n\
+         TimersCalendar={{ OnCalendar=*-*-* 05:30:00 ; next_elapse=Sat 2026-12-05 07:30:00 EET }}\n\n\
+         Id=sweep.service\nDescription=Sweep\nType=oneshot\nWorkingDirectory={hideaway}\n\
+         ExecStart={{ path={hideaway}/sweep ; argv[]={hideaway}/sweep --all ; ignore_errors=no }}\n\n\
+         Id=hideaway-tidy.timer\nDescription=Tidy up\nFragmentPath={config}/systemd/user/hideaway-tidy.timer\n\
+         TimersCalendar={{ OnCalendar=*-*-* 05:30:00 ; next_elapse=Sat 2026-12-05 07:30:00 EET }}\n\n\
+         Id=tidy.service\nDescription=Tidy\nType=oneshot\n\
+         ExecStart={{ path=/usr/local/bin/tidy ; argv[]=/usr/local/bin/tidy --old ; ignore_errors=no }}\n"
+    ));
+    write(&fakes, "user.show", show);
+    fakes
+}
+
+async fn listed(node: &Node) -> TimersListed {
+    let answer = node
+        .call(
+            "timer_list",
+            json!({"from": FROM, "until": UNTIL, "zone": "UTC"}),
+        )
+        .await
+        .unwrap();
+    serde_json::from_value(answer).unwrap()
+}
+
+/// A private workspace's timer says its name, description and run times,
+/// never its command or a path: whether its service works in the
+/// workspace, or only the timer is the workspace's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_workspaces_timer_says_no_command_or_path() {
+    let (node, hideaway) = a_node().await;
+    let fakes = private_fakes(node.dir(), &hideaway);
+    // SAFETY: set before the node runs any program; nothing else in this
+    // test process reads the environment meanwhile.
+    unsafe { std::env::set_var("PATH", stubbed_path(&fakes)) };
+
+    let listed = listed(&node).await;
+    let named = |unit: &str| listed.timers.iter().find(|t| t.unit == unit).unwrap();
+    for unit in ["sweep.timer", "hideaway-tidy.timer"] {
+        let timer = named(unit);
+        assert_eq!(timer.commands, Vec::<String>::new(), "{unit}");
+        assert!(!timer.description.is_empty());
+        assert_eq!(timer.next, Some(NEXT));
+        let text = serde_json::to_string(timer).unwrap();
+        assert!(!text.contains(&hideaway.display().to_string()), "{text}");
+        assert!(!text.contains("/usr/local/bin/tidy"), "{text}");
+    }
+    assert_eq!(named("sweep.timer").last, Some(FROM + 8 * HOUR));
+    // The rest say what they run.
+    assert_eq!(
+        named("backup.timer").commands,
+        ["/usr/local/bin/backup --nightly"]
+    );
+}
+
+/// Without the private workspaces' list no timer can be told not to be
+/// one: none says its command.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_private_list_no_timer_says_its_command() {
+    let (node, hideaway) = a_node().await;
+    let fakes = private_fakes(node.dir(), &hideaway);
+    std::fs::remove_file(hideaway.parent().unwrap().join("private-workspaces.json")).unwrap();
+    // SAFETY: set before the node runs any program; nothing else in this
+    // test process reads the environment meanwhile.
+    unsafe { std::env::set_var("PATH", stubbed_path(&fakes)) };
+
+    let listed = listed(&node).await;
+    assert_eq!(listed.timers.len(), 5, "every one is still listed");
+    for timer in &listed.timers {
+        assert_eq!(timer.commands, Vec::<String>::new(), "{}", timer.unit);
+        assert!(!timer.description.is_empty(), "{}", timer.unit);
+    }
 }
