@@ -50,6 +50,10 @@ const JOURNALCTL: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$*" >>"$here/journalctl.calls"
 echo '{"__REALTIME_TIMESTAMP":"1700000000000000","MESSAGE":"listening","PRIORITY":"6"}'
+# A public unit's line naming the private workspace's session and a path
+# in it, a space in the path.
+root="$(dirname "$here")/broken"
+echo "{\"__REALTIME_TIMESTAMP\":\"1700000001000000\",\"MESSAGE\":\"session broken-grok: working on $root/My Notes/x.md\",\"PRIORITY\":\"6\"}"
 "#;
 
 #[cfg(unix)]
@@ -340,6 +344,12 @@ async fn processes_and_services_read_one_machine_with_coded_errors() {
         .await
         .unwrap();
     assert_eq!(log["lines"][0]["text"], "listening", "{log}");
+    // A public unit's log names no private workspace, by name or path.
+    assert_eq!(
+        log["lines"][1]["text"], "session [private]: working on [private]",
+        "{log}"
+    );
+    assert!(!log.to_string().contains("broken"), "{log}");
     let journal = std::fs::read_to_string(fakes.join("journalctl.calls")).unwrap();
     assert!(
         journal.contains("-n 5") && journal.contains("-u web.service"),

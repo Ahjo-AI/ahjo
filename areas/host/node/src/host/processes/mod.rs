@@ -37,8 +37,9 @@ use std::time::Duration;
 
 use ahjo_core::Error;
 use ahjo_host_contract::{
-    BAD_REQUEST, Component, DISTRIBUTION, NOT_CONTROLLABLE, NOT_FOUND, Outcome, PRIVATE, Process,
-    ProcessKind, ProcessManager, ProcessState, Service, ServiceLog, parse_process_id, process_id,
+    BAD_REQUEST, Component, DISTRIBUTION, LogLine, NOT_CONTROLLABLE, NOT_FOUND, Outcome, PRIVATE,
+    Process, ProcessKind, ProcessManager, ProcessState, Service, ServiceLog, parse_process_id,
+    process_id,
 };
 use tokio::sync::Mutex;
 
@@ -365,7 +366,8 @@ impl Processes {
         Ok((after, errors, outcome))
     }
 
-    /// The last `lines` lines a process's work logged, oldest first.
+    /// The last `lines` lines a process's work logged, oldest first, with
+    /// what names a private workspace hidden ([`private::Private::scrub_log`]).
     pub async fn log(&self, id: &str, lines: usize) -> Result<ServiceLog, Error> {
         let process = self.one(id).await?;
         let manager = match &process.manager {
@@ -384,14 +386,24 @@ impl Processes {
         };
         let unit = process.starts.clone().unwrap_or(process.unit.clone());
         self.not_private(&manager, &process, &unit).await?;
+        // A unit that is no private workspace's can still name one in what
+        // it logs: those words are hidden, and every path while the list
+        // does not read.
+        let private = private::Private::read(&self.private, self.home.as_deref());
         Ok(match units::journal::log(&manager, &unit, lines).await {
             Ok(lines) => ServiceLog {
-                lines,
+                lines: lines
+                    .into_iter()
+                    .map(|line| LogLine {
+                        text: private.scrub_log(&line.text),
+                        ..line
+                    })
+                    .collect(),
                 errors: vec![],
             },
             Err(e) => ServiceLog {
                 lines: vec![],
-                errors: vec![e],
+                errors: vec![private.scrub_log(&e)],
             },
         })
     }

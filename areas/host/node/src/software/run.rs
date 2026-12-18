@@ -8,7 +8,7 @@ use std::{path::Path, process::Stdio, time::Duration};
 
 use tokio::process::Command;
 
-use super::private::Private;
+use crate::host::processes::private::Private;
 
 /// The environment every probe runs in: the node's own is not passed on,
 /// so a probe sees the user's `PATH` and home, and Homebrew and npm are

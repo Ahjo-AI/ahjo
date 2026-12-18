@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use ahjo_host_contract::software::{BootCheck, Probed};
 
-use super::private::Private;
+use crate::host::processes::private::Private;
 
 /// What a boot check writes when it found nothing.
 const CLEAN: &str = "startup matches boot.toml";

@@ -77,7 +77,10 @@ The deployment provides:
   recognises as a private workspace's on Context Citadel's list: by its
   name, or by a path in its unit file, folders, environment, sandbox
   paths or commands, and a unit systemd cannot find counts as one. While the list cannot be read
-  it refuses every unit's log. `event_list` tells such a unit's events,
+  it refuses every unit's log. Another unit's log lines say `[private]`
+  for a path under a private root (whole, to its quote or the line's end,
+  also as `~/…` or `~user/…`) and for a word holding a root's folder name
+  as one of its parts (`retreat-grok`). `event_list` tells such a unit's events,
   and a private workspace's heavy or GPU job's, by name and state only,
   never with a line it logged, a command or a path, and while the list
   cannot be read it tells every unit and job that way. `timer_list` shows

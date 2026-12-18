@@ -24,10 +24,10 @@ use futures_util::future::join_all;
 
 use super::{
     TOOLS,
-    private::{Private, Unreal},
     run::{Env, output},
     version,
 };
+use crate::host::processes::private::{Private, Unreal};
 
 /// How long the login shell has to say its `PATH`.
 const LOGIN: Duration = Duration::from_secs(10);

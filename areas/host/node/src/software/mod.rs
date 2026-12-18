@@ -15,13 +15,12 @@
 //! `PATH` is the unit's, not what the user's terminals and agents run.
 //!
 //! The user's private folders are never listed, probed or named
-//! ([`private`]).
+//! ([`Private`]).
 
 mod boot;
 mod kept;
 mod packages;
 mod path;
-mod private;
 mod run;
 mod version;
 
@@ -38,7 +37,7 @@ use ahjo_host_contract::{
 };
 use ahjo_node_kit::{Command, Effect};
 
-use private::Private;
+use crate::host::processes::private::Private;
 
 /// Where landmass-host's boot check writes its report when `[host]
 /// boot_check` names no other file.
