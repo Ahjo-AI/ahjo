@@ -365,6 +365,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahjo-desk-engine"
+version = "0.0.1"
+dependencies = [
+ "ahjo-core",
+ "jiff",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "ahjo-files"
 version = "0.0.1"
 dependencies = [

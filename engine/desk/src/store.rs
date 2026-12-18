@@ -1,0 +1,475 @@
+//! The database: one file in the server's data folder, opened by that
+//! server alone. A write is on the disk before it is answered.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use ahjo_core::Error;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::de::DeserializeOwned;
+use tokio::sync::watch;
+
+use crate::ask::{Answer, Ask, Posted, Round, Status};
+use crate::draft::{Draft, DraftAnswer};
+
+/// The file in the data folder that holds the records.
+const FILE: &str = "desk.sqlite";
+/// What `PRAGMA user_version` says of a file this code reads.
+const SCHEMA: i64 = 1;
+
+/// One desk, as the server's config names it.
+#[derive(Clone, Debug)]
+pub struct Desk {
+    /// What commands call it.
+    pub key: String,
+    /// What the user calls it.
+    pub name: String,
+    /// What its asks' numbers start with: letters, and its own for good.
+    pub prefix: String,
+    /// The number of its first ask.
+    pub first: i64,
+}
+
+/// How an ask ends without an answer, or after one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Close,
+    Withdraw,
+    /// The user sets an open ask aside, and no session is told.
+    Drop,
+}
+
+impl End {
+    fn kind(self) -> &'static str {
+        match self {
+            End::Close => "closed",
+            End::Withdraw => "withdrawn",
+            End::Drop => "dropped",
+        }
+    }
+}
+
+/// The records of every desk of one server.
+pub struct Store {
+    db: Mutex<Connection>,
+    desks: BTreeMap<String, (i64, Desk)>,
+    changed: watch::Sender<()>,
+}
+
+impl Store {
+    /// Opens the records in `folder`, made on first use, for these desks.
+    pub fn open(folder: &Path, desks: Vec<Desk>) -> Result<Store, Error> {
+        let path = folder.join(FILE);
+        let mut db = Connection::open(&path).map_err(failed)?;
+        // FULL: an answered write outlives a power cut, not only a crash.
+        db.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;",
+        )
+        .map_err(failed)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(failed)?;
+        let version: i64 = tx
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(failed)?;
+        match version {
+            0 => {
+                tx.execute_batch(include_str!("schema.sql"))
+                    .map_err(failed)?;
+                tx.pragma_update(None, "user_version", SCHEMA)
+                    .map_err(failed)?;
+            }
+            SCHEMA => {}
+            newer => {
+                return Err(Error::new(
+                    "newer_data",
+                    format!(
+                        "{} was written by a newer Ahjo Desk (its records are version {newer}, \
+                         this one reads {SCHEMA}); update this one",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+        let mut known = BTreeMap::new();
+        for desk in desks {
+            let id = enrolled(&tx, &desk)?;
+            known.insert(desk.key.clone(), (id, desk));
+        }
+        tx.commit().map_err(failed)?;
+        Ok(Store {
+            db: Mutex::new(db),
+            desks: known,
+            changed: watch::Sender::new(()),
+        })
+    }
+
+    /// Told after each write, of any desk: whoever waits for one reads again.
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
+    }
+
+    /// Posts a new ask, or a new round of the ask `round_of`.
+    pub fn post(&self, desk: &str, draft: Draft, round_of: Option<&str>) -> Result<Ask, Error> {
+        let (desk_id, desk) = self.desk(desk)?;
+        self.write(|tx| {
+            let previous = match round_of {
+                Some(id) => Some(read(tx, *desk_id, desk, id)?),
+                None => None,
+            };
+            let (bead, posted) = draft.checked(previous.as_ref().map(|(_, ask)| ask), &desk.name)?;
+            let (ask, id, round) = match previous {
+                Some((key, ask)) => (key, ask.id, ask.now.number + 1),
+                None => {
+                    let number: i64 = tx
+                        .query_row(
+                            "SELECT max(coalesce(max(number) + 1, ?2), ?2) FROM ask WHERE desk = ?1",
+                            params![desk_id, desk.first],
+                            |row| row.get(0),
+                        )
+                        .map_err(failed)?;
+                    tx.execute(
+                        "INSERT INTO ask (desk, number, bead) VALUES (?1, ?2, ?3)",
+                        params![desk_id, number, bead],
+                    )
+                    .map_err(failed)?;
+                    (tx.last_insert_rowid(), format!("{}{number}", desk.prefix), 1)
+                }
+            };
+            record(tx, *desk_id, ask, round, "posted", &json(&posted)?)?;
+            Ok(read(tx, *desk_id, desk, &id)?.1)
+        })
+    }
+
+    /// Records the user's answer to an ask's current round. One given before
+    /// stays recorded, and this one stands.
+    pub fn answer(&self, desk: &str, id: &str, draft: DraftAnswer) -> Result<Ask, Error> {
+        let (desk_id, desk) = self.desk(desk)?;
+        self.write(|tx| {
+            let (key, ask) = read(tx, *desk_id, desk, id)?;
+            draft.check(&ask)?;
+            let answer = Answer {
+                by: draft.by,
+                verdict: draft.verdict,
+                options: draft.options,
+                comment: draft.comment,
+                at: String::new(),
+            };
+            record(
+                tx,
+                *desk_id,
+                key,
+                ask.now.number,
+                "answered",
+                &json(&answer)?,
+            )?;
+            Ok(read(tx, *desk_id, desk, id)?.1)
+        })
+    }
+
+    pub fn end(&self, desk: &str, id: &str, end: End) -> Result<Ask, Error> {
+        let (desk_id, desk) = self.desk(desk)?;
+        self.write(|tx| {
+            let (key, ask) = read(tx, *desk_id, desk, id)?;
+            if end == End::Drop && ask.now.status != Status::Open {
+                return Err(crate::draft::bad(format!(
+                    "Only an open ask can be dropped; {id} is {}",
+                    ask.now.status.word()
+                )));
+            }
+            record(tx, *desk_id, key, ask.now.number, end.kind(), "{}")?;
+            Ok(read(tx, *desk_id, desk, id)?.1)
+        })
+    }
+
+    pub fn ask(&self, desk: &str, id: &str) -> Result<Ask, Error> {
+        let (desk_id, desk) = self.desk(desk)?;
+        Ok(read(&self.db(), *desk_id, desk, id)?.1)
+    }
+
+    /// Every ask of a desk by number, each at its current round: `history`
+    /// is left empty.
+    pub fn list(&self, desk: &str) -> Result<Vec<Ask>, Error> {
+        let (desk_id, desk) = self.desk(desk)?;
+        let db = self.db();
+        let mut found = db
+            .prepare_cached(
+                "SELECT ask.number, ask.bead, record.change, record.round, record.kind, \
+                        record.at, record.content \
+                 FROM ask JOIN record ON record.ask = ask.id \
+                 WHERE ask.desk = ?1 AND record.round = \
+                     (SELECT max(round) FROM record AS newest WHERE newest.ask = ask.id) \
+                 ORDER BY ask.number, record.change",
+            )
+            .map_err(failed)?;
+        let mut rows = found.query([desk_id]).map_err(failed)?;
+        let mut asks: Vec<Ask> = Vec::new();
+        let mut reading: Option<(i64, Reading)> = None;
+        while let Some(row) = rows.next().map_err(failed)? {
+            let number: i64 = row.get(0).map_err(failed)?;
+            if reading.as_ref().is_none_or(|(of, _)| *of != number) {
+                let next = Reading::of(desk, number, row.get(1).map_err(failed)?);
+                asks.extend(finished(reading.replace((number, next)))?);
+            }
+            if let Some((_, reading)) = &mut reading {
+                reading.add(Record::read(row, 2)?)?;
+            }
+        }
+        asks.extend(finished(reading)?);
+        Ok(asks)
+    }
+
+    fn desk(&self, key: &str) -> Result<&(i64, Desk), Error> {
+        self.desks.get(key).ok_or_else(|| {
+            let known: Vec<&str> = self.desks.keys().map(String::as_str).collect();
+            Error::new(
+                "unknown_desk",
+                format!("Unknown desk {key}; known: {}", known.join(", ")),
+            )
+        })
+    }
+
+    fn db(&self) -> MutexGuard<'_, Connection> {
+        // A panic while it was held rolled its transaction back.
+        self.db.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `change` whole or not at all, and tells of it once it is on the
+    /// disk.
+    fn write<T>(&self, change: impl FnOnce(&Transaction) -> Result<T, Error>) -> Result<T, Error> {
+        let mut db = self.db();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(failed)?;
+        let done = change(&tx)?;
+        tx.commit().map_err(failed)?;
+        drop(db);
+        self.changed.send_replace(());
+        Ok(done)
+    }
+}
+
+/// The desk's row, made on first use. Its prefix is its asks' names, so it
+/// never changes.
+fn enrolled(tx: &Transaction, desk: &Desk) -> Result<i64, Error> {
+    let found: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT id, prefix FROM desk WHERE key = ?1",
+            [&desk.key],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(failed)?;
+    match found {
+        Some((id, prefix)) if prefix == desk.prefix => Ok(id),
+        Some((_, prefix)) => Err(Error::new(
+            "bad_config",
+            format!(
+                "the asks of desk {} are numbered {prefix}1, {prefix}2, ...: its prefix stays {prefix}, not {}",
+                desk.key, desk.prefix
+            ),
+        )),
+        None => {
+            let holder: Option<String> = tx
+                .query_row(
+                    "SELECT key FROM desk WHERE prefix = ?1",
+                    [&desk.prefix],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(failed)?;
+            if let Some(holder) = holder {
+                return Err(Error::new(
+                    "bad_config",
+                    format!(
+                        "desk {} cannot take the prefix {}: desk {holder} has it",
+                        desk.key, desk.prefix
+                    ),
+                ));
+            }
+            tx.execute(
+                "INSERT INTO desk (key, prefix) VALUES (?1, ?2)",
+                params![desk.key, desk.prefix],
+            )
+            .map_err(failed)?;
+            Ok(tx.last_insert_rowid())
+        }
+    }
+}
+
+/// Adds one record, under the desk's next change number.
+fn record(
+    tx: &Transaction,
+    desk: i64,
+    ask: i64,
+    round: i64,
+    kind: &str,
+    content: &str,
+) -> Result<(), Error> {
+    let at = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.3f+00:00");
+    tx.execute(
+        "INSERT INTO record (desk, change, ask, round, kind, at, content) VALUES \
+         (?1, (SELECT coalesce(max(change), 0) + 1 FROM record WHERE desk = ?1), ?2, ?3, ?4, ?5, ?6)",
+        params![desk, ask, round, kind, at.to_string(), content],
+    )
+    .map_err(failed)?;
+    Ok(())
+}
+
+/// The ask `id` names, with its row's key.
+fn read(db: &Connection, desk_id: i64, desk: &Desk, id: &str) -> Result<(i64, Ask), Error> {
+    let number = number(desk, id)?;
+    let (key, bead): (i64, String) = db
+        .query_row(
+            "SELECT id, bead FROM ask WHERE desk = ?1 AND number = ?2",
+            params![desk_id, number],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(failed)?
+        .ok_or_else(|| Error::new("unknown_ask", format!("Unknown ask: {id}")))?;
+    let mut found = db
+        .prepare_cached(
+            "SELECT change, round, kind, at, content FROM record WHERE ask = ?1 ORDER BY change",
+        )
+        .map_err(failed)?;
+    let mut rows = found.query([key]).map_err(failed)?;
+    let mut reading = Reading::of(desk, number, bead);
+    while let Some(row) = rows.next().map_err(failed)? {
+        reading.add(Record::read(row, 0)?)?;
+    }
+    Ok((key, reading.finish()?))
+}
+
+/// The number in `id` when it is one of the desk's: its prefix, then a
+/// number that does not start with 0.
+fn number(desk: &Desk, id: &str) -> Result<i64, Error> {
+    id.strip_prefix(&desk.prefix)
+        .filter(|digits| !digits.starts_with('0') && digits.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|digits| digits.parse().ok())
+        .ok_or_else(|| Error::new("bad_id", "Invalid Q number"))
+}
+
+struct Record {
+    change: i64,
+    round: i64,
+    kind: String,
+    at: String,
+    content: String,
+}
+
+impl Record {
+    /// The record in `row`, from its column `first` on.
+    fn read(row: &rusqlite::Row, first: usize) -> Result<Record, Error> {
+        let read = || -> rusqlite::Result<Record> {
+            Ok(Record {
+                change: row.get(first)?,
+                round: row.get(first + 1)?,
+                kind: row.get(first + 2)?,
+                at: row.get(first + 3)?,
+                content: row.get(first + 4)?,
+            })
+        };
+        read().map_err(failed)
+    }
+}
+
+/// An ask as its records are read, in order.
+struct Reading {
+    id: String,
+    bead: String,
+    rounds: Vec<Round>,
+    revision: i64,
+}
+
+impl Reading {
+    fn of(desk: &Desk, number: i64, bead: String) -> Reading {
+        Reading {
+            id: format!("{}{number}", desk.prefix),
+            bead,
+            rounds: Vec::new(),
+            revision: 0,
+        }
+    }
+
+    fn add(&mut self, record: Record) -> Result<(), Error> {
+        self.revision = record.change;
+        if record.kind == "posted" {
+            let posted: Posted = self.content(&record)?;
+            self.rounds.push(Round {
+                number: record.round,
+                status: Status::Open,
+                posted,
+                posted_at: record.at.clone(),
+                updated_at: record.at,
+                answer: None,
+            });
+            return Ok(());
+        }
+        let answer = match record.kind.as_str() {
+            "answered" => Some(Answer {
+                at: record.at.clone(),
+                ..self.content(&record)?
+            }),
+            _ => None,
+        };
+        let status = match record.kind.as_str() {
+            "answered" => Status::Answered,
+            "closed" => Status::Closed,
+            "withdrawn" => Status::Withdrawn,
+            "dropped" => Status::Dropped,
+            kind => return Err(self.unreadable(&record, &format!("no record is a {kind}"))),
+        };
+        let Some(round) = self
+            .rounds
+            .last_mut()
+            .filter(|round| round.number == record.round)
+        else {
+            return Err(self.unreadable(&record, "its round is not there"));
+        };
+        round.status = status;
+        round.updated_at = record.at;
+        if answer.is_some() {
+            round.answer = answer;
+        }
+        Ok(())
+    }
+
+    fn content<T: DeserializeOwned>(&self, record: &Record) -> Result<T, Error> {
+        serde_json::from_str(&record.content)
+            .map_err(|error| self.unreadable(record, &error.to_string()))
+    }
+
+    fn unreadable(&self, record: &Record, why: &str) -> Error {
+        failed(format!(
+            "change {} of {} does not read: {why}",
+            record.change, self.id
+        ))
+    }
+
+    fn finish(mut self) -> Result<Ask, Error> {
+        let Some(now) = self.rounds.pop() else {
+            return Err(failed(format!("{} has no round", self.id)));
+        };
+        Ok(Ask {
+            id: self.id,
+            bead: self.bead,
+            now,
+            history: self.rounds,
+            revision: self.revision,
+        })
+    }
+}
+
+fn finished(reading: Option<(i64, Reading)>) -> Result<Option<Ask>, Error> {
+    reading.map(|(_, reading)| reading.finish()).transpose()
+}
+
+fn json(content: &impl serde::Serialize) -> Result<String, Error> {
+    serde_json::to_string(content).map_err(failed)
+}
+
+fn failed(error: impl std::fmt::Display) -> Error {
+    Error::new("store_failed", format!("The desk's records: {error}"))
+}
