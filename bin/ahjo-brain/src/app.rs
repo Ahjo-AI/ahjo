@@ -623,7 +623,7 @@ impl BrainApp {
     fn load(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.place.brain.clone() else {
             self.status =
-                Some("No brain found here. Start with --brain <folder> or set BRAIN_ROOT.".into());
+                Some("No brain found here. Start with --brain <folder>, set BRAIN_ROOT, or name it as brain in brain.json.".into());
             return;
         };
         let cache = self.place.cache.clone();

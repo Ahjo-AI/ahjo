@@ -17,19 +17,23 @@ use ahjo_host_contract::record::{
 /// Where attribution reads from; tests point these at fakes.
 #[derive(Clone, Debug)]
 pub struct Sources {
-    /// heavy's `state` folder, where `reservation-<token>` names each job.
-    pub heavy_state: PathBuf,
-    /// gpu-lock's claims file.
-    pub gpu_claims: PathBuf,
+    /// heavy's `state` folder, where `reservation-<token>` names each job
+    /// (`[host] heavy_state`); none, no job is told as heavy's.
+    pub heavy_state: Option<PathBuf>,
+    /// gpu-lock's claims file (`[host] gpu_claims`); none, no group holds
+    /// a claim.
+    pub gpu_claims: Option<PathBuf>,
     pub proc: PathBuf,
     pub passwd: PathBuf,
 }
 
 impl Sources {
+    /// This machine's processes and users; heavy's and gpu-lock's files
+    /// only where the config names them.
     pub fn of_this_machine() -> Sources {
         Sources {
-            heavy_state: "/srv/tools/heavy/state".into(),
-            gpu_claims: "/srv/gpu-lock/state/gpu.lock.claims.json".into(),
+            heavy_state: None,
+            gpu_claims: None,
             proc: "/proc".into(),
             passwd: "/etc/passwd".into(),
         }
@@ -71,7 +75,7 @@ pub async fn attribute(
     let heavy = unit
         .strip_prefix("heavy-")
         .and_then(|rest| rest.strip_suffix(".scope"))
-        .and_then(|token| reservation(&sources.heavy_state, token));
+        .and_then(|token| reservation(sources.heavy_state.as_deref()?, token));
     let procs = super::cgroup::processes(dir);
     let pid = match heavy.as_ref().map(|(_, pid)| *pid) {
         Some(pid) if procs.contains(&pid) => Some(pid),
@@ -106,7 +110,11 @@ pub async fn attribute(
             Err(why) => Measured::not(why.clone()),
         },
         heavy: heavy.map(|(reserved, _)| reserved),
-        gpu: gpu_claim(&sources.gpu_claims, pid).into(),
+        gpu: match &sources.gpu_claims {
+            Some(claims) => gpu_claim(claims, pid),
+            None => Ok(None),
+        }
+        .into(),
     }
 }
 
@@ -206,7 +214,8 @@ fn user(process: &Path, passwd: &Path) -> Result<UserRef, String> {
 fn project_folder(process: &Path, private: &super::hours::PrivateList) -> Result<String, String> {
     let cwd = std::fs::read_link(process.join("cwd"))
         .map_err(|error| format!("its working folder: {error}"))?;
-    let roots = crate::host::processes::private::roots(&private.list, private.home.as_deref());
+    let roots =
+        crate::host::processes::private::roots(private.list.as_deref(), private.home.as_deref());
     let Ok(roots) = roots.map(crate::host::processes::private::with_real) else {
         return Ok(cwd.to_string_lossy().into_owned());
     };
@@ -332,8 +341,8 @@ mod tests {
         )
         .unwrap();
         let sources = Sources {
-            heavy_state: state,
-            gpu_claims: claims,
+            heavy_state: Some(state),
+            gpu_claims: Some(claims.clone()),
             proc,
             passwd,
         };
@@ -347,7 +356,7 @@ mod tests {
         )
         .unwrap();
         let private = super::super::hours::PrivateList {
-            list: list.clone(),
+            list: Some(list.clone()),
             home: None,
         };
 
@@ -408,7 +417,7 @@ mod tests {
         .unwrap();
         // A lane in words is free text, not a lane's name.
         std::fs::write(
-            &sources.gpu_claims,
+            &claims,
             r#"{"claims": {"a": {"pid": 4242, "budget": 8192, "lane": "fix the login for anna"}}}"#,
         )
         .unwrap();
@@ -437,10 +446,19 @@ mod tests {
             Ok(inner.to_string_lossy().into_owned())
         );
         // A file the meter cannot read is said; no file means no gpu-lock.
-        std::fs::write(&sources.gpu_claims, r#"{"claims": []}"#).unwrap();
-        assert!(gpu_claim(&sources.gpu_claims, 4242).is_err());
-        std::fs::remove_file(&sources.gpu_claims).unwrap();
-        assert_eq!(gpu_claim(&sources.gpu_claims, 4242), Ok(None));
+        std::fs::write(&claims, r#"{"claims": []}"#).unwrap();
+        assert!(gpu_claim(&claims, 4242).is_err());
+        std::fs::remove_file(&claims).unwrap();
+        assert_eq!(gpu_claim(&claims, 4242), Ok(None));
+        // With neither named, no job is heavy's and no group holds a claim.
+        let unnamed = Sources {
+            heavy_state: None,
+            gpu_claims: None,
+            ..sources.clone()
+        };
+        let attribution = attribute(&unnamed, &private, &group, "heavy-abc.scope", "b:1", 11).await;
+        assert_eq!(attribution.heavy, None);
+        assert_eq!(attribution.gpu, Measured::Value(None));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

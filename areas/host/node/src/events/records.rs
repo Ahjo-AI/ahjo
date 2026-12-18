@@ -431,7 +431,10 @@ mod tests {
         std::fs::write(dir.join("attribution.jsonl"), who.join("\n") + "\n").unwrap();
         let sample = include_str!("../../../contract/tests/claims-sample.jsonl");
         std::fs::write(dir.join("claims.jsonl"), sample).unwrap();
-        let private = PrivateList { list, home: None };
+        let private = PrivateList {
+            list: Some(list),
+            home: None,
+        };
         (dir, private, hideaway)
     }
 
@@ -521,7 +524,7 @@ mod tests {
     #[test]
     fn without_the_private_list_no_job_is_named() {
         let (dir, mut private, _) = records("unlisted");
-        private.list = dir.join("missing.json");
+        private.list = Some(dir.join("missing.json"));
         let window = Window {
             from: 0,
             until: 1_900_000_000_000,

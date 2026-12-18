@@ -50,7 +50,7 @@ pub fn run() {
             .and_then(|p| settings_file::read::<source::Settings>(p).ok().flatten())
             .map(|(s, _)| s)
             .unwrap_or_default();
-        let here = source::find(&args);
+        let here = source::find(&args, &settings);
         let place = match source::asked_from(&args, &settings) {
             Some(remote) => here.reading(remote),
             None => here,
@@ -83,7 +83,7 @@ pub fn run() {
     // The theme: as asked, else as chosen here, else as chosen in Ahjo Swarm.
     let direction = flag.or_else(|| Direction::from_key(&settings.theme));
     let start = Start {
-        place: source::find(&args),
+        place: source::find(&args, &settings),
         from: source::asked_from(&args, &settings),
         settings: (settings, notice),
         query: value(&args, "--search"),
@@ -121,7 +121,7 @@ fn tell_where(place: &source::Where) -> i32 {
         None => println!("cache:  none"),
     }
     let Some(root) = &place.brain else {
-        println!("brain:  not found; give --brain <folder> or BRAIN_ROOT");
+        println!("brain:  not found; give --brain <folder>, BRAIN_ROOT, or brain in brain.json");
         return 1;
     };
     println!("brain:  {}", root.display());

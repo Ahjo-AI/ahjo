@@ -14,8 +14,9 @@
 //! bd = "/usr/local/bin/bd"       # what reads the projects' stores; bd on the path
 //! send_file_above_kib = 16       # longer text goes into a pane as a file
 //! keep_sends_days = 7            # such files older than this go at the next
-//! private_workspaces = "/srv/context-citadel/lib/private-workspaces.json"
-//!                                # the shared list of private workspaces
+//! private_workspaces = "~/private-workspaces.json"
+//!                                # the shared list of private workspaces;
+//!                                # unset, no session is private
 //! ```
 
 #[cfg(all(test, unix))]
@@ -89,7 +90,7 @@ struct Section {
     /// next one is written; 7 if absent.
     keep_sends_days: Option<u32>,
     /// The shared list of private workspaces, whose sessions the list
-    /// marks private ([`private`]); Context Citadel's if absent.
+    /// marks private ([`private`]); absent, no session is private.
     private_workspaces: Option<PathBuf>,
 }
 
@@ -158,19 +159,19 @@ pub fn build_timed(setup: &Setup, timings: Timings) -> Result<Built> {
         section.bd.clone().unwrap_or_else(|| "bd".into()),
         setup.home.clone(),
     ));
-    let hub = Arc::new(
-        hub.with_hooks(hooks)
-            .with_home(setup.home.clone())
-            .with_long_sends(long_sends)
-            .with_projects(projects.clone())
-            .with_private(private::PrivateWorkspaces::new(
-                match &section.private_workspaces {
-                    Some(path) => setup.config.path(path),
-                    None => PathBuf::from(private::SHARED_LIST),
-                },
-                setup.home.clone(),
-            )),
-    );
+    let hub = hub
+        .with_hooks(hooks)
+        .with_home(setup.home.clone())
+        .with_long_sends(long_sends)
+        .with_projects(projects.clone());
+    // No list named, no session is private.
+    let hub = Arc::new(match &section.private_workspaces {
+        Some(path) => hub.with_private(private::PrivateWorkspaces::new(
+            setup.config.path(path),
+            setup.home.clone(),
+        )),
+        None => hub,
+    });
     setup
         .provided
         .provide::<dyn Sessions>(Arc::new(sessions::Provided {

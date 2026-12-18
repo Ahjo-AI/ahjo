@@ -6,22 +6,26 @@
 //! - `setup`: the folder of the host's setup, whose `boot.toml` says
 //!   which units start at boot, where each comes from and which other
 //!   users' units to show, and whose `windows/` holds the Windows Task
-//!   Scheduler jobs it records. `/srv/landmass-host` when not named and
-//!   that folder is there; `""` names none, and the processes are then
-//!   systemd's word alone.
+//!   Scheduler jobs it records. Not named, or `""`, there is none, and
+//!   the processes are then systemd's word alone.
 //! - `catalog`: the retired service catalog. Still accepted, so a config
 //!   that names it keeps its node starting, and ignored with a warning.
-//! - `records`: the folder the meter writes its records to
-//!   (`/srv/data/host` on the user's machine). Without it there is no
+//! - `records`: the folder the meter writes its records to. Without it
+//!   there is no
 //!   meter. Linux only: the meter reads cgroups. What it writes is
 //!   `ahjo_host_contract::record`. The machine's load hour by hour
 //!   (`load_show`) is read from there.
-//! - `boot_check`: the boot check's report the software reading shows,
-//!   `/srv/data/landmass-host/boot-check.txt` if not named.
+//! - `boot_check`: the boot check's report the software reading shows;
+//!   not named, there is none.
 //! - `private_workspaces`: the shared list of private workspaces, whose
 //!   units' logs are never read and whose heavy jobs the load never names
-//!   by folder, Context Citadel's if not named (as the terminals area's
-//!   key of the same name).
+//!   by folder (as the terminals area's key of the same name). Not named,
+//!   no workspace is private; named but missing or unreadable, every unit
+//!   and job is treated as private.
+//! - `heavy_state`: heavy's `state` folder, from which the meter tells a
+//!   job heavy admitted and what it reserved; not named, it tells none.
+//! - `gpu_claims`: gpu-lock's claims file, from which the meter tells a
+//!   group's GPU claim; not named, it tells none.
 mod commands;
 #[cfg(target_os = "linux")]
 mod events;
@@ -60,6 +64,10 @@ struct Section {
     #[cfg_attr(not(unix), allow(dead_code))]
     boot_check: Option<PathBuf>,
     private_workspaces: Option<PathBuf>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    heavy_state: Option<PathBuf>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    gpu_claims: Option<PathBuf>,
 }
 struct HostArea {
     host: Arc<host::Host>,
@@ -94,9 +102,6 @@ impl Default for HostTimings {
     }
 }
 
-/// The host's setup when `[host] setup` does not name one.
-pub const DEFAULT_SETUP: &str = "/srv/landmass-host";
-
 pub fn build(setup: &Setup) -> anyhow::Result<Built> {
     build_timed(setup, HostTimings::default())
 }
@@ -105,21 +110,21 @@ pub fn build(setup: &Setup) -> anyhow::Result<Built> {
 /// a `build` of its own that calls this.
 pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built> {
     let section: Section = setup.config.section("host")?;
-    let processes_setup = match &section.setup {
-        Some(p) if p.as_os_str().is_empty() => None,
-        Some(p) => Some(setup.config.path(p)),
-        None => Some(PathBuf::from(DEFAULT_SETUP)).filter(|p| p.is_dir()),
-    };
+    let processes_setup = section
+        .setup
+        .as_ref()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| setup.config.path(p));
     if section.catalog.is_some() {
         let words = "[host] catalog is retired and ignored: the processes are read \
                      from the machine; remove the key from config.toml";
         eprintln!("ahjo: {words}");
         setup.events.record("host", true, words);
     }
-    let private_list = section.private_workspaces.as_ref().map_or_else(
-        || PathBuf::from(host::processes::private::SHARED_LIST),
-        |p| setup.config.path(p),
-    );
+    let private_list = section
+        .private_workspaces
+        .as_ref()
+        .map(|p| setup.config.path(p));
     #[cfg(target_os = "linux")]
     let private = meter::hours::PrivateList {
         list: private_list.clone(),
@@ -130,6 +135,8 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
         let mut settings =
             meter::Settings::of_this_machine(setup.config.path(records), setup.node.id.to_string());
         settings.private = private.clone();
+        settings.sources.heavy_state = section.heavy_state.as_ref().map(|p| setup.config.path(p));
+        settings.sources.gpu_claims = section.gpu_claims.as_ref().map(|p| setup.config.path(p));
         meter::Meter::start(settings, setup.events.clone())
     });
     #[cfg(not(target_os = "linux"))]
@@ -162,10 +169,7 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
     );
     #[cfg(unix)]
     let software = Arc::new(software::Software::new(
-        section.boot_check.as_ref().map_or_else(
-            || PathBuf::from(software::BOOT_CHECK),
-            |p| setup.config.path(p),
-        ),
+        section.boot_check.as_ref().map(|p| setup.config.path(p)),
         setup.node.id.to_string(),
         private_list.clone(),
         setup.home.clone(),

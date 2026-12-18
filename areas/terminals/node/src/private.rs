@@ -1,7 +1,8 @@
 //! Private workspaces: folders whose sessions' screens stay out of what is
 //! filed from them, such as a report (ahjo-dgkg). The node reads the list
-//! Context Citadel's transcript readers share, not a copy of it, and reads
-//! it again whenever it changes:
+//! `[terminals] private_workspaces` names, such as the one Context
+//! Citadel's transcript readers share, not a copy of it, and reads it
+//! again whenever it changes:
 //!
 //! ```json
 //! {"roots": [{"path": "~/tavern"}, {"path": "/retreat"}]}
@@ -10,9 +11,10 @@
 //! A leading `~/` is the node's own user's home; with none known, every
 //! session is private. A session is private when
 //! its folder is a root or below one, and when its folder is not known yet
-//! while any root is named. A missing list names no private workspace; a
-//! list that does not read makes every session private until it reads
-//! again, so a broken list hides screens rather than shows them.
+//! while any root is named. With no list named no session is private; a
+//! list named that is missing or does not read makes every session
+//! private until it reads again, so a broken list hides screens rather
+//! than shows them.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -20,9 +22,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use serde::Deserialize;
-
-/// The shared list, where Context Citadel keeps it.
-pub const SHARED_LIST: &str = "/srv/context-citadel/lib/private-workspaces.json";
 
 #[derive(Deserialize)]
 struct List {
@@ -77,11 +76,11 @@ impl PrivateWorkspaces {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if !self.said_missing.swap(true, Ordering::Relaxed) {
                     eprintln!(
-                        "ahjo: no private workspaces: {} is missing",
+                        "ahjo: every session counts as private: {} is missing",
                         self.list.display()
                     );
                 }
-                return Roots::Named(Vec::new());
+                return Roots::Unreadable;
             }
             Err(e) => {
                 eprintln!(
@@ -172,11 +171,11 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_list_names_none_and_a_broken_one_hides_every_session() {
+    fn a_missing_or_broken_list_hides_every_session() {
         let dir = ahjo_testkit::fresh_dir("ahjo-private-missing");
         let missing = PrivateWorkspaces::new(dir.join("none.json"), None);
-        assert!(!missing.holds(Some("/retreat")));
-        assert!(!missing.holds(None));
+        assert!(missing.holds(Some("/srv/ahjo")));
+        assert!(missing.holds(None));
         let broken = list(&dir, "{\"roots\": [");
         assert!(broken.holds(Some("/srv/ahjo")));
     }

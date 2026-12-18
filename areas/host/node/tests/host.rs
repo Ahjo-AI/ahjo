@@ -859,6 +859,92 @@ async fn without_the_private_list_no_log_is_read() {
     node.stop().await;
 }
 
+/// A node on a machine that is not the user's: an empty config and a home
+/// of the test's own (testkit's), so nothing of `/srv` is named. With no
+/// list of private workspaces named no unit is private: the processes are
+/// listed as they are and a unit's log is read, and nothing is said of an
+/// unknown list.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn with_no_list_named_no_unit_is_private() {
+    let dir = ahjo_testkit::fresh_dir("host-no-list-named");
+    let (_, fakes) = fake_machine(&dir);
+    let node = Node::start(&[ahjo_host::LISTING], "").await.unwrap();
+    let listed: ProcessesListed =
+        serde_json::from_value(node.call("process_list", json!({})).await.unwrap()).unwrap();
+    assert_eq!(listed.errors, Vec::<String>::new());
+    let mut ids: Vec<&str> = listed.processes.iter().map(|p| p.id.as_str()).collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        [
+            "user/backup.timer",
+            "user/broken.service",
+            "user/keeper.service",
+            "user/sessions.service",
+            "user/web.service"
+        ],
+        "no setup named: the user's own units, no system one or Windows task"
+    );
+    let web = listed
+        .processes
+        .iter()
+        .find(|p| p.id == "user/web.service")
+        .unwrap();
+    assert_eq!(web.description, "web.service does its work");
+    // The broken service, private by name on the fake machine's list, is
+    // not private without one: its log is read and its words are kept.
+    let log = node
+        .call(
+            "service_read",
+            json!({"id": "user/broken.service", "lines": 5}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(log["lines"][0]["text"], "listening", "{log}");
+    let root = dir.join("broken").display().to_string();
+    assert_eq!(
+        log["lines"][1]["text"],
+        format!("session broken-grok: working on {root}/My Notes/x.md"),
+        "{log}"
+    );
+    assert!(fakes.join("journalctl.calls").exists());
+    let full = node.call("host_show", json!({"full": true})).await.unwrap();
+    let heavy = full["latest"]["heavy"].as_array().unwrap();
+    assert!(
+        heavy.iter().any(|h| h["cwd"].is_string()),
+        "a heavy process says its folder: {full}"
+    );
+    let unknown = full["events"].as_array().unwrap().iter().any(|e| {
+        e["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("private workspaces are not known"))
+    });
+    assert!(!unknown, "{full}");
+    node.stop().await;
+}
+
+/// A list that is named but does not read hides as a missing one does:
+/// no unit's log is read.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_named_list_that_does_not_read_hides_every_log() {
+    let dir = ahjo_testkit::fresh_dir("host-broken-private-list");
+    let (config, fakes) = fake_machine(&dir);
+    std::fs::write(dir.join("private-workspaces.json"), "{\"roots\": [").unwrap();
+    let node = Node::start(&[ahjo_host::LISTING], &config).await.unwrap();
+    let refused = node
+        .call("service_read", json!({"id": "user/web.service"}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, contract::PRIVATE, "{}", refused.message);
+    assert!(
+        !fakes.join("journalctl.calls").exists(),
+        "no journal was read"
+    );
+    node.stop().await;
+}
+
 /// A config written before the catalog was retired still starts its
 /// node: the key is ignored, and the node says so in its events.
 #[tokio::test(flavor = "multi_thread")]

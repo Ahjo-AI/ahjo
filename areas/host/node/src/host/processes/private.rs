@@ -1,9 +1,10 @@
 //! Private workspaces' units: they show by name, state and description,
 //! but their logs are never read for anyone. A description names no path
 //! of theirs, and a transient one's, which is its command line, is not
-//! said. The roots are those of the
-//! list Context Citadel's transcript readers share, which the terminals
-//! area also reads to keep private sessions' screens out of reports:
+//! said. The roots are those of the list `[host] private_workspaces`
+//! names, such as the one Context Citadel's transcript readers share,
+//! which the terminals area also reads to keep private sessions' screens
+//! out of reports:
 //!
 //! ```json
 //! {"roots": [{"path": "~/tavern"}, {"path": "/retreat"}]}
@@ -12,18 +13,15 @@
 //! A unit is private when its name holds a root's folder name as one of
 //! its words (`desk@retreat`, `tavern-backup`), or when what systemd says
 //! of it (its unit file and drop-ins, folders, environment files or
-//! commands) names a path at or below a root. A list that is missing or
-//! does not read makes every unit private, so a broken list hides logs
-//! rather than shows them.
+//! commands) names a path at or below a root. With no list named no unit
+//! is private. A list that is named but is missing or does not read makes
+//! every unit private, so a broken list hides logs rather than shows them.
 
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::{collections::VecDeque, ffi::OsString, path::Component};
 
 use serde::Deserialize;
-
-/// The shared list, where Context Citadel keeps it.
-pub const SHARED_LIST: &str = "/srv/context-citadel/lib/private-workspaces.json";
 
 #[derive(Deserialize)]
 struct List {
@@ -35,10 +33,13 @@ struct Root {
     path: String,
 }
 
-/// The private roots `list` names, a leading `~/` under `home`; an error
-/// when the list is missing or does not read, since then no unit can be
-/// told not to be private.
-pub fn roots(list: &Path, home: Option<&Path>) -> Result<Vec<PathBuf>, String> {
+/// The private roots `list` names, a leading `~/` under `home`; none when
+/// no list is named, and an error when the list named is missing or does
+/// not read, since then no unit can be told not to be private.
+pub fn roots(list: Option<&Path>, home: Option<&Path>) -> Result<Vec<PathBuf>, String> {
+    let Some(list) = list else {
+        return Ok(vec![]);
+    };
     let text = std::fs::read_to_string(list).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => format!("{} is missing", list.display()),
         _ => format!("{}: {e}", list.display()),
@@ -142,10 +143,10 @@ pub fn hide_paths(triggers: &mut [String], roots: Option<&[PathBuf]>) {
 }
 
 /// Where the list of private workspaces is (`[host] private_workspaces`),
-/// and the home a `~/` in it is read under.
+/// none when not named, and the home a `~/` in it is read under.
 #[derive(Clone, Debug, Default)]
 pub struct PrivateList {
-    pub list: PathBuf,
+    pub list: Option<PathBuf>,
     pub home: Option<PathBuf>,
 }
 
@@ -153,7 +154,9 @@ impl PrivateList {
     /// The roots it names, with their real paths ([`with_real`]); none
     /// while it does not read.
     pub fn roots(&self) -> Option<Vec<PathBuf>> {
-        roots(&self.list, self.home.as_deref()).ok().map(with_real)
+        roots(self.list.as_deref(), self.home.as_deref())
+            .ok()
+            .map(with_real)
     }
 }
 
@@ -260,10 +263,14 @@ const LINKS: usize = 40;
 
 impl Private {
     /// The roots `list` names, a leading `~/` under `home`, each also as
-    /// its real path when it is a link; or, when the list does not read,
-    /// every path. Only the list and the roots themselves are looked at.
-    pub(crate) fn read(list: &Path, home: Option<&Path>) -> Private {
-        match roots(list, home) {
+    /// its real path when it is a link; none when no list is named; or,
+    /// when the list named does not read, every path. Only the list and
+    /// the roots themselves are looked at.
+    pub(crate) fn read(list: Option<&Path>, home: Option<&Path>) -> Private {
+        let Some(list) = list else {
+            return Private::of(vec![], home);
+        };
+        match roots(Some(list), home) {
             Ok(listed) => Private::of(with_real(listed), home),
             // Only whether the list is there: what it holds, or a root it
             // names that does not read, is not repeated.
@@ -627,27 +634,32 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ahjo-private-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let list = dir.join("private-workspaces.json");
-        assert!(roots(&list, None).unwrap_err().ends_with("is missing"));
+        assert_eq!(roots(None, None), Ok(vec![]), "no list named, no root");
+        assert!(
+            roots(Some(&list), None)
+                .unwrap_err()
+                .ends_with("is missing")
+        );
         std::fs::write(
             &list,
             r#"{"roots": [{"path": "~/tavern"}, {"path": "/retreat"}]}"#,
         )
         .unwrap();
         assert_eq!(
-            roots(&list, Some(Path::new("/home/u"))),
+            roots(Some(&list), Some(Path::new("/home/u"))),
             Ok(vec![
                 PathBuf::from("/home/u/tavern"),
                 PathBuf::from("/retreat")
             ])
         );
         // No error quotes a root: only the list's file is named.
-        let why = roots(&list, None).unwrap_err();
+        let why = roots(Some(&list), None).unwrap_err();
         assert!(!why.contains("tavern"), "{why}");
         std::fs::write(&list, r#"{"roots": [{"path": 7, "x": "/retreat"}]}"#).unwrap();
-        let why = roots(&list, Some(Path::new("/home/u"))).unwrap_err();
+        let why = roots(Some(&list), Some(Path::new("/home/u"))).unwrap_err();
         assert!(why.starts_with(&list.display().to_string()), "{why}");
         std::fs::write(&list, r#"{"roots": [{"path": ["/retreat"]}]}"#).unwrap();
-        let why = roots(&list, Some(Path::new("/home/u"))).unwrap_err();
+        let why = roots(Some(&list), Some(Path::new("/home/u"))).unwrap_err();
         assert!(!why.contains("retreat"), "{why}");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -713,7 +725,7 @@ mod list_tests {
         let dir = ahjo_testkit::fresh_dir("software-private-list");
         let list = dir.join("private-workspaces.json");
         std::fs::write(&list, r#"{"roots": [{"path": "~/planted"}]}"#).unwrap();
-        let private = Private::read(&list, Some(&dir));
+        let private = Private::read(Some(&list), Some(&dir));
         assert!(private.unread().is_none());
         assert!(private.holds(&dir.join("planted/bin")));
         assert!(
@@ -724,11 +736,21 @@ mod list_tests {
         assert_eq!(private.scrub(&said), "'[private]' and /usr/bin/x");
     }
 
+    /// With no list named nothing is private, and nothing is hidden.
+    #[test]
+    fn no_list_named_makes_no_path_private() {
+        let private = Private::read(None, Some(Path::new("/home/u")));
+        assert!(private.unread().is_none());
+        assert_eq!(private.roots(), Some(&[][..]));
+        assert!(!private.holds(Path::new("/home/u/tavern")));
+        assert_eq!(private.scrub("in /home/u/x"), "in /home/u/x");
+    }
+
     /// A list that does not read hides every path and probes nothing.
     #[test]
     fn an_unread_list_makes_every_path_private() {
         let dir = ahjo_testkit::fresh_dir("software-private-unread");
-        let private = Private::read(&dir.join("missing.json"), Some(&dir));
+        let private = Private::read(Some(&dir.join("missing.json")), Some(&dir));
         assert!(
             private
                 .unread()
@@ -753,7 +775,7 @@ mod why_tests {
         let dir = ahjo_testkit::fresh_dir("software-private-broken");
         let list = dir.join("list.json");
         std::fs::write(&list, r#"{"roots": [{"path": "~/secret-name"}]}"#).unwrap();
-        let private = Private::read(&list, None);
+        let private = Private::read(Some(&list), None);
         let why = private.unread().expect("no home for ~");
         assert!(!why.contains("secret-name"), "{why}");
         assert!(

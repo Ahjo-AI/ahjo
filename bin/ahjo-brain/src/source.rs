@@ -1,9 +1,10 @@
 //! Where the app finds the brain and its service, and what it keeps between
 //! launches.
 //!
-//! - The brain's files: `--brain <dir>` or `BRAIN_ROOT`; otherwise
-//!   `/srv/data/context` on Linux, and on Windows the first WSL distribution
-//!   that has it, through `\\wsl.localhost\<distro>\srv\data\context`.
+//! - The brain's files: `--brain <dir>`, `BRAIN_ROOT` or `brain` in the
+//!   settings; otherwise none. On Windows a Linux path there (`/x/brain`)
+//!   is the first WSL distribution's that has it, through
+//!   `\\wsl.localhost\<distro>\x\brain`.
 //! - Another machine's brain: `--from <node url>` (`BRAIN_FROM`, `from` in
 //!   the settings, which the Windows installer writes), or one of Ahjo
 //!   Swarm's nodes chosen in the app, read through its node into a copy
@@ -32,8 +33,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_CITADEL: &str = "http://127.0.0.1:3200";
-const LINUX_ROOT: &str = "/srv/data/context";
-const WSL_ROOT: &str = r"srv\data\context";
 
 #[derive(Clone)]
 pub struct Where {
@@ -64,11 +63,11 @@ fn arg(args: &[String], name: &str) -> Option<String> {
         .and_then(|i| args.get(i + 1).cloned())
 }
 
-pub fn find(args: &[String]) -> Where {
+pub fn find(args: &[String], settings: &Settings) -> Where {
     let brain = arg(args, "--brain")
         .or_else(|| std::env::var("BRAIN_ROOT").ok())
-        .map(PathBuf::from)
-        .or_else(default_root);
+        .or_else(|| settings.brain.clone())
+        .and_then(|named| root(&named));
     let citadel = arg(args, "--citadel")
         .or_else(|| std::env::var("BRAIN_CITADEL").ok())
         .unwrap_or_else(|| DEFAULT_CITADEL.to_string());
@@ -106,24 +105,33 @@ fn host_name(url: &str) -> String {
     host.split('.').next().unwrap_or(host).to_string()
 }
 
-fn default_root() -> Option<PathBuf> {
-    if cfg!(windows) {
-        // `\\wsl.localhost` itself cannot be listed, only a distribution's
-        // share under it, so ask WSL for their names, the default first.
-        let distros = wsl_distros();
-        for share in [r"\\wsl.localhost", r"\\wsl$"] {
-            for d in &distros {
-                let root = Path::new(share).join(d).join(WSL_ROOT);
-                if root.join("knowledge").is_dir() {
-                    return Some(root);
+/// The brain's folder as named: on Windows a Linux path is looked for in
+/// each WSL distribution, the default first; elsewhere it is the path.
+fn root(named: &str) -> Option<PathBuf> {
+    match wsl_inside(named) {
+        Some(inside) if cfg!(windows) => {
+            // `\\wsl.localhost` itself cannot be listed, only a
+            // distribution's share under it, so ask WSL for their names.
+            let distros = wsl_distros();
+            for share in [r"\\wsl.localhost", r"\\wsl$"] {
+                for d in &distros {
+                    let root = Path::new(share).join(d).join(&inside);
+                    if root.join("knowledge").is_dir() {
+                        return Some(root);
+                    }
                 }
             }
+            None
         }
-        None
-    } else {
-        let root = PathBuf::from(LINUX_ROOT);
-        root.is_dir().then_some(root)
+        _ => Some(PathBuf::from(named)),
     }
+}
+
+/// A Linux absolute path (`/x/brain`) as a WSL share writes it below a
+/// distribution (`x\brain`); none for any other path.
+fn wsl_inside(path: &str) -> Option<String> {
+    let rest = path.strip_prefix('/')?;
+    (!rest.is_empty()).then(|| rest.trim_end_matches('/').replace('/', "\\"))
 }
 
 /// The WSL distributions installed, from `wsl.exe --list --quiet`.
@@ -242,6 +250,10 @@ pub struct Settings {
     /// none is this one's brain.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// This machine's brain folder, when no `--brain` or `BRAIN_ROOT`
+    /// names one; on Windows a Linux path is a WSL distribution's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brain: Option<String>,
     #[serde(flatten)]
     pub rest: serde_json::Map<String, serde_json::Value>,
 }
@@ -380,6 +392,29 @@ mod tests {
     }
 
     #[test]
+    fn a_linux_brain_path_is_written_as_a_wsl_share_writes_it() {
+        assert_eq!(wsl_inside("/x/brain/").as_deref(), Some(r"x\brain"));
+        assert_eq!(wsl_inside("/"), None);
+        assert_eq!(wsl_inside(r"D:\brain"), None);
+    }
+
+    #[test]
+    fn with_nothing_named_there_is_no_brain() {
+        if std::env::var_os("BRAIN_ROOT").is_some() {
+            return;
+        }
+        let args = vec!["ahjo-brain".to_string()];
+        assert_eq!(find(&args, &Settings::default()).brain, None);
+        let kept = Settings {
+            brain: Some("/x/brain".into()),
+            ..Settings::default()
+        };
+        if !cfg!(windows) {
+            assert_eq!(find(&args, &kept).brain, Some(PathBuf::from("/x/brain")));
+        }
+    }
+
+    #[test]
     fn another_machine_is_named_by_its_host() {
         assert_eq!(host_name("http://rig.tail1.ts.net:7300"), "rig");
         assert_eq!(host_name("http://100.64.0.2:7300"), "100.64.0.2");
@@ -451,7 +486,10 @@ mod tests {
 
     #[test]
     fn arguments_come_before_the_environment() {
-        let w = find(&["x".into(), "--citadel".into(), "http://h:1".into()]);
+        let w = find(
+            &["x".into(), "--citadel".into(), "http://h:1".into()],
+            &Settings::default(),
+        );
         assert_eq!(w.citadel, "http://h:1");
     }
 }

@@ -163,7 +163,7 @@ mod tests {
             .arg("sleep 300 & echo $! > \"$1\"; wait")
             .arg("sh")
             .arg(&pid_file);
-        let private = Private::read(&dir.join("list.json"), None);
+        let private = Private::read(Some(&dir.join("list.json")), None);
         let ran = output(c, "the probe", Duration::from_secs(1), &private).await;
         assert_eq!(
             ran.err().as_deref(),

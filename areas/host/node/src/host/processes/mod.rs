@@ -88,8 +88,8 @@ pub struct Processes {
     events: Arc<ahjo_node_kit::events::Log>,
     acting: Mutex<()>,
     /// The list of private workspaces, whose units' logs are not read,
-    /// and the home its `~/` names.
-    private: PathBuf,
+    /// and the home its `~/` names; none named, no unit is private.
+    private: Option<PathBuf>,
     home: Option<PathBuf>,
     /// That the private list could not be read was said.
     said_unknown: std::sync::atomic::AtomicBool,
@@ -104,7 +104,7 @@ impl Processes {
             setup,
             events,
             acting: Mutex::new(()),
-            private: PathBuf::from(private::SHARED_LIST),
+            private: None,
             home: std::env::var_os("HOME").map(PathBuf::from),
             said_unknown: std::sync::atomic::AtomicBool::new(false),
             cgroups: PathBuf::from(CGROUPS),
@@ -119,8 +119,8 @@ impl Processes {
     }
 
     /// The same, reading the private workspaces from `list`, its `~/`
-    /// under `home`.
-    pub fn with_private(mut self, list: PathBuf, home: Option<PathBuf>) -> Processes {
+    /// under `home`; with no list, no unit is private.
+    pub fn with_private(mut self, list: Option<PathBuf>, home: Option<PathBuf>) -> Processes {
         self.private = list;
         self.home = home;
         self
@@ -185,7 +185,7 @@ impl Processes {
         );
         // The private roots, with their real paths: no project is looked
         // for under one, nor anywhere while they are not known.
-        let roots = private::roots(&self.private, self.home.as_deref())
+        let roots = private::roots(self.private.as_deref(), self.home.as_deref())
             .ok()
             .map(private::with_real);
         let machine = Live {
@@ -434,7 +434,7 @@ impl Processes {
         // A unit that is no private workspace's can still name one in what
         // it logs: those words are hidden, and every path while the list
         // does not read.
-        let private = private::Private::read(&self.private, self.home.as_deref());
+        let private = private::Private::read(self.private.as_deref(), self.home.as_deref());
         Ok(match units::journal::log(&manager, &unit, lines).await {
             Ok(lines) => ServiceLog {
                 lines: lines
@@ -501,7 +501,8 @@ impl Processes {
         manager: &Manager,
         names: &[&str],
     ) -> Result<BTreeSet<String>, Unknown> {
-        let roots = private::roots(&self.private, self.home.as_deref()).map_err(Unknown::List)?;
+        let roots =
+            private::roots(self.private.as_deref(), self.home.as_deref()).map_err(Unknown::List)?;
         self.private_among(manager, names, &private::with_real(roots))
             .await
     }

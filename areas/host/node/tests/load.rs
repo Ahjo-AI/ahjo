@@ -122,13 +122,16 @@ impl Records {
         let list = self.dir.join("private-workspaces.json");
         let roots: Vec<Value> = roots.iter().map(|r| json!({"path": r})).collect();
         std::fs::write(&list, json!({ "roots": roots }).to_string()).unwrap();
-        hours::PrivateList { list, home: None }
+        hours::PrivateList {
+            list: Some(list),
+            home: None,
+        }
     }
 
     /// A list that is not there.
     fn no_private(&self) -> hours::PrivateList {
         hours::PrivateList {
-            list: self.dir.join("no-such-list.json"),
+            list: Some(self.dir.join("no-such-list.json")),
             home: None,
         }
     }

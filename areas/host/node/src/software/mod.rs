@@ -39,9 +39,6 @@ use ahjo_node_kit::{Command, Effect};
 
 use crate::host::processes::private::Private;
 
-/// Where landmass-host's boot check writes its report when `[host]
-/// boot_check` names no other file.
-pub const BOOT_CHECK: &str = "/srv/data/landmass-host/boot-check.txt";
 /// The file Ubuntu leaves while a restart is needed, and the one naming
 /// the packages that asked for it.
 const REBOOT_REQUIRED: &str = "/var/run/reboot-required";
@@ -70,11 +67,14 @@ pub(crate) const TOOLS: &[(&str, SoftwareToolKind, &str)] = &[
 
 /// The reading, kept ([`kept`]).
 pub struct Software {
-    boot_check: PathBuf,
+    /// The boot check's report (`[host] boot_check`); none named, none is
+    /// read.
+    boot_check: Option<PathBuf>,
     node: String,
     /// The shared list of private workspaces (`[host] private_workspaces`)
-    /// and the home a `~/` in it is under, read afresh for each reading.
-    private_list: PathBuf,
+    /// and the home a `~/` in it is under, read afresh for each reading;
+    /// none named, nothing is private.
+    private_list: Option<PathBuf>,
     home: Option<PathBuf>,
     /// The reading, kept under the private roots it was taken with.
     kept: Arc<kept::Kept<Vec<PathBuf>, SoftwareShown>>,
@@ -82,9 +82,9 @@ pub struct Software {
 
 impl Software {
     pub fn new(
-        boot_check: PathBuf,
+        boot_check: Option<PathBuf>,
         node: String,
-        private_list: PathBuf,
+        private_list: Option<PathBuf>,
         home: Option<PathBuf>,
     ) -> Software {
         Software {
@@ -97,7 +97,7 @@ impl Software {
     }
 
     fn private(&self) -> Private {
-        Private::read(&self.private_list, self.home.as_deref())
+        Private::read(self.private_list.as_deref(), self.home.as_deref())
     }
 
     /// The reading for a caller asking `fresh` or not, with how old it is
@@ -143,7 +143,7 @@ impl Software {
     }
 }
 
-async fn read(boot_check_at: PathBuf, node: String, private: Private) -> SoftwareShown {
+async fn read(boot_check_at: Option<PathBuf>, node: String, private: Private) -> SoftwareShown {
     let read_at = now_ms();
     let search = path::login(&private).await;
     let env = run::Env::on(&search.dirs, private.clone());

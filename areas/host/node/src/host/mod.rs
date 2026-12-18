@@ -103,8 +103,7 @@ impl Host {
     /// Reads the facts and starts sampling, every `idle` while nobody looks
     /// and every `every` while someone does, keeping a day of minutes. The
     /// first reading is taken at once.
-    /// With no list of private workspaces, no heavy process says its
-    /// folder.
+    /// With no list of private workspaces named, none is private.
     pub fn start(every: Duration, idle: Duration, events: Arc<ahjo_node_kit::events::Log>) -> Host {
         Host::feeding(every, idle, events, None, PrivateList::default())
     }

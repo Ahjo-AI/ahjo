@@ -16,8 +16,18 @@ const CLEAN: &str = "startup matches boot.toml";
 
 /// The report at `file`, private paths said as `[private]`, and a key for
 /// each finding, hashed from its line as written: the same however the
-/// list of private workspaces changes, and nothing readable.
-pub(super) async fn read(file: PathBuf, private: &Private) -> (Probed<BootCheck>, Vec<u64>) {
+/// list of private workspaces changes, and nothing readable. With no file
+/// named there is no report.
+pub(super) async fn read(
+    file: Option<PathBuf>,
+    private: &Private,
+) -> (Probed<BootCheck>, Vec<u64>) {
+    let Some(file) = file else {
+        return (
+            Probed::NotRead("no boot check report is named ([host] boot_check)".into()),
+            vec![],
+        );
+    };
     let read = async {
         let text = tokio::fs::read_to_string(&file).await?;
         let changed = tokio::fs::metadata(&file).await?.modified()?;
@@ -201,12 +211,20 @@ mod tests {
         let dir = ahjo_testkit::fresh_dir("software-boot-keys");
         let file = dir.join("boot-check.txt");
         std::fs::write(&file, "file notes: /retreat/notes.md is missing\n").unwrap();
-        let (open, open_keys) = read(file.clone(), &Private::none()).await;
+        let (open, open_keys) = read(Some(file.clone()), &Private::none()).await;
         let hidden = Private::of_roots(vec![std::path::PathBuf::from("/retreat")]);
-        let (closed, closed_keys) = read(file, &hidden).await;
+        let (closed, closed_keys) = read(Some(file), &hidden).await;
         assert_ne!(open, closed);
         assert_eq!(open_keys, closed_keys);
         assert_eq!(open_keys, [key("file notes: /retreat/notes.md is missing")]);
+    }
+
+    /// With no report named, none is looked for and the reading says why.
+    #[tokio::test]
+    async fn no_report_named_is_none_read() {
+        let (none, keys) = read(None, &Private::none()).await;
+        assert!(matches!(none, Probed::NotRead(ref why) if why.contains("boot_check")));
+        assert!(keys.is_empty());
     }
 
     #[test]

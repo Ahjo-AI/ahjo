@@ -64,7 +64,7 @@ pub(super) struct History {
 
 /// Reads `boot.toml`'s commits in `window` from the setup folder.
 pub(super) async fn read(setup: Option<&Path>, list: &PrivateList, window: Window) -> History {
-    let roots = private::roots(&list.list, list.home.as_deref()).map(private::with_real);
+    let roots = private::roots(list.list.as_deref(), list.home.as_deref()).map(private::with_real);
     let mut history = History {
         setup: setup.map(Path::to_owned),
         changes: Ok(vec![]),

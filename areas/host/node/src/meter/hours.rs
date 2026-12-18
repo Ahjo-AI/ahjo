@@ -80,7 +80,7 @@ impl Privacy {
     /// Only the list and the roots themselves are looked at, never
     /// anything under a root.
     pub fn read(list: &PrivateList) -> Privacy {
-        match crate::host::processes::private::roots(&list.list, list.home.as_deref()) {
+        match crate::host::processes::private::roots(list.list.as_deref(), list.home.as_deref()) {
             Ok(roots) => Privacy::Roots(crate::host::processes::private::with_real(roots)),
             Err(why) => Privacy::Unread(why),
         }

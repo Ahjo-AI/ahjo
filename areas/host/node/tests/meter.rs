@@ -67,8 +67,8 @@ echo "{\"MESSAGE_ID\":\"ae8f7b866b0347b9af31fe1c80b127c0\",\"USER_UNIT\":\"$unit
             private: ahjo_host::meter::hours::PrivateList::default(),
             powershell: None,
             sources: Sources {
-                heavy_state: state,
-                gpu_claims: dir.join("no-claims.json"),
+                heavy_state: Some(state),
+                gpu_claims: Some(dir.join("no-claims.json")),
                 proc: "/proc".into(),
                 passwd: "/etc/passwd".into(),
             },
@@ -198,6 +198,8 @@ async fn a_jobs_life_is_measured_from_outside_and_its_end_read_from_the_journal(
             .settings
             .sources
             .heavy_state
+            .as_ref()
+            .unwrap()
             .join(format!("reservation-{token}")),
         format!(
             r#"{{"pid": {}, "note": "secret-tool --password hunter2", "memory_mb": 2048,

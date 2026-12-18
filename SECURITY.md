@@ -70,8 +70,9 @@ The deployment provides:
   shows by its name, state and its own description, with no path in it
   and no project as its owner, and names no path it watches; a transient
   one's description, which is the command it was started with, is not
-  said. While the list cannot be read, no description names a path, no
-  transient unit's is said, and every unit is treated as private.
+  said. With no list set, no unit is private. While a list that is set
+  cannot be read, no description names a path, no transient unit's is
+  said, and every unit is treated as private.
   Nothing under a private root is looked at to find a unit's or a job's
   project. `service_read` refuses (code `private`) the log of a unit it
   recognises as a private workspace's on Context Citadel's list: by its

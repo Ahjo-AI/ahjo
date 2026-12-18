@@ -463,7 +463,7 @@ mod tests {
         let dir = ahjo_testkit::fresh_dir("software-path-dirs");
         let list = dir.join("private-workspaces.json");
         std::fs::write(&list, r#"{"roots": []}"#).unwrap();
-        let private = Private::read(&list, None);
+        let private = Private::read(Some(&list), None);
         assert_eq!(
             dirs("/a:.:/b::/a:bin:/c", &private),
             ["/a", "/b", "/c"].map(String::from)

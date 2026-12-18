@@ -145,6 +145,9 @@ impl Agents {
         )
         .unwrap();
         let bd = ahjo_testkit::beads::fake_bd(&dir);
+        // A list naming no workspace: one that is named and missing would
+        // make every session private.
+        std::fs::write(dir.join("private.json"), r#"{"roots": []}"#).unwrap();
         let config = format!(
             "[terminals]\nsocket = {:?}\nlaunch = {:?}\nbd = {:?}\nprivate_workspaces = {:?}\n[tracker]\ndir = {:?}\n",
             tmux.socket_path(),

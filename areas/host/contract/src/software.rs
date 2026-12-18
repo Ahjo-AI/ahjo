@@ -196,7 +196,7 @@ pub enum VersionSource {
     Package,
 }
 
-/// The boot check's last report (`/srv/data/landmass-host/boot-check.txt`).
+/// The boot check's last report (the file `[host] boot_check` names).
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
 pub struct BootCheck {
     /// When it was written, Unix ms.

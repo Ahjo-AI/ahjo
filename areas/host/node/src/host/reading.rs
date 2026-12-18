@@ -180,7 +180,7 @@ mod tests {
         )
         .unwrap();
         let private = PrivateList {
-            list: list.clone(),
+            list: Some(list.clone()),
             home: None,
         };
         let mut probe = Probe::new(Vec::new(), 1, private);
