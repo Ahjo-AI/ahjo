@@ -47,14 +47,23 @@ fn bounds(cx: &App) -> Bounds<gpui::Pixels> {
     }
 }
 
-/// The app: `ahjo-desk [--desk [Name=]http://127.0.0.1:8774]...`.
+/// The app: `ahjo-desk [--profile <name>] [--desk [Name=]http://127.0.0.1:8774]...`.
 pub fn run() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Which Desk this is comes first: its log, settings, drafts, size and
+    // window are all its own (`desk::Profile`).
+    let launch = desk::Launch::read(&args);
+    let settings = launch.settings.clone();
     ahjo_app_kit::app_log::install(
         "ahjo-desk",
-        desk::config_path().map(|p| p.with_file_name("desk.log")),
+        settings.as_ref().map(|p| p.with_file_name("desk.log")),
     );
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let loaded = desk::load(&args);
+    let loaded = desk::load(&launch);
+    let profile = launch.profile;
+    let title = profile.title(&loaded.config);
+    let icon = settings
+        .as_ref()
+        .and_then(|p| desk::icon_path(&loaded.config, p));
     gpui_platform::application()
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
@@ -78,33 +87,38 @@ pub fn run() {
                 .or(unknown);
             cx.set_global(theme);
             field::bind_keys(cx);
-            cx.set_app_identity("io.ahjo.desk", "Ahjo Desk");
+            cx.set_app_identity(&profile.app_identity(), &title);
             let opened = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds(cx))),
                     titlebar: Some(gpui::TitlebarOptions {
-                        title: Some("Ahjo Desk".into()),
+                        title: Some(title.clone().into()),
                         ..Default::default()
                     }),
-                    app_id: Some("ahjo-desk".into()),
+                    app_id: Some(profile.app_id()),
                     window_min_size: Some(size(px(tokens::WINDOW_MIN.0), px(tokens::WINDOW_MIN.1))),
                     ..Default::default()
                 },
                 |window, cx| {
                     // Its own size once zoomed here, else the one chosen in
                     // Ahjo Swarm.
-                    let own = desk::config_path().map(|p| desk::read_size(&desk::size_path(&p)));
+                    let own = settings
+                        .as_ref()
+                        .map(|p| desk::read_size(&desk::size_path(p)));
                     let scale = match &own {
                         Some(Ok(Some(size))) => ahjo_app_kit::zoom::app::scale(*size),
                         _ => ahjo_app_kit::theme::chosen_scale(),
                     };
                     window.set_ui_scale(scale, cx);
-                    let notice = match own {
-                        Some(Err(e)) => Some(
-                            notice.map_or(e.message.clone(), |n| format!("{n} · {}", e.message)),
-                        ),
-                        _ => notice,
-                    };
+                    let unset = icon
+                        .as_ref()
+                        .and_then(|p| ahjo_app_kit::window_icon::set(window, p).err());
+                    let notice = [own.and_then(Result::err), unset]
+                        .into_iter()
+                        .flatten()
+                        .fold(notice, |n, e| {
+                            Some(n.map_or(e.message.clone(), |n| format!("{n} · {}", e.message)))
+                        });
                     cx.new(|cx| app::DeskApp::new(loaded, notice, window, cx))
                 },
             );

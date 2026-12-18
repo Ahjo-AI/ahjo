@@ -94,6 +94,15 @@ pub struct Config {
     /// is shown unless its project is paused or retired in the register.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub shown: std::collections::BTreeMap<String, bool>,
+    /// The window's title, read at the start; empty, the profile's own
+    /// (`Profile::title`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// An `.ico` file the window shows as its icon on Windows, read at the
+    /// start; a relative path is read from this file's folder. Empty, the
+    /// program's own.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub icon: String,
     #[serde(flatten)]
     pub rest: serde_json::Map<String, serde_json::Value>,
 }
@@ -114,6 +123,8 @@ impl Default for Config {
             node: String::new(),
             agent: String::new(),
             shown: Default::default(),
+            title: String::new(),
+            icon: String::new(),
             rest: Default::default(),
         }
     }
@@ -179,8 +190,9 @@ impl Config {
     }
 }
 
-/// `AHJO_DESK_CONFIG`, else `desk.json` beside Ahjo Swarm's `app.json`
-/// (`%APPDATA%\Ahjo`, `$XDG_CONFIG_HOME/ahjo`).
+/// The main Desk's settings: `AHJO_DESK_CONFIG`, else `desk.json` beside
+/// Ahjo Swarm's `app.json` (`%APPDATA%\Ahjo`, `$XDG_CONFIG_HOME/ahjo`). A
+/// profile's are in a folder beside it (`Profile::settings`).
 pub fn config_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("AHJO_DESK_CONFIG") {
         return Some(p.into());
@@ -251,6 +263,161 @@ pub fn write_size(path: &std::path::Path, size: u16) -> Result<(), Error> {
     write_drafts(path, &json(&Kept { size: Some(size) }))
 }
 
+/// Which Desk window this is. The main one keeps `desk.json`; a profile,
+/// named at the start by `--profile <name>`, is a second Desk window for a
+/// desk kept to the side: its own settings, drafts, size and log in
+/// `desk-profiles/<name>/` beside `desk.json`, its own title, and its own
+/// app id, so the taskbar shows it apart from the main Desk. A Windows
+/// shortcut names it on its command line, where it cannot set a variable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Profile {
+    Main,
+    Named(String),
+}
+
+impl Profile {
+    /// The profile `name` names: lowercase letters, digits and `-`, so it
+    /// is the same folder and app id on every system, and no name Windows
+    /// keeps for a device (`con`, `nul`, `com1`), which is no folder there.
+    pub fn named(name: &str) -> Result<Self, Error> {
+        let device = ["con", "prn", "aux", "nul"].contains(&name)
+            || (name.len() == 4
+                && (name.starts_with("com") || name.starts_with("lpt"))
+                && name.ends_with(|c: char| ('1'..='9').contains(&c)));
+        let fits = !name.is_empty()
+            && name.len() <= 40
+            && !device
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if fits {
+            Ok(Self::Named(name.to_string()))
+        } else {
+            Err(Error::new(
+                "profile_unnamed",
+                format!(
+                    "--profile {name:?} names no profile: up to 40 lowercase letters, \
+                     digits and -, not a device name such as con or nul. Nothing is \
+                     kept until it is started with one"
+                ),
+            ))
+        }
+    }
+
+    /// Its settings file, given the main Desk's at `main`.
+    pub fn settings(&self, main: &std::path::Path) -> PathBuf {
+        match self {
+            Self::Main => main.to_path_buf(),
+            Self::Named(name) => main
+                .with_file_name("desk-profiles")
+                .join(name)
+                .join("desk.json"),
+        }
+    }
+
+    /// The id the system groups its windows by (X11 and Wayland).
+    pub fn app_id(&self) -> String {
+        match self {
+            Self::Main => "ahjo-desk".into(),
+            Self::Named(name) => format!("ahjo-desk-{name}"),
+        }
+    }
+
+    /// The id Windows groups its windows by in the taskbar (AppUserModelID).
+    pub fn app_identity(&self) -> String {
+        match self {
+            Self::Main => "io.ahjo.desk".into(),
+            Self::Named(name) => format!("io.ahjo.desk.{name}"),
+        }
+    }
+
+    /// The window's title: as its settings name it, else its own.
+    pub fn title(&self, config: &Config) -> String {
+        match (config.title.trim(), self) {
+            ("", Self::Main) => "Ahjo Desk".into(),
+            ("", Self::Named(name)) => format!("Ahjo Desk · {name}"),
+            (title, _) => title.into(),
+        }
+    }
+}
+
+/// The icon file the settings at `settings` name, read from their folder
+/// when relative; none when they name none.
+pub fn icon_path(config: &Config, settings: &std::path::Path) -> Option<PathBuf> {
+    let icon = config.icon.trim();
+    let folder = settings.parent().unwrap_or(std::path::Path::new(""));
+    (!icon.is_empty()).then(|| folder.join(icon))
+}
+
+/// What the command line asks for:
+/// `ahjo-desk [--profile <name>] [--desk [Name=]<url>]...`.
+pub struct Launch {
+    pub profile: Profile,
+    /// The settings file it keeps; none when it keeps nothing.
+    pub settings: Option<PathBuf>,
+    /// The desks `--desk` names.
+    pub given: Vec<Place>,
+    /// Why it keeps nothing: a command line it does not read, which would
+    /// otherwise open on the main Desk's files.
+    pub refused: Option<Error>,
+}
+
+impl Launch {
+    /// The command line, its settings beside `config_path`'s.
+    pub fn read(args: &[String]) -> Self {
+        Self::read_in(args, config_path())
+    }
+
+    /// The command line `args`, with the main Desk's settings at `main`
+    /// (`AHJO_DESK_CONFIG` moves a profile's with them). A word it does not
+    /// read, such as a mistyped `--profile`, or a profile that names none,
+    /// opens a window that keeps nothing and says so.
+    pub fn read_in(args: &[String], main: Option<PathBuf>) -> Self {
+        let read = || -> Result<(Profile, Vec<Place>), Error> {
+            let mut profile = None;
+            let mut given = vec![];
+            let mut words = args.iter();
+            while let Some(word) = words.next() {
+                let value = |w: Option<&String>| {
+                    w.filter(|v| !v.starts_with("--")).cloned().ok_or_else(|| {
+                        Error::new("argument_unread", format!("{word} needs a value"))
+                    })
+                };
+                match word.as_str() {
+                    "--desk" => given.push(Place::parse(&value(words.next())?)),
+                    "--profile" if profile.is_none() => {
+                        profile = Some(Profile::named(&value(words.next())?)?)
+                    }
+                    _ => {
+                        return Err(Error::new(
+                            "argument_unread",
+                            format!(
+                                "{word:?} is not read: the Desk takes --profile <name> once and \
+                                 --desk [Name=]<url>. Nothing is kept until it starts with those"
+                            ),
+                        ));
+                    }
+                }
+            }
+            Ok((profile.unwrap_or(Profile::Main), given))
+        };
+        match read() {
+            Ok((profile, given)) => Launch {
+                settings: main.map(|m| profile.settings(&m)),
+                profile,
+                given,
+                refused: None,
+            },
+            Err(e) => Launch {
+                profile: Profile::Main,
+                settings: None,
+                given: vec![],
+                refused: Some(e),
+            },
+        }
+    }
+}
+
 /// What the Desk starts from: its settings as `desk.json` keeps them (a
 /// file that does not read is set aside, and said), and the desks it
 /// opens on.
@@ -260,29 +427,32 @@ pub struct Loaded {
     pub notice: Option<Error>,
 }
 
-/// The settings in `desk.json`, and the desks named by `--desk`
-/// (repeated), else `AHJO_DESK_DESKS` (comma separated), else the file's.
-pub fn load(args: &[String]) -> Loaded {
-    let (config, notice) = SettingsFile::<Config>::load(config_path());
-    let given: Vec<Place> = args
-        .windows(2)
-        .filter(|w| w[0] == "--desk")
-        .map(|w| Place::parse(&w[1]))
-        .collect();
-    let places = if !given.is_empty() {
-        given
-    } else if let Ok(list) = std::env::var("AHJO_DESK_DESKS") {
-        list.split(',')
+/// The settings `launch` names, and its desks (`load_in`).
+pub fn load(launch: &Launch) -> Loaded {
+    load_in(launch, std::env::var("AHJO_DESK_DESKS").ok())
+}
+
+/// The settings `launch` names, and the desks it opens on: those `--desk`
+/// names, else for a profile its file's, else `desks` (`AHJO_DESK_DESKS`,
+/// comma separated), else the file's. A profile does not take
+/// `AHJO_DESK_DESKS`, which is the same for every window of the session,
+/// so it opens on its own desks alone; nor does a refused launch, which
+/// opens on none.
+pub fn load_in(launch: &Launch, desks: Option<String>) -> Loaded {
+    let (config, notice) = SettingsFile::<Config>::load(launch.settings.clone());
+    let places = match (desks, &launch.profile) {
+        _ if !launch.given.is_empty() => launch.given.clone(),
+        (Some(list), Profile::Main) if launch.refused.is_none() => list
+            .split(',')
             .filter(|s| !s.trim().is_empty())
             .map(Place::parse)
-            .collect()
-    } else {
-        config.desks.clone()
+            .collect(),
+        _ => config.desks.clone(),
     };
     Loaded {
         config,
         places,
-        notice,
+        notice: launch.refused.clone().or(notice),
     }
 }
 
@@ -1199,6 +1369,149 @@ mod size_tests {
         assert!(matches!(read(serve(garbled)), Err(Unread::Wrong(_))));
         let fine = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n[]";
         assert_eq!(read(serve(fine)).unwrap().len(), 0);
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    /// The Desk started with `words`, its main settings at `main`.
+    fn open(words: &[&str], main: &std::path::Path, desks: Option<String>) -> (Profile, Loaded) {
+        let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+        let launch = Launch::read_in(&words, Some(main.to_path_buf()));
+        let loaded = load_in(&launch, desks);
+        (launch.profile, loaded)
+    }
+
+    /// The main Desk's settings in a folder of the test's own.
+    fn main_in(name: &str, desks: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("desk-profile-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = dir.join("desk.json");
+        std::fs::write(&main, format!(r#"{{"desks":[{desks}]}}"#)).unwrap();
+        main
+    }
+
+    fn urls(places: &[Place]) -> Vec<&str> {
+        places.iter().map(|p| p.url.as_str()).collect()
+    }
+
+    #[test]
+    fn without_a_profile_the_desk_is_the_main_one_in_its_own_files() {
+        let main = main_in("main", r#"{"url":"http://h:1"}"#);
+        let (profile, loaded) = open(&[], &main, None);
+        assert_eq!(profile, Profile::Main);
+        let path = loaded.config.path().unwrap();
+        assert_eq!(path, main);
+        assert_eq!(drafts_path(path), main.with_file_name("desk-drafts.json"));
+        assert_eq!(size_path(path), main.with_file_name("desk-size.json"));
+        assert_eq!(profile.title(&loaded.config), "Ahjo Desk");
+        assert_eq!(profile.app_id(), "ahjo-desk");
+        assert_eq!(profile.app_identity(), "io.ahjo.desk");
+        assert_eq!(urls(&loaded.places), ["http://h:1"]);
+        assert!(loaded.notice.is_none());
+    }
+
+    #[test]
+    fn a_profile_keeps_its_settings_drafts_and_size_apart_and_names_its_window() {
+        let main = main_in("named", r#"{"url":"http://h:1"}"#);
+        let side = main.with_file_name("desk-profiles").join("side");
+        std::fs::create_dir_all(&side).unwrap();
+        std::fs::write(
+            side.join("desk.json"),
+            r#"{"desks":[{"url":"http://h:2"}],"title":"Side desk","icon":"side.ico"}"#,
+        )
+        .unwrap();
+        let (profile, loaded) = open(&["--profile", "side"], &main, None);
+        assert_eq!(profile, Profile::Named("side".into()));
+        let path = loaded.config.path().unwrap().to_path_buf();
+        assert_eq!(path, side.join("desk.json"));
+        assert_eq!(urls(&loaded.places), ["http://h:2"], "only its own desk");
+        assert_eq!(profile.title(&loaded.config), "Side desk");
+        assert_eq!(profile.app_id(), "ahjo-desk-side");
+        assert_eq!(profile.app_identity(), "io.ahjo.desk.side");
+        assert_eq!(
+            icon_path(&loaded.config, &path),
+            Some(side.join("side.ico"))
+        );
+
+        // Its drafts and size are written in its folder; the main Desk's
+        // files beside desk.json are never touched.
+        write_drafts(&drafts_path(&path), "{}").unwrap();
+        write_size(&size_path(&path), 120).unwrap();
+        assert!(side.join("desk-drafts.json").exists() && side.join("desk-size.json").exists());
+        assert!(!main.with_file_name("desk-drafts.json").exists());
+        assert!(!main.with_file_name("desk-size.json").exists());
+
+        // Two profiles never share a file.
+        let (other, loaded) = open(&["--profile", "other"], &main, None);
+        let other_path = loaded.config.path().unwrap();
+        assert_ne!(drafts_path(other_path), drafts_path(&path));
+        assert_ne!(size_path(other_path), size_path(&path));
+        assert_eq!(other.title(&loaded.config), "Ahjo Desk · other");
+        assert!(
+            loaded.places.is_empty(),
+            "a profile never written has no desks"
+        );
+    }
+
+    #[test]
+    fn the_desks_come_from_desk_then_a_profile_s_file_then_the_environment() {
+        let main = main_in("order", r#"{"url":"http://h:1"}"#);
+        let side = main.with_file_name("desk-profiles").join("side");
+        std::fs::create_dir_all(&side).unwrap();
+        std::fs::write(
+            side.join("desk.json"),
+            r#"{"desks":[{"url":"http://h:2"}]}"#,
+        )
+        .unwrap();
+        let env = || Some("http://e:1,http://e:2".to_string());
+        let main_desks = |a: &[&str], env: Option<String>| open(a, &main, env).1.places;
+        // The main Desk: --desk, else the environment, else desk.json.
+        assert_eq!(
+            urls(&main_desks(&["--desk", "http://a:1"], env())),
+            ["http://a:1"]
+        );
+        assert_eq!(urls(&main_desks(&[], env())), ["http://e:1", "http://e:2"]);
+        assert_eq!(urls(&main_desks(&[], None)), ["http://h:1"]);
+        // A profile: --desk, else its own file; never the environment's.
+        let given = ["--desk", "http://a:1", "--profile", "side"];
+        assert_eq!(urls(&main_desks(&given, env())), ["http://a:1"]);
+        assert_eq!(
+            urls(&main_desks(&["--profile", "side"], env())),
+            ["http://h:2"]
+        );
+    }
+
+    #[test]
+    fn a_profile_that_names_none_keeps_nothing_and_says_so() {
+        let main = main_in("refused", r#"{"url":"http://h:1"}"#);
+        let bad: [&[&str]; 8] = [
+            &["--desk", "--profle", "side"],
+            &["--profile"],
+            &["--profile", "Side"],
+            &["--profile", "../x"],
+            &["--profile", "nul"],
+            &["--profle", "side"],
+            &["--profile", "a", "--profile", "b"],
+            &["side"],
+        ];
+        for bad in bad {
+            let (profile, loaded) = open(bad, &main, Some("http://e:1".into()));
+            assert_eq!(profile, Profile::Main, "{bad:?}");
+            assert!(loaded.config.path().is_none(), "{bad:?} keeps nothing");
+            assert!(
+                loaded.places.is_empty(),
+                "{bad:?} shows no desk of the main Desk's"
+            );
+            let notice = loaded.notice.expect("it says why");
+            assert!(
+                ["profile_unnamed", "argument_unread"].contains(&notice.code.as_str()),
+                "{notice:?}"
+            );
+        }
     }
 }
 
