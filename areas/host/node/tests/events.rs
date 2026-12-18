@@ -794,7 +794,7 @@ async fn without_the_private_list_every_unit_is_told_as_private() {
         .expect("the boot check's finding");
     assert_eq!(
         found.detail,
-        "The boot check found: file wsl.conf: differs from wsl[private]"
+        "The boot check found: file wsl.conf: differs from [private]"
     );
 }
 

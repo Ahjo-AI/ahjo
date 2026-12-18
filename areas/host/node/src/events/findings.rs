@@ -11,7 +11,7 @@ use ahjo_host_contract::{
     software::Probed,
 };
 
-use super::{Read, Window, one_line, stable_hash};
+use super::{Read, Window, one_line};
 use crate::software::Software;
 
 /// The two sources' events.
@@ -46,17 +46,19 @@ fn finding(
 
 async fn boot_check(software: &Software, window: Window) -> Read {
     let source = MachineEventSource::BootCheck;
-    let report = match software.boot_check().await {
+    let (report, keys) = software.boot_check().await;
+    let report = match report {
         Probed::Read(report) => report,
         Probed::NotRead(why) => return Read::not_read(source, why),
     };
     let at = report.checked_at;
     let events = report
         .said()
-        .map(|(says, line)| {
+        .zip(keys)
+        .map(|((says, line), key)| {
             finding(
                 source,
-                format!("boot-check:{at}:{:016x}", stable_hash(line)),
+                format!("boot-check:{at}:{key:016x}"),
                 at,
                 says,
                 format!("The boot check found: {line}"),

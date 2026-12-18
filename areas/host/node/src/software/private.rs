@@ -7,6 +7,11 @@
 //! A list that is missing or does not read fails closed: every path is
 //! taken as private, so nothing is probed and every path in a program's
 //! words or the boot check's is said as `[private]`.
+//!
+//! In words, a root is found as written, as its real path when it is a
+//! link, and, under the home, as `~/…` and `~user/…`. A path elsewhere
+//! that links into a root is named as written: words are never resolved
+//! on disk.
 
 use std::{
     collections::VecDeque,
@@ -18,6 +23,9 @@ use std::{
 #[derive(Clone, Debug)]
 pub(crate) struct Private {
     roots: Vec<PathBuf>,
+    /// Each root as words may write it: as it is, and `~/…` and `~user/…`
+    /// for one under the home.
+    written: Vec<String>,
     /// Why the list did not read: then every path is private.
     unread: Option<String>,
 }
@@ -33,6 +41,9 @@ pub(crate) enum Unreal {
 
 /// What a private path is replaced with in a program's words.
 const SAID: &str = "[private]";
+/// What ends a path in words: a quote or the line's end. A space does
+/// not, as a folder's name may hold one.
+const QUOTES: &str = "'\"`";
 /// The most links followed in one path, as Linux allows.
 const LINKS: usize = 40;
 
@@ -52,21 +63,68 @@ impl Private {
                     }
                     roots.push(root);
                 }
-                Private {
-                    roots,
-                    unread: None,
-                }
+                Private::of(roots, home)
             }
-            Err(why) => Private {
+            // Only whether the list is there: what it holds, or a root it
+            // names that does not read, is not repeated.
+            Err(_) => Private {
                 roots: vec![],
-                unread: Some(why),
+                written: vec![],
+                unread: Some(match list.exists() {
+                    true => format!("{} does not read as a list of roots", list.display()),
+                    false => format!("{} is missing", list.display()),
+                }),
             },
         }
     }
 
-    /// Why the list did not read, when it did not.
+    /// No root: words left as they are, for a caller that hides what
+    /// needs hiding itself.
+    pub(crate) fn none() -> Private {
+        Private::of(vec![], None)
+    }
+
+    /// Just `roots`, for a test.
+    #[cfg(test)]
+    pub(crate) fn of_roots(roots: Vec<PathBuf>) -> Private {
+        Private::of(roots, None)
+    }
+
+    /// `roots`, each also as words write it under `home`.
+    fn of(roots: Vec<PathBuf>, home: Option<&Path>) -> Private {
+        let mut written = vec![];
+        let user = home.and_then(Path::file_name).and_then(|u| u.to_str());
+        for root in &roots {
+            let Some(text) = root.to_str() else { continue };
+            written.push(text.to_owned());
+            let Some(rest) = home
+                .and_then(|h| root.strip_prefix(h).ok())
+                .and_then(Path::to_str)
+            else {
+                continue;
+            };
+            written.push(format!("~/{rest}"));
+            if let Some(user) = user {
+                written.push(format!("~{user}/{rest}"));
+            }
+        }
+        Private {
+            roots,
+            written,
+            unread: None,
+        }
+    }
+
+    /// Why the list did not read, when it did not: its path, never what
+    /// it holds.
     pub(crate) fn unread(&self) -> Option<&str> {
         self.unread.as_deref()
+    }
+
+    /// The roots, to tell a reading taken under other ones; none while
+    /// the list is unread.
+    pub(crate) fn roots(&self) -> Option<&[PathBuf]> {
+        self.unread.is_none().then_some(self.roots.as_slice())
     }
 
     /// Whether `path`, as written, is in a private folder: every path is
@@ -115,32 +173,45 @@ impl Private {
         Ok(real)
     }
 
-    /// `text` with every path in a private folder replaced by `[private]`;
-    /// while the list is unread, everything from a `/` or `~/` to the end
-    /// of its word, so no path is left whole.
+    /// `text` with every path in a private folder replaced by `[private]`,
+    /// from where the root starts to the next quote or the line's end (a
+    /// quoted path to its closing quote). While the list is unread every
+    /// path is private: from the start of each word holding a `/` (so a
+    /// relative path's first folder and `~user` go too).
     pub(crate) fn scrub(&self, text: &str) -> String {
-        let mut text = text.to_owned();
-        let starts: Vec<String> = match self.unread {
-            // `~/` first, so its `/` is not left to say `~[private]`.
-            Some(_) => vec!["~/".into(), "/".into()],
-            None => self
-                .roots
-                .iter()
-                .filter_map(|r| r.to_str().map(str::to_owned))
-                .collect(),
-        };
-        for start in &starts {
-            let mut from = 0;
-            while let Some(found) = text[from..].find(start.as_str()) {
-                let at = from + found;
-                let end = text[at..]
-                    .find(|c: char| c.is_whitespace() || "'\"`:,;()[]<>".contains(c))
-                    .map_or(text.len(), |len| at + len);
-                text.replace_range(at..end, SAID);
-                from = at + SAID.len();
-            }
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(start) = self.next_path(rest) {
+            let opener = rest[..start]
+                .chars()
+                .next_back()
+                .filter(|c| QUOTES.contains(*c));
+            let end = rest[start..]
+                .find(|c: char| c == '\n' || opener.map_or(QUOTES.contains(c), |q| c == q))
+                .map_or(rest.len(), |len| start + len);
+            out.push_str(&rest[..start]);
+            out.push_str(SAID);
+            rest = &rest[end..];
         }
-        text
+        out.push_str(rest);
+        out
+    }
+
+    /// Where the first private path in `text` starts.
+    fn next_path(&self, text: &str) -> Option<usize> {
+        if self.unread.is_some() {
+            let slash = text.find('/')?;
+            let word = text[..slash]
+                .char_indices()
+                .rev()
+                .find(|(_, c)| c.is_whitespace() || QUOTES.contains(*c))
+                .map_or(0, |(at, c)| at + c.len_utf8());
+            return Some(word);
+        }
+        self.written
+            .iter()
+            .filter_map(|w| text.find(w.as_str()))
+            .min()
     }
 }
 
@@ -162,10 +233,10 @@ mod tests {
     use super::*;
 
     fn private_in(dir: &Path) -> Private {
-        Private {
-            roots: vec![dir.join("tavern"), PathBuf::from("/retreat")],
-            unread: None,
-        }
+        Private::of(
+            vec![dir.join("tavern"), PathBuf::from("/retreat")],
+            Some(dir),
+        )
     }
 
     #[test]
@@ -184,14 +255,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A private path goes whole: to its closing quote when quoted, else
+    /// to the next quote or the line's end, as a folder's name may hold a
+    /// space; written from the home, too.
     #[test]
     fn private_paths_are_scrubbed_from_what_programs_say() {
         let private = private_in(Path::new("/home/u"));
         assert_eq!(
-            private.scrub("cannot open /home/u/tavern/.secrets/key: denied, and '/retreat/x'"),
-            "cannot open [private]: denied, and '[private]'"
+            private
+                .scrub("cannot open '/retreat/My Plans/x': denied\nand /home/u/tavern/a b c\nok"),
+            "cannot open '[private]': denied\nand [private]\nok"
         );
-        assert_eq!(private.scrub("nothing here"), "nothing here");
+        assert_eq!(
+            private.scrub("in ~/tavern/notes and \"~u/tavern/x y\" here"),
+            "in [private]\"[private]\" here"
+        );
+        assert_eq!(
+            private.scrub("nothing here, /srv/x"),
+            "nothing here, /srv/x"
+        );
     }
 }
 
@@ -213,11 +295,8 @@ mod list_tests {
             !private.holds(Path::new("/retreat/x")),
             "only what the list names"
         );
-        let said = format!("cannot read {}/planted/key, nor /usr/bin/x", dir.display());
-        assert_eq!(
-            private.scrub(&said),
-            "cannot read [private], nor /usr/bin/x"
-        );
+        let said = format!("'{}/planted/key' and /usr/bin/x", dir.display());
+        assert_eq!(private.scrub(&said), "'[private]' and /usr/bin/x");
     }
 
     /// A list that does not read hides every path and probes nothing.
@@ -225,12 +304,36 @@ mod list_tests {
     fn an_unread_list_makes_every_path_private() {
         let dir = ahjo_testkit::fresh_dir("software-private-unread");
         let private = Private::read(&dir.join("missing.json"), Some(&dir));
-        assert!(private.unread().is_some_and(|why| why.contains("missing")));
+        assert!(
+            private
+                .unread()
+                .is_some_and(|why| why.ends_with("missing.json is missing"))
+        );
         assert!(private.holds(Path::new("/usr/bin")));
         assert_eq!(private.real(Path::new("/usr/bin")), Err(Unreal::Private));
         assert_eq!(
-            private.scrub("file skills (link): /home/u/a differs from ~/b"),
-            "file skills (link): [private] differs from [private]"
+            private.scrub("file wsl.conf: differs from wsl/wsl.conf\n~u/x and 'a/b' ok"),
+            "file wsl.conf: differs from [private]\n[private]'[private]' ok"
+        );
+    }
+}
+
+#[cfg(test)]
+mod why_tests {
+    use super::*;
+
+    /// A list that is there and does not read is not quoted.
+    #[test]
+    fn a_broken_list_is_not_quoted() {
+        let dir = ahjo_testkit::fresh_dir("software-private-broken");
+        let list = dir.join("list.json");
+        std::fs::write(&list, r#"{"roots": [{"path": "~/secret-name"}]}"#).unwrap();
+        let private = Private::read(&list, None);
+        let why = private.unread().expect("no home for ~");
+        assert!(!why.contains("secret-name"), "{why}");
+        assert!(
+            why.ends_with("list.json does not read as a list of roots"),
+            "{why}"
         );
     }
 }

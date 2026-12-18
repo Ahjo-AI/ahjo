@@ -77,7 +77,8 @@ pub struct Software {
     /// and the home a `~/` in it is under, read afresh for each reading.
     private_list: PathBuf,
     home: Option<PathBuf>,
-    kept: Arc<kept::Kept<SoftwareShown>>,
+    /// The reading, kept under the private roots it was taken with.
+    kept: Arc<kept::Kept<Vec<PathBuf>, SoftwareShown>>,
 }
 
 impl Software {
@@ -105,9 +106,14 @@ impl Software {
     pub async fn show(&self, fresh: bool) -> Result<SoftwareShown, Error> {
         let (boot_check, node) = (self.boot_check.clone(), self.node.clone());
         let private = self.private();
+        // While the list is unread nothing kept is answered, and what is
+        // read now (nothing run, every path hidden) is not kept.
+        let Some(roots) = private.roots().map(<[PathBuf]>::to_vec) else {
+            return Ok(read(boot_check, node, private).await);
+        };
         let got = self
             .kept
-            .get(fresh, Instant::now(), move || {
+            .get(fresh, Instant::now(), &roots, move || {
                 read(boot_check, node, private)
             })
             .await
@@ -122,14 +128,18 @@ impl Software {
 }
 
 impl Software {
-    /// The reading kept on the node, if one was taken: never takes one.
+    /// The reading kept on the node, if one was taken under the private
+    /// roots the list names now: never takes one, and gives none while the
+    /// list is unread.
     pub(crate) fn kept(&self) -> Option<SoftwareShown> {
-        self.kept.peek().map(|(_, reading)| reading)
+        let roots = self.private().roots()?.to_vec();
+        self.kept.peek(&roots).map(|(_, reading)| reading)
     }
 
     /// The boot check's last report, read now, private paths said as
-    /// `[private]`.
-    pub(crate) async fn boot_check(&self) -> Probed<BootCheck> {
+    /// `[private]`, and a key for each finding that stays the same however
+    /// the list of private workspaces changes.
+    pub(crate) async fn boot_check(&self) -> (Probed<BootCheck>, Vec<u64>) {
         boot::read(self.boot_check.clone(), &self.private()).await
     }
 }
@@ -147,7 +157,7 @@ async fn read(boot_check_at: PathBuf, node: String, private: Private) -> Softwar
                 packages::npm_behind(&env)
             )
         },
-        boot::read(boot_check_at, &private),
+        async { boot::read(boot_check_at, &private).await.0 },
     );
     let (tools, shadowed, not_compared) = path::judge(&copies, &env).await;
     SoftwareShown {

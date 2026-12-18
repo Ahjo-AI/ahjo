@@ -70,7 +70,10 @@ pub(crate) async fn login(private: &Private) -> SoftwarePath {
         }
     }
     let what = format!("the login shell {}", shell.display());
-    let said = match output(c, &what, LOGIN, private).await {
+    // The PATH is read whole, as a private folder in it would hide the
+    // rest of its line; its private folders are left out below, and a
+    // failure's words are hidden here.
+    let said = match output(c, &what, LOGIN, &Private::none()).await {
         Ok(ran) => ran
             .stdout
             .split(MARK)
@@ -88,7 +91,10 @@ pub(crate) async fn login(private: &Private) -> SoftwarePath {
         Err(reason) => SoftwarePath {
             dirs: dirs(&std::env::var("PATH").unwrap_or_default(), private),
             is_login: false,
-            not_read: Some(format!("{reason}; the node's own PATH is used")),
+            not_read: Some(format!(
+                "{}; the node's own PATH is used",
+                private.scrub(&reason)
+            )),
         },
     }
 }

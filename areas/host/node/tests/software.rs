@@ -287,7 +287,7 @@ async fn software_reads_the_login_path_and_finds_an_older_copy_shadowing_a_newer
                 "file freehand skills (link): /srv/a/skills differs from /srv/b/skills"
             ),
             ("backup.service failed", "unit backup.service: failed"),
-            ("A private one is missing", "file [private]: missing"),
+            ("A private one is missing", "file [private]"),
         ]
     );
 
@@ -424,13 +424,61 @@ async fn without_the_private_list_nothing_runs_and_no_path_shows() {
     );
     let boot = shown.boot_check.read().expect("the report was read");
     assert_eq!(boot.says, ["Freehand skills link differs"]);
-    assert_eq!(
-        boot.findings[0],
-        "file freehand skills (link): [private] differs from [private]"
-    );
+    assert_eq!(boot.findings[0], "file freehand skills (link): [private]");
     assert!(
         !calls.exists(),
         "nothing ran: {:?}",
         std::fs::read_to_string(&calls)
+    );
+}
+
+/// A reading is kept under the private roots it was taken with: a root
+/// added to the list after it hides its paths on the next answer, fresh or
+/// not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_added_after_a_reading_hides_its_paths_next_time() {
+    let dir = ahjo_testkit::fresh_dir("ahjo-software-list-changes");
+    let shell = dir.join("broken-shell");
+    write_script(&shell, "#!/bin/sh\nexit 2\n");
+    let empty = dir.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    // SAFETY: as above.
+    unsafe {
+        std::env::set_var("SHELL", &shell);
+        std::env::set_var("PATH", &empty);
+    }
+    let later = dir.join("later");
+    let report = dir.join("boot-check.txt");
+    std::fs::write(
+        &report,
+        format!("file notes: {}/notes.md is missing\n", later.display()),
+    )
+    .unwrap();
+    let list = dir.join("private-workspaces.json");
+    std::fs::write(&list, json!({"roots": []}).to_string()).unwrap();
+    let node = Node::start(
+        &[ahjo_host::LISTING],
+        &format!(
+            "[host]\nboot_check = {:?}\nprivate_workspaces = {:?}\n",
+            report.display().to_string(),
+            list.display().to_string()
+        ),
+    )
+    .await
+    .unwrap();
+    let first = node.call("software_show", json!({})).await.unwrap();
+    assert!(first.to_string().contains("later/notes.md"), "{first}");
+
+    std::fs::write(
+        &list,
+        json!({"roots": [{"path": later.display().to_string()}]}).to_string(),
+    )
+    .unwrap();
+    let next = node.call("software_show", json!({})).await.unwrap();
+    assert!(!next.to_string().contains("later"), "{next}");
+    let shown: SoftwareShown = serde_json::from_value(next).unwrap();
+    assert_eq!(
+        shown.boot_check.read().map(|b| b.findings.clone()),
+        Some(vec!["file notes: [private]".to_owned()])
     );
 }

@@ -248,14 +248,6 @@ fn one_line(text: &str, most: usize) -> String {
     }
 }
 
-/// A hash that stays the same across builds (FNV-1a), for an id made from
-/// a line of text.
-fn stable_hash(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
 /// A span of time in words: `3 days 4 hours`, `2 hours 5 minutes`.
 fn span(ms: u64) -> String {
     let minutes = ms / 60_000;
@@ -273,10 +265,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_line_is_cut_where_it_is_long_and_an_id_hash_is_fixed() {
+    fn a_line_is_cut_where_it_is_long() {
         assert_eq!(one_line("short\nmore", 10), "short");
         assert_eq!(one_line("abcdefghijkl", 5), "abcde…");
-        assert_eq!(stable_hash("a"), 0xaf63_dc4c_8601_ec8c);
         assert_eq!(span(3 * 86_400_000 + 4 * 3_600_000), "3 days 4 hours");
         assert_eq!(span(3_600_000 + 60_000), "1 hour 1 minute");
         assert_eq!(span(120_000), "2 minutes");

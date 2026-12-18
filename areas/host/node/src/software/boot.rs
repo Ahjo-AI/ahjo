@@ -14,8 +14,10 @@ use super::private::Private;
 /// What a boot check writes when it found nothing.
 const CLEAN: &str = "startup matches boot.toml";
 
-/// The report at `file`, private paths said as `[private]`.
-pub(super) async fn read(file: PathBuf, private: &Private) -> Probed<BootCheck> {
+/// The report at `file`, private paths said as `[private]`, and a key for
+/// each finding, hashed from its line as written: the same however the
+/// list of private workspaces changes, and nothing readable.
+pub(super) async fn read(file: PathBuf, private: &Private) -> (Probed<BootCheck>, Vec<u64>) {
     let read = async {
         let text = tokio::fs::read_to_string(&file).await?;
         let changed = tokio::fs::metadata(&file).await?.modified()?;
@@ -23,20 +25,30 @@ pub(super) async fn read(file: PathBuf, private: &Private) -> Probed<BootCheck> 
     };
     match read.await {
         Ok((text, changed)) => {
-            let findings = findings(&private.scrub(&text));
-            Probed::Read(BootCheck {
+            let written = findings(&text);
+            let keys = written.iter().map(|line| key(line)).collect();
+            let check = BootCheck {
                 checked_at: changed
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as u64),
-                says: findings.iter().map(|line| says(line)).collect(),
-                findings,
-            })
+                findings: written.iter().map(|line| private.scrub(line)).collect(),
+                says: written.iter().map(|line| says(line, private)).collect(),
+            };
+            (Probed::Read(check), keys)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Probed::NotRead(format!("no boot check report at {}", file.display()))
-        }
-        Err(e) => Probed::NotRead(format!("{}: {e}", file.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+            Probed::NotRead(format!("no boot check report at {}", file.display())),
+            vec![],
+        ),
+        Err(e) => (Probed::NotRead(format!("{}: {e}", file.display())), vec![]),
     }
+}
+
+/// A hash that stays the same across builds (FNV-1a).
+fn key(line: &str) -> u64 {
+    line.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// The report's findings, one a line, without the line a clean check
@@ -59,12 +71,17 @@ fn findings(report: &str) -> Vec<String> {
     out
 }
 
-/// A finding's line in a few words: its thing's name, then what is wrong
-/// with it, with no path in either.
-fn says(line: &str) -> String {
+/// A finding's line, as written, in a few words: its thing's name, then
+/// what is wrong with it, with no path in either. Only fixed words are
+/// taken from the line as written; any other words come from it with its
+/// private paths hidden, as a private path runs to the line's end there.
+fn says(line: &str, private: &Private) -> String {
     let (what, wrong) = line.split_once(": ").unwrap_or(("", line));
-    let name = name(what);
-    let wrong = problem(wrong);
+    let name = match private.scrub(what) {
+        hidden if hidden != what => "a private one".to_owned(),
+        _ => name(what),
+    };
+    let wrong = problem(wrong, &private.scrub(wrong));
     let said = match name.is_empty() {
         true => wrong,
         false => format!("{name} {wrong}"),
@@ -89,11 +106,13 @@ fn name(what: &str) -> String {
 }
 
 /// What is wrong, in the few words `host check` has for each of its
-/// findings; another finding's words up to its first detail, its paths
+/// findings, told from the words as `written`; another finding's words up
+/// to its first detail, from them with private paths `hidden`, its paths
 /// left out.
-fn problem(wrong: &str) -> String {
-    let wrong = wrong.lines().next().unwrap_or_default().trim();
-    let after = |lead: &str| wrong.strip_prefix(lead).map(str::trim);
+fn problem(written: &str, hidden: &str) -> String {
+    let wrong = written.lines().next().unwrap_or_default().trim();
+    let hidden = hidden.lines().next().unwrap_or_default().trim();
+    let after = |lead: &str| hidden.strip_prefix(lead).map(str::trim);
     if let Some(state) = after("should be running after boot, is")
         .or_else(|| after("should be running, is"))
         .or_else(|| after("should start at boot, is"))
@@ -141,7 +160,7 @@ fn problem(wrong: &str) -> String {
     }
     // A disk's `40 GB free (warn below 50 GB)`, and any other finding,
     // up to its first detail.
-    let head = wrong.strip_prefix("URGENT: ").unwrap_or(wrong);
+    let head = hidden.strip_prefix("URGENT: ").unwrap_or(hidden);
     let head = head.split(['(', ';', ',']).next().unwrap_or_default();
     match words_without_paths(head) {
         none if none.is_empty() => "needs a look".to_owned(),
@@ -149,10 +168,11 @@ fn problem(wrong: &str) -> String {
     }
 }
 
-/// `text`'s words, without those that are or hold a path.
+/// `text`'s words, without those that are or hold a path, Unix or
+/// Windows (`C:\x`).
 fn words_without_paths(text: &str) -> String {
     text.split_whitespace()
-        .filter(|w| !w.contains('/') && !w.contains("[private]"))
+        .filter(|w| !w.contains(['/', '\\']) && !w.contains("[private]"))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -173,6 +193,26 @@ fn capitalised(said: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A finding's key is its line's as written: the same whether a
+    /// root hides its path or not.
+    #[tokio::test]
+    async fn a_key_stays_as_the_list_changes() {
+        let dir = ahjo_testkit::fresh_dir("software-boot-keys");
+        let file = dir.join("boot-check.txt");
+        std::fs::write(&file, "file notes: /retreat/notes.md is missing\n").unwrap();
+        let (open, open_keys) = read(file.clone(), &Private::none()).await;
+        let hidden = Private::of_roots(vec![std::path::PathBuf::from("/retreat")]);
+        let (closed, closed_keys) = read(file, &hidden).await;
+        assert_ne!(open, closed);
+        assert_eq!(open_keys, closed_keys);
+        assert_eq!(open_keys, [key("file notes: /retreat/notes.md is missing")]);
+    }
+
+    #[test]
+    fn a_key_is_fixed_across_builds() {
+        assert_eq!(key("a"), 0xaf63_dc4c_8601_ec8c);
+    }
 
     #[test]
     fn a_clean_boot_check_has_no_findings() {
@@ -246,14 +286,29 @@ mod tests {
                 "Disk root 40 GB free",
             ),
             ("check itself: crashed:", "Check itself crashed"),
-            ("file [private]: is missing", "A private one is missing"),
+            ("file /retreat/x: is missing", "A private one is missing"),
             ("unit gone.service: not linked", "gone.service not linked"),
             ("something odd at /srv/x", "Something odd at"),
             ("/srv/x", "Needs a look"),
+            (
+                r"file wslconfig: C:\Users\u\.wslconfig differs from wsl\.wslconfig",
+                "Wslconfig differs",
+            ),
+            (r"probe win: failed at C:\Tools\x.exe", "Probe win failed"),
+            (r"odd at C:\Program Files\x.exe", "Odd at"),
         ];
+        let private = Private::of_roots(vec![std::path::PathBuf::from("/retreat")]);
         for (line, said) in cases {
-            assert_eq!(says(line), said, "{line}");
-            assert!(!says(line).contains('/'), "{line}");
+            assert_eq!(says(line, &private), said, "{line}");
+            assert!(!says(line, &private).contains(['/', '\\']), "{line}");
         }
+        // A private path's words, spaces and all, are never said; what is
+        // wrong still is.
+        let line = "file plans: /retreat/My Plans/x differs from /srv/x";
+        assert_eq!(says(line, &private), "Plans differs");
+        let line = "file /retreat/Secret Name: is missing";
+        assert_eq!(says(line, &private), "A private one is missing");
+        let line = "file plans: odd at /retreat/Secret Name now";
+        assert_eq!(says(line, &private), "Plans odd at");
     }
 }
