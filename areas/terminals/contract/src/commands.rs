@@ -9,7 +9,11 @@ use serde::{Deserialize, Serialize};
 /// List the sessions on this node with their harness, state, panes and activity.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SessionList {}
+pub struct SessionList {
+    /// Only the sessions of this project: its folder, or a fragment of its name as project search takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
 
 /// Read a pane's screen and input blocker. Use --lines or --all for scrollback.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -222,6 +226,12 @@ pub struct SessionSummary {
     pub state: SessionState,
     pub panes: Vec<PaneSummary>,
     pub report: Option<SessionReport>,
+    /// The folder it was started in; left out for a session in a private workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_folder: Option<String>,
+    /// The project holding that folder; left out in no project, in a private workspace, and until the node has found its projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<crate::SessionProject>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]

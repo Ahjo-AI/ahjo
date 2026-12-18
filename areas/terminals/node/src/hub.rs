@@ -19,7 +19,9 @@ use crate::agent_events::hooks::Hooks;
 use crate::agent_events::{Event, Events, Kind};
 use crate::launch::{self, Config, Launch};
 use crate::long_sends::LongSends;
+use crate::place::{Place, Places};
 use crate::private::PrivateWorkspaces;
+use crate::projects::Projects;
 use ahjo_term::backend::Backend;
 use ahjo_term::control::PaneId;
 use ahjo_term::engine::{Delivering, Engine, PaneStream, PaneUpdate, Sent, SessionInfo, Thumbnail};
@@ -74,6 +76,9 @@ pub struct Hub {
     /// Which sessions are in a private workspace; a hub built without (a
     /// test's) has none.
     private: Option<PrivateWorkspaces>,
+    /// Which project each session belongs to; a hub built without (a
+    /// test's) knows none.
+    places: Option<Arc<Places>>,
 }
 
 /// How a mouse change went: on how many servers, and why not on the rest.
@@ -118,6 +123,7 @@ impl Hub {
             home: None,
             long_sends: None,
             private: None,
+            places: None,
         })
     }
 
@@ -145,10 +151,57 @@ impl Hub {
         self
     }
 
-    /// Whether a session in `folder` (`None` while not known) is in a
-    /// private workspace.
-    pub fn is_private(&self, folder: Option<&str>) -> bool {
-        self.private.as_ref().is_some_and(|p| p.holds(folder))
+    /// Sessions are listed with the project they belong to, and again when
+    /// that may have changed.
+    pub fn with_projects(mut self, projects: Arc<Projects>) -> Hub {
+        let mut found = projects.watch();
+        let generation = self.generation.clone();
+        self.forwarders.push(tokio::spawn(async move {
+            while found.changed().await.is_ok() {
+                generation.send_modify(|n| *n += 1);
+            }
+        }));
+        self.places = Some(Arc::new(Places::new(projects)));
+        self
+    }
+
+    /// Where a session stands. It is private when the folder it was started
+    /// in (as given, with links resolved, or in its worktree's main
+    /// checkout), its active pane's or its project's is in a private
+    /// workspace, or while any of them is not known yet and there are some.
+    pub fn place(&self, session: &SessionInfo) -> Place {
+        let launch_folder = launch_folder(session);
+        let facts = session.facts.as_ref();
+        let now = facts.map(|f| f.path.as_str()).filter(|f| !f.is_empty());
+        let found = match (&self.places, &launch_folder) {
+            (Some(places), Some(folder)) => places.of(&session.id, folder),
+            _ => Some((Vec::new(), None)),
+        };
+        let private = self.private.as_ref().is_some_and(|private| {
+            let below = |path: &std::path::Path| private.holds(Some(&path.to_string_lossy()));
+            private.holds(launch_folder.as_deref())
+                || private.holds(now)
+                || match &found {
+                    None => private.holds(None),
+                    Some((ways, project)) => {
+                        ways.iter().any(|way| below(way))
+                            || (project.as_ref()).is_some_and(|p| below(p.folder.as_ref()))
+                    }
+                }
+        });
+        Place {
+            private,
+            launch_folder,
+            project: found.and_then(|(_, project)| project),
+        }
+    }
+
+    /// Reads where `sessions` were started, so [`Self::place`] knows it.
+    pub async fn read_places(&self, sessions: &[SessionInfo]) {
+        if let Some(places) = &self.places {
+            let folders = sessions.iter().filter_map(launch_folder).collect();
+            places.read(folders).await;
+        }
     }
 
     pub fn home(&self) -> Option<&std::path::Path> {
@@ -635,6 +688,12 @@ impl Hub {
             server.engine.stop().await;
         }
     }
+}
+
+/// The folder a session was started in, once its server said.
+fn launch_folder(session: &SessionInfo) -> Option<String> {
+    let folder = &session.facts.as_ref()?.launch_folder;
+    (!folder.is_empty()).then(|| folder.clone())
 }
 
 impl Drop for Hub {

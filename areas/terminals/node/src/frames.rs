@@ -12,26 +12,30 @@ use ahjo_terminals_contract::{
 
 use crate::agent_events::{Event, Kind};
 use crate::launch::Config;
+use crate::place::Place;
 
 /// The sessions frame for client `me`: a session whose sizing seat a client
 /// holds says whether `me` holds it. A pane whose screen asks the user
 /// something has the question. A session on another Unix user's tmux
 /// server names the user. A session whose agent reported has its last
-/// report (`crate::agent_events`). A session in a private workspace, as
-/// `private` tells by its folder, says so (`crate::private`).
+/// report (`crate::agent_events`). `place` tells its project and whether it
+/// is in a private workspace ([`crate::hub::Hub::place`]).
 pub fn sessions(
     sessions: &[SessionInfo],
     events: &HashMap<String, Event>,
     me: u64,
-    private: impl Fn(Option<&str>) -> bool,
+    place: impl Fn(&SessionInfo) -> Place,
 ) -> Vec<u8> {
     let listed: Vec<Session> = sessions
         .iter()
         .map(|session| {
             let facts = session.facts.as_ref();
             let cwd = facts.filter(|f| !f.path.is_empty()).map(|f| f.path.clone());
+            let place = place(session);
             Session {
-                private: Some(private(cwd.as_deref())),
+                private: Some(place.private),
+                launch_folder: place.launch_folder,
+                project: place.project,
                 node: String::new(),
                 id: session.id.clone(),
                 name: session.name.clone(),
@@ -187,6 +191,7 @@ mod tests {
                         pinned: true,
                         mouse: false,
                         command: "claude".into(),
+                        launch_folder: "/srv/app".into(),
                         path: "/srv/my app".into(),
                     }),
                     activity: Activity {
@@ -217,13 +222,25 @@ mod tests {
                 },
             )]),
             1,
-            // Private where the folder is not known.
-            |folder| folder.is_none(),
+            |session| match &session.facts {
+                Some(facts) => Place {
+                    private: false,
+                    launch_folder: Some(facts.launch_folder.clone()),
+                    project: Some(ahjo_terminals_contract::SessionProject {
+                        folder: "/srv/app".into(),
+                        name: "App".into(),
+                    }),
+                },
+                None => Place {
+                    private: true,
+                    ..Place::default()
+                },
+            },
         );
         assert_eq!(frame[0], SESSIONS);
         assert_eq!(
             std::str::from_utf8(&frame[1..]).unwrap(),
-            r#"[{"id":"$0","name":"say \"hi\"\\\u000a","user":"alice","panes":[{"id":1,"cols":80,"rows":24},{"id":2,"cols":40,"rows":24,"waiting":"Do you want to proceed?"}],"windows":2,"foreign":1,"pinned":true,"mouse":false,"command":"claude","cwd":"/srv/my app","private":false,"active":false,"last":1500,"event":{"kind":"needs-input","at":9,"seen":false,"summary":"May I?"}},{"id":"$1","name":"empty","panes":[],"private":true,"active":false}]"#
+            r#"[{"id":"$0","name":"say \"hi\"\\\u000a","user":"alice","panes":[{"id":1,"cols":80,"rows":24},{"id":2,"cols":40,"rows":24,"waiting":"Do you want to proceed?"}],"windows":2,"foreign":1,"pinned":true,"mouse":false,"command":"claude","cwd":"/srv/my app","launch_folder":"/srv/app","project":{"folder":"/srv/app","name":"App"},"private":false,"active":false,"last":1500,"event":{"kind":"needs-input","at":9,"seen":false,"summary":"May I?"}},{"id":"$1","name":"empty","panes":[],"private":true,"active":false}]"#
         );
     }
 
@@ -240,8 +257,10 @@ mod tests {
             user: None,
         }];
         let json = |me| {
-            String::from_utf8(sessions(&held, &HashMap::new(), me, |_| false)[1..].to_vec())
-                .unwrap()
+            String::from_utf8(
+                sessions(&held, &HashMap::new(), me, |_| Place::default())[1..].to_vec(),
+            )
+            .unwrap()
         };
         assert_eq!(
             json(7),

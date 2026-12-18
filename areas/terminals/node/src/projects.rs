@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use ahjo_terminals_contract::commands::{ProjectStatus, ProjectSummary};
 use futures_util::StreamExt;
 use tokio::process::Command;
+use tokio::sync::watch;
 
 use crate::launcher::Launcher;
 
@@ -197,6 +198,7 @@ fn folder_name(path: &str) -> &str {
 
 struct Walked {
     roots: Vec<PathBuf>,
+    began: Instant,
     at: Instant,
     projects: Arc<Vec<ProjectSummary>>,
 }
@@ -213,6 +215,8 @@ pub struct Projects {
     walking: Mutex<bool>,
     /// Each store's register as last read, with its marker then.
     registers: Mutex<HashMap<String, (Vec<u8>, Register)>>,
+    /// Told when a walk ends, and when what a session's folder is changes.
+    found: watch::Sender<()>,
 }
 
 impl Projects {
@@ -224,6 +228,7 @@ impl Projects {
             last: Mutex::new(None),
             walking: Mutex::new(false),
             registers: Mutex::new(HashMap::new()),
+            found: watch::channel(()).0,
         }
     }
 
@@ -234,15 +239,40 @@ impl Projects {
         if let Some(w) = self.last.lock().unwrap().as_ref() {
             return w.projects.clone();
         }
-        if !std::mem::replace(&mut *self.walking.lock().unwrap(), true) {
-            let search = self.clone();
-            tokio::spawn(async move {
-                let roots = search.roots();
-                search.walk(roots).await;
-                *search.walking.lock().unwrap() = false;
-            });
-        }
+        self.walk_behind();
         Arc::default()
+    }
+
+    /// Changes when a walk ends and on [`Self::tell`].
+    pub fn watch(&self) -> watch::Receiver<()> {
+        self.found.subscribe()
+    }
+
+    /// Tells who watches that sessions may belong elsewhere now.
+    pub fn tell(&self) {
+        self.found.send_replace(());
+    }
+
+    /// Walks behind the caller unless a walk has begun since `then`. Asked
+    /// again when the running walk ends, as that tells who watches.
+    pub fn walked_since(self: &Arc<Self>, then: Instant) {
+        if (self.last.lock().unwrap().as_ref()).is_none_or(|w| w.began < then) {
+            self.walk_behind();
+        }
+    }
+
+    /// Walks behind the caller, unless such a walk is running.
+    fn walk_behind(self: &Arc<Self>) {
+        if std::mem::replace(&mut *self.walking.lock().unwrap(), true) {
+            return;
+        }
+        let search = self.clone();
+        tokio::spawn(async move {
+            let roots = search.roots();
+            search.walk(roots).await;
+            *search.walking.lock().unwrap() = false;
+            search.tell();
+        });
     }
 
     /// The folder `~` names for the node's own user.
@@ -269,12 +299,8 @@ impl Projects {
             }
         };
         if let Some(projects) = known {
-            if stale && !std::mem::replace(&mut *self.walking.lock().unwrap(), true) {
-                let search = self.clone();
-                tokio::spawn(async move {
-                    search.walk(roots).await;
-                    *search.walking.lock().unwrap() = false;
-                });
+            if stale {
+                self.walk_behind();
             }
             return projects;
         }
@@ -283,6 +309,7 @@ impl Projects {
 
     /// Walks `roots` and reads each store found, keeping the answer.
     async fn walk(self: &Arc<Self>, roots: Vec<PathBuf>) -> Arc<Vec<ProjectSummary>> {
+        let began = Instant::now();
         let paths = {
             let roots = roots.clone();
             tokio::task::spawn_blocking(move || find(&roots))
@@ -297,9 +324,11 @@ impl Projects {
         let projects = Arc::new(projects);
         *self.last.lock().unwrap() = Some(Walked {
             roots,
+            began,
             at: Instant::now(),
             projects: projects.clone(),
         });
+        self.tell();
         projects
     }
 

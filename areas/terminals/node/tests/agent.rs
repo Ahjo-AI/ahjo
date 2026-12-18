@@ -92,10 +92,11 @@ impl Agents {
         .unwrap();
         let bd = ahjo_testkit::beads::fake_bd(&dir);
         let config = format!(
-            "[terminals]\nsocket = {:?}\nlaunch = {:?}\nbd = {:?}\n",
+            "[terminals]\nsocket = {:?}\nlaunch = {:?}\nbd = {:?}\nprivate_workspaces = {:?}\n",
             tmux.socket_path(),
             launch,
-            bd
+            bd,
+            dir.join("private.json")
         );
         let node = Node::start(&[TERMINALS], &config).await.unwrap();
         Some(Agents {
@@ -1316,5 +1317,149 @@ async fn a_freehand_session_is_known_through_its_python() {
         .await
         .unwrap();
     assert_eq!(working["state"], "working", "{working}");
+    h.node.stop().await;
+}
+
+/// A session belongs to the project it was started in, wherever its pane
+/// goes; one started in a private workspace stays private and tells agents
+/// neither its folder nor its project.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_belongs_to_the_project_it_was_started_in() {
+    let Some(h) = Agents::start("session-project").await else {
+        return;
+    };
+    let root = h.tmux.dir().canonicalize().unwrap();
+    let worktree = root.join("copies/korpi-fix");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(h.projects.join("games/korpi/.git/worktrees/fix")).unwrap();
+    std::fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}/.git/worktrees/fix\n", h.project("games/korpi")),
+    )
+    .unwrap();
+    let secret = h.projects.join("secret");
+    register(&secret, json!({}));
+    std::fs::write(
+        root.join("private.json"),
+        json!({ "roots": [{ "path": secret }] }).to_string(),
+    )
+    .unwrap();
+    let start = |name: &str, folder: &Path| {
+        let folder = folder.display().to_string();
+        h.tmux.run(&[
+            "new-session",
+            "-d",
+            "-s",
+            name,
+            "-c",
+            &folder,
+            "-x",
+            "100",
+            "-y",
+            "30",
+        ]);
+    };
+    start("inside", &h.projects.join("games/korpi"));
+    start("beside", &worktree);
+    start("nowhere", &root);
+    start("hidden", &secret);
+    // A worktree of a private project, outside the private workspace.
+    let copy = root.join("copies/secret-fix");
+    std::fs::create_dir_all(&copy).unwrap();
+    std::fs::create_dir_all(secret.join(".git/worktrees/fix")).unwrap();
+    std::fs::write(
+        copy.join(".git"),
+        format!("gitdir: {}/.git/worktrees/fix\n", secret.display()),
+    )
+    .unwrap();
+    start("hidden-copy", &copy);
+    let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(20));
+    let early = loop {
+        let found = listed(&h, "hidden-copy").await;
+        if !found.is_null() {
+            break found;
+        }
+        assert!(Instant::now() < deadline, "hidden-copy is never listed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(early.get("launch_folder").is_none(), "{early}");
+    h.call("project_list", json!({})).await.unwrap();
+    for name in ["inside", "hidden"] {
+        h.tmux.run(&[
+            "send-keys",
+            "-t",
+            name,
+            &format!("cd {}", root.display()),
+            "Enter",
+        ]);
+        eventually("the pane moved", || {
+            (h.tmux.display(name, "#{pane_current_path}") == root.display().to_string())
+                .then_some(())
+        })
+        .await;
+    }
+
+    let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(20));
+    while listed(&h, "inside").await["project"]["folder"] != h.project("games/korpi")
+        || listed(&h, "beside").await["project"]["folder"] != h.project("games/korpi")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "{} {}",
+            listed(&h, "inside").await,
+            listed(&h, "beside").await
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let inside = listed(&h, "inside").await;
+    assert_eq!(
+        inside["launch_folder"],
+        h.project("games/korpi"),
+        "{inside}"
+    );
+    assert_eq!(inside["project"]["name"], "korpi", "{inside}");
+    let nowhere = listed(&h, "nowhere").await;
+    assert_eq!(nowhere["launch_folder"], root.display().to_string());
+    assert!(nowhere.get("project").is_none(), "{nowhere}");
+    for name in ["hidden", "hidden-copy"] {
+        let hidden = listed(&h, name).await;
+        assert!(
+            hidden.get("project").is_none() && hidden.get("launch_folder").is_none(),
+            "{hidden}"
+        );
+    }
+    // A project made since, inside another, is found for a session in it.
+    let new = h.projects.join("games/korpi/tools");
+    std::fs::create_dir_all(&new).unwrap();
+    start("older", &new);
+    while listed(&h, "older").await["project"]["folder"] != h.project("games/korpi") {
+        assert!(Instant::now() < deadline, "{}", listed(&h, "older").await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    register(&new, json!({}));
+    start("newer", &new);
+    while listed(&h, "newer").await["project"]["folder"] != new.display().to_string() {
+        assert!(Instant::now() < deadline, "{}", listed(&h, "newer").await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let of = async |project: &str| {
+        let found = h
+            .call("session_list", json!({ "project": project }))
+            .await?;
+        let mut names: Vec<String> = (found["sessions"].as_array().unwrap().iter())
+            .map(|s| s["name"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        Ok::<_, String>(names)
+    };
+    assert_eq!(of("korpi").await.unwrap(), ["beside", "inside"]);
+    assert_eq!(
+        of(&h.project("games/korpi")).await.unwrap(),
+        ["beside", "inside"]
+    );
+    assert_eq!(of("secret").await.unwrap(), Vec::<String>::new());
+    let none = of(&root.display().to_string()).await.unwrap_err();
+    assert!(none.contains("not a project's folder"), "{none}");
     h.node.stop().await;
 }

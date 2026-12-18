@@ -107,9 +107,9 @@ const BUSY_READ: Duration = Duration::from_secs(5);
 /// it goes quiet after output (a program started or ended), after text that
 /// came as the window resized, and when a browser connects. Not a tmux subscription: those cost tmux a format
 /// evaluation per session every second, idle or not. An option set by hand
-/// (`mouse`, `window-size`) shows at the next of those. The folder is last:
-/// it may hold spaces.
-const FACTS_FORMAT: &str = "#{session_windows} #{session_attached} #{window-size} #{mouse} #{pane_pid} #{pane_current_command} #{pane_current_path}";
+/// (`mouse`, `window-size`) shows at the next of those. The folders are
+/// last, a tab between them: they may hold spaces.
+const FACTS_FORMAT: &str = "#{session_windows} #{session_attached} #{window-size} #{mouse} #{pane_pid} #{pane_current_command} #{session_path}\t#{pane_current_path}";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
@@ -330,6 +330,9 @@ pub struct Facts {
     pub mouse: bool,
     /// What the active pane runs, as tmux names it (`claude`, `bash`).
     pub command: String,
+    /// The folder the session was started in; empty where its server does
+    /// not say.
+    pub launch_folder: String,
     /// The active pane's folder.
     pub path: String,
 }
@@ -342,17 +345,21 @@ impl Facts {
         let attached: u32 = fields.next()?.parse().ok()?;
         let pinned = fields.next()? == "manual";
         let mouse = fields.next()? == "1";
+        let command = program(
+            fields.next().unwrap_or_default(),
+            fields.next().unwrap_or_default(),
+        );
+        let (launch_folder, path) =
+            (fields.next().unwrap_or_default().split_once('\t')).unwrap_or_default();
         Some(Facts {
             windows,
             // Ours is one of them.
             foreign_clients: attached.saturating_sub(1),
             pinned,
             mouse,
-            command: program(
-                fields.next().unwrap_or_default(),
-                fields.next().unwrap_or_default(),
-            ),
-            path: fields.next().unwrap_or_default().to_owned(),
+            command,
+            launch_folder: launch_folder.to_owned(),
+            path: path.to_owned(),
         })
     }
 }
@@ -2566,7 +2573,7 @@ mod tests {
 
     #[test]
     fn facts_read_the_command_and_a_folder_with_spaces() {
-        let f = Facts::parse("2 3 manual 1 4242 claude /srv/my app").unwrap();
+        let f = Facts::parse("2 3 manual 1 4242 claude /srv/the app\t/srv/my app").unwrap();
         assert_eq!(
             (f.windows, f.foreign_clients, f.pinned, f.mouse),
             (2, 2, true, true)
@@ -2575,6 +2582,7 @@ mod tests {
             (f.command.as_str(), f.path.as_str()),
             ("claude", "/srv/my app")
         );
+        assert_eq!(f.launch_folder, "/srv/the app");
         let older = Facts::parse("1 1 latest 0").unwrap();
         assert_eq!((older.command.as_str(), older.path.as_str()), ("", ""));
     }

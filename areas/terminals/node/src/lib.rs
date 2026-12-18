@@ -30,6 +30,7 @@ mod hub;
 mod launch;
 mod launcher;
 mod long_sends;
+mod place;
 mod private;
 mod projects;
 mod sessions;
@@ -152,10 +153,16 @@ pub fn build_timed(setup: &Setup, timings: Timings) -> Result<Built> {
         (section.send_file_above_kib).unwrap_or(ahjo_terminals_contract::SEND_FILE_ABOVE_KIB),
         (section.keep_sends_days).unwrap_or(long_sends::KEEP_SENDS_DAYS),
     );
+    let projects = Arc::new(projects::Projects::new(
+        launcher.clone(),
+        section.bd.clone().unwrap_or_else(|| "bd".into()),
+        setup.home.clone(),
+    ));
     let hub = Arc::new(
         hub.with_hooks(hooks)
             .with_home(setup.home.clone())
             .with_long_sends(long_sends)
+            .with_projects(projects.clone())
             .with_private(private::PrivateWorkspaces::new(
                 match &section.private_workspaces {
                     Some(path) => setup.config.path(path),
@@ -174,11 +181,7 @@ pub fn build_timed(setup: &Setup, timings: Timings) -> Result<Built> {
         ctx: Arc::new(Ctx {
             node: setup.node.id.clone(),
             hub,
-            projects: Arc::new(projects::Projects::new(
-                launcher.clone(),
-                section.bd.clone().unwrap_or_else(|| "bd".into()),
-                setup.home.clone(),
-            )),
+            projects,
             flags: Arc::new(flags::Catalogue::new(launcher.clone())),
             launcher,
             timings,

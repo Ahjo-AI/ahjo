@@ -72,7 +72,10 @@ async fn show(
     let now = jiff::Timestamp::now();
     let mut unavailable = Vec::new();
     let (sessions, runs, scheduled, issues) = tokio::join!(
-        ask(&commands, ahjo_terminals_contract::commands::SessionList {}),
+        ask(
+            &commands,
+            ahjo_terminals_contract::commands::SessionList { project: None }
+        ),
         ask(
             &commands,
             ahjo_relays_contract::run_commands::RunList::default()

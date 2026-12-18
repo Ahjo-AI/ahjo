@@ -299,6 +299,21 @@ pub async fn find_project(ctx: Arc<Ctx>, args: ProjectSearch) -> Result<Projects
     })
 }
 
+/// The folder of the project `named` means: the project at a path, or the
+/// one [`folder`] finds for a fragment.
+pub async fn project(ctx: &Ctx, named: &str) -> Result<String> {
+    let path = folder(ctx, named).await?;
+    let path = crate::launch::resolve_folder(&path, ctx.hub.home(), false)?;
+    let projects = ctx.projects.list().await;
+    match projects.iter().find(|p| Path::new(&p.path) == path) {
+        Some(project) => Ok(project.path.clone()),
+        None => bail!(
+            "{} is not a project's folder; project list names them",
+            path.display()
+        ),
+    }
+}
+
 /// The folder `folder` names: a path as it is, else the one project the
 /// walk ranks best for it. A retired project is named by its path, and so
 /// is one whose store could not be read: whether it is retired is not
@@ -320,7 +335,7 @@ async fn folder(ctx: &Ctx, folder: &str) -> Result<String> {
                 .collect();
             bail!(
                 "no project under {} matches {project:?}; retired projects are left out \
-                 (project search {project:?} --retired lists them) and launch by their path",
+                 (project search {project:?} --retired lists them) and go by their path",
                 roots.join(", ")
             )
         }
@@ -328,7 +343,7 @@ async fn folder(ctx: &Ctx, folder: &str) -> Result<String> {
             match &p.unreadable {
                 Some(why) => bail!(
                     "{project:?} is {}, whose store could not be read ({why}); give its path to \
-                     launch there anyway",
+                     use it anyway",
                     p.path
                 ),
                 None => Ok(p.path.clone()),

@@ -3,7 +3,8 @@
 //! them.
 
 use ahjo_core::json::push_string;
-use serde::Deserialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     CLAIM_REFUSED, DELIVERED, HISTORY, LAUNCHER, MATCH, OUTPUT, Outcome, PANE_GONE, PaneId, SCREEN,
@@ -50,6 +51,15 @@ pub struct FocusedSession {
     pub name: String,
 }
 
+/// The project a session belongs to: the one holding the folder it was
+/// started in.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct SessionProject {
+    pub folder: String,
+    /// The name its store gives, else its folder's.
+    pub name: String,
+}
+
 /// A session as one node lists it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct Session {
@@ -83,7 +93,14 @@ pub struct Session {
     /// Its active pane's folder.
     #[serde(default)]
     pub cwd: Option<String>,
-    /// That folder is in a private workspace, as the node's shared list
+    /// The folder it was started in. `None` from a node too old to say.
+    #[serde(default)]
+    pub launch_folder: Option<String>,
+    /// The project holding that folder. `None` in no project, and until the
+    /// node has found its projects.
+    #[serde(default)]
+    pub project: Option<SessionProject>,
+    /// Either folder is in a private workspace, as the node's shared list
     /// names them (`[terminals] private_workspaces`): what the session
     /// shows stays out of what is filed from it, such as a report. `None`
     /// from a node too old to say, which a reader takes as private.
@@ -262,6 +279,17 @@ pub fn sessions(sessions: &[Session]) -> Vec<u8> {
         if let Some(cwd) = &session.cwd {
             json.push_str(",\"cwd\":");
             push_string(&mut json, cwd);
+        }
+        if let Some(folder) = &session.launch_folder {
+            json.push_str(",\"launch_folder\":");
+            push_string(&mut json, folder);
+        }
+        if let Some(project) = &session.project {
+            json.push_str(",\"project\":{\"folder\":");
+            push_string(&mut json, &project.folder);
+            json.push_str(",\"name\":");
+            push_string(&mut json, &project.name);
+            json.push('}');
         }
         if let Some(private) = session.private {
             json.push_str(&format!(",\"private\":{private}"));

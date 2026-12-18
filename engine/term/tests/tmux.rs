@@ -569,6 +569,10 @@ async fn sees_each_badge_condition_and_activity() {
     );
     assert_eq!(plain.command, "sh");
     assert!(!plain.path.is_empty(), "the pane's folder");
+    assert_eq!(
+        plain.launch_folder,
+        server.display("alpha", "#{session_path}")
+    );
 
     server.run(&["new-window", "-d", "-t", "alpha"]);
     eventually("two windows", || {

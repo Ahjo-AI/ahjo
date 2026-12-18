@@ -215,7 +215,7 @@ impl Session {
             "pane_height" => rows.to_string(),
             "pane_pid" => self.pid.to_string(),
             "pane_current_command" => self.command.split(' ').next()?.to_owned(),
-            "pane_current_path" => self.cwd.clone()?,
+            "pane_current_path" | "session_path" => self.cwd.clone()?,
             "pane_passthrough" => u8::from(self.passthrough).to_string(),
             "cursor_x" => cursor_x.to_string(),
             "cursor_y" => cursor_y.to_string(),

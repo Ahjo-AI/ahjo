@@ -59,6 +59,11 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         mouse: Some(true),
         command: Some("claude".into()),
         cwd: Some("/srv/a".into()),
+        launch_folder: Some("/srv/a".into()),
+        project: Some(terminals::SessionProject {
+            folder: "/srv/a".into(),
+            name: "A".into(),
+        }),
         private: Some(false),
         active: Some(true),
         last: Some(1500),

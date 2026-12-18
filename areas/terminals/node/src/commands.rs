@@ -298,8 +298,16 @@ async fn copy(ctx: Arc<Ctx>, args: SessionCopy) -> Result<SessionLaunched> {
     })
 }
 
-async fn list_sessions(ctx: Arc<Ctx>, _: SessionList) -> Result<SessionsListed> {
-    let listed = ctx.hub.sessions();
+async fn list_sessions(ctx: Arc<Ctx>, args: SessionList) -> Result<SessionsListed> {
+    let mut listed = ctx.hub.sessions();
+    ctx.hub.read_places(&listed).await;
+    if let Some(project) = &args.project {
+        let project = agent::project(&ctx, project).await?;
+        listed.retain(|info| {
+            let place = ctx.hub.place(info);
+            !place.private && place.project.is_some_and(|p| p.folder == project)
+        });
+    }
     let mut reports = ctx.hub.events(&listed);
     let sessions = stream::iter(listed.into_iter().map(|info| {
         let report = reports.remove(&info.id);
@@ -321,6 +329,9 @@ async fn session_summary(
     report: Option<crate::agent_events::Event>,
 ) -> SessionSummary {
     let (harness, state) = agent::session_state(ctx, &info).await;
+    let place = Some(ctx.hub.place(&info)).filter(|place| !place.private);
+    let (launch_folder, project) =
+        place.map_or((None, None), |place| (place.launch_folder, place.project));
     let panes = info
         .panes
         .iter()
@@ -353,6 +364,8 @@ async fn session_summary(
             report: agent::report_summary(&event),
             seen: event.seen,
         }),
+        launch_folder,
+        project,
     }
 }
 
