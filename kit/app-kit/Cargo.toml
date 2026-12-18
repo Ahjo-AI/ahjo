@@ -33,7 +33,7 @@ unicode-segmentation = "1"
 wry = { version = "0.57", default-features = false }
 raw-window-handle = "0.6"
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Storage_EnhancedStorage", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 ahjo-testkit = { path = "../testkit", features = ["app"] }

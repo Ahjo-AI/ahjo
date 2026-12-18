@@ -331,6 +331,17 @@ impl Profile {
         }
     }
 
+    /// What a pin of a profile's window on the Windows taskbar runs: this
+    /// program with `--profile <name>`, so the pin is the profile, not the
+    /// main Desk. None for the main Desk, whose pin is the program bare.
+    pub fn relaunch(&self) -> Option<String> {
+        let Self::Named(name) = self else {
+            return None;
+        };
+        let exe = std::env::current_exe().ok()?;
+        Some(format!("\"{}\" --profile {name}", exe.display()))
+    }
+
     /// The window's title: as its settings name it, else its own.
     pub fn title(&self, config: &Config) -> String {
         match (config.title.trim(), self) {
@@ -1483,6 +1494,14 @@ mod profile_tests {
             urls(&main_desks(&["--profile", "side"], env())),
             ["http://h:2"]
         );
+    }
+
+    #[test]
+    fn a_profile_s_pin_starts_the_profile_and_the_main_desk_s_the_program() {
+        assert_eq!(Profile::Main.relaunch(), None);
+        let command = Profile::Named("side".into()).relaunch().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(command, format!("\"{}\" --profile side", exe.display()));
     }
 
     #[test]

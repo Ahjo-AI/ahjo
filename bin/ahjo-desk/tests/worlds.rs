@@ -177,3 +177,61 @@ fn the_answer_stays_put_and_a_narrow_window_drops_the_spare_painting(
     cx.simulate_keystrokes("ctrl-pageup");
     assert_eq!(column(cx), narrow, "and still does not move");
 }
+
+/// The surface the window wears now, and the one `world` gives.
+fn worn(
+    app: &gpui::Entity<ahjo_app_desk::app::DeskApp>,
+    cx: &mut gpui::VisualTestContext,
+) -> (gpui::Hsla, gpui::Hsla, Option<gpui::Hsla>) {
+    cx.run_until_parked();
+    let now = cx.update(|_, cx| ahjo_app_kit::theme::theme(cx).surface);
+    app.read_with(cx, |a, _| {
+        let world = a.world(0).map(|w| w.theme(&a.base).surface);
+        (now, a.base.surface, world)
+    })
+}
+
+#[gpui::test]
+fn an_empty_window_on_desks_of_one_world_wears_it(cx: &mut gpui::TestAppContext) {
+    let korpi = FakeDesk::in_world("Korpi", vec![]);
+    let side = FakeDesk::in_world("Korpi", vec![]);
+    let dir = scratch("empty-world");
+    let (app, cx) = open_quiet(&[("Korpi", &korpi), ("Korpi too", &side)], &dir, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1920.), gpui::px(1080.)));
+    until(cx, "both worlds and the stage painting", |cx| {
+        app.read_with(cx, |a, _| {
+            a.world(1).is_some() && a.world(0).is_some_and(|w| w.paintings.stage.is_some())
+        })
+    });
+    let (now, _, world) = worn(&app, cx);
+    assert_eq!(
+        Some(now),
+        world,
+        "nothing waiting, and still the world's colours"
+    );
+    assert!(
+        cx.debug_bounds("world-band").is_some(),
+        "its name at the head"
+    );
+    assert!(
+        cx.debug_bounds("stage-rest").is_some(),
+        "its painting at rest"
+    );
+}
+
+#[gpui::test]
+fn an_empty_window_on_desks_of_several_worlds_wears_the_theme(cx: &mut gpui::TestAppContext) {
+    let korpi = FakeDesk::in_world("Korpi", vec![]);
+    let ahjo = FakeDesk::start(vec![]);
+    let dir = scratch("empty-worlds");
+    let (app, cx) = open_quiet(&[("Korpi", &korpi), ("Ahjo", &ahjo)], &dir, cx);
+    until(cx, "Korpi's stage painting", |cx| {
+        app.read_with(cx, |a, _| {
+            a.world(0).is_some_and(|w| w.paintings.stage.is_some())
+        })
+    });
+    let (now, base, _) = worn(&app, cx);
+    assert_eq!(now, base, "no one world: the theme chosen");
+    assert!(cx.debug_bounds("world-band").is_none());
+    assert!(cx.debug_bounds("stage-rest").is_none());
+}

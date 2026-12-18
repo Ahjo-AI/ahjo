@@ -742,6 +742,17 @@ impl DeskApp {
         cx.notify();
     }
 
+    /// The desk whose world every desk shown wears, when they all wear
+    /// one and the same (by its name): the world an empty window wears.
+    /// Desks of several worlds, or one without, share none.
+    pub fn one_world(&self) -> Option<usize> {
+        let mut on = self.on();
+        let (first, desk) = on.next()?;
+        let name = &desk.world.as_ref()?.name;
+        on.all(|(_, d)| d.world.as_ref().is_some_and(|w| &w.name == name))
+            .then_some(first)
+    }
+
     /// The world desk `d`'s asks wear, if it declares one.
     pub fn world(&self, d: usize) -> Option<&World> {
         self.desks.get(d)?.world.as_ref()
@@ -2862,11 +2873,15 @@ impl DeskApp {
     /// The whole window in the world of the ask in front (`DESIGN.md`,
     /// Desk): rail, list, answer, stage frame, menus, fields. Settings
     /// stand in the theme chosen, where its picker tries the others.
+    /// With no ask in front, the window wears the world every desk it
+    /// shows shares (`one_world`), so an empty window for one project's
+    /// desk is still that project's.
     pub fn wear_world(&mut self, cx: &mut Context<Self>) {
-        let want = (!self.settings_open(cx))
-            .then(|| self.current.as_ref().map(|k| k.0))
-            .flatten()
-            .filter(|d| self.world(*d).is_some());
+        let want = match (self.settings_open(cx), &self.current) {
+            (true, _) => None,
+            (false, Some(k)) => Some(k.0).filter(|d| self.world(*d).is_some()),
+            (false, None) => self.one_world(),
+        };
         if want == self.worn {
             return;
         }

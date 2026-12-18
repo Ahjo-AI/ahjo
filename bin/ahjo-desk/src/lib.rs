@@ -64,6 +64,7 @@ pub fn run() {
     let icon = settings
         .as_ref()
         .and_then(|p| desk::icon_path(&loaded.config, p));
+    let relaunch = profile.relaunch();
     gpui_platform::application()
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
@@ -87,7 +88,8 @@ pub fn run() {
                 .or(unknown);
             cx.set_global(theme);
             field::bind_keys(cx);
-            cx.set_app_identity(&profile.app_identity(), &title);
+            let app_identity = profile.app_identity();
+            cx.set_app_identity(&app_identity, &title);
             let opened = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds(cx))),
@@ -110,10 +112,22 @@ pub fn run() {
                         _ => ahjo_app_kit::theme::chosen_scale(),
                     };
                     window.set_ui_scale(scale, cx);
+                    use ahjo_app_kit::window_identity as identity;
                     let unset = icon
                         .as_ref()
-                        .and_then(|p| ahjo_app_kit::window_icon::set(window, p).err());
-                    let notice = [own.and_then(Result::err), unset]
+                        .and_then(|p| identity::set_icon(window, p).err());
+                    // A profile's window pinned to the taskbar starts the
+                    // profile again, under its name and icon.
+                    let unpinned = relaunch.as_ref().and_then(|command| {
+                        let relaunch = identity::Relaunch {
+                            app_identity: &app_identity,
+                            command,
+                            name: &title,
+                            icon: icon.as_deref(),
+                        };
+                        identity::set_relaunch(window, &relaunch).err()
+                    });
+                    let notice = [own.and_then(Result::err), unset, unpinned]
                         .into_iter()
                         .flatten()
                         .fold(notice, |n, e| {

@@ -292,7 +292,17 @@ pub fn open_desks<'a>(
     dir: &std::path::Path,
     cx: &'a mut TestAppContext,
 ) -> (Entity<DeskApp>, &'a mut VisualTestContext) {
-    open_with(desks, None, dir, cx)
+    open_with(desks, None, dir, true, cx)
+}
+
+/// The Desk on desks that may have nothing waiting: it waits for every
+/// desk to answer, not for an ask.
+pub fn open_quiet<'a>(
+    desks: &[(&str, &FakeDesk)],
+    dir: &std::path::Path,
+    cx: &'a mut TestAppContext,
+) -> (Entity<DeskApp>, &'a mut VisualTestContext) {
+    open_with(desks, None, dir, false, cx)
 }
 
 /// The Desk on `desk`, telling sessions through `node`, as it does when
@@ -303,13 +313,14 @@ pub fn open_told<'a>(
     dir: &std::path::Path,
     cx: &'a mut TestAppContext,
 ) -> (Entity<DeskApp>, &'a mut VisualTestContext) {
-    open_with(&[("Test", desk)], Some(node), dir, cx)
+    open_with(&[("Test", desk)], Some(node), dir, true, cx)
 }
 
 fn open_with<'a>(
     desks: &[(&str, &FakeDesk)],
     node: Option<&FakeNode>,
     dir: &std::path::Path,
+    asks: bool,
     cx: &'a mut TestAppContext,
 ) -> (Entity<DeskApp>, &'a mut VisualTestContext) {
     cx.executor().allow_parking();
@@ -332,9 +343,17 @@ fn open_with<'a>(
         notice: None,
     };
     let (app, cx) = cx.add_window_view(move |window, cx| DeskApp::new(loaded, None, window, cx));
-    until(cx, "the asks", |cx| {
-        app.read_with(cx, |a, _| a.current_ask().is_some())
-    });
+    if asks {
+        until(cx, "the asks", |cx| {
+            app.read_with(cx, |a, _| a.current_ask().is_some())
+        });
+    } else {
+        until(cx, "every desk", |cx| {
+            app.read_with(cx, |a, _| {
+                a.reached() != ahjo_app_desk::app::Reached::Waiting
+            })
+        });
+    }
     (app, cx)
 }
 

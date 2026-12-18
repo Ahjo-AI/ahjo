@@ -27,7 +27,7 @@ pub mod theme;
 pub mod update;
 pub mod web_view;
 pub mod widgets;
-pub mod window_icon;
+pub mod window_identity;
 pub mod zoom;
 
 pub use ahjo_core::Error;

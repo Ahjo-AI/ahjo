@@ -63,10 +63,49 @@ impl Render for DeskApp {
                 .into_any_element()
         } else {
             let main = match shown {
-                None => {
-                    let clear = self.all_clear(&t, cx);
-                    with_notices(self.notices(cx), clear)
-                }
+                // Nothing waiting on desks of one world: the room of an
+                // ask with nothing to look at, in that world, its name at
+                // the head and its painting at rest where the pictures go.
+                None => match self.one_world().and_then(|d| self.world(d)).cloned() {
+                    Some(world) => {
+                        let list_w = self.columns(wide).0;
+                        let stage_w = wide - list_w - talk_w - 1.;
+                        let clear = self.all_clear(&t, false, cx);
+                        let notices = self.notices(cx);
+                        let edge = self.talk_edge(&t, talk_w, wide, window, cx);
+                        div()
+                            .size_full()
+                            .flex()
+                            .child(
+                                div()
+                                    .debug_selector(|| "answer-column".into())
+                                    .w(px(talk_w))
+                                    .flex_none()
+                                    .h_full()
+                                    .flex()
+                                    .flex_col()
+                                    .bg(t.surface)
+                                    .child(band(&t, &world))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .child(with_notices(notices, clear)),
+                                    ),
+                            )
+                            .child(edge)
+                            .child(div().flex_1().min_w_0().h_full().child(self.at_rest(
+                                &t,
+                                stage_w,
+                                Some(&world),
+                            )))
+                            .into_any_element()
+                    }
+                    None => {
+                        let clear = self.all_clear(&t, true, cx);
+                        with_notices(self.notices(cx), clear)
+                    }
+                },
                 // The answer and the reply stand where they stand for
                 // every ask (AH58): one with nothing to look at shows its
                 // world's painting where the pictures go.
@@ -91,7 +130,8 @@ impl Render for DeskApp {
                         .child(div().flex_1().min_w_0().h_full().child(if looked {
                             self.stage(window, cx)
                         } else {
-                            self.at_rest(&t, stage_w)
+                            let world = self.current.as_ref().and_then(|k| self.world(k.0));
+                            self.at_rest(&t, stage_w, world)
                         }))
                         .into_any_element()
                 }
@@ -312,8 +352,10 @@ impl DeskApp {
 
     /// Nothing to answer: every desk read and none waiting, the desks
     /// still being reached, or none of them answering. A desk away while
-    /// another answers is left to the settings button.
-    fn all_clear(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// another answers is left to the settings button. Under the theme's
+    /// `raven`, or the words alone beside a world's painting.
+    fn all_clear(&self, t: &Theme, raven: bool, cx: &mut Context<Self>) -> AnyElement {
+        let vacant = if raven { pane::vacant } else { pane::empty };
         let none_answer = self.reached() == Reached::None;
         let failed: Vec<String> = self
             .on()
@@ -337,14 +379,14 @@ impl DeskApp {
                 .text_center()
         };
         let body = match self.reached() {
-            Reached::Some => pane::vacant(
+            Reached::Some => vacant(
                 t,
                 "All clear. Nobody is waiting on you; a new ask shows here as an agent posts it.",
                 Some(lines(div()).children(trouble).into_any_element()),
             )
             .into_any_element(),
-            Reached::Waiting => pane::vacant(t, "Reaching the desks…", None).into_any_element(),
-            Reached::None => pane::vacant(
+            Reached::Waiting => vacant(t, "Reaching the desks…", None).into_any_element(),
+            Reached::None => vacant(
                 t,
                 "No desk is answering. The Desk reads each one again when it comes back.",
                 Some(
@@ -1531,13 +1573,12 @@ impl DeskApp {
         self.answer_card(t, ask, window, cx)
     }
 
-    /// Where the pictures go, when the ask in front has none: its world's
-    /// room, the stage painting whole and centred, under the answer's
+    /// Where the pictures go, when the ask in front has none or there is
+    /// none: `world`'s room, the stage painting whole and centred, under the answer's
     /// shadow at the left; a theme's own art outside a world. A stage
     /// narrower than [`tokens::REST_MIN`] drops it first and stays its
     /// ground, so the answer keeps its place and width.
-    fn at_rest(&self, t: &Theme, wide: f32) -> AnyElement {
-        let world = self.current.as_ref().and_then(|k| self.world(k.0));
+    fn at_rest(&self, t: &Theme, wide: f32, world: Option<&crate::world::World>) -> AnyElement {
         let room = div().size_full().relative().overflow_hidden().bg(t.surface);
         if wide < tokens::REST_MIN {
             return room.into_any_element();
