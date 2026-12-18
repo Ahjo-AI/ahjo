@@ -107,9 +107,26 @@ const BUSY_READ: Duration = Duration::from_secs(5);
 /// it goes quiet after output (a program started or ended), after text that
 /// came as the window resized, and when a browser connects. Not a tmux subscription: those cost tmux a format
 /// evaluation per session every second, idle or not. An option set by hand
-/// (`mouse`, `window-size`) shows at the next of those. The folders are
-/// last, a tab between them: they may hold spaces.
-const FACTS_FORMAT: &str = "#{session_windows} #{session_attached} #{window-size} #{mouse} #{pane_pid} #{pane_current_command} #{session_path}\t#{pane_current_path}";
+/// (`mouse`, `window-size`) shows at the next of those. The issue's marks
+/// ([`ISSUE_MARK`], [`DEDICATED_MARK`]) and the folders are last, tabs
+/// between them: they may hold spaces or be empty.
+const FACTS_FORMAT: &str = "#{session_windows} #{session_attached} #{window-size} #{mouse} #{pane_pid} #{pane_current_command} #{session_id}\t#{@ahjo-dedicated}\t#{@ahjo-issue}\t#{session_path}\t#{pane_current_path}";
+
+/// The session option holding the canonical reference of the issue the
+/// session works on. Being the session's own, it lasts through renames and
+/// node restarts and goes with the session.
+pub const ISSUE_MARK: &str = "@ahjo-issue";
+
+/// The session option of a session started for one issue alone, holding
+/// [`dedicated_to`] that session and issue. It counts only while both match,
+/// so neither a value inherited from the server's options nor another issue
+/// set since leaves a session dedicated.
+pub const DEDICATED_MARK: &str = "@ahjo-dedicated";
+
+/// What [`DEDICATED_MARK`] holds on `session`, by its id, started for `issue`.
+pub fn dedicated_to(session: &str, issue: &str) -> String {
+    format!("{session} {issue}")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
@@ -335,6 +352,10 @@ pub struct Facts {
     pub launch_folder: String,
     /// The active pane's folder.
     pub path: String,
+    /// The issue it works on ([`ISSUE_MARK`]).
+    pub issue: Option<String>,
+    /// It was started for that issue alone ([`DEDICATED_MARK`]).
+    pub dedicated: bool,
 }
 
 impl Facts {
@@ -349,8 +370,10 @@ impl Facts {
             fields.next().unwrap_or_default(),
             fields.next().unwrap_or_default(),
         );
-        let (launch_folder, path) =
-            (fields.next().unwrap_or_default().split_once('\t')).unwrap_or_default();
+        let mut last = fields.next().unwrap_or_default().splitn(5, '\t');
+        let mut next = || last.next().unwrap_or_default().to_owned();
+        let (session, dedicated) = (next(), next());
+        let (issue, launch_folder, path) = (next(), next(), next());
         Some(Facts {
             windows,
             // Ours is one of them.
@@ -358,8 +381,10 @@ impl Facts {
             pinned,
             mouse,
             command,
-            launch_folder: launch_folder.to_owned(),
-            path: path.to_owned(),
+            launch_folder,
+            path,
+            dedicated: !issue.is_empty() && dedicated == dedicated_to(&session, &issue),
+            issue: (!issue.is_empty()).then_some(issue),
         })
     }
 }
@@ -2573,7 +2598,7 @@ mod tests {
 
     #[test]
     fn facts_read_the_command_and_a_folder_with_spaces() {
-        let f = Facts::parse("2 3 manual 1 4242 claude /srv/the app\t/srv/my app").unwrap();
+        let f = Facts::parse("2 3 manual 1 4242 claude $3\t\t\t/srv/the app\t/srv/my app").unwrap();
         assert_eq!(
             (f.windows, f.foreign_clients, f.pinned, f.mouse),
             (2, 2, true, true)
@@ -2583,6 +2608,23 @@ mod tests {
             ("claude", "/srv/my app")
         );
         assert_eq!(f.launch_folder, "/srv/the app");
+        assert_eq!((f.issue, f.dedicated), (None, false));
+        let marked = |dedicated: &str| {
+            let issue = "bead:n:/srv/the app#a-1";
+            let facts = format!("1 1 latest 0 1 bash $3\t{dedicated}\t{issue}\t/srv\t/srv");
+            let facts = Facts::parse(&facts).unwrap();
+            assert_eq!(facts.issue.as_deref(), Some(issue));
+            facts.dedicated
+        };
+        assert!(marked("$3 bead:n:/srv/the app#a-1"));
+        for other in [
+            "",
+            "1",
+            "$4 bead:n:/srv/the app#a-1",
+            "$3 bead:n:/srv/the app#a-2",
+        ] {
+            assert!(!marked(other), "{other:?}");
+        }
         let older = Facts::parse("1 1 latest 0").unwrap();
         assert_eq!((older.command.as_str(), older.path.as_str()), ("", ""));
     }

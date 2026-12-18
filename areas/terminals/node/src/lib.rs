@@ -177,16 +177,21 @@ pub fn build_timed(setup: &Setup, timings: Timings) -> Result<Built> {
             hub: hub.clone(),
             launcher: launcher.clone(),
         }))?;
-    Built::now(Terminals {
-        ctx: Arc::new(Ctx {
-            node: setup.node.id.clone(),
-            hub,
-            projects,
-            flags: Arc::new(flags::Catalogue::new(launcher.clone())),
-            launcher,
-            timings,
-            files: setup.commands.clone(),
-        }),
+    let (node, files) = (setup.node.id.clone(), setup.commands.clone());
+    Built::then(move |provided| {
+        Ok(Arc::new(Terminals {
+            ctx: Arc::new(Ctx {
+                node,
+                hub,
+                projects,
+                flags: Arc::new(flags::Catalogue::new(launcher.clone())),
+                launcher,
+                timings,
+                files,
+                // None while Issues is off.
+                issues: provided.get::<dyn ahjo_issue_contract::Resolver>().ok(),
+            }),
+        }))
     })
 }
 

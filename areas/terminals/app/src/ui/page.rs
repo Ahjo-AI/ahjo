@@ -2183,8 +2183,13 @@ impl Page for Terminals {
             } if what == "session" => {
                 self.reveal_session(&id, node, part.as_deref(), beside, window, cx);
             }
-            Ask::Launch { node, folder, name } => {
-                self.launch_asked(node.as_str(), &folder, &name);
+            Ask::Launch {
+                node,
+                folder,
+                name,
+                issue,
+            } => {
+                self.launch_asked(node.as_str(), &folder, &name, issue);
                 self.flush(cx);
                 cx.notify();
             }
@@ -2255,6 +2260,7 @@ fn restart_launch(k: &Key, saved: Option<&crate::store::settings::Restart>) -> L
         install_completion_hooks: saved
             .is_some_and(|s| s.harness.is_some() && s.install_completion_hooks),
         size: None,
+        issue: None,
     }
 }
 

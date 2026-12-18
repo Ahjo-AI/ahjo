@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::agent_events::hooks::{self, Hooks};
 use ahjo_term::backend::Backend;
-use ahjo_term::engine::Engine;
+use ahjo_term::engine::{DEDICATED_MARK, Engine, ISSUE_MARK, dedicated_to};
 pub use ahjo_terminals_contract::Launch;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -372,6 +372,18 @@ pub async fn launch(
         bail!("backend answered {id:?} for the new session's id");
     }
 
+    // Before the gate opens, so the harness never runs unmarked.
+    if let Some(issue) = launch.issue.as_deref() {
+        let marked = async {
+            mark(backend, &id, Some(issue)).await?;
+            dedicate(backend, &id, Some(issue)).await
+        };
+        if let Err(error) = marked.await {
+            let _ = run(backend, &["kill-session", "-t", &id]).await;
+            return Err(error.context("marking the new session with its issue"));
+        }
+    }
+
     let (cols, rows) = launch.size.unwrap_or((config.cols, config.rows));
     let sizing = tokio::time::timeout(TMUX_TIMEOUT, backend.size(&id, cols, rows)).await;
     let sizing = match sizing {
@@ -544,6 +556,53 @@ pub async fn rename(backend: &dyn Backend, session: &str, name: &str) -> Result<
     }
     check_name(name)?;
     run(backend, &["rename-session", "-t", session, name]).await?;
+    Ok(())
+}
+
+/// Marks exactly the session with this id with the issue it works on, or
+/// with none.
+pub async fn mark(backend: &dyn Backend, session: &str, issue: Option<&str>) -> Result<()> {
+    match issue {
+        Some(issue) if issue.chars().any(char::is_control) => {
+            bail!("the issue's reference holds a control character")
+        }
+        issue => set_option(backend, session, ISSUE_MARK, issue.unwrap_or_default()).await,
+    }
+}
+
+/// The issue this session works on, and whether it is dedicated to it, as
+/// the server holds them now.
+pub async fn marks(backend: &dyn Backend, session: &str) -> Result<(Option<String>, bool)> {
+    if !is_session_id(session) {
+        bail!("{session:?} is not a session id");
+    }
+    let read = async |name: &str| {
+        let format = format!("#{{{name}}}");
+        let held = run(backend, &["display-message", "-p", "-t", session, &format]).await?;
+        anyhow::Ok(held.trim_end_matches('\n').to_owned())
+    };
+    let (issue, dedicated) = (read(ISSUE_MARK).await?, read(DEDICATED_MARK).await?);
+    if issue.is_empty() {
+        return Ok((None, false));
+    }
+    let dedicated = dedicated == dedicated_to(session, &issue);
+    Ok((Some(issue), dedicated))
+}
+
+/// Marks exactly the session with this id as started for `issue` alone, or
+/// takes that mark off.
+pub async fn dedicate(backend: &dyn Backend, session: &str, issue: Option<&str>) -> Result<()> {
+    let value = issue.map(|issue| dedicated_to(session, issue));
+    set_option(backend, session, DEDICATED_MARK, &value.unwrap_or_default()).await
+}
+
+/// Sets the session's own option. No value is an empty one, which hides
+/// whatever the server's options hold; an unset one would show it.
+async fn set_option(backend: &dyn Backend, session: &str, name: &str, value: &str) -> Result<()> {
+    if !is_session_id(session) {
+        bail!("{session:?} is not a session id");
+    }
+    run(backend, &["set-option", "-t", session, name, value]).await?;
     Ok(())
 }
 

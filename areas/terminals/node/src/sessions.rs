@@ -77,6 +77,7 @@ impl Sessions for Provided {
                 user: start.user,
                 install_completion_hooks: false,
                 size: None,
+                issue: None,
             };
             let (session, _) = self.hub.launch(&config, &launch).await?;
             Ok(session)

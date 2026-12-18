@@ -478,6 +478,7 @@ impl Launcher {
                     PEEK => s.launch_grids.borrow()[s.settings.workspace.focus],
                     w => s.launch_grids.borrow().get(w).copied().flatten(),
                 },
+                issue: None,
             };
             let id = s.fleet.launch_on(&node, l.clone(), None)?;
             let lands = match index {

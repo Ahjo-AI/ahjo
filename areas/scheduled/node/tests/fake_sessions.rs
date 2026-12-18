@@ -8,6 +8,7 @@ use ahjo_testkit::node::Node;
 use ahjo_testkit::sessions;
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 const AREAS: &[Listing] = &[sessions::LISTING, ahjo_scheduled::LISTING];
 
@@ -264,9 +265,15 @@ async fn a_renamed_session_keeps_its_prompts_and_a_refusal_is_reported() {
     );
 
     fake.refuse("beta");
-    node.call("scheduled_send", json!({ "id": id }))
-        .await
-        .unwrap();
+    // The new name is listed just before the rename gives the prompt back;
+    // until then a send is refused as a conflict, with nothing sent.
+    let deadline = tokio::time::Instant::now() + ahjo_testkit::timeout(Duration::from_secs(10));
+    while let Err(error) = node.call("scheduled_send", json!({ "id": id })).await {
+        assert_eq!(error.code, ahjo_scheduled_contract::CONFLICT, "{error}");
+        assert!(error.message.contains("already being modified"), "{error}");
+        assert!(tokio::time::Instant::now() < deadline, "{error}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert!(fake.delivered().is_empty());
     let prompt = node
         .call("scheduled_show", json!({ "id": id }))

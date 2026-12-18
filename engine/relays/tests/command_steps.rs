@@ -232,10 +232,16 @@ fn a_timeout_stops_the_whole_process_group_and_the_step_fails() {
         .trim()
         .parse()
         .unwrap();
-    assert!(
-        !alive(child),
-        "the command's own child outlived its timeout"
-    );
+    // Killed with its group, it counts as alive until init has reaped it,
+    // which is long before its own 300 seconds are up.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while alive(child) {
+        assert!(
+            Instant::now() < deadline,
+            "the command's own child outlived its timeout"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let attempts = c.attempts(&id, None).unwrap();
     let command = attempts.steps[0].attempts[0].command.as_ref().unwrap();
     assert_eq!(

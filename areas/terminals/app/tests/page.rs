@@ -563,6 +563,7 @@ fn sessions_open_and_start_in_peek_over_another_page(cx: &mut TestAppContext) {
         node: NodeId(running.node.clone()),
         folder: folder.to_string(),
         name: "asked".into(),
+        issue: None,
     };
     cx.update(|_, cx| toy.ask(ask, cx)).expect("answered");
     until(cx, "the asked session in Peek", |cx| {
@@ -1366,6 +1367,7 @@ fn a_page_starts_a_session_in_a_folder_through_launch(cx: &mut TestAppContext) {
         node: NodeId(running.node.clone()),
         folder: folder.to_string(),
         name: "alpha".into(),
+        issue: None,
     };
     cx.update(|_, cx| toy.ask(ask, cx))
         .expect("the Sessions page answers it");
@@ -1417,6 +1419,7 @@ fn a_page_starts_a_session_in_a_folder_through_launch(cx: &mut TestAppContext) {
         node: NodeId("nowhere".into()),
         folder: "/".into(),
         name: "lost".into(),
+        issue: None,
     };
     cx.update(|_, cx| toy.ask(ask, cx))
         .expect("the Sessions page answers it");
@@ -1630,6 +1633,7 @@ fn launches_use_each_tile_grid(cx: &mut TestAppContext) {
                 node: NodeId(running.node.clone()),
                 folder,
                 name: "asked-size".into(),
+                issue: None,
             },
             cx,
         )
@@ -2595,6 +2599,7 @@ fn late_launch_success_does_not_replace_a_newer_failure(cx: &mut TestAppContext)
                 node: NodeId(running.node.clone()),
                 folder,
                 name: "alpha".into(),
+                issue: None,
             },
             cx,
         )
@@ -2620,6 +2625,7 @@ fn late_launch_success_does_not_replace_a_newer_failure(cx: &mut TestAppContext)
                 node: NodeId("nowhere".into()),
                 folder: "/".into(),
                 name: "lost".into(),
+                issue: None,
             },
             cx,
         )

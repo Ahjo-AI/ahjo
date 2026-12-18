@@ -6,6 +6,7 @@
 //! the screen are queued under it too. So, as with tmux, anything queued
 //! before a `capture-pane` reply is already in the capture.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
@@ -47,9 +48,15 @@ pub struct Session {
     input: Arc<Input>,
 }
 
+/// The session options a caller may set: the issue a session works on, and
+/// whether it was started for that issue alone.
+pub const OPTIONS: [&str; 2] = ["@ahjo-issue", "@ahjo-dedicated"];
+
 pub struct PaneState {
     pub screen: vt100::Parser,
     pub activity: u64,
+    /// What `set-option` set on the session ([`OPTIONS`]).
+    pub options: BTreeMap<String, String>,
     /// The clients attached to this session.
     pub viewers: Vec<Arc<Client>>,
 }
@@ -83,6 +90,7 @@ impl Session {
             state: Mutex::new(PaneState {
                 screen: screen::new(cols, rows),
                 activity: now(),
+                options: BTreeMap::new(),
                 viewers: Vec::new(),
             }),
             console: Mutex::new(Some(spawned.console)),
@@ -208,6 +216,7 @@ impl Session {
             // holder's session keeps the name it was created under.
             "@ahjo-seat" if self.pinned => self.name.clone(),
             "@ahjo-seat" => String::new(),
+            name if OPTIONS.contains(&name) => state.options.get(name).cloned().unwrap_or_default(),
             "window-size" => if self.pinned { "manual" } else { "latest" }.into(),
             "mouse" => "0".into(),
             "pane_id" => format!("%{}", self.pane),

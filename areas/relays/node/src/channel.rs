@@ -135,6 +135,9 @@ mod tests {
         fn resolve<'a>(&'a self, _: &'a str) -> ahjo_issue_contract::Resolving<'a> {
             Box::pin(async { Err(ahjo_core::Error::new("bad_request", "unused")) })
         }
+        fn existing<'a>(&'a self, written: &'a str) -> ahjo_issue_contract::Resolving<'a> {
+            self.resolve(written)
+        }
     }
     #[tokio::test]
     async fn watches_relays_and_unsubscribes() {

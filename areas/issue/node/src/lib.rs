@@ -103,6 +103,16 @@ impl Resolver for Provided {
                 .map_err(|error| Error::new(ahjo_issue_contract::BAD_REQUEST, format!("{error:#}")))
         })
     }
+
+    fn existing<'a>(&'a self, written: &'a str) -> Resolving<'a> {
+        Box::pin(async move {
+            let reference = self.resolve(written).await?;
+            (self.0.item(&reference).await).map_err(|error| {
+                Error::new(ahjo_issue_contract::NOT_FOUND, format!("{error:#}"))
+            })?;
+            Ok(reference)
+        })
+    }
 }
 
 struct WorkArea {

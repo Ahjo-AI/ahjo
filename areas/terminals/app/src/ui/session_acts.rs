@@ -94,6 +94,7 @@ impl Terminals {
                 && notify_offered(&harness.command, &k.user)
                 && conf.as_ref().is_some_and(|l| l.notify_off.is_none()),
             size: self.launch_grids.borrow()[self.settings.workspace.focus],
+            issue: None,
         };
         let hooks = launch.install_completion_hooks;
         match self.fleet.copy_on(&k.node, &s.id, hooks, launch.size) {
@@ -164,6 +165,7 @@ impl Terminals {
             user: String::new(),
             install_completion_hooks: false,
             size: self.launch_grids.borrow()[self.settings.workspace.focus],
+            issue: None,
         };
         match self.fleet.launch_on(&node, launch.clone(), None) {
             Some(id) => {
@@ -185,7 +187,7 @@ impl Terminals {
     /// in `folder`, as `name` or the next free name in its family, with the
     /// harness last launched (else the node's first) and its kept flags;
     /// once started it opens in Peek over the page that asked.
-    pub fn launch_asked(&mut self, node: &str, folder: &str, name: &str) {
+    pub fn launch_asked(&mut self, node: &str, folder: &str, name: &str, issue: Option<String>) {
         let Some(c) = self.fleet.get(node) else {
             let why = match self.where_is(node) {
                 Some(p) => format!("{} is away", p.device),
@@ -233,6 +235,7 @@ impl Terminals {
                 && notify_offered(&harness.command, "")
                 && conf.notify_off.is_none(),
             size: self.launch_grids.borrow()[self.settings.workspace.focus],
+            issue,
         };
         match self.fleet.launch_on(node, launch.clone(), None) {
             Some(id) => {

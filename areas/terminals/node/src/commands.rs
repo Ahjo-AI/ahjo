@@ -33,6 +33,17 @@ pub(crate) struct Ctx {
     pub timings: crate::Timings,
     /// The node's commands, to ask Files what a chat may reach.
     pub files: ahjo_node_kit::mcp::Commands,
+    /// What says whether an issue is there; none while Issues is off.
+    pub issues: Option<Arc<dyn ahjo_issue_contract::Resolver>>,
+}
+
+impl Ctx {
+    /// The issue `written` names, refused when there is none.
+    pub async fn issue(&self, written: &str) -> Result<ahjo_issue_contract::IssueRef> {
+        let issues = (self.issues.as_ref())
+            .context("Issues is off on this node, so no session can be given an issue")?;
+        (issues.existing(written.trim()).await).map_err(|error| anyhow::anyhow!(error.message))
+    }
 }
 
 /// The command `C` names, run by `call` once the hub is ready.
@@ -77,7 +88,7 @@ pub(crate) fn commands(ctx: &Arc<Ctx>) -> Vec<Command> {
         command(ctx, Effect::Writes, copy),
         command(ctx, Effect::Reads, search),
         command(ctx, Effect::Writes, keys),
-        command(ctx, Effect::Sets, rename),
+        command(ctx, Effect::Sets, edit),
         command(ctx, Effect::Destroys, kill),
         command(ctx, Effect::Sets, mouse),
         command(ctx, Effect::Sets, seen),
@@ -285,6 +296,7 @@ async fn copy(ctx: Arc<Ctx>, args: SessionCopy) -> Result<SessionLaunched> {
         user: source.user.unwrap_or_default(),
         install_completion_hooks: args.install_completion_hooks.unwrap_or_default(),
         size: crate::agent::grid(args.cols, args.rows)?,
+        issue: None,
     };
     let (session, warning) = ctx.hub.launch(&launcher, &launch).await?;
     Ok(SessionLaunched {
@@ -330,6 +342,10 @@ async fn session_summary(
 ) -> SessionSummary {
     let (harness, state) = agent::session_state(ctx, &info).await;
     let place = Some(ctx.hub.place(&info)).filter(|place| !place.private);
+    let facts = info.facts.as_ref().filter(|_| place.is_some());
+    let (issue, dedicated) = facts.map_or((None, false), |facts| {
+        (facts.issue.clone(), facts.dedicated)
+    });
     let (launch_folder, project) =
         place.map_or((None, None), |place| (place.launch_folder, place.project));
     let panes = info
@@ -366,6 +382,8 @@ async fn session_summary(
         }),
         launch_folder,
         project,
+        issue,
+        dedicated,
     }
 }
 
@@ -510,13 +528,37 @@ async fn kill(ctx: Arc<Ctx>, args: SessionDelete) -> Result<SessionKilled> {
     })
 }
 
-async fn rename(ctx: Arc<Ctx>, args: SessionEdit) -> Result<SessionRenamed> {
+async fn edit(ctx: Arc<Ctx>, args: SessionEdit) -> Result<SessionRenamed> {
     let session = find(&ctx, &args.session)?;
-    ctx.hub.rename(&session.id, &args.name).await?;
+    if args.name.is_none() && args.issue.is_none() {
+        bail!("nothing to change: give the session a name or an issue");
+    }
+    // All that can be refused comes before the first change: an issue that
+    // is not there, then a name that is taken.
+    let issue = match args.issue.as_deref().map(str::trim) {
+        None => None,
+        Some("") => Some(None),
+        Some(written) => Some(Some(ctx.issue(written).await?.to_string())),
+    };
+    if let Some(name) = &args.name {
+        ctx.hub.rename(&session.id, name).await?;
+    }
+    let dedicated = match &issue {
+        Some(issue) => {
+            let set = ctx.hub.set_issue(&session.id, issue.as_deref()).await;
+            Some(set.with_context(|| match &args.name {
+                Some(name) => format!("the session is now named {name}, but its issue was not set"),
+                None => "setting the session's issue".to_owned(),
+            })?)
+        }
+        None => None,
+    };
     Ok(SessionRenamed {
         node: ctx.node.clone(),
         session: session.id,
-        name: args.name,
+        name: args.name.unwrap_or(session.name),
+        issue: issue.flatten(),
+        dedicated,
     })
 }
 

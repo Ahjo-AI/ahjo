@@ -63,7 +63,7 @@ pub struct SessionLaunch {
     /// The agent's first message. Include the goal, decisions, constraints, what counts as done and links.
     #[schemars(extend("x-ahjo-cli-positional" = true))]
     pub brief: Option<String>,
-    /// An issue the agent should own, added at the end of the brief and named in the line Ahjo puts first in a brief an agent sends.
+    /// The issue the session is started for; refused when there is no such issue. The session is marked with it, and a brief ends with it. Without a brief, an agent is told to lead the issue.
     pub issue: Option<String>,
     /// A harness from the node's launcher, by its id or its program's name, such as shell, claude, codex or grok. Defaults to the first agent in the launcher.
     pub harness: Option<String>,
@@ -116,14 +116,19 @@ pub struct SessionSendKeys {
     pub pane: Option<u32>,
 }
 
-/// Rename a session after checking that its tmux server has no session with that name.
+/// Rename a session, after checking that its tmux server has no session with that name, or say which issue it works on.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionEdit {
     /// A session id or name.
     pub session: String,
     /// The new name with letters, digits, _ and -, at most 50.
-    pub name: String,
+    #[schemars(extend("x-ahjo-cli-positional" = true))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The issue it works on from now, or an empty text for none. Any other than the one it was started for makes it no longer dedicated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<String>,
 }
 
 /// End a session and everything running in it.
@@ -232,6 +237,12 @@ pub struct SessionSummary {
     /// The project holding that folder; left out in no project, in a private workspace, and until the node has found its projects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<crate::SessionProject>,
+    /// The issue it works on, by its canonical reference; left out in a private workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<String>,
+    /// It was started for that issue alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dedicated: bool,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
@@ -329,6 +340,12 @@ pub struct SessionRenamed {
     pub node: NodeId,
     pub session: String,
     pub name: String,
+    /// The issue given, by its canonical reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<String>,
+    /// Whether it is still dedicated to that issue; left out when no issue was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedicated: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]

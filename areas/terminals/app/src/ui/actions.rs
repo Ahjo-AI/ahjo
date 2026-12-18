@@ -53,7 +53,12 @@ impl Terminals {
                 });
             }
             Action::Rename { id, session, name } => {
-                self.answer(node, SessionEdit { session, name }, cx, move |answer| {
+                let edit = SessionEdit {
+                    session,
+                    name: Some(name),
+                    issue: None,
+                };
+                self.answer(node, edit, cx, move |answer| {
                     let (ok, text) = said(answer.map(|r| r.session));
                     Some(Notice::Renamed { id, ok, text })
                 });
@@ -120,7 +125,7 @@ fn session_launch(l: &Launch, brief: Option<String>) -> SessionLaunch {
             l.folder.clone()
         },
         brief,
-        issue: None,
+        issue: l.issue.clone(),
         harness: Some(l.harness.clone()),
         name: Some(l.name.clone()),
         flags: Some(l.flags.clone()),
@@ -169,12 +174,13 @@ mod tests {
             user: String::new(),
             install_completion_hooks: true,
             size: Some((90, 28)),
+            issue: Some("bead:n:/srv/a#a-1".into()),
         };
         let asked = session_launch(&launch, Some("Fix the bug.".into()));
         let json = serde_json::to_value(&asked).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({"folder": "~", "brief": "Fix the bug.", "issue": null,
+            serde_json::json!({"folder": "~", "brief": "Fix the bug.", "issue": "bead:n:/srv/a#a-1",
                 "harness": "claude", "name": "work", "flags": "--x", "cols": 90, "rows": 28,
                 "install_completion_hooks": true, "user": null})
         );

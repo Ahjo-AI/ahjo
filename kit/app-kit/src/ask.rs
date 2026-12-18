@@ -42,6 +42,8 @@ pub enum Ask {
         node: NodeId,
         folder: String,
         name: String,
+        /// The issue it is started for, by its reference.
+        issue: Option<String>,
     },
     /// Report something the asking page shows, with the report flow of the
     /// page that answers it (the pin layer over the frozen screen, filed in
@@ -145,6 +147,7 @@ mod tests {
             node: NodeId("n".into()),
             folder: "/srv/x".into(),
             name: "x-1".into(),
+            issue: None,
         };
         assert!(launch.answered_by(&Answers::Launch));
         assert!(!launch.answered_by(&Answers::Send));
@@ -171,6 +174,7 @@ mod tests {
             node: NodeId("n".into()),
             folder: "/srv/x".into(),
             name: "x-1".into(),
+            issue: None,
         };
         assert!(launch.beside());
     }

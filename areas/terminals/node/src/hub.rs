@@ -494,6 +494,46 @@ impl Hub {
         Ok((session, warning))
     }
 
+    /// Marks a session, by its hub id, with the issue it works on, and
+    /// answers whether it is dedicated to it, once the list shows both.
+    /// Only the issue it was started for leaves it dedicated; another takes
+    /// that mark off for good.
+    pub async fn set_issue(&self, session: &str, issue: Option<&str>) -> Result<bool> {
+        let mut changes = self.watch();
+        let (server, id) = self.session(session)?;
+        // What the session holds now, not what the list last read of it.
+        let (now, mut dedicated) = launch::marks(server.backend(), id).await?;
+        if now.as_deref() != issue {
+            dedicated = false;
+            // The old mark goes before the issue does: whatever stops this
+            // half way, or crosses it, the mark never meets its issue again.
+            let changed = async {
+                launch::dedicate(server.backend(), id, None).await?;
+                launch::mark(server.backend(), id, issue).await
+            };
+            let changed = changed.await;
+            server.engine.refresh_facts();
+            changed?;
+        }
+        let listed = async {
+            while !self.sessions().iter().any(|s| {
+                let facts = s.facts.as_ref().filter(|_| s.id == session);
+                facts.is_some_and(|f| f.issue.as_deref() == issue && f.dedicated == dedicated)
+            }) {
+                // A busy session can miss the ask, so it is asked again.
+                server.engine.refresh_facts();
+                let changed = tokio::time::timeout(Duration::from_millis(250), changes.changed());
+                if let Ok(changed) = changed.await {
+                    changed.context("the node is stopping")?;
+                }
+            }
+            anyhow::Ok(dedicated)
+        };
+        tokio::time::timeout(LISTED_WITHIN, listed)
+            .await
+            .context("the session's issue did not show up")?
+    }
+
     /// Renames a session by its hub id, on its own server, and answers once
     /// the list has the new name, so a caller can use it straight away.
     pub async fn rename(&self, session: &str, name: &str) -> Result<()> {

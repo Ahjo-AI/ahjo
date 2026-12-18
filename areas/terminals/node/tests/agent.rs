@@ -8,7 +8,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ahjo_node_kit::{Built, Listing, Setup};
+use ahjo_core::Error;
+use ahjo_issue_contract::{IssueRef, Resolver, Resolving};
+use ahjo_node_kit::{Area, Built, Listing, Setup};
 use ahjo_testkit::node::Node;
 use ahjo_testkit::tmux::{Server, compile_program, eventually, session_text, write_script};
 use serde_json::{Value, json};
@@ -61,8 +63,56 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
     ahjo_terminals::build_timed(setup, timings)
 }
 
+/// Issues as Terminals reaches it: `korpi-<n>` up to 99 is in Korpi's store.
+struct Tracker(PathBuf);
+
+impl Resolver for Tracker {
+    fn resolve<'a>(&'a self, written: &'a str) -> Resolving<'a> {
+        Box::pin(async move {
+            let id = written.rsplit('#').next().unwrap_or_default().to_owned();
+            let number = id
+                .strip_prefix("korpi-")
+                .and_then(|n| n.parse::<u32>().ok());
+            match number {
+                Some(1..100) => Ok(IssueRef::Bead {
+                    node: "n".into(),
+                    folder: self.0.join("projects/games/korpi").display().to_string(),
+                    id,
+                }),
+                _ => Err(Error::new("not_found", format!("no issue {written}"))),
+            }
+        })
+    }
+    fn existing<'a>(&'a self, written: &'a str) -> Resolving<'a> {
+        self.resolve(written)
+    }
+}
+
+struct NoPage;
+impl Area for NoPage {}
+
+const TRACKER: Listing = Listing {
+    name: "tracker",
+    kinds: &[],
+    commands: &[],
+    build: &|setup| {
+        // The stand-ins' folder holds the node's own.
+        let dir = setup.config.section::<TrackerConfig>("tracker")?.dir;
+        setup
+            .provided
+            .provide::<dyn Resolver>(std::sync::Arc::new(Tracker(dir)))?;
+        Built::now(NoPage)
+    },
+};
+
+#[derive(Default, serde::Deserialize)]
+struct TrackerConfig {
+    dir: PathBuf,
+}
+
 struct Agents {
     node: Node,
+    config: String,
     projects: PathBuf,
     tmux: Server,
 }
@@ -92,15 +142,17 @@ impl Agents {
         .unwrap();
         let bd = ahjo_testkit::beads::fake_bd(&dir);
         let config = format!(
-            "[terminals]\nsocket = {:?}\nlaunch = {:?}\nbd = {:?}\nprivate_workspaces = {:?}\n",
+            "[terminals]\nsocket = {:?}\nlaunch = {:?}\nbd = {:?}\nprivate_workspaces = {:?}\n[tracker]\ndir = {:?}\n",
             tmux.socket_path(),
             launch,
             bd,
-            dir.join("private.json")
+            dir.join("private.json"),
+            dir
         );
-        let node = Node::start(&[TERMINALS], &config).await.unwrap();
+        let node = Node::start(&[TERMINALS, TRACKER], &config).await.unwrap();
         Some(Agents {
             node,
+            config,
             projects,
             tmux,
         })
@@ -300,7 +352,7 @@ async fn a_brief_is_handed_to_an_agent_followed_and_answered() {
         "{tied}"
     );
 
-    // A brief is for an agent: a shell is not given one, nor an issue alone.
+    // A brief is for an agent: a shell is not given one.
     let shell = h
         .call(
             "session_launch",
@@ -312,11 +364,15 @@ async fn a_brief_is_handed_to_an_agent_followed_and_answered() {
     let issue = h
         .call(
             "session_launch",
-            json!({ "folder": "korpi", "issue": "korpi-7" }),
+            json!({ "folder": "korpi", "brief": "Fix the build.", "issue": "korpi-700" }),
         )
         .await
         .unwrap_err();
-    assert!(issue.contains("goes with a brief"), "{issue}");
+    assert!(issue.contains("no issue korpi-700"), "{issue}");
+    assert!(
+        listed(&h, "korpi").await.is_null(),
+        "refused before it starts"
+    );
 
     // The old order, a harness where the folder goes, is refused, naming
     // the order there is; nothing starts.
@@ -1462,4 +1518,156 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
     let none = of(&root.display().to_string()).await.unwrap_err();
     assert!(none.contains("not a project's folder"), "{none}");
     h.node.stop().await;
+}
+
+/// A session launched for an issue is marked with it before its harness
+/// starts, and stays so through a rename and a node restart; `session
+/// edit` changes the issue and never makes a session dedicated.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_knows_the_issue_it_works_on() {
+    let Some(h) = Agents::start("session-issue").await else {
+        return;
+    };
+    let reference = |n: u32| format!("bead:n:{}#korpi-{n}", h.project("games/korpi"));
+    // The stand-in writes what its session is marked with as it starts.
+    let marks = h.tmux.dir().join("marks");
+    write_script(
+        &h.tmux.dir().canonicalize().unwrap().join("stand-in"),
+        format!(
+            "#!/bin/bash\n{} -S {} display -p -t \"$TMUX_PANE\" '#{{@ahjo-dedicated}} #{{@ahjo-issue}}' > {}\n{}",
+            std::env::var("AHJO_TMUX").unwrap_or_else(|_| "tmux".into()),
+            h.tmux.socket_path().display(),
+            marks.display(),
+            STAND_IN.trim_start_matches("#!/bin/bash\n"),
+        ),
+    );
+    let started = h
+        .call(
+            "session_launch",
+            json!({ "folder": "korpi", "issue": "korpi-7" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(started["brief_sent"], true, "{started}");
+    assert!(
+        screen(&started).contains("got: You lead issue korpi-7."),
+        "{started}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&marks).unwrap().trim(),
+        format!(
+            "{} {1} {1}",
+            started["session"].as_str().unwrap(),
+            reference(7)
+        ),
+        "marked before the harness started"
+    );
+    let found = listed(&h, "korpi").await;
+    assert_eq!(found["issue"], reference(7), "{found}");
+    assert_eq!(found["dedicated"], true, "{found}");
+
+    h.call(
+        "session_edit",
+        json!({ "session": "korpi", "name": "lead" }),
+    )
+    .await
+    .unwrap();
+    let again = Node::start(&[TERMINALS, TRACKER], &h.config).await.unwrap();
+    let seen = again.call("session_list", json!({})).await.unwrap();
+    let lead = &seen["sessions"][0];
+    assert_eq!(
+        (&lead["name"], &lead["issue"]),
+        (&json!("lead"), &json!(reference(7)))
+    );
+    assert_eq!(lead["dedicated"], true, "{lead}");
+    again.stop().await;
+
+    // The issue it was started for leaves the mark; another takes it off,
+    // and coming back does not bring it on again.
+    let set = async |session: &str, issue: &str| {
+        h.call(
+            "session_edit",
+            json!({ "session": session, "issue": issue }),
+        )
+        .await
+    };
+    assert_eq!(set("lead", "korpi-7").await.unwrap()["dedicated"], true);
+    assert!(set("lead", "korpi-700").await.is_err());
+    assert_eq!(listed(&h, "lead").await["dedicated"], true);
+    for n in [8, 7] {
+        let changed = set("lead", &format!("korpi-{n}")).await.unwrap();
+        assert_eq!(changed["issue"], reference(n), "{changed}");
+        assert_eq!(changed["dedicated"], false, "{changed}");
+    }
+    // What tmux holds decides, not what the list last read: an issue changed
+    // behind the node's back is another issue.
+    let id = started["session"].as_str().unwrap();
+    let mark = format!("{id} {}", reference(7));
+    h.tmux
+        .run(&["set-option", "-t", "lead", "@ahjo-dedicated", &mark]);
+    assert_eq!(set("lead", "korpi-7").await.unwrap()["dedicated"], true);
+    h.tmux
+        .run(&["set-option", "-t", "lead", "@ahjo-issue", &reference(8)]);
+    let back = set("lead", "korpi-7").await.unwrap();
+    assert_eq!(back["dedicated"], false, "{back}");
+    // Nor does a value set for the whole server bring the mark back.
+    h.tmux.run(&["set-option", "-g", "@ahjo-dedicated", &mark]);
+    for n in [8, 7] {
+        let changed = set("lead", &format!("korpi-{n}")).await.unwrap();
+        assert_eq!(changed["dedicated"], false, "{changed}");
+    }
+    h.tmux.run(&["set-option", "-gu", "@ahjo-dedicated"]);
+    // A taken name is refused with the issue left as it was.
+    h.tmux
+        .run(&["new-session", "-d", "-s", "taken", "-x", "100", "-y", "30"]);
+    h.call(
+        "session_edit",
+        json!({ "session": "lead", "name": "taken", "issue": "korpi-8" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(listed(&h, "lead").await["issue"], reference(7));
+    let none = set("lead", "").await.unwrap();
+    assert!(none.get("issue").is_none(), "{none}");
+    let bare = listed(&h, "lead").await;
+    assert!(
+        bare.get("issue").is_none() && bare.get("dedicated").is_none(),
+        "{bare}"
+    );
+
+    // A shell takes no brief, so its session is only marked. A copy is
+    // another session, started for nothing.
+    let shell = h
+        .call(
+            "session_launch",
+            json!({ "folder": "korpi", "issue": "korpi-9", "harness": "shell", "name": "bench" }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        shell.get("brief_sent").is_none_or(Value::is_null),
+        "{shell}"
+    );
+    let bench = listed(&h, "bench").await;
+    assert_eq!(
+        (&bench["issue"], &bench["dedicated"]),
+        (&json!(reference(9)), &json!(true))
+    );
+    // A value set for the whole server dedicates no session.
+    let mark = h.tmux.display("bench", "#{@ahjo-dedicated}");
+    h.tmux
+        .run(&["set-option", "-g", "@ahjo-issue", &reference(9)]);
+    h.tmux.run(&["set-option", "-g", "@ahjo-dedicated", &mark]);
+    h.tmux
+        .run(&["new-session", "-d", "-s", "other", "-x", "100", "-y", "30"]);
+    let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(20));
+    let other = loop {
+        let found = listed(&h, "other").await;
+        if found.get("issue").is_some() {
+            break found;
+        }
+        assert!(Instant::now() < deadline, "other is never listed: {found}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(other.get("dedicated").is_none(), "{other}");
 }

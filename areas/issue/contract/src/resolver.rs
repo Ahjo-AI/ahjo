@@ -15,4 +15,8 @@ pub trait Resolver: Send + Sync {
     /// Bead id resolves only when exactly one configured store has its
     /// prefix; otherwise refused as [`crate::BAD_REQUEST`], saying why.
     fn resolve<'a>(&'a self, written: &'a str) -> Resolving<'a>;
+
+    /// [`Self::resolve`], refused as well when there is no such issue or
+    /// this node cannot read it.
+    fn existing<'a>(&'a self, written: &'a str) -> Resolving<'a>;
 }

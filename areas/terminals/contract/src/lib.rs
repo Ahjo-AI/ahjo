@@ -289,6 +289,8 @@ pub struct Launch {
     /// given at creation instead of the launcher's size (#161). `None` for
     /// a launch into no window.
     pub size: Option<(u16, u16)>,
+    /// The issue the session is started for, which marks it.
+    pub issue: Option<String>,
 }
 
 /// A sizing claim was refused, with the pane id and an explanation.

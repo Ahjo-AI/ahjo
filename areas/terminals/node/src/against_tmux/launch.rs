@@ -25,6 +25,7 @@ async fn launches_in_the_folder_at_the_size_and_deletes_exactly_one() {
         user: String::new(),
         install_completion_hooks: false,
         size: None,
+        issue: None,
     };
     let engine = ahjo_term::engine::Engine::start(server.socket());
     let started = std::time::Instant::now();
@@ -132,6 +133,7 @@ async fn launches_in_the_folder_at_the_size_and_deletes_exactly_one() {
         user: "someone-else".into(),
         install_completion_hooks: false,
         size: None,
+        issue: None,
     };
     let refused = crate::launch::launch(&engine, &config, &theirs, NO_HOOKS, None).await;
     assert!(format!("{:#}", refused.unwrap_err()).contains("runs as"));

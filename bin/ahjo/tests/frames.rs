@@ -64,6 +64,8 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             folder: "/srv/a".into(),
             name: "A".into(),
         }),
+        issue: Some("bead:n:/srv/a#a-1".into()),
+        dedicated: true,
         private: Some(false),
         active: Some(true),
         last: Some(1500),

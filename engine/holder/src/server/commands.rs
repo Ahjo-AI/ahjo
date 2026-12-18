@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use super::client::Client;
 use super::holder::Holder;
-use super::session::{Session, Spec};
+use super::session::{OPTIONS, Session, Spec};
 use crate::format::expand;
 use crate::guard;
 use crate::keys;
@@ -74,6 +74,7 @@ pub fn run(holder: &Arc<Holder>, client: &Arc<Client>, number: u64, words: &[Str
         "paste-buffer" | "pasteb" => cx.paste(rest, reply),
         "refresh-client" | "refresh" => cx.refresh(rest, reply),
         "send-keys" | "send" => cx.send_keys(rest, reply),
+        "set-option" | "set" => cx.set_option(rest, reply),
         "set-buffer" | "setb" => {
             let a = Args::parse(rest, "bn");
             let name = a.get('b').unwrap_or("buffer0").to_owned();
@@ -227,6 +228,22 @@ impl Context<'_> {
             }
         }
         reply.send(Ok(lines.join("\n")))
+    }
+
+    /// `set-option -t session name value`, of [`OPTIONS`] only.
+    fn set_option(&self, rest: &[String], reply: Reply) -> Sent {
+        let a = Args::parse(rest, "t");
+        let result = self.target(&a).and_then(|session| {
+            let name = a.rest.first().map(String::as_str).unwrap_or_default();
+            if !OPTIONS.contains(&name) {
+                return Err(format!("invalid option: {name}"));
+            }
+            let value = a.rest[1..].join(" ");
+            let mut state = session.state.lock().unwrap();
+            state.options.insert(name.to_owned(), value);
+            Ok(String::new())
+        });
+        reply.send(result)
     }
 
     /// `new-session [-d] [-P [-F format]] [-s name] [-c dir] [-x cols] [-y rows] [command...]`.

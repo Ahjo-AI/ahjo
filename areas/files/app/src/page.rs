@@ -3546,6 +3546,7 @@ impl FilesPage {
             node: self.node(),
             folder: folder.to_owned(),
             name: paths::base_name(folder).to_owned(),
+            issue: None,
         };
         if let Err(e) = self.host.ask(ask, cx) {
             self.fail(e.message, cx);

@@ -310,6 +310,7 @@ async fn launched_shell(server: &Server, engine: &Engine, startup: &str) -> u32 
         user: String::new(),
         install_completion_hooks: false,
         size: None,
+        issue: None,
     };
     let result = crate::launch::launch(
         engine,
@@ -600,6 +601,7 @@ async fn an_unrecognised_harness_question_receives_nothing() {
         user: String::new(),
         install_completion_hooks: false,
         size: None,
+        issue: None,
     };
     let result = crate::launch::launch(&engine, &config, &request, Err("none"), None)
         .await

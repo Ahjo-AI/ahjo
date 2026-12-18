@@ -1408,6 +1408,7 @@ impl Issue {
                 node: NodeId(node),
                 folder,
                 name: session_name(&project.label, &item.id),
+                issue: Some(item.reference.clone()),
             },
             cx,
         );

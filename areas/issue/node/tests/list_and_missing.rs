@@ -54,6 +54,13 @@ async fn list_filters_closed_without_changing_the_page_and_missing_is_not_found(
         let error = node.call(command, args).await.unwrap_err();
         assert_eq!(error.code, "invalid_argument", "{command}: {error}");
     }
+    let resolver = node
+        .provided::<dyn ahjo_issue_contract::Resolver>()
+        .unwrap();
+    assert!(resolver.existing("tst-1mt").await.is_ok());
+    let missing = resolver.existing("tst-none").await.unwrap_err();
+    assert_eq!(missing.code, ahjo_issue_contract::NOT_FOUND, "{missing}");
+
     let list = node.call("issue_list", json!({})).await.unwrap();
     let ids = |v: &Value| {
         v.as_array()

@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ahjo_issue_contract::IssueRef;
 use ahjo_term::control::PaneId;
 use ahjo_term::engine::{NotReady, SessionInfo};
 use ahjo_term::waiting::harness::{self, Harness};
@@ -381,22 +382,32 @@ fn session_name(ctx: &Ctx, folder: &str, user: Option<&str>) -> String {
     ahjo_terminals_contract::session_name::from_folder(folder, &projects, home.as_deref(), &taken)
 }
 
+/// An issue as an agent names it to its tracker.
+fn short(issue: &IssueRef) -> String {
+    match issue {
+        IssueRef::Bead { id, .. } => id.clone(),
+        IssueRef::Issue {
+            owner,
+            repo,
+            number,
+        } => format!("{owner}/{repo}#{number}"),
+    }
+}
+
+/// What an agent started on an issue without a brief is told.
+fn lead(issue: &str) -> String {
+    format!(
+        "You lead issue {issue}. Read it first, with its notes and comments, then claim it and \
+         carry it through to its Completion notice."
+    )
+}
+
 /// `session launch`: a session running a harness in a folder; with a
 /// brief, a coding agent with notices on, given the brief as its first
 /// message once it is ready, and followed until it has taken it.
 pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunched> {
     let begun = Instant::now();
     let deadline = begun + START_WAIT;
-    let brief = match (args.brief.as_deref().map(str::trim), &args.issue) {
-        (None, None) => None,
-        (None, Some(_)) => bail!("an issue goes with a brief: say what the agent is to do"),
-        (Some(""), _) => bail!("brief is empty: say what the agent is to do"),
-        (Some(brief), None) => Some(brief.to_owned()),
-        (Some(brief), Some(issue)) => Some(format!("{brief}\n\nYour issue: {}", issue.trim())),
-    }
-    .map(|brief| said(brief, args.issue.as_deref(), true))
-    .transpose()
-    .map_err(|_| anyhow::anyhow!("the brief is longer than {MAX_SEND} bytes"))?;
     let size = grid(args.cols, args.rows)?;
     let launcher = ctx.launcher.get();
     let agents: Vec<&crate::launch::Harness> = launcher
@@ -411,6 +422,22 @@ pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunche
             "the launcher has no agent harness; add one to launch.conf, or name a harness",
         )?),
     };
+    let issue = match &args.issue {
+        Some(written) => Some(ctx.issue(written).await?),
+        None => None,
+    };
+    let short = issue.as_ref().map(short);
+    let brief = match (args.brief.as_deref().map(str::trim), &short) {
+        (Some(""), _) => bail!("brief is empty: say what the agent is to do"),
+        (Some(brief), None) => Some(brief.to_owned()),
+        (Some(brief), Some(issue)) => Some(format!("{brief}\n\nYour issue: {issue}")),
+        // A shell takes no brief: its session is only marked.
+        (None, Some(issue)) if harness.is_some_and(|h| h.id != SHELL) => Some(lead(issue)),
+        (None, _) => None,
+    }
+    .map(|brief| said(brief, short.as_deref(), true))
+    .transpose()
+    .map_err(|_| anyhow::anyhow!("the brief is longer than {MAX_SEND} bytes"))?;
     // A brief is for an agent, which only a configured harness is known to be.
     let agent = match (&brief, harness) {
         (None, _) => None,
@@ -447,6 +474,7 @@ pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunche
         user,
         install_completion_hooks: args.install_completion_hooks.unwrap_or(brief.is_some()),
         size,
+        issue: issue.map(|issue| issue.to_string()),
     };
     let (session, warning) = ctx.hub.launch(&launcher, &launch).await?;
     let (Some(brief), Some(harness)) = (brief, agent) else {

@@ -100,6 +100,12 @@ pub struct Session {
     /// node has found its projects.
     #[serde(default)]
     pub project: Option<SessionProject>,
+    /// The issue it works on, by its canonical reference.
+    #[serde(default)]
+    pub issue: Option<String>,
+    /// It was started for that issue alone.
+    #[serde(default)]
+    pub dedicated: bool,
     /// Either folder is in a private workspace, as the node's shared list
     /// names them (`[terminals] private_workspaces`): what the session
     /// shows stays out of what is filed from it, such as a report. `None`
@@ -290,6 +296,13 @@ pub fn sessions(sessions: &[Session]) -> Vec<u8> {
             json.push_str(",\"name\":");
             push_string(&mut json, &project.name);
             json.push('}');
+        }
+        if let Some(issue) = &session.issue {
+            json.push_str(",\"issue\":");
+            push_string(&mut json, issue);
+        }
+        if session.dedicated {
+            json.push_str(",\"dedicated\":true");
         }
         if let Some(private) = session.private {
             json.push_str(&format!(",\"private\":{private}"));

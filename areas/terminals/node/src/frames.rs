@@ -36,6 +36,8 @@ pub fn sessions(
                 private: Some(place.private),
                 launch_folder: place.launch_folder,
                 project: place.project,
+                issue: facts.and_then(|f| f.issue.clone()),
+                dedicated: facts.is_some_and(|f| f.dedicated),
                 node: String::new(),
                 id: session.id.clone(),
                 name: session.name.clone(),
@@ -193,6 +195,8 @@ mod tests {
                         command: "claude".into(),
                         launch_folder: "/srv/app".into(),
                         path: "/srv/my app".into(),
+                        issue: Some("bead:n:/srv/app#app-1".into()),
+                        dedicated: true,
                     }),
                     activity: Activity {
                         active: false,
@@ -240,7 +244,7 @@ mod tests {
         assert_eq!(frame[0], SESSIONS);
         assert_eq!(
             std::str::from_utf8(&frame[1..]).unwrap(),
-            r#"[{"id":"$0","name":"say \"hi\"\\\u000a","user":"alice","panes":[{"id":1,"cols":80,"rows":24},{"id":2,"cols":40,"rows":24,"waiting":"Do you want to proceed?"}],"windows":2,"foreign":1,"pinned":true,"mouse":false,"command":"claude","cwd":"/srv/my app","launch_folder":"/srv/app","project":{"folder":"/srv/app","name":"App"},"private":false,"active":false,"last":1500,"event":{"kind":"needs-input","at":9,"seen":false,"summary":"May I?"}},{"id":"$1","name":"empty","panes":[],"private":true,"active":false}]"#
+            r#"[{"id":"$0","name":"say \"hi\"\\\u000a","user":"alice","panes":[{"id":1,"cols":80,"rows":24},{"id":2,"cols":40,"rows":24,"waiting":"Do you want to proceed?"}],"windows":2,"foreign":1,"pinned":true,"mouse":false,"command":"claude","cwd":"/srv/my app","launch_folder":"/srv/app","project":{"folder":"/srv/app","name":"App"},"issue":"bead:n:/srv/app#app-1","dedicated":true,"private":false,"active":false,"last":1500,"event":{"kind":"needs-input","at":9,"seen":false,"summary":"May I?"}},{"id":"$1","name":"empty","panes":[],"private":true,"active":false}]"#
         );
     }
 
