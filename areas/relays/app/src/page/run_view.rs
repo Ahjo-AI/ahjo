@@ -56,6 +56,16 @@ pub(super) fn desk_asks(t: &Theme, at: &'static str, run: &RunProjection) -> Vec
 }
 
 impl RelaysPage {
+    /// The device and environment of `node`, as a reference names them.
+    pub(super) fn node_name(&self, node: &str, cx: &gpui::App) -> String {
+        self.host
+            .nodes(cx)
+            .into_iter()
+            .find(|n| n.id.as_str() == node)
+            .map(|n| format!("{} ({})", n.device, n.environment))
+            .unwrap_or_else(|| node.to_owned())
+    }
+
     /// The run shown, as the detail's head and body; `None` while no run is
     /// chosen or the start form stands in for one.
     pub(super) fn run_detail(&mut self, t: &Theme, cx: &mut Context<Self>) -> Option<(Div, Div)> {
@@ -91,13 +101,7 @@ impl RelaysPage {
             .as_ref()
             .map(|(n, _)| n.clone())
             .unwrap_or_default();
-        let node_name = self
-            .host
-            .nodes(cx)
-            .into_iter()
-            .find(|n| n.id.as_str() == node)
-            .map(|n| format!("{} ({})", n.device, n.environment))
-            .unwrap_or_else(|| node.clone());
+        let node_name = self.node_name(&node, cx);
         let name_of = |id: &str| -> String {
             relay
                 .as_ref()

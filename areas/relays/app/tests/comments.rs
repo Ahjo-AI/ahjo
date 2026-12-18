@@ -325,3 +325,63 @@ fn a_wide_window_shows_its_panel_beside_the_board_and_a_narrow_one_behind_its_to
     cx.run_until_parked();
     assert!(!has(cx, "relays-flow"));
 }
+
+thread_local! {
+    static SENT: std::cell::RefCell<Option<ahjo_app_kit::Ask>> =
+        const { std::cell::RefCell::new(None) };
+}
+/// A stand-in for the terminals that answers Send.
+struct Sessions;
+impl ahjo_app_kit::Page for Sessions {
+    const ID: &'static str = "sessions";
+    const TITLE: &'static str = "Sessions";
+    const ANSWERS: &'static [ahjo_app_kit::Answers] = &[ahjo_app_kit::Answers::Send];
+    fn answer(
+        &mut self,
+        ask: ahjo_app_kit::Ask,
+        _: &'static str,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) {
+        SENT.with(|sent| *sent.borrow_mut() = Some(ask));
+    }
+}
+impl gpui::Render for Sessions {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        gpui::div()
+    }
+}
+/// From a comment on a relay to the agent who works on it: the board hands
+/// the relay to Send, named as `ahjo relay show` takes it.
+#[gpui::test]
+fn a_relays_board_sends_the_relay_to_a_session(cx: &mut TestAppContext) {
+    let running = start();
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(
+            &[ahjo_relays_app::build, |host, window, cx| {
+                ahjo_app_kit::mount(host, window, cx, |_, _, _| Sessions)
+            }],
+            Some(url),
+            None,
+            window,
+            cx,
+        )
+    });
+    let relay = format!("relay-{}-hello", running.id);
+    click(cx, "tab-relays");
+    click(cx, &relay);
+    click(cx, "relay-send");
+    until(cx, "the relay handed to Send", |_| {
+        SENT.with(|sent| {
+            matches!(&*sent.borrow(), Some(ahjo_app_kit::Ask::Send { reference, target: None })
+                if reference.starts_with("relay hello on "))
+        })
+    });
+}

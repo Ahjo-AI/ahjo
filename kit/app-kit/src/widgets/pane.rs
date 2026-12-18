@@ -932,15 +932,18 @@ pub fn send(t: &Theme, id: impl Into<ElementId>, host: &Host, reference: String)
     let host = host.clone();
     act(t, id, "Send to session")
         .tooltip(crate::widgets::kit::tip("Send it to a session"))
-        .on_click(move |_, _, cx| {
-            let ask = Ask::Send {
-                reference: reference.clone(),
-                target: None,
-            };
-            if let Err(e) = host.ask(ask, cx) {
-                host.report(Status::failure(format!("Not sent: {}", e.message)), cx);
-            }
-        })
+        .on_click(move |_, _, cx| ask_send(&host, reference.clone(), cx))
+}
+
+/// What [`send`] does when clicked, for the same act in a menu.
+pub fn ask_send(host: &Host, reference: String, cx: &mut gpui::App) {
+    let ask = Ask::Send {
+        reference,
+        target: None,
+    };
+    if let Err(e) = host.ask(ask, cx) {
+        host.report(Status::failure(format!("Not sent: {}", e.message)), cx);
+    }
 }
 
 /// A group's label in a list, or a section's over part of a detail: the

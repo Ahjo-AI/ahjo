@@ -12,6 +12,10 @@ pub fn run_reference(run: &Run, device: &str) -> String {
         run.run_id, run.relay_slug, run.status
     )
 }
+/// A relay reference names what `ahjo relay show` takes and where it is.
+pub fn relay_reference(slug: &str, device: &str) -> String {
+    format!("relay {slug} on {device}")
+}
 /// A gate reference includes the request sequence that makes the answer exact.
 pub fn gate_reference(run: &Run, gate: &ahjo_relays_contract::WaitingGate, device: &str) -> String {
     let what = if gate.pick.is_some() { "pick" } else { "gate" };

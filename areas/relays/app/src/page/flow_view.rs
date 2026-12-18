@@ -20,6 +20,8 @@ const NAME_LEAST: f32 = 96.;
 /// narrow, the last first.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum HeadAct {
+    /// Hands the relay to a session, whose agent reads its comments.
+    Send,
     AddInput,
     AddStep,
     Undo,
@@ -33,6 +35,7 @@ pub(super) enum HeadAct {
 impl HeadAct {
     fn id(self) -> &'static str {
         match self {
+            HeadAct::Send => "relay-send",
             HeadAct::AddInput => "new-input",
             HeadAct::AddStep => "new-step",
             HeadAct::Undo => "undo",
@@ -43,6 +46,7 @@ impl HeadAct {
 
     fn label(self) -> &'static str {
         match self {
+            HeadAct::Send => "Send to session",
             HeadAct::AddInput => "Add input",
             HeadAct::AddStep => "Add step",
             HeadAct::Undo => "Undo",
@@ -54,6 +58,13 @@ impl HeadAct {
 
     fn run(self, page: &mut RelaysPage, cx: &mut Context<RelaysPage>) {
         match self {
+            HeadAct::Send => {
+                if let Some((node, slug)) = page.state.selected.clone() {
+                    let device = page.node_name(&node, cx);
+                    let reference = crate::store::words::relay_reference(&slug, &device);
+                    pane::ask_send(&page.host, reference, cx);
+                }
+            }
             HeadAct::AddInput => page.add_card(board::Kind::Input, cx),
             HeadAct::AddStep => page.add_card(board::Kind::Step, cx),
             HeadAct::Undo => page.undo(false, cx),
@@ -277,7 +288,7 @@ impl RelaysPage {
         let failed = self.validation_failed();
         // What a narrow head has no room for goes into its menu, so no
         // action's words are cut off at the window's edge.
-        let mut acts = Vec::new();
+        let mut acts = vec![HeadAct::Send];
         if relay.input_cards.is_empty() {
             acts.push(HeadAct::AddInput);
         }
@@ -301,6 +312,7 @@ impl RelaysPage {
                     })
                     .on_click(cx.listener(move |p, _, _, cx| act.run(p, cx)));
                 let shown = match act {
+                    HeadAct::Send => shown.tooltip(kit::tip("Send it to a session")),
                     HeadAct::Activity { .. } => shown.tooltip(kit::tip(
                         "What it is for, who changed what, and the comments",
                     )),
