@@ -208,6 +208,9 @@ async fn only_the_idle_sessions_started_for_the_work_end() {
     let folder = dir.join("store");
     std::fs::create_dir_all(folder.join(".beads")).unwrap();
     std::fs::write(folder.join(".beads/prefix"), "es").unwrap();
+    // A list that is named and cannot be read hides every session.
+    let private = dir.join("private.json");
+    std::fs::write(&private, r#"{"roots": []}"#).unwrap();
     let launch = dir.join("launch.conf");
     std::fs::write(
         &launch,
@@ -223,7 +226,7 @@ async fn only_the_idle_sessions_started_for_the_work_end() {
          [issue]\nprojects = [\"beads {}\"]\n",
         tmux.socket_path(),
         launch,
-        dir.join("private.json"),
+        private,
         folder.display()
     );
     let node = Node::start(AREAS, &config).await.unwrap();
