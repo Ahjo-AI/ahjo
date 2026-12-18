@@ -933,6 +933,103 @@ awk -v base="$base" -v n="$n" '$1 > base && c < n {
         );
     }
 
+    /// systemd logs nothing when a unit ends cleanly having used little
+    /// CPU: every start here is a `Starting` with no end. Each that a later
+    /// start followed has ended, done; the newest runs while the service is
+    /// active, and is done once it is not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn starts_with_no_end_said_are_done_once_a_later_one_follows() {
+        let (node, hideaway) = a_node().await;
+        let fakes = fakes(node.dir(), &hideaway);
+        let journal: Vec<String> = (0..)
+            .map(|i| SATURDAY + i * MINUTES_5)
+            .take_while(|at| *at <= NEXT - MINUTES_5)
+            .enumerate()
+            .map(|(i, at)| {
+                entry(
+                    at,
+                    "7d4958e842da4a758f6c1cdc7b36dcc5",
+                    "feedback.service",
+                    &format!("q{i}"),
+                    json!({"JOB_TYPE": "start"}),
+                )
+            })
+            .collect();
+        write(&fakes, "user.journal", journal.join("\n") + "\n");
+        // SAFETY: set before the node runs any program; nothing else in
+        // this test process reads the environment meanwhile.
+        unsafe { std::env::set_var("PATH", stubbed_path(&fakes)) };
+        let read = async || -> TimersListed {
+            let answer = node
+                .call(
+                    "timer_list",
+                    json!({"from": SATURDAY, "until": TUESDAY, "zone": "Europe/Helsinki"}),
+                )
+                .await
+                .unwrap();
+            serde_json::from_value(answer).unwrap()
+        };
+        let running = |listed: &TimersListed| -> Vec<u64> {
+            listed.timers[0]
+                .days
+                .iter()
+                .flat_map(|d| &d.activations)
+                .filter(|a| a.result == HostTimerResult::Running)
+                .map(|a| a.start)
+                .collect()
+        };
+        let counts = |listed: &TimersListed| -> Vec<(u64, u32, u32)> {
+            listed.timers[0]
+                .days
+                .iter()
+                .map(|d| (d.start, d.done, d.failed))
+                .collect()
+        };
+
+        // The service is starting now: only the newest runs.
+        let listed = read().await;
+        assert_eq!(running(&listed), [NEXT - MINUTES_5]);
+        assert_eq!(
+            counts(&listed),
+            [(SATURDAY, 288, 0), (SUNDAY, 179, 0), (MONDAY, 0, 0)],
+            "a frequent day counts every start a later one followed as done"
+        );
+        let saturday = &listed.timers[0].days[0].activations;
+        assert_eq!(
+            saturday
+                .iter()
+                .map(|a| (a.start, a.end, a.result))
+                .collect::<Vec<_>>(),
+            [(SUNDAY - MINUTES_5, None, HostTimerResult::Done)],
+            "done with no end said"
+        );
+
+        // The service is no longer active: the newest has ended too.
+        let config = std::env::var("HOME").unwrap() + "/.config";
+        write(
+            &fakes,
+            "user.show",
+            trigger(
+                "feedback.timer",
+                "feedback.service",
+                &format!(
+                    "Description=Feedback every 5 minutes\n\
+                     FragmentPath={config}/systemd/user/feedback.timer\n\
+                     TimersCalendar={{ OnCalendar=*:0/5 ; next_elapse=Sun 2026-10-25 14:00:00 EET }}"
+                ),
+            ) + &unit(
+                "feedback.service",
+                "Description=Feedback\nType=oneshot\nActiveState=inactive",
+            ),
+        );
+        let listed = read().await;
+        assert_eq!(running(&listed), Vec::<u64>::new());
+        assert_eq!(
+            counts(&listed),
+            [(SATURDAY, 288, 0), (SUNDAY, 180, 0), (MONDAY, 0, 0)]
+        );
+    }
+
     /// Every two hours, so a day holds twelve; the calendar's second call
     /// fails, as one that times out does. The first call's times would
     /// make the next day look whole with two of its twelve: nothing coming

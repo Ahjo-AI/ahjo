@@ -469,7 +469,9 @@ pub struct HostTimerActivation {
     /// When it started, or is due, Unix ms. A coming one after systemd's
     /// next is its calendar's time, before any randomized delay.
     pub start: u64,
-    /// When it ended, Unix ms.
+    /// When it ended, Unix ms. Not said of one that ended cleanly without
+    /// systemd logging it, known ended as a later start followed it or the
+    /// service is no longer active: that one is done with no end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<u64>,
     pub result: HostTimerResult,

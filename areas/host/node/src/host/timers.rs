@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use ahjo_host_contract::{
     HostTimer, HostTimerActivation, HostTimerDay, HostTimerResult, HostTimerScope, LISTED_A_DAY,
-    Process, ProcessManager,
+    Process, ProcessManager, ProcessState,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -212,12 +212,15 @@ async fn scope(
                     Some(format!("the journal could not be read: {error}")),
                 ),
                 Ok(read) => {
-                    let past: Vec<HostTimerActivation> = read
-                        .get(&service)
+                    let mut all = read.get(&service).cloned().unwrap_or_default();
+                    let active = matches!(
+                        p.state,
+                        ProcessState::Running | ProcessState::Starting | ProcessState::Stopping
+                    );
+                    ended_quietly(&mut all, active);
+                    let past: Vec<HostTimerActivation> = all
                         .into_iter()
-                        .flatten()
                         .filter(|a| a.start >= from && a.start < until)
-                        .cloned()
                         .collect();
                     // systemd says it started the service in the window,
                     // yet the journal holds no activation: it is not read.
@@ -531,7 +534,8 @@ fn utc_ms(date: &str, time: &str) -> Option<u64> {
 /// service. An activation that began before `from` is left out, as its
 /// start is not read. The journal is read up to now, whatever the window:
 /// an activation that began in it may end at any time since, and one whose
-/// end is not read would show as running. `oneshot` names the services
+/// end is not read is running only if it is the newest while the service
+/// is active ([`ended_quietly`]). `oneshot` names the services
 /// whose start job ends with the service.
 async fn journal(
     scope: HostTimerScope,
@@ -562,6 +566,20 @@ async fn journal(
     args.extend(matches.iter().map(String::as_str));
     let (out, _) = run(scope, "journalctl", &args).await?;
     Ok(activations(&out, unit_field, invocation_field, oneshot))
+}
+
+/// A service's activations, oldest first, with those the journal holds no
+/// end of settled: systemd logs nothing when a unit ends cleanly having
+/// used little CPU. One that a later start of the service followed has
+/// ended, and is done with no end said; only the newest can be running,
+/// and only while the service is `active` now.
+fn ended_quietly(activations: &mut [HostTimerActivation], active: bool) {
+    let newest = activations.len().saturating_sub(1);
+    for (i, a) in activations.iter_mut().enumerate() {
+        if a.result == HostTimerResult::Running && (i < newest || !active) {
+            a.result = HostTimerResult::Done;
+        }
+    }
 }
 
 /// The journal's entries (`-o json`, oldest first) as activations, by
