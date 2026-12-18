@@ -1,11 +1,12 @@
 //! Ahjo Lamps, a made-up product for tests of a product's own server: one
 //! area and its commands.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use ahjo_core::{Error, typed_commands};
 use ahjo_node_kit::product::Product;
-use ahjo_node_kit::{Area, Built, Command, Effect, Listing, Setup};
+use ahjo_node_kit::{Area, BoxFuture, Built, Command, Effect, Listing, Setup};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -23,7 +24,10 @@ pub struct LightLamp {
 
 /// Wait longer than any command does.
 #[derive(Serialize, Deserialize, JsonSchema)]
-pub struct WaitLamp {}
+pub struct WaitLamp {
+    /// Tell [`WAITING`] that it is under way.
+    pub tells: bool,
+}
 
 #[derive(Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LampLit {
@@ -37,10 +41,14 @@ typed_commands! {
     WaitLamp => "lamp_wait", LampLit, timeout Duration::from_millis(50);
 }
 
-/// Told when a [`WaitLamp`] is under way.
+/// Told when a [`WaitLamp`] that tells is under way.
 pub static WAITING: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
+/// The file the area writes in its data folder as it stops.
+pub const STOPPED: &str = "stopped";
+
 struct Lamps {
+    data: PathBuf,
     room: String,
 }
 
@@ -51,6 +59,11 @@ struct LampsSection {
 }
 
 impl Area for Lamps {
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        let written = std::fs::write(self.data.join(STOPPED), "");
+        Box::pin(async move { written.unwrap() })
+    }
+
     fn commands(&self) -> Vec<Command> {
         let room = self.room.clone();
         vec![
@@ -66,8 +79,10 @@ impl Area for Lamps {
                     }
                 }
             }),
-            Command::for_request(Effect::Reads, |_: WaitLamp| async {
-                WAITING.notify_one();
+            Command::for_request(Effect::Reads, |asked: WaitLamp| async move {
+                if asked.tells {
+                    WAITING.notify_one();
+                }
                 std::future::pending::<Result<LampLit, Error>>().await
             }),
         ]
@@ -76,7 +91,10 @@ impl Area for Lamps {
 
 fn lamps(setup: &Setup) -> anyhow::Result<Built> {
     let section: LampsSection = setup.config.section("lamps")?;
-    Built::now(Lamps { room: section.room })
+    Built::now(Lamps {
+        data: setup.dir.clone(),
+        room: section.room,
+    })
 }
 
 pub const AREAS: &[Listing] = &[Listing {

@@ -113,7 +113,7 @@ async fn a_command_and_its_refusal_are_the_same_every_way() {
     let said = "lamps: no lamp is called broken (not_found)\n";
     assert_eq!(line, (String::new(), said.into(), 1));
 
-    let late = hall.call(&WaitLamp {}).await.unwrap_err();
+    let late = hall.call(&WaitLamp { tells: false }).await.unwrap_err();
     assert_eq!(late.code, "timeout");
     server.stop().await.unwrap();
 }
@@ -315,16 +315,18 @@ async fn swarms_node_refuses_a_products_command() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_request_still_running_keeps_the_data_from_another_server() {
+async fn a_request_still_running_keeps_its_area_and_data() {
     let dir = tempfile::tempdir().unwrap();
     let hall = instance(dir.path(), "hall", "");
     let server = serve(&hall, AREAS).await.unwrap();
     let mut waiting = TcpStream::connect(server.address).await.unwrap();
     let request = "POST /api/call/lamp_wait HTTP/1.1\r\nHost: localhost\r\n\
-                   Content-Length: 2\r\n\r\n{}";
+                   Content-Length: 14\r\n\r\n{\"tells\":true}";
     waiting.write_all(request.as_bytes()).await.unwrap();
     product::WAITING.notified().await;
     server.stop().await.unwrap();
+    let stopped = hall.data.join(product::STOPPED);
+    assert!(!stopped.exists(), "the area stopped under a request");
     let refused = serve(&hall, AREAS).await.err().unwrap();
     assert_eq!(refused.downcast_ref::<Error>().unwrap().code, "data_in_use");
 
@@ -337,5 +339,26 @@ async fn a_request_still_running_keeps_the_data_from_another_server() {
             }
         }
     });
-    next.await.unwrap().stop().await.unwrap();
+    let next = next.await.unwrap();
+    assert!(stopped.exists());
+    next.stop().await.unwrap();
+}
+
+/// An app stays connected for as long as it is open.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_socket_does_not_keep_a_server_from_stopping() {
+    let dir = tempfile::tempdir().unwrap();
+    let hall = instance(dir.path(), "hall", "");
+    let server = serve(&hall, AREAS).await.unwrap();
+    let mut socket = TcpStream::connect(server.address).await.unwrap();
+    let upgrade = "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\n\
+                   Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                   Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    socket.write_all(upgrade.as_bytes()).await.unwrap();
+    let mut said = [0; 12];
+    socket.read_exact(&mut said).await.unwrap();
+    assert_eq!(&said, b"HTTP/1.1 101");
+    server.stop().await.unwrap();
+    assert!(hall.data.join(product::STOPPED).exists());
+    serve(&hall, AREAS).await.unwrap().stop().await.unwrap();
 }

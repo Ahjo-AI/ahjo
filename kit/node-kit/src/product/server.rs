@@ -35,17 +35,14 @@ pub struct Server {
     shared: Arc<Shared>,
     serving: Serving,
     _recorded: address::Recorded,
-    freed: oneshot::Receiver<()>,
+    lock: File,
+    /// Ends once no connection or request is left: each holds the sender,
+    /// through the routes.
+    drained: oneshot::Receiver<()>,
 }
 
-/// The data folder, held by the server's routes and so by each connection
-/// and request: one still running after [`Server::stop`] keeps another
-/// server off what it may be writing.
-struct Held {
-    /// Dropped before `_freed` tells of it.
-    _lock: File,
-    _freed: oneshot::Sender<()>,
-}
+/// How long [`Server::stop`] waits for requests under way.
+const DRAIN: Duration = Duration::from_secs(3);
 
 /// Takes the instance's data folder, builds the areas its file leaves on
 /// and serves them. Refused as `data_in_use` while another server has the
@@ -100,18 +97,14 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
     });
     let label: Arc<str> = instance.label().into();
     let trust = Trust::only(&instance.hosts)?;
-    let (_freed, freed) = oneshot::channel();
-    let held = Arc::new(Held {
-        _lock: lock,
-        _freed,
-    });
+    let (under_way, drained) = oneshot::channel::<()>();
     let routes = Router::new()
         .route("/api/health", get(health))
         .with_state((shared.clone(), instance.product.name, instance.name.clone()))
         .merge(shared.routes(&mcp))
         .layer(middleware::from_fn_with_state(label.clone(), meant))
         .layer(middleware::from_fn_with_state(Arc::new(trust), guard))
-        .layer(Extension(held));
+        .layer(Extension(Arc::new(under_way)));
     let recorded = address::record(&instance.data, address)?;
     setup.events.record(
         events::NODE,
@@ -128,19 +121,33 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         shared,
         serving: Serving::start(listener, routes),
         _recorded: recorded,
-        freed,
+        lock,
+        drained,
     })
 }
 
 impl Server {
-    /// Stops serving, then each area. The data folder is free once no
-    /// request is left, which this waits for a moment; the process ending
-    /// frees it in any case.
+    /// Stops serving. Once no request is left each area stops, and then the
+    /// data folder is free: a request never meets a stopped area, nor
+    /// another server on what it writes. This waits a moment for that, and
+    /// leaves it under way past it; the process ending ends it all.
     pub async fn stop(self) -> Result<()> {
         self.serving.stop().await?;
-        self.shared.stop_areas().await;
-        let _ = tokio::time::timeout(Duration::from_secs(1), self.freed).await;
-        Ok(())
+        let Server {
+            shared,
+            lock,
+            drained,
+            ..
+        } = self;
+        let ending = tokio::spawn(async move {
+            let _ = drained.await;
+            shared.stop_areas().await;
+            drop(lock);
+        });
+        match tokio::time::timeout(DRAIN, ending).await {
+            Ok(ended) => ended.context("stopping the areas"),
+            Err(_) => Ok(()),
+        }
     }
 }
 
