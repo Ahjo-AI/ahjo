@@ -9,7 +9,7 @@
 //! [`grid`].
 //!
 //! A list with this cursor, where the arrows choose the thing the page
-//! shows (Files' entries, Issues' list, Desk's asks, the Host page), is a
+//! shows (Files' entries, Issues' list, Desk's asks, Processes' rows), is a
 //! selection list, not a pick list ([`super::pick`]): the pointer moving
 //! over it chooses nothing, and its hover tint stays the pointer's mark
 //! beside the chosen row. Only the list's keys and a click choose.

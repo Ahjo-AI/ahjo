@@ -55,6 +55,7 @@ Calendar work, so nothing about it has to be learned.
   started on purpose, so it shows on the Relays tab, not here.
 - It shows only what the owner of an operation can say: a coming send only
   where its schedule says when, a past one only where it was recorded.
-- Host owns the timers. Operations shows them and never changes them.
+- Host owns the timers: the node's host area reads them, and Processes shows
+  them as processes. Operations shows their activations and never changes them.
 - It reuses the scheduler that exists. It is not a workflow builder, an
   automation platform or a link to outside calendars.

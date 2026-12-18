@@ -107,7 +107,16 @@ One time a scheduled prompt is pasted into its sessions, when its time
 comes or at `scheduled send`.
 _Avoid_: run (for this)
 
-## Host
+## Processes and Machine
+
+**Process**:
+Something set up to run on this machine without anyone starting it: a
+service, a scheduled job or a Windows-side task. Not one running program. A
+scheduled job is also an Operation. The Processes page lists them by owner.
+
+**Machine**:
+The Ahjo Swarm page about this computer's load, health and software; the
+computer itself is a Device.
 
 **Timer**:
 A systemd timer of the host's own, the user's or the system's, as Processes

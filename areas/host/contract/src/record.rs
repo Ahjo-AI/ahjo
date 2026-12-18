@@ -1,7 +1,7 @@
 //! What Host's meter records about the machine, one JSON object a line,
 //! in the folder `[host] records` names (`/srv/data/host` on the user's
 //! machine). These types are the record's definition: the node writes them
-//! and every reader (the Host page, `ahjo host`, the measurement check,
+//! and every reader (the Machine page, `ahjo host`, the measurement check,
 //! replay) parses them.
 //!
 //! The records are measurements only: what the kernel, systemd and Windows

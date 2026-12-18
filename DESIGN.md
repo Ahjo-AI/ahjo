@@ -275,9 +275,14 @@ before it is sent.
   calendar app: a prompt is made by pressing the time it should go, and
   anything shown opens in a popup beside it. What Operations is for
   and what good looks like: `areas/scheduled/README.md`.
-- **Host**: what this machine is doing now and what it did before, by
-  project, session and job, and which work is waiting for room. What Host is
-  for and what good looks like: `areas/host/README.md`.
+- **Processes**: everything set up to run on this machine, by owner, with
+  what changed, failed or restarted beside it; a unit is started, stopped
+  or read from its row, and an event's card sends it to a session or
+  reports it in Issues.
+- **Machine**: how this machine is doing: its load over time by project,
+  session and job, which work is waiting for room, and its software and
+  disks. What the Host area behind both pages is for and what good looks
+  like: `areas/host/README.md`.
 - **Settings**: every setting, explained plainly and changed where it is shown.
 
 **Desk**: an immersive review.

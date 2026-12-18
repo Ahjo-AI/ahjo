@@ -68,8 +68,10 @@ machine, so that anyone can see how it is used and where it falls short.
    used, what waited longest and why, and what was stopped and by which
    guard. Deciding what to change because of them is for agents and the
    user, not for Host.
-10. **The page and the commands explain the machine.** Swarm's Host page
-    shows what the machine is doing now and what it did before. The `ahjo`
+10. **The pages and the commands explain the machine.** Swarm's
+    Processes page shows what is set up to run and what changed, failed or
+    restarted; its Machine page shows what the machine is doing now and
+    what it did before. The `ahjo`
     command line and its MCP tools answer the same questions and can change
     what runs, so an agent can understand and tune the machine's use as
     well as a person can on the page.

@@ -103,12 +103,13 @@ Swarm must cover these areas:
   instructions and where they come from, skills, hooks, settings and tools.
   You edit each of these where you see it. A saved agent keeps a setup that
   works, and its track record says how it has done.
-- **Operations and Host.** Scheduled prompts and the rest the machine does on
-  its own (timers) in time; services, health, settings, and
-  install and upgrade. None of these ever stops a session. Host also shows
-  how the machine is used, cleans up its disks, and decides when each heavy
-  job may run. `areas/host/README.md` says what Host is for and what good
-  looks like.
+- **Operations, Processes and Machine.** Scheduled prompts and the rest the
+  machine does on its own (timers) in time; everything set up to run on the
+  machine and what changed, failed or restarted; the machine's load, health,
+  software and install and upgrade. None of these ever stops a session.
+  Host, the area behind Processes and Machine, also cleans up the disks and
+  decides when each heavy job may run. `areas/host/README.md` says what Host
+  is for and what good looks like.
 - **Relays.** A relay lets one user get much more done. You define a
   graph of work for several agents, set up what it needs, start it, and come
   back to the result. A relay never waits for a person. When the work needs a

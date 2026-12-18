@@ -92,7 +92,7 @@ pub fn build_with_executor(
         .filter(|path| !path.as_os_str().is_empty())
         .map(|path| setup.config.path(&path));
     // A file that did not upgrade is said where the host's health is read
-    // (host show --full and the Host page list the node's events).
+    // (host show --full lists the node's events).
     for stuck in Store::upgrade_in(&setup.dir, ahjo_node_kit::VERSION)? {
         eprintln!("ahjo: {stuck}");
         setup.events.record("relays", true, stuck.to_string());
