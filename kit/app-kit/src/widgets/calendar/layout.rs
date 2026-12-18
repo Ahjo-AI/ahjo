@@ -198,12 +198,13 @@ pub fn place<K: Clone>(
                 let before = *start < open;
                 let after = end > close;
                 let top = if before { 0. } else { days.time_of_day(*start) };
-                let bottom = if after {
+                // An end at the next midnight is the day's end. Only that
+                // one: an end in the start's own second has the same time
+                // of day, and is not.
+                let bottom = if after || end >= close {
                     1.
                 } else {
-                    // An end at the next midnight reads as the day's end.
-                    let b = days.time_of_day(end);
-                    if b <= top && end > *start { 1. } else { b }
+                    days.time_of_day(end)
                 };
                 Placed {
                     key: key.clone(),
@@ -353,6 +354,26 @@ mod tests {
             placed[1].top + placed[1].height <= 1.0 + 1e-6,
             "clipped at midnight"
         );
+    }
+
+    #[test]
+    fn an_end_in_the_starts_own_second_is_an_instant_and_one_at_midnight_ends_the_day() {
+        let days = week();
+        let start = at("2026-12-03T02:35:22.568Z");
+        let things = [
+            ("quick", start, at("2026-12-03T02:35:22.620Z")),
+            ("evening", at("2026-12-03T20:00:00Z"), days.start_of(4)),
+        ];
+        let placed = place(&days, &things, SignedDuration::from_mins(20));
+        let get = |k| placed.iter().find(|p| p.key == k).unwrap();
+        assert!(
+            (get("quick").height - 20. / 1440.).abs() < 1e-5,
+            "the least height, not the rest of the day: {}",
+            get("quick").height
+        );
+        let evening = get("evening");
+        assert_eq!(placed.iter().filter(|p| p.key == "evening").count(), 1);
+        assert!((evening.top + evening.height - 1.).abs() < 1e-5);
     }
 
     #[test]
