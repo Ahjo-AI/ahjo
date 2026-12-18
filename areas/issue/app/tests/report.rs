@@ -248,12 +248,14 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
         "{description}"
     );
     assert!(!description.contains("alpha"), "{description}");
-    assert_eq!(std::fs::read_to_string(filed.join("type")).unwrap(), "bug");
+    assert_eq!(std::fs::read_to_string(filed.join("type")).unwrap(), "task");
     cx.simulate_keystrokes("ctrl-shift-f12");
     until(cx, "the report box again", |cx| {
         cx.debug_bounds("report-goes").is_some()
     });
     choose(cx, "o/r");
+    let chore = cx.debug_bounds("report-kind-chore").unwrap().center();
+    cx.simulate_click(chore, Modifiers::none());
     cx.simulate_input("GitHub title");
     cx.simulate_keystrokes("shift-enter");
     cx.simulate_input("GitHub body");
@@ -276,6 +278,8 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
         ),
         "{args}"
     );
+    // A GitHub issue has no type to set, so its text says the one chosen.
+    assert!(args.ends_with("\n\nType: chore"), "{args}");
     assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("toy"));
     // Another page asks for a report about a thing it shows, naming its
     // project and node: the report says what about, goes to that project
@@ -314,6 +318,11 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
                 .is_some_and(|s| s.text == "Filed reporttest-2")
         })
     });
+    // Each report opens on a task, whatever the one before was.
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".beads/reporttest-2/type")).unwrap(),
+        "task"
+    );
     let description = std::fs::read_to_string(dir.join(".beads/reporttest-2/description")).unwrap();
     assert!(
         description.contains(&format!("About: {about}")),

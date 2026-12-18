@@ -1,8 +1,8 @@
 //! A report carries what the window showed: the user opens a page
 //! and a panel with a session focused, presses Ctrl+Shift+F12, and the window
 //! freezes in the pin layer (ADR 0008). He drops a pin, types a title and
-//! files; the issue names the pin, the page, the panel and the session
-//! with its last lines, and points to the window's picture on the node,
+//! files; the issue names the pin, the page, the panel and the session,
+//! never what the session says, and points to the window's picture on the node,
 //! and the frozen window goes away. Removed, nothing goes with it. With a
 //! session in a private workspace focused, the report says only that, and
 //! carries neither its lines nor the picture (ADR 0008). Linux and macOS
@@ -162,6 +162,11 @@ fn filed(store: &std::path::Path, n: usize) -> String {
         .expect("the issue was filed")
 }
 
+/// The type the `n`th issue was filed as.
+fn filed_type(store: &std::path::Path, n: usize) -> String {
+    std::fs::read_to_string(store.join(format!(".beads/evidence-{n}/type"))).unwrap()
+}
+
 /// The pin layer the report opened in, once it shows the report box.
 fn layer(cx: &mut gpui::VisualTestContext) -> gpui::VisualTestContext {
     until(cx, "the frozen window", |cx| cx.windows().len() == 2);
@@ -289,10 +294,10 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
         "App: ahjo-swarm 0.0.1+test",
         &format!("Node: {} at {}", running.id, running.url),
         "Focused session: alpha",
-        "the-panel-will-not-close",
     ] {
         assert!(text.contains(named), "the report names {named:?}:\n{text}");
     }
+    assert_eq!(filed_type(&running.store, 1), "task", "a task by default");
     let picture = text
         .lines()
         .find_map(|l| l.strip_prefix("Screenshot: "))
@@ -309,6 +314,13 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
         picture.ends_with("screen.png") && folder.join("report.json").is_file(),
         "{picture} is in the report's folder"
     );
+    let facts = std::fs::read_to_string(folder.join("report.json")).unwrap();
+    for kept in [&text, &facts] {
+        assert!(
+            !kept.contains("the-panel-will-not-close"),
+            "no conversation's text is kept:\n{kept}"
+        );
+    }
     assert!(
         text.contains(&format!("Report: {}", folder.display())),
         "the issue names the folder:\n{text}"
@@ -439,13 +451,18 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     });
     assert!(plain.debug_bounds("pin-0").is_none());
     to_project(&mut plain);
+    let feature = plain.debug_bounds("report-kind-feature").unwrap().center();
+    plain.simulate_click(feature, gpui::Modifiers::none());
+    // The text has the keyboard again after the choice.
     file_report(cx, &mut plain, &shell, "Just my words");
+    assert_eq!(filed_type(&running.store, 5), "feature");
     let text = filed(&running.store, 5);
     let path = std::path::Path::new(text.trim().strip_prefix("Report: ").unwrap());
     let facts = std::fs::read_to_string(path.join("report.json")).unwrap();
     let report: serde_json::Value = serde_json::from_str(&facts).unwrap();
     assert_eq!(report["text"], "Just my words");
     assert_eq!(report["evidence"], "");
+    assert_eq!(report["type"], "feature");
     assert_eq!(report["pins"], serde_json::json!([]));
     assert!(!path.join("screen.png").exists());
     assert!(!path.join("pin-1.png").exists());

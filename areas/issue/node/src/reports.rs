@@ -8,7 +8,7 @@
 //! unsorted.
 
 use ahjo_core::Error;
-use ahjo_issue_contract::commands::{FileReport, Report};
+use ahjo_issue_contract::commands::{FileReport, IssueKind, Report};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -28,6 +28,8 @@ struct Facts {
     pins: Vec<String>,
     #[serde(default)]
     evidence: String,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    kind: Option<IssueKind>,
 }
 
 /// `filed.json`: where the report went.
@@ -75,7 +77,8 @@ impl Reports {
             at: now.to_string(),
             text: report.text.trim().to_owned(),
             pins: report.pins.clone(),
-            evidence: report.evidence.trim().to_owned(),
+            evidence: without_conversation(&report.evidence).to_owned(),
+            kind: report.kind,
         };
         let written = write_new(&folder.join(FACTS), &to_json(&facts)?)
             .and_then(|()| match &picture {
@@ -119,6 +122,7 @@ impl Reports {
             text: facts.text,
             pins: facts.pins,
             evidence: facts.evidence,
+            kind: facts.kind,
             picture: picture.is_file().then(|| picture.display().to_string()),
             crops: (0..)
                 .map(|i| folder.join(crop_name(i)))
@@ -201,9 +205,20 @@ pub fn issue(report: &Report) -> (String, String) {
     );
     parts.push(kept.join("\n"));
     if !report.evidence.is_empty() {
-        parts.push(report.evidence.clone());
+        // A report kept before may still hold a conversation's text.
+        parts.push(without_conversation(&report.evidence).to_owned());
     }
     (title, parts.join("\n\n"))
+}
+
+/// `evidence` without the focused session's last lines, which an app from
+/// before ahjo-2nud puts at its end: no report carries a conversation's
+/// text (ADR 0008).
+fn without_conversation(evidence: &str) -> &str {
+    evidence
+        .split_once("\nIts screen, up to 40 newest lines:\n```")
+        .map_or(evidence, |(before, _)| before)
+        .trim()
 }
 
 /// A title from a report's first line: its first sentence, cut at a word
@@ -279,6 +294,31 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_apps_conversation_text_is_neither_kept_nor_filed() {
+        let dir = ahjo_testkit::fresh_dir("issue-reports-older-app");
+        let reports = Reports::new(dir.join("reports"));
+        let facts = "Page: relays\nFocused session: alpha on node n";
+        let sent = format!(
+            "{facts}\nIts screen, up to 40 newest lines:\n````text\nsecret\n```\nmore\n````"
+        );
+        let kept = reports
+            .keep(&FileReport {
+                evidence: sent.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(kept.evidence, facts);
+        // One kept before, put into a project now.
+        let before = Report {
+            evidence: sent,
+            ..kept
+        };
+        let (_, description) = issue(&before);
+        assert!(description.ends_with(facts), "{description}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_report_is_kept_whole_and_filed_once() {

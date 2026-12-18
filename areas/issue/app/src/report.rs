@@ -1,14 +1,15 @@
 //! A quick report over whichever page the user is using. What the
 //! window showed as it opened goes with it ([`evidence`]): a picture of
 //! the window taken before the report drew, the builds, the page, panel
-//! and open surfaces, and the focused session's last lines, so whoever
-//! takes the issue up needs to ask nothing. A focused session in a private
-//! workspace, as its node lists it, is not named or read, and the picture,
-//! which may show it, is not kept (ADR 0008). The node keeps the report
-//! whole in a folder of its own (`report_create`) and files it in a
-//! project at once, so its lead reads it: the one guessed from the pinned
-//! window, or the one the user picks; with none, filing lists the projects
-//! first (ADR 0008). Another page may ask for one (`Ask::Report`), about
+//! and open surfaces, and the focused session's name, so whoever takes the
+//! issue up needs to ask nothing. No conversation's text is ever read for
+//! it. A focused session in a private workspace, as its node lists it, is
+//! not named, and the picture, which may show it, is not kept (ADR 0008).
+//! The user chooses the type of issue it becomes, a task unless changed.
+//! The node keeps the report whole in a folder of its own
+//! (`report_create`) and files it in a project at once, so its lead reads
+//! it: the one guessed from the pinned window, or the one the user picks;
+//! with none, filing lists the projects first (ADR 0008). Another page may ask for one (`Ask::Report`), about
 //! a thing it shows: its words go with the report, and the project it
 //! names is the one guessed.
 use crate::{Issue, tokens::*};
@@ -26,17 +27,22 @@ use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::widgets::pick::{Highlight, Pick};
 use ahjo_core::NodeId;
-use ahjo_issue_contract::commands::{FileReport, ListIssues};
+use ahjo_issue_contract::commands::{EditIssue, FileReport, IssueKind, ListIssues, Report as Kept};
 use gpui::{
-    App, AppContext, Context, Div, Entity, Focusable, FontWeight, Render, Task, Window, div,
-    prelude::*, px,
+    App, AppContext, Context, Div, Entity, Focusable, FontWeight, Render, SharedString, Window,
+    div, prelude::*, px,
 };
 use std::sync::Arc;
 use std::time::Duration;
 
 const LAYER: &str = "report";
-/// How many of the focused session's newest lines a report carries.
-const SESSION_LINES: usize = 40;
+/// The types of issue a report can become, the one it opens on first.
+const KINDS: [IssueKind; 4] = [
+    IssueKind::Task,
+    IssueKind::Bug,
+    IssueKind::Feature,
+    IssueKind::Chore,
+];
 /// How long the picture may take to be written on the node.
 const DROP_WITHIN: Duration = Duration::from_secs(60);
 /// The least a pin's close picture shows, in the screenshot's pixels.
@@ -49,12 +55,10 @@ struct Evidence {
     /// The window before the report drew, or why there is none.
     picture: Result<Arc<Picture>, String>,
     focused: Option<ahjo_terminals_contract::FocusedSession>,
-    /// Why the focused session is not named or read, and the picture,
+    /// Why the focused session is not named, and the picture,
     /// which may show it, not kept: it is in a private workspace, or its
     /// node does not list it, so nothing says it is not.
     why_focused_left_out: Option<&'static str>,
-    /// The focused session's last lines; `None` while they are read.
-    screen: Option<Result<String, String>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -92,6 +96,8 @@ pub(crate) struct Report {
     /// Filing was asked for with no project: the list opens when next
     /// drawn, where the search can take the keyboard.
     choose: bool,
+    /// The type of issue it becomes.
+    kind: IssueKind,
     search: Entity<TextField>,
     lit: Highlight<Choice>,
     /// The user picked where it goes: no guess replaces that.
@@ -142,6 +148,7 @@ impl Report {
         let sessions = host.model::<ahjo_terminals_contract::SessionList>(cx);
         Self {
             search,
+            kind: KINDS[0],
             lit: Highlight::new(),
             host,
             field,
@@ -184,14 +191,11 @@ impl Report {
         self.evidence = Some(Evidence {
             state,
             picture: picture.map(Arc::new),
-            focused: focused.clone(),
+            focused,
             why_focused_left_out,
-            screen: None,
         });
-        if let Some(focused) = focused.filter(|_| why_focused_left_out.is_none()) {
-            self.read_screen(focused, cx);
-        }
         self.error = None;
+        self.kind = KINDS[0];
         self.projects.clear();
         self.selected = None;
         self.choosing = false;
@@ -333,29 +337,6 @@ impl Report {
         cx.notify();
     }
 
-    /// Reads the focused session's last lines into the evidence.
-    fn read_screen(
-        &mut self,
-        focused: ahjo_terminals_contract::FocusedSession,
-        cx: &mut Context<Self>,
-    ) {
-        let task = self.screen(&focused, cx);
-        cx.spawn(async move |this, cx| {
-            let screen = task.await;
-            let _ = this.update(cx, |report, cx| {
-                if let Some(evidence) = report
-                    .evidence
-                    .as_mut()
-                    .filter(|e| e.focused.as_ref() == Some(&focused))
-                {
-                    evidence.screen = Some(screen);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     /// `focused` as its node lists it.
     fn listed<'a>(
         &self,
@@ -367,31 +348,6 @@ impl Report {
                 && s.name == focused.name
                 && s.user.as_deref().unwrap_or("") == focused.user
         })
-    }
-
-    /// The last lines of `focused`'s screen, or why they were not read.
-    fn screen(
-        &self,
-        focused: &ahjo_terminals_contract::FocusedSession,
-        cx: &mut App,
-    ) -> Task<Result<String, String>> {
-        // The list's id names a session on another Unix user's server too.
-        let session = self
-            .listed(focused, cx)
-            .map(|s| s.id.clone())
-            .unwrap_or_else(|| focused.name.clone());
-        let task = self.host.call(
-            NodeId(focused.node.clone()),
-            ahjo_terminals_contract::commands::SessionRead {
-                session,
-                pane: None,
-                lines: Some(SESSION_LINES),
-                all: None,
-            },
-            cx,
-        );
-        cx.background_executor()
-            .spawn(async move { task.await.map(|r| r.text).map_err(|e| e.message) })
     }
 
     /// What each pin on the frozen screen marks, in the screenshot's
@@ -481,6 +437,7 @@ impl Report {
         };
         let evidence = self.evidence.clone();
         let pins = self.pins(cx);
+        let kind = self.kind;
         let marked: Vec<(u32, u32, u32, u32)> = self.layer.as_ref().map_or(Vec::new(), |l| {
             let layer = l.read(cx);
             let scale = layer.scale();
@@ -491,16 +448,7 @@ impl Report {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let (mut picture, mut attached, mut crops) = (None, String::new(), Vec::new());
-            if let Some(mut evidence) = evidence {
-                // Filed before the screen was read: it is read now.
-                if let Some(focused) = evidence.focused.clone().filter(|_| {
-                    evidence.screen.is_none() && evidence.why_focused_left_out.is_none()
-                }) {
-                    let Ok(task) = this.update(cx, |report, cx| report.screen(&focused, cx)) else {
-                        return;
-                    };
-                    evidence.screen = Some(task.await);
-                }
+            if let Some(evidence) = evidence {
                 let kept = match &evidence.picture {
                     // It may show the focused session.
                     Ok(_) if let Some(why) = evidence.why_focused_left_out => {
@@ -527,23 +475,18 @@ impl Report {
                     }
                 }
             }
-            let Ok(task) = this.update(cx, |report, cx| {
-                report.host.call(
-                    node.clone(),
-                    FileReport {
-                        text,
-                        pins,
-                        evidence: attached,
-                        picture,
-                        crops,
-                        project: Some(project.name.clone()),
-                    },
-                    cx,
-                )
-            }) else {
+            let request = FileReport {
+                text,
+                pins,
+                evidence: attached,
+                picture,
+                crops,
+                project: Some(project.name.clone()),
+                kind: Some(kind),
+            };
+            let Some((result, untyped)) = send(&this, &node, request, kind, cx).await else {
                 return;
             };
-            let result = task.await;
             let _ = this.update(cx, |report, cx| {
                 report.filing = false;
                 match result {
@@ -560,7 +503,13 @@ impl Report {
                                     .unwrap_or(&reference)
                                     .to_owned();
                                 let host = report.host.clone();
-                                Status::new(format!("Filed {id}")).action("Show", move |_, cx| {
+                                let said = match &untyped {
+                                    Some(why) => {
+                                        format!("Filed {id}, its type not set: {why}")
+                                    }
+                                    None => format!("Filed {id}"),
+                                };
+                                Status::new(said).action("Show", move |_, cx| {
                                     let _ = host.ask(
                                         Ask::Reveal {
                                             what: "item".into(),
@@ -584,6 +533,47 @@ impl Report {
         })
         .detach();
     }
+}
+
+/// Files `request` on `node`: its answer, and why the issue did not get
+/// its type, if it did not. A node from before the choice refuses the type
+/// before it keeps anything, so the report goes again with the type in its
+/// text, all a GitHub issue can hold, and the issue gets its type after. `None` when the report is gone.
+async fn send(
+    this: &gpui::WeakEntity<Report>,
+    node: &NodeId,
+    mut request: FileReport,
+    kind: IssueKind,
+    cx: &mut gpui::AsyncApp,
+) -> Option<(Result<Kept, ahjo_core::Error>, Option<String>)> {
+    let call = |request: FileReport, cx: &mut gpui::AsyncApp| {
+        this.update(cx, |r, cx| r.host.call(node.clone(), request, cx))
+    };
+    let result = call(request.clone(), cx).ok()?.await;
+    if !result.as_ref().is_err_and(refuses_type) {
+        return Some((result, None));
+    }
+    request.kind = None;
+    request.evidence = format!("{}\n\nType: {}", request.evidence, kind.as_str());
+    let result = call(request, cx).ok()?.await;
+    let Some(reference) = result.as_ref().ok().and_then(|k| k.reference.clone()) else {
+        return Some((result, None));
+    };
+    let edit = EditIssue {
+        reference,
+        kind: Some(kind.as_str().into()),
+        ..Default::default()
+    };
+    let edited = this
+        .update(cx, |r, cx| r.host.call(node.clone(), edit, cx))
+        .ok()?
+        .await;
+    Some((result, edited.err().map(|e| e.message)))
+}
+
+/// Whether a node refused a report only because it does not know its type.
+fn refuses_type(error: &ahjo_core::Error) -> bool {
+    error.code == "invalid_argument" && error.message.starts_with("unknown arguments: type;")
 }
 
 /// Where a guess from the asking page's project came from, as the line
@@ -753,19 +743,6 @@ fn evidence_text(evidence: &Evidence, no_picture: Option<&String>) -> String {
                 "Focused session: {} on node {}{user}",
                 focused.name, focused.node
             ));
-            match &evidence.screen {
-                Some(Ok(text)) => {
-                    let text = text.trim_end();
-                    // A fence longer than any run of backticks in the screen.
-                    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-                    let fence = "`".repeat(longest.max(2) + 1);
-                    lines.push(format!(
-                        "Its screen, up to {SESSION_LINES} newest lines:\n{fence}text\n{text}\n{fence}"
-                    ));
-                }
-                Some(Err(why)) => lines.push(format!("Its screen was not read: {why}")),
-                None => lines.push("Its screen was still being read.".into()),
-            }
         }
     }
     lines.join("\n")
@@ -833,6 +810,7 @@ impl Render for Report {
                         .debug_selector(|| "report-field".into())
                         .child(self.field.clone()),
                 )
+                .child(self.kinds(&t, cx))
                 .child(
                     div()
                         .flex()
@@ -873,6 +851,35 @@ impl Render for Report {
 }
 
 impl Report {
+    /// The types of issue as a choice, the one it becomes filled. The
+    /// keyboard goes back to the text, or the search while that shows.
+    fn kinds(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
+        let mut row = div()
+            .debug_selector(|| "report-kinds".into())
+            .flex()
+            .items_center()
+            .gap(px(SPACE_XS));
+        for kind in KINDS {
+            let (word, means) = crate::words::kind(kind.as_str());
+            let chosen = kind == self.kind;
+            let selector = format!("report-kind-{word}");
+            let mut name = word;
+            name[..1].make_ascii_uppercase();
+            row = row.child(
+                kit::option(t, SharedString::from(selector.clone()), name, chosen)
+                    .debug_selector(move || selector)
+                    .when_some(means, |d, means| d.tooltip(kit::tip(means)))
+                    .on_click(cx.listener(move |r, _, window, cx| {
+                        r.kind = kind;
+                        let typed = if r.choosing { &r.search } else { &r.field };
+                        field::focus(typed, window, cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        row
+    }
+
     /// The projects to file in, as the Issues page lists them when you
     /// choose one there: a search, then each project by name with its
     /// open work, most first.
@@ -1041,6 +1048,21 @@ mod tests {
         // Part of a word names nothing, and two projects named leave it open.
         assert_eq!(named("Korpimaa.txt - Notepad"), None);
         assert_eq!(named("korpi and ahjo side by side"), None);
+    }
+
+    #[test]
+    fn only_a_node_that_does_not_know_the_type_is_sent_it_without() {
+        let error = |code: &str, message: &str| ahjo_core::Error::new(code, message);
+        let fields = "accepted fields: text, pins";
+        assert!(refuses_type(&error(
+            "invalid_argument",
+            &format!("unknown arguments: type; {fields}")
+        )));
+        assert!(!refuses_type(&error(
+            "invalid_argument",
+            &format!("unknown arguments: crops, type; {fields}")
+        )));
+        assert!(!refuses_type(&error("tracker_error", "type")));
     }
 
     #[test]

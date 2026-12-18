@@ -246,6 +246,8 @@ async fn cli_lists_shows_and_creates_a_work_item() {
         .next()
         .unwrap();
     let long = dir.join(".beads").join(long);
+    // An app from before the choice of a type sends none: a bug, as then.
+    assert_eq!(std::fs::read_to_string(long.join("type")).unwrap(), "bug");
     let title = std::fs::read_to_string(long.join("title")).unwrap();
     assert!(
         title.chars().count() <= 100

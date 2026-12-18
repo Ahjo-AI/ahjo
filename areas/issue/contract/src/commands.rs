@@ -138,13 +138,14 @@ pub struct CreateIssue {
     #[serde(rename = "type", default)]
     pub kind: IssueKind,
 }
-#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum IssueKind {
     #[default]
     Bug,
     Task,
     Feature,
+    Chore,
 }
 impl IssueKind {
     pub fn as_str(&self) -> &'static str {
@@ -152,6 +153,7 @@ impl IssueKind {
             Self::Bug => "bug",
             Self::Task => "task",
             Self::Feature => "feature",
+            Self::Chore => "chore",
         }
     }
 }
@@ -165,7 +167,7 @@ pub struct IssueCreated {
 /// It lands in its project at once, where the project's lead reads it; a
 /// report without a project is refused. For the app's screen capture: an
 /// agent that found a bug uses issue_create.
-#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FileReport {
     /// What the user wrote: the first line is the title. May be empty.
@@ -176,7 +178,7 @@ pub struct FileReport {
     #[serde(default)]
     pub pins: Vec<String>,
     /// What the app knew when the report was made: page, panel, builds,
-    /// the focused session's last lines.
+    /// the focused session's name. Never a conversation's text.
     #[serde(default)]
     pub evidence: String,
     /// The screenshot, a PNG file on this node (as a drop answers its path).
@@ -189,6 +191,10 @@ pub struct FileReport {
     /// The project to file it in, as issue_create takes it. Required.
     #[serde(default)]
     pub project: Option<String>,
+    /// The type of issue it becomes; a bug when not given, as an app from
+    /// before the choice sends it.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<IssueKind>,
 }
 /// A report as the node keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -210,6 +216,9 @@ pub struct Report {
     /// The close picture of each pin, in the pins' order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub crops: Vec<String>,
+    /// The type of issue chosen for it, when one was.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<IssueKind>,
     /// The project it was filed in, once it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
@@ -265,7 +274,7 @@ pub struct EditIssue {
     /// 0 (highest) to 4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<u8>,
-    /// The issue's type as bd names it: one issue_create takes, epic, chore,
+    /// The issue's type as bd names it: one issue_create takes, epic,
     /// decision, or a type the store configures.
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,

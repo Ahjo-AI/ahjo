@@ -33,9 +33,19 @@ as private when its folder is at or below a root in the list that Context
 Citadel's transcript readers share (`[terminals] private_workspaces`,
 `/srv/context-citadel/lib/private-workspaces.json` by default). When the
 focused session is private, or its node does not list it or does not say,
-the report says only why the focused session was left out: no name, no
-lines, and no picture, because the picture may show the focused session.
+the report says only why the focused session was left out: no name and no
+picture, because the picture may show the focused session.
 The pins and the user's words still go.
+
+No report reads or carries a conversation's text (AH137). It used to carry
+the focused session's last lines, which had often nothing to do with what
+the report was about. The node drops those lines when an older app still
+sends them. The focused session's name still goes, as a fact about
+the window.
+
+The user chooses the type of issue a report becomes, a task unless they
+change it (AH137). A report that names no type, as an older app sends it,
+becomes a bug as before.
 
 ## Considered options
 

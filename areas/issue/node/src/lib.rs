@@ -134,12 +134,17 @@ async fn file_report(
     report: Report,
     project: String,
 ) -> Result<Report, Error> {
-    let (title, description) = reports::issue(&report);
+    let (title, mut description) = reports::issue(&report);
+    let kind = report.kind.unwrap_or_default();
+    // A GitHub issue has no type of its own to set: its text says it.
+    if report.kind.is_some() && work.is_on_github(&project)? {
+        description.push_str(&format!("\n\nType: {}", kind.as_str()));
+    }
     let request = ahjo_issue_contract::Create {
         project: project.clone(),
         title,
         description,
-        kind: "bug".into(),
+        kind: kind.as_str().into(),
     };
     let reference = work.create(&request).await?;
     reports.filed(&report.id, &project, &reference)

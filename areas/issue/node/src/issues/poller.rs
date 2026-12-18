@@ -183,16 +183,21 @@ impl Issues {
         }
     }
 
+    /// Whether `project`, as `issue_create` takes it, is a GitHub repository.
+    pub fn is_on_github(&self, project: &str) -> Result<bool, ahjo_core::Error> {
+        Ok(matches!(self.project(project)?, Project::GitHub(_)))
+    }
+
     /// File an item and return its canonical reference.
     pub async fn create(
         &self,
         request: &ahjo_issue_contract::Create,
     ) -> Result<String, ahjo_core::Error> {
         use ahjo_core::Error;
-        if !["bug", "task", "feature"].contains(&request.kind.as_str()) {
+        if !["bug", "task", "feature", "chore"].contains(&request.kind.as_str()) {
             return Err(Error::new(
                 "bad_request",
-                "type must be `bug`, `task` or `feature`",
+                "type must be `bug`, `task`, `feature` or `chore`",
             ));
         }
         let project = self.project(&request.project)?;
