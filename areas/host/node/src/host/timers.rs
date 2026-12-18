@@ -212,6 +212,17 @@ async fn scope(
             .is_some_and(|p| !p.contains(&t.unit) && !p.contains(&t.service))
     };
     let open: Vec<bool> = timers.iter().map(|(t, _)| open(t)).collect();
+    // The roots, read once: a description names no path under one, and a
+    // private timer's none at all.
+    let list = processes.private_list();
+    let roots = list.roots();
+    let described = |text: &str, open: bool| {
+        private::hide_paths_in(
+            text,
+            roots.as_deref().filter(|_| open),
+            list.home.as_deref(),
+        )
+    };
     let journal = journal(scope, &services, &oneshot, from).await;
     let comings = timers
         .iter()
@@ -269,7 +280,7 @@ async fn scope(
                 unit: t.unit,
                 scope,
                 service: t.service,
-                description: processes.without_private_paths(&s.description, !open),
+                description: described(&s.description, open),
                 commands,
                 triggers,
                 next: t.next,

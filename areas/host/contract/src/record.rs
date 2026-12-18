@@ -269,7 +269,12 @@ pub struct GroupAttribution {
     pub program: Measured<String>,
     pub user: Measured<UserRef>,
     /// The project folder the process works in: the nearest folder above
-    /// its working folder that holds a Beads store.
+    /// its working folder that holds a Beads store. In a private workspace
+    /// it is the workspace's root, with nothing under it looked at; while
+    /// the private list does not read, the working folder itself. Read
+    /// only through the meter's `Privacy::job_name`, which says no more of
+    /// a folder under a private root than "private workspace", and of any
+    /// folder while the list does not read than "heavy job".
     pub project_folder: Measured<String>,
     /// The session whose environment the process carries: the one it was
     /// started from. A daemon a session's command started (a build cache,

@@ -96,8 +96,9 @@ show)
   shift
   for a; do
     case "$a" in -*) continue ;; esac
-    grep -qs '^Id=' "$here/$scope/$a" || echo "Id=$a"
-    [ -f "$here/$scope/$a" ] && cat "$here/$scope/$a"
+    # As systemd does for a unit it cannot find.
+    [ -f "$here/$scope/$a" ] || printf 'Id=%s\nLoadState=not-found\n' "$a"
+    [ -f "$here/$scope/$a" ] && { grep -qs '^Id=' "$here/$scope/$a" || echo "Id=$a"; cat "$here/$scope/$a"; }
     echo
   done ;;
 *) exit 1 ;;
@@ -765,6 +766,40 @@ async fn a_source_holding_90_days_names_no_oldest_time() {
     for source in &listed.sources {
         assert_eq!(source.holds_from, None, "{source:?}");
     }
+}
+
+/// A unit systemd cannot find any more says nothing that tells it apart
+/// from a private workspace's: its events are told as private.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_unit_systemd_cannot_find_is_told_as_private() {
+    let m = machine(&ahjo_testkit::fresh_dir("host-events-not-found"));
+    let secret = format!("cannot open {}/notes.txt", m.hideaway.display());
+    let journal = std::fs::read_to_string(m.fakes.join("user.journal")).unwrap()
+        + &line(
+            "c20",
+            m.now - 10 * HOUR,
+            FAILED,
+            "vanished.service",
+            "v",
+            json!({"UNIT_RESULT": "exit-code", "MESSAGE": secret}),
+        )
+        + "\n";
+    m.write("user.journal", journal);
+    let node = start(&m).await;
+    let listed = list(&node, json!({"kinds": ["failure"]})).await;
+    let e = listed
+        .events
+        .iter()
+        .find(|e| e.id == "journal:c20")
+        .expect("the vanished unit's failure");
+    assert!(e.is_private, "{e:?}");
+    assert_eq!(e.owner, None);
+    assert!(!e.detail.contains("cannot open"), "{e:?}");
+    let web = listed.events.iter().find(|e| e.id == "journal:c6").unwrap();
+    assert!(
+        !web.is_private,
+        "a unit systemd finds is told by what it says"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -161,9 +161,11 @@ impl Processes {
         );
         // The private roots, with their real paths: no project is looked
         // for under one, nor anywhere while they are not known.
-        let roots = private::roots(&self.private, self.home.as_deref()).ok();
+        let roots = private::roots(&self.private, self.home.as_deref())
+            .ok()
+            .map(private::with_real);
         let machine = Live {
-            roots: roots.clone().map(private::with_real),
+            roots: roots.clone(),
             setup: self.setup.clone(),
             cgroups: self.cgroups.clone(),
             home_units: std::env::var_os("HOME")
@@ -237,15 +239,6 @@ impl Processes {
         }
     }
 
-    /// `text` with each path at or below a private root said only as a
-    /// private workspace's ([`private::hide_paths_in`]): every path, when
-    /// `private` or while the roots are not known.
-    pub fn without_private_paths(&self, text: &str, private: bool) -> String {
-        let roots = private::roots(&self.private, self.home.as_deref()).ok();
-        let roots = roots.as_deref().filter(|_| !private);
-        private::hide_paths_in(text, roots, self.home.as_deref())
-    }
-
     /// A private workspace's row, told by one [`Processes::private_units`]
     /// call per manager, says no path: none in its description or what it
     /// watches, and no project owns it. A transient one's description,
@@ -272,7 +265,10 @@ impl Processes {
                 .iter()
                 .flat_map(|p| std::iter::once(p.unit.as_str()).chain(p.starts.as_deref()))
                 .collect();
-            let found = self.private_units(&systemd, &names).await.ok();
+            let found = match roots {
+                Some(roots) => self.private_among(&systemd, &names, roots).await.ok(),
+                None => None,
+            };
             private.extend(
                 rows.iter()
                     .filter(|p| {
@@ -449,6 +445,18 @@ impl Processes {
         names: &[&str],
     ) -> Result<BTreeSet<String>, Unknown> {
         let roots = private::roots(&self.private, self.home.as_deref()).map_err(Unknown::List)?;
+        self.private_among(manager, names, &private::with_real(roots))
+            .await
+    }
+
+    /// [`Processes::private_units`] under `roots`, with their real paths
+    /// ([`private::with_real`]), resolved once by the caller.
+    async fn private_among(
+        &self,
+        manager: &Manager,
+        names: &[&str],
+        roots: &[PathBuf],
+    ) -> Result<BTreeSet<String>, Unknown> {
         let mut asked: Vec<&str> = Vec::new();
         for name in names {
             if !asked.contains(name) {
@@ -510,7 +518,7 @@ impl Processes {
             if missing
                 || names
                     .iter()
-                    .any(|n| private::holds(&roots, self.home.as_deref(), n, &said))
+                    .any(|n| private::holds(roots, self.home.as_deref(), n, &said))
             {
                 private.insert(name.to_owned());
             }
@@ -633,6 +641,10 @@ impl Machine for Live {
         units::outside(&self.cgroups, units::uid_of(user)?, unit)
     }
     fn description_in(&self, file: &Path) -> Option<String> {
+        // Nothing under a private root is read.
+        if private::under(self.roots.as_deref(), file) {
+            return None;
+        }
         setup::description_in(file)
     }
 }
@@ -1283,5 +1295,48 @@ mod tests {
         );
         assert_eq!(s.components[0].unit, "web.service");
         assert_eq!(s.components[0].state, "active");
+    }
+
+    /// A unit file that links into a repository in a private workspace:
+    /// no owner, and nothing there read, neither the repository nor the
+    /// file; while the roots are not known, not even the link.
+    #[cfg(unix)]
+    #[test]
+    fn a_unit_file_linking_into_a_private_repository_has_no_owner() {
+        let dir = std::env::temp_dir().join(format!("ahjo-live-private-{}", std::process::id()));
+        let root = dir.join("hideaway");
+        let repo = root.join("tools");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("units")).unwrap();
+        let file = repo.join("units/sweep.service");
+        std::fs::write(&file, "[Unit]\nDescription=Sweep the hideaway\n").unwrap();
+        let units = dir.join("units");
+        std::fs::create_dir_all(&units).unwrap();
+        std::os::unix::fs::symlink(&file, units.join("sweep.service")).unwrap();
+        let live = |roots: Option<Vec<PathBuf>>| Live {
+            roots,
+            setup: None,
+            cgroups: dir.join("cgroups"),
+            home_units: None,
+        };
+        let sweep = unit(
+            "sweep.service",
+            "active",
+            &units.join("sweep.service").display().to_string(),
+        );
+
+        let open = live(Some(Vec::new()));
+        assert_eq!(owner(&sweep, None, &open).as_deref(), Some("tools"));
+        assert!(open.description_in(&file).is_some());
+
+        let private = live(Some(private::with_real(vec![root.clone()])));
+        assert_eq!(owner(&sweep, None, &private), None);
+        assert_eq!(private.description_in(&file), None);
+
+        let unknown = live(None);
+        assert_eq!(unknown.link(&units.join("sweep.service")), None);
+        assert_eq!(owner(&sweep, None, &unknown), None);
+        assert_eq!(unknown.description_in(&file), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

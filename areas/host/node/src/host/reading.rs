@@ -53,14 +53,7 @@ impl Probe {
             .and_then(|(now, then)| now.busy_since(then));
         self.cpu = cpu.or(self.cpu);
         let heavy = if heavy {
-            let roots = self.private.roots();
-            self.processes.heaviest(
-                os::processes(),
-                Instant::now(),
-                self.threads,
-                os::ticks_per_second(),
-                |pid| shown_folder(os::cwd(pid), roots.as_deref()),
-            )
+            self.heaviest(os::processes(), Instant::now(), os::cwd)
         } else {
             self.processes.forget();
             Vec::new()
@@ -109,15 +102,30 @@ impl Probe {
             heavy: Some(heavy),
         }
     }
+
+    /// The heaviest of `samples`, each with its folder as `cwd` reads it
+    /// unless that is in a private workspace, or the list does not read.
+    fn heaviest(
+        &mut self,
+        samples: Vec<super::heavy::Sample>,
+        now: Instant,
+        cwd: impl Fn(u32) -> Option<String>,
+    ) -> Vec<ahjo_host_contract::Heavy> {
+        let roots = self.private.roots();
+        self.processes
+            .heaviest(samples, now, self.threads, os::ticks_per_second(), |pid| {
+                shown_folder(cwd(pid), roots.as_deref())
+            })
+    }
 }
 
-#[cfg(not(windows))]
 /// A process's working folder as a reading says it: none in a private
 /// workspace (`roots` and their real paths), nor while they are not known.
 fn shown_folder(cwd: Option<String>, roots: Option<&[PathBuf]>) -> Option<String> {
     cwd.filter(|cwd| !private::under(roots, std::path::Path::new(cwd)))
 }
 
+#[cfg(not(windows))]
 fn swap_rate(
     previous: ((u64, u64), Instant),
     now: ((u64, u64), Instant),
@@ -158,6 +166,59 @@ mod tests {
             swap_rate(((100, 200), start), ((100, 200), later), 4096),
             Some(0.0)
         );
+    }
+
+    #[test]
+    fn a_heavy_process_in_a_private_workspace_says_no_folder() {
+        let dir = std::env::temp_dir().join(format!("ahjo-probe-private-{}", std::process::id()));
+        let hideaway = dir.join("hideaway");
+        std::fs::create_dir_all(&hideaway).unwrap();
+        let list = dir.join("private-workspaces.json");
+        std::fs::write(
+            &list,
+            serde_json::json!({"roots": [{"path": hideaway}]}).to_string(),
+        )
+        .unwrap();
+        let private = PrivateList {
+            list: list.clone(),
+            home: None,
+        };
+        let mut probe = Probe::new(Vec::new(), 1, private);
+        let sample = |pid: u32| super::super::heavy::Sample {
+            pid,
+            name: format!("job{pid}"),
+            ticks: 0,
+            memory: 1 << 30,
+        };
+        let open = dir.join("open").display().to_string();
+        let inside = hideaway.join("deep").display().to_string();
+        let cwd = |pid: u32| {
+            Some(if pid == 1 {
+                inside.clone()
+            } else {
+                open.clone()
+            })
+        };
+        let folders = |probe: &mut Probe| {
+            let mut seen: Vec<(String, Option<String>)> = probe
+                .heaviest(vec![sample(1), sample(2)], Instant::now(), cwd)
+                .into_iter()
+                .map(|h| (h.name, h.cwd))
+                .collect();
+            seen.sort();
+            seen
+        };
+        assert_eq!(
+            folders(&mut probe),
+            [("job1".into(), None), ("job2".into(), Some(open.clone()))]
+        );
+        std::fs::remove_file(&list).unwrap();
+        assert_eq!(
+            folders(&mut probe),
+            [("job1".into(), None), ("job2".into(), None)],
+            "while the list does not read"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

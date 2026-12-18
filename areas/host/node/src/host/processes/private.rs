@@ -68,12 +68,14 @@ pub fn roots(list: &Path, home: Option<&Path>) -> Result<Vec<PathBuf>, String> {
 /// `+/x`, `@/x`), after a flag letter (`-v/x`), `~/` read under `home`.
 /// A path not already under a root is also taken with its links resolved,
 /// as far as it exists; one under a root is never looked at on disk.
+/// `roots` come with their real paths ([`with_real`]), resolved once by
+/// the caller for every unit it asks of.
 pub fn holds(roots: &[PathBuf], home: Option<&Path>, name: &str, said: &str) -> bool {
     let words: Vec<&str> = name
         .split(['@', '-', '_', '.'])
         .filter(|w| !w.is_empty())
         .collect();
-    let under = |p: &Path, reals: &[PathBuf]| roots.iter().chain(reals).any(|r| p.starts_with(r));
+    let under = |p: &Path| roots.iter().any(|r| p.starts_with(r));
     if roots.iter().any(|root| {
         let folder = root.file_name().and_then(|f| f.to_str());
         folder.is_some_and(|f| words.contains(&f))
@@ -86,16 +88,10 @@ pub fn holds(roots: &[PathBuf], home: Option<&Path>, name: &str, said: &str) -> 
         })
         .filter_map(|w| path_in(w, home))
         .collect();
-    if paths.iter().any(|p| under(p, &[])) {
+    if paths.iter().any(|p| under(p)) {
         return true;
     }
-    let reals: Vec<PathBuf> = roots
-        .iter()
-        .filter_map(|r| std::fs::canonicalize(r).ok())
-        .collect();
-    paths
-        .iter()
-        .any(|p| under(p, &reals) || resolved(p).is_some_and(|r| under(&r, &reals)))
+    paths.iter().any(|p| resolved(p).is_some_and(|r| under(&r)))
 }
 
 /// The path a word of a unit's settings names, if any: `/x`, `~/x` under
@@ -276,7 +272,7 @@ mod tests {
         std::os::unix::fs::symlink(&root, &link).unwrap();
         let said = format!("WorkingDirectory={}", link.display());
         assert!(holds(
-            std::slice::from_ref(&root),
+            &with_real(vec![root.clone()]),
             None,
             "quiet.service",
             &said
@@ -284,7 +280,7 @@ mod tests {
         // A link whose target is not there yet: its parent is resolved.
         let said = format!("ExecStartPost=/bin/x {}/later/out.log", link.display());
         assert!(holds(
-            std::slice::from_ref(&root),
+            &with_real(vec![root.clone()]),
             None,
             "quiet.service",
             &said
