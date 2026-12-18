@@ -119,7 +119,8 @@ pub struct Gpu {
 pub struct Heavy {
     /// The program, as the kernel names it.
     pub name: String,
-    /// The folder it runs in, where it can be read.
+    /// The folder it runs in, where it can be read; none in a private
+    /// workspace, or while the private workspaces are not known.
     pub cwd: Option<String>,
     /// Its processes.
     pub pids: Vec<u32>,

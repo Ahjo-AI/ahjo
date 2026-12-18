@@ -56,13 +56,7 @@ pub const PRIVATE_JOB: &str = "private workspace";
 /// The name a heavy job is told by when nothing else may name it.
 pub const HEAVY_JOB: &str = "heavy job";
 
-/// Where the list of private workspaces is (`[host] private_workspaces`),
-/// and the home a `~/` in it is read under.
-#[derive(Clone, Debug, Default)]
-pub struct PrivateList {
-    pub list: PathBuf,
-    pub home: Option<PathBuf>,
-}
+pub use crate::host::processes::private::PrivateList;
 
 /// What may name a heavy job by its project folder.
 #[derive(Clone, Debug)]
@@ -87,18 +81,7 @@ impl Privacy {
     /// anything under a root.
     pub fn read(list: &PrivateList) -> Privacy {
         match crate::host::processes::private::roots(&list.list, list.home.as_deref()) {
-            Ok(roots) => {
-                let mut both = Vec::with_capacity(roots.len() * 2);
-                for root in roots {
-                    if let Ok(real) = std::fs::canonicalize(&root)
-                        && real != root
-                    {
-                        both.push(real);
-                    }
-                    both.push(root);
-                }
-                Privacy::Roots(both)
-            }
+            Ok(roots) => Privacy::Roots(crate::host::processes::private::with_real(roots)),
             Err(why) => Privacy::Unread(why),
         }
     }

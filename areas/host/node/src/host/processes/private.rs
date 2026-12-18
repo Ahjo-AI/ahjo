@@ -41,13 +41,22 @@ pub fn roots(list: &Path, home: Option<&Path>) -> Result<Vec<PathBuf>, String> {
         std::io::ErrorKind::NotFound => format!("{} is missing", list.display()),
         _ => format!("{}: {e}", list.display()),
     })?;
-    let list: List = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", list.display()))?;
-    list.roots
+    // serde's words may quote what it read, a root among it: only where.
+    let parsed: List = serde_json::from_str(&text).map_err(|e| {
+        format!(
+            "{} is no list of private workspaces (line {}, column {})",
+            list.display(),
+            e.line(),
+            e.column()
+        )
+    })?;
+    parsed
+        .roots
         .into_iter()
         .map(|r| match r.path.strip_prefix("~/") {
             Some(rest) => home
                 .map(|h| h.join(rest))
-                .ok_or_else(|| format!("{} names ~ and no home is known", r.path)),
+                .ok_or_else(|| format!("{} names ~ and no home is known", list.display())),
             None => Ok(PathBuf::from(r.path)),
         })
         .collect()
@@ -132,6 +141,44 @@ pub fn hide_paths(triggers: &mut [String], roots: Option<&[PathBuf]>) {
             *trigger = format!("{kind}=a private workspace's file");
         }
     }
+}
+
+/// Where the list of private workspaces is (`[host] private_workspaces`),
+/// and the home a `~/` in it is read under.
+#[derive(Clone, Debug, Default)]
+pub struct PrivateList {
+    pub list: PathBuf,
+    pub home: Option<PathBuf>,
+}
+
+impl PrivateList {
+    /// The roots it names, with their real paths ([`with_real`]); none
+    /// while it does not read.
+    pub fn roots(&self) -> Option<Vec<PathBuf>> {
+        roots(&self.list, self.home.as_deref()).ok().map(with_real)
+    }
+}
+
+/// `roots` and, for each that is a link, its real path: a folder read
+/// from the machine is a real path. Only the roots themselves are looked
+/// at, never anything under one.
+pub fn with_real(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut both = Vec::with_capacity(roots.len() * 2);
+    for root in roots {
+        if let Ok(real) = std::fs::canonicalize(&root)
+            && real != root
+        {
+            both.push(real);
+        }
+        both.push(root);
+    }
+    both
+}
+
+/// Whether `path` is at or below one of `roots`, compared component by
+/// component; every path is, while the roots are not known.
+pub fn under(roots: Option<&[PathBuf]>, path: &Path) -> bool {
+    roots.is_none_or(|roots| roots.iter().any(|r| path.starts_with(r)))
 }
 
 /// `text`, a unit's description, with each word that names a path at or
@@ -307,9 +354,15 @@ mod tests {
                 PathBuf::from("/retreat")
             ])
         );
-        assert!(roots(&list, None).is_err(), "~ with no home");
-        std::fs::write(&list, "{").unwrap();
-        assert!(roots(&list, Some(Path::new("/home/u"))).is_err());
+        // No error quotes a root: only the list's file is named.
+        let why = roots(&list, None).unwrap_err();
+        assert!(!why.contains("tavern"), "{why}");
+        std::fs::write(&list, r#"{"roots": [{"path": 7, "x": "/retreat"}]}"#).unwrap();
+        let why = roots(&list, Some(Path::new("/home/u"))).unwrap_err();
+        assert!(why.starts_with(&list.display().to_string()), "{why}");
+        std::fs::write(&list, r#"{"roots": [{"path": ["/retreat"]}]}"#).unwrap();
+        let why = roots(&list, Some(Path::new("/home/u"))).unwrap_err();
+        assert!(!why.contains("retreat"), "{why}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

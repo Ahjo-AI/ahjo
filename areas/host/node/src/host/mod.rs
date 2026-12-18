@@ -48,6 +48,7 @@ use tokio::task::JoinHandle;
 use ahjo_host_contract::commands::HostShown;
 use facts::Facts;
 pub use history::History;
+use processes::private::PrivateList;
 
 pub use channel::{HOST, HOST_EVENT, HOST_READING, HOST_STATE, decode_on, encode_on, owns};
 pub use reading::{Probe, Reading};
@@ -80,6 +81,8 @@ struct Shared {
     looked: Notify,
     /// Where each reading goes besides: the meter, whose minute it is.
     meter: Option<mpsc::Sender<Reading>>,
+    /// The private workspaces: a heavy process in one says no folder.
+    private: PrivateList,
 }
 
 struct Kept {
@@ -100,16 +103,20 @@ impl Host {
     /// Reads the facts and starts sampling, every `idle` while nobody looks
     /// and every `every` while someone does, keeping a day of minutes. The
     /// first reading is taken at once.
+    /// With no list of private workspaces, no heavy process says its
+    /// folder.
     pub fn start(every: Duration, idle: Duration, events: Arc<ahjo_node_kit::events::Log>) -> Host {
-        Host::feeding(every, idle, events, None)
+        Host::feeding(every, idle, events, None, PrivateList::default())
     }
 
-    /// [`Host::start`], sending each reading to `meter` too.
+    /// [`Host::start`], sending each reading to `meter` too, a heavy
+    /// process in one of `private`'s workspaces saying no folder.
     pub fn feeding(
         every: Duration,
         idle: Duration,
         events: Arc<ahjo_node_kit::events::Log>,
         meter: Option<mpsc::Sender<Reading>>,
+        private: PrivateList,
     ) -> Host {
         let shared = Arc::new(Shared {
             events,
@@ -122,6 +129,7 @@ impl Host {
             watchers: AtomicUsize::new(0),
             looked: Notify::new(),
             meter,
+            private,
         });
         let sampler = tokio::spawn(sample(shared.clone(), every, idle));
         Host { shared, sampler }
@@ -172,15 +180,17 @@ impl Host {
 
 /// The host now, as `ahjo host show` tells it: its facts, a reading taken
 /// over `window` (CPU, and what is heavy, measured across it), and the
-/// recent events.
+/// recent events. A heavy process in one of `private`'s workspaces says
+/// no folder.
 pub(crate) async fn now(
     window: Duration,
     log: &ahjo_node_kit::events::Log,
     node: String,
     full: bool,
+    private: PrivateList,
 ) -> HostShown {
     let facts = facts::read();
-    let mut probe = reading::Probe::new(disk::mounts(), facts.threads);
+    let mut probe = reading::Probe::new(disk::mounts(), facts.threads, private);
     probe.read(full).await;
     tokio::time::sleep(window).await;
     let mut latest = probe.read(full).await;
@@ -232,7 +242,7 @@ impl Shared {
 /// It waits `idle` between readings while nobody looks and `every` while
 /// someone does; someone starting to look wakes it at once.
 async fn sample(shared: Arc<Shared>, every: Duration, idle: Duration) {
-    let mut probe = Probe::new(disk::mounts(), shared.facts.threads);
+    let mut probe = Probe::new(disk::mounts(), shared.facts.threads, shared.private.clone());
     let mut killed = os::oom_kills();
     let mut wait = Duration::ZERO;
     loop {

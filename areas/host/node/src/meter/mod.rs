@@ -647,6 +647,7 @@ impl State {
         self.store.group(&line).map_err(written)?;
         self.fold.sorting.group(&line);
         let sources = self.settings.sources.clone();
+        let private = self.settings.private.clone();
         let dir = self.settings.root.join(&rel);
         let after = self.settings.attribute_after;
         let (unit, group, done) = (live.unit.clone(), live.group.clone(), self.done.clone());
@@ -659,7 +660,8 @@ impl State {
             if inode_at(&dir) != Some(inode) {
                 return;
             }
-            let attribution = attribution::attribute(&sources, &dir, &unit, &group, now_ms()).await;
+            let attribution =
+                attribution::attribute(&sources, &private, &dir, &unit, &group, now_ms()).await;
             let sample = cgroup::sample(&dir, &group, now_ms()).ok();
             // Read from the group it was meant for, not one that took its
             // path meanwhile; a group gone or replaced so soon has no

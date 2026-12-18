@@ -30,7 +30,15 @@ echo "$scope $*" >>"$here/systemctl.calls"
 case "$1" in
 list-unit-files) cat "$here/$scope.files" ;;
 list-units) if [ -f "$here/$scope.loaded" ]; then cat "$here/$scope.loaded"; else echo '[]'; fi ;;
-show) cat "$here/$scope.show" ;;
+show)
+  # Only the properties asked for, as systemctl gives them.
+  props=
+  for a; do case "$a" in --property=*) props="${a#--property=}" ;; esac; done
+  if [ -z "$props" ]; then cat "$here/$scope.show"
+  else awk -v p=",$props," 'BEGIN { RS = ""; FS = "\n" }
+    { for (i = 1; i <= NF; i++) { k = $i; sub(/=.*/, "", k); if (index(p, "," k ",")) print $i }
+      print "" }' "$here/$scope.show"
+  fi ;;
 start|stop|restart)
   if [ "$2" = broken.service ]; then echo "Job for broken.service failed." >&2; exit 1; fi ;;
 *) exit 1 ;;
@@ -690,6 +698,32 @@ async fn a_private_workspaces_description_names_no_path_and_a_transient_ones_not
             ),
         )
         + &block(
+            "broken-drop.path",
+            "Description=Watch the drop\nUnitFileState=enabled\nTransient=no\n\
+             FragmentPath=/etc/systemd/user/broken-drop.path\nActiveState=active\n\
+             Triggers=drop.service\nPaths=/srv/drop (PathChanged)",
+        )
+        + &block(
+            "drop.service",
+            "Description=Sort the drop\nUnitFileState=static\nTransient=no\n\
+             FragmentPath=/etc/systemd/user/drop.service",
+        )
+        // Private only by its environment, and a timer whose service
+        // systemd cannot find.
+        + &block(
+            "env.service",
+            &format!(
+                "Description=Serve /srv/env\nUnitFileState=enabled\nTransient=no\n\
+                 FragmentPath=/etc/systemd/user/env.service\nEnvironment=DATA={root}/data"
+            ),
+        )
+        + &block(
+            "ghost.timer",
+            "Description=Haunt /srv/ghost\nUnitFileState=enabled\nTransient=no\n\
+             FragmentPath=/etc/systemd/user/ghost.timer\nTriggers=ghost.service",
+        )
+        + "Id=ghost.service\nLoadState=not-found\n\n"
+        + &block(
             "open.service",
             "Description=Serve /srv/www\nUnitFileState=enabled\nTransient=no\n\
              FragmentPath=/etc/systemd/user/open.service",
@@ -698,10 +732,18 @@ async fn a_private_workspaces_description_names_no_path_and_a_transient_ones_not
     let files = std::fs::read_to_string(fakes.join("user.files")).unwrap();
     let files = files.replacen(
         '[',
-        r#"[{"unit_file":"quiet.service","state":"enabled"},{"unit_file":"open.service","state":"enabled"},"#,
+        r#"[{"unit_file":"quiet.service","state":"enabled"},{"unit_file":"broken-drop.path","state":"enabled"},{"unit_file":"drop.service","state":"static"},{"unit_file":"env.service","state":"enabled"},{"unit_file":"ghost.timer","state":"enabled"},{"unit_file":"open.service","state":"enabled"},"#,
         1,
     );
     std::fs::write(fakes.join("user.files"), files).unwrap();
+    // The private broken service is the setup's, like the web service.
+    let boot = dir.join("host-setup/boot.toml");
+    let record = std::fs::read_to_string(&boot).unwrap().replacen(
+        "\"web.service\" = ",
+        "\"broken.service\" = { source = \"units/broken.service\" }\n\"web.service\" = ",
+        1,
+    );
+    std::fs::write(&boot, record).unwrap();
     std::fs::write(
         fakes.join("user.loaded"),
         json!([{"unit": "run-r5.timer"}, {"unit": "run-r5.service"}, {"unit": "run-r6.timer"}, {"unit": "run-r6.service"}])
@@ -709,7 +751,7 @@ async fn a_private_workspaces_description_names_no_path_and_a_transient_ones_not
     )
     .unwrap();
     let node = Node::start(&[ahjo_host::LISTING], &config).await.unwrap();
-    let described = async || {
+    let rows = async || {
         let listed: ProcessesListed =
             serde_json::from_value(node.call("process_list", json!({})).await.unwrap()).unwrap();
         let text = serde_json::to_string(&listed).unwrap();
@@ -717,7 +759,14 @@ async fn a_private_workspaces_description_names_no_path_and_a_transient_ones_not
         listed
             .processes
             .into_iter()
-            .map(|p| (p.unit, p.description))
+            .map(|p| (p.unit.clone(), p))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let described = async || {
+        rows()
+            .await
+            .into_iter()
+            .map(|(unit, p)| (unit, p.description))
             .collect::<std::collections::BTreeMap<_, _>>()
     };
 
@@ -729,7 +778,17 @@ async fn a_private_workspaces_description_names_no_path_and_a_transient_ones_not
         "Tidy a private workspace's file and a private workspace's file"
     );
     assert_eq!(said["open.service"], "Serve /srv/www");
+    assert_eq!(said["env.service"], "Serve a private workspace's file");
+    assert_eq!(said["ghost.timer"], "Haunt a private workspace's file");
     assert_eq!(said["web.service"], "web.service does its work");
+    // No project owns a private row, and it watches no path it names.
+    let all = rows().await;
+    assert_eq!(all["web.service"].owner.as_deref(), Some("host-setup"));
+    assert_eq!(all["broken.service"].owner, None);
+    assert_eq!(
+        all["broken-drop.path"].triggers,
+        ["PathChanged=a private workspace's file"]
+    );
 
     std::fs::remove_file(dir.join("private-workspaces.json")).unwrap();
     let said = described().await;
@@ -741,7 +800,8 @@ async fn a_private_workspaces_description_names_no_path_and_a_transient_ones_not
 }
 
 /// Without the private workspaces' list no unit can be told not to be
-/// private: every log is refused, and the node says why once.
+/// private: every log is refused, no heavy process says its folder, and
+/// the node says why once.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn without_the_private_list_no_log_is_read() {
@@ -766,6 +826,15 @@ async fn without_the_private_list_no_log_is_read() {
         "no journal was read"
     );
     let full = node.call("host_show", json!({"full": true})).await.unwrap();
+    // Nor does any heavy process say its folder.
+    let heavy = full["latest"]["heavy"].as_array().unwrap();
+    assert!(!heavy.is_empty(), "{full}");
+    assert!(
+        heavy
+            .iter()
+            .all(|h| h.get("cwd").is_none_or(Value::is_null)),
+        "{full}"
+    );
     let said = full["events"]
         .as_array()
         .unwrap()

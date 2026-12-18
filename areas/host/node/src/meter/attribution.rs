@@ -58,9 +58,11 @@ fn token(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
 }
 
-/// The group at `dir` (`unit` its last part), attributed at `at`.
+/// The group at `dir` (`unit` its last part), attributed at `at`; its
+/// project folder is told against the private workspaces of `private`.
 pub async fn attribute(
     sources: &Sources,
+    private: &super::hours::PrivateList,
     dir: &Path,
     unit: &str,
     group: &str,
@@ -98,7 +100,7 @@ pub async fn attribute(
         pid: Measured::Value(pid),
         program: program(&process).into(),
         user: user(&process, &sources.passwd).into(),
-        project_folder: project_folder(&process).into(),
+        project_folder: project_folder(&process, private).into(),
         session: match &environment {
             Ok(environment) => session(environment).await.into(),
             Err(why) => Measured::not(why.clone()),
@@ -197,10 +199,24 @@ fn user(process: &Path, passwd: &Path) -> Result<UserRef, String> {
 
 /// The nearest folder at or above the process's working folder that holds
 /// a Beads store (`.beads/metadata.json`; a bare `.beads` folder is no
-/// store): the project it works in.
-fn project_folder(process: &Path) -> Result<String, String> {
+/// store): the project it works in. In a private workspace it is the
+/// workspace's root, and nothing under the root is looked at; while the
+/// private workspaces are not known it is the working folder itself,
+/// looked at no further, so a reader that knows them later can tell.
+fn project_folder(process: &Path, private: &super::hours::PrivateList) -> Result<String, String> {
     let cwd = std::fs::read_link(process.join("cwd"))
         .map_err(|error| format!("its working folder: {error}"))?;
+    let roots = crate::host::processes::private::roots(&private.list, private.home.as_deref());
+    let Ok(roots) = roots.map(crate::host::processes::private::with_real) else {
+        return Ok(cwd.to_string_lossy().into_owned());
+    };
+    if let Some(root) = roots
+        .iter()
+        .filter(|r| cwd.starts_with(r))
+        .max_by_key(|r| r.as_os_str().len())
+    {
+        return Ok(root.to_string_lossy().into_owned());
+    }
     cwd.ancestors()
         .find(|folder| folder.join(".beads/metadata.json").is_file())
         .map(|folder| folder.to_string_lossy().into_owned())
@@ -321,8 +337,21 @@ mod tests {
             proc,
             passwd,
         };
+        // A private workspace elsewhere.
+        let hideaway = root.join("hideaway");
+        std::fs::create_dir_all(&hideaway).unwrap();
+        let list = root.join("private-workspaces.json");
+        std::fs::write(
+            &list,
+            serde_json::json!({"roots": [{"path": hideaway}]}).to_string(),
+        )
+        .unwrap();
+        let private = super::super::hours::PrivateList {
+            list: list.clone(),
+            home: None,
+        };
 
-        let attribution = attribute(&sources, &group, "heavy-abc.scope", "b:1", 9).await;
+        let attribution = attribute(&sources, &private, &group, "heavy-abc.scope", "b:1", 9).await;
         assert_eq!(attribution.pid, Measured::Value(4242));
         assert_eq!(attribution.program, Measured::Value("cargo".into()));
         assert_eq!(
@@ -383,12 +412,29 @@ mod tests {
             r#"{"claims": {"a": {"pid": 4242, "budget": 8192, "lane": "fix the login for anna"}}}"#,
         )
         .unwrap();
-        let attribution = attribute(&sources, &group, "heavy-abc.scope", "b:1", 10).await;
+        let attribution = attribute(&sources, &private, &group, "heavy-abc.scope", "b:1", 10).await;
         assert!(!ran.exists(), "the process's own AHJO_TMUX was run");
         assert!(matches!(attribution.session, Measured::NotMeasured { .. }));
         assert_eq!(
             attribution.gpu.value().cloned().flatten().unwrap().lane,
             None
+        );
+        // A job in a private workspace has the workspace as its folder,
+        // whatever store lies under it, which is never looked for; while
+        // the workspaces are not known, its working folder.
+        let inner = hideaway.join("deep/src");
+        std::fs::create_dir_all(hideaway.join("deep/.beads")).unwrap();
+        std::fs::write(hideaway.join("deep/.beads/metadata.json"), "{}").unwrap();
+        std::fs::remove_file(process.join("cwd")).unwrap();
+        std::os::unix::fs::symlink(&inner, process.join("cwd")).unwrap();
+        assert_eq!(
+            project_folder(&process, &private),
+            Ok(hideaway.to_string_lossy().into_owned())
+        );
+        std::fs::remove_file(&list).unwrap();
+        assert_eq!(
+            project_folder(&process, &private),
+            Ok(inner.to_string_lossy().into_owned())
         );
         // A file the meter cannot read is said; no file means no gpu-lock.
         std::fs::write(&sources.gpu_claims, r#"{"claims": []}"#).unwrap();

@@ -160,7 +160,8 @@ pub struct Process {
     pub name: String,
     pub kind: ProcessKind,
     /// The project whose folder holds its unit file; [`DISTRIBUTION`] for
-    /// the distribution's; none when not known (a transient unit).
+    /// the distribution's; none when not known (a transient unit) and for
+    /// a private workspace's unit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     /// Its unit's `Description=`, or the task's. A private workspace's

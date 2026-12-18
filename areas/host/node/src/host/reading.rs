@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::cpu::CpuTimes;
 use super::disk::Mount;
 use super::heavy::Before;
+use super::processes::private::{self, PrivateList};
 use super::{disk, gpu, os};
 
 pub use ahjo_host_contract::{Disk, Gpu, Reading, Usage};
@@ -19,19 +20,24 @@ pub struct Probe {
     mounts: Vec<Mount>,
     threads: usize,
     processes: Before,
+    /// A heavy process working in a private workspace, or anywhere while
+    /// the list does not read, says no folder.
+    private: PrivateList,
     #[cfg(not(windows))]
     swap_sample: Option<((u64, u64), Instant)>,
 }
 
 impl Probe {
-    /// A probe of `mounts` on a machine of `threads` CPUs.
-    pub fn new(mounts: Vec<Mount>, threads: usize) -> Probe {
+    /// A probe of `mounts` on a machine of `threads` CPUs, the private
+    /// workspaces those of `private`.
+    pub fn new(mounts: Vec<Mount>, threads: usize, private: PrivateList) -> Probe {
         Probe {
             cpu: os::cpu_times(),
             nvidia_smi: gpu::locate(),
             mounts,
             threads,
             processes: Before::default(),
+            private,
             #[cfg(not(windows))]
             swap_sample: os::swap_pages().map(|pages| (pages, Instant::now())),
         }
@@ -47,12 +53,13 @@ impl Probe {
             .and_then(|(now, then)| now.busy_since(then));
         self.cpu = cpu.or(self.cpu);
         let heavy = if heavy {
+            let roots = self.private.roots();
             self.processes.heaviest(
                 os::processes(),
                 Instant::now(),
                 self.threads,
                 os::ticks_per_second(),
-                os::cwd,
+                |pid| shown_folder(os::cwd(pid), roots.as_deref()),
             )
         } else {
             self.processes.forget();
@@ -105,6 +112,12 @@ impl Probe {
 }
 
 #[cfg(not(windows))]
+/// A process's working folder as a reading says it: none in a private
+/// workspace (`roots` and their real paths), nor while they are not known.
+fn shown_folder(cwd: Option<String>, roots: Option<&[PathBuf]>) -> Option<String> {
+    cwd.filter(|cwd| !private::under(roots, std::path::Path::new(cwd)))
+}
+
 fn swap_rate(
     previous: ((u64, u64), Instant),
     now: ((u64, u64), Instant),
@@ -147,10 +160,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_folder_in_a_private_workspace_is_not_said() {
+        let roots = vec![PathBuf::from("/home/u/tavern"), PathBuf::from("/retreat")];
+        let shown = |cwd: &str, roots: Option<&[PathBuf]>| shown_folder(Some(cwd.into()), roots);
+        assert_eq!(shown("/retreat/x", Some(&roots)), None);
+        assert_eq!(shown("/home/u/tavern", Some(&roots)), None);
+        assert_eq!(
+            shown("/home/u/taverns", Some(&roots)).as_deref(),
+            Some("/home/u/taverns")
+        );
+        assert_eq!(shown("/srv/a", Some(&roots)).as_deref(), Some("/srv/a"));
+        assert_eq!(shown("/srv/a", None), None, "while the list does not read");
+    }
+
     #[cfg(any(target_os = "linux", windows))]
     #[tokio::test]
     async fn this_host_reads_cpu_memory_swap_disks_uptime_and_what_is_heavy() {
-        let mut probe = Probe::new(disk::mounts(), 1);
+        let mut probe = Probe::new(disk::mounts(), 1, PrivateList::default());
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let reading = probe.read(false).await;
         assert!(reading.memory.is_some_and(|m| m.used <= m.total));

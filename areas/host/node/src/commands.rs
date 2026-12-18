@@ -62,6 +62,7 @@ pub(crate) fn commands(
                 &ctx.events,
                 ctx.node.clone(),
                 args.full.unwrap_or_default(),
+                ctx.processes.private_list(),
             )
             .await)
         }),

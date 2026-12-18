@@ -67,13 +67,16 @@ The deployment provides:
   terminal sessions or runs the node, and never act on the system's or
   other users' units.
 - **A private workspace's logs are not read.** A private workspace's unit
-  shows by its name, state and its own description, with no path in it;
-  a transient one's description, which is the command it was started
-  with, is not said. While the list cannot be read, no description names
-  a path and no transient unit's is said. `service_read` refuses (code
-  `private`) the log of a unit it recognises as a private workspace's on
-  Context Citadel's list: by its name, or by a path in its unit file,
-  folders, environment files or commands. While the list cannot be read
+  shows by its name, state and its own description, with no path in it
+  and no project as its owner, and names no path it watches; a transient
+  one's description, which is the command it was started with, is not
+  said. While the list cannot be read, no description names a path, no
+  transient unit's is said, and every unit is treated as private.
+  Nothing under a private root is looked at to find a unit's or a job's
+  project. `service_read` refuses (code `private`) the log of a unit it
+  recognises as a private workspace's on Context Citadel's list: by its
+  name, or by a path in its unit file, folders, environment, sandbox
+  paths or commands, and a unit systemd cannot find counts as one. While the list cannot be read
   it refuses every unit's log. `event_list` tells such a unit's events,
   and a private workspace's heavy or GPU job's, by name and state only,
   never with a line it logged, a command or a path, and while the list
@@ -82,7 +85,10 @@ The deployment provides:
   description and run times only, never its command or a path, and while
   the list cannot be read it shows every timer that way. `heavy_show` gives
   heavy's jobs as counts and durations only, so a private workspace's
-  jobs show as numbers among the rest.
+  jobs show as numbers among the rest. What is heavy on the machine
+  (`host_show`, the Machine page) gives no working folder for a process
+  in a private workspace, nor for any while the list cannot be read. An
+  error about the list names only its file, never a root.
 - **Confirmation is the client's.** Each command declares its effect, and its
   MCP tool carries it; a command marked as a read must only read
   (`bin/ahjo/tests/effects.txt` is the reviewed list). A client may ask

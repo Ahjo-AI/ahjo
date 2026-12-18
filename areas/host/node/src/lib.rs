@@ -188,6 +188,7 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
             timings.idle,
             setup.events.clone(),
             readings,
+            processes.private_list(),
         )),
         #[cfg(target_os = "linux")]
         _meter: meter,

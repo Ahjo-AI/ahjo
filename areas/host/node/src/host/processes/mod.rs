@@ -159,7 +159,11 @@ impl Processes {
             read(Manager::System, ProcessManager::System),
             read(Manager::Own, ProcessManager::User)
         );
+        // The private roots, with their real paths: no project is looked
+        // for under one, nor anywhere while they are not known.
+        let roots = private::roots(&self.private, self.home.as_deref()).ok();
         let machine = Live {
+            roots: roots.clone().map(private::with_real),
             setup: self.setup.clone(),
             cgroups: self.cgroups.clone(),
             home_units: std::env::var_os("HOME")
@@ -215,14 +219,22 @@ impl Processes {
         }
         // What a path unit watches, or a description says, in a private
         // workspace is not named.
-        let roots = private::roots(&self.private, self.home.as_deref()).ok();
         for p in &mut out {
             private::hide_paths(&mut p.triggers, roots.as_deref());
             p.description =
                 private::hide_paths_in(&p.description, roots.as_deref(), self.home.as_deref());
         }
-        self.private_descriptions(&mut out, &transient).await;
+        self.hide_private(&mut out, &transient, roots.as_deref())
+            .await;
         (out, errors)
+    }
+
+    /// Where the list of private workspaces is.
+    pub fn private_list(&self) -> private::PrivateList {
+        private::PrivateList {
+            list: self.private.clone(),
+            home: self.home.clone(),
+        }
     }
 
     /// `text` with each path at or below a private root said only as a
@@ -234,32 +246,25 @@ impl Processes {
         private::hide_paths_in(text, roots, self.home.as_deref())
     }
 
-    /// A private workspace's unit says no path in its description, and a
-    /// transient one, whose description is its command line, says none:
-    /// the app then titles it by its name. Only a unit that is transient
-    /// or whose description names a path is asked of; one that cannot be
-    /// told, or whose manager cannot be asked, is taken as private.
-    async fn private_descriptions(&self, out: &mut [Process], transient: &BTreeSet<String>) {
+    /// A private workspace's row, told by one [`Processes::private_units`]
+    /// call per manager, says no path: none in its description or what it
+    /// watches, and no project owns it. A transient one's description,
+    /// its command line, is not said (the app titles it by its name).
+    /// Another user's unit is told by its name; when it cannot be told,
+    /// each is taken as private.
+    async fn hide_private(
+        &self,
+        out: &mut [Process],
+        transient: &BTreeSet<String>,
+        roots: Option<&[PathBuf]>,
+    ) {
         let home = self.home.as_deref();
-        let started = |p: &Process| {
-            p.starts
-                .as_ref()
-                .map(|s| process_id(&p.manager, s))
-                .is_some_and(|s| transient.contains(&s))
-        };
-        let made = |p: &Process| transient.contains(&p.id) || started(p);
-        let asked = |p: &Process| {
-            !p.description.is_empty() && (made(p) || private::names_a_path(&p.description, home))
-        };
-        let mut private: BTreeMap<String, bool> = BTreeMap::new();
+        let mut private: BTreeSet<String> = BTreeSet::new();
         for (manager, systemd) in [
             (ProcessManager::System, Manager::System),
             (ProcessManager::User, Manager::Own),
         ] {
-            let rows: Vec<&Process> = out
-                .iter()
-                .filter(|p| p.manager == manager && asked(p))
-                .collect();
+            let rows: Vec<&Process> = out.iter().filter(|p| p.manager == manager).collect();
             if rows.is_empty() {
                 continue;
             }
@@ -268,21 +273,34 @@ impl Processes {
                 .flat_map(|p| std::iter::once(p.unit.as_str()).chain(p.starts.as_deref()))
                 .collect();
             let found = self.private_units(&systemd, &names).await.ok();
-            for p in rows {
-                let is = found.as_ref().is_none_or(|found| {
-                    found.contains(&p.unit) || p.starts.as_ref().is_some_and(|s| found.contains(s))
-                });
-                private.insert(p.id.clone(), is);
-            }
+            private.extend(
+                rows.iter()
+                    .filter(|p| {
+                        found.as_ref().is_none_or(|found| {
+                            found.contains(&p.unit)
+                                || p.starts.as_ref().is_some_and(|s| found.contains(s))
+                        })
+                    })
+                    .map(|p| p.id.clone()),
+            );
         }
-        for p in out.iter_mut().filter(|p| asked(p)) {
-            if !private.get(&p.id).copied().unwrap_or(true) {
-                continue;
-            }
-            p.description = match made(p) {
+        private.extend(
+            out.iter()
+                .filter(|p| matches!(p.manager, ProcessManager::OtherUser(_)))
+                .filter(|p| roots.is_none_or(|roots| private::holds(roots, home, &p.unit, "")))
+                .map(|p| p.id.clone()),
+        );
+        for p in out.iter_mut().filter(|p| private.contains(&p.id)) {
+            let made = transient.contains(&p.id)
+                || p.starts
+                    .as_ref()
+                    .is_some_and(|s| transient.contains(&process_id(&p.manager, s)));
+            p.description = match made {
                 true => String::new(),
                 false => private::hide_paths_in(&p.description, None, home),
             };
+            p.owner = None;
+            private::hide_paths(&mut p.triggers, None);
         }
     }
 
@@ -443,9 +461,11 @@ impl Processes {
         let mut args = vec![
             "show",
             "--no-pager",
-            "--property=Id,Names,FragmentPath,SourcePath,DropInPaths,WorkingDirectory,\
-             RootDirectory,EnvironmentFiles,ExecCondition,ExecStartPre,ExecStart,ExecStartPost,\
-             ExecReload,ExecStop,ExecStopPost",
+            "--property=Id,Names,LoadState,FragmentPath,SourcePath,DropInPaths,\
+             WorkingDirectory,RootDirectory,Environment,EnvironmentFiles,BindPaths,\
+             BindReadOnlyPaths,ReadWritePaths,ReadOnlyPaths,StateDirectory,CacheDirectory,\
+             LogsDirectory,ConfigurationDirectory,RuntimeDirectory,ExecCondition,ExecStartPre,\
+             ExecStart,ExecStartPost,ExecReload,ExecStop,ExecStopPost",
         ];
         args.push("--");
         args.extend(&asked);
@@ -481,10 +501,16 @@ impl Processes {
                         .flat_map(|(_, v)| v.split_whitespace()),
                 )
                 .collect();
-            let said: String = said.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
-            if names
+            // A unit systemd cannot find says nothing that could tell it
+            // apart from a private workspace's.
+            let missing = said
                 .iter()
-                .any(|n| private::holds(&roots, self.home.as_deref(), n, &said))
+                .any(|(k, v)| k == "LoadState" && v == "not-found");
+            let said: String = said.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+            if missing
+                || names
+                    .iter()
+                    .any(|n| private::holds(&roots, self.home.as_deref(), n, &said))
             {
                 private.insert(name.to_owned());
             }
@@ -566,6 +592,8 @@ pub trait Machine {
 }
 
 struct Live {
+    /// The private roots and their real paths; none while not known.
+    roots: Option<Vec<PathBuf>>,
     setup: Option<PathBuf>,
     cgroups: PathBuf,
     home_units: Option<PathBuf>,
@@ -573,6 +601,9 @@ struct Live {
 
 impl Machine for Live {
     fn link(&self, path: &Path) -> Option<PathBuf> {
+        if private::under(self.roots.as_deref(), path) {
+            return None;
+        }
         let to = std::fs::read_link(path).ok()?;
         Some(match to.is_absolute() {
             true => to,
@@ -580,7 +611,11 @@ impl Machine for Live {
         })
     }
     fn project(&self, path: &Path) -> Option<String> {
-        setup::project_of(path)
+        // Nothing under a private root is looked at.
+        match private::under(self.roots.as_deref(), path) {
+            true => None,
+            false => setup::project_of(path),
+        }
     }
     fn holds_sessions(&self, group: &str) -> bool {
         units::holds_tmux(&self.cgroups, group)
