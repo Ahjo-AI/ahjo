@@ -458,7 +458,9 @@ fn event(scope: Scope, o: &Occurrence, rows: &[Process], is_private: bool) -> Ma
         unit: Some(o.unit.clone()),
         manager: Some(manager.clone()),
         process: row.map(|r| r.id.clone()),
-        owner: row.and_then(|r| r.owner.clone()),
+        // A private workspace's unit is told by its name and state alone,
+        // as the setup's history and the records tell theirs.
+        owner: row.and_then(|r| r.owner.clone()).filter(|_| !is_private),
         text,
         detail,
         is_private,
@@ -584,6 +586,35 @@ mod tests {
             Some("Killed for running out of memory")
         );
         assert!(!routine("x.service: cannot open the database"));
+    }
+
+    #[test]
+    fn a_private_units_event_names_no_owner() {
+        let row: Process = serde_json::from_value(json!({
+            "id": "user/desk@hideaway.service",
+            "manager": "user",
+            "unit": "desk@hideaway.service",
+            "name": "hideaway desk",
+            "kind": "service",
+            "owner": "hideaway-project",
+            "state": "failed",
+            "controllable": true,
+        }))
+        .unwrap();
+        let o = Occurrence {
+            unit: "desk@hideaway.service".into(),
+            cursor: "c1".into(),
+            failed: true,
+            said: vec!["desk@hideaway.service: cannot open /hideaway/notes".into()],
+            ..Occurrence::default()
+        };
+        let rows = [row];
+        let told = event(Scope::User, &o, &rows, true);
+        assert_eq!(told.owner, None);
+        assert!(!told.detail.contains("cannot open"), "{}", told.detail);
+        // The same unit, were it not private, is told with its owner.
+        let open = event(Scope::User, &o, &rows, false);
+        assert_eq!(open.owner.as_deref(), Some("hideaway-project"));
     }
 
     #[test]

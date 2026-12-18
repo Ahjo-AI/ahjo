@@ -139,14 +139,14 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
             );
             let output = String::from_utf8(output).unwrap();
             assert!(output.contains("gh:o/r#51") && output.contains("Example work item"));
-            ready.send(node.url()).unwrap();
+            ready.send((node.url(), node.id())).unwrap();
             while stopped.try_recv().is_err() {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             node.stop().await;
         });
     });
-    let url = wait.recv().unwrap();
+    let (url, node_id) = wait.recv().unwrap();
     let settings = ahjo_testkit::fresh_dir("ahjo-report-settings");
     cx.executor().allow_parking();
     cx.update(ahjo_app_shell::prepare);
@@ -277,6 +277,49 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
         "{args}"
     );
     assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("toy"));
+    // Another page asks for a report about a thing it shows, naming its
+    // project and node: the report says what about, goes to that project
+    // with no pick, and files the words with what the user wrote.
+    let store = dir.file_name().unwrap().to_string_lossy().into_owned();
+    let about = "Event on landmass (wsl): web failed".to_owned();
+    cx.update(|_, cx| {
+        host.ask(
+            ahjo_app_kit::Ask::Report {
+                about: about.clone(),
+                project: Some(store.clone()),
+                node: Some(ahjo_core::NodeId(node_id.clone())),
+            },
+            cx,
+        )
+    })
+    .unwrap();
+    until(cx, "the report about the event", |cx| {
+        cx.debug_bounds("report-about").is_some()
+    });
+    let chosen: &'static str =
+        Box::leak(format!("report-goes-to-{}", dir.display()).into_boxed_str());
+    until(cx, "the page's project chosen", |cx| {
+        cx.debug_bounds(chosen).is_some()
+    });
+    cx.simulate_input("It keeps failing");
+    cx.simulate_keystrokes("ctrl-enter");
+    until(cx, "filed from the page", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.hub()
+                .read(cx)
+                .frame
+                .read(cx)
+                .status
+                .as_ref()
+                .is_some_and(|s| s.text == "Filed reporttest-2")
+        })
+    });
+    let description = std::fs::read_to_string(dir.join(".beads/reporttest-2/description")).unwrap();
+    assert!(
+        description.contains(&format!("About: {about}")),
+        "{description}"
+    );
+    assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("toy"));
     cx.simulate_keystrokes("ctrl-shift-f12");
     until(cx, "report reopened", |cx| {
         cx.debug_bounds("report-box").is_some()
@@ -306,7 +349,7 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
     assert_eq!(keys.get(), before + 1, "the next key reaches the page");
     assert_eq!(
         std::fs::read_to_string(dir.join(".beads/count")).unwrap(),
-        "1"
+        "2"
     );
     stop.send(()).unwrap();
     thread.join().unwrap();

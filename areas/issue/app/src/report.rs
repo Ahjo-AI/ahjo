@@ -115,6 +115,8 @@ pub(crate) struct Report {
 pub(crate) struct About {
     pub what: String,
     pub project: Option<String>,
+    /// The node whose thing it is: its projects come first.
+    pub node: Option<NodeId>,
 }
 
 impl Report {
@@ -437,9 +439,10 @@ impl Report {
             .and_then(|l| l.read(cx).windows_marked().into_iter().next());
         // The project the asking page named comes first: it knows whose
         // its thing is; then the window pinned.
-        let named = (self.about.as_ref())
-            .and_then(|a| a.project.as_deref())
-            .and_then(|name| named(&self.projects, name).map(|p| (p, a_page(name))));
+        let named = self.about.as_ref().and_then(|a| {
+            let name = a.project.as_deref()?;
+            named(&self.projects, name, a.node.as_ref()).map(|p| (p, a_page(name)))
+        });
         let guess = named.or_else(|| {
             window.as_ref().and_then(|w| {
                 guessed(&self.projects, &format!("{} {}", w.title, w.program))
@@ -616,12 +619,17 @@ fn guessed(projects: &[Project], shown: &str) -> Option<Project> {
 }
 
 /// The one project a page named by its name: the last part of its folder,
-/// whatever the case. A name two projects share names none.
-fn named(projects: &[Project], name: &str) -> Option<Project> {
-    let mut found = projects.iter().filter(|p| {
-        let last = p.name.rsplit(['/', '\\']).next().unwrap_or(&p.name);
-        !last.is_empty() && last.eq_ignore_ascii_case(name.trim())
-    });
+/// whatever the case, on `node` when the page named one, so a name two
+/// nodes share is not in doubt and no other node's list, landing first,
+/// takes the guess. A name two projects share names none.
+fn named(projects: &[Project], name: &str, node: Option<&NodeId>) -> Option<Project> {
+    let mut found = projects
+        .iter()
+        .filter(|p| node.is_none_or(|n| p.node == *n))
+        .filter(|p| {
+            let last = p.name.rsplit(['/', '\\']).next().unwrap_or(&p.name);
+            !last.is_empty() && last.eq_ignore_ascii_case(name.trim())
+        });
     match (found.next(), found.next()) {
         (Some(project), None) => Some(project.clone()),
         _ => None,
@@ -831,6 +839,10 @@ impl Render for Report {
                         .items_center()
                         .justify_between()
                         .gap(px(SPACE_XS))
+                        .when_some(self.selected.as_ref(), |d, p| {
+                            let to = format!("report-goes-to-{}", p.name);
+                            d.debug_selector(move || to)
+                        })
                         .child(
                             kit::button(&t, "report-goes", goes, Kind::Quiet)
                                 .debug_selector(|| "report-goes".into())
@@ -1038,7 +1050,7 @@ mod tests {
             project("/srv/host"),
             project("/srv/games/korpi"),
         ];
-        let named = |name: &str| named(&projects, name).map(|p| p.name);
+        let named = |name: &str| named(&projects, name, None).map(|p| p.name);
         assert_eq!(
             named("landmass-host").as_deref(),
             Some("/srv/landmass-host")
@@ -1047,6 +1059,24 @@ mod tests {
         // A name is a whole name: part of one names nothing.
         assert_eq!(named("landmass"), None);
         assert_eq!(named(""), None);
+    }
+
+    #[test]
+    fn a_name_on_two_nodes_is_the_named_nodes() {
+        let on = |node: &str| Project {
+            node: NodeId(node.into()),
+            ..project("/srv/landmass-host")
+        };
+        let projects = [on("a"), on("b")];
+        let b = NodeId("b".into());
+        assert!(
+            named(&projects, "landmass-host", None).is_none(),
+            "in doubt"
+        );
+        let chosen = named(&projects, "landmass-host", Some(&b)).map(|p| p.node);
+        assert_eq!(chosen, Some(b.clone()));
+        // Until the named node's list lands, no other node's takes it.
+        assert!(named(&projects[..1], "landmass-host", Some(&b)).is_none());
     }
 
     #[test]

@@ -47,12 +47,13 @@ pub enum Ask {
     /// page that answers it (the pin layer over the frozen screen, filed in
     /// a project's store, ADR 0008): `about` is what it is about, in words
     /// that go with the report, and `project` the project it most likely
-    /// belongs to, by a name its window would show (`landmass-host`), for
-    /// the flow to choose when it is one it files in. `about` never holds
-    /// a private workspace's lines.
+    /// belongs to, by a name its window would show (`landmass-host`), on
+    /// `node` when the thing is one node's, for the flow to choose when it
+    /// is one it files in. `about` never holds a private workspace's lines.
     Report {
         about: String,
         project: Option<String>,
+        node: Option<NodeId>,
     },
 }
 
@@ -156,6 +157,7 @@ mod tests {
         let report = Ask::Report {
             about: "web failed".into(),
             project: Some("landmass-host".into()),
+            node: Some(NodeId("n".into())),
         };
         assert!(report.answered_by(&Answers::Report));
         assert!(!report.answered_by(&Answers::Send));

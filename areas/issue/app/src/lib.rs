@@ -274,10 +274,16 @@ impl Page for Issue {
         }
     }
     fn answer(&mut self, ask: Ask, _: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Ask::Report { about, project } = ask {
+        if let Ask::Report {
+            about,
+            project,
+            node,
+        } = ask
+        {
             let about = report::About {
                 what: about,
                 project,
+                node,
             };
             self.open_report(Some(about), window, cx);
         } else if let Ask::Reveal {

@@ -28,9 +28,11 @@ impl Render for ProcessesPage {
         let content =
             f32::from(window.viewport_size().width) - self.host.side_room(cx) - size::PAD * 2.;
         // The events give way to one card of processes, down to their
-        // narrowest.
+        // narrowest; where both would be squeezed, they go below the
+        // processes, the window's width.
+        let below = content < tokens::CARD_MIN + tokens::EVENTS_MIN;
         let events_w = (content - tokens::CARD_MIN).clamp(tokens::EVENTS_MIN, tokens::EVENTS_W);
-        let room = content - events_w;
+        let room = if below { content } else { content - events_w };
         let (mut running, mut failed) = (0, 0);
         let mut body = div().flex().flex_col().gap(px(size::SECTION_GAP));
         if nodes.is_empty() {
@@ -105,11 +107,13 @@ impl Render for ProcessesPage {
                     .tooltip(kit::tip("Read the processes again"))
                     .on_click(cx.listener(|s, _, _, cx| s.read_all(cx))),
             );
-        let events = self.events_panel(&t, events_w, ahjo_app_kit::hub::now_ms(), cx);
+        let beside = (!below).then_some(events_w);
+        let events = self.events_panel(&t, beside, ahjo_app_kit::hub::now_ms(), cx);
         div()
             .id("processes")
             .size_full()
             .flex()
+            .when(below, |d| d.flex_col())
             .bg(t.bg)
             .text_color(t.text)
             .track_focus(&self.focus)
@@ -118,7 +122,8 @@ impl Render for ProcessesPage {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .h_full()
+                    .min_h_0()
+                    .when(!below, |d| d.h_full())
                     .child(pane::detail_wide_scrolled(
                         &t,
                         "processes-scroll",

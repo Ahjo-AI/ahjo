@@ -25,25 +25,28 @@ use ahjo_app_kit::{
 use ahjo_core::NodeId;
 use ahjo_host_contract::{
     commands::ServiceRead,
-    events::{EventList, EventsListed, MachineEvent, MachineEventKind, MachineEventSource},
+    events::{
+        EVENTS_MOST, EventList, EventsListed, MachineEvent, MachineEventKind, MachineEventSource,
+    },
 };
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FocusHandle, SharedString, UniformListScrollHandle,
-    Window, div, prelude::*, px,
+    AnyElement, AppContext, Context, Entity, FocusHandle, Focusable, SharedString,
+    UniformListScrollHandle, Window, div, prelude::*, px,
 };
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// How many lines of a unit's log its card shows.
 const LOG_LINES: usize = 8;
-/// How many events are read from a node: more than 90 days have held.
-const READ_MOST: usize = 5000;
 
 /// One node's events, as last read.
 #[derive(Default)]
 pub(crate) struct NodeEvents {
     pub listed: Option<EventsListed>,
     pub error: Option<String>,
+    /// The node reads no events at all (off Linux, or too old to have
+    /// `event_list`): said quietly, as nothing went wrong.
+    pub none_here: bool,
     pub reading: bool,
     pub reread: bool,
 }
@@ -67,6 +70,10 @@ pub(crate) struct Events {
     /// `None` while they are read.
     pub lines: Option<Result<Vec<String>, String>>,
     pub card_focus: FocusHandle,
+    /// The row Up and Down from the search stand on, which Enter opens.
+    pub chosen: Option<EventKey>,
+    /// Opens a card from the keyboard against its row as it is drawn.
+    opener: popup::Opener,
     cards_opened: u64,
     /// Bumped as events land, so what is shown is worked out again.
     generation: u64,
@@ -78,11 +85,17 @@ pub(crate) struct Events {
 impl Events {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<ProcessesPage>) -> Self {
         let search = cx.new(|cx| TextField::new(cx, "Find an event"));
-        cx.subscribe_in(&search, window, |_: &mut ProcessesPage, _, e, _, cx| {
-            if matches!(e, FieldEvent::Changed) {
-                cx.notify();
-            }
-        })
+        cx.subscribe_in(
+            &search,
+            window,
+            |p: &mut ProcessesPage, _, e, window, cx| match e {
+                FieldEvent::Changed => cx.notify(),
+                FieldEvent::Up => p.choose_event(-1, cx),
+                FieldEvent::Down => p.choose_event(1, cx),
+                FieldEvent::Submit => p.open_chosen(window, cx),
+                _ => {}
+            },
+        )
         .detach();
         Self {
             nodes: BTreeMap::new(),
@@ -92,6 +105,8 @@ impl Events {
             open: None,
             lines: None,
             card_focus: cx.focus_handle(),
+            chosen: None,
+            opener: popup::Opener::default(),
             cards_opened: 0,
             generation: 0,
             cached: None,
@@ -314,7 +329,69 @@ pub(crate) fn reference(machine: &str, e: &MachineEvent) -> String {
     out
 }
 
+/// What Send hands a session: the event's reference alone.
+pub(crate) fn send_ask(reference: String) -> Ask {
+    Ask::Send {
+        reference,
+        target: None,
+    }
+}
+
+/// What Report asks: a report about the event, to its owner's project on
+/// its node.
+pub(crate) fn report_ask(about: String, owner: Option<String>, node: &str) -> Ask {
+    Ask::Report {
+        about,
+        project: owner,
+        node: Some(NodeId(node.to_owned())),
+    }
+}
+
 impl ProcessesPage {
+    /// Up (-1) or Down (1) from the search: the row above or below the one
+    /// chosen, the first when none is, kept in sight.
+    fn choose_event(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Some((_, _, _, rows)) = &self.events.cached else {
+            return;
+        };
+        let rows = rows.clone();
+        let keys: Vec<EventKey> = rows
+            .iter()
+            .filter_map(|place| Some((place.0.clone(), at(&self.events.nodes, place)?.id.clone())))
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let now = (self.events.chosen.as_ref()).and_then(|c| keys.iter().position(|k| k == c));
+        let next = match now {
+            None => 0,
+            Some(i) => (i as isize + by).clamp(0, keys.len() as isize - 1) as usize,
+        };
+        self.events.chosen = Some(keys[next].clone());
+        self.events
+            .list
+            .scroll_to_item(next, gpui::ScrollStrategy::Center);
+        cx.notify();
+    }
+
+    /// Enter in the search: the chosen row's card, against the row as it
+    /// is next drawn.
+    fn open_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.events.chosen.clone() else {
+            return;
+        };
+        let page = cx.entity().downgrade();
+        self.events.opener.when_drawn(
+            cx,
+            move |spot, window, cx| {
+                let _ = page.update(cx, |p, cx| p.open_event(key, spot, window, cx));
+            },
+            |_| {},
+        );
+        window.refresh();
+        cx.notify();
+    }
+
     pub(crate) fn read_events_of(&mut self, node: &str, cx: &mut Context<Self>) {
         let state = self.events.nodes.entry(node.to_owned()).or_default();
         if state.reading {
@@ -326,7 +403,7 @@ impl ProcessesPage {
         let asked = self.host.call(
             NodeId(at.clone()),
             EventList {
-                limit: Some(READ_MOST),
+                limit: Some(EVENTS_MOST),
                 ..EventList::default()
             },
             cx,
@@ -341,8 +418,13 @@ impl ProcessesPage {
                         state.listed = Some(listed);
                         page.events.generation += 1;
                         state.error = None;
+                        state.none_here = false;
                     }
-                    Err(e) => state.error = Some(e.message),
+                    Err(e) => {
+                        state.none_here = e.code == ahjo_host_contract::UNAVAILABLE
+                            || e.code == "unknown_command";
+                        state.error = Some(e.message);
+                    }
                 }
                 if std::mem::take(&mut state.reread) {
                     page.read_events_of(&at, cx);
@@ -426,14 +508,19 @@ impl ProcessesPage {
             cx,
         );
         let closed = cx.entity().downgrade();
+        self.events.chosen = Some(key.clone());
         let id = self.host.popup(
             Popup::beside(spot.to_left(px(tokens::EVENT_CARD_W)), view)
                 .focus(self.events.card_focus.clone())
-                .on_dismiss(move |_, cx| {
+                // Closed, it leaves its row chosen and the search to type
+                // in, so Up, Down and Enter go on from there.
+                .on_dismiss(move |window, cx| {
                     let _ = closed.update(cx, |p, cx| {
                         if p.events.cards_opened == opened {
                             p.events.open = None;
                             p.events.lines = None;
+                            let search = p.events.search.read(cx).focus_handle(cx);
+                            window.focus(&search, cx);
                         }
                         cx.notify();
                     });
@@ -513,7 +600,12 @@ impl ProcessesPage {
             .child(e.detail.clone());
         let log: AnyElement = match &self.events.lines {
             None => kit::note(&t, "Reading its last lines…", None).into_any_element(),
-            Some(Err(why)) if why.is_empty() => div().into_any_element(),
+            // A private workspace's unit: no log was asked for, and its
+            // detail says so already.
+            Some(Err(why)) if why.is_empty() => div()
+                .absolute()
+                .debug_selector(|| "event-card-reads-no-log".into())
+                .into_any_element(),
             Some(Err(why)) => kit::note(&t, why.clone(), None)
                 .debug_selector(|| "event-card-no-log".into())
                 .into_any_element(),
@@ -553,37 +645,36 @@ impl ProcessesPage {
         let send_text = reference.clone();
         let me = cx.entity().downgrade();
         let owner = e.owner.clone();
+        let node = key.0.clone();
         let acts = vec![
             CardAct::new("event-send", "Send to session", move |_, cx| {
-                let ask = Ask::Send {
-                    reference: send_text.clone(),
-                    target: None,
-                };
+                let ask = send_ask(send_text.clone());
                 if let Err(e) = send_host.ask(ask, cx) {
                     send_host.report(Status::failure(format!("Not sent: {}", e.message)), cx);
                 }
             })
             .key('s'),
             CardAct::new("event-report", "Report", move |window, cx| {
-                // The report stands on the page, not on the card: the
-                // card's log lines never reach the report's picture of
-                // the window. It is asked for once a frame without the
-                // card is drawn.
+                // The report stands on the page, not on the card: it is
+                // asked for once a frame without the card is drawn, so its
+                // picture of the window shows the page. Best effort; a
+                // public card's lines are allowed (ADR 0008). A frame's
+                // callback runs before that frame draws, so this waits for
+                // the second.
                 let _ = me.update(cx, |p, cx| p.close_event(cx));
-                let ask = Ask::Report {
-                    about: reference.clone(),
-                    project: owner.clone(),
-                };
+                let ask = report_ask(reference.clone(), owner.clone(), &node);
                 let host = report_host.clone();
                 window.refresh();
                 window.on_next_frame(move |window, _| {
-                    window.on_next_frame(move |_, cx| {
-                        if let Err(e) = host.ask(ask, cx) {
-                            host.report(
-                                Status::failure(format!("Not reported: {}", e.message)),
-                                cx,
-                            );
-                        }
+                    window.on_next_frame(move |window, _| {
+                        window.on_next_frame(move |_, cx| {
+                            if let Err(e) = host.ask(ask, cx) {
+                                host.report(
+                                    Status::failure(format!("Not reported: {}", e.message)),
+                                    cx,
+                                );
+                            }
+                        });
                     });
                 });
             })
@@ -609,10 +700,19 @@ impl ProcessesPage {
     pub(crate) fn events_panel(
         &mut self,
         t: &Theme,
-        width: f32,
+        beside: Option<f32>,
         now: u64,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // A node that left the fleet takes its events with it.
+        let fleet: Vec<String> = (self.host.nodes(cx).into_iter())
+            .map(|n| n.id.to_string())
+            .collect();
+        let before = self.events.nodes.len();
+        self.events.nodes.retain(|id, _| fleet.contains(id));
+        if self.events.nodes.len() != before {
+            self.events.generation += 1;
+        }
         let query = self.events.search.read(cx).text.clone();
         let kind = self.events.kind;
         let generation = self.events.generation;
@@ -646,6 +746,7 @@ impl ProcessesPage {
             );
         }
         let mut troubles = vec![];
+        let mut left_out = 0;
         let mut held: Vec<Held> = vec![];
         let reading = self
             .events
@@ -654,8 +755,13 @@ impl ProcessesPage {
             .any(|n| n.reading && n.listed.is_none());
         for (node, n) in &self.events.nodes {
             if let Some(error) = &n.error {
-                troubles.push(format!("The events on {node} were not read: {error}"));
+                let words = match n.none_here {
+                    true => format!("No events are read on {node}: {error}"),
+                    false => format!("The events on {node} were not read: {error}"),
+                };
+                troubles.push((words, n.none_here));
             }
+            left_out += n.listed.as_ref().map_or(0, |l| l.left_out);
             for source in n.listed.iter().flat_map(|l| &l.sources) {
                 // Across nodes, a source holds from the latest of its
                 // starts, and is unread where any node did not read it.
@@ -701,16 +807,31 @@ impl ProcessesPage {
                 };
                 let p = page.read(cx);
                 let open = p.events.open.as_ref().map(|(k, _)| k.clone());
+                let chosen = p.events.chosen.clone();
+                let tracker = p.events.opener.clone();
                 range
                     .filter_map(|i| {
                         let place = shown_rows.get(i)?;
                         Some((place.0.as_str(), at(&p.events.nodes, place)?))
                     })
                     .map(|(node, e)| {
-                        let on = open
-                            .as_ref()
-                            .is_some_and(|(n, id)| n == node && *id == e.id);
-                        event_row(&t2, node, e, now, on, opener.clone())
+                        let is = |k: &Option<EventKey>| {
+                            k.as_ref().is_some_and(|(n, id)| n == node && *id == e.id)
+                        };
+                        // The chosen row looks chosen; the open one also
+                        // has its edge drawn.
+                        let row =
+                            event_row(&t2, node, e, now, is(&chosen), is(&open), opener.clone());
+                        match is(&chosen) {
+                            true => div()
+                                .relative()
+                                .w_full()
+                                .debug_selector(|| "event-chosen".into())
+                                .child(row)
+                                .child(tracker.track())
+                                .into_any_element(),
+                            false => row,
+                        }
                     })
                     .collect()
             },
@@ -728,15 +849,15 @@ impl ProcessesPage {
             };
             pane::empty(t, words, None)
         });
-        div()
+        let panel = match beside {
+            Some(width) => div().w(px(width)).flex_none().h_full().border_l_1(),
+            None => div().w_full().flex_1().min_h_0().border_t_1(),
+        };
+        panel
             .debug_selector(|| "events-panel".into())
-            .w(px(width))
-            .flex_none()
-            .h_full()
             .flex()
             .flex_col()
             .gap(px(size::HEAD_GAP))
-            .border_l_1()
             .border_color(t.divider)
             .pt(px(size::PAD))
             .pl(px(size::PAD - size::ROW_INSET))
@@ -748,13 +869,31 @@ impl ProcessesPage {
                     .debug_selector(|| "events-search".into())
                     .child(self.events.search.clone()),
             )
-            .children(
-                troubles
-                    .into_iter()
-                    .map(|w| kit::note(t, w, Some(t.error)).whitespace_normal()),
-            )
+            .children(troubles.into_iter().map(|(w, quiet)| {
+                let colour = if quiet { t.dim } else { t.error };
+                kit::note(t, w, Some(colour))
+                    .whitespace_normal()
+                    .debug_selector(move || {
+                        if quiet {
+                            "events-none-here"
+                        } else {
+                            "events-unread"
+                        }
+                        .into()
+                    })
+            }))
             .children(empty)
             .when(count > 0, |d| d.child(list))
+            .when(left_out > 0, |d| {
+                d.child(
+                    kit::note(
+                        t,
+                        format!("{left_out} more; narrow the search"),
+                        Some(t.dim),
+                    )
+                    .debug_selector(|| "events-left-out".into()),
+                )
+            })
             .when(reach.is_some() || unread.is_some(), |d| {
                 d.child(
                     div()
@@ -797,7 +936,8 @@ fn event_row(
     node: &str,
     e: &MachineEvent,
     now: u64,
-    on: bool,
+    chosen: bool,
+    open: bool,
     page: gpui::WeakEntity<ProcessesPage>,
 ) -> AnyElement {
     let key = (node.to_owned(), e.id.clone());
@@ -805,11 +945,11 @@ fn event_row(
     let kind = e.kind;
     let keeper = page.clone();
     let failed = kind == MachineEventKind::Failure;
-    let row = pane::row(t, SharedString::from(selector.clone()), on)
+    let row = pane::row(t, SharedString::from(selector.clone()), chosen || open)
         .mx(px(0.))
         .w_full()
         .debug_selector(move || selector)
-        .when(on, |d| d.border_1().border_color(t.accent))
+        .when(open, |d| d.border_1().border_color(t.accent))
         .child(
             div()
                 .flex_none()
