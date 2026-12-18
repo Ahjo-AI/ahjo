@@ -4,7 +4,7 @@
 //! has no sender ([`crate::from`]): what it puts into a session is the
 //! area's own.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 use ahjo_core::{Error, TypedCommand};
 
@@ -23,7 +23,10 @@ pub struct Commands {
 }
 
 struct Table {
-    mcp: Arc<Mcp>,
+    /// The node's to keep, not the handle's: the commands hold their areas,
+    /// and an area holding them would keep a stopped node's areas, with
+    /// their locks and files, for good.
+    mcp: Weak<Mcp>,
     /// Each command of an area the config turned off, with that area's
     /// name.
     off: Vec<(&'static str, &'static str)>,
@@ -53,8 +56,14 @@ impl Commands {
                 format!("the area {area} is turned off on this node"),
             ));
         }
-        let reach = table.mcp.everything();
-        let command = table.mcp.command(&reach, C::NAME).ok_or_else(|| {
+        let mcp = table.mcp.upgrade().ok_or_else(|| {
+            Error::new(
+                "node_stopped",
+                format!("{} is called after the node stopped", C::NAME),
+            )
+        })?;
+        let reach = mcp.everything();
+        let command = mcp.command(&reach, C::NAME).ok_or_else(|| {
             Error::new(
                 "unknown_command",
                 format!("no command {} on this node", C::NAME),
@@ -73,7 +82,7 @@ impl Commands {
             connector: false,
             context: None,
         };
-        let answer = table.mcp.invoke(&caller, None, command, args).await?;
+        let answer = mcp.invoke(&caller, None, command, args).await?;
         serde_json::from_value(answer).map_err(|error| {
             Error::new(
                 "internal",
@@ -86,10 +95,15 @@ impl Commands {
     }
 
     /// Fills the handle once the node's commands are assembled.
-    pub(crate) fn fill(&self, mcp: Arc<Mcp>, off: Vec<(&'static str, &'static str)>) {
+    pub(crate) fn fill(&self, mcp: &Arc<Mcp>, off: Vec<(&'static str, &'static str)>) {
         // A node fills its handle once; a second fill would be a kit bug.
         assert!(
-            self.table.set(Table { mcp, off }).is_ok(),
+            self.table
+                .set(Table {
+                    mcp: Arc::downgrade(mcp),
+                    off
+                })
+                .is_ok(),
             "a node's commands are filled once"
         );
     }

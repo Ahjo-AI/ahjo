@@ -100,6 +100,9 @@ pub(crate) struct Inner {
     /// Folder snapshot and publication operations may share a user folder across runs.
     pub folder_workspace: Mutex<()>,
     pub shutting_down: AtomicBool,
+    /// Held by each run's worker thread until it has let go of everything
+    /// else, its coordinator too, so a shutdown can wait for the last one.
+    pub workers: Arc<()>,
     pub controls: Mutex<BTreeMap<String, Arc<Control>>>,
     pub recovered: Mutex<BTreeMap<(String, String), crate::StepResult>>,
     /// Runs whose old ledgers could not be migrated, with why: each refuses
@@ -196,6 +199,7 @@ impl Coordinator {
                     admission: Mutex::new(()),
                     folder_workspace: Mutex::new(()),
                     shutting_down: AtomicBool::new(false),
+                    workers: Arc::new(()),
                     controls: Mutex::new(BTreeMap::new()),
                     recovered: Mutex::new(BTreeMap::new()),
                     unmigrated,
@@ -206,6 +210,15 @@ impl Coordinator {
             Ok(coordinator)
         })()
         .map_err(crate::error::io)
+    }
+    /// Runs a run's worker on its own thread, which [`Self::shutdown`] waits
+    /// for to its end.
+    pub(crate) fn spawn_worker(&self, work: impl FnOnce() + Send + 'static) {
+        let held = self.inner.workers.clone();
+        std::thread::spawn(move || {
+            work();
+            drop(held);
+        });
     }
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<RunProjection> {
         self.inner.subscribers.subscribe()
@@ -666,7 +679,7 @@ impl Coordinator {
         self.changed(&id, 1);
         let owner = self.clone();
         let worker_id = id.clone();
-        std::thread::spawn(move || {
+        self.spawn_worker(move || {
             crate::run_worker::execute(
                 owner, worker_id, relay, bindings, request, workspace, control,
             );

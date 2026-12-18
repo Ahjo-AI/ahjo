@@ -3,8 +3,9 @@
 //! client and a push), and its command as an MCP tool and a CLI verb. And
 //! areas that would share a name, a frame kind or a command refuse to start.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
 use ahjo_core::Error;
 use ahjo_core::Hello;
@@ -537,6 +538,41 @@ async fn an_area_runs_another_areas_command_by_its_type() {
         .await
         .unwrap();
     node.stop().await.unwrap();
+}
+
+/// A stopped node lets go of its areas, and so of their locks and files,
+/// also of one that holds the node's commands, which hold it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_node_lets_go_of_an_area_that_runs_others_commands() {
+    let built: Arc<OnceLock<Weak<Panel>>> = Arc::default();
+    let build = {
+        let built = built.clone();
+        move |setup: &Setup| -> anyhow::Result<Built> {
+            let panel = Arc::new(Panel {
+                commands: setup.commands.clone(),
+            });
+            built.set(Arc::downgrade(&panel)).unwrap();
+            Built::then(move |_| Ok(panel))
+        }
+    };
+    let node = start(
+        &[
+            listed("panel", &[], &["panel_show"], Box::leak(Box::new(build))),
+            listed("lamp", &[], &["lamp_show"], &lamp),
+        ],
+        "",
+    )
+    .await
+    .unwrap();
+    let panel = built.get().unwrap();
+    assert!(panel.upgrade().is_some());
+    node.stop().await.unwrap();
+    // A connection's own task may still be ending.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while panel.upgrade().is_some() {
+        assert!(Instant::now() < deadline, "the stopped node keeps its area");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 const UPGRADE: &str = "Connection: Upgrade\r\nUpgrade: websocket\r\n\

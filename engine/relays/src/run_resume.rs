@@ -191,7 +191,7 @@ impl Coordinator {
             .insert(id.into(), control.clone());
         let owner = self.clone();
         let run_id = id.to_owned();
-        std::thread::spawn(move || {
+        self.spawn_worker(move || {
             let resolved = crate::run_reattach::resolve(
                 &owner,
                 &run_id,

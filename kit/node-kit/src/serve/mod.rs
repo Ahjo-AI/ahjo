@@ -91,6 +91,9 @@ struct Shared {
     /// View control's side of every connection.
     views: Arc<Views>,
     liveness: Liveness,
+    /// Kept here for the areas' own handles ([`crate::Commands`]), which do
+    /// not keep it.
+    _mcp: Arc<Mcp>,
 }
 
 /// A node serving until stopped.
@@ -242,7 +245,7 @@ pub async fn start_with_config_commit(
     // Areas run one another's commands through the same calls, filled now
     // that every command is known.
     setup.commands.fill(
-        mcp.clone(),
+        &mcp,
         areas
             .iter()
             .filter(|listed| off.contains(&listed.name))
@@ -260,6 +263,7 @@ pub async fn start_with_config_commit(
         areas: built,
         views: own.views.clone(),
         liveness,
+        _mcp: mcp.clone(),
     });
     let trust = Arc::new(Trust::local(section.names));
     let mut app = Router::new()

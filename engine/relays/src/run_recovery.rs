@@ -220,7 +220,7 @@ impl Coordinator {
                 .insert(id.into(), control.clone());
             let owner = self.clone();
             let run_id = id.to_owned();
-            std::thread::spawn(move || {
+            self.spawn_worker(move || {
                 crate::run_worker::execute(
                     owner, run_id, relay, bindings, start, workspace, control,
                 )

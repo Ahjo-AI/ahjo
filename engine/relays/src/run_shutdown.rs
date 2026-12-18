@@ -2,7 +2,7 @@
 use crate::{Coordinator, coordinator::Control};
 use std::{
     io,
-    sync::{Mutex, MutexGuard, TryLockError, atomic::Ordering},
+    sync::{Arc, Mutex, MutexGuard, TryLockError, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -87,6 +87,17 @@ impl Coordinator {
                     ));
                 }
             }
+            // A worker that is done still holds the coordinator, and with it
+            // the state directory's lock, until its thread ends.
+            while Arc::strong_count(&self.inner.workers) > 1 {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "relay workers did not end before shutdown deadline",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
             Ok(())
         })()
         .map_err(crate::error::io)
@@ -168,20 +179,13 @@ mod tests {
             .unwrap();
         drop(c);
 
-        // The next node leaves it to the person, who aborts it again. The
-        // stopped worker's thread may still be letting go of the lock.
-        let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(10));
-        let c = loop {
-            match Coordinator::open(
-                &root,
-                crate::RunSettings::default(),
-                Box::new(crate::LabExecutor),
-            ) {
-                Ok(c) => break c,
-                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
-                Err(e) => panic!("open: {e}"),
-            }
-        };
+        // The next node leaves it to the person, who aborts it again.
+        let c = Coordinator::open(
+            &root,
+            crate::RunSettings::default(),
+            Box::new(crate::LabExecutor),
+        )
+        .unwrap();
         let run = c.run(&id).unwrap();
         assert_eq!(run.status, "blocked");
         assert!(!run.events.iter().any(|e| e.kind == "run_resumed"));
@@ -190,6 +194,37 @@ mod tests {
             "canceled"
         );
         drop(c);
+        std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
+    }
+
+    /// A worker says it is done before its thread ends, and holds the state
+    /// directory's lock until then.
+    #[test]
+    fn a_shutdown_waits_until_the_last_worker_lets_go_of_the_lock() {
+        let root = ahjo_testkit::fresh_dir("shutdown-late-worker").join("relays");
+        let open = || {
+            Coordinator::open(
+                &root,
+                crate::RunSettings::default(),
+                Box::new(crate::LabExecutor),
+            )
+        };
+        let c = open().unwrap();
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        let held = c.clone();
+        c.spawn_worker(move || {
+            finished.recv().unwrap();
+            drop(held);
+        });
+        let late = c
+            .shutdown(Instant::now() + Duration::from_millis(40))
+            .unwrap_err();
+        assert!(late.message.contains("did not end"), "{}", late.message);
+        finish.send(()).unwrap();
+        c.shutdown(Instant::now() + ahjo_testkit::timeout(Duration::from_secs(10)))
+            .unwrap();
+        drop(c);
+        drop(open().unwrap());
         std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
     }
 
