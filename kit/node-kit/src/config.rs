@@ -22,6 +22,9 @@ const ENABLED: &str = "enabled";
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    /// The section that is not an area's: [`NODE`], or a product's
+    /// [`crate::product::SECTION`].
+    own: &'static str,
     table: toml::Table,
     /// The file, in whose folder relative paths are.
     file: PathBuf,
@@ -99,23 +102,31 @@ impl Config {
         Config::parse_file(&text, path.to_owned())
     }
 
+    /// A product instance's file at `path`, which must be there: its own
+    /// section is `own`.
+    pub(crate) fn of_product(own: &'static str, path: &Path) -> Result<Config, Error> {
+        let said = |why: String| refused(format!("in {}: {why}", path.display()));
+        let text = std::fs::read_to_string(path).map_err(|error| said(error.to_string()))?;
+        Config::read(own, &text, path.to_owned()).map_err(|error| said(error.message))
+    }
+
     /// `text` as the file [`FILE`] in `dir`.
     pub fn parse(text: &str, dir: PathBuf) -> Result<Config, Error> {
-        Config::read(text, dir.join(FILE))
+        Config::read(NODE, text, dir.join(FILE))
     }
 
     /// Reads text as a particular file, preserving the base for relative paths.
     pub fn parse_file(text: &str, path: PathBuf) -> Result<Config, Error> {
-        Self::read(text, path.clone())
+        Self::read(NODE, text, path.clone())
             .map_err(|e| refused(format!("in {}: {}", path.display(), e.message)))
     }
 
-    fn read(text: &str, file: PathBuf) -> Result<Config, Error> {
+    fn read(own: &'static str, text: &str, file: PathBuf) -> Result<Config, Error> {
         let table: toml::Table = toml::from_str(text).map_err(|e| refused(e.to_string()))?;
         if let Some((name, _)) = table.iter().find(|(_, value)| !value.is_table()) {
             return Err(refused(format!("{name} is not a section")));
         }
-        let config = Config { table, file };
+        let config = Config { own, table, file };
         config.node()?;
         Ok(config)
     }
@@ -131,7 +142,7 @@ impl Config {
     pub fn show(&self, section: Option<&str>, areas: &[&str]) -> Result<ConfigShown, Error> {
         let sections: toml::Table = match section {
             None => self.table.clone(),
-            Some(name) if name == NODE || areas.contains(&name) => {
+            Some(name) if name == self.own || areas.contains(&name) => {
                 let keys = self.table.get(name).cloned();
                 [(name.to_string(), keys.unwrap_or(toml::Table::new().into()))]
                     .into_iter()
@@ -141,7 +152,8 @@ impl Config {
                 return Err(Error::new(
                     "unknown_section",
                     format!(
-                        "no section [{name}]; the sections are {NODE}, {}",
+                        "no section [{name}]; the sections are {}, {}",
+                        self.own,
                         areas.join(", ")
                     ),
                 ));
@@ -205,10 +217,11 @@ impl Config {
         match self
             .table
             .keys()
-            .find(|name| *name != NODE && !areas.contains(&name.as_str()))
+            .find(|name| *name != self.own && !areas.contains(&name.as_str()))
         {
             Some(name) => Err(refused(format!(
-                "no section [{name}]; the sections are {NODE}, {}",
+                "no section [{name}]; the sections are {}, {}",
+                self.own,
                 areas.join(", ")
             ))),
             None => Ok(()),

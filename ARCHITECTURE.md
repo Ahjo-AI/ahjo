@@ -59,7 +59,8 @@ These boundaries hold across them:
 ```
 areas/<area>/
     contract/   the area's wire types: requests, events, errors, frames. No I/O.
-    node/       the node side: state, commands, routes, its config section
+    node/       what the area adds to Swarm's node: state, commands, routes, its config section
+    server/     what the area adds to its own product's server, for Ahjo Desk and Ahjo Brain
     app/        the app side: store, views, its page
 kit/
     core/       ids, the error shape, the frame envelope, the node's own frames
@@ -107,12 +108,14 @@ holds the contracts; the guards hold the layout and the dependency rules.
      re-exports them.
    - `node` depends on its own `contract` and on `node-kit`.
    - `app` depends on its own `contract` and on `app-kit`.
+   - `server` depends on its own `contract`, on `node-kit` and on `engine/`
+     crates, never on another area's `node`, `app` or `server`.
    - An area that needs another area uses that area's `contract` or an
      interface it provides (Provided interfaces), never its `node` or `app`
      crate. Tests may.
    - Standalone apps under `bin/` may use `app-kit` and area contracts.
    - `kit/` and `engine/` use no area.
-   - Node crates never depend on the GUI toolkit (`gpui`, `gpui-pre`,
+   - Node and server crates never depend on the GUI toolkit (`gpui`, `gpui-pre`,
      `gpui-pre-platform`). App crates never depend on the web server
      (`axum`). Contracts depend on neither. These bans hold on every target
      and under any rename; tests of these crates may still use them.

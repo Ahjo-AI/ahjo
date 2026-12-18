@@ -147,6 +147,9 @@ impl std::error::Error for NodeError {}
 pub struct NodeClient {
     authority: String,
     node: Option<String>,
+    /// The product's server it means, said on every request so that another
+    /// one on the same port refuses it ([`crate::product`]).
+    server: Option<String>,
 }
 /// Whether `--node` names a node by its address (a URL, or `host:port`)
 /// rather than by id: ids have no colon or dot.
@@ -173,12 +176,21 @@ impl NodeClient {
             None => format!("ws://{}/ws", self.authority),
         }
     }
+    /// A product's server at `authority`.
+    pub(crate) fn of_server(authority: String, server: String) -> Self {
+        NodeClient {
+            authority,
+            node: None,
+            server: Some(server),
+        }
+    }
     pub fn new(node: Option<&str>) -> Result<Self> {
         let default = crate::address::local();
         match node {
             None => Ok(Self {
                 authority: default,
                 node: None,
+                server: None,
             }),
             Some(v) if v.starts_with("http://") => {
                 let uri: axum::http::Uri = v.parse().context("invalid node URL")?;
@@ -200,6 +212,7 @@ impl NodeClient {
                         .as_str()
                         .to_owned(),
                     node,
+                    server: None,
                 })
             }
             Some(v) if v.contains("://") => bail!("node URL must use http"),
@@ -207,6 +220,7 @@ impl NodeClient {
             Some(v) => Ok(Self {
                 authority: default,
                 node: Some(node_id(v)?),
+                server: None,
             }),
         }
     }
@@ -232,6 +246,9 @@ impl NodeClient {
         if let Some(etag) = etag {
             builder = builder.header(header::IF_MATCH, etag);
         }
+        if let Some(server) = &self.server {
+            builder = builder.header(crate::product::SERVER, server);
+        }
         let bytes = match body {
             Some(body) => {
                 builder = builder.header(header::CONTENT_TYPE, "application/json");
@@ -250,6 +267,14 @@ impl NodeClient {
         let within = if local { CONNECT_LOCAL } else { CONNECT };
         let stream = match tokio::time::timeout(within, TcpStream::connect(&self.authority)).await {
             Ok(Ok(stream)) => stream,
+            // A sandbox refuses to connect at all, whether or not a node runs.
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(unreachable(format!(
+                    "{error}: this program may not open connections; in Codex's sandbox, \
+                     network_access = true under [sandbox_workspace_write] allows it"
+                ))
+                .into());
+            }
             Ok(Err(error)) => return Err(unreachable(error.to_string()).into()),
             Err(_) => {
                 return Err(unreachable(format!(

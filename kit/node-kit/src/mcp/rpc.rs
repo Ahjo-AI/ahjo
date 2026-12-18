@@ -116,7 +116,7 @@ pub(super) async fn answer(
     let modern = params["_meta"].get(PROTOCOL).is_some() || method == "server/discover";
     if !modern {
         let answer = match method {
-            "initialize" => Ok(initialize(params, &mcp.instructions(reach))),
+            "initialize" => Ok(initialize(mcp, params, &mcp.instructions(reach))),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(mcp
                 .list(reach, params["_meta"][super::OUTPUTS] == true)
@@ -153,7 +153,7 @@ pub(super) async fn answer(
     };
     let answer = answer.map(|mut result| {
         result["resultType"] = json!("complete");
-        result["_meta"][SERVER_INFO] = server_info();
+        result["_meta"][SERVER_INFO] = server_info(mcp);
         result
     });
     Some(Answered {
@@ -213,8 +213,8 @@ fn admit(method: &str, params: &Value, said: &Said) -> Result<(), Failed> {
     Ok(())
 }
 
-fn server_info() -> Value {
-    json!({ "name": "ahjo", "version": crate::VERSION })
+fn server_info(mcp: &Mcp) -> Value {
+    json!({ "name": mcp.server.name(), "version": crate::VERSION })
 }
 
 /// What `server/discover` answers: the revisions, what this server does,
@@ -253,7 +253,7 @@ fn reply(id: &Value, answer: Answer) -> Value {
     }
 }
 
-fn initialize(params: &Value, instructions: &str) -> Value {
+fn initialize(mcp: &Mcp, params: &Value, instructions: &str) -> Value {
     let asked = params.get("protocolVersion").and_then(Value::as_str);
     let version = asked
         .and_then(|asked| VERSIONS.iter().find(|v| **v == asked))
@@ -261,7 +261,7 @@ fn initialize(params: &Value, instructions: &str) -> Value {
     json!({
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
-        "serverInfo": { "name": "ahjo", "version": crate::VERSION },
+        "serverInfo": server_info(mcp),
         "instructions": instructions,
     })
 }
@@ -277,7 +277,13 @@ async fn call(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answ
         }
         // An unknown name could be anything, so the log doesn't echo it; the
         // connectors' private record keeps it, as a chat's fumble.
-        call_log::record(caller, "<unknown>", mcp.node.as_str(), "unknown");
+        call_log::record(
+            mcp.server.name(),
+            caller,
+            "<unknown>",
+            mcp.node.as_str(),
+            "unknown",
+        );
         if caller.connector {
             mcp.notice(
                 caller,
@@ -345,7 +351,13 @@ async fn forward(
         Ok(upstream::Answer::Result(result)) if result["isError"] != true => "ok",
         _ => "failed",
     };
-    call_log::record(caller, logged, mcp.node.as_str(), answered);
+    call_log::record(
+        mcp.server.name(),
+        caller,
+        logged,
+        mcp.node.as_str(),
+        answered,
+    );
     let ended = match &outcome {
         Ok(upstream::Answer::Result(result)) if result["isError"] == true => {
             Err("the tool answered an error".to_owned())

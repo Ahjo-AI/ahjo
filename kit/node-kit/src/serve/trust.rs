@@ -12,6 +12,7 @@
 //! on every route, whatever the node's serve settings (SECURITY.md, the
 //! Funnel rule).
 
+use std::net::IpAddr;
 use std::sync::{Arc, RwLock};
 
 use ahjo_core::Error;
@@ -33,7 +34,22 @@ const FUNNEL: &str = "tailscale-funnel-request";
 pub struct Trust {
     names: Vec<String>,
     tailnet: RwLock<Vec<String>>,
+    /// The addresses it answers to besides loopback; any when `None`.
+    addresses: Option<Vec<IpAddr>>,
+    /// Refuses what a proxy passed on ([`FORWARDED`]).
+    closed: bool,
 }
+
+/// What proxies, Tailscale's among them, add to a request they pass on.
+const FORWARDED: &[&str] = &[
+    "forwarded",
+    "via",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-real-ip",
+    "tailscale-user-login",
+];
 
 impl Trust {
     /// Trusts this machine's hostname and each of `names`.
@@ -44,7 +60,55 @@ impl Trust {
     pub fn new(names: impl IntoIterator<Item = String>) -> Trust {
         Trust {
             names: host_names(names),
-            tailnet: RwLock::default(),
+            ..Trust::default()
+        }
+    }
+
+    /// Trusts this machine's loopback and nothing else that `hosts` does not
+    /// name: the names and addresses a product's server is reached by over
+    /// the tailnet. With none it is closed, and also refuses what a proxy
+    /// passed on. A forward that hides itself still looks like a program on
+    /// this machine.
+    pub fn only(hosts: &[String]) -> Result<Trust, Error> {
+        let mut names = Vec::new();
+        let mut addresses = Vec::new();
+        for host in hosts {
+            let parsed = match host.parse::<IpAddr>() {
+                Ok(address) => Some(Host::Ip(address)),
+                Err(_) => Authority::parse(host)
+                    .filter(|authority| authority.port.is_none())
+                    .map(|authority| authority.host),
+            };
+            match parsed {
+                Some(Host::Name(name)) if name != "localhost" => names.push(name),
+                Some(Host::Ip(address))
+                    if !address.to_canonical().is_loopback() && !address.is_unspecified() =>
+                {
+                    addresses.push(address.to_canonical());
+                }
+                _ => {
+                    return Err(Error::new(
+                        "bad_config",
+                        format!(
+                            "{host:?} is not a name or address other machines reach this one by"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(Trust {
+            names: Vec::new(),
+            tailnet: RwLock::new(names),
+            addresses: Some(addresses),
+            closed: hosts.is_empty(),
+        })
+    }
+
+    /// Trusts `address` too, where one is bound that `hosts` need not repeat.
+    /// A closed server answers on loopback alone, whatever it is bound to.
+    pub(crate) fn add_address(&mut self, address: IpAddr) {
+        if let Some(addresses) = self.addresses.as_mut().filter(|_| !self.closed) {
+            addresses.push(address.to_canonical());
         }
     }
 
@@ -57,6 +121,9 @@ impl Trust {
     pub fn refusal(&self, headers: &HeaderMap) -> Option<&'static str> {
         if headers.contains_key(FUNNEL) {
             return Some("the node does not answer requests from the public internet");
+        }
+        if self.closed && FORWARDED.iter().any(|name| headers.contains_key(*name)) {
+            return Some("this server answers only programs on its own machine");
         }
         let Some(host) = text(headers, header::HOST).and_then(Authority::parse) else {
             return Some("a Host header naming this node is required");
@@ -85,7 +152,10 @@ impl Trust {
 
     fn names_this_node(&self, host: &Host) -> bool {
         match host {
-            Host::Ip(_) => true,
+            Host::Ip(address) => self.addresses.as_ref().is_none_or(|addresses| {
+                let address = address.to_canonical();
+                address.is_loopback() || addresses.contains(&address)
+            }),
             Host::Name(name) => {
                 name == "localhost"
                     || self.names.contains(name)
@@ -246,5 +316,58 @@ mod tests {
             );
         }
         assert!(refusal(Some("laptop"), Some("http://laptop:7300")).is_some());
+    }
+
+    fn only(hosts: &[&str], headers: &[(&'static str, &str)]) -> Option<&'static str> {
+        let hosts: Vec<String> = hosts.iter().map(|host| host.to_string()).collect();
+        let mut sent = HeaderMap::new();
+        for (name, value) in headers {
+            sent.insert(*name, value.parse().unwrap());
+        }
+        Trust::only(&hosts).unwrap().refusal(&sent)
+    }
+
+    #[test]
+    fn a_closed_server_answers_this_machine_alone() {
+        for host in [
+            "127.0.0.1:7399",
+            "localhost:7399",
+            "[::1]:7399",
+            "127.0.0.2",
+        ] {
+            assert_eq!(only(&[], &[("host", host)]), None, "{host}");
+        }
+        for host in [
+            "100.64.0.1:7399",
+            "192.168.1.4",
+            "laptop",
+            "laptop.tail1.ts.net",
+        ] {
+            assert!(only(&[], &[("host", host)]).is_some(), "{host}");
+        }
+        if let Some(own) = hostname().filter(|own| own != "localhost") {
+            assert!(only(&[], &[("host", &own)]).is_some(), "{own}");
+        }
+        for proxied in FORWARDED {
+            let sent = [("host", "127.0.0.1:7399"), (*proxied, "x")];
+            assert!(only(&[], &sent).is_some(), "{proxied}");
+        }
+    }
+
+    #[test]
+    fn an_open_server_answers_the_hosts_it_names_and_no_other() {
+        let hosts = ["Laptop.tail1.ts.net", "100.64.0.1"];
+        for host in ["laptop.tail1.ts.net", "100.64.0.1:7399", "127.0.0.1:7399"] {
+            let sent = [("host", host), ("x-forwarded-for", "100.64.0.9")];
+            assert_eq!(only(&hosts, &sent), None, "{host}");
+        }
+        for host in ["100.64.0.2:7399", "laptop", "rig.tail1.ts.net"] {
+            assert!(only(&hosts, &[("host", host)]).is_some(), "{host}");
+        }
+        let from = |origin| only(&hosts, &[("host", hosts[0]), ("origin", origin)]);
+        assert_eq!(from("https://laptop.tail1.ts.net"), None);
+        assert!(from("https://evil.example").is_some());
+        let funnel = [("host", hosts[0]), (FUNNEL, "?1")];
+        assert!(only(&hosts, &funnel).is_some());
     }
 }

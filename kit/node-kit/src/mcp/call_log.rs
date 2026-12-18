@@ -2,8 +2,8 @@
 
 use super::rpc::Caller;
 
-pub(super) fn record(caller: &Caller, tool: &str, target: &str, outcome: &str) {
-    eprintln!("{}", line(caller, tool, target, outcome));
+pub(super) fn record(server: &str, caller: &Caller, tool: &str, target: &str, outcome: &str) {
+    eprintln!("{server}: {}", line(caller, tool, target, outcome));
 }
 
 /// A command a tool set's `swarm_read` or `swarm_change` ran, beside the
@@ -14,7 +14,7 @@ pub(super) fn relayed(through: &str, tool: &str, target: &str, outcome: &str) {
 
 fn line(caller: &Caller, tool: &str, target: &str, outcome: &str) -> String {
     let mut line = format!(
-        "ahjo: {} {:?} {tool} target={:?} {outcome}",
+        "{} {:?} {tool} target={:?} {outcome}",
         caller.transport, caller.who, target
     );
     if caller.connector {
@@ -41,13 +41,13 @@ mod tests {
         };
         assert_eq!(
             line(&caller, "session_send", "node-a", "failed"),
-            "ahjo: mcp \"client\" session_send target=\"node-a\" failed"
+            "mcp \"client\" session_send target=\"node-a\" failed"
         );
         caller.set = Some("grok");
         caller.connector = true;
         assert_eq!(
             line(&caller, "session_send", "node-a", "ok"),
-            "ahjo: mcp \"client\" session_send target=\"node-a\" ok door=connectors set=grok"
+            "mcp \"client\" session_send target=\"node-a\" ok door=connectors set=grok"
         );
     }
 }

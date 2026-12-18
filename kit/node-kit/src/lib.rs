@@ -19,6 +19,7 @@ pub mod json;
 pub mod listing;
 pub mod mcp;
 pub mod own;
+pub mod product;
 mod ring;
 pub mod serve;
 mod setup;

@@ -147,14 +147,15 @@ fn members_are_found_by_where_they_sit() {
 /// CI runs app crates in their own job by name (`ahjo-*-app`), so an
 /// area's crates are named by their side.
 #[test]
-fn an_areas_crates_are_its_contract_node_and_app() {
+fn an_areas_crates_are_its_contract_node_app_and_server() {
     for (area, dir) in crates_of_areas() {
         for (side, crate_dir) in crates(&dir) {
             let expected = match side.as_str() {
                 "contract" => format!("ahjo-{area}-contract"),
                 "node" => format!("ahjo-{area}"),
                 "app" => format!("ahjo-{area}-app"),
-                other => panic!("areas/{area}/{other} is not contract, node or app"),
+                "server" => format!("ahjo-{area}-server"),
+                other => panic!("areas/{area}/{other} is not contract, node, app or server"),
             };
             assert_eq!(package_name(&crate_dir), expected, "areas/{area}/{side}");
         }
@@ -176,13 +177,16 @@ fn crates_of_areas() -> Vec<(String, PathBuf)> {
 /// depends only on `core`, serde's data formats and their schemas. A contract
 /// using it still does no I/O.
 fn is_plain_engine_crate(path: &str) -> bool {
+    if !path.starts_with("engine/") {
+        return false;
+    }
     const RELAY_MODEL_USES: [&str; 5] = ["ahjo-core", "schemars", "serde", "serde_json", "toml"];
     let deps = dependencies(&root().join(path));
     match path {
         "engine/relay-model" => deps
             .iter()
             .all(|dep| RELAY_MODEL_USES.contains(&dep.package.as_str())),
-        _ => path.starts_with("engine/") && deps.is_empty(),
+        _ => deps.is_empty(),
     }
 }
 
@@ -241,6 +245,54 @@ fn check_test_only_features(name: &str, dir: &Path) {
     }
 }
 
+/// Whether the crate of `side` in `area` may use the workspace crate `used`.
+fn may_use(area: &str, side: &str, used: &str) -> bool {
+    let shared = used.starts_with("kit/") || used.starts_with("engine/");
+    let a_contract = used.starts_with("areas/") && used.ends_with("/contract");
+    match side {
+        // Plain data shared below the areas, such as work references, is an
+        // engine crate with no dependencies.
+        "contract" => used == "kit/core" || is_plain_engine_crate(used),
+        // The GUI toolkit stays out of the node and the server, the web
+        // server out of the app.
+        "node" => used != "kit/app-kit" && (shared || a_contract),
+        // A product's server has its own areas only.
+        "server" => {
+            ["kit/core", "kit/node-kit"].contains(&used)
+                || used.starts_with("engine/")
+                || used == format!("areas/{area}/contract")
+        }
+        _ => used != "kit/node-kit" && (shared || a_contract),
+    }
+}
+
+#[test]
+fn a_server_uses_its_own_contract_the_node_kit_and_engine_crates() {
+    for used in [
+        "areas/desk/contract",
+        "kit/node-kit",
+        "kit/core",
+        "engine/holder",
+    ] {
+        assert!(may_use("desk", "server", used), "{used}");
+    }
+    for used in [
+        "areas/desk/node",
+        "areas/desk/app",
+        "areas/brain/contract",
+        "areas/brain/node",
+        "areas/brain/app",
+        "areas/brain/server",
+        "kit/app-kit",
+        "kit/app-shell",
+    ] {
+        assert!(!may_use("desk", "server", used), "{used}");
+    }
+    for side in ["contract", "node", "app"] {
+        assert!(!may_use("desk", side, "areas/desk/server"), "{side}");
+    }
+}
+
 #[test]
 fn dependencies_point_one_way() {
     for parent in ["kit", "engine"] {
@@ -256,17 +308,7 @@ fn dependencies_point_one_way() {
     for (area, dir) in crates_of_areas() {
         for (side, crate_dir) in crates(&dir) {
             for used in uses(&crate_dir) {
-                let allowed = match side.as_str() {
-                    // Plain data shared below the areas, such as work
-                    // references, is an engine crate with no dependencies.
-                    "contract" => used == "kit/core" || is_plain_engine_crate(&used),
-                    // The GUI toolkit stays out of the node, the web server
-                    // out of the app.
-                    "node" => used != "kit/app-kit",
-                    _ => used != "kit/node-kit",
-                } && (used.starts_with("kit/")
-                    || used.starts_with("engine/")
-                    || used.starts_with("areas/") && used.ends_with("/contract"));
+                let allowed = may_use(&area, &side, &used);
                 assert!(
                     allowed,
                     "areas/{area}/{side} uses {used}: an area reaches another \
@@ -298,7 +340,9 @@ fn the_gui_toolkit_and_the_web_server_stay_on_their_sides() {
                 let is_gui = GUI_TOOLKIT.contains(&dep.package.as_str());
                 let is_web = dep.package == WEB_SERVER;
                 let rule = match side.as_str() {
-                    "node" if is_gui => "a node crate never uses the GUI toolkit",
+                    "node" | "server" if is_gui => {
+                        "a node or server crate never uses the GUI toolkit"
+                    }
                     "app" if is_web => "an app crate never uses the web server",
                     "contract" if is_gui || is_web => {
                         "a contract uses neither the GUI toolkit nor the web server"

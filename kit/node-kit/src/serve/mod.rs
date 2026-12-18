@@ -12,7 +12,7 @@ pub mod apps;
 mod authority;
 mod hello;
 mod socket;
-mod trust;
+pub(crate) mod trust;
 
 use std::future::IntoFuture;
 use std::net::SocketAddr;
@@ -83,17 +83,75 @@ impl Default for Liveness {
 }
 
 /// What every connection and request shares.
-struct Shared {
-    node: Identity,
-    off: Vec<&'static str>,
+pub(crate) struct Shared {
+    pub(crate) node: Identity,
+    pub(crate) off: Vec<&'static str>,
     /// Each built area, with how it is listed.
-    areas: Vec<(Listing, Arc<dyn Area>)>,
-    /// View control's side of every connection.
-    views: Arc<Views>,
-    liveness: Liveness,
+    pub(crate) areas: BuiltAreas,
+    /// View control's side of every connection; a product's server has none.
+    pub(crate) views: Option<Arc<Views>>,
+    pub(crate) liveness: Liveness,
     /// Kept here for the areas' own handles ([`crate::Commands`]), which do
     /// not keep it.
-    _mcp: Arc<Mcp>,
+    pub(crate) _mcp: Arc<Mcp>,
+}
+
+pub(crate) type BuiltAreas = Vec<(Listing, Arc<dyn Area>)>;
+
+impl Shared {
+    /// Every area's routes, the commands' and `/ws`: what Swarm's node and a
+    /// product's server both answer.
+    pub(crate) fn routes(self: &Arc<Self>, mcp: &Arc<Mcp>) -> Router {
+        let mut routes = Router::new()
+            .route("/ws", get(upgrade))
+            .route("/api/version", get(version))
+            .with_state(self.clone())
+            .merge(mcp.clone().routes());
+        for (_, area) in &self.areas {
+            routes = routes.merge(area.routes());
+        }
+        routes
+    }
+
+    /// Stops each area.
+    pub(crate) async fn stop_areas(&self) {
+        for (_, area) in &self.areas {
+            area.stop().await;
+        }
+    }
+}
+
+/// Routes answering on one listener until stopped.
+pub(crate) struct Serving {
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<std::io::Result<()>>,
+}
+
+impl Serving {
+    pub(crate) fn start(listener: TcpListener, routes: Router) -> Serving {
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn(
+            axum::serve(
+                listener,
+                routes.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async {
+                let _ = stopped.await;
+            })
+            .into_future(),
+        );
+        Serving { stop, task }
+    }
+
+    /// Open sockets keep a graceful shutdown waiting; they are dropped with
+    /// the task.
+    pub(crate) async fn stop(self) -> Result<()> {
+        let _ = self.stop.send(());
+        if let Ok(served) = tokio::time::timeout(Duration::from_secs(2), self.task).await {
+            served.context("serving")?.context("serving")?;
+        }
+        Ok(())
+    }
 }
 
 /// A node serving until stopped.
@@ -104,12 +162,10 @@ pub struct Running {
     pub provided: Provided,
     shared: Arc<Shared>,
     events: Arc<Log>,
-    stop: oneshot::Sender<()>,
-    serving: JoinHandle<std::io::Result<()>>,
+    serving: Serving,
     /// The connectors' door, if `[node] connectors` opens one.
     pub connectors: Option<SocketAddr>,
-    connectors_stop: Option<oneshot::Sender<()>>,
-    connectors_serving: Option<JoinHandle<std::io::Result<()>>>,
+    connectors_serving: Option<Serving>,
     _recorded: address::Recorded,
 }
 
@@ -194,32 +250,7 @@ pub async fn start_with_config_commit(
         provided: Provided::default(),
         commands: Commands::default(),
     };
-    // Each area is built and fills what it provides, then those that read
-    // what others provide finish: the list's order does not matter.
-    let mut started = Vec::new();
-    let mut off = Vec::new();
-    for &listed in areas {
-        if !setup.config.enabled(listed.name)? {
-            off.push(listed.name);
-            continue;
-        }
-        let name = listed.name;
-        started.push((
-            listed,
-            (listed.build)(&setup).with_context(|| format!("starting {name}"))?,
-        ));
-    }
-    setup.provided.seal();
-    let mut built = Vec::new();
-    for (listed, area) in started {
-        let area = match area {
-            Built::Now(area) => area,
-            Built::Then(finish) => {
-                finish(&setup.provided).with_context(|| format!("starting {}", listed.name))?
-            }
-        };
-        built.push((listed, area));
-    }
+    let (built, off) = build(&setup, areas)?;
     let own = Arc::new(Own {
         config: setup.config.clone(),
         areas: names.clone(),
@@ -239,7 +270,15 @@ pub async fn start_with_config_commit(
         format!("Ahjo {} started on {here}", crate::VERSION),
     );
     let mcp = Arc::new(
-        Mcp::new(node.id.clone(), groups, off.clone(), sets, &told).door(match &connectors {
+        Mcp::new(
+            mcp::Server::Node,
+            node.id.clone(),
+            groups,
+            off.clone(),
+            sets,
+            &told,
+        )
+        .door(match &connectors {
             Some((_, notify)) => Some(
                 crate::mcp::Door::open(&dir, node.id.as_str(), notify.clone()).with_context(
                     || format!("opening the connectors' door's record in {}", dir.display()),
@@ -248,42 +287,22 @@ pub async fn start_with_config_commit(
             None => None,
         }),
     );
-    // Areas run one another's commands through the same calls, filled now
-    // that every command is known.
-    setup.commands.fill(
-        &mcp,
-        areas
-            .iter()
-            .filter(|listed| off.contains(&listed.name))
-            .flat_map(|listed| {
-                listed
-                    .commands
-                    .iter()
-                    .map(|&command| (command, listed.name))
-            })
-            .collect(),
-    );
+    fill(&setup, &mcp, areas, &off);
     let shared = Arc::new(Shared {
         node: node.clone(),
         off,
         areas: built,
-        views: own.views.clone(),
+        views: Some(own.views.clone()),
         liveness,
         _mcp: mcp.clone(),
     });
     let trust = Arc::new(Trust::local(section.names));
-    let mut app = Router::new()
-        .route("/ws", get(upgrade))
+    let app = Router::new()
         .route("/api/health", get(health))
-        .route("/api/version", get(version))
         .route("/api/versions", get(versions))
         .with_state(shared.clone())
         .merge(apps::routes(apps_dir, section.desk.clone()))
-        .merge(mcp.clone().routes());
-    for (_, area) in &shared.areas {
-        app = app.merge(area.routes());
-    }
-    let app = app
+        .merge(shared.routes(&mcp))
         .layer(middleware::from_fn_with_state(
             node.id.clone(),
             addressed::guard,
@@ -308,34 +327,13 @@ pub async fn start_with_config_commit(
         node.device,
         node.environment.name(),
     );
-    let (stop, stopped) = oneshot::channel::<()>();
-    let serving = tokio::spawn(
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async {
-            let _ = stopped.await;
-        })
-        .into_future(),
-    );
-    let (mut connectors, mut connectors_stop, mut connectors_serving) = (None, None, None);
+    let serving = Serving::start(listener, app);
+    let (mut connectors, mut connectors_serving) = (None, None);
     if let Some((listener, routes)) = door {
         let at = listener.local_addr()?;
         eprintln!("ahjo: connectors' door serving the tool sets on http://{at}");
-        let (stop, stopped) = oneshot::channel::<()>();
         connectors = Some(at);
-        connectors_stop = Some(stop);
-        connectors_serving = Some(tokio::spawn(
-            axum::serve(
-                listener,
-                routes.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .with_graceful_shutdown(async {
-                let _ = stopped.await;
-            })
-            .into_future(),
-        ));
+        connectors_serving = Some(Serving::start(listener, routes));
     }
     Ok(Running {
         address,
@@ -343,10 +341,8 @@ pub async fn start_with_config_commit(
         provided: setup.provided.clone(),
         shared,
         events,
-        stop,
         serving,
         connectors,
-        connectors_stop,
         connectors_serving,
         _recorded: recorded,
     })
@@ -359,22 +355,14 @@ impl Running {
         let here = format!("{} · {}", self.node.device, self.node.environment.name());
         self.events
             .record(events::NODE, false, format!("Ahjo stopping on {here}"));
-        let _ = self.stop.send(());
-        if let Some(stop) = self.connectors_stop {
-            let _ = stop.send(());
-        }
-        if let Some(serving) = self.connectors_serving {
-            let _ = tokio::time::timeout(Duration::from_secs(2), serving).await;
-        }
-        // Open sockets keep a graceful shutdown waiting; they are dropped
-        // with the task.
-        let served = tokio::time::timeout(Duration::from_secs(2), self.serving).await;
-        if let Ok(served) = served {
-            served.context("serving")?.context("serving")?;
-        }
-        for (_, area) in &self.shared.areas {
-            area.stop().await;
-        }
+        let door = async {
+            if let Some(serving) = self.connectors_serving {
+                let _ = serving.stop().await;
+            }
+        };
+        let (served, ()) = tokio::join!(self.serving.stop(), door);
+        served?;
+        self.shared.stop_areas().await;
         Ok(())
     }
 
@@ -384,9 +372,52 @@ impl Running {
     }
 }
 
+/// Builds the areas the config leaves on, and names those it turns off. Each
+/// area is built and fills what it provides, then those that read what
+/// others provide finish: the list's order does not matter.
+pub(crate) fn build(setup: &Setup, areas: &[Listing]) -> Result<(BuiltAreas, Vec<&'static str>)> {
+    let mut started = Vec::new();
+    let mut off = Vec::new();
+    for &listed in areas {
+        if !setup.config.enabled(listed.name)? {
+            off.push(listed.name);
+            continue;
+        }
+        let name = listed.name;
+        started.push((
+            listed,
+            (listed.build)(setup).with_context(|| format!("starting {name}"))?,
+        ));
+    }
+    setup.provided.seal();
+    let mut built = Vec::new();
+    for (listed, area) in started {
+        let area = match area {
+            Built::Now(area) => area,
+            Built::Then(finish) => {
+                finish(&setup.provided).with_context(|| format!("starting {}", listed.name))?
+            }
+        };
+        built.push((listed, area));
+    }
+    Ok((built, off))
+}
+
+/// Lets areas run one another's commands through the same calls, once every
+/// command is known.
+pub(crate) fn fill(setup: &Setup, mcp: &Arc<Mcp>, areas: &[Listing], off: &[&'static str]) {
+    let turned_off = areas.iter().filter(|listed| off.contains(&listed.name));
+    setup.commands.fill(
+        mcp,
+        turned_off
+            .flat_map(|listed| listed.commands.iter().map(|&name| (name, listed.name)))
+            .collect(),
+    );
+}
+
 /// Every built area's commands, one MCP server each, refusing an area whose
 /// commands are not those it lists.
-fn groups(areas: &[(Listing, Arc<dyn Area>)]) -> Result<Vec<Group>, Error> {
+pub(crate) fn groups(areas: &[(Listing, Arc<dyn Area>)]) -> Result<Vec<Group>, Error> {
     let mut all = Vec::new();
     for (listed, area) in areas {
         let commands = area.commands();

@@ -127,7 +127,13 @@ async fn call(
     let caller = caller(&parts, "api");
     let reach = mcp.everything();
     let Some(command) = mcp.command(&reach, &name) else {
-        call_log::record(&caller, "<unknown>", mcp.node.as_str(), "unknown");
+        call_log::record(
+            mcp.server.name(),
+            &caller,
+            "<unknown>",
+            mcp.node.as_str(),
+            "unknown",
+        );
         return Err(Failure(
             StatusCode::NOT_FOUND,
             Error::new("unknown_command", format!("Unknown command: {name}")),

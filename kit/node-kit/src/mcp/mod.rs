@@ -126,8 +126,43 @@ struct Set {
     renamed: &'static [Renamed],
 }
 
+/// Whose tools these are, as its MCP clients and its log are told.
+pub(crate) enum Server {
+    /// Swarm's node. A call may name it with `node`.
+    Node,
+    /// A product's own server ([`crate::product`]), for one instance.
+    Product {
+        product: crate::product::Product,
+        instance: String,
+    },
+}
+
+impl Server {
+    /// Its name to MCP clients, and what its log lines begin with.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Server::Node => "ahjo",
+            Server::Product { product, .. } => product.name,
+        }
+    }
+
+    fn introduction(&self, areas: &[&str]) -> String {
+        let areas = areas.join(", ");
+        match self {
+            Server::Node => format!(
+                "Ahjo, the user's node: {areas} tools. Each is one of its commands, also run as \
+                 `ahjo <noun> <verb>`, and runs on this node."
+            ),
+            Server::Product { product, instance } => {
+                format!("{}, the user's {instance}: {areas} tools.", product.title)
+            }
+        }
+    }
+}
+
 /// The tools: every built area's commands, by area, and the tool sets.
 pub(crate) struct Mcp {
+    server: Server,
     node: NodeId,
     /// The idempotency keys calls named ([`once`]).
     once: std::sync::Arc<once::Once>,
@@ -148,6 +183,7 @@ pub(crate) enum Reach {
 
 impl Mcp {
     pub(crate) fn new(
+        server: Server,
         node: NodeId,
         groups: Vec<Group>,
         off: Vec<&'static str>,
@@ -213,6 +249,7 @@ impl Mcp {
             })
             .collect();
         Mcp {
+            server,
             node,
             once,
             groups,
@@ -432,7 +469,12 @@ impl Mcp {
         let sent = caller.connector.then(|| args.clone());
         let started = notice::Started::now();
         let id = notice::call_id();
-        let outcome = match target(&self.node, &mut args) {
+        let here = match self.server {
+            Server::Node => target(&self.node, &mut args),
+            // One server, one instance: there is no other to name.
+            Server::Product { .. } => Ok(()),
+        };
+        let outcome = match here {
             Ok(()) => {
                 let transport = match caller.transport {
                     "api" => Transport::App,
@@ -462,6 +504,7 @@ impl Mcp {
             Err(error) => Err(error),
         };
         call_log::record(
+            self.server.name(),
             caller,
             command.name,
             self.node.as_str(),
@@ -529,11 +572,7 @@ impl Mcp {
             .filter(|name| !here.contains(name))
             .map(|name| format!("{PATH}/{name}"))
             .collect();
-        let mut text = format!(
-            "Ahjo, the user's node: {} tools. Each is one of its commands, also run as \
-             `ahjo <noun> <verb>`, and runs on this node.",
-            here.join(", ")
-        );
+        let mut text = self.server.introduction(&here);
         if !others.is_empty() {
             text.push_str(&format!(
                 " Other areas are their own servers: {}.",

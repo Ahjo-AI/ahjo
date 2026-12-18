@@ -51,7 +51,7 @@ fn authority(url: &str) -> Option<String> {
     Some(format!("{host}:{}", uri.port_u16().unwrap_or(80)))
 }
 
-fn recorded(config_dir: &Path) -> Option<String> {
+pub(crate) fn recorded(config_dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(config_dir.join(FILE)).ok()?;
     let addr: SocketAddr = text.trim().parse().ok()?;
     Some(addr.to_string())
@@ -68,6 +68,17 @@ pub fn record(config_dir: &Path, addr: SocketAddr) -> Result<Recorded> {
         .with_context(|| format!("writing {}", next.display()))?;
     std::fs::rename(&next, &path).with_context(|| format!("writing {}", path.display()))?;
     Ok(Recorded { path, addr })
+}
+
+/// Removes the address a node that was killed left recorded.
+pub(crate) fn forget(config_dir: &Path) -> Result<()> {
+    let path = config_dir.join(FILE);
+    match std::fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("removing {}", path.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 pub struct Recorded {

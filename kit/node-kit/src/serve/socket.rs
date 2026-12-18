@@ -39,7 +39,12 @@ pub(super) async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
         .areas
         .iter()
         .filter_map(|(listed, area)| Some((listed.kinds, area.channel(client)?)))
-        .chain([(frame::VIEW, shared.views.channel(client))])
+        .chain(
+            shared
+                .views
+                .iter()
+                .map(|views| (frame::VIEW, views.channel(client))),
+        )
         .collect();
     let super::Liveness {
         ping_every,
