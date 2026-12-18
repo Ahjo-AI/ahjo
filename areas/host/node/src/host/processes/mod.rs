@@ -128,29 +128,36 @@ impl Processes {
 
     /// Every process, and what could not be read.
     pub async fn list(&self) -> (Vec<Process>, Vec<String>) {
-        self.read(&|_| true, units::Listing::All).await
+        let (rows, errors, _) = self.read(&|_| true, units::Listing::All).await;
+        (rows, errors)
     }
 
     /// The timers of the system's and the node's own user's systemd, as
-    /// [`Processes::list`] gives them, and what could not be read: one
-    /// state for a timer wherever it shows.
-    pub async fn timers(&self) -> (Vec<Process>, Vec<String>) {
+    /// [`Processes::list`] gives them, each with whether it is a private
+    /// workspace's (as the reader told it, failing closed), and what could
+    /// not be read: one state for a timer wherever it shows.
+    pub async fn timers(&self) -> (Vec<(Process, bool)>, Vec<String>) {
         let wants = |m: &ProcessManager| matches!(m, ProcessManager::System | ProcessManager::User);
-        let (rows, errors) = self.read(&wants, units::Listing::Timers).await;
+        let (rows, errors, private) = self.read(&wants, units::Listing::Timers).await;
         let rows = rows
             .into_iter()
             .filter(|p| p.kind == ProcessKind::Timer)
+            .map(|p| {
+                let is_private = private.contains(&p.id);
+                (p, is_private)
+            })
             .collect();
         (rows, errors)
     }
 
     /// The processes of the managers `wants` takes, their units as
-    /// `listing` reads them, and what could not be read.
+    /// `listing` reads them, what could not be read, and the ids of the
+    /// rows that are a private workspace's ([`Processes::hide_private`]).
     async fn read(
         &self,
         wants: &(dyn Fn(&ProcessManager) -> bool + Sync),
         listing: units::Listing,
-    ) -> (Vec<Process>, Vec<String>) {
+    ) -> (Vec<Process>, Vec<String>, BTreeSet<String>) {
         let mut errors = Vec::new();
         let boot = match &self.setup {
             Some(setup) => match setup::boot(setup, |u| units::uid_of(u).is_some()) {
@@ -243,9 +250,10 @@ impl Processes {
             p.description =
                 private::hide_paths_in(&p.description, roots.as_deref(), self.home.as_deref());
         }
-        self.hide_private(&mut out, &transient, roots.as_deref())
+        let private = self
+            .hide_private(&mut out, &transient, roots.as_deref())
             .await;
-        (out, errors)
+        (out, errors, private)
     }
 
     /// Where the list of private workspaces is.
@@ -267,7 +275,7 @@ impl Processes {
         out: &mut [Process],
         transient: &BTreeSet<String>,
         roots: Option<&[PathBuf]>,
-    ) {
+    ) -> BTreeSet<String> {
         let home = self.home.as_deref();
         let mut private: BTreeSet<String> = BTreeSet::new();
         for (manager, systemd) in [
@@ -315,6 +323,7 @@ impl Processes {
             p.owner = None;
             private::hide_paths(&mut p.triggers, None);
         }
+        private
     }
 
     /// One process as it is now.
@@ -335,7 +344,7 @@ impl Processes {
                 ),
             )
         })?;
-        let (found, errors) = self.read(&|m| *m == manager, units::Listing::All).await;
+        let (found, errors, _) = self.read(&|m| *m == manager, units::Listing::All).await;
         let starts = |p: &Process| {
             started
                 && p.starts

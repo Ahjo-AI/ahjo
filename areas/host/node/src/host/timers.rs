@@ -64,21 +64,15 @@ pub async fn list(
 ) -> (Vec<HostTimer>, Vec<String>) {
     let (rows, mut errors) = processes.timers().await;
     let window = Window { from, until, zone };
-    let of =
-        |m: ProcessManager| -> Vec<&Process> { rows.iter().filter(|p| p.manager == m).collect() };
+    let of = |m: ProcessManager| -> Vec<(&Process, bool)> {
+        rows.iter()
+            .filter(|(p, _)| p.manager == m)
+            .map(|(p, private)| (p, *private))
+            .collect()
+    };
     let (user, system) = tokio::join!(
-        scope(
-            HostTimerScope::User,
-            of(ProcessManager::User),
-            processes,
-            &window
-        ),
-        scope(
-            HostTimerScope::System,
-            of(ProcessManager::System),
-            processes,
-            &window
-        ),
+        scope(HostTimerScope::User, of(ProcessManager::User), &window),
+        scope(HostTimerScope::System, of(ProcessManager::System), &window),
     );
     let mut timers = Vec::new();
     for (name, read) in [("user", user), ("system", system)] {
@@ -146,8 +140,7 @@ impl Window<'_> {
 /// One manager's timers, as the reader found them.
 async fn scope(
     scope: HostTimerScope,
-    rows: Vec<&Process>,
-    processes: &Processes,
+    rows: Vec<(&Process, bool)>,
     window: &Window<'_>,
 ) -> Result<(Vec<HostTimer>, Vec<String>), String> {
     let (from, until) = (window.from, window.until);
@@ -162,20 +155,15 @@ async fn scope(
     )
     .await?;
     let listed = listed_timers(&listed)?;
-    let services: Vec<&str> = rows.iter().filter_map(|p| p.starts.as_deref()).collect();
-    // A private workspace's units: what their services run is not said.
-    // When that cannot be told, every one is taken as private.
+    let services: Vec<&str> = rows
+        .iter()
+        .filter_map(|(p, _)| p.starts.as_deref())
+        .collect();
     let names: Vec<&str> = rows
         .iter()
-        .map(|p| p.unit.as_str())
+        .map(|(p, _)| p.unit.as_str())
         .chain(services.iter().copied())
         .collect();
-    let private = processes.private_units(&manager(scope), &names).await.ok();
-    let open = |p: &Process| {
-        private.as_ref().is_some_and(|private| {
-            !private.contains(&p.unit) && p.starts.as_ref().is_none_or(|s| !private.contains(s))
-        })
-    };
     // The services' type and command lines, and whether each timer is
     // transient.
     let mut args = vec![
@@ -197,7 +185,7 @@ async fn scope(
             .find(|t| t.unit == p.unit)
             .map_or((None, None), |t| (t.next, t.last))
     };
-    let comings = rows.iter().map(|p| {
+    let comings = rows.iter().map(|(p, _)| {
         let calendars: Vec<String> = p
             .triggers
             .iter()
@@ -210,12 +198,12 @@ async fn scope(
     let unread = rows
         .iter()
         .zip(&comings)
-        .filter_map(|(p, c)| Some(format!("{}: {}", p.unit, c.error.as_ref()?)))
+        .filter_map(|((p, _), c)| Some(format!("{}: {}", p.unit, c.error.as_ref()?)))
         .collect();
     let timers = rows
         .into_iter()
         .zip(comings)
-        .map(|(p, coming)| {
+        .map(|((p, is_private), coming)| {
             let service = p.starts.clone().unwrap_or_default();
             let (next, last) = next_last(p);
             let (past, journal_error) = match &journal {
@@ -246,12 +234,12 @@ async fn scope(
             let days = days(past, coming.days, window);
             let commands = shown
                 .iter()
-                .find(|u| u.id == service && open(p))
+                .find(|u| u.id == service && !is_private)
                 .map(|u| u.commands.clone())
                 .unwrap_or_default();
             // A private workspace's says no path, its root's or not.
             let mut triggers = p.triggers.clone();
-            if !open(p) {
+            if is_private {
                 private::hide_paths(&mut triggers, None);
             }
             let transient = shown.iter().any(|u| u.id == p.unit && u.transient);
@@ -260,7 +248,7 @@ async fn scope(
                 scope,
                 state: Some(p.state),
                 transient,
-                is_private: !open(p),
+                is_private,
                 service,
                 description: p.description.clone(),
                 commands,
