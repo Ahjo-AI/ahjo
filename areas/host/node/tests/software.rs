@@ -482,3 +482,43 @@ async fn a_root_added_after_a_reading_hides_its_paths_next_time() {
         Some(vec!["file notes: [private]".to_owned()])
     );
 }
+
+/// A login shell's failure is hidden before it is cut short: a private
+/// root that crosses the cut shows not even in part.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failing_login_shell_names_no_root_even_cut_short() {
+    let dir = ahjo_testkit::fresh_dir("ahjo-software-shell-cut");
+    let root = dir.join("zzqqzzqq-private");
+    let root_text = root.display().to_string();
+    // The 300th character falls inside the root's last folder.
+    let lead = "x".repeat(300 - (root_text.len() - 6));
+    let shell = dir.join("broken-shell");
+    write_script(
+        &shell,
+        format!("#!/bin/sh\necho '{lead}{root_text}/notes' >&2\nexit 2\n"),
+    );
+    let empty = dir.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    // SAFETY: as above.
+    unsafe {
+        std::env::set_var("SHELL", &shell);
+        std::env::set_var("PATH", &empty);
+    }
+    let list = dir.join("private-workspaces.json");
+    std::fs::write(&list, json!({"roots": [{"path": root_text}]}).to_string()).unwrap();
+    let node = Node::start(
+        &[ahjo_host::LISTING],
+        &format!(
+            "[host]\nboot_check = {:?}\nprivate_workspaces = {:?}\n",
+            dir.join("none.txt").display().to_string(),
+            list.display().to_string()
+        ),
+    )
+    .await
+    .unwrap();
+    let shown: SoftwareShown =
+        serde_json::from_value(node.call("software_show", json!({})).await.unwrap()).unwrap();
+    let why = shown.path.not_read.expect("the shell failed");
+    assert!(why.contains("[private]"), "{why}");
+    assert!(!why.contains("zzqq"), "{why}");
+}

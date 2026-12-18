@@ -74,12 +74,15 @@ pub(crate) async fn login(private: &Private) -> SoftwarePath {
     // rest of its line; its private folders are left out below, and a
     // failure's words are hidden here.
     let said = match output(c, &what, LOGIN, &Private::none()).await {
-        Ok(ran) => ran
-            .stdout
-            .split(MARK)
-            .nth(1)
-            .map(str::to_owned)
-            .ok_or_else(|| ran.failure(&format!("{what} did not say its PATH"))),
+        Ok(mut ran) => {
+            // Hidden before a failure is cut short, so no root shows cut.
+            ran.stderr = private.scrub(&ran.stderr);
+            ran.stdout
+                .split(MARK)
+                .nth(1)
+                .map(str::to_owned)
+                .ok_or_else(|| ran.failure(&format!("{what} did not say its PATH")))
+        }
         Err(e) => Err(e),
     };
     match said {
