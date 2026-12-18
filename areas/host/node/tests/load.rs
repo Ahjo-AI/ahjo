@@ -102,6 +102,21 @@ impl Records {
         );
     }
 
+    /// The machine at `t` as a node that reads the file cache writes it:
+    /// `used` of 32 GiB, `free` holding nothing, `file_cache` cached.
+    fn machine_cached(&self, t: u64, used: u64, free: u64, file_cache: u64) {
+        let day = hours::day(t);
+        self.add(
+            &format!("machine/{day}.jsonl"),
+            json!({"v": 1, "t": t,
+                   "wsl": {"total": 32 * GIB, "available": 32 * GIB - used, "swap_total": 0,
+                           "swap_free": 0, "free": free, "file_cache": file_cache},
+                   "cpu": {"busy_usec": 0, "total_usec": 0},
+                   "pressure": {"not_measured": "x"}, "windows": {"not_measured": "x"},
+                   "gpu": {"not_measured": "x"}, "slices": {}, "disks": []}),
+        );
+    }
+
     /// A list of private workspaces naming `roots`, kept beside the records.
     fn private(&self, roots: &[&Path]) -> hours::PrivateList {
         let list = self.dir.join("private-workspaces.json");
@@ -658,4 +673,57 @@ fn the_first_hour_of_a_day_reads_the_packed_day_before() {
     let agent = processor_of(hour, LoadGroup::AgentHarnesses);
     assert!((agent - 100. / 24.).abs() < 0.01, "{agent}");
     assert!((hour.processor.unwrap() - 100. / 24.).abs() < 0.01);
+}
+
+/// The file cache is the hour's average of what the machine gives back,
+/// held within the room it has (available less free), and kept out of
+/// the memory used; an hour of lines from before it was read has none.
+#[test]
+fn the_file_cache_is_given_back_room_apart_from_what_is_used() {
+    let r = Records::new("load-file-cache");
+    for m in 0..60u64 {
+        let t = HOUR0 + m * MINUTE;
+        // 12 GiB used, 2 GiB free, so 18 GiB of room: 10 GiB of cache for
+        // half the hour, then a cache read larger than the room.
+        let cache = if m < 30 { 10 * GIB } else { 25 * GIB };
+        r.machine_cached(t + 500, 12 * GIB, 2 * GIB, cache);
+    }
+    for m in 0..60u64 {
+        r.machine(HOUR0 + HOUR + m * MINUTE + 500, 0, 0, 12 * GIB, 0);
+    }
+    let (hours, _) =
+        hours::work_out(&r.dir, &r.private(&[]), HOUR0, HOUR0 + 2 * HOUR, false).unwrap();
+    assert_eq!(
+        hours[0].linux_file_cache,
+        Some(14 * GIB),
+        "10 and 18 averaged"
+    );
+    assert_eq!(
+        hours[0].linux,
+        Some(12 * GIB),
+        "the cache is not used memory"
+    );
+    assert_eq!(hours[0].linux_peak, Some(12 * GIB));
+    assert_eq!(hours[1].linux_file_cache, None, "not read then, not zero");
+    let line = serde_json::to_string(&hours[1]).unwrap();
+    assert!(!line.contains("linux_file_cache"), "{line}");
+}
+
+/// The hour a node is upgraded, its first lines without the cache and the
+/// rest with it, has no cache figure: half an hour's average over the
+/// whole hour's used memory could pass the total.
+#[test]
+fn an_hour_partly_with_the_cache_has_none() {
+    let r = Records::new("load-file-cache-upgrade");
+    for m in 0..60u64 {
+        let t = HOUR0 + m * MINUTE + 500;
+        if m < 20 {
+            r.machine(t, 0, 0, 30 * GIB, 0);
+        } else {
+            r.machine_cached(t, 2 * GIB, GIB, 29 * GIB);
+        }
+    }
+    let (hours, _) = hours::work_out(&r.dir, &r.private(&[]), HOUR0, HOUR0 + HOUR, false).unwrap();
+    assert!(hours[0].linux.is_some());
+    assert_eq!(hours[0].linux_file_cache, None);
 }

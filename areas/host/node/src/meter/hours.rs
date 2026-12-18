@@ -27,8 +27,8 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use ahjo_host_contract::record::{
-    GroupAttribution, GroupEvent, GroupSample, HOURS_VERSION, HourLoad, LoadGroup, LoadUse,
-    MachineSample, Measured, MinuteLoad,
+    GroupAttribution, GroupEvent, GroupSample, HOURS_VERSION, HourLoad, LinuxMemory, LoadGroup,
+    LoadUse, MachineSample, Measured, MinuteLoad,
 };
 
 pub const HOUR_MS: u64 = 3_600_000;
@@ -317,6 +317,8 @@ struct Hour {
     linux_n: u32,
     linux_peak: Option<u64>,
     linux_total: Option<u64>,
+    file_cache_sum: u128,
+    file_cache_n: u32,
     windows_sum: u128,
     windows_n: u32,
     windows_peak: Option<u64>,
@@ -343,6 +345,8 @@ impl Hour {
             linux_n: 0,
             linux_peak: None,
             linux_total: None,
+            file_cache_sum: 0,
+            file_cache_n: 0,
             windows_sum: 0,
             windows_n: 0,
             windows_peak: None,
@@ -440,6 +444,13 @@ impl Hour {
             linux_peak: self.linux_peak,
             linux,
             linux_total: self.linux_total,
+            // Only when every line with the memory carried the cache: an
+            // average over part of the hour (the hour the node was
+            // upgraded) set on the whole hour's used memory could pass
+            // the total.
+            linux_file_cache: (self.file_cache_n == self.linux_n)
+                .then(|| average(self.file_cache_sum, self.file_cache_n))
+                .flatten(),
             windows_peak: self.windows_peak,
             windows: average(self.windows_sum, self.windows_n),
             windows_total: self.windows_total,
@@ -595,6 +606,7 @@ impl Fold {
             t: m.t,
             processor: None,
             linux: used,
+            linux_file_cache: wsl.and_then(LinuxMemory::file_cache_given_back),
             windows: None,
             graphics: None,
             waiting: None,
@@ -639,6 +651,10 @@ impl Fold {
             hour.linux_n += 1;
             hour.linux_peak = Some(hour.linux_peak.map_or(used, |p| p.max(used)));
             hour.linux_total = Some(w.total);
+            if let Some(cache) = w.file_cache_given_back() {
+                hour.file_cache_sum += u128::from(cache);
+                hour.file_cache_n += 1;
+            }
         }
         if let Some(w) = m.windows.value() {
             let used = w.total.saturating_sub(w.available);

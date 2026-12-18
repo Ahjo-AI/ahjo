@@ -393,6 +393,9 @@ fn load(node: String, hour: Option<u64>) -> LoadShown {
                 linux_peak: Some(16_000_000_000),
                 linux: Some(12_000_000_000),
                 linux_total: Some(31_000_000_000),
+                // The last day's hours know their file cache; older
+                // ones were summed before it was read.
+                linux_file_cache: (back < 24).then_some(15_000_000_000),
                 windows_peak: Some(50_000_000_000),
                 windows: Some(40_000_000_000),
                 windows_total: Some(62_000_000_000),
@@ -429,6 +432,7 @@ fn load(node: String, hour: Option<u64>) -> LoadShown {
                 t: h + m * 60_000,
                 processor: Some(20.),
                 linux: Some(12_000_000_000),
+                linux_file_cache: Some(15_000_000_000),
                 windows: None,
                 graphics: None,
                 waiting: None,
@@ -563,6 +567,8 @@ fn host_journeys(cx: &mut TestAppContext) {
         assert!(shows(cx, at(format!("chart-load-grid-{grid}"))), "{grid}");
     }
     assert!(shows(cx, "chart-load-memory"));
+    // The file cache is drawn on the memory graph and told in the legend.
+    assert!(shows(cx, "legend-File cache, given back when needed"));
     // Pointing at a group shows its split by name.
     let group = cx
         .debug_bounds("legend-Agent harnesses")
@@ -600,6 +606,10 @@ fn host_journeys(cx: &mut TestAppContext) {
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(300));
     until(cx, "the hour's card", |cx| shows(cx, "load-hour"));
+    assert!(
+        shows(cx, "load-hour-file-cache"),
+        "this hour's file cache in its card"
+    );
     cx.simulate_click(square, Modifiers::none());
     until(cx, "the hour minute by minute", |cx| {
         shows(cx, "load-minutes") && shows(cx, "chart-load-minutes-processor")

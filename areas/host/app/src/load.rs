@@ -1,7 +1,8 @@
 //! The machine's load, one section of its own: the last day as two
 //! stacked graphs on fixed scales (the processor of all its threads, the
-//! Linux memory it has), who used them by group with each group's split
-//! when pointed at, and eight days of hours as squares for the processor,
+//! Linux memory it has, with the file cache the machine gives back when
+//! it needs the room drawn lightest on top), who used them by group with
+//! each group's split when pointed at, and eight days of hours as squares for the processor,
 //! Linux and Windows memory, the graphics card and waiting for memory or
 //! disk, with their key. Pointing at a square shows that hour; pressing
 //! it opens the hour minute by minute.
@@ -209,7 +210,7 @@ impl HostPage {
                     |v| store::gb_fine(*v as u64),
                 )),
             );
-        let entries = LoadGroup::ALL
+        let mut entries: Vec<Entry> = LoadGroup::ALL
             .iter()
             .enumerate()
             .map(|(k, g)| Entry {
@@ -218,13 +219,23 @@ impl HostPage {
                 split: true,
             })
             .collect();
+        if day.file_cache.iter().any(Option::is_some) {
+            entries.push(Entry {
+                name: FILE_CACHE.into(),
+                ink: file_cache_ink(t),
+                split: false,
+            });
+        }
         let at = node.to_owned();
         let legend = chart::legend("load-legend", entries, move |k, spot, _, cx| {
+            let Some(group) = LoadGroup::ALL.get(k).copied() else {
+                return;
+            };
             let (page, at) = (page.clone(), at.clone());
             let _ = page.update(cx, |p, cx| {
                 let view = popup::drawn(
                     &cx.entity(),
-                    move |page, _, cx| page.group_split(&at, LoadGroup::ALL[k], cx),
+                    move |page, _, cx| page.group_split(&at, group, cx),
                     cx,
                 );
                 p.host.popup(Popup::beside(spot, view).until_leave(), cx);
@@ -443,17 +454,28 @@ impl HostPage {
         };
         let processor = by_minute(minutes, &|m, k| m.processor_by[k]);
         let memory = by_minute(minutes, &|m, k| m.memory_by[k] as f32);
-        let day = |layers: [Vec<Option<f32>>; 5]| LastDay {
+        let file_cache: Vec<Option<f32>> = (0..60u64)
+            .map(|i| {
+                let at = opened.hour + i * 60_000;
+                minutes
+                    .iter()
+                    .find(|x| x.t / 60_000 * 60_000 == at)
+                    .and_then(|x| x.linux_file_cache)
+                    .map(|c| c as f32)
+            })
+            .collect();
+        let day = |layers: [Vec<Option<f32>>; 5], file_cache: Vec<Option<f32>>| LastDay {
             start: opened.hour,
             processor: layers.clone(),
             memory: layers,
+            file_cache,
         };
         shell
             .child(
                 card(&t, format!("Processor, of {threads} threads")).child(minute_graph(
                     &t,
                     "load-minutes-processor",
-                    &day(processor),
+                    &day(processor, vec![]),
                     100.,
                     |v| pct(*v),
                 )),
@@ -468,7 +490,7 @@ impl HostPage {
                 .child(minute_graph(
                     &t,
                     "load-minutes-memory",
-                    &day(memory),
+                    &day(memory, file_cache),
                     linux.unwrap_or(1) as f32,
                     |v| store::gb_fine(*v as u64),
                 )),
@@ -513,10 +535,22 @@ fn hour_figures(t: &Theme, shown: &LoadShown, hour: u64) -> Vec<Div> {
     let mut out = vec![
         line("Processor peak", p(h.processor_peak)),
         line("Linux memory peak", of(h.linux_peak, h.linux_total)),
+    ];
+    // An hour summed before the cache was read says nothing of it.
+    if let Some(c) = h.linux_file_cache {
+        out.push(
+            line(
+                "File cache, given back",
+                format!("{} average", store::gb_fine(c)),
+            )
+            .debug_selector(|| "load-hour-file-cache".into()),
+        );
+    }
+    out.extend([
         line("Windows memory peak", of(h.windows_peak, h.windows_total)),
         line("Graphics card busy", p(h.graphics_peak)),
         line("Waiting for memory or disk", p(h.waiting_peak)),
-    ];
+    ]);
     if h.oom_kills > 0 {
         let words = match h.oom_kills {
             1 => "1 process killed for want of memory".to_string(),
@@ -580,12 +614,14 @@ fn graph(
     top: f32,
     say: impl Fn(&f32) -> String + Clone + 'static,
 ) -> impl IntoElement {
-    let layers = if processor {
-        day.processor.clone()
+    let (layers, file_cache) = if processor {
+        (day.processor.clone(), vec![])
     } else {
-        day.memory.clone()
+        (day.memory.clone(), day.file_cache.clone())
     };
-    stack(t, id, day.start, HOUR, 24, layers, top, say, hhmm)
+    stack(
+        t, id, day.start, HOUR, 24, layers, file_cache, top, say, hhmm,
+    )
 }
 
 fn minute_graph(
@@ -602,10 +638,20 @@ fn minute_graph(
         60_000,
         60,
         day.processor.clone(),
+        day.file_cache.clone(),
         top,
         say,
         hhmm,
     )
+}
+
+/// The file cache's legend entry, which says what it is.
+const FILE_CACHE: &str = "File cache, given back when needed";
+
+/// The file cache's colour: the lightest grey of the ramp, so it reads as
+/// room the machine has rather than as more of what is used.
+fn file_cache_ink(t: &Theme) -> gpui::Hsla {
+    t.ramp[0]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -616,6 +662,7 @@ fn stack(
     step: u64,
     count: usize,
     layers: [Vec<Option<f32>>; 5],
+    file_cache: Vec<Option<f32>>,
     top: f32,
     say: impl Fn(&f32) -> String + Clone + 'static,
     when: fn(u64) -> String,
@@ -623,6 +670,11 @@ fn stack(
     let mut s = chart::time_stack(id, start, step, count, top).ground(t.surface);
     for (k, values) in layers.iter().enumerate() {
         s = s.layer(t.series[k], values.clone());
+    }
+    // On top of what is used: never more than the room left (the node
+    // clamps it so), so the stack stays within the scale.
+    if file_cache.iter().any(Option::is_some) {
+        s = s.layer(file_cache_ink(t), file_cache.clone());
     }
     for share in [0., 0.5, 1.] {
         s = s.scale(top * share, say(&(top * share)));
@@ -655,9 +707,19 @@ fn stack(
             .filter(|(_, v)| *v > 0.)
             .map(|(k, v)| format!("{} {}", group_name(LoadGroup::ALL[*k]), say(v)))
             .collect();
+        // The cache beside the total, before the groups, which the line
+        // may cut short.
+        let cache = match file_cache.get(i).copied().flatten() {
+            Some(c) if c > 0. => format!(" + {} file cache", say(&c)),
+            _ => String::new(),
+        };
         div()
             .debug_selector(|| "load-readout".into())
-            .child(format!("{when} · {} · {}", say(&total), named.join(", ")))
+            .child(format!(
+                "{when} · {}{cache} · {}",
+                say(&total),
+                named.join(", ")
+            ))
             .into_any_element()
     })
 }

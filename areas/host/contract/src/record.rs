@@ -341,11 +341,32 @@ pub struct LinuxMemory {
     pub available: u64,
     pub swap_total: u64,
     pub swap_free: u64,
+    /// `MemFree`: memory holding nothing. `None` in lines written before
+    /// it was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free: Option<u64>,
+    /// The page cache of files: `Cached` and `Buffers` less `Shmem`
+    /// (shared memory is counted there but cannot be dropped). `None` in
+    /// lines written before it was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_cache: Option<u64>,
 }
 
 impl LinuxMemory {
     pub fn used(&self) -> u64 {
         self.total.saturating_sub(self.available)
+    }
+
+    /// The file cache the machine gives back when it needs the room,
+    /// within what is not used: no more than `MemAvailable` less
+    /// `MemFree`. The kernel holds back part of the cache from what it
+    /// says is available (its low watermarks, pages it cannot drop), so
+    /// where the cache reads larger than that, it is clamped. Drawn on
+    /// top of the used memory, the layer is then a little less than the
+    /// real cache, never more, and never reaches into what is used.
+    pub fn file_cache_given_back(&self) -> Option<u64> {
+        let room = self.available.saturating_sub(self.free?);
+        Some(self.file_cache?.min(room))
     }
 }
 
@@ -496,6 +517,12 @@ pub struct HourLoad {
     pub linux_peak: Option<u64>,
     pub linux: Option<u64>,
     pub linux_total: Option<u64>,
+    /// The Linux file cache the machine gives back when it needs the
+    /// room, the hour's average, bytes ([`LinuxMemory::file_cache_given_back`]):
+    /// not in use, and not in `linux`. `None` for an hour summed before
+    /// it was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linux_file_cache: Option<u64>,
     /// Windows memory in use (the WSL VM's included), as Linux's.
     pub windows_peak: Option<u64>,
     pub windows: Option<u64>,
@@ -521,6 +548,9 @@ pub struct MinuteLoad {
     pub t: u64,
     pub processor: Option<f32>,
     pub linux: Option<u64>,
+    /// As [`HourLoad::linux_file_cache`], that minute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linux_file_cache: Option<u64>,
     pub windows: Option<u64>,
     pub graphics: Option<f32>,
     pub waiting: Option<f32>,
@@ -584,6 +614,8 @@ mod tests {
             available: 26 * gib,
             swap_total: 0,
             swap_free: 0,
+            free: None,
+            file_cache: None,
         };
         assert_eq!(windows.programs(), 25 * gib);
         assert_eq!(windows.wsl_unreturned(&wsl), 19 * gib);

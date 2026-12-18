@@ -359,6 +359,9 @@ pub struct LastDay {
     pub start: u64,
     pub processor: [Vec<Option<f32>>; 5],
     pub memory: [Vec<Option<f32>>; 5],
+    /// The Linux file cache given back when needed, over the used memory:
+    /// `None` where it was not read.
+    pub file_cache: Vec<Option<f32>>,
 }
 
 pub fn last_day(shown: &LoadShown, now: u64) -> LastDay {
@@ -366,8 +369,10 @@ pub fn last_day(shown: &LoadShown, now: u64) -> LastDay {
     let by_hour: HashMap<u64, &HourLoad> = shown.hours.iter().map(|h| (h.hour, h)).collect();
     let mut processor: [Vec<Option<f32>>; 5] = Default::default();
     let mut memory: [Vec<Option<f32>>; 5] = Default::default();
+    let mut file_cache = vec![];
     for i in 0..24 {
         let h = by_hour.get(&(start + i * HOUR)).filter(|h| h.minutes > 0);
+        file_cache.push(h.and_then(|h| h.linux_file_cache).map(|c| c as f32));
         for (k, g) in LoadGroup::ALL.iter().enumerate() {
             let of = |f: fn(&ahjo_host_contract::record::LoadUse) -> f32| {
                 h.map(|h| h.uses.iter().filter(|u| u.group == *g).map(f).sum::<f32>())
@@ -380,6 +385,7 @@ pub fn last_day(shown: &LoadShown, now: u64) -> LastDay {
         start,
         processor,
         memory,
+        file_cache,
     }
 }
 
@@ -476,6 +482,7 @@ mod tests {
             linux_peak: Some(16_000_000_000),
             linux: Some(8_000_000_000),
             linux_total: Some(32_000_000_000),
+            linux_file_cache: None,
             windows_peak: None,
             windows: None,
             windows_total: None,
@@ -752,7 +759,10 @@ mod tests {
             vec![
                 hour(MON - 2 * DAY, 60, 10., 0),
                 hour(MON + 8 * HOUR, 60, 10., 0),
-                hour(MON + 10 * HOUR, 30, 10., 0),
+                HourLoad {
+                    linux_file_cache: Some(9e9 as u64),
+                    ..hour(MON + 10 * HOUR, 30, 10., 0)
+                },
             ],
             vec![],
         );
@@ -767,5 +777,7 @@ mod tests {
         assert_eq!(day.processor[0][21], Some(15.));
         assert_eq!(day.processor[0][22], None);
         assert_eq!(day.memory[4][23], Some(2e9));
+        assert_eq!(day.file_cache[23], Some(9e9), "the cache apart, over it");
+        assert_eq!(day.file_cache[21], None, "an hour without the figure");
     }
 }

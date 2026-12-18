@@ -129,6 +129,17 @@ pub fn meminfo(text: &str) -> Result<LinuxMemory, String> {
         available: field("MemAvailable")?,
         swap_total: field("SwapTotal")?,
         swap_free: field("SwapFree")?,
+        free: kib(text, "MemFree"),
+        file_cache: match (
+            kib(text, "Cached"),
+            kib(text, "Buffers"),
+            kib(text, "Shmem"),
+        ) {
+            (Some(cached), Some(buffers), Some(shmem)) => {
+                Some((cached + buffers).saturating_sub(shmem))
+            }
+            _ => None,
+        },
     })
 }
 
@@ -230,6 +241,33 @@ mod tests {
         assert_eq!(windows.vm_working_set, 25_202_970_624);
         assert!(parse_windows("").is_err());
         assert!(parse_windows("Get-CimInstance : Access denied").is_err());
+    }
+
+    #[test]
+    fn meminfo_reads_the_file_cache_less_shared_memory() {
+        let text = "MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 700 kB\n\
+                    Buffers: 50 kB\nCached: 500 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n\
+                    Shmem: 30 kB\n";
+        let m = meminfo(text).unwrap();
+        assert_eq!(m.free, Some(100 * 1024));
+        assert_eq!(m.file_cache, Some(520 * 1024));
+        assert_eq!(
+            m.file_cache_given_back(),
+            Some(520 * 1024),
+            "within the room"
+        );
+        let tight = LinuxMemory {
+            available: 400 * 1024,
+            ..m
+        };
+        assert_eq!(
+            tight.file_cache_given_back(),
+            Some(300 * 1024),
+            "held to the room"
+        );
+        let old = meminfo("MemTotal: 1 kB\nMemAvailable: 1 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
+            .unwrap();
+        assert_eq!(old.file_cache_given_back(), None);
     }
 
     #[test]
