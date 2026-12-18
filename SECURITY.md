@@ -80,7 +80,9 @@ The deployment provides:
   it refuses every unit's log. Another unit's log lines say `[private]`
   for a path under a private root (whole, to its quote or the line's end,
   also as `~/…` or `~user/…`) and for a word holding a root's folder name
-  as one of its parts (`retreat-grok`). `event_list` tells such a unit's events,
+  in any case, escape or punctuation (`"Retreat\x2dGrok"`, `retreats`), and
+  so do the systemd lines `event_list` adds to another unit's event.
+  `event_list` tells such a unit's events,
   and a private workspace's heavy or GPU job's, by name and state only,
   never with a line it logged, a command or a path, and while the list
   cannot be read it tells every unit and job that way. `timer_list` shows

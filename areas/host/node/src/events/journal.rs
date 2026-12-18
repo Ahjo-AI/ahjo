@@ -20,7 +20,7 @@ use ahjo_host_contract::{
 use serde::Deserialize;
 
 use super::{Read, Window, row_of, span, whose};
-use crate::host::processes::{Processes, name_of};
+use crate::host::processes::{Processes, name_of, private::Private};
 use crate::host::units::{
     self, Manager,
     journal::{journal_line, message},
@@ -290,6 +290,10 @@ impl Journal {
                 .and_then(|list| list.iter().map(|b| b.first_entry / 1000).min())
         };
         if self.units {
+            // What systemd said of a public unit can still name a private
+            // workspace: those words are hidden.
+            let list = processes.private_list();
+            let hidden = Private::read(&list.list, list.home.as_deref());
             let mut events = Vec::new();
             let mut not_read = Vec::new();
             let mut reaches = Vec::new();
@@ -301,7 +305,7 @@ impl Journal {
                         let private = processes.private_units(&scope.manager(), &names).await;
                         events.extend(runs.iter().map(|o| {
                             let is_private = private.as_ref().map_or(true, |p| p.contains(&o.unit));
-                            event(*scope, o, rows, is_private)
+                            event(*scope, o, rows, is_private, &hidden)
                         }));
                         // Each journal reaches as far as its own list of
                         // boots goes back.
@@ -399,8 +403,16 @@ impl Journal {
 }
 
 /// The event for one run that went wrong. A private workspace's unit is
-/// named with its state, and nothing it or systemd logged of it.
-fn event(scope: Scope, o: &Occurrence, rows: &[Process], is_private: bool) -> MachineEvent {
+/// named with its state, and nothing it or systemd logged of it; what
+/// systemd logged of another says nothing of a private workspace
+/// ([`Private::scrub_log`]).
+fn event(
+    scope: Scope,
+    o: &Occurrence,
+    rows: &[Process],
+    is_private: bool,
+    hidden: &Private,
+) -> MachineEvent {
     let manager = scope.process_manager();
     let row = row_of(rows, &manager, &o.unit);
     let name = row.map_or_else(|| name_of(&o.unit), |r| r.name.clone());
@@ -439,9 +451,9 @@ fn event(scope: Scope, o: &Occurrence, rows: &[Process], is_private: bool) -> Ma
             // How it ended, said once and plainly; systemd's own lines
             // only where they add to that.
             let how = plain(o).map(|how| format!(" {how}.")).unwrap_or_default();
-            let rest: Vec<&str> = (o.said.iter())
-                .map(String::as_str)
+            let rest: Vec<String> = (o.said.iter())
                 .filter(|l| !routine(l))
+                .map(|l| hidden.scrub_log(l))
                 .collect();
             let said = match rest.is_empty() {
                 true => String::new(),
@@ -609,12 +621,20 @@ mod tests {
             ..Occurrence::default()
         };
         let rows = [row];
-        let told = event(Scope::User, &o, &rows, true);
+        let hidden = Private::of_roots(vec!["/hideaway".into()]);
+        let told = event(Scope::User, &o, &rows, true, &hidden);
         assert_eq!(told.owner, None);
         assert!(!told.detail.contains("cannot open"), "{}", told.detail);
-        // The same unit, were it not private, is told with its owner.
-        let open = event(Scope::User, &o, &rows, false);
+        // The same unit, were it not private, is told with its owner, and
+        // what systemd said of it names no private workspace.
+        let open = event(Scope::User, &o, &rows, false, &hidden);
         assert_eq!(open.owner.as_deref(), Some("hideaway-project"));
+        assert!(
+            open.detail
+                .ends_with("systemd also said: [private] cannot open [private]"),
+            "{}",
+            open.detail
+        );
     }
 
     #[test]

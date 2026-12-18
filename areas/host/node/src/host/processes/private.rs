@@ -403,36 +403,35 @@ impl Private {
     }
 
     /// `text`, a line a unit logged, with its private paths hidden as
-    /// [`Private::scrub`] hides them, and each word that holds a root's
-    /// folder name as one of its parts, as a unit's or a session's name
-    /// does (`retreat-grok`, `desk@tavern`), said as `[private]`: a log
-    /// can name a private workspace without a path.
+    /// [`Private::scrub`] hides them, and each word (between spaces) that
+    /// holds a root's folder name said as `[private]`: a log can name a
+    /// private workspace without a path, as a unit's or a session's name
+    /// does (`retreat-grok`, `"desk@tavern"`). Both are compared as
+    /// [`plain`] gives them, so neither case, escapes nor punctuation
+    /// hide a name; a word that only holds one (`retreats`) goes too.
     pub(crate) fn scrub_log(&self, text: &str) -> String {
         let text = self.scrub(text);
-        let names: Vec<&str> = self
+        let mut names: Vec<String> = self
             .roots
             .iter()
             .filter_map(|r| r.file_name()?.to_str())
+            .map(plain)
+            .filter(|n| !n.is_empty())
             .collect();
+        names.dedup();
         if names.is_empty() {
             return text;
         }
         let mut out = String::with_capacity(text.len());
         for piece in text.split_inclusive(char::is_whitespace) {
             let word = piece.trim_end_matches(char::is_whitespace);
-            let core = word
-                .trim_start_matches(|c: char| "([{".contains(c) || QUOTES.contains(c))
-                .trim_end_matches(|c: char| ":,;.!?)]}".contains(c) || QUOTES.contains(c));
-            let named = core
-                .split(['@', '-', '_', '.', '/', ':', '='])
-                .any(|part| names.iter().any(|n| part.eq_ignore_ascii_case(n)));
-            if named && !core.is_empty() {
-                let at = word.find(core).unwrap_or(0);
-                out.push_str(&word[..at]);
-                out.push_str(SAID);
-                out.push_str(&piece[at + core.len()..]);
-            } else {
-                out.push_str(piece);
+            let word_plain = plain(word);
+            match names.iter().any(|n| word_plain.contains(n.as_str())) {
+                true => {
+                    out.push_str(SAID);
+                    out.push_str(&piece[word.len()..]);
+                }
+                false => out.push_str(piece),
             }
         }
         out
@@ -454,6 +453,41 @@ impl Private {
             .filter_map(|w| text.find(w.as_str()))
             .min()
     }
+}
+
+/// `word` as a name is compared: `\xNN` and `%NN` escapes decoded,
+/// lowercase, and only its letters and digits kept. `Retreat\x2dGrok`,
+/// `retreat%2Dgrok` and `"retreat-grok"` are all `retreatgrok`.
+fn plain(word: &str) -> String {
+    let bytes = word.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |at: usize| {
+            word.get(at..at + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        };
+        let escape = match bytes[i] {
+            b'%' => hex(i + 1).map(|b| (b, 3)),
+            b'\\' if bytes.get(i + 1) == Some(&b'x') => hex(i + 2).map(|b| (b, 4)),
+            _ => None,
+        };
+        match escape {
+            Some((byte, len)) => {
+                decoded.push(byte);
+                i += len;
+            }
+            None => {
+                decoded.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&decoded)
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
 }
 
 /// A path's parts as [`Private::real`] walks them: `/` for the root, and
@@ -733,8 +767,9 @@ mod why_tests {
 mod log_tests {
     use super::*;
 
-    /// A log line names a private workspace by path, ~ form or name: each
-    /// is hidden, and the rest of the line stands.
+    /// A log line names a private workspace by path, ~ form or name, in
+    /// whatever case, escape or punctuation: each word that does is
+    /// hidden, and the rest of the line stands.
     #[test]
     fn a_log_line_names_no_private_workspace() {
         let private = Private::of(
@@ -743,19 +778,53 @@ mod log_tests {
         );
         assert_eq!(
             private.scrub_log("TOTEM-02 retreat-grok: working"),
-            "TOTEM-02 [private]: working"
+            "TOTEM-02 [private] working"
         );
-        assert_eq!(
-            private.scrub_log("(desk@Tavern.service) started, then sessions retreat_x."),
-            "([private]) started, then sessions [private]."
-        );
+        for word in [
+            "\"retreat-grok\"",
+            "<retreat-grok>",
+            "#retreat",
+            "retreat+grok",
+            "retreat\\x2dgrok",
+            "retreat%2Dgrok",
+            "retreat's",
+            "RetreatGrok",
+            "retreat2",
+            "retreats",
+            "(desk@Tavern.service)",
+            "{\"session\":\"retreat_x\"}",
+        ] {
+            assert_eq!(
+                private.scrub_log(&format!("seen {word} now")),
+                "seen [private] now",
+                "{word}"
+            );
+        }
         assert_eq!(
             private.scrub_log("opened ~/tavern/My Notes/x.md"),
             "opened [private]"
         );
         assert_eq!(
-            private.scrub_log("wrote '/retreat/a b' and /srv/x; retreats stay"),
-            "wrote '[private]' and /srv/x; retreats stay"
+            private.scrub_log("wrote '/retreat/a b' and /srv/x; trees stay"),
+            "wrote '[private]' and /srv/x; trees stay"
         );
+    }
+
+    /// A root whose folder name has parts is found by them all together.
+    #[test]
+    fn a_hyphenated_root_is_found_however_it_is_written() {
+        let private = Private::of(vec![PathBuf::from("/srv/my-tavern")], None);
+        for word in [
+            "my-tavern",
+            "My_Tavern",
+            "mytavern2",
+            "\"my\\x2dtavern\"",
+            "my%2Dtavern",
+            "my\\x2Dtavern",
+            "my-ta%76ern",
+        ] {
+            assert_eq!(private.scrub_log(word), "[private]", "{word}");
+        }
+        assert_eq!(private.scrub_log("my tavern"), "my tavern");
     }
 }

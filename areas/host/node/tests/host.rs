@@ -346,7 +346,7 @@ async fn processes_and_services_read_one_machine_with_coded_errors() {
     assert_eq!(log["lines"][0]["text"], "listening", "{log}");
     // A public unit's log names no private workspace, by name or path.
     assert_eq!(
-        log["lines"][1]["text"], "session [private]: working on [private]",
+        log["lines"][1]["text"], "session [private] working on [private]",
         "{log}"
     );
     assert!(!log.to_string().contains("broken"), "{log}");
