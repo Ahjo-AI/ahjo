@@ -25,6 +25,8 @@
 mod commands;
 #[cfg(target_os = "linux")]
 mod events;
+#[cfg(target_os = "linux")]
+pub mod heavy;
 pub mod host;
 #[cfg(target_os = "linux")]
 pub mod load;
@@ -43,7 +45,8 @@ pub const LISTING: Listing = Listing {
     commands: ahjo_core::command_names!(
         ahjo_host_contract::commands::NAMES,
         ahjo_host_contract::software::NAMES,
-        ahjo_host_contract::events::NAMES
+        ahjo_host_contract::events::NAMES,
+        ahjo_host_contract::heavy::NAMES
     ),
     build: &build,
 };
@@ -71,6 +74,8 @@ struct HostArea {
     load: Arc<load::Load>,
     #[cfg(target_os = "linux")]
     machine_events: Arc<events::Events>,
+    #[cfg(target_os = "linux")]
+    heavy: Arc<heavy::Heavy>,
 }
 /// How often the host is read, while someone looks (`every`) and while
 /// nobody does (`idle`); a test may want them shorter than a node's.
@@ -170,6 +175,11 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
         private: load.private.clone(),
         software: software.clone(),
     });
+    #[cfg(target_os = "linux")]
+    let heavy = Arc::new(heavy::Heavy::new(
+        section.records.as_ref().map(|r| setup.config.path(r)),
+        PathBuf::from("/proc"),
+    ));
     Built::now(HostArea {
         host: Arc::new(host::Host::feeding(
             timings.every,
@@ -188,6 +198,8 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
         load,
         #[cfg(target_os = "linux")]
         machine_events,
+        #[cfg(target_os = "linux")]
+        heavy,
     })
 }
 impl Area for HostArea {
@@ -214,6 +226,37 @@ impl Area for HostArea {
         commands.push(events::command(
             self.machine_events.clone(),
             self.node.clone(),
+        ));
+        #[cfg(target_os = "linux")]
+        commands.push({
+            let (heavy, node) = (self.heavy.clone(), self.node.clone());
+            Command::for_request(
+                ahjo_node_kit::Effect::Reads,
+                move |_: ahjo_host_contract::heavy::HeavyShow| {
+                    let (heavy, node) = (heavy.clone(), node.clone());
+                    async move {
+                        let now = host::units::now_ms();
+                        tokio::task::spawn_blocking(move || heavy.show(node, now))
+                            .await
+                            .map_err(|e| {
+                                ahjo_core::Error::new(
+                                    ahjo_host_contract::UNAVAILABLE,
+                                    e.to_string(),
+                                )
+                            })?
+                    }
+                },
+            )
+        });
+        #[cfg(not(target_os = "linux"))]
+        commands.push(Command::for_request(
+            ahjo_node_kit::Effect::Reads,
+            |_: ahjo_host_contract::heavy::HeavyShow| async {
+                Err::<ahjo_host_contract::heavy::HeavyShown, _>(ahjo_core::Error::new(
+                    ahjo_host_contract::UNAVAILABLE,
+                    "heavy's jobs are read from the meter's records, on Linux only",
+                ))
+            },
         ));
         #[cfg(not(target_os = "linux"))]
         commands.push(Command::for_request(

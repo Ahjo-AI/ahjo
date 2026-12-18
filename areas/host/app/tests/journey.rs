@@ -17,6 +17,7 @@ use ahjo_host_contract::{
         LoadShow, LoadShown, ProcessActed, ProcessList, ProcessRestart, ProcessStart, ProcessStop,
         ProcessesListed,
     },
+    heavy::{HeavyHour, HeavyShow, HeavyShown, HeavyTally},
     record::{HOURS_VERSION, HourLoad, LoadGroup, LoadUse, MinuteLoad},
     software::{
         AptUpdate, AptUpdates, BootCheck, BrewOutdated, NpmBehind, Probed, SoftwarePath,
@@ -51,6 +52,7 @@ const FAKE: Listing = Listing {
     name: "host",
     kinds: &[wire::HOST..=wire::HOST_EVENT],
     commands: &[
+        "heavy_show",
         "load_show",
         "process_list",
         "process_start",
@@ -160,6 +162,7 @@ impl Area for FakeArea {
         let restart = acting("restart", self.0.clone(), self.1.clone());
         let load_node = self.1.clone();
         let software_node = self.1.clone();
+        let heavy_node = self.1.clone();
         let software_asked = self.0.clone();
         let opened = self.0.clone();
         vec![
@@ -169,6 +172,10 @@ impl Area for FakeArea {
                     opened.opened.lock().unwrap().push(hour);
                 }
                 async move { Ok(load(node, args.hour)) }
+            }),
+            Command::for_request::<HeavyShow, _, _>(Effect::Reads, move |_| {
+                let node = heavy_node.clone();
+                async move { Ok(heavy(node)) }
             }),
             Command::for_request::<SoftwareShow, _, _>(Effect::Reads, move |args| {
                 let node = software_node.clone();
@@ -292,6 +299,42 @@ fn sample(cpu: f32) -> ReadingFrame {
 }
 /// A software reading: a boot check finding, Ubuntu a package behind
 /// for security, one harness.
+/// heavy's jobs: one running, one waiting long, and a week with a job
+/// stopped for memory two days back.
+fn heavy(node: String) -> HeavyShown {
+    let now = now();
+    HeavyShown {
+        node,
+        now,
+        waiting: 1,
+        waiting_longest_ms: Some(15 * 60_000),
+        running: 1,
+        day: HeavyTally {
+            done: 2,
+            ..HeavyTally::default()
+        },
+        week: HeavyTally {
+            done: 2,
+            failed: 0,
+            stopped_for_memory: 1,
+            end_not_read: 0,
+            longest_wait_ms: Some(15 * 60_000),
+        },
+        hours: vec![HeavyHour {
+            hour: (now - 2 * 24 * HOUR) / HOUR * HOUR,
+            tally: HeavyTally {
+                stopped_for_memory: 1,
+                end_not_read: 0,
+                longest_wait_ms: Some(30_000),
+                ..HeavyTally::default()
+            },
+        }],
+        waits_from: None,
+        ends_from: None,
+        not_read: None,
+    }
+}
+
 fn software(node: String) -> SoftwareShown {
     SoftwareShown {
         node,
@@ -632,6 +675,34 @@ fn host_journeys(cx: &mut TestAppContext) {
     until(cx, "the software put away", |cx| {
         !shows(cx, "machine-software-card")
     });
+    // heavy's jobs: counts now, the day and the week, and the week day by
+    // day in its card.
+    let heavy_line = |words: &str| selector(format!("machine-line-Heavy jobs-{words}"));
+    until(cx, "heavy's jobs", |cx| {
+        shows(cx, heavy_line("1 running, 1 waiting up to 15 min"))
+            && shows(cx, heavy_line("24 h: 2 done"))
+            && shows(cx, heavy_line("7 days: 2 done, 1 stopped for memory"))
+            && shows(cx, heavy_line("Longest wait this week 15 min"))
+    });
+    click(cx, "machine-entry-Heavy jobs");
+    until(cx, "the week day by day", |cx| {
+        shows(cx, "machine-heavy-card")
+    });
+    beside(cx, "machine-heavy-card", "machine-entry-Heavy jobs");
+    {
+        let zone = jiff::tz::TimeZone::system();
+        let at = jiff::Timestamp::from_millisecond((now() - 2 * 24 * HOUR) as i64)
+            .unwrap()
+            .to_zoned(zone);
+        let day = format!("{} {}", &format!("{:?}", at.weekday())[..3], at.day());
+        let row = selector(format!("machine-heavy-day-{day}-0-0-1"));
+        assert!(shows(cx, row), "{row}");
+    }
+    cx.simulate_keystrokes("escape");
+    until(cx, "heavy's card put away", |cx| {
+        !shows(cx, "machine-heavy-card")
+    });
+
     click(cx, "machine-entry-Disks");
     until(cx, "the disks in full", |cx| {
         shows(cx, "machine-disks-card") && shows(cx, "host-disk-/-52%")

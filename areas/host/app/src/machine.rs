@@ -1,7 +1,8 @@
 //! The machine: is it all right now. The verdict and what is wrong; then
 //! its load filling the page (`load`), what is heavy while something is
 //! and what happened today, beside a narrow column of the other parts
-//! (the software, the disks), each a few lines that open it in full.
+//! (the software, heavy's jobs, the disks), each a few lines that open it
+//! in full.
 
 use crate::host_store::{self as store, DAY, Figure, State, Trouble, percent};
 use crate::page::HostPage;
@@ -106,6 +107,7 @@ impl HostPage {
             .flex_col()
             .gap(px(size::HEAD_PAD))
             .child(self.software_entry(t, id, cx))
+            .children(self.heavy_entry(t, id, cx))
             .children(self.disks_entry(t, id, s, &troubles, cx));
         // The load fills the page; the column of the other parts stands
         // beside it, and above it where the two do not fit side by side.
@@ -173,7 +175,13 @@ impl HostPage {
 
     /// Opens an entry's card beside the column, on its left, the entry
     /// outlined while it is open.
-    fn open_card(&mut self, spot: Spot, width: f32, view: gpui::AnyView, cx: &mut Context<Self>) {
+    pub(crate) fn open_card(
+        &mut self,
+        spot: Spot,
+        width: f32,
+        view: gpui::AnyView,
+        cx: &mut Context<Self>,
+    ) {
         let card = Popup::beside(spot.to_left(px(width)), view).focus(self.card_focus.clone());
         self.host.popup(card, cx);
     }
@@ -381,7 +389,11 @@ impl HostPage {
 
 /// A part's entry in the column: its name, a few lines each with its
 /// dot, pressed to open the part in full beside it.
-fn entry(t: &Theme, title: &'static str, lines: Vec<(Hsla, String)>) -> gpui::Stateful<Div> {
+pub(crate) fn entry(
+    t: &Theme,
+    title: &'static str,
+    lines: Vec<(Hsla, String)>,
+) -> gpui::Stateful<Div> {
     let named = format!("machine-entry-{title}");
     pane::tile(t, false)
         .id(title)

@@ -20,6 +20,8 @@ pub struct HostPage {
     pub(crate) load: crate::load_store::Loads,
     /// Each node's software, as `software_show` last answered.
     pub(crate) software: std::collections::HashMap<String, crate::software_store::NodeSoftware>,
+    /// Each node's heavy jobs, as `heavy_show` last answered.
+    pub(crate) heavy_jobs: std::collections::HashMap<String, crate::heavy_store::NodeHeavy>,
     /// The keyboard of a column entry's card, while it is open.
     pub(crate) card_focus: FocusHandle,
     /// The node options the head has no room for, in its "…" menu.
@@ -45,6 +47,7 @@ impl HostPage {
             hosts: Hosts::default(),
             load: Default::default(),
             software: Default::default(),
+            heavy_jobs: Default::default(),
             card_focus: cx.focus_handle(),
             node_fold: Default::default(),
             chosen: None,
@@ -70,6 +73,7 @@ impl HostPage {
         }
         if self.shown {
             self.read_software(&node, false, cx);
+            self.read_heavy(&node, cx);
         }
         cx.notify();
     }
@@ -135,6 +139,7 @@ impl Page for HostPage {
             // The software only for the machine shown: it is slow to read.
             if let Some(chosen) = self.chosen(cx) {
                 self.read_software(&chosen, false, cx);
+                self.read_heavy(&chosen, cx);
             }
         }
     }
@@ -165,6 +170,7 @@ impl Page for HostPage {
             self.read_load(node.as_str(), cx);
             if self.chosen(cx).as_ref() == Some(&node.to_string()) {
                 self.read_software(node.as_str(), false, cx);
+                self.read_heavy(node.as_str(), cx);
             }
             cx.notify();
         }

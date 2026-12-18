@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub mod claims;
 pub mod commands;
 pub mod events;
+pub mod heavy;
 pub mod process;
 pub mod record;
 pub mod software;

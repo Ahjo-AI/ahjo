@@ -1,5 +1,7 @@
 //! The host's pages: Machine, is this machine all right now; and
 //! Processes, everything set up to run on it, by the project that owns it.
+mod heavy_jobs;
+mod heavy_store;
 mod host_store;
 mod load;
 mod load_store;
