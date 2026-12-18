@@ -392,8 +392,24 @@ impl Processes {
                     })
                 })
                 .ok_or_else(|| Unknown::Systemd(format!("systemctl told nothing of {name}")))?;
+            // The unit's every name is checked, not only the one asked:
+            // an alias says nothing of the workspace its unit is.
+            let names: BTreeSet<&str> = std::iter::once(name)
+                .chain(
+                    said.iter()
+                        .filter_map(|(k, v)| (k == "Id").then_some(v.as_str())),
+                )
+                .chain(
+                    said.iter()
+                        .filter(|(k, _)| k == "Names")
+                        .flat_map(|(_, v)| v.split_whitespace()),
+                )
+                .collect();
             let said: String = said.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
-            if private::holds(&roots, self.home.as_deref(), name, &said) {
+            if names
+                .iter()
+                .any(|n| private::holds(&roots, self.home.as_deref(), n, &said))
+            {
                 private.insert(name.to_owned());
             }
         }

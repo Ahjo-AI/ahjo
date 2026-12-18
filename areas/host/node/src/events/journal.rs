@@ -7,8 +7,9 @@
 //! unit (its invocation id) are one event: a failure that systemd answers
 //! with a restart is one restart, not a failure and a restart. Only
 //! systemd's own lines are read, so no program can log one as if it were
-//! systemd's. A heavy job's scope is left to Host's records
-//! ([`super::records`]), which know whose it is.
+//! systemd's. No scope is read: systemd never restarts one, a heavy job's
+//! is Host's records' to tell ([`super::records`]), which know whose it
+//! is, and the rest are a terminal's or a command's, which come and go.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,10 +35,10 @@ const MESSAGES: [&str; 3] = [message::FAILED, message::EXITED, message::RESTART]
 /// whole, and a run is told the same way whatever window reads it.
 const MARGIN: u64 = 3_600_000;
 
-/// Whether `unit` is a heavy job's scope (`heavy-<id>.scope`), which
-/// Host's records tell.
-fn is_heavy_job(unit: &str) -> bool {
-    unit.starts_with("heavy-") && unit.ends_with(".scope")
+/// Whether `unit` is a scope: a group of processes something else
+/// started, which systemd neither starts nor restarts.
+fn is_scope(unit: &str) -> bool {
+    unit.ends_with(".scope")
 }
 
 /// One of the two journals.
@@ -218,7 +219,7 @@ async fn runs(scope: Scope, window: Window) -> Result<Vec<Occurrence>, String> {
 
 /// The journal's lines (`--output=json`) as runs that went wrong, oldest
 /// first. Lines with no unit are not a unit's; a line with no invocation
-/// id is a run of its own. A heavy job's scope is not read here.
+/// id is a run of its own. A scope is not read here.
 fn occurrences(out: &str, unit_field: &str, invocation_field: &str) -> Vec<Occurrence> {
     let mut runs: BTreeMap<(String, String), Occurrence> = BTreeMap::new();
     for line in out.lines() {
@@ -231,7 +232,7 @@ fn occurrences(out: &str, unit_field: &str, invocation_field: &str) -> Vec<Occur
         else {
             continue;
         };
-        if is_heavy_job(unit) {
+        if is_scope(unit) {
             continue;
         }
         let Some(at) = field("__REALTIME_TIMESTAMP").and_then(|t| t.parse::<u64>().ok()) else {

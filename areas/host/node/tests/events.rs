@@ -96,7 +96,7 @@ show)
   shift
   for a; do
     case "$a" in -*) continue ;; esac
-    echo "Id=$a"
+    grep -qs '^Id=' "$here/$scope/$a" || echo "Id=$a"
     [ -f "$here/$scope/$a" ] && cat "$here/$scope/$a"
     echo
   done ;;
@@ -239,6 +239,13 @@ fn machine(dir: &Path) -> Machine {
         "user/desk@hideaway.service",
         unit("desk@hideaway.service", ""),
     );
+    // Asked by an alias whose own name says nothing: private by the
+    // unit's other name.
+    m.write(
+        "user/sync.service",
+        "Id=hideaway-sync.service\nNames=hideaway-sync.service sync.service\n\
+         FragmentPath=/etc/systemd/user/hideaway-sync.service\n",
+    );
 
     let now = m.now;
     let secret = format!("cannot open {}/notes.txt", m.hideaway.display());
@@ -336,6 +343,24 @@ fn machine(dir: &Path) -> Machine {
             "heavy-abc.scope",
             "h",
             json!({"UNIT_RESULT": "oom-kill"}),
+        ),
+        // An alias of a private workspace's unit.
+        line(
+            "c12",
+            now - 9 * HOUR,
+            FAILED,
+            "sync.service",
+            "s",
+            json!({"UNIT_RESULT": "exit-code", "MESSAGE": secret}),
+        ),
+        // A terminal pane's scope: no scope is a unit's failure.
+        line(
+            "c11",
+            now - 8 * HOUR,
+            FAILED,
+            "tmux-spawn-1234.scope",
+            "p",
+            json!({"UNIT_RESULT": "exit-code"}),
         ),
     ];
     m.write("user.journal", journal.join("\n") + "\n");
@@ -460,6 +485,12 @@ async fn events_are_read_from_their_sources_once_each_newest_first() {
             (
                 K::Failure,
                 S::SystemdJournal,
+                Some("sync.service"),
+                "sync failed"
+            ),
+            (
+                K::Failure,
+                S::SystemdJournal,
                 Some("desk@hideaway.service"),
                 "hideaway desk failed"
             ),
@@ -554,6 +585,7 @@ async fn events_are_read_from_their_sources_once_each_newest_first() {
     for id in [
         "journal:c7",
         "journal:c8",
+        "journal:c12",
         "setup:c2222222:user/desk@hideaway.service",
         "setup:c3333333:user/quiet.service",
     ] {
@@ -719,7 +751,7 @@ async fn events_are_filtered_by_kind_unit_time_and_limit() {
     assert_eq!(ids, ["journal:c5"]);
 
     let cut = list(&node, json!({"limit": 3})).await;
-    assert_eq!((cut.events.len(), cut.left_out), (3, 14));
+    assert_eq!((cut.events.len(), cut.left_out), (3, 15));
     let too_many = node
         .call("event_list", json!({"limit": 5001}))
         .await
