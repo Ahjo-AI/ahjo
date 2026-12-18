@@ -878,12 +878,7 @@ mod tests {
     #[test]
     fn events_are_found_by_words_and_kind_newest_first() {
         let nodes = nodes(vec![
-            event(
-                "a",
-                1,
-                MachineEventKind::Failure,
-                "backup failed: exit-code",
-            ),
+            event("a", 1, MachineEventKind::Failure, "backup failed"),
             event("b", 3, MachineEventKind::Restart, "web was restarted"),
             event(
                 "c",

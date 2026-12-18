@@ -423,10 +423,13 @@ fn event(scope: Scope, o: &Occurrence, rows: &[Process], is_private: bool) -> Ma
             ),
         ),
         false => {
-            let text = match (o.failed, o.restarted, o.result.as_deref()) {
-                (true, true, Some(result)) => format!("{name} failed ({result}) and was restarted"),
+            // The row names the result only where it says more than that
+            // the run failed; the detail tells how it ended.
+            let text = match (o.failed, o.restarted, telling(o.result.as_deref())) {
+                (true, true, Some(word)) => format!("{name} failed ({word}) and was restarted"),
+                (true, true, None) => format!("{name} failed and was restarted"),
                 (_, true, _) => format!("{name} {state}"),
-                (_, _, Some(result)) => format!("{name} failed: {result}"),
+                (_, _, Some(word)) => format!("{name} failed: {word}"),
                 _ => format!("{name} failed"),
             };
             let count = o
@@ -493,6 +496,21 @@ fn plain(o: &Occurrence) -> Option<String> {
         _ => return None,
     };
     Some(words.to_owned())
+}
+
+/// A result's word for the row, where it says more than that the run
+/// failed: `killed for memory`, `timed out`. None for a plain failure.
+pub(super) fn telling(result: Option<&str>) -> Option<&'static str> {
+    Some(match result? {
+        "signal" => "killed",
+        "core-dump" => "dumped core",
+        "oom-kill" => "killed for memory",
+        "timeout" => "timed out",
+        "watchdog" => "stopped by its watchdog",
+        "start-limit-hit" => "started too often",
+        "resources" => "could not start",
+        _ => return None,
+    })
 }
 
 /// Whether systemd's line only says what [`plain`] and the event say

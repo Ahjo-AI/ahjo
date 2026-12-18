@@ -218,7 +218,12 @@ fn heavy(
             let unit = &appeared.unit;
             let text = match for_memory {
                 true => format!("{} was stopped for memory", called("Heavy", &job.name)),
-                false => format!("{} failed: {result}", called("Heavy", &job.name)),
+                // The result only where it says more than a failure;
+                // the detail tells how it ended.
+                false => match super::journal::telling(end.result.as_deref()) {
+                    Some(word) => format!("{} failed: {word}", called("Heavy", &job.name)),
+                    None => format!("{} failed", called("Heavy", &job.name)),
+                },
             };
             let detail = match job.is_private {
                 true => format!(
@@ -341,7 +346,12 @@ fn gpu(
                 manager: None,
                 process: None,
                 owner: job.owner,
-                text: format!("{} failed: exit {exit}", called("GPU", &job.name)),
+                // A signal says more than a failure; an exit status is
+                // the detail's.
+                text: match exit > 128 {
+                    true => format!("{} failed: killed", called("GPU", &job.name)),
+                    false => format!("{} failed", called("GPU", &job.name)),
+                },
                 detail,
                 is_private: job.is_private,
             }
@@ -462,7 +472,7 @@ mod tests {
                 ),
                 (
                     "group:g-fail",
-                    "Heavy job korpi failed: exit-code",
+                    "Heavy job korpi failed",
                     Some("korpi"),
                     false
                 ),
@@ -497,11 +507,11 @@ mod tests {
             [
                 (
                     "claim:00000000000000000000000000000006",
-                    "GPU job ahjo failed: exit 3"
+                    "GPU job ahjo failed"
                 ),
                 (
                     "claim:00000000000000000000000000000008",
-                    "GPU job ahjo failed: exit 3"
+                    "GPU job ahjo failed"
                 ),
             ]
         );

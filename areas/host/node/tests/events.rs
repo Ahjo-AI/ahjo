@@ -498,19 +498,19 @@ async fn events_are_read_from_their_sources_once_each_newest_first() {
                 K::Failure,
                 S::SystemdJournal,
                 Some("backup.service"),
-                "backup failed: exit-code"
+                "backup failed"
             ),
             (
                 K::Failure,
                 S::SystemdJournal,
                 Some("web.service"),
-                "web failed: signal"
+                "web failed: killed"
             ),
             (
                 K::Restart,
                 S::SystemdJournal,
                 Some("web.service"),
-                "web failed (exit-code) and was restarted"
+                "web failed and was restarted"
             ),
             (
                 K::Boot,
@@ -839,7 +839,7 @@ async fn the_systems_journal_is_read_by_its_own_fields() {
         seen,
         [(
             "journal:s1",
-            "web failed: exit-code",
+            "web failed",
             Some(ahjo_host_contract::ProcessManager::System)
         )]
     );
