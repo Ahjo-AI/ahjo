@@ -178,7 +178,11 @@ pub struct GroupEnded {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GroupEnding {
     /// systemd's result: `success`, `oom-kill`, `exit-code`, `signal`, …;
-    /// `None` when the journal holds no line on it.
+    /// `None` when the journal holds no line on it. A scope that ends
+    /// cleanly having used little says nothing (systemd logs its
+    /// resources line below info, and a failure always above), so
+    /// readers take `None` with no kills as a clean end. A journal that
+    /// could not be read leaves the whole ending not measured.
     pub result: Option<String>,
     /// systemd stopped it because it was asked to (`systemctl stop`, a
     /// restart, an upgrade), rather than its work ending.

@@ -11,6 +11,25 @@
 //! with `UNIT_RESULT=oom-kill`. The kernel's `oom-kill:` line names
 //! `oom_memcg`, but the journal kept 2 of 16 since 2026-12-08, so it is
 //! read when present and never relied on.
+//!
+//! Why so many ends say nothing (read 2026-12-18, ahjo-kxbt): systemd 255
+//! logs a unit's resources line at info only when something in it is
+//! "mentionworthy" (a second of CPU, or its IO and IP limits), and at
+//! debug otherwise; the user manager runs at `LogLevel=info`, so the
+//! debug line is never sent. A scope logs no "Deactivated successfully"
+//! either. So a scope that ends cleanly having used little leaves only
+//! its start: of a week's 1994 heavy scopes, 397 left nothing at their
+//! end, and each of them that was sampled had used under a second of CPU
+//! (every one with a resources line had used a second or more). A
+//! failure is logged at warning or notice whatever it used ("Failed with
+//! result", systemd's OOM line, systemd-oomd's). So a journal read that
+//! holds no line on the end is recorded as such, an ending with no
+//! result, and readers take it as clean. Two things could still hide a
+//! failure: journald's rate limiting dropping the line (it suppressed
+//! nothing that week), and a failure line written later than the read's
+//! window (`ENDING_LATE_MS` after the end, read
+//! `ending_after` later; the lines seen carry the end's own time). A
+//! read that fails or times out is not an answer and stays not measured.
 
 use std::path::Path;
 use std::time::Duration;
@@ -26,7 +45,9 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The unit's end, from its lines between `from` and `until` (Unix
 /// milliseconds). `path` is the group's path below the cgroup root, to
-/// find the kernel's line for it.
+/// find the kernel's line for it. A journal that holds no line on the end
+/// gives an ending with no result: a clean end said nothing (see the
+/// module's doc).
 pub async fn ending(
     journalctl: &Path,
     unit: &str,
@@ -45,8 +66,7 @@ pub async fn ending(
         &[format!("USER_UNIT={unit}")],
     )
     .await?;
-    let mut ending = of_unit(&lines, unit, from * 1000)
-        .ok_or_else(|| "the journal holds no line on its end".to_owned())?;
+    let mut ending = of_unit(&lines, unit, from * 1000).unwrap_or_default();
     if ending.kernel_oom_kills > 0 {
         // The kernel's lines are in the system journal; not readable is
         // only a missing detail.
@@ -174,6 +194,47 @@ mod tests {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         entry
+    }
+
+    /// A journalctl that prints `out` and exits with `code`.
+    fn journalctl(label: &str, out: &str, code: i32) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = ahjo_testkit::fresh_dir(label);
+        let path = dir.join("journalctl");
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\ncat <<'EOF'\n{out}\nEOF\nexit {code}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// A scope that ended cleanly having used little leaves only its
+    /// start: read, that is an ending with no result, not an unread one.
+    /// A journal that cannot be read is no answer.
+    #[tokio::test]
+    async fn a_quiet_end_is_an_ending_with_no_result_and_a_failed_read_is_none() {
+        let started = line(
+            crate::host::units::journal::message::JOB_DONE,
+            1_500_000,
+            json!({"JOB_RESULT": "done"}),
+        );
+        let quiet = journalctl("journal-quiet", &started.to_string(), 0);
+        let ending = ending(&quiet, UNIT, "user.slice/heavy.scope", 1_000, 3_000)
+            .await
+            .expect("the journal was read");
+        assert_eq!(ending, GroupEnding::default());
+
+        let broken = journalctl("journal-broken", "", 1);
+        assert!(
+            ending_of(&broken).await.is_err(),
+            "a failed read stays not measured"
+        );
+    }
+
+    async fn ending_of(journalctl: &std::path::Path) -> Result<GroupEnding, String> {
+        ending(journalctl, UNIT, "user.slice/heavy.scope", 1_000, 3_000).await
     }
 
     #[test]

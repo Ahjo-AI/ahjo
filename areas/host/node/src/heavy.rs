@@ -467,6 +467,9 @@ impl Kept {
 /// How a job ended: stopped for memory where a process in it was killed
 /// for memory, failed where systemd read its end as a failure and it was
 /// not asked to stop, and otherwise done.
+/// An ending with no result is done too: the journal held no line on the
+/// end, which is how a clean end that used little reads (see
+/// `meter::journal`).
 fn end_of(end: &GroupEnding) -> HeavyEnd {
     let for_memory = end.kernel_oom_kills > 0
         || end.oomd_killed.is_some_and(|n| n > 0)
