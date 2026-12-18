@@ -5,7 +5,6 @@
 
 use crate::Issue;
 use crate::store::issue::RowKey;
-use crate::view::status_meta;
 use crate::words;
 use ahjo_app_kit::popup::{self, CardAct, OpensPopup, Popup, PopupId, Spot};
 use ahjo_app_kit::theme::{size, theme};
@@ -101,8 +100,8 @@ impl Issue {
             .child(
                 div()
                     .flex_none()
-                    .text_color(status_meta(&t, r).map(|(_, c)| c).unwrap_or(t.text2))
-                    .child(words::row_state(r).to_lowercase()),
+                    .text_color(self.state_meta(&t, row).map(|(_, c)| c).unwrap_or(t.text2))
+                    .child(self.state_word(row)),
             );
         let mut what = vec![id.clone()];
         if !r.kind.is_empty() {

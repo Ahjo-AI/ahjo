@@ -6,7 +6,9 @@ mod beside;
 mod chart;
 mod glance;
 mod layouts;
+mod live;
 mod natural;
+mod on_it;
 mod panel;
 mod report;
 pub mod store;
@@ -23,7 +25,7 @@ use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
 use ahjo_app_kit::widgets::select::Selectable;
 use ahjo_app_kit::{Host, Mounted, Page, mount};
 use ahjo_core::NodeId;
-use ahjo_issue_contract::{SNAPSHOT, Snapshot, WATCH};
+use ahjo_issue_contract::{SNAPSHOT, Snapshot, Stand, Standing, WATCH};
 use ahjo_terminals_contract::SessionList;
 use gpui::{App, AppContext, Context, Entity, FocusHandle, KeyDownEvent, WeakEntity, Window};
 use std::cell::RefCell;
@@ -32,7 +34,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use store::issue::outline::{self, Found, Line};
 use store::issue::timeline::{self, Clock, Dated, Day, Movement, Range, Timeline};
-use store::issue::{Board, RowKey, Status, prose};
+use store::issue::{Board, RowKey, prose};
 
 pub const NAME: &str = "issue";
 /// The chord that opens a report, by its label: what an app's global key
@@ -138,6 +140,15 @@ pub struct Issue {
     /// refreshes they had finished when it was pressed.
     refreshing: BTreeMap<String, u64>,
     board: Rc<Board>,
+    /// How each of the board's rows stands, over what is live on its node;
+    /// the nodes being asked that now, and the page's asking again while it
+    /// shows.
+    stands: Rc<Vec<Standing>>,
+    live: BTreeMap<String, live::NodeLive>,
+    reading_live: HashSet<String>,
+    following: Option<gpui::Task<()>>,
+    /// The standing a node answered with an item read alone.
+    answered: Option<(String, Standing)>,
     /// The project chosen last, by its folder or repository; kept.
     project: Option<String>,
     /// With no project chosen and none named by a session: the project
@@ -207,8 +218,8 @@ pub struct Issue {
     every: bool,
     /// The strip's chart is folded away to one line; kept.
     chart_folded: bool,
-    /// The strip's state facet: only work in this state.
-    state: Option<Status>,
+    /// The strip's state facet: only work that stands so.
+    state: Option<Stand>,
     /// What the time page lists of the range.
     moved: Moved,
     /// The chosen work over time, and what moved in the range.
@@ -217,7 +228,7 @@ pub struct Issue {
     /// Per project, and per state, how much of the work in view counts:
     /// open work, or with a range the work that moved in it.
     project_counts: Vec<usize>,
-    state_counts: [usize; 5],
+    state_counts: HashMap<Stand, usize>,
     /// The list's scroll for the strip and time pages.
     rows_scroll: gpui::UniformListScrollHandle,
     /// What the timeline was counted for: the project, every project, and
@@ -266,12 +277,16 @@ impl Page for Issue {
     ) {
         if state.is_none() {
             self.snapshots.remove(node.as_str());
+            self.live.remove(node.as_str());
             self.pending.remove(node.as_str());
             self.frame_errors.remove(node.as_str());
             self.refreshing.remove(node.as_str());
             self.gone.insert(node.as_str().into());
             self.rebuild(cx);
         }
+    }
+    fn shown(&mut self, shown: bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.follow_live(shown, cx);
     }
     fn answer(&mut self, ask: Ask, _: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         if let Ask::Report {
@@ -393,6 +408,11 @@ impl Issue {
             gone: Default::default(),
             refreshing: BTreeMap::new(),
             board: Rc::default(),
+            stands: Rc::default(),
+            live: BTreeMap::new(),
+            reading_live: HashSet::new(),
+            following: None,
+            answered: None,
             project: settings["project"].as_str().map(str::to_owned),
             settled: None,
             query: String::new(),
@@ -440,7 +460,7 @@ impl Issue {
             timeline: Rc::default(),
             movement: Movement::default(),
             project_counts: Vec::new(),
-            state_counts: [0; 5],
+            state_counts: HashMap::new(),
             rows_scroll: gpui::UniformListScrollHandle::new(),
             counted: (None, false, std::ptr::null()),
             moved_for: (std::ptr::null(), None),
@@ -510,6 +530,8 @@ impl Issue {
     fn set_board(&mut self, board: Board, cx: &mut Context<Self>) {
         self.dated = Rc::new(timeline::dated(&board, &self.clock));
         self.board = Rc::new(board);
+        self.restand();
+        self.read_live(cx);
         self.today = self.clock.day(ahjo_app_kit::hub::now_ms());
         if !self.text_hits.0.is_empty() {
             self.search_text(&self.text_hits.0.clone(), cx);
@@ -738,7 +760,7 @@ impl Issue {
     }
 
     fn tree_of(&self, p: usize) -> Vec<Entry> {
-        outline::tree(&self.board, p)
+        outline::tree(&self.board, &self.stands, p)
             .into_iter()
             .map(|Line { row, depth }| Entry::Item {
                 row,
@@ -837,17 +859,17 @@ impl Issue {
         };
         self.project_counts = vec![0; self.board.projects.len()];
         for (i, r) in self.board.rows.iter().enumerate() {
-            if self.state.is_none_or(|s| r.status == s) && counts(i) {
+            if self.state.is_none_or(|s| self.stands[i].stand == s) && counts(i) {
                 self.project_counts[r.project] += 1;
             }
         }
-        self.state_counts = [0; 5];
+        self.state_counts.clear();
         for &i in &rows {
             if self
                 .range
                 .is_none_or(|range| timeline::touched(&self.dated[i], range))
             {
-                self.state_counts[self.board.rows[i].status as usize] += 1;
+                *self.state_counts.entry(self.stands[i].stand).or_default() += 1;
             }
         }
     }
@@ -874,8 +896,7 @@ impl Issue {
             .scoped(project)
             .into_iter()
             .filter(|&i| {
-                let r = &self.board.rows[i];
-                self.state.is_none_or(|s| r.status == s)
+                self.state.is_none_or(|s| self.stands[i].stand == s)
                     && self
                         .range
                         .is_none_or(|range| timeline::touched(&self.dated[i], range))
@@ -966,7 +987,7 @@ impl Issue {
         cx.notify();
     }
 
-    pub fn show_state(&mut self, state: Option<Status>, cx: &mut Context<Self>) {
+    pub fn show_state(&mut self, state: Option<Stand>, cx: &mut Context<Self>) {
         self.state = state;
         self.relist(cx);
         cx.notify();

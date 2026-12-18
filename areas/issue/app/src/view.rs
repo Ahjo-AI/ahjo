@@ -4,7 +4,7 @@
 //! same item view stands beside a terminal and in the panel.
 
 use crate::store::issue::timeline::{Range, range_label};
-use crate::store::issue::{Row, RowKey, Status, Tracker, prose, when};
+use crate::store::issue::{RowKey, Status, Tracker, prose, when};
 use crate::text::Text;
 use crate::tokens::*;
 use crate::words;
@@ -18,6 +18,7 @@ use ahjo_app_kit::widgets::markdown;
 use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::widgets::pick::{Pick, Rows};
 use ahjo_app_kit::widgets::select;
+use ahjo_issue_contract::Stand;
 use gpui::{
     AnyElement, Context, Div, Focusable, FontWeight, Hsla, MouseButton, SharedString, Stateful,
     Window, div, prelude::*, px,
@@ -33,15 +34,31 @@ pub(crate) enum Place {
     Panel,
 }
 
-/// A status as the user needs to see it: under way, blocked, on hold
-/// and done are said, to do is not.
-pub(crate) fn status_meta(t: &Theme, r: &Row) -> Option<(String, Hsla)> {
-    let word = words::row_state(r).to_lowercase();
-    match r.status {
-        Status::InProgress => Some((word, t.running)),
-        Status::Blocked => Some((word, t.text2)),
-        Status::Deferred | Status::Closed => Some((word, t.dim)),
-        Status::Open => None,
+impl Issue {
+    /// A row's state in a word ([`words::row_state`]).
+    pub(crate) fn state_word(&self, row: usize) -> &'static str {
+        words::row_state(&self.board.rows[row], &self.stands[row])
+    }
+
+    /// A state as the user needs to see it, in its colour: not started is
+    /// not said.
+    pub(crate) fn state_meta(&self, t: &Theme, row: usize) -> Option<(&'static str, Hsla)> {
+        let standing = &self.stands[row];
+        let ink = match standing.stand {
+            Stand::NotStarted => return None,
+            _ if standing.is_on_user() => t.needs,
+            Stand::Look => t.text,
+            Stand::Moving => t.running,
+            Stand::Waits | Stand::ThroughChildren => t.text2,
+            Stand::PutOff | Stand::Done | Stand::NotKnown => t.dim,
+        };
+        Some((self.state_word(row), ink))
+    }
+
+    /// A row's state as a mark ([`mark`]).
+    fn glyph(&self, t: &Theme, row: usize) -> Div {
+        let standing = &self.stands[row];
+        mark(t, standing.stand, standing.is_on_user())
     }
 }
 
@@ -424,10 +441,14 @@ impl Issue {
         let key = RowKey::of(r);
         let selector = format!("issue-row-{}", r.id);
         let project = away.then(|| self.board.projects[r.project].label.clone());
-        let quiet = matches!(
-            r.status,
-            Status::Closed | Status::Deferred | Status::Blocked
-        );
+        let standing = &self.stands[row];
+        let on_user = standing.is_on_user();
+        let quiet =
+            !on_user && matches!(standing.stand, Stand::Waits | Stand::PutOff | Stand::Done);
+        // The marks say the rest; these are what the user may act on.
+        let said = (on_user || matches!(standing.stand, Stand::Look | Stand::NotKnown))
+            .then(|| self.state_meta(t, row))
+            .flatten();
         let progress = self.progress(row);
         let group = r.kind == "epic" || progress.is_some();
         let kind = words::kind_in_list(&r.kind).then(|| words::kind(&r.kind));
@@ -445,13 +466,14 @@ impl Issue {
             .debug_selector(move || selector)
             .h(px(size::ROW))
             .children((depth > 0).then(|| guides(t, depth)))
-            .child(glyph(t, r))
+            .child(self.glyph(t, row))
             .child(
                 pane::cell(r.title.clone())
                     .when(group, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .when(quiet && !chosen, |d| d.text_color(t.dim))
                     .when(!quiet && !chosen, |d| d.text_color(t.text)),
             )
+            .children(said.map(|(word, ink)| pane::meta(t, word, Some(ink))))
             .children(progress.map(|(done, all)| meter(t, done, all, true)))
             .children(project.map(|p| {
                 pane::meta(t, p, None)
@@ -525,12 +547,20 @@ impl Issue {
     /// group how far its items have come.
     fn what_it_is(&self, t: &Theme, row: usize) -> Div {
         let r = &self.board.rows[row];
-        let ink = match r.status {
-            Status::InProgress => t.running,
-            Status::Closed => t.done,
-            Status::Deferred => t.dim,
-            Status::Open | Status::Blocked => t.text2,
+        let standing = &self.stands[row];
+        let ink = match standing.stand {
+            Stand::Done => t.done,
+            _ => self.state_meta(t, row).map_or(t.text2, |(_, ink)| ink),
         };
+        let mut state = words::capital(self.state_word(row));
+        // Until when, and what could not be read, are said nowhere else.
+        if !standing.why.is_empty() {
+            match standing.stand {
+                Stand::PutOff => state = format!("{state} {}", standing.why),
+                Stand::NotKnown => state = format!("{state}: {}", standing.why),
+                _ => {}
+            }
+        }
         let (kind, kind_means) = words::kind(&r.kind);
         let dot = || div().text_color(t.dim).child("·");
         let mut line = div()
@@ -539,13 +569,13 @@ impl Issue {
             .flex_wrap()
             .items_center()
             .gap(px(size::HEAD_GAP))
-            .child(glyph(t, r))
+            .child(self.glyph(t, row))
             .child(
                 div()
                     .id("issue-what-state")
                     .text_color(ink)
-                    .child(words::row_state(r))
-                    .tooltip(kit::tip(words::state_means(r.status))),
+                    .child(state)
+                    .tooltip(kit::tip(words::stand_means(standing.stand))),
             )
             .child(dot())
             .child(
@@ -746,11 +776,21 @@ impl Issue {
         if let Some(u) = r.updated {
             facts.push(format!("updated {} ago", when::age(u, now_ms())));
         }
-        if !r.assignees.is_empty() {
+        // Who leads open work and which asks it waits on stand below.
+        let on_it = self.on_it(t, row, place, cx);
+        let below = p.tracker == Tracker::Beads && r.status != Status::Closed;
+        if !r.assignees.is_empty() && !below {
             facts.push(format!("for {}", r.assignees.join(", ")));
         }
-        if !r.labels.is_empty() {
-            facts.push(r.labels.join(" "));
+        let asks = r.labels.iter().any(|l| l.starts_with("ask-"));
+        let labels: Vec<&str> = r
+            .labels
+            .iter()
+            .map(String::as_str)
+            .filter(|l| !(below && (l.starts_with("ask-") || (asks && *l == "needs-wisqi"))))
+            .collect();
+        if !labels.is_empty() {
+            facts.push(labels.join(" "));
         }
         let mut body = div().flex().flex_col().gap(px(size::SECTION_GAP)).child(
             div()
@@ -776,6 +816,7 @@ impl Issue {
                         ),
                 ),
         );
+        body = body.children(on_it);
         if let Some(pf) = &r.pull {
             let mut line = div()
                 .flex()
@@ -943,7 +984,7 @@ impl Issue {
                 Some(i) => {
                     let r = &self.board.rows[i];
                     let selector = format!("issue-family-{label}-{}", r.id);
-                    let status = status_meta(t, r);
+                    let status = self.state_meta(t, i);
                     // In the page's narrower second column a title takes
                     // a second line rather than losing its end.
                     let title = if place == Place::Page {
@@ -958,7 +999,7 @@ impl Issue {
                         pane::cell(r.title.clone())
                     };
                     row.debug_selector(move || selector)
-                        .child(glyph(t, r))
+                        .child(self.glyph(t, i))
                         .child(title.when(r.status == Status::Closed, |d| d.text_color(t.dim)))
                         .children(status.map(|(s, c)| pane::meta(t, s, Some(c))))
                         .child(pane::meta(t, r.written_id(&self.board), None))
@@ -1023,6 +1064,7 @@ impl Issue {
 }
 
 const PART_OF: &str = "Part of";
+const BLOCKED_BY: &str = "Blocked by";
 /// The key of a group's items in selectors; the section says it in words.
 const CHILDREN: &str = "Children";
 
@@ -1043,17 +1085,21 @@ impl Issue {
         let blocking: &[String] = if r.pull.is_some() { &[] } else { &fam.blocking };
         let groups: [(&'static str, &[String]); 3] = [
             (PART_OF, fam.parent.as_slice()),
-            ("Blocked by", &fam.blockers),
+            (BLOCKED_BY, &fam.blockers),
             ("Blocking", blocking),
         ];
         let closed =
             |i: Option<usize>| i.is_some_and(|i| self.board.rows[i].status == Status::Closed);
+        // What open work still waits on stands above its text.
+        let above =
+            r.status != Status::Closed && self.board.projects[r.project].tracker == Tracker::Beads;
         let mut cards: Vec<AnyElement> = Vec::new();
         for (label, refs) in groups {
             let mut found: Vec<(usize, &String, Option<usize>)> = refs
                 .iter()
                 .enumerate()
                 .map(|(k, reference)| (k, reference, self.board.find(reference)))
+                .filter(|(_, _, f)| !above || label != BLOCKED_BY || closed(*f))
                 .collect();
             found.sort_by_key(|(k, _, f)| (closed(*f), *k));
             let finished = found.iter().filter(|(_, _, f)| closed(*f)).count();
@@ -1122,7 +1168,9 @@ impl Issue {
         let r = &self.board.rows[i];
         let selector = format!("issue-family-{label}-{}", r.id);
         let done = r.status == Status::Closed;
-        let state = status_meta(t, r).map(|(s, c)| div().text_color(c).child(s));
+        let state = self
+            .state_meta(t, i)
+            .map(|(s, c)| div().text_color(c).child(s));
         let age = r.updated.map(|u| when::short_age(u, now_ms()));
         frame
             .debug_selector(move || selector)
@@ -1133,7 +1181,7 @@ impl Issue {
                     .gap(px(SPACE_XS))
                     .child(card_label(t, label))
                     .child(div().flex_1())
-                    .child(glyph(t, r).w_auto()),
+                    .child(self.glyph(t, i).w_auto()),
             )
             .child(
                 div()
@@ -1195,21 +1243,22 @@ fn card_label(t: &Theme, label: &'static str) -> Div {
         .child(label)
 }
 
-/// A row's state as a mark ([`mark`]).
-pub(crate) fn glyph(t: &Theme, r: &Row) -> Div {
-    mark(t, r.status)
-}
-
-/// A state as a mark: to do a ring, under way half full in the running
-/// colour, blocked full, on hold a dash, done a tick in the done colour.
+/// How work stands as a mark: what needs a look a ring with its point,
+/// moving half full in the running colour, waiting full and in the needs
+/// colour when on the user, carried by its children a broken ring, not
+/// started a ring, put off a dash, done a tick, not known a question mark.
 /// The facets show each beside its word, as the list's key.
-pub(crate) fn mark(t: &Theme, s: Status) -> Div {
-    let (mark, ink) = match s {
-        Status::Open => ("○", t.dim),
-        Status::InProgress => ("◐", t.running),
-        Status::Blocked => ("●", t.text2),
-        Status::Deferred => ("–", t.dim),
-        Status::Closed => ("✓", t.done),
+pub(crate) fn mark(t: &Theme, stand: Stand, on_user: bool) -> Div {
+    let (mark, ink) = match stand {
+        Stand::Look => ("◎", t.text),
+        Stand::Moving => ("◐", t.running),
+        Stand::Waits if on_user => ("●", t.needs),
+        Stand::Waits => ("●", t.text2),
+        Stand::ThroughChildren => ("◌", t.text2),
+        Stand::NotStarted => ("○", t.dim),
+        Stand::PutOff => ("–", t.dim),
+        Stand::Done => ("✓", t.done),
+        Stand::NotKnown => ("?", t.dim),
     };
     div()
         .flex_none()

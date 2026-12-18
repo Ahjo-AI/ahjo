@@ -92,6 +92,11 @@ impl Standing {
         }
     }
 
+    /// Whether it waits on the user: an open ask or a run's gate.
+    pub fn is_on_user(&self) -> bool {
+        self.stand == Stand::Waits && self.why.split(", ").any(|on| on.starts_with("on you: "))
+    }
+
     /// The few words a person reads for it, without its why.
     pub fn words(&self) -> &'static str {
         match (self.stand, self.reason) {

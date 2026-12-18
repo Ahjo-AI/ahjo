@@ -4,7 +4,7 @@
 use crate::Issue;
 use crate::store::issue::outline::{self, Line};
 use crate::tokens::*;
-use crate::view::{Place, status_meta};
+use crate::view::Place;
 use ahjo_app_kit::popup::{self, OpensPopupOnClick};
 use ahjo_app_kit::theme::{FAMILY, Theme, size, theme};
 use ahjo_app_kit::widgets::field::{self, FieldEvent};
@@ -78,6 +78,7 @@ impl Issue {
             .panel
             .get_or_insert_with(|| cx.new(|cx| Panel::new(work, cx)))
             .clone();
+        self.read_live(cx);
         self.panel_item = None;
         self.panel_picking = false;
         self.panel_project = None;
@@ -207,7 +208,7 @@ impl Issue {
                         .collect()
                 } else {
                     project
-                        .map(|p| outline::tree(&self.board, p))
+                        .map(|p| outline::tree(&self.board, &self.stands, p))
                         .unwrap_or_default()
                 };
                 let mut rows = div().flex().flex_col().py(px(size::ROW_INSET));
@@ -232,7 +233,10 @@ impl Issue {
                             .pl(px(size::ROW_PAD - size::ROW_INSET
                                 + line.depth.min(MAX_DEPTH) as f32 * INDENT))
                             .child(pane::cell(r.title.clone()))
-                            .children(status_meta(&t, r).map(|(s, c)| pane::meta(&t, s, Some(c))))
+                            .children(
+                                self.state_meta(&t, line.row)
+                                    .map(|(s, c)| pane::meta(&t, s, Some(c))),
+                            )
                             // A row opens its details beside it; Open
                             // there reads the item in the panel.
                             .on_popup_click(popup::to_page(

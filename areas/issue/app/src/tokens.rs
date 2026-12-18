@@ -26,6 +26,8 @@ pub const KIND_W: f32 = 56.;
 pub const PRIORITY_W: f32 = 44.;
 /// The line down a group's indent, under its mark.
 pub const GUIDE_W: f32 = 1.;
+/// The labels of what stands on an item (Waits on, Lead, Sessions, Runs).
+pub const ON_IT_W: f32 = 64.;
 /// A group's progress bar: its length and thickness.
 pub const METER_W: f32 = 36.;
 pub const METER_H: f32 = 4.;

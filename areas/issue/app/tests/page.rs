@@ -73,7 +73,7 @@ fn start() -> Option<Served<Fixture>> {
         std::fs::write(dir.join("fixture.json"), r#"[
           {"id":"fixture-1","title":"Read the fixture","description":"Its words travel apart from the snapshot.","status":"open","created_at":"2026-11-01T00:00:00Z","updated_at":"2026-11-01T00:00:00Z","parent":"fixture-0","dependencies":[{"type":"blocks","depends_on_id":"fixture-3"}]},
           {"id":"fixture-0","title":"Parent title","status":"open","created_at":"2026-11-01T00:00:00Z","updated_at":"2026-11-01T00:00:00Z"},
-          {"id":"fixture-2","title":"Child title","status":"open","created_at":"2026-11-01T00:00:00Z","updated_at":"2026-11-01T00:00:00Z","parent":"fixture-1"},
+          {"id":"fixture-2","title":"Child title","status":"in_progress","assignee":"alpha · claude-code · medium","created_at":"2026-11-01T00:00:00Z","updated_at":"2026-11-01T00:00:00Z","parent":"fixture-1"},
           {"id":"fixture-3","title":"Blocker title","status":"closed","created_at":"2026-11-01T00:00:00Z","updated_at":"2026-11-01T00:00:00Z"}
         ]"#).unwrap();
         BD.set(script.to_string_lossy().into_owned()).unwrap();
@@ -251,6 +251,25 @@ fn work_column_and_terminal_links_open_cards_and_send(cx: &mut TestAppContext) {
     // and a search finds the item by words only its text holds.
     until(cx, "the item's text", |cx| {
         cx.debug_bounds("issue-text").is_some()
+    });
+    // An item's lead opens over the page.
+    cx.update(|_, cx| toy_host.ask(reveal("fixture-2", false), cx))
+        .unwrap();
+    until(cx, "the item's lead", |cx| {
+        cx.debug_bounds("issue-on-it-session-alpha").is_some()
+    });
+    until(cx, "the lead read as live", |cx| {
+        click(cx, "issue-on-it-session-alpha");
+        cx.debug_bounds("peek").is_some()
+    });
+    assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("issue"));
+    cx.simulate_keystrokes("shift-escape");
+    until(cx, "Peek closed", |cx| cx.debug_bounds("peek").is_none());
+    cx.update(|_, cx| toy_host.ask(reveal("fixture-1", false), cx))
+        .unwrap();
+    until(cx, "the first item again", |cx| {
+        cx.debug_bounds("issue-card-title-Read the fixture")
+            .is_some()
     });
     cx.simulate_keystrokes("/");
     cx.simulate_input("travel apart");

@@ -356,7 +356,10 @@ fn names_a_shared_prefix_by_its_folder_so_two_homes_never_read_alike() {
 }
 
 fn lines(b: &Board, project: usize) -> Vec<(String, usize)> {
-    outline::tree(b, project)
+    // As they stand by their own status, with nobody on them.
+    let now = jiff::Timestamp::UNIX_EPOCH;
+    let stands = crate::live::stands(b, &[], &Default::default(), &Default::default(), now);
+    outline::tree(b, &stands, project)
         .into_iter()
         .map(|Line { row, depth }| (b.rows[row].id.clone(), depth))
         .collect()

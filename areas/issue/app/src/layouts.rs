@@ -6,7 +6,6 @@
 //! range opened and finished, and what sat idle.
 
 use crate::chart::{self, Picture, Shape};
-use crate::store::issue::Status;
 use crate::store::issue::timeline::{day_label, range_label};
 use crate::tokens::{self, *};
 use crate::view::on_days;
@@ -14,6 +13,7 @@ use crate::words;
 use crate::{Issue, Moved};
 use ahjo_app_kit::theme::{Theme, size};
 use ahjo_app_kit::widgets::{kit, pane};
+use ahjo_issue_contract::Stand;
 use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, div, prelude::*, px};
 
 impl Issue {
@@ -399,25 +399,23 @@ impl Issue {
         // otherwise push out of sight.
         let mut rows: Vec<AnyElement> = vec![pane::label(t, "State").into_any_element()];
         // Each with its mark, so the facets are the list's key.
-        for state in [
-            Status::Open,
-            Status::InProgress,
-            Status::Blocked,
-            Status::Deferred,
-            Status::Closed,
-        ] {
+        for state in words::STANDS {
             let chosen = self.state == Some(state);
-            let n = self.state_counts[state as usize];
-            let selector = format!("issue-state-{}", state.label());
+            let n = self.state_counts.get(&state).copied().unwrap_or(0);
+            // These two are the exception: said only where there are any.
+            if matches!(state, Stand::ThroughChildren | Stand::NotKnown) && n == 0 && !chosen {
+                continue;
+            }
+            let selector = format!("issue-state-{}", words::stand(state));
             let s = selector.clone();
             rows.push(
                 pane::row(t, SharedString::from(selector), chosen)
                     .debug_selector(move || s)
                     .when(n == 0 && !chosen, |d| d.text_color(t.dim))
-                    .child(crate::view::mark(t, state))
-                    .child(pane::cell(words::state(state)))
+                    .child(crate::view::mark(t, state, false))
+                    .child(pane::cell(words::stand(state)))
                     .child(pane::meta(t, n.to_string(), None))
-                    .tooltip(kit::tip(words::state_means(state)))
+                    .tooltip(kit::tip(words::stand_means(state)))
                     .on_click(
                         cx.listener(move |w, _, _, cx| {
                             w.show_state((!chosen).then_some(state), cx)

@@ -13,6 +13,7 @@ ahjo-app-kit = { path = "../../../kit/app-kit" }
 ahjo-core = { path = "../../../kit/core" }
 ahjo-files-contract = { path = "../../files/contract" }
 ahjo-issue-contract = { path = "../contract" }
+ahjo-relays-contract = { path = "../../relays/contract" }
 ahjo-terminals-contract = { path = "../../terminals/contract" }
 gpui = { package = "gpui-pre", version = "=0.3.12" }
 serde_json = "1"

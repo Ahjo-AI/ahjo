@@ -109,9 +109,13 @@ impl Issue {
         // The page's board holds the item: it shows now, family and all.
         if let Some(row) = self.find_on(&id, Some(node.as_str())) {
             let (board, snapshots) = (self.board.clone(), self.snapshots.clone());
+            let (stands, live) = (self.stands.clone(), self.live.clone());
             card_work.update(cx, |w, cx| {
                 w.board = board;
                 w.snapshots = snapshots;
+                w.stands = stands;
+                w.live = live;
+                w.read_live(cx);
                 w.select(row, cx);
             });
             let card = cx.new(|cx| {
@@ -151,14 +155,14 @@ impl Issue {
         cx.spawn(async move |_, cx| {
             let result = task
                 .await
-                .map(|answer| answer.shown)
-                .map(|shown| (shown.item, shown.line, shown.family))
+                .map(|answer| (answer.shown, answer.standing))
+                .map(|(shown, standing)| (shown.item, shown.line, shown.family, standing))
                 .map_err(|error| (error.message, error.code == "not_found"));
             card.update(cx, |card, cx| {
                 card.loading = false;
                 match result {
                     Err(error) => card.error = Some(error),
-                    Ok((item, line, family)) => {
+                    Ok((item, line, family, standing)) => {
                         let unread: Vec<ProjectView> = family_stores(family)
                             .into_iter()
                             .filter(|f| {
@@ -184,7 +188,11 @@ impl Issue {
                                     ],
                                 }),
                             );
-                            w.card_line = Some((w.board.rows[0].reference.clone(), line));
+                            let reference = w.board.rows[0].reference.clone();
+                            w.answered = standing.map(|s| (reference.clone(), s));
+                            w.card_line = Some((reference, line));
+                            w.restand();
+                            w.read_live(cx);
                             w.select(0, cx);
                         });
                     }

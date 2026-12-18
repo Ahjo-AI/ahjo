@@ -2,36 +2,59 @@
 //! priority are, said so that someone who has never used Beads or GitHub
 //! issues knows at first sight what an item is and how much it matters.
 
-use crate::store::issue::{Row, Status};
+use crate::store::issue::Row;
+use ahjo_issue_contract::{Stand, Standing};
 
-/// A state in a word, as the facets and the item say it.
-pub(crate) fn state(s: Status) -> &'static str {
+/// How work can stand, in the order the facets list it.
+pub(crate) const STANDS: [Stand; 8] = [
+    Stand::Look,
+    Stand::Moving,
+    Stand::Waits,
+    Stand::ThroughChildren,
+    Stand::NotStarted,
+    Stand::PutOff,
+    Stand::Done,
+    Stand::NotKnown,
+];
+
+/// How work stands in a word, as the facets say it; the item says the
+/// standing's own.
+pub(crate) fn stand(s: Stand) -> &'static str {
     match s {
-        Status::Open => "To do",
-        Status::InProgress => "In progress",
-        Status::Blocked => "Blocked",
-        Status::Deferred => "On hold",
-        Status::Closed => "Done",
+        Stand::Look => "Needs a look",
+        Stand::Moving => "Moving",
+        Stand::Waits => "Waits",
+        Stand::ThroughChildren => "In its children",
+        Stand::NotStarted => "Not started",
+        Stand::PutOff => "Put off",
+        Stand::Done => "Done",
+        Stand::NotKnown => "Not known",
     }
 }
 
-/// What a state means, for its tooltip.
-pub(crate) fn state_means(s: Status) -> &'static str {
+/// What standing so means, for its tooltip.
+pub(crate) fn stand_means(s: Stand) -> &'static str {
     match s {
-        Status::Open => "Ready for someone to pick up",
-        Status::InProgress => "Someone is working on it now",
-        Status::Blocked => "Waits on other work before it can move",
-        Status::Deferred => "Put off on purpose, for later",
-        Status::Closed => "Finished, or closed without doing",
+        Stand::Look => "Nothing moves it, and it names nothing it waits on",
+        Stand::Moving => "A session or a run works on it, or its lead did in the last 2 hours",
+        Stand::Waits => "On you, on other issues or until a date",
+        Stand::ThroughChildren => "Nobody is on it itself; its open children carry it",
+        Stand::NotStarted => "Ready for someone to pick up",
+        Stand::PutOff => "Put off on purpose, for later",
+        Stand::Done => "Finished, or closed without doing",
+        Stand::NotKnown => "The sessions or runs on it could not be read",
     }
 }
 
-/// A row's own state: the tracker's word where it says more than
-/// done (GitHub's merged).
-pub(crate) fn row_state(r: &Row) -> String {
-    match (r.status, r.raw_status.as_str()) {
-        (Status::Closed, "merged") => "Merged".into(),
-        (s, _) => state(s).into(),
+/// A row's own state: how it stands, why it needs a look, or the tracker's
+/// word where it says more than done (GitHub's merged).
+pub(crate) fn row_state(r: &Row, standing: &Standing) -> &'static str {
+    if standing.is_on_user() {
+        "waits on you"
+    } else if r.raw_status == "merged" {
+        "merged"
+    } else {
+        standing.words()
     }
 }
 
@@ -102,8 +125,8 @@ mod tests {
 
     #[test]
     fn the_trackers_words_read_as_plain_words() {
-        assert_eq!(state(Status::Deferred), "On hold");
-        assert_eq!(state(Status::Open), "To do");
+        assert_eq!(stand(Stand::PutOff), "Put off");
+        assert_eq!(stand(Stand::NotStarted), "Not started");
         assert_eq!(kind("epic").0, "epic");
         assert!(kind("epic").1.unwrap().contains("items under it"));
         assert_eq!(kind("pull").0, "pull request");

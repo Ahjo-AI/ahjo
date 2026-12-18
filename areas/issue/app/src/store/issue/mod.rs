@@ -113,6 +113,8 @@ pub struct Row {
     pub created: Option<u64>,
     pub updated: Option<u64>,
     pub closed: Option<u64>,
+    /// A Bead's own date to wait for, as its store writes it.
+    pub until: Option<String>,
     pub body: String,
     pub family: Family,
     /// An issue's pull requests, by number.
@@ -265,6 +267,7 @@ impl Board {
                             created: when::parse(&i.created),
                             updated: when::parse(&i.updated),
                             closed: i.closed.as_deref().and_then(when::parse),
+                            until: i.until,
                             body: i.body,
                             family: i.family,
                             pulls: vec![],
@@ -324,6 +327,7 @@ impl Board {
                             created: when::parse(&i.created),
                             updated: when::parse(&i.updated),
                             closed: None,
+                            until: None,
                             body: i.body,
                             family: Family {
                                 pulls: i.pulls.iter().map(|p| reference(*p)).collect(),
@@ -364,6 +368,7 @@ impl Board {
                             created: when::parse(&p.created),
                             updated: when::parse(&p.updated),
                             closed: None,
+                            until: None,
                             body: p.body,
                             family: Family {
                                 blocking: p.closes.iter().map(|c| reference(*c)).collect(),

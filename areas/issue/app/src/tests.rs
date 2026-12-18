@@ -584,7 +584,7 @@ fn a_drag_on_the_strip_lists_what_moved_and_a_click_on_the_day_lets_it_go(cx: &m
     // A state chosen narrows the list and what each project counts.
     cx.update(|_, cx| {
         work.update(cx, |w, cx| {
-            w.show_state(Some(crate::store::issue::Status::Closed), cx)
+            w.show_state(Some(ahjo_issue_contract::Stand::Done), cx)
         })
     });
     assert_eq!(ids(&work, cx), ["ctx-xvl"]);
@@ -718,4 +718,107 @@ fn an_items_acts_follow_it_when_the_board_changes(cx: &mut TestAppContext) {
             w.start_session_on(&key, cx);
         })
     });
+}
+
+/// The list says how each piece of work stands over what is live on its
+/// node, what needs a look first, and the item names who and what is on it.
+#[gpui::test]
+fn the_list_and_the_item_say_how_work_stands(cx: &mut TestAppContext) {
+    let (work, cx) = page(cx);
+    let by = |id: &str, status: &str, who: &str| {
+        b(id).status(status).with(|i| {
+            if !who.is_empty() {
+                i.assignees = vec![format!("{who} · claude-code · medium")];
+            }
+        })
+    };
+    let items = vec![
+        by("w-1", "open", ""),
+        by("w-2", "in_progress", "gone"),
+        by("w-3", "blocked", "").with(|i| i.labels = vec!["ask-KQ9".into()]),
+        by("w-4", "in_progress", "lead"),
+        by("w-5", "open", "").blocked_by(&["w-1"]),
+    ];
+    let live = crate::live::NodeLive {
+        live: ahjo_issue_contract::Live {
+            sessions: Some(vec![ahjo_issue_contract::Worker {
+                name: "lead".into(),
+                working: true,
+                ..Default::default()
+            }]),
+            runs: Some(Vec::new()),
+        },
+        read_at: ahjo_app_kit::hub::now_ms(),
+        ..Default::default()
+    };
+    cx.update(|_, cx| {
+        work.update(cx, |w, cx| {
+            w.project = Some("/srv/w".into());
+            w.live.insert("node".into(), live);
+            w.snapshots.insert(
+                "node".into(),
+                Arc::new(Snapshot {
+                    refreshed: 0,
+                    projects: vec![store("/srv/w", items)],
+                }),
+            );
+            w.rebuild(cx);
+        })
+    });
+    let said = |work: &Entity<Issue>, cx: &mut VisualTestContext| -> Vec<(String, &'static str)> {
+        work.read_with(cx, |w, _| {
+            let word = |e: &Entry| match e {
+                Entry::Item { row, .. } => (w.board.rows[*row].id.clone(), w.state_word(*row)),
+                _ => unreachable!("only items"),
+            };
+            w.entries.iter().map(word).collect()
+        })
+    };
+    let expected = |rows: [(&str, &'static str); 5]| rows.map(|(id, s)| (id.to_string(), s));
+    assert_eq!(
+        said(&work, cx),
+        expected([
+            ("w-2", "nobody on it"),
+            ("w-3", "waits on you"),
+            ("w-4", "moving"),
+            ("w-1", "not started"),
+            ("w-5", "waits"),
+        ])
+    );
+
+    for (id, named, startable) in [
+        ("w-2", "issue-on-it-session-gone", true),
+        ("w-3", "issue-on-it-ask-KQ9", false),
+        ("w-4", "issue-on-it-session-lead", false),
+        ("w-5", "issue-on-it-w-1", false),
+    ] {
+        select(&work, cx, id);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(named).is_some(), "{id} names {named}");
+        assert_eq!(cx.debug_bounds("issue-start").is_some(), startable, "{id}");
+    }
+    ahjo_testkit::app::click(cx, "issue-on-it-w-1");
+    cx.run_until_parked();
+    assert_eq!(shown(&work, cx).as_deref(), Some("w-1"));
+
+    // Sessions that cannot be read say so, and offer no second lead.
+    cx.update(|_, cx| {
+        work.update(cx, |w, cx| {
+            w.live.clear();
+            w.rebuild(cx);
+        })
+    });
+    assert_eq!(
+        said(&work, cx),
+        expected([
+            ("w-3", "waits on you"),
+            ("w-2", "not known"),
+            ("w-4", "not known"),
+            ("w-1", "not started"),
+            ("w-5", "waits"),
+        ])
+    );
+    select(&work, cx, "w-2");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("issue-start").is_none());
 }

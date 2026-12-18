@@ -3,6 +3,7 @@
 //! it, the project's own first and the whole store after it.
 
 use super::{Board, Status};
+use ahjo_issue_contract::{Stand, Standing};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
@@ -22,7 +23,7 @@ pub fn open(board: &Board, row: usize) -> bool {
     )
 }
 
-/// Under way first, then ready, then blocked.
+/// Under way first, then ready, then blocked: how a search orders.
 fn rank(s: Status) -> u8 {
     match s {
         Status::InProgress => 0,
@@ -33,23 +34,44 @@ fn rank(s: Status) -> u8 {
     }
 }
 
-/// `project`'s open work as a tree. A root is open work whose parent is
-/// not open work of this project; under it its open children from any
-/// store. Siblings go
-/// under way first, then ready, then blocked; roots then by priority and
-/// the latest update, children by their ids, as they were planned.
-pub fn tree(board: &Board, project: usize) -> Vec<Line> {
+/// What needs a look first, then what waits on the user, what moves, what
+/// is ready, and what waits or is put off.
+fn press(s: &Standing) -> u8 {
+    match s.stand {
+        Stand::Look => 0,
+        Stand::Waits if s.is_on_user() => 1,
+        Stand::Moving | Stand::NotKnown => 2,
+        Stand::ThroughChildren | Stand::NotStarted => 3,
+        Stand::Waits => 4,
+        Stand::PutOff => 5,
+        Stand::Done => 6,
+    }
+}
+
+/// Whether the tree lists `i`: open work, and work put off whose day has
+/// come.
+fn listed(board: &Board, stands: &[Standing], i: usize) -> bool {
+    open(board, i) || stands[i].stand == Stand::Look
+}
+
+/// `project`'s open work as a tree, with work put off whose day has come. A
+/// root is listed work whose parent is not listed work of this project;
+/// under it its listed children from any store. Siblings go by how they
+/// stand ([`press`]); roots then by priority and the latest update, children
+/// by their ids, as they were planned. `stands` is each row's standing.
+pub fn tree(board: &Board, stands: &[Standing], project: usize) -> Vec<Line> {
     let children = |i: usize| -> Vec<usize> {
         board.links.children[i]
             .iter()
             .copied()
-            .filter(|&c| open(board, c))
+            .filter(|&c| listed(board, stands, c))
             .collect()
     };
     // A subtree ranks as its most pressing open row.
     let mut best: Vec<Option<u8>> = vec![None; board.rows.len()];
     fn best_of(
         board: &Board,
+        stands: &[Standing],
         i: usize,
         best: &mut Vec<Option<u8>>,
         seen: &mut HashSet<usize>,
@@ -57,11 +79,11 @@ pub fn tree(board: &Board, project: usize) -> Vec<Line> {
         if let Some(b) = best[i] {
             return b;
         }
-        let mut b = rank(board.rows[i].status);
+        let mut b = press(&stands[i]);
         if seen.insert(i) {
             for &c in &board.links.children[i] {
-                if open(board, c) {
-                    b = b.min(best_of(board, c, best, seen));
+                if listed(board, stands, c) {
+                    b = b.min(best_of(board, stands, c, best, seen));
                 }
             }
         }
@@ -70,19 +92,19 @@ pub fn tree(board: &Board, project: usize) -> Vec<Line> {
     }
     let mut seen = HashSet::new();
     let mut roots: Vec<usize> = (0..board.rows.len())
-        .filter(|&i| board.rows[i].project == project && open(board, i))
+        .filter(|&i| board.rows[i].project == project && listed(board, stands, i))
         .filter(|&i| {
             board.links.parent[i]
-                .is_none_or(|p| !open(board, p) || board.rows[p].project != project)
+                .is_none_or(|p| !listed(board, stands, p) || board.rows[p].project != project)
         })
         .collect();
     for &r in &roots {
-        best_of(board, r, &mut best, &mut seen);
+        best_of(board, stands, r, &mut best, &mut seen);
     }
     let by = |a: usize, b: usize, best: &[Option<u8>]| -> (u8, u8) {
         (
-            best[a].unwrap_or_else(|| rank(board.rows[a].status)),
-            best[b].unwrap_or_else(|| rank(board.rows[b].status)),
+            best[a].unwrap_or_else(|| press(&stands[a])),
+            best[b].unwrap_or_else(|| press(&stands[b])),
         )
     };
     roots.sort_by(|&a, &b| {
@@ -111,7 +133,7 @@ pub fn tree(board: &Board, project: usize) -> Vec<Line> {
         out.push(line);
         let mut kids = children(line.row);
         for &k in &kids {
-            best_of(board, k, &mut best, &mut seen);
+            best_of(board, stands, k, &mut best, &mut seen);
         }
         kids.sort_by(|&a, &b| {
             let (x, y) = by(a, b, &best);
