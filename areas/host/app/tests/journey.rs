@@ -38,6 +38,10 @@ struct Control {
     restarts: AtomicUsize,
     /// Each action asked, as `verb id`, in order.
     acted: Mutex<Vec<String>>,
+    /// The state each action left its process in, which the list then
+    /// gives as a manager would: a list the app asks for after an action
+    /// never undoes it.
+    left: Mutex<std::collections::HashMap<String, ProcessState>>,
     /// The hours asked for minute by minute.
     opened: Mutex<Vec<u64>>,
     /// The software readings taken anew, as `fresh` asks. Until one is,
@@ -148,6 +152,11 @@ impl Area for FakeArea {
                         _ if process.kind == ProcessKind::Timer => ProcessState::Waiting,
                         _ => ProcessState::Running,
                     };
+                    control
+                        .left
+                        .lock()
+                        .unwrap()
+                        .insert(id.clone(), process.state);
                     Ok(ProcessActed {
                         node,
                         process,
@@ -207,9 +216,16 @@ impl Area for FakeArea {
                             "systemctl gave no answer",
                         ));
                     }
+                    let left = reading.left.lock().unwrap().clone();
+                    let mut processes = processes();
+                    for p in &mut processes {
+                        if let Some(state) = left.get(&p.id) {
+                            p.state = *state;
+                        }
+                    }
                     Ok(ProcessesListed {
                         node,
-                        processes: processes(),
+                        processes,
                         errors: vec![],
                     })
                 }
