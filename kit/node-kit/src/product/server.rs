@@ -34,7 +34,7 @@ pub struct Server {
     pub address: SocketAddr,
     shared: Arc<Shared>,
     serving: Serving,
-    _recorded: address::Recorded,
+    recorded: address::Recorded,
     lock: File,
     /// Ends once no connection or request is left: each holds the sender,
     /// through the routes.
@@ -120,7 +120,7 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         address,
         shared,
         serving: Serving::start(listener, routes),
-        _recorded: recorded,
+        recorded,
         lock,
         drained,
     })
@@ -135,6 +135,7 @@ impl Server {
         self.serving.stop().await?;
         let Server {
             shared,
+            recorded,
             lock,
             drained,
             ..
@@ -142,6 +143,8 @@ impl Server {
         let ending = tokio::spawn(async move {
             let _ = drained.await;
             shared.stop_areas().await;
+            // Before the lock: the next server records its own.
+            drop(recorded);
             drop(lock);
         });
         match tokio::time::timeout(DRAIN, ending).await {
