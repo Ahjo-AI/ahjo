@@ -37,7 +37,7 @@ pub(crate) use addressed::elsewhere;
 pub use hello::hello;
 pub use trust::Trust;
 
-use crate::config::Config;
+use crate::config::{Config, NodeSection};
 use crate::events::{self, Log};
 use crate::identity::Identity;
 use crate::mcp::{self, Commands, Group, Mcp};
@@ -173,6 +173,12 @@ pub async fn start_with_config_commit(
             .ok()
             .and_then(|exe| apps::beside(&exe)),
     };
+    // What the tool sets' instructions read: the node's section, its paths
+    // as the file means them.
+    let told = NodeSection {
+        brief: section.brief.as_ref().map(|p| config.path(p)),
+        ..section.clone()
+    };
     let setup = Setup {
         node: node.clone(),
         dir: dir.clone(),
@@ -232,16 +238,16 @@ pub async fn start_with_config_commit(
         false,
         format!("Ahjo {} started on {here}", crate::VERSION),
     );
-    let mcp = Arc::new(Mcp::new(node.id.clone(), groups, off.clone(), sets).door(
-        match &connectors {
+    let mcp = Arc::new(
+        Mcp::new(node.id.clone(), groups, off.clone(), sets, &told).door(match &connectors {
             Some((_, notify)) => Some(
                 crate::mcp::Door::open(&dir, node.id.as_str(), notify.clone()).with_context(
                     || format!("opening the connectors' door's record in {}", dir.display()),
                 )?,
             ),
             None => None,
-        },
-    ));
+        }),
+    );
     // Areas run one another's commands through the same calls, filled now
     // that every command is known.
     setup.commands.fill(

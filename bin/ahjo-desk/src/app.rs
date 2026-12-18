@@ -2605,7 +2605,11 @@ impl DeskApp {
         if !self.config.tell_session || ask.session.trim().is_empty() {
             return;
         }
-        let (node, session, note) = (self.config.node(), ask.session.clone(), desk::note(ask));
+        let (node, session, note) = (
+            self.config.node(),
+            ask.session.clone(),
+            desk::note(&self.config, ask),
+        );
         let ask = ask.clone();
         cx.spawn(async move |this, cx| {
             let got = desk::off(desk::tell(node.clone(), session.clone(), note)).await;
@@ -2735,8 +2739,8 @@ impl DeskApp {
         let node = self.config.node();
         // A fresh session takes a brief of lines; a running one a note on one.
         let brief = match &to {
-            Handing::Owner(_) => desk::handover_note(&ask, &ask.session),
-            Handing::Start(..) => desk::handover(&ask, &ask.session),
+            Handing::Owner(_) => desk::handover_note(&self.config, &ask, &ask.session),
+            Handing::Start(..) => desk::handover(&self.config, &ask, &ask.session),
         };
         let doing = match &to {
             Handing::Owner(owner) => format!("Sending {} to {owner}…", ask.id),

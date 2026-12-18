@@ -47,6 +47,10 @@ pub struct NodeSection {
     /// The door the remote connectors' tunnels reach, serving only the tool
     /// sets: `{ listen = "127.0.0.1:7320", notify_command = "..." }`.
     pub connectors: Option<Connectors>,
+    /// The file the tool sets tell a chat to read before it writes a
+    /// session's brief: `~/skills/swarm-brief/SKILL.md`. None, they name
+    /// no file.
+    pub brief: Option<PathBuf>,
 }
 
 /// `[node] connectors`: a second address that serves only `/mcp/<set>`, so

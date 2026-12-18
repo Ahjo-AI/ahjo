@@ -110,7 +110,7 @@ pub(crate) struct Group {
 /// A tool set as served: its tools, found among the groups, and its own.
 struct Set {
     name: &'static str,
-    instructions: &'static str,
+    instructions: String,
     output_schemas: bool,
     tools: Vec<Command>,
     /// The areas it leaves ([`ToolSet::leaves`]).
@@ -152,6 +152,7 @@ impl Mcp {
         groups: Vec<Group>,
         off: Vec<&'static str>,
         sets: &[ToolSet],
+        told: &crate::config::NodeSection,
     ) -> Mcp {
         let once = std::sync::Arc::new(once::Once::default());
         let sets = sets
@@ -180,7 +181,7 @@ impl Mcp {
                 });
                 Set {
                     name: set.name,
-                    instructions: set.instructions,
+                    instructions: (set.instructions)(told),
                     output_schemas: set.output_schemas,
                     // A command of an area turned off is not there to serve.
                     tools: set
@@ -518,7 +519,7 @@ impl Mcp {
     /// others it could; a tool set says its own.
     fn instructions(&self, reach: &Reach) -> String {
         if let Reach::Set(at) = reach {
-            return self.sets[*at].instructions.to_owned();
+            return self.sets[*at].instructions.clone();
         }
         let here = self.names(reach);
         let others: Vec<String> = self

@@ -103,6 +103,17 @@ pub struct Config {
     /// program's own.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub icon: String,
+    /// The name his words go by on the desks (`WisQi`): the author the
+    /// desk server writes on a comment he sends, and the name a session
+    /// hears his answers under. Empty, a session hears of "the user", and
+    /// no comment is taken for his.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub user: String,
+    /// The command a session reads and takes an ask with (`desk`), as
+    /// `<command> show <id>` and `<command> take <id>`. Empty, what Desk
+    /// types into a session names no command.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub desk_command: String,
     #[serde(flatten)]
     pub rest: serde_json::Map<String, serde_json::Value>,
 }
@@ -125,6 +136,8 @@ impl Default for Config {
             shown: Default::default(),
             title: String::new(),
             icon: String::new(),
+            user: String::new(),
+            desk_command: String::new(),
             rest: Default::default(),
         }
     }
@@ -187,6 +200,26 @@ impl Config {
             .unwrap_or_else(|| ahjo_app_kit::settings::DEFAULT_NODE.into())
             .trim_end_matches('/')
             .to_string()
+    }
+
+    /// Who answered, as a session hears it: his name on the desks, else
+    /// "the user".
+    pub fn who(&self) -> &str {
+        match self.user.trim() {
+            "" => "the user",
+            user => user,
+        }
+    }
+
+    /// Whether `author` is his name on the desks.
+    pub fn is_his(&self, author: &str) -> bool {
+        let user = self.user.trim();
+        !user.is_empty() && author == user
+    }
+
+    /// The command a session reads an ask with, if one is set.
+    fn command(&self) -> Option<&str> {
+        Some(self.desk_command.trim()).filter(|c| !c.is_empty())
     }
 }
 
@@ -972,13 +1005,17 @@ pub fn agent_name(id: &str) -> String {
 /// The line that starts what Desk types into a session, so it reads as
 /// coming from Ahjo Desk and not as Perttu's own words (/srv/AGENTS.md,
 /// Messages between agents).
-pub fn from_line(ask: &Ask) -> String {
+pub fn from_line(config: &Config, ask: &Ask) -> String {
     let bead = if ask.bead.trim().is_empty() {
         String::new()
     } else {
         format!(" · {}", ask.bead.trim())
     };
-    format!("[from Ahjo Desk · WisQi's answer to {}{bead}]", ask.id)
+    format!(
+        "[from Ahjo Desk · {}'s answer to {}{bead}]",
+        config.who(),
+        ask.id
+    )
 }
 
 /// Starts a coding agent in `folder` on the node at `node` with `brief`,
@@ -1042,23 +1079,28 @@ pub async fn node_health(node: String) -> Result<String, Error> {
 }
 
 /// The note an agent's session gets when he answers its ask.
-pub fn note(ask: &Ask) -> String {
-    format!(
-        "{} Desk: WisQi answered {} ({}). Read it with: desk show {}",
-        from_line(ask),
+pub fn note(config: &Config, ask: &Ask) -> String {
+    let mut words = format!(
+        "{} Desk: {} answered {} ({}).",
+        from_line(config, ask),
+        config.who(),
         ask.id,
-        said(ask),
-        ask.id
-    )
+        said(ask)
+    );
+    if let Some(command) = config.command() {
+        words.push_str(&format!(" Read it with: {command} show {}", ask.id));
+    }
+    words
 }
 
 /// What a session that takes over an answered ask is told: by a note,
 /// when it already works on the ask's project, else as its brief. Its
 /// session `gone` is no more, so this one owns the ask now.
-pub fn handover(ask: &Ask, gone: &str) -> String {
+pub fn handover(config: &Config, ask: &Ask, gone: &str) -> String {
     let mut words = format!(
-        "{}\nDesk: WisQi answered {} \"{}\" ({}). The session that asked it, {gone}, is gone, so the ask is yours now.",
-        from_line(ask),
+        "{}\nDesk: {} answered {} \"{}\" ({}). The session that asked it, {gone}, is gone, so the ask is yours now.",
+        from_line(config, ask),
+        config.who(),
         ask.id,
         ask.title,
         said(ask)
@@ -1067,17 +1109,20 @@ pub fn handover(ask: &Ask, gone: &str) -> String {
     if !comment.is_empty() {
         words.push_str(&format!("\n\nHis answer: {comment}"));
     }
-    words.push_str(&format!(
-        "\n\nRead the ask and his whole answer with `desk show {id}`, run `desk take {id}` here so the desk ties it to this session, then carry on with the work it was for.",
-        id = ask.id
-    ));
+    words.push_str(&match config.command() {
+        Some(command) => format!(
+            "\n\nRead the ask and his whole answer with `{command} show {id}`, run `{command} take {id}` here so the desk ties it to this session, then carry on with the work it was for.",
+            id = ask.id
+        ),
+        None => "\n\nRead the ask and his whole answer on the desk, then carry on with the work it was for.".into(),
+    });
     words
 }
 
 /// The hand-over for a session that is already running: on one line, as
 /// every note, so a line break never submits part of it.
-pub fn handover_note(ask: &Ask, gone: &str) -> String {
-    handover(ask, gone)
+pub fn handover_note(config: &Config, ask: &Ask, gone: &str) -> String {
+    handover(config, ask, gone)
         .split('\n')
         .map(str::trim)
         .filter(|l| !l.is_empty())
@@ -1242,7 +1287,11 @@ mod tests {
             r#"{"id":"AQ7","kind":"decide","status":"answered","session":"aq-lead","answer":{"verdict":"pick","options":["B"]}}"#,
         )
         .unwrap();
-        let n = note(&ask);
+        let landmass = Config {
+            desk_command: "desk".into(),
+            ..Config::default()
+        };
+        let n = note(&landmass, &ask);
         assert!(
             n.contains("AQ7") && n.contains("picked B") && n.contains("desk show AQ7"),
             "{n}"
@@ -1614,21 +1663,22 @@ mod handover_tests {
     /// note is one line, so a line break never submits part of it.
     #[test]
     fn what_desk_types_starts_with_where_it_came_from() {
+        let c = landmass();
         let a = ask("AH93", "ctx-rhn", "s", "x");
         let from = "[from Ahjo Desk · WisQi's answer to AH93 · ctx-rhn]";
         assert!(
-            note(&a).starts_with(&format!("{from} Desk: WisQi answered AH93")),
+            note(&c, &a).starts_with(&format!("{from} Desk: WisQi answered AH93")),
             "{}",
-            note(&a)
+            note(&c, &a)
         );
-        assert!(handover(&a, "s").starts_with(&format!("{from}\n")));
-        let n = handover_note(&a, "s");
+        assert!(handover(&c, &a, "s").starts_with(&format!("{from}\n")));
+        let n = handover_note(&c, &a, "s");
         assert!(
             !n.contains('\n') && n.starts_with(&format!("{from} Desk:")),
             "{n}"
         );
         let bare = ask("AH1", "", "s", "x");
-        assert!(note(&bare).starts_with("[from Ahjo Desk · WisQi's answer to AH1] "));
+        assert!(note(&c, &bare).starts_with("[from Ahjo Desk · WisQi's answer to AH1] "));
     }
 
     /// The fresh session hears his answer and the ask, and how to take it.
@@ -1642,7 +1692,7 @@ mod handover_tests {
             }))
             .unwrap(),
         );
-        let brief = handover(&a, &a.session);
+        let brief = handover(&landmass(), &a, &a.session);
         assert!(brief.contains("AH93 \"Retrieval quality\""), "{brief}");
         assert!(
             brief.contains("brain-retrieval-quality, is gone"),
@@ -1656,5 +1706,75 @@ mod handover_tests {
             brief.contains("`desk show AH93`") && brief.contains("`desk take AH93`"),
             "{brief}"
         );
+    }
+
+    /// Desk as Perttu has it on landmass and Windows (ahjo-lo6p.2).
+    fn landmass() -> Config {
+        Config {
+            user: "WisQi".into(),
+            desk_command: "desk".into(),
+            ..Config::default()
+        }
+    }
+
+    fn answered() -> Ask {
+        let mut a = ask("AH93", "ctx-rhn", "brain-retrieval-quality", "2026-12-10");
+        a.title = "Retrieval quality".into();
+        a.answer = Some(
+            serde_json::from_value(serde_json::json!({
+                "verdict": "pick", "options": ["B"], "comment": "Use the smaller index."
+            }))
+            .unwrap(),
+        );
+        a
+    }
+
+    /// With no name or command set, what Desk types into a session names
+    /// neither this machine's user nor its desk command (ahjo-lo6p.2).
+    #[test]
+    fn what_desk_types_names_no_one_by_default() {
+        let c = Config::default();
+        let a = answered();
+        for words in [
+            from_line(&c, &a),
+            note(&c, &a),
+            handover(&c, &a, "s"),
+            handover_note(&c, &a, "s"),
+        ] {
+            for word in ["/home/", "WisQi", "desk show", "desk take"] {
+                assert!(!words.contains(word), "{word} in {words}");
+            }
+            assert!(words.contains("the user's answer to AH93"), "{words}");
+        }
+        assert_eq!(
+            note(&c, &a),
+            format!(
+                "[from Ahjo Desk · the user's answer to AH93 · ctx-rhn] Desk: the user answered AH93 ({}).",
+                said(&a)
+            )
+        );
+        assert!(!c.is_his("WisQi") && !c.is_his(""));
+    }
+
+    /// With Perttu's settings the words read as they did when his name and
+    /// the command were written into them (ahjo-lo6p.2).
+    #[test]
+    fn what_desk_types_with_his_settings_reads_as_before() {
+        let c = landmass();
+        let a = answered();
+        let said = said(&a);
+        assert_eq!(
+            note(&c, &a),
+            format!(
+                "[from Ahjo Desk · WisQi's answer to AH93 · ctx-rhn] Desk: WisQi answered AH93 ({said}). Read it with: desk show AH93"
+            )
+        );
+        assert_eq!(
+            handover(&c, &a, "s"),
+            format!(
+                "[from Ahjo Desk · WisQi's answer to AH93 · ctx-rhn]\nDesk: WisQi answered AH93 \"Retrieval quality\" ({said}). The session that asked it, s, is gone, so the ask is yours now.\n\nHis answer: Use the smaller index.\n\nRead the ask and his whole answer with `desk show AH93`, run `desk take AH93` here so the desk ties it to this session, then carry on with the work it was for."
+            )
+        );
+        assert!(c.is_his("WisQi") && !c.is_his("ahjo-lead"));
     }
 }

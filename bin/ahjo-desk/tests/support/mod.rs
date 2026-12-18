@@ -331,6 +331,9 @@ fn open_with<'a>(
     let (mut config, notice) = SettingsFile::<Config>::load(Some(dir.join("desk.json")));
     assert!(notice.is_none(), "{notice:?}");
     config.tell_session = node.is_some();
+    // Named as on landmass, whose words the tests read (ahjo-lo6p.2).
+    config.user = "WisQi".into();
+    config.desk_command = "desk".into();
     if let Some(node) = node {
         config.node = node.url.clone();
     }

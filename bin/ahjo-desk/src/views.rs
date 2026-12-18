@@ -1559,7 +1559,7 @@ impl DeskApp {
                 MouseButton::Right,
                 DeskApp::on_right(Target::Words(c.text.trim().to_string()), cx),
             )
-            .child(comment(&self.prose, t, c))
+            .child(comment(&self.prose, t, c, self.config.is_his(&c.author)))
             .into_any_element()
     }
 
@@ -2154,10 +2154,14 @@ fn sent_note(t: &Theme, ask: &Ask) -> AnyElement {
         .into_any_element()
 }
 
-/// A word in the exchange between rounds: his to the right, the agent's
-/// to the left.
-fn comment(sel: &std::cell::RefCell<Selectable>, t: &Theme, c: &model::Comment) -> AnyElement {
-    let his = c.author == "WisQi";
+/// A word in the exchange between rounds: his (under his name on the
+/// desks, `Config::user`) to the right, the agent's to the left.
+fn comment(
+    sel: &std::cell::RefCell<Selectable>,
+    t: &Theme,
+    c: &model::Comment,
+    his: bool,
+) -> AnyElement {
     div()
         .when(his, |d| d.ml(px(tokens::REPLY_INDENT)))
         .when(!his, |d| d.mr(px(tokens::REPLY_INDENT)))

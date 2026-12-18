@@ -1090,7 +1090,7 @@ const HOME: ToolSet = ToolSet {
     name: "home",
     output_schemas: false,
     tools: &["clock_read", "swarm_search", "swarm_read", "swarm_change"],
-    instructions: "The home: read the clock, find the rest.",
+    instructions: |_| "The home: read the clock, find the rest.".into(),
     vocabulary: &[],
     leaves: &[],
     forward: None,
@@ -1766,7 +1766,7 @@ const HOME_CAMERA: ToolSet = ToolSet {
     name: "home",
     output_schemas: false,
     tools: &["swarm_read"],
-    instructions: "The home.",
+    instructions: |_| "The home.".into(),
     vocabulary: &[],
     leaves: &[],
     forward: None,
@@ -1812,7 +1812,7 @@ async fn a_command_knows_its_calls_transport() {
         name: "doors",
         output_schemas: false,
         tools: &["swarm_change"],
-        instructions: "Doors.",
+        instructions: |_| "Doors.".into(),
         vocabulary: &[],
         leaves: &[],
         forward: None,
@@ -1857,7 +1857,7 @@ const DOOR: ToolSet = ToolSet {
         "swarm_search",
         "swarm_read",
     ],
-    instructions: "The door.",
+    instructions: |_| "The door.".into(),
     vocabulary: &[],
     leaves: &[],
     forward: None,
@@ -2159,7 +2159,7 @@ async fn a_call_names_the_agent_session_it_came_from_and_a_connector_marks_its_o
         name: "chat",
         output_schemas: false,
         tools: &["note_send"],
-        instructions: "Chat.",
+        instructions: |_| "Chat.".into(),
         vocabulary: &[],
         leaves: &[],
         forward: None,
@@ -2207,4 +2207,44 @@ async fn a_call_names_the_agent_session_it_came_from_and_a_connector_marks_its_o
     let (status, body) = post(&node, "/api/call/note_send", json!({ "text": "hi" }), "").await;
     assert_eq!((status, body.as_str()), (200, "\"hi\""), "the app");
     node.stop().await.unwrap();
+}
+
+/// A set's instructions read the node's `[node]` section, its `brief` as
+/// the file means it: a relative path in the config's folder (ahjo-lo6p.2).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sets_instructions_read_the_nodes_brief() {
+    const TOLD: ToolSet = ToolSet {
+        name: "told",
+        output_schemas: false,
+        tools: &[],
+        instructions: |node| match &node.brief {
+            Some(file) => format!("Read {}.", file.display()),
+            None => "No brief.".into(),
+        },
+        vocabulary: &[],
+        leaves: &[],
+        forward: None,
+        alerts: &[],
+        changes: None,
+        mark: None,
+        renamed: &[],
+    };
+    let initialize = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+    let told = |body: String| -> String {
+        let said: Value = serde_json::from_str(&body).unwrap();
+        said["result"]["instructions"].as_str().unwrap().to_owned()
+    };
+    let node = start_with(&[], &[TOLD], "[node]\nbrief = \"skills/brief.md\"\n")
+        .await
+        .unwrap();
+    let (_, body) = rpc(&node, "/mcp/told", initialize.clone()).await;
+    let said = told(body);
+    let file = std::path::PathBuf::from(said.strip_prefix("Read ").unwrap().trim_end_matches('.'));
+    assert!(
+        file.is_absolute() && file.ends_with("skills/brief.md"),
+        "{said}"
+    );
+    let bare = start_with(&[], &[TOLD], "").await.unwrap();
+    let (_, body) = rpc(&bare, "/mcp/told", initialize).await;
+    assert_eq!(told(body), "No brief.");
 }

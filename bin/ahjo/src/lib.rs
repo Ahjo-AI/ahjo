@@ -4,6 +4,7 @@
 pub mod install;
 
 use ahjo_node_kit::Listing;
+use ahjo_node_kit::config::NodeSection;
 use ahjo_node_kit::mcp::{Renamed, ToolSet, Vocabulary};
 
 /// The node's areas, in the order they are built. Adding an area adds one
@@ -191,19 +192,27 @@ fn agent_name<'a>(arrival: &ahjo_node_kit::mcp::Arrival<'a>) -> &'a str {
     }
 }
 
-/// What every connector is told after its first lines.
-macro_rules! connector_rules {
-    () => {
+/// What every connector is told after its first lines. The brief's file
+/// is named only when the node's `[node] brief` names one: another machine
+/// has none of this one's skills.
+fn connector_rules(node: &NodeSection) -> String {
+    let brief = match &node.brief {
+        Some(file) => format!(
+            "Before session_launch or session_reply, file_read {} and write the brief as it says. ",
+            file.display()
+        ),
+        None => String::new(),
+    };
+    format!(
         "Every tool runs as the user, with the user's access; the user sees the same \
         sessions in the Swarm app and can type into them, and every call here is \
-        recorded. Before session_launch or session_reply, file_read \
-        /home/perttu/skills/swarm-brief/SKILL.md and write the brief as it says. Run what swarm_search finds with swarm_read if it only \
+        recorded. {brief}Run what swarm_search finds with swarm_read if it only \
         reads, and a change with its own tool or swarm_change, as swarm_search names it. A change that takes idempotency_key is safe to retry with the same key. An error says its \
         code and what to do next: base_required means file_read first and pass its \
         version as base; guard_paused means a guard stopped the write, so tell the user \
         its reason before repeating it. To see a screenshot or render an agent made, \
         file_list_images in the folder it saved to, then file_read_image."
-    };
+    )
 }
 
 /// ChatGPT's. The brain is left to the brain's own connector, so ChatGPT
@@ -220,16 +229,17 @@ pub const CHATGPT: ToolSet = ToolSet {
     changes: None,
     mark: Some(mark_arrival),
     renamed: CONNECTOR_RENAMED,
-    instructions: concat!(
+    instructions: |node| {
         "Ahjo Swarm is the user's agent workspace: coding \
         agents (Codex, Claude Code) in terminal sessions, Beads and GitHub issues, relays, \
         scheduled prompts and services. Start with attention_show for what needs attention; \
         each item names what to act on. To hand work to an agent: \
         project_search, then session_launch with a brief that stands on its own; follow with \
         session_show (wait long-polls). swarm_search finds any other command from your own \
-        words. The company brain is its own app, not this one.\n\n",
-        connector_rules!()
-    ),
+        words. The company brain is its own app, not this one.\n\n"
+            .to_owned()
+            + &connector_rules(node)
+    },
 };
 
 /// A remote assistant's set: ChatGPT's plus the brain, since these clients
@@ -251,18 +261,19 @@ macro_rules! assistant {
             changes: None,
             mark: Some(mark_arrival),
             renamed: CONNECTOR_RENAMED,
-            instructions: concat!(
+            instructions: |node| {
                 "Ahjo Swarm is the user's agent workspace: coding \
                 agents (Claude Code, Grok Build, Codex) in terminal sessions, Beads and GitHub \
                 issues, relays, scheduled prompts, services and the company brain. Start with \
                 attention_show for what needs attention; each item names what to act on. To \
                 hand work to an agent: project_search, then session_launch with a brief that \
                 stands on its own; follow with session_show (wait long-polls). swarm_search \
-                finds any other command from your own words.\n\n",
-                connector_rules!(),
-                "\n\nThe brain's tools (search, show, map, edit_page, write_page and the rest) \
+                finds any other command from your own words.\n\n"
+                    .to_owned()
+                    + &connector_rules(node)
+                    + "\n\nThe brain's tools (search, show, map, edit_page, write_page and the rest) \
                 are the company brain's own, as it serves them to every client."
-            ),
+            },
         }
     };
 }
@@ -554,5 +565,48 @@ mod tests {
                 .unwrap()
                 .starts_with("[from ChatGPT ·")
         );
+    }
+
+    /// A node with no `[node] brief` tells a chat of no file of this
+    /// machine's, nor whose it is (ahjo-lo6p.2).
+    #[test]
+    fn instructions_name_no_brief_by_default() {
+        for set in TOOL_SETS {
+            let told = (set.instructions)(&NodeSection::default());
+            for word in ["/home/", "swarm-brief", "WisQi", "desk show"] {
+                assert!(!told.contains(word), "{}: {word} in {told}", set.name);
+            }
+            assert!(
+                told.contains("every call here is recorded. Run what swarm_search finds"),
+                "{told}"
+            );
+        }
+    }
+
+    /// With landmass's `[node] brief` the rules read word for word as they
+    /// did when the file was written into them (ahjo-lo6p.2).
+    #[test]
+    fn instructions_with_a_brief_read_as_before() {
+        const BEFORE: &str = "Every tool runs as the user, with the user's access; the user sees the same \
+        sessions in the Swarm app and can type into them, and every call here is \
+        recorded. Before session_launch or session_reply, file_read \
+        /home/perttu/skills/swarm-brief/SKILL.md and write the brief as it says. Run what swarm_search finds with swarm_read if it only \
+        reads, and a change with its own tool or swarm_change, as swarm_search names it. A change that takes idempotency_key is safe to retry with the same key. An error says its \
+        code and what to do next: base_required means file_read first and pass its \
+        version as base; guard_paused means a guard stopped the write, so tell the user \
+        its reason before repeating it. To see a screenshot or render an agent made, \
+        file_list_images in the folder it saved to, then file_read_image.";
+        let landmass = NodeSection {
+            brief: Some("/home/perttu/skills/swarm-brief/SKILL.md".into()),
+            ..NodeSection::default()
+        };
+        assert_eq!(connector_rules(&landmass), BEFORE);
+        for set in TOOL_SETS {
+            assert!(
+                (set.instructions)(&landmass).contains(BEFORE),
+                "{}",
+                set.name
+            );
+        }
     }
 }
