@@ -168,12 +168,13 @@ pub struct ServiceRead {
     pub lines: Option<usize>,
 }
 
-/// List the host's own systemd timers (not the distribution's) with their
-/// activations whose start is in a window, day by day: past ones from the
-/// journal, with how they ended, and coming ones from systemd's next and
-/// calendar. A day with more than 12 is frequent: it gives exact done and
-/// failed counts and lists only the running one, the newest 12 failures
-/// and the newest past one.
+/// List the host's own systemd timers (transient ones too; not the
+/// distribution's), as `process list` finds them, with their activations
+/// whose start is in a window, day by day: past ones from the journal,
+/// with how they ended, and coming ones from systemd's next and calendar.
+/// A day with more than 12 is frequent: it gives exact done and failed
+/// counts and lists only the running one, the newest 12 failures and the
+/// newest past one.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TimerList {

@@ -128,13 +128,29 @@ impl Processes {
 
     /// Every process, and what could not be read.
     pub async fn list(&self) -> (Vec<Process>, Vec<String>) {
-        self.read(None).await
+        self.read(&|_| true, units::Listing::All).await
     }
 
-    /// The processes of `only` (every manager when none), and what could
-    /// not be read.
-    async fn read(&self, only: Option<&ProcessManager>) -> (Vec<Process>, Vec<String>) {
-        let wants = |m: &ProcessManager| only.is_none_or(|o| o == m);
+    /// The timers of the system's and the node's own user's systemd, as
+    /// [`Processes::list`] gives them, and what could not be read: one
+    /// state for a timer wherever it shows.
+    pub async fn timers(&self) -> (Vec<Process>, Vec<String>) {
+        let wants = |m: &ProcessManager| matches!(m, ProcessManager::System | ProcessManager::User);
+        let (rows, errors) = self.read(&wants, units::Listing::Timers).await;
+        let rows = rows
+            .into_iter()
+            .filter(|p| p.kind == ProcessKind::Timer)
+            .collect();
+        (rows, errors)
+    }
+
+    /// The processes of the managers `wants` takes, their units as
+    /// `listing` reads them, and what could not be read.
+    async fn read(
+        &self,
+        wants: &(dyn Fn(&ProcessManager) -> bool + Sync),
+        listing: units::Listing,
+    ) -> (Vec<Process>, Vec<String>) {
         let mut errors = Vec::new();
         let boot = match &self.setup {
             Some(setup) => match setup::boot(setup, |u| units::uid_of(u).is_some()) {
@@ -151,7 +167,7 @@ impl Processes {
         let none = BTreeMap::new();
         let read = |m: Manager, p: ProcessManager| async move {
             if wants(&p) {
-                Some(units::list(&m).await)
+                Some(units::list(&m, listing).await)
             } else {
                 None
             }
@@ -303,6 +319,13 @@ impl Processes {
 
     /// One process as it is now.
     pub async fn one(&self, id: &str) -> Result<Process, Error> {
+        self.found(id, false).await
+    }
+
+    /// The process `id` names; with `started`, also the timer or path unit
+    /// whose service `id` is (`system/landmass-boot-check.service`, which
+    /// shows as its timer).
+    async fn found(&self, id: &str, started: bool) -> Result<Process, Error> {
         let (manager, _) = parse_process_id(id).ok_or_else(|| {
             Error::new(
                 BAD_REQUEST,
@@ -312,8 +335,18 @@ impl Processes {
                 ),
             )
         })?;
-        let (found, errors) = self.read(Some(&manager)).await;
-        found.into_iter().find(|p| p.id == id).ok_or_else(|| {
+        let (found, errors) = self.read(&|m| *m == manager, units::Listing::All).await;
+        let starts = |p: &Process| {
+            started
+                && p.starts
+                    .as_ref()
+                    .is_some_and(|s| process_id(&p.manager, s) == id)
+        };
+        let at = found
+            .iter()
+            .position(|p| p.id == id)
+            .or_else(|| found.iter().position(starts));
+        at.map(|i| found[i].clone()).ok_or_else(|| {
             let why = match errors.is_empty() {
                 true => String::new(),
                 false => format!(" ({})", errors.join("; ")),
@@ -366,10 +399,13 @@ impl Processes {
         Ok((after, errors, outcome))
     }
 
-    /// The last `lines` lines a process's work logged, oldest first, with
-    /// what names a private workspace hidden ([`private::Private::scrub_log`]).
+    /// The last `lines` lines a process's work logged, oldest first: a
+    /// timer's or path unit's is its service's, which may be asked for by
+    /// its own id. A private workspace's is refused, the timer's name and
+    /// the service's both asked of; another's has what names a private
+    /// workspace hidden ([`private::Private::scrub_log`]).
     pub async fn log(&self, id: &str, lines: usize) -> Result<ServiceLog, Error> {
-        let process = self.one(id).await?;
+        let process = self.found(id, true).await?;
         let manager = match &process.manager {
             ProcessManager::System => Manager::System,
             ProcessManager::User => Manager::Own,

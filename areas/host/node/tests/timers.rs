@@ -4,7 +4,9 @@
 
 use std::path::Path;
 
-use ahjo_host_contract::{HostTimerResult, HostTimerScope, commands::TimersListed};
+use ahjo_host_contract::{
+    HostTimer, HostTimerResult, HostTimerScope, ProcessState, commands::TimersListed,
+};
 use ahjo_node_kit::cli;
 use ahjo_testkit::{
     node::Node,
@@ -21,22 +23,34 @@ const FROM: u64 = NEXT - 3 * DAY;
 const UNTIL: u64 = NEXT + 2 * DAY + HOUR;
 
 /// Each fake answers from the files beside it, by scope, and notes how it
-/// was called. systemctl shows each unit asked for by its block in
-/// `$scope.show`.
+/// was called. systemctl holds the units `$scope.show` has a block for,
+/// each of the kinds `--type` asks listed as having a file and as loaded,
+/// and shows each unit asked for by its block, whatever properties are
+/// asked.
 const SYSTEMCTL: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 scope=system
 if [ "$1" = --user ]; then scope=user; shift; fi
 echo "$scope $*" >>"$here/systemctl.calls"
+show="$here/$scope.show"
+[ -f "$show" ] || : >"$show"
 case "$1" in
 list-timers) cat "$here/$scope.list" ;;
+list-unit-files|list-units)
+  key=unit_file; [ "$1" = list-units ] && key=unit
+  kinds='service|timer|path'
+  for a; do case "$a" in --type=*) kinds=$(echo "${a#--type=}" | tr , '|') ;; esac; done
+  printf '['
+  sed -n "s/^Id=\(.*\)/\1/p" "$show" | grep -E "\.($kinds)\$" \
+    | sed "s/.*/{\"$key\":\"&\"}/" | paste -sd, -
+  printf ']\n' ;;
 show)
   shift
   for a; do
     case "$a" in -*) continue ;; esac
     awk -v id="Id=$a" 'BEGIN { RS = ""; ORS = "\n\n" }
       index($0 "\n", id "\n") == 1 { print; found = 1 }
-      END { if (!found) print id "\nLoadState=not-found" }' "$here/$scope.show"
+      END { if (!found) print id "\nLoadState=not-found" }' "$show"
   done ;;
 *) exit 1 ;;
 esac
@@ -47,6 +61,12 @@ here=$(dirname "$0")
 scope=system
 if [ "$1" = --user ]; then scope=user; shift; fi
 echo "$scope $*" >>"$here/journalctl.calls"
+# A unit's log: a line naming it.
+if [ "$1" = -n ]; then
+  for unit; do :; done
+  printf '{"__REALTIME_TIMESTAMP":"1796000000000000","MESSAGE":"%s ran","PRIORITY":"6"}\n' "$unit"
+  exit 0
+fi
 if [ "$1" = --system ]; then
   echo 'No journal files were opened due to insufficient permissions.' >&2
   exit 1
@@ -109,38 +129,158 @@ fn write(fakes: &Path, name: &str, text: impl AsRef<str>) {
     std::fs::write(fakes.join(name), text.as_ref()).unwrap();
 }
 
-fn fakes(dir: &Path) -> std::path::PathBuf {
+/// A unit file's block as `systemctl show` gives it, loaded.
+fn unit(id: &str, more: &str) -> String {
+    format!("Id={id}\nLoadState=loaded\n{more}\n\n")
+}
+
+/// A timer or path unit that starts `service`, waiting or watching.
+fn trigger(id: &str, service: &str, more: &str) -> String {
+    unit(
+        id,
+        &format!("ActiveState=active\nSubState=waiting\nTriggers={service}\n{more}"),
+    )
+}
+
+fn fakes(dir: &Path, hideaway: &Path) -> std::path::PathBuf {
     let fakes = dir.join("fakes");
     std::fs::create_dir_all(&fakes).unwrap();
     let config = std::env::var("HOME").unwrap() + "/.config";
     let us = |ms: u64| ms * 1000;
+    let hideaway = hideaway.display();
     // The user's: a calendar backup and a monotonic squire of the user's
-    // own, and the distribution's launchpadlib cleaner.
+    // own, a transient timer `systemd-run` made, a private workspace's
+    // two, path units (the inbox's, and a private workspace's) that no
+    // timer list shows, and the distribution's launchpadlib cleaner.
     write(
         &fakes,
         "user.list",
         json!([
             {"next": us(NEXT), "last": us(FROM + 25 * HOUR), "unit": "backup.timer", "activates": "backup.service"},
             {"next": us(FROM + 3 * HOUR), "last": 0, "unit": "squire.timer", "activates": "squire.service"},
+            {"next": us(FROM + 4 * HOUR), "last": 0, "unit": "run-r1.timer", "activates": "run-r1.service"},
+            {"next": us(NEXT), "last": us(FROM + 8 * HOUR), "unit": "sweep.timer", "activates": "sweep.service"},
+            {"next": us(FROM + 6 * HOUR), "last": 0, "unit": "run-r7.timer", "activates": "run-r7.service"},
+            {"next": us(NEXT), "last": 0, "unit": "hideaway-tidy.timer", "activates": "tidy.service"},
             {"next": us(FROM + 5 * HOUR), "last": us(FROM + 2 * HOUR), "unit": "launchpadlib-cache-clean.timer", "activates": "launchpadlib-cache-clean.service"},
         ])
         .to_string(),
     );
-    write(
-        &fakes,
-        "user.show",
-        format!(
-            "Id=backup.timer\nDescription=Nightly backup\nFragmentPath={config}/systemd/user/backup.timer\n\
-             TimersCalendar={{ OnCalendar=*-*-* 05:30:00 ; next_elapse=Sat 2026-12-05 07:30:00 EET }}\n\n\
-             Id=backup.service\nDescription=Back up\nType=oneshot\n\
-             ExecStart={{ path=/usr/local/bin/backup ; argv[]=/usr/local/bin/backup --nightly ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }}\n\n\
-             Id=squire.timer\nDescription=The squire every half hour\nFragmentPath={config}/systemd/user/squire.timer\n\
-             TimersMonotonic={{ OnUnitActiveUSec=30min ; next_elapse=0 }}\n\n\
-             Id=launchpadlib-cache-clean.timer\nDescription=Clean up old files in the Launchpadlib cache\n\
-             FragmentPath=/usr/lib/systemd/user/launchpadlib-cache-clean.timer\n\
-             TimersMonotonic={{ OnUnitActiveUSec=1d ; next_elapse=0 }}\n"
+    let blocks = [
+        trigger(
+            "backup.timer",
+            "backup.service",
+            &format!(
+                "Description=Nightly backup\nFragmentPath={config}/systemd/user/backup.timer\n\
+                 TimersCalendar={{ OnCalendar=*-*-* 05:30:00 ; next_elapse=Sat 2026-12-05 07:30:00 EET }}"
+            ),
         ),
-    );
+        unit(
+            "backup.service",
+            "Description=Back up\nType=oneshot\nActiveState=inactive\nResult=success\n\
+             ExecStart={ path=/usr/local/bin/backup ; argv[]=/usr/local/bin/backup --nightly ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }",
+        ),
+        trigger(
+            "squire.timer",
+            "squire.service",
+            &format!(
+                "Description=The squire every half hour\nFragmentPath={config}/systemd/user/squire.timer\n\
+                 TimersMonotonic={{ OnUnitActiveUSec=30min ; next_elapse=0 }}"
+            ),
+        ),
+        trigger(
+            "run-r1.timer",
+            "run-r1.service",
+            "Description=/usr/bin/true\nTransient=yes\n\
+             FragmentPath=/run/user/1000/systemd/transient/run-r1.timer\n\
+             TimersMonotonic={ OnActiveUSec=3h ; next_elapse=0 }",
+        ),
+        unit(
+            "run-r1.service",
+            "Description=/usr/bin/true\nTransient=yes\nType=simple\nActiveState=inactive\n\
+             ExecStart={ path=/usr/bin/true ; argv[]=/usr/bin/true ; ignore_errors=no }",
+        ),
+        // A transient timer made for a command in a private workspace: its
+        // description, the command, is not said.
+        trigger(
+            "run-r7.timer",
+            "run-r7.service",
+            &format!(
+                "Description={hideaway}/bin/sweep --all\nTransient=yes\n\
+                 FragmentPath=/run/user/1000/systemd/transient/run-r7.timer\n\
+                 TimersMonotonic={{ OnActiveUSec=6h ; next_elapse=0 }}"
+            ),
+        ),
+        unit(
+            "run-r7.service",
+            &format!(
+                "Description={hideaway}/bin/sweep --all\nTransient=yes\nType=simple\n\
+                 ActiveState=inactive\nWorkingDirectory={hideaway}\n\
+                 ExecStart={{ path={hideaway}/bin/sweep ; argv[]={hideaway}/bin/sweep --all ; ignore_errors=no }}"
+            ),
+        ),
+        trigger(
+            "inbox.path",
+            "inbox.service",
+            &format!(
+                "Description=Sort the inbox\nFragmentPath={config}/systemd/user/inbox.path\n\
+                 Paths=/srv/inbox (PathChanged)"
+            ),
+        ),
+        unit(
+            "inbox.service",
+            "Description=Sort\nType=oneshot\nActiveState=inactive\nResult=success\n\
+             ExecStart={ path=/usr/local/bin/sort-inbox ; argv[]=/usr/local/bin/sort-inbox ; ignore_errors=no }",
+        ),
+        // A private workspace's timer, by where its service works, and one
+        // named for it whose service works elsewhere.
+        trigger(
+            "sweep.timer",
+            "sweep.service",
+            &format!(
+                "Description=Sweep /srv/drop nightly\nFragmentPath={config}/systemd/user/sweep.timer\n\
+                 TimersCalendar={{ OnCalendar=*-*-* 05:30:00 ; next_elapse=Sat 2026-12-05 07:30:00 EET }}"
+            ),
+        ),
+        trigger(
+            "hideaway-tidy.timer",
+            "tidy.service",
+            &format!(
+                "Description=Tidy up\nFragmentPath={config}/systemd/user/hideaway-tidy.timer\n\
+                 TimersCalendar={{ OnCalendar=*-*-* 05:30:00 ; next_elapse=Sat 2026-12-05 07:30:00 EET }}"
+            ),
+        ),
+        unit(
+            "tidy.service",
+            "Description=Tidy\nType=oneshot\nActiveState=inactive\nResult=success\n\
+             ExecStart={ path=/usr/local/bin/tidy ; argv[]=/usr/local/bin/tidy --old ; ignore_errors=no }",
+        ),
+        // Private by where it works; it watches a path outside the root.
+        trigger(
+            "sweep.path",
+            "sweep.service",
+            &format!(
+                "Description=Sweep the drop\nFragmentPath={config}/systemd/user/sweep.path\n\
+                 Paths=/srv/drop (PathChanged)"
+            ),
+        ),
+        unit(
+            "sweep.service",
+            &format!(
+                "Description=Sweep\nType=oneshot\nActiveState=failed\nResult=exit-code\n\
+                 WorkingDirectory={hideaway}\n\
+                 ExecStart={{ path={hideaway}/sweep ; argv[]={hideaway}/sweep --all ; ignore_errors=no }}"
+            ),
+        ),
+        unit(
+            "launchpadlib-cache-clean.timer",
+            "ActiveState=active\nTriggers=launchpadlib-cache-clean.service\n\
+             Description=Clean up old files in the Launchpadlib cache\n\
+             FragmentPath=/usr/lib/systemd/user/launchpadlib-cache-clean.timer\n\
+             TimersMonotonic={ OnUnitActiveUSec=1d ; next_elapse=0 }",
+        ),
+    ];
+    write(&fakes, "user.show", blocks.concat());
     // The system's: the host's own landmass backup and the distribution's
     // apt-daily.
     write(
@@ -152,16 +292,23 @@ fn fakes(dir: &Path) -> std::path::PathBuf {
         ])
         .to_string(),
     );
-    write(
-        &fakes,
-        "system.show",
-        "Id=landmass-backup.timer\nDescription=Nightly landmass backup\n\
-         FragmentPath=/etc/systemd/system/landmass-backup.timer\n\
-         TimersCalendar={ OnCalendar=*-*-* 05:30:00 ; next_elapse=Sat 2026-12-05 07:30:00 EET }\n\n\
-         Id=apt-daily.timer\nDescription=Daily apt download activities\n\
-         FragmentPath=/usr/lib/systemd/system/apt-daily.timer\n\
-         TimersCalendar={ OnCalendar=*-*-* 06,18:00:00 ; next_elapse=Sat 2026-12-05 08:00:00 EET }\n",
-    );
+    let blocks = [
+        trigger(
+            "landmass-backup.timer",
+            "landmass-backup.service",
+            "Description=Nightly landmass backup\n\
+             FragmentPath=/etc/systemd/system/landmass-backup.timer\n\
+             TimersCalendar={ OnCalendar=*-*-* 05:30:00 ; next_elapse=Sat 2026-12-05 07:30:00 EET }",
+        ),
+        trigger(
+            "apt-daily.timer",
+            "apt-daily.service",
+            "Description=Daily apt download activities\n\
+             FragmentPath=/usr/lib/systemd/system/apt-daily.timer\n\
+             TimersCalendar={ OnCalendar=*-*-* 06,18:00:00 ; next_elapse=Sat 2026-12-05 08:00:00 EET }",
+        ),
+    ];
+    write(&fakes, "system.show", blocks.concat());
     let (done, failed) = (FROM + HOUR, FROM + 25 * HOUR);
     let journal = [
         // Began before the window: its start is not read.
@@ -224,6 +371,38 @@ fn fakes(dir: &Path) -> std::path::PathBuf {
             json!({}),
         ),
     ];
+    let (inbox, swept) = (FROM + 7 * HOUR, FROM + 8 * HOUR);
+    let journal = journal.into_iter().chain([
+        entry(
+            inbox,
+            "7d4958e842da4a758f6c1cdc7b36dcc5",
+            "inbox.service",
+            "c",
+            json!({"JOB_TYPE": "start"}),
+        ),
+        entry(
+            inbox + 2000,
+            "39f53479d3a045ac8e11786248231fbf",
+            "inbox.service",
+            "c",
+            json!({"JOB_TYPE": "start", "JOB_RESULT": "done"}),
+        ),
+        entry(
+            swept,
+            "7d4958e842da4a758f6c1cdc7b36dcc5",
+            "sweep.service",
+            "d",
+            json!({"JOB_TYPE": "start"}),
+        ),
+        entry(
+            swept + 1000,
+            "d9b373ed55a64feb8242e02dbe79a49c",
+            "sweep.service",
+            "d",
+            json!({"UNIT_RESULT": "exit-code"}),
+        ),
+    ]);
+    let journal: Vec<String> = journal.collect();
     write(&fakes, "user.journal", journal.join("\n") + "\n");
     // As systemd-analyze says it on a host in Helsinki: each time in UTC
     // on the line after it.
@@ -250,10 +429,14 @@ fn fakes(dir: &Path) -> std::path::PathBuf {
     fakes
 }
 
+fn named<'a>(listed: &'a TimersListed, unit: &str) -> &'a HostTimer {
+    listed.timers.iter().find(|t| t.unit == unit).unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn timers_are_the_hosts_own_with_what_the_journal_and_calendar_say() {
-    let (node, _) = a_node().await;
-    let fakes = fakes(node.dir());
+    let (node, hideaway) = a_node().await;
+    let fakes = fakes(node.dir(), &hideaway);
     // SAFETY: set before the node runs any program; nothing else in this
     // test process reads the environment meanwhile.
     unsafe { std::env::set_var("PATH", stubbed_path(&fakes)) };
@@ -271,12 +454,23 @@ async fn timers_are_the_hosts_own_with_what_the_journal_and_calendar_say() {
     let units: Vec<&str> = listed.timers.iter().map(|t| t.unit.as_str()).collect();
     assert_eq!(
         units,
-        ["backup.timer", "landmass-backup.timer", "squire.timer"],
-        "the distribution's timers, user or system, are left out"
+        [
+            "backup.timer",
+            "hideaway-tidy.timer",
+            "landmass-backup.timer",
+            "run-r1.timer",
+            "run-r7.timer",
+            "squire.timer",
+            "sweep.timer",
+        ],
+        "what Processes lists as timers, transient ones too, and no path \
+         unit; the distribution's, user or system, are left out"
     );
 
-    let backup = &listed.timers[0];
+    let backup = named(&listed, "backup.timer");
     assert_eq!(backup.scope, HostTimerScope::User);
+    assert_eq!(backup.state, Some(ProcessState::Waiting));
+    assert!(!backup.transient && !backup.is_private);
     assert_eq!(backup.service, "backup.service");
     assert_eq!(backup.description, "Nightly backup");
     assert_eq!(backup.triggers, ["OnCalendar=*-*-* 05:30:00"]);
@@ -342,7 +536,7 @@ async fn timers_are_the_hosts_own_with_what_the_journal_and_calendar_say() {
         "past ones from the journal, then systemd's next and the calendar's after it"
     );
 
-    let landmass = &listed.timers[1];
+    let landmass = named(&listed, "landmass-backup.timer");
     assert_eq!(landmass.scope, HostTimerScope::System);
     let unread = landmass.journal_error.as_deref().unwrap();
     assert!(
@@ -353,7 +547,7 @@ async fn timers_are_the_hosts_own_with_what_the_journal_and_calendar_say() {
     assert!(coming.iter().all(|a| a.result == HostTimerResult::Coming));
     assert_eq!(coming.len(), 3);
 
-    let squire = &listed.timers[2];
+    let squire = named(&listed, "squire.timer");
     assert_eq!(squire.triggers, ["OnUnitActiveSec=30min"]);
     assert_eq!((squire.next, squire.last), (Some(FROM + 3 * HOUR), None));
     let seen: Vec<_> = squire
@@ -371,6 +565,70 @@ async fn timers_are_the_hosts_own_with_what_the_journal_and_calendar_say() {
         squire.journal_error, None,
         "it never ran: nothing is missing"
     );
+
+    // A transient timer `systemd-run` made, as one of the user's own.
+    let made = named(&listed, "run-r1.timer");
+    assert_eq!(made.service, "run-r1.service");
+    assert_eq!(made.triggers, ["OnActiveSec=3h"]);
+    assert_eq!(made.next, Some(FROM + 4 * HOUR));
+    assert_eq!(made.commands, ["/usr/bin/true"]);
+
+    assert!(made.transient && !made.is_private);
+
+    // A private workspace's: its name, state, description and when it
+    // ran, never its command or a path; whether its service works in the
+    // workspace, or only the timer is named for it.
+    let sweep = named(&listed, "sweep.timer");
+    assert_eq!(sweep.state, Some(ProcessState::Failed));
+    assert_eq!(
+        sweep.description, "Sweep a private workspace's file nightly",
+        "no path it names, a private root's or not"
+    );
+    let failed: Vec<_> = sweep
+        .days
+        .iter()
+        .flat_map(|d| &d.activations)
+        .filter(|a| a.result != HostTimerResult::Coming)
+        .collect();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].result, HostTimerResult::Failed);
+    // A private transient timer says no description: the app titles it by
+    // its name.
+    let hidden = named(&listed, "run-r7.timer");
+    assert!(hidden.transient && hidden.is_private);
+    assert_eq!(hidden.description, "");
+    assert_eq!(hidden.next, Some(FROM + 6 * HOUR));
+    let text = serde_json::to_string(hidden).unwrap();
+    assert!(!text.contains("sweep"), "{text}");
+    for timer in [sweep, named(&listed, "hideaway-tidy.timer"), hidden] {
+        assert!(timer.is_private, "{}", timer.unit);
+        assert_eq!(timer.commands, Vec::<String>::new(), "{}", timer.unit);
+        let text = serde_json::to_string(timer).unwrap();
+        assert!(!text.contains(&hideaway.display().to_string()), "{text}");
+        assert!(!text.contains("/usr/local/bin/tidy"), "{text}");
+    }
+
+    // Only timers are listed, then shown with the services they start: no
+    // other service, and no path unit, is read.
+    let systemctl = std::fs::read_to_string(fakes.join("systemctl.calls")).unwrap();
+    let lists: Vec<&str> = systemctl
+        .lines()
+        .filter(|l| l.contains(" list-unit"))
+        .collect();
+    assert!(!lists.is_empty());
+    assert!(
+        lists.iter().all(|l| l.ends_with("--type=timer")),
+        "{systemctl}"
+    );
+    let shows = systemctl.lines().filter(|l| l.contains(" show "));
+    assert!(
+        shows.clone().any(|l| l.ends_with(
+            "backup.service launchpadlib-cache-clean.service run-r1.service \
+             run-r7.service squire.service sweep.service tidy.service"
+        )),
+        "{systemctl}"
+    );
+    assert!(!systemctl.contains("inbox"), "{systemctl}");
 
     // Each manager's journal is asked for its own timers' services only,
     // and the calendar after systemd's next.
@@ -511,7 +769,7 @@ awk -v base="$base" -v n="$n" '$1 > base && c < n {
 }' "$here/times"
 "#;
 
-    fn fakes(dir: &Path) -> std::path::PathBuf {
+    fn fakes(dir: &Path, _hideaway: &Path) -> std::path::PathBuf {
         let fakes = dir.join("fakes");
         std::fs::create_dir_all(&fakes).unwrap();
         let config = std::env::var("HOME").unwrap() + "/.config";
@@ -526,11 +784,17 @@ awk -v base="$base" -v n="$n" '$1 > base && c < n {
         write(
             &fakes,
             "user.show",
-            format!(
-                "Id=feedback.timer\nDescription=Feedback every 5 minutes\n\
-                 FragmentPath={config}/systemd/user/feedback.timer\n\
-                 TimersCalendar={{ OnCalendar=*:0/5 ; next_elapse=Sun 2026-10-25 14:00:00 EET }}\n\n\
-                 Id=feedback.service\nDescription=Feedback\nType=oneshot\n"
+            trigger(
+                "feedback.timer",
+                "feedback.service",
+                &format!(
+                    "Description=Feedback every 5 minutes\n\
+                     FragmentPath={config}/systemd/user/feedback.timer\n\
+                     TimersCalendar={{ OnCalendar=*:0/5 ; next_elapse=Sun 2026-10-25 14:00:00 EET }}"
+                ),
+            ) + &unit(
+                "feedback.service",
+                "Description=Feedback\nType=oneshot\nActiveState=activating",
             ),
         );
         write(&fakes, "system.list", "[]");
@@ -569,8 +833,8 @@ awk -v base="$base" -v n="$n" '$1 > base && c < n {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_day_of_more_than_twelve_gives_exact_counts_and_what_needs_attention() {
-        let (node, _) = a_node().await;
-        let fakes = fakes(node.dir());
+        let (node, hideaway) = a_node().await;
+        let fakes = fakes(node.dir(), &hideaway);
         // SAFETY: set before the node runs any program; nothing else in
         // this test process reads the environment meanwhile.
         unsafe { std::env::set_var("PATH", stubbed_path(&fakes)) };
@@ -675,8 +939,8 @@ awk -v base="$base" -v n="$n" '$1 > base && c < n {
     /// is listed instead, and the error says why.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_calendar_that_fails_midway_lists_nothing_coming() {
-        let (node, _) = a_node().await;
-        let fakes = fakes(node.dir());
+        let (node, hideaway) = a_node().await;
+        let fakes = fakes(node.dir(), &hideaway);
         let us = |ms: u64| ms * 1000;
         write(
             &fakes,
@@ -732,8 +996,8 @@ awk -v base="$base" -v n="$n" '$1 > base && c < n {
 /// and counted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_of_a_past_week_that_ended_since_is_read_as_ended() {
-    let (node, _) = a_node().await;
-    let fakes = fakes(node.dir());
+    let (node, hideaway) = a_node().await;
+    let fakes = fakes(node.dir(), &hideaway);
     let now = jiff::Timestamp::now().as_millisecond() as u64;
     let until = now - now % DAY - 3 * DAY;
     let from = until - 7 * DAY;
@@ -800,36 +1064,18 @@ async fn a_run_of_a_past_week_that_ended_since_is_read_as_ended() {
     );
 }
 
-/// Beside the user's own timers, two of a private workspace's: one whose
-/// service works in it, and one named for it whose service does not.
-fn private_fakes(dir: &Path, hideaway: &Path) -> std::path::PathBuf {
-    let fakes = fakes(dir);
-    let config = std::env::var("HOME").unwrap() + "/.config";
-    let hideaway = hideaway.display();
-    let us = |ms: u64| ms * 1000;
-    let mut list: Vec<Value> =
-        serde_json::from_str(&std::fs::read_to_string(fakes.join("user.list")).unwrap()).unwrap();
-    list.extend([
-        json!({"next": us(NEXT), "last": us(FROM + 8 * HOUR), "unit": "sweep.timer", "activates": "sweep.service"}),
-        json!({"next": us(NEXT), "last": 0, "unit": "hideaway-tidy.timer", "activates": "tidy.service"}),
-    ]);
-    write(&fakes, "user.list", serde_json::to_string(&list).unwrap());
-    let mut show = std::fs::read_to_string(fakes.join("user.show")).unwrap();
-    show.push_str(&format!(
-        "\nId=sweep.timer\nDescription=Sweep /srv/drop\nFragmentPath={config}/systemd/user/sweep.timer\n\
-         TimersCalendar={{ OnCalendar=*-*-* 05:30:00 ; next_elapse=Sat 2026-12-05 07:30:00 EET }}\n\n\
-         Id=sweep.service\nDescription=Sweep\nType=oneshot\nWorkingDirectory={hideaway}\n\
-         ExecStart={{ path={hideaway}/sweep ; argv[]={hideaway}/sweep --all ; ignore_errors=no }}\n\n\
-         Id=hideaway-tidy.timer\nDescription=Tidy up {hideaway}/old\nFragmentPath={config}/systemd/user/hideaway-tidy.timer\n\
-         TimersCalendar={{ OnCalendar=*-*-* 05:30:00 ; next_elapse=Sat 2026-12-05 07:30:00 EET }}\n\n\
-         Id=tidy.service\nDescription=Tidy\nType=oneshot\n\
-         ExecStart={{ path=/usr/local/bin/tidy ; argv[]=/usr/local/bin/tidy --old ; ignore_errors=no }}\n"
-    ));
-    write(&fakes, "user.show", show);
-    fakes
-}
+/// Without the private workspaces' list no unit can be told not to be
+/// one: each says its name, state and description, and none what its
+/// service runs or a path.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_private_list_no_timer_says_what_it_runs() {
+    let (node, hideaway) = a_node().await;
+    let fakes = fakes(node.dir(), &hideaway);
+    std::fs::remove_file(hideaway.parent().unwrap().join("private-workspaces.json")).unwrap();
+    // SAFETY: set before the node runs any program; nothing else in this
+    // test process reads the environment meanwhile.
+    unsafe { std::env::set_var("PATH", stubbed_path(&fakes)) };
 
-async fn listed(node: &Node) -> TimersListed {
     let answer = node
         .call(
             "timer_list",
@@ -837,64 +1083,92 @@ async fn listed(node: &Node) -> TimersListed {
         )
         .await
         .unwrap();
-    serde_json::from_value(answer).unwrap()
-}
-
-/// A private workspace's timer says its name, description and run times,
-/// never its command or a path: whether its service works in the
-/// workspace, or only the timer is the workspace's.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_private_workspaces_timer_says_no_command_or_path() {
-    let (node, hideaway) = a_node().await;
-    let fakes = private_fakes(node.dir(), &hideaway);
-    // SAFETY: set before the node runs any program; nothing else in this
-    // test process reads the environment meanwhile.
-    unsafe { std::env::set_var("PATH", stubbed_path(&fakes)) };
-
-    let listed = listed(&node).await;
-    let named = |unit: &str| listed.timers.iter().find(|t| t.unit == unit).unwrap();
-    for unit in ["sweep.timer", "hideaway-tidy.timer"] {
-        let timer = named(unit);
-        assert_eq!(timer.commands, Vec::<String>::new(), "{unit}");
-        assert!(!timer.description.is_empty());
-        assert_eq!(timer.next, Some(NEXT));
-        let text = serde_json::to_string(timer).unwrap();
-        assert!(!text.contains(&hideaway.display().to_string()), "{text}");
-        assert!(!text.contains("/usr/local/bin/tidy"), "{text}");
-    }
-    assert_eq!(named("sweep.timer").last, Some(FROM + 8 * HOUR));
-    // Its description names no path, a private root's or not.
-    assert_eq!(
-        named("sweep.timer").description,
-        "Sweep a private workspace's file"
-    );
-    assert_eq!(
-        named("hideaway-tidy.timer").description,
-        "Tidy up a private workspace's file"
-    );
-    // The rest say what they run.
-    assert_eq!(
-        named("backup.timer").commands,
-        ["/usr/local/bin/backup --nightly"]
-    );
-}
-
-/// Without the private workspaces' list no timer can be told not to be
-/// one: none says its command.
-#[tokio::test(flavor = "multi_thread")]
-async fn without_the_private_list_no_timer_says_its_command() {
-    let (node, hideaway) = a_node().await;
-    let fakes = private_fakes(node.dir(), &hideaway);
-    std::fs::remove_file(hideaway.parent().unwrap().join("private-workspaces.json")).unwrap();
-    // SAFETY: set before the node runs any program; nothing else in this
-    // test process reads the environment meanwhile.
-    unsafe { std::env::set_var("PATH", stubbed_path(&fakes)) };
-
-    let listed = listed(&node).await;
-    assert_eq!(listed.timers.len(), 5, "every one is still listed");
+    let listed: TimersListed = serde_json::from_value(answer).unwrap();
+    assert_eq!(listed.timers.len(), 7, "every one is still listed");
     for timer in &listed.timers {
         assert_eq!(timer.commands, Vec::<String>::new(), "{}", timer.unit);
-        assert!(!timer.description.is_empty(), "{}", timer.unit);
+        assert!(timer.state.is_some());
+        // A transient one says no description, and none names a path.
+        assert_eq!(
+            timer.description.is_empty(),
+            timer.transient,
+            "{}",
+            timer.unit
+        );
         assert!(!timer.description.contains('/'), "{}", timer.description);
     }
+    assert!(listed.timers.iter().all(|t| t.is_private));
+    assert_eq!(
+        named(&listed, "backup.timer").triggers,
+        ["OnCalendar=*-*-* 05:30:00"],
+        "a calendar is no path"
+    );
+    // Nor is any log read.
+    let refused = node
+        .call("service_read", json!({"id": "user/inbox.service"}))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.code,
+        ahjo_host_contract::PRIVATE,
+        "{}",
+        refused.message
+    );
+}
+
+/// The log of a service a timer or path unit starts, which Processes
+/// shows as that unit's row, is read by the service's own id, as an
+/// event names it; a private workspace's is refused, the service's or
+/// the timer's, and its journal never asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_a_timer_starts_has_its_log_read_unless_private() {
+    let (node, hideaway) = a_node().await;
+    let fakes = fakes(node.dir(), &hideaway);
+    // SAFETY: set before the node runs any program; nothing else in this
+    // test process reads the environment meanwhile.
+    unsafe { std::env::set_var("PATH", stubbed_path(&fakes)) };
+
+    for (id, unit) in [
+        ("user/inbox.service", "inbox.service"),
+        ("user/run-r1.service", "run-r1.service"),
+        ("user/backup.service", "backup.service"),
+    ] {
+        let read = node.call("service_read", json!({"id": id})).await.unwrap();
+        let lines: Vec<&str> = read["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(lines, [format!("{unit} ran")], "{read}");
+    }
+    // A private workspace's service, and a service that is not one but
+    // is started by a private workspace's timer.
+    for id in ["user/sweep.service", "user/tidy.service"] {
+        let refused = node
+            .call("service_read", json!({"id": id}))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.code,
+            ahjo_host_contract::PRIVATE,
+            "{id}: {}",
+            refused.message
+        );
+        assert!(!refused.message.contains(&hideaway.display().to_string()));
+    }
+    let calls = std::fs::read_to_string(fakes.join("journalctl.calls")).unwrap();
+    assert!(
+        !calls.contains("sweep") && !calls.contains("tidy"),
+        "{calls}"
+    );
+    // A service no shown unit starts is still no process.
+    let gone = node
+        .call(
+            "service_read",
+            json!({"id": "user/launchpadlib-cache-clean.service"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(gone.code, ahjo_host_contract::NOT_FOUND, "{}", gone.message);
 }

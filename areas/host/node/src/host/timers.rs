@@ -12,19 +12,19 @@
 //! times are worked out only until it has one too many, so a timer every
 //! minute costs one calendar call a day.
 //!
-//! A timer is the host's own when its unit file is under
-//! `~/.config/systemd/user` or `/etc`; the distribution's, under
-//! `/usr/lib`, are left out. A private workspace's timer, or one that
-//! starts a private workspace's service, says its name, description and
-//! run times only, never its command or a path; when that cannot be told,
-//! every timer is taken as private. Read only when asked.
+//! What is listed is what Processes lists as timers, read through the
+//! same reader ([`super::processes::Processes::timers`]): the host's own,
+//! transient ones too, each with the state Processes gives it. A private
+//! workspace's timer, or one starting a private workspace's service, says
+//! its name, state, description and when it ran, never its command or a
+//! path; when that cannot be told, none says them. Read only when asked.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ahjo_host_contract::{
     HostTimer, HostTimerActivation, HostTimerDay, HostTimerResult, HostTimerScope, LISTED_A_DAY,
+    Process, ProcessManager,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -53,23 +53,34 @@ const MESSAGES: [&str; 7] = [
     message::CONSUMED,
 ];
 
-/// The host's own timers with their activations whose start is in
-/// [`from`, `until`) (Unix ms), by `zone`'s days, and what could not be
-/// read.
+/// The host's own timers with their activations whose
+/// start is in [`from`, `until`) (Unix ms), by `zone`'s days, and what
+/// could not be read.
 pub async fn list(
     processes: &Processes,
     from: u64,
     until: u64,
     zone: &TimeZone,
 ) -> (Vec<HostTimer>, Vec<String>) {
-    let config = user_config();
+    let (rows, mut errors) = processes.timers().await;
     let window = Window { from, until, zone };
+    let of =
+        |m: ProcessManager| -> Vec<&Process> { rows.iter().filter(|p| p.manager == m).collect() };
     let (user, system) = tokio::join!(
-        scope(HostTimerScope::User, &config, processes, &window),
-        scope(HostTimerScope::System, &config, processes, &window),
+        scope(
+            HostTimerScope::User,
+            of(ProcessManager::User),
+            processes,
+            &window
+        ),
+        scope(
+            HostTimerScope::System,
+            of(ProcessManager::System),
+            processes,
+            &window
+        ),
     );
     let mut timers = Vec::new();
-    let mut errors = Vec::new();
     for (name, read) in [("user", user), ("system", system)] {
         match read {
             Ok((found, unread)) => {
@@ -81,21 +92,6 @@ pub async fn list(
     }
     timers.sort_by(|a, b| a.unit.cmp(&b.unit));
     (timers, errors)
-}
-
-/// `~/.config/systemd/user`, where the user's own units are. The home's,
-/// not `XDG_CONFIG_HOME`'s: a node may keep its own config elsewhere,
-/// while the user's manager reads its units from the home.
-fn user_config() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join(".config/systemd/user"))
-        .unwrap_or_default()
-}
-
-/// Whether a unit file is the host's own rather than the distribution's.
-fn owned(fragment: &str, config: &Path) -> bool {
-    fragment.starts_with("/etc/")
-        || (!config.as_os_str().is_empty() && Path::new(fragment).starts_with(config))
 }
 
 fn manager(scope: HostTimerScope) -> Manager {
@@ -147,14 +143,18 @@ impl Window<'_> {
     }
 }
 
-/// One manager's own timers.
+/// One manager's timers, as the reader found them.
 async fn scope(
     scope: HostTimerScope,
-    config: &Path,
+    rows: Vec<&Process>,
     processes: &Processes,
     window: &Window<'_>,
 ) -> Result<(Vec<HostTimer>, Vec<String>), String> {
     let (from, until) = (window.from, window.until);
+    if rows.is_empty() {
+        return Ok(Default::default());
+    }
+    // systemd's next and last start of each timer.
     let (listed, _) = run(
         scope,
         "systemctl",
@@ -162,82 +162,62 @@ async fn scope(
     )
     .await?;
     let listed = listed_timers(&listed)?;
-    if listed.is_empty() {
-        return Ok(Default::default());
-    }
-    // The timers, and their services for their type.
+    let services: Vec<&str> = rows.iter().filter_map(|p| p.starts.as_deref()).collect();
+    // A private workspace's units: what their services run is not said.
+    // When that cannot be told, every one is taken as private.
+    let names: Vec<&str> = rows
+        .iter()
+        .map(|p| p.unit.as_str())
+        .chain(services.iter().copied())
+        .collect();
+    let private = processes.private_units(&manager(scope), &names).await.ok();
+    let open = |p: &Process| {
+        private.as_ref().is_some_and(|private| {
+            !private.contains(&p.unit) && p.starts.as_ref().is_none_or(|s| !private.contains(s))
+        })
+    };
+    // The services' type and command lines, and whether each timer is
+    // transient.
     let mut args = vec![
         "show",
         "--no-pager",
-        "--property=Id,Description,FragmentPath,TimersCalendar,TimersMonotonic,Type,ExecStart",
+        "--property=Id,Type,ExecStart,Transient",
     ];
-    args.extend(
-        listed
-            .iter()
-            .flat_map(|t| [t.unit.as_str(), t.service.as_str()])
-            .filter(|unit| !unit.is_empty()),
-    );
-    let (shown, _) = run(scope, "systemctl", &args).await?;
-    let shown = shown_units(&shown);
+    args.extend(names.iter().copied());
+    let shown = shown_units(&run(scope, "systemctl", &args).await?.0);
     let oneshot: Vec<&str> = shown
         .iter()
         .filter(|s| s.kind == "oneshot")
         .map(|s| s.id.as_str())
         .collect();
-    let mut timers: Vec<(Listed, Shown)> = listed
-        .into_iter()
-        .filter_map(|t| {
-            let unit = shown.iter().find(|s| s.id == t.unit)?.clone();
-            owned(&unit.fragment, config).then_some((t, unit))
-        })
-        .collect();
-    timers.sort_by(|a, b| a.0.unit.cmp(&b.0.unit));
-    if timers.is_empty() {
-        return Ok(Default::default());
-    }
-    let services: Vec<&str> = timers.iter().map(|(t, _)| t.service.as_str()).collect();
-    // A private workspace's timer, or one starting a private workspace's
-    // service, says its name, state, description and run times only:
-    // never its command or a path, its description's included. When that cannot be told, every one
-    // is taken as private.
-    let names: Vec<&str> = timers
-        .iter()
-        .flat_map(|(t, _)| [t.unit.as_str(), t.service.as_str()])
-        .filter(|n| !n.is_empty())
-        .collect();
-    let private = processes.private_units(&manager(scope), &names).await.ok();
-    let open = |t: &Listed| {
-        private
-            .as_ref()
-            .is_some_and(|p| !p.contains(&t.unit) && !p.contains(&t.service))
-    };
-    let open: Vec<bool> = timers.iter().map(|(t, _)| open(t)).collect();
-    // The roots, read once: a description names no path under one, and a
-    // private timer's none at all.
-    let list = processes.private_list();
-    let roots = list.roots();
-    let described = |text: &str, open: bool| {
-        private::hide_paths_in(
-            text,
-            roots.as_deref().filter(|_| open),
-            list.home.as_deref(),
-        )
-    };
     let journal = journal(scope, &services, &oneshot, from).await;
-    let comings = timers
-        .iter()
-        .map(|(t, s)| coming(t.next, &s.calendars, window));
+    let next_last = |p: &Process| {
+        listed
+            .iter()
+            .find(|t| t.unit == p.unit)
+            .map_or((None, None), |t| (t.next, t.last))
+    };
+    let comings = rows.iter().map(|p| {
+        let calendars: Vec<String> = p
+            .triggers
+            .iter()
+            .filter_map(|w| w.strip_prefix("OnCalendar=").map(str::to_owned))
+            .collect();
+        let next = next_last(p).0;
+        async move { coming(next, &calendars, window).await }
+    });
     let comings = futures_util::future::join_all(comings).await;
-    let unread = timers
+    let unread = rows
         .iter()
         .zip(&comings)
-        .filter_map(|((t, _), c)| Some(format!("{}: {}", t.unit, c.error.as_ref()?)))
+        .filter_map(|(p, c)| Some(format!("{}: {}", p.unit, c.error.as_ref()?)))
         .collect();
-    let timers = timers
+    let timers = rows
         .into_iter()
         .zip(comings)
-        .zip(open)
-        .map(|(((t, s), coming), open)| {
+        .map(|(p, coming)| {
+            let service = p.starts.clone().unwrap_or_default();
+            let (next, last) = next_last(p);
             let (past, journal_error) = match &journal {
                 Err(error) => (
                     Vec::new(),
@@ -245,7 +225,7 @@ async fn scope(
                 ),
                 Ok(read) => {
                     let past: Vec<HostTimerActivation> = read
-                        .get(&t.service)
+                        .get(&service)
                         .into_iter()
                         .flatten()
                         .filter(|a| a.start >= from && a.start < until)
@@ -253,14 +233,11 @@ async fn scope(
                         .collect();
                     // systemd says it started the service in the window,
                     // yet the journal holds no activation: it is not read.
-                    let missing = t
-                        .last
-                        .filter(|l| past.is_empty() && *l >= from && *l < until);
+                    let missing = last.filter(|l| past.is_empty() && *l >= from && *l < until);
                     let error = missing.map(|_| {
                         format!(
-                            "the journal holds no activation of {} though systemd last started it \
-                             in this window; this node's user may not read that journal",
-                            t.service
+                            "the journal holds no activation of {service} though systemd last \
+                             started it in this window; this node's user may not read that journal"
                         )
                     });
                     (past, error)
@@ -269,22 +246,27 @@ async fn scope(
             let days = days(past, coming.days, window);
             let commands = shown
                 .iter()
-                .find(|u| u.id == t.service && open)
+                .find(|u| u.id == service && open(p))
                 .map(|u| u.commands.clone())
                 .unwrap_or_default();
-            let mut triggers = s.triggers;
-            if !open {
+            // A private workspace's says no path, its root's or not.
+            let mut triggers = p.triggers.clone();
+            if !open(p) {
                 private::hide_paths(&mut triggers, None);
             }
+            let transient = shown.iter().any(|u| u.id == p.unit && u.transient);
             HostTimer {
-                unit: t.unit,
+                unit: p.unit.clone(),
                 scope,
-                service: t.service,
-                description: described(&s.description, open),
+                state: Some(p.state),
+                transient,
+                is_private: !open(p),
+                service,
+                description: p.description.clone(),
                 commands,
                 triggers,
-                next: t.next,
-                last: t.last,
+                next,
+                last,
                 days,
                 journal_error,
             }
@@ -296,7 +278,6 @@ async fn scope(
 /// One timer as `systemctl list-timers -o json` gives it.
 struct Listed {
     unit: String,
-    service: String,
     next: Option<u64>,
     last: Option<u64>,
 }
@@ -311,7 +292,6 @@ fn listed_timers(json: &str) -> Result<Vec<Listed>, String> {
         .filter_map(|row| {
             Some(Listed {
                 unit: row["unit"].as_str()?.to_owned(),
-                service: row["activates"].as_str().unwrap_or_default().to_owned(),
                 next: at(&row["next"]),
                 last: at(&row["last"]),
             })
@@ -319,37 +299,31 @@ fn listed_timers(json: &str) -> Result<Vec<Listed>, String> {
         .collect())
 }
 
-/// One timer or service as `systemctl show` gives it.
+/// A timer or service as `systemctl show` gives it.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Shown {
     id: String,
-    description: String,
-    fragment: String,
-    /// Its triggers, as its unit file says them.
-    triggers: Vec<String>,
-    /// Its `OnCalendar` specs.
-    calendars: Vec<String>,
-    /// A service's type: `oneshot`, `simple`, `notify`.
+    /// Its type: `oneshot`, `simple`, `notify`.
     kind: String,
-    /// A service's `ExecStart` command lines.
+    /// Its `ExecStart` command lines.
     commands: Vec<String>,
+    /// Made at run time (`systemd-run`), with no unit file of its own.
+    transient: bool,
 }
 
-/// `systemctl show`'s answer for several units ([`units::blocks`]). A
-/// timer's triggers are [`units::Unit::when`]; a service's `ExecStart`
-/// comes as `{ path=/bin/x ; argv[]=/bin/x --y ; … }`, one line each.
+/// `systemctl show`'s answer for several units ([`units::blocks`]):
+/// `ExecStart` comes as `{ path=/bin/x ; argv[]=/bin/x --y ; … }`, one
+/// line each.
 fn shown_units(show: &str) -> Vec<Shown> {
     units::blocks(show)
         .iter()
         .map(|block| {
-            let unit = units::unit(block, 0, 0);
             let field = |name: &'static str| block.iter().filter(move |(n, _)| n == name);
-            let calendars = unit
-                .when
-                .iter()
-                .filter_map(|w| w.strip_prefix("OnCalendar=").map(str::to_owned))
-                .collect();
             Shown {
+                id: field("Id")
+                    .next()
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default(),
                 kind: field("Type")
                     .next()
                     .map(|(_, v)| v.clone())
@@ -362,11 +336,7 @@ fn shown_units(show: &str) -> Vec<Shown> {
                     })
                     .map(|argv| argv.trim().to_owned())
                     .collect(),
-                id: unit.id,
-                description: unit.description,
-                fragment: unit.fragment,
-                triggers: unit.when,
-                calendars,
+                transient: field("Transient").any(|(_, v)| v == "yes"),
             }
         })
         .filter(|u| !u.id.is_empty())
@@ -751,23 +721,6 @@ ExecStart=
             units[1].commands.is_empty(),
             "no command said, none made up"
         );
-    }
-
-    #[test]
-    fn a_unit_file_under_etc_or_the_users_config_is_the_hosts_own() {
-        let config = Path::new("/home/u/.config/systemd/user");
-        assert!(owned("/etc/systemd/system/landmass-backup.timer", config));
-        assert!(owned(
-            "/home/u/.config/systemd/user/chrote-beads-backup.timer",
-            config
-        ));
-        assert!(!owned(
-            "/usr/lib/systemd/user/launchpadlib-cache-clean.timer",
-            config
-        ));
-        assert!(!owned("/usr/lib/systemd/system/apt-daily.timer", config));
-        assert!(!owned("/home/u/.config/systemd/user-other/x.timer", config));
-        assert!(!owned("", Path::new("")));
     }
 
     #[test]

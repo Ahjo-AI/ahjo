@@ -35,8 +35,9 @@ const AREAS: &[Listing] = &[
 const TICK: Duration = Duration::from_secs(30);
 
 /// The user's fake systemd answers from the files beside it; the system's
-/// refuses to list its timers. Each list of the user's timers is counted
-/// in `calls`. It answers `user.list`, or,
+/// refuses to list its timers. It holds the units `user.show` has a block
+/// for and shows each unit asked for by its block. Each list of the user's
+/// timers is counted in `calls`. It answers `user.list`, or,
 /// while `overdue` is there, with a next start two minutes gone that is
 /// later on each call (one listed in the same second as the last is still
 /// a new one), written to `served` in Unix ms.
@@ -55,6 +56,11 @@ list-timers)
       $next $((now - 86400))
   else cat "$here/user.list"
   fi ;;
+list-unit-files|list-units)
+  key=unit_file; [ "$1" = list-units ] && key=unit
+  printf '['
+  sed -n "s/^Id=\(.*\)/{\"$key\":\"\1\"}/p" "$here/user.show" | paste -sd, -
+  printf ']\n' ;;
 show)
   shift
   for a; do
@@ -107,9 +113,10 @@ fn fake_systemd(dir: &Path) -> PathBuf {
     write(
         "user.show",
         format!(
-            "Id=backup.timer\nDescription=Nightly backup\nFragmentPath={config}/systemd/user/backup.timer\n\
+            "Id=backup.timer\nLoadState=loaded\nActiveState=active\nTriggers=backup.service\n\
+             Description=Nightly backup\nFragmentPath={config}/systemd/user/backup.timer\n\
              TimersMonotonic={{ OnUnitActiveUSec=2min ; next_elapse=0 }}\n\n\
-             Id=backup.service\nDescription=Back up\nType=oneshot\n\
+             Id=backup.service\nLoadState=loaded\nActiveState=inactive\nDescription=Back up\nType=oneshot\n\
              ExecStart={{ path=/usr/local/bin/backup ; argv[]=/usr/local/bin/backup --nightly ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }}\n"
         ),
     );

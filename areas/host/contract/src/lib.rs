@@ -391,14 +391,31 @@ pub enum HostTimerScope {
 /// attention is listed.
 pub const LISTED_A_DAY: usize = 12;
 
-/// One of the host's own systemd timers (its unit file under
-/// `~/.config/systemd/user` or `/etc`, not the distribution's), with its
-/// activations in the window asked for, day by day.
+/// One of the host's own systemd timers, the system's or the node's
+/// user's, as `process list` finds them (transient ones too, the
+/// distribution's only where the boot record names them), with its
+/// activations in the window asked for, day by day. A private workspace's
+/// says its name, state, description and when it started, never its
+/// command or a path.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 pub struct HostTimer {
     /// The timer's unit: `landmass-backup.timer`.
     pub unit: String,
     pub scope: HostTimerScope,
+    /// Where it stands, as `process list` says it: its service's state
+    /// while that runs or when its last run failed, else waiting. None
+    /// from an older node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ProcessState>,
+    /// Made at run time (`systemd-run`), named by systemd (`run-r1.timer`)
+    /// rather than by whoever made it.
+    #[serde(default)]
+    pub transient: bool,
+    /// A private workspace's, or not known to be otherwise: it says no
+    /// command or path. False from an older node means only that it was
+    /// not told, not that the timer is known not to be private.
+    #[serde(default)]
+    pub is_private: bool,
     /// The unit it starts: `landmass-backup.service`.
     pub service: String,
     /// The timer's description.

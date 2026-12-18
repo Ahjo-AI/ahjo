@@ -19,8 +19,24 @@ use tokio::process::Command;
 /// The most a systemctl call may take.
 pub const SYSTEMCTL: Duration = Duration::from_secs(15);
 
-/// The kinds of unit that run work.
-pub const KINDS: &str = "--type=service,timer,path";
+/// Which units [`list`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listing {
+    /// Every service, timer and path unit.
+    All,
+    /// The timers, and the services they start.
+    Timers,
+}
+
+impl Listing {
+    /// The kinds of unit listed.
+    fn kinds(self) -> &'static str {
+        match self {
+            Listing::All => "--type=service,timer,path",
+            Listing::Timers => "--type=timer",
+        }
+    }
+}
 
 /// What `systemctl show` is asked for every unit listed.
 const PROPS: &str = "--property=Id,Description,LoadState,ActiveState,SubState,Result,\
@@ -259,12 +275,14 @@ fn names(json: &str, key: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// Every service, timer and path unit `manager` has a file for or holds
+/// Every unit of `listing`'s kinds `manager` has a file for or holds
 /// loaded (transient ones too), templates left out, as systemd says each
-/// is now.
-pub async fn list(manager: &Manager) -> Result<Vec<Unit>, String> {
-    let files = ["list-unit-files", "-o", "json", "--no-pager", KINDS];
-    let loaded = ["list-units", "--all", "-o", "json", "--no-pager", KINDS];
+/// is now. For [`Listing::Timers`], also the services they start, so
+/// each says what its work is doing.
+pub async fn list(manager: &Manager, listing: Listing) -> Result<Vec<Unit>, String> {
+    let kinds = listing.kinds();
+    let files = ["list-unit-files", "-o", "json", "--no-pager", kinds];
+    let loaded = ["list-units", "--all", "-o", "json", "--no-pager", kinds];
     let (files, loaded) = tokio::join!(
         run(manager, "systemctl", &files),
         run(manager, "systemctl", &loaded)
@@ -274,7 +292,19 @@ pub async fn list(manager: &Manager) -> Result<Vec<Unit>, String> {
     all.retain(|name| !name.contains("@."));
     all.sort();
     all.dedup();
-    show(manager, &all).await
+    let mut units = show(manager, &all).await?;
+    if listing == Listing::Timers {
+        let mut started: Vec<String> = units
+            .iter()
+            .flat_map(|u| &u.triggers)
+            .filter(|t| t.ends_with(".service") && !all.contains(t))
+            .cloned()
+            .collect();
+        started.sort();
+        started.dedup();
+        units.extend(show(manager, &started).await?);
+    }
+    Ok(units)
 }
 
 /// The named units as systemd says each is now, in its order.

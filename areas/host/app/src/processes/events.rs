@@ -472,9 +472,9 @@ impl ProcessesPage {
                     false => "It has no service here to read a log of.".into(),
                 }))
             }
-            // A service gone, or one a timer runs, is not in the list
-            // `service read` reads from.
-            Some(id) if self.processes.process(&key.0, &id).is_none() => {
+            // A service gone is not in the list `service read` reads
+            // from; one a timer or path unit starts is, by its row.
+            Some(id) if self.processes.working(&key.0, &id).is_none() => {
                 self.events.lines = Some(Err(format!(
                     "Its log is not read: {id} is not among the processes here now."
                 )))

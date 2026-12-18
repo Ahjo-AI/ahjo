@@ -14,7 +14,9 @@
 
 use ahjo_app_kit::text::fuzzy;
 use ahjo_app_kit::widgets::calendar::Days;
-use ahjo_host_contract::{HostTimer, HostTimerActivation, HostTimerResult, HostTimerScope};
+use ahjo_host_contract::{
+    HostTimer, HostTimerActivation, HostTimerResult, HostTimerScope, ProcessState,
+};
 use ahjo_scheduled_contract::{SUCCESS, ScheduledPrompt, Target, schedule};
 use jiff::{SignedDuration, Timestamp};
 
@@ -349,14 +351,28 @@ impl Ops {
             .flat_map(|d| &d.activations)
             .rev()
             .find(|a| a.result != HostTimerResult::Coming);
-        let state = match last_past.map(|a| a.result) {
-            Some(HostTimerResult::Running) => State::Running,
-            Some(HostTimerResult::Failed) => State::Failed,
-            _ if t.next.is_some() => State::Coming,
-            Some(_) => State::Done,
-            None => State::Coming,
+        // Where Processes says it stands, where the node says; an older
+        // node's, by its last start.
+        let state = match (t.state, last_past.map(|a| a.result)) {
+            (Some(ProcessState::Running | ProcessState::Starting | ProcessState::Stopping), _) => {
+                State::Running
+            }
+            (Some(ProcessState::Failed), _) => State::Failed,
+            (Some(_), _) if t.next.is_some() => State::Coming,
+            (Some(_), _) => State::Done,
+            (None, Some(HostTimerResult::Running)) => State::Running,
+            (None, Some(HostTimerResult::Failed)) => State::Failed,
+            (None, _) if t.next.is_some() => State::Coming,
+            (None, Some(_)) => State::Done,
+            (None, None) => State::Coming,
         };
-        let name = t.unit.strip_suffix(".timer").unwrap_or(&t.unit).to_string();
+        // A transient timer's name is systemd's (`run-r1`): its
+        // description, the command it was made for, says more, unless it
+        // is a private workspace's.
+        let name = match t.transient && !t.is_private && !t.description.is_empty() {
+            true => t.description.clone(),
+            false => t.unit.strip_suffix(".timer").unwrap_or(&t.unit).to_string(),
+        };
         self.operations.push(Operation {
             key: key.clone(),
             name,
@@ -592,6 +608,9 @@ mod tests {
         HostTimer {
             unit: "landmass-backup.timer".into(),
             scope: HostTimerScope::System,
+            state: None,
+            transient: false,
+            is_private: false,
             service: "landmass-backup.service".into(),
             description: "Back up the machine".into(),
             triggers: vec!["OnCalendar=*-*-* 05:30:00".into()],
@@ -766,6 +785,46 @@ mod tests {
             ("landmass-backup", State::Failed)
         );
         assert_eq!(op.when, "*-*-* 05:30:00");
+    }
+
+    #[test]
+    fn the_nodes_state_is_the_operations_and_a_transient_timer_is_titled_by_its_description() {
+        // The node says its last run failed, though its window holds none.
+        let mut failed = timer(vec![]);
+        failed.state = Some(ProcessState::Failed);
+        let mut made = timer(vec![]);
+        made.unit = "run-r1.timer".into();
+        made.transient = true;
+        made.description = "/usr/bin/brain-reindex --all".into();
+        made.state = Some(ProcessState::Waiting);
+        let mut hidden = made.clone();
+        hidden.unit = "run-r2.timer".into();
+        hidden.is_private = true;
+        let ops = Ops::gather(
+            &Read {
+                timers: vec![("n", &failed), ("n", &made), ("n", &hidden)],
+                ..Read::default()
+            },
+            window(),
+        );
+        let mut seen: Vec<_> = ops
+            .operations
+            .iter()
+            .map(|o| (o.key.id.as_str(), o.name.as_str(), o.state))
+            .collect();
+        seen.sort_by_key(|(id, _, _)| *id);
+        assert_eq!(
+            seen,
+            vec![
+                ("landmass-backup.timer", "landmass-backup", State::Failed),
+                (
+                    "run-r1.timer",
+                    "/usr/bin/brain-reindex --all",
+                    State::Coming
+                ),
+                ("run-r2.timer", "run-r2", State::Coming),
+            ]
+        );
     }
 
     #[test]

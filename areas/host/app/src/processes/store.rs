@@ -142,6 +142,20 @@ impl Processes {
     pub fn process(&self, node: &str, id: &str) -> Option<&Process> {
         self.nodes.get(node)?.row(id)
     }
+
+    /// The process whose work `id` is: its own row, or the timer's or path
+    /// unit's whose service it is (`system/backup.service`, shown as
+    /// `system/backup.timer`), as `service read` finds it.
+    pub fn working(&self, node: &str, id: &str) -> Option<&Process> {
+        let rows = self.nodes.get(node)?;
+        rows.row(id).or_else(|| {
+            rows.list.iter().flatten().find(|p| {
+                p.starts
+                    .as_ref()
+                    .is_some_and(|s| ahjo_host_contract::process_id(&p.manager, s) == id)
+            })
+        })
+    }
 }
 
 /// Whether a process needs the user: failed by its last run.
@@ -446,6 +460,29 @@ mod tests {
     }
 
     const WEB: &str = "user/web.service";
+
+    #[test]
+    fn a_service_a_timer_starts_is_worked_by_the_timers_row() {
+        let mut timer = process(
+            "user/backup.timer",
+            ProcessKind::Timer,
+            ProcessState::Failed,
+        );
+        timer.starts = Some("backup.service".into());
+        let mut all = Processes::default();
+        all.nodes.insert(
+            "n".into(),
+            node(vec![
+                timer,
+                process(WEB, ProcessKind::Service, ProcessState::Running),
+            ]),
+        );
+        let working = |id: &str| all.working("n", id).map(|p| p.id.as_str());
+        assert_eq!(working("user/backup.service"), Some("user/backup.timer"));
+        assert_eq!(working(WEB), Some(WEB));
+        assert_eq!(working("system/backup.service"), None, "another manager's");
+        assert_eq!(working("user/gone.service"), None);
+    }
 
     #[test]
     fn a_row_says_starting_until_the_node_answers_and_a_failure_stays() {

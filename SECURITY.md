@@ -86,7 +86,7 @@ The deployment provides:
   and a private workspace's heavy or GPU job's, by name and state only,
   never with a line it logged, a command or a path, and while the list
   cannot be read it tells every unit and job that way. `timer_list` shows
-  a private workspace's timer, or one starting its service, by name,
+  a private workspace's timer, or one starting its service, by name, state,
   description and run times only, never its command or a path, and while
   the list cannot be read it shows every timer that way. `heavy_show` gives
   heavy's jobs as counts and durations only, so a private workspace's
