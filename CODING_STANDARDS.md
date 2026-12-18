@@ -26,7 +26,9 @@ Skip the mechanical rules in a review. Automatic checks already cover them:
   that `ahjo help --all` lists every command and the `ahjo` skill's examples
   are command lines the CLI takes, and (`tests/words`) that no word under
   _Avoid_ in either glossary is in the docs, skills, help, tool descriptions
-  or app strings.
+  or app strings. `mcp_quality.rs` checks that the MCP's tool lists grow
+  no more than its slack past the recorded size, and that a search in an
+  agent's own words still finds the right tool.
 - A handler's failure is typed as `kit/core`'s error.
 
 ## Names

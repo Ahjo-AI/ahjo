@@ -46,17 +46,19 @@ git -C /srv/ahjo worktree add /srv/ahjo-worktrees/<name> -b <name> origin/main
 Run these checks there, one build at a time, through `heavy`. `tmux`
 on `PATH` here is a wrapper that refuses `kill-server`, so give the tests the
 real one, and the app crates the system `pkg-config`. The last line runs the
-source guards in `bin/ahjo/tests` (`layout.rs`: dependencies, kit
-interactions, literal sizes; `areas.rs`: command names, the `ahjo` skill,
-and the glossaries' _Avoid_ words in docs, skills, help, tool descriptions
-and app strings), which a page or area crate's own tests never run:
+guards in `bin/ahjo/tests` (`layout.rs`: dependencies, kit interactions,
+literal sizes; `areas.rs`: command names, the `ahjo` skill, and the
+glossaries' _Avoid_ words in docs, skills, help, tool descriptions and app
+strings; `mcp_quality.rs`: what the MCP costs an agent to carry, and whether
+a search in its own words finds the right tool), which a page or area
+crate's own tests never run:
 
 ```sh
 export AHJO_REQUIRE_TMUX=1 AHJO_TMUX=/home/linuxbrew/.linuxbrew/bin/tmux PKG_CONFIG=/usr/bin/pkg-config
 cargo fmt --check
 heavy run --memory 8 -- cargo clippy -p <crate> --all-targets -- -D warnings
 heavy run --memory 8 -- cargo nextest run -p <crate>
-heavy run --memory 8 -- cargo nextest run -p ahjo --test layout --test areas
+heavy run --memory 8 -- cargo nextest run -p ahjo --test layout --test areas --test mcp_quality
 ```
 
 Make style edits before the checks: a recheck waits for `heavy` again.
