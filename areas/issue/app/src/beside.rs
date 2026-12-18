@@ -151,7 +151,8 @@ impl Issue {
         cx.spawn(async move |_, cx| {
             let result = task
                 .await
-                .map(|answer| (answer.item, answer.line, answer.family))
+                .map(|answer| answer.shown)
+                .map(|shown| (shown.item, shown.line, shown.family))
                 .map_err(|error| (error.message, error.code == "not_found"));
             card.update(cx, |card, cx| {
                 card.loading = false;

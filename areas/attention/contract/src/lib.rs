@@ -93,6 +93,9 @@ pub struct AttentionIssues {
     pub projects_left_out: usize,
     /// Items in progress, by priority, with who has them where that is known.
     pub in_progress: Lines,
+    /// Items that need a look, by priority: nothing moves them and nothing they wait on is named. issue_list says it of every item.
+    #[serde(default)]
+    pub look: Lines,
 }
 
 /// How many items in one project are not closed, in progress and blocked.

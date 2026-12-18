@@ -466,6 +466,8 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
                             created: "2026-12-01".into(),
                             updated: "2026-12-02".into(),
                             closed: Some("2026-12-03".into()),
+                            started: Some("2026-01-01T00:00:00Z".into()),
+                            until: Some("2026-02-01T00:00:00Z".into()),
                             body: "left out".into(),
                             family: Family {
                                 parent: Some("a-0".into()),

@@ -555,6 +555,8 @@ dependencies = [
  "ahjo-core",
  "ahjo-issue-contract",
  "ahjo-node-kit",
+ "ahjo-relays-contract",
+ "ahjo-terminals-contract",
  "ahjo-testkit",
  "anyhow",
  "axum",
@@ -601,6 +603,7 @@ version = "0.0.1"
 dependencies = [
  "ahjo-core",
  "ahjo-issue-ref",
+ "jiff",
  "schemars",
  "serde",
  "serde_json",

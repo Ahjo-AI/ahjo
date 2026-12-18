@@ -72,6 +72,8 @@ pub fn parse(json: &str, node: &str, folder: &str) -> Result<Vec<Item>> {
             created: bead.created_at.clone(),
             updated: bead.updated_at.clone(),
             closed: bead.closed_at.clone(),
+            started: bead.started_at.clone(),
+            until: bead.defer_until.clone(),
             body: body(bead),
             family: Family {
                 parent: bead.parent.as_deref().map(reference),
@@ -130,6 +132,10 @@ struct RawBead {
     updated_at: String,
     #[serde(default)]
     closed_at: Option<String>,
+    #[serde(default)]
+    started_at: Option<String>,
+    #[serde(default)]
+    defer_until: Option<String>,
     #[serde(default)]
     description: String,
     #[serde(default)]

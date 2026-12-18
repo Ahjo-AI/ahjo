@@ -162,6 +162,21 @@ impl Issues {
         }
         out
     }
+
+    /// How `item` stands by the stores as last read; none for a GitHub
+    /// issue, which keeps no such state.
+    pub fn standing(
+        &self,
+        item: &Item,
+        live: &ahjo_issue_contract::Live,
+    ) -> Option<ahjo_issue_contract::Standing> {
+        let reference = ahjo_issue_contract::issue_ref::parse_resolved(&item.reference);
+        matches!(reference, Ok(IssueRef::Bead { .. })).then(|| {
+            let stores = self.0.read_stores();
+            let beads = stores.iter().flat_map(|items| items.iter());
+            ahjo_issue_contract::Board::of(beads, live, jiff::Timestamp::now()).standing(item)
+        })
+    }
 }
 
 #[cfg(all(test, unix))]

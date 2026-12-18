@@ -102,6 +102,17 @@ pub struct IssueShown {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub earlier_comments: usize,
 }
+/// An issue with how it stands. Apart from [`IssueShown`], which every
+/// command that changes an issue answers too, so that only this one's tool
+/// carries the standing.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct IssueStands {
+    #[serde(flatten)]
+    pub shown: IssueShown,
+    /// How a Bead stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<crate::Standing>,
+}
 fn is_zero(n: &usize) -> bool {
     *n == 0
 }
@@ -390,7 +401,7 @@ ahjo_core::typed_commands! {
     names NAMES;
     ListIssues => "issue_list", IssuesListed, timeout Duration::from_secs(35);
     SearchIssues => "issue_search", IssuesFound, timeout Duration::from_secs(35);
-    ShowIssue => "issue_show", IssueShown, timeout Duration::from_secs(95);
+    ShowIssue => "issue_show", IssueStands, timeout Duration::from_secs(95);
     CreateIssue => "issue_create", IssueCreated, timeout Duration::from_secs(95);
     FileReport => "report_create", Report, timeout Duration::from_secs(95);
     ListReports => "report_list", ReportsListed, timeout Duration::from_secs(30);

@@ -53,6 +53,10 @@ pub struct Line {
     /// Who it is assigned to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assignees: Vec<String>,
+    /// How a Bead stands: what moves it, what it waits for, or why it needs
+    /// a look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<crate::Standing>,
 }
 
 impl List {
@@ -89,6 +93,7 @@ impl List {
                             parent: item.family.parent.as_deref().map(short),
                             blocked_by: item.family.blockers.iter().map(|b| short(b)).collect(),
                             assignees: item.assignees.clone(),
+                            standing: None,
                         })
                         .collect(),
                 },
@@ -135,6 +140,27 @@ impl List {
             listed.total = listed.items.len();
         }
         list
+    }
+
+    /// Says how each Bead listed stands, by all of `snapshot`.
+    pub fn stand(&mut self, snapshot: &Snapshot, live: &crate::Live, now: jiff::Timestamp) {
+        let board = crate::Board::new(snapshot, live, now);
+        for project in &snapshot.projects {
+            let ProjectView::Beads(store) = project else {
+                continue;
+            };
+            let listed = self.projects.iter_mut();
+            for listed in listed.filter(|listed| listed.project == store.folder) {
+                let items: std::collections::HashMap<&str, &crate::Item> =
+                    (store.items.iter().flatten())
+                        .map(|item| (item.id.as_str(), item))
+                        .collect();
+                for line in &mut listed.items {
+                    let item = items.get(line.id.as_str());
+                    line.standing = item.map(|item| board.standing(item));
+                }
+            }
+        }
     }
 }
 

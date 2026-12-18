@@ -193,6 +193,16 @@ async fn what_needs_attention_appears_with_references_its_commands_take() {
     assert_eq!(gate["next"], format!("ahjo run show {run}"));
     assert!(gate["why"].as_str().unwrap().contains("gate"), "{gate}");
     find(lines(&shown, &["runs", "waiting"]), &run);
+    // Nobody works on what agent-one holds; work never started is no news.
+    let look = lines(&shown, &["issues", "look"]);
+    assert_eq!(look.len(), 1, "{look:?}");
+    let left = find(look, "tst-1");
+    assert_eq!(left["why"], "nobody on it: agent-one has no live session");
+    assert_eq!(left["next"], "ahjo issue show tst-1");
+    let issue = node.call("issue_show", json!({"ref": "tst-1"})).await;
+    let standing = &issue.unwrap()["standing"];
+    assert_eq!(standing["stand"], "look", "{standing}");
+    assert_eq!(standing["reason"], "nobody_on_it", "{standing}");
     let held = find(attention, &prompt);
     assert!(
         held["why"].as_str().unwrap().starts_with("held: "),

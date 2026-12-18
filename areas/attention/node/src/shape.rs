@@ -6,6 +6,7 @@ use ahjo_attention_contract::{
     AttentionShown, Lines, ProjectCounts,
 };
 use ahjo_issue_contract::commands::IssuesListed;
+use ahjo_issue_contract::{Stand, list::Line};
 use ahjo_relays_contract::RunSummary;
 use ahjo_relays_contract::run_commands::RunsListed;
 use ahjo_scheduled_contract::commands::{ListedPrompt, ScheduledListed};
@@ -20,6 +21,9 @@ const AGENTS_WORKING: usize = 6;
 const RUNS: usize = 4;
 const SCHEDULED: usize = 6;
 const IN_PROGRESS: usize = 8;
+/// Apart from the attention list: work left standing is many lines, and would
+/// crowd out a session that asks.
+const LOOK: usize = 10;
 const PROJECTS: usize = 20;
 /// The longest name or why a line carries, in characters.
 const TEXT: usize = 80;
@@ -186,6 +190,7 @@ pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>) -> AttentionS
     if let Some(listed) = read.issues {
         let mut projects = Vec::new();
         let mut in_progress = Vec::new();
+        let mut look = Vec::new();
         for project in &listed.projects {
             let mut counts = ProjectCounts {
                 project: project.project.clone(),
@@ -198,17 +203,22 @@ pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>) -> AttentionS
                     counts.in_progress += 1;
                     in_progress.push((
                         item.priority.unwrap_or(u8::MAX),
-                        AttentionLine {
-                            reference: item.id.clone(),
-                            name: cut(&item.title),
-                            why: match item.assignees.as_slice() {
+                        issue_line(
+                            item,
+                            &match item.assignees.as_slice() {
                                 [] => String::new(),
-                                held => cut(&format!("held by {}", held.join(", "))),
+                                held => format!("held by {}", held.join(", ")),
                             },
-                            at: None,
-                            next: format!("ahjo issue show {}", shell_word(&item.id)),
-                        },
+                        ),
                     ));
+                }
+                let standing = item.standing.as_ref();
+                if let Some(standing) = standing.filter(|s| s.stand == Stand::Look) {
+                    let why = match standing.why.as_str() {
+                        "" => standing.words().to_owned(),
+                        why => format!("{}: {why}", standing.words()),
+                    };
+                    look.push((item.priority.unwrap_or(u8::MAX), issue_line(item, &why)));
                 }
                 if item.status == "blocked" || !item.blocked_by.is_empty() {
                     counts.blocked += 1;
@@ -228,14 +238,8 @@ pub fn shape(read: Read, now: Timestamp, since: Option<Timestamp>) -> AttentionS
         issues.projects_left_out = projects.len().saturating_sub(PROJECTS);
         projects.truncate(PROJECTS);
         issues.projects = projects;
-        in_progress.sort_by(|a, b| (a.0, &a.1.reference).cmp(&(b.0, &b.1.reference)));
-        issues.in_progress = bounded(
-            in_progress
-                .into_iter()
-                .map(|(_, line)| Found { line, at: None })
-                .collect(),
-            IN_PROGRESS,
-        );
+        issues.in_progress = bounded(by_priority(in_progress), IN_PROGRESS);
+        issues.look = bounded(by_priority(look), LOOK);
     }
 
     attention.retain(|found| changed(found.at));
@@ -313,6 +317,22 @@ fn run_line(run: &RunSummary, why: String, at: Option<Timestamp>) -> AttentionLi
         at: at.map(rfc3339),
         next: format!("ahjo run show {}", shell_word(&run.run_id)),
     }
+}
+
+fn issue_line(item: &Line, why: &str) -> AttentionLine {
+    AttentionLine {
+        reference: item.id.clone(),
+        name: cut(&item.title),
+        why: cut(why),
+        at: None,
+        next: format!("ahjo issue show {}", shell_word(&item.id)),
+    }
+}
+
+fn by_priority(mut lines: Vec<(u8, AttentionLine)>) -> Vec<Found> {
+    lines.sort_by(|a, b| (a.0, &a.1.reference).cmp(&(b.0, &b.1.reference)));
+    let lines = lines.into_iter();
+    lines.map(|(_, line)| Found { line, at: None }).collect()
 }
 
 fn newest_first(found: &mut [Found]) {

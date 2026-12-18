@@ -11,6 +11,7 @@
 //! repositories = ["github owner/name /srv/name"]
 //! ```
 mod issues;
+mod live;
 mod page;
 mod reports;
 
@@ -58,6 +59,7 @@ pub fn build_with(setup: &Setup, bd: Bd, gh: Gh) -> Result<Built> {
         work,
         node: setup.node.id.clone(),
         reports: reports::Reports::new(setup.dir.join("reports")),
+        commands: setup.commands.clone(),
     })
 }
 
@@ -119,6 +121,7 @@ impl Resolver for Provided {
 }
 
 struct WorkArea {
+    commands: ahjo_node_kit::Commands,
     work: Issues,
     node: NodeId,
     reports: reports::Reports,
@@ -144,8 +147,9 @@ async fn file_report(
 impl Area for WorkArea {
     fn commands(&self) -> Vec<Command> {
         let (work, node) = (self.work.clone(), self.node.to_string());
+        let commands = self.commands.clone();
         let list = Command::for_request(Effect::Reads, move |args: ListIssues| {
-            let (work, node) = (work.clone(), node.clone());
+            let (work, node, commands) = (work.clone(), node.clone(), commands.clone());
             async move {
                 let limit = page::limit(args.limit)?;
                 let only = match &args.project {
@@ -155,7 +159,8 @@ impl Area for WorkArea {
                 let _watching = work.subscribe();
                 let requested = work.refresh();
                 let read = async {
-                    let snapshot = work.refreshed(requested).await;
+                    let (snapshot, live) =
+                        tokio::join!(work.refreshed(requested), live::read(&commands));
                     let mut list = List::keeping(&snapshot, |_, status| match &args.status {
                         Some(wanted) => status == wanted,
                         None => args.all || !matches!(status, "closed" | "merged"),
@@ -173,6 +178,7 @@ impl Area for WorkArea {
                     }
                     let next_cursor =
                         page::page(&mut list.projects, limit, args.cursor.as_deref())?;
+                    list.stand(&snapshot, &live, jiff::Timestamp::now());
                     let none = list.projects.is_empty().then(|| {
                         format!(
                             "this node reads no projects; to read one, {}",
@@ -231,12 +237,15 @@ impl Area for WorkArea {
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
+        let commands = self.commands.clone();
         let show = Command::for_request(Effect::Reads, move |args: ShowIssue| {
-            let (work, node) = (work.clone(), node.clone());
+            let (work, node, commands) = (work.clone(), node.clone(), commands.clone());
             async move {
                 let reference = work.place(&args.reference).await?;
-                let item = work.read(&reference).await?;
-                shown(&work, node, item).await
+                let (item, live) = tokio::join!(work.read(&reference), live::read(&commands));
+                let shown = shown(&work, node, item?).await?;
+                let standing = work.standing(&shown.item, &live);
+                Ok(IssueStands { shown, standing })
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());

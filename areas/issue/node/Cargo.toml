@@ -12,6 +12,8 @@ workspace = true
 ahjo-core = { path = "../../../kit/core" }
 ahjo-node-kit = { path = "../../../kit/node-kit" }
 ahjo-issue-contract = { path = "../contract" }
+ahjo-relays-contract = { path = "../../relays/contract" }
+ahjo-terminals-contract = { path = "../../terminals/contract" }
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 futures-util = "0.3"

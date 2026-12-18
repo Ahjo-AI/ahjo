@@ -55,6 +55,8 @@ pub fn parse(json: &str, owner: &str, repo: &str) -> Result<Item> {
         created: raw.created_at,
         updated: raw.updated_at,
         closed: raw.closed_at,
+        started: None,
+        until: None,
         body: raw.body,
         family: Family {
             parent: raw.parent.as_ref().map(reference),

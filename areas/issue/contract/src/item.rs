@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct Item {
-    /// The canonical reference (`docs/work.md`, References).
+    // docs/work.md, References.
+    /// The canonical reference.
     pub reference: String,
     /// The id within its tracker: `ctx-12`, or the issue's number.
     pub id: String,
@@ -32,15 +33,21 @@ pub struct Item {
     pub updated: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub closed: Option<String>,
+    // Plain comments: every tool that answers an issue carries these docs.
+    // When a Bead was last started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<String>,
+    // The date a Bead is put off to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
     /// Markdown: the description, then a Bead's design, acceptance criteria,
     /// notes and close reason under their own headings.
     pub body: String,
     pub family: Family,
 }
 
-/// The items an item is linked with. Each is a reference: canonical within
-/// the item's own store or for GitHub, and a bare Bead id for a Bead in
-/// another store, which the issue resolver places by its prefix.
+/// The items an item is linked with, by canonical reference; a Bead in
+/// another store by its bare id.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Family {
     #[serde(skip_serializing_if = "Option::is_none")]

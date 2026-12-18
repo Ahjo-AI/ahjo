@@ -5,6 +5,7 @@ pub mod item;
 pub mod list;
 pub mod model;
 mod resolver;
+pub mod standing;
 pub mod text;
 /// The syntax of a work item's reference, for pages that recognise one in text.
 pub use ahjo_issue_ref as issue_ref;
@@ -13,6 +14,7 @@ pub use item::{Family, Item};
 pub use list::{Line, List, Listed};
 pub use model::*;
 pub use resolver::{Found, Resolver, Resolving};
+pub use standing::{Board, Live, OpenRun, Reason, Stand, Standing, Worker};
 /// Watch the snapshot (1), stop watching (0), or watch and read everything
 /// again now (2), a Refresh press; up.
 pub const WATCH: u8 = 0x98;
