@@ -692,6 +692,11 @@ pub fn dismiss_top(frame: &Entity<AppFrame>, window: &mut Window, cx: &mut App) 
     match &top {
         None => return false,
         Some(Surface::Popup(p)) if !p.lets_close(window, cx) => return true,
+        Some(Surface::Popup(p)) => {
+            if let Some(run) = &p.popup.escape {
+                run(window, cx);
+            }
+        }
         Some(_) => {}
     }
     frame.update(cx, |f, cx| f.dismiss(cx))

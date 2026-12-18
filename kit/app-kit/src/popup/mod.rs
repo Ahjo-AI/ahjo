@@ -382,6 +382,8 @@ pub struct Popup {
     pub focus: Option<FocusHandle>,
     pub outside: Outside,
     pub dismiss: Option<Run>,
+    /// What Escape does first, before it closes the popup.
+    pub escape: Option<Run>,
     may_close: Option<MayClose>,
     leave: Option<Rc<RefCell<Option<gpui::Task<()>>>>>,
     origin_click: Option<Run>,
@@ -406,6 +408,7 @@ impl Popup {
             focus: None,
             outside: Outside::Close,
             dismiss: None,
+            escape: None,
             may_close: None,
             leave: None,
             origin_click: None,
@@ -442,6 +445,14 @@ impl Popup {
     /// [`crate::Host::close_popup`].
     pub fn on_dismiss(mut self, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.dismiss = Some(Rc::new(run));
+        self
+    }
+
+    /// Also run when Escape closes it, before [`Popup::on_dismiss`]: what
+    /// the keyboard put away may hand the keyboard on, where a press
+    /// outside leaves it where it was.
+    pub fn on_escape(mut self, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.escape = Some(Rc::new(run));
         self
     }
 

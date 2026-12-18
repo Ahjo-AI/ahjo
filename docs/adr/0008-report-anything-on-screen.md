@@ -11,8 +11,9 @@ The project is the one named in the pinned window's title when exactly one
 is, or the one the user picks; with neither, filing lists the projects first
 (`areas/issue/app/src/report.rs`). A project the asking page names
 (`Ask::Report`, by name and node) comes before the pinned window's; the report
-still says where its guess came from, and the user can still change it. The node refuses a report with no project,
-so an older app or another caller fails loud instead of leaving it unread.
+still says where its guess came from, and the user can still change it. The
+node refuses a report with no project, so an older app or another caller fails
+loud instead of leaving it unread.
 
 We chose to keep the key and the capture in Swarm because Swarm is open
 whenever the user works and already has what a report needs: the link to the

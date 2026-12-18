@@ -70,6 +70,9 @@ pub(crate) struct Events {
     /// `None` while they are read.
     pub lines: Option<Result<Vec<String>, String>>,
     pub card_focus: FocusHandle,
+    /// The open card is put away by Escape or Report, which give the
+    /// search the keyboard; a click elsewhere leaves it where it went.
+    back_to_search: bool,
     /// The row Up and Down from the search stand on, which Enter opens.
     pub chosen: Option<EventKey>,
     /// Opens a card from the keyboard against its row as it is drawn.
@@ -105,6 +108,7 @@ impl Events {
             open: None,
             lines: None,
             card_focus: cx.focus_handle(),
+            back_to_search: false,
             chosen: None,
             opener: popup::Opener::default(),
             cards_opened: 0,
@@ -508,19 +512,28 @@ impl ProcessesPage {
             cx,
         );
         let closed = cx.entity().downgrade();
+        let escaped = closed.clone();
         self.events.chosen = Some(key.clone());
+        self.events.back_to_search = false;
         let id = self.host.popup(
             Popup::beside(spot.to_left(px(tokens::EVENT_CARD_W)), view)
                 .focus(self.events.card_focus.clone())
-                // Closed, it leaves its row chosen and the search to type
-                // in, so Up, Down and Enter go on from there.
+                .on_escape(move |_, cx| {
+                    let _ = escaped.update(cx, |p, _| p.events.back_to_search = true);
+                })
+                // Closed, it leaves its row chosen; put away by Escape or
+                // Report, it also gives the search the keyboard, so Up,
+                // Down and Enter go on from there. A click elsewhere keeps
+                // the keyboard where the click put it.
                 .on_dismiss(move |window, cx| {
                     let _ = closed.update(cx, |p, cx| {
                         if p.events.cards_opened == opened {
                             p.events.open = None;
                             p.events.lines = None;
-                            let search = p.events.search.read(cx).focus_handle(cx);
-                            window.focus(&search, cx);
+                            if std::mem::take(&mut p.events.back_to_search) {
+                                let search = p.events.search.read(cx).focus_handle(cx);
+                                window.focus(&search, cx);
+                            }
                         }
                         cx.notify();
                     });
@@ -661,7 +674,10 @@ impl ProcessesPage {
                 // public card's lines are allowed (ADR 0008). A frame's
                 // callback runs before that frame draws, so this waits for
                 // the second.
-                let _ = me.update(cx, |p, cx| p.close_event(cx));
+                let _ = me.update(cx, |p, cx| {
+                    p.events.back_to_search = true;
+                    p.close_event(cx)
+                });
                 let ask = report_ask(reference.clone(), owner.clone(), &node);
                 let host = report_host.clone();
                 window.refresh();

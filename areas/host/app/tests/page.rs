@@ -153,6 +153,23 @@ fn readings_and_processes_render_node_data(cx: &mut TestAppContext) {
         cx.debug_bounds("events-kind-kept-failure").is_some()
     });
     assert!(cx.debug_bounds(event).is_some(), "the failure stays");
+    // A click elsewhere puts the card away and leaves the keyboard where
+    // the click put it: what is typed then does not search the events.
+    click(cx, event);
+    until(cx, "the event's card", |cx| {
+        cx.debug_bounds("event-card-title").is_some()
+    });
+    click(cx, row);
+    until(cx, "the card put away by a click", |cx| {
+        cx.debug_bounds("event-card-title").is_none()
+    });
+    cx.simulate_input("zzz");
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds(event).is_some(),
+        "the search was not typed in"
+    );
+    // Escape puts it away and gives the search the keyboard.
     click(cx, event);
     until(cx, "the event's card", |cx| {
         cx.debug_bounds("event-card-title").is_some()
@@ -160,6 +177,14 @@ fn readings_and_processes_render_node_data(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     until(cx, "the card put away", |cx| {
         cx.debug_bounds("event-card-title").is_none()
+    });
+    cx.simulate_input("zzz");
+    until(cx, "the search typed in", |cx| {
+        cx.debug_bounds(event).is_none()
+    });
+    cx.simulate_keystrokes("backspace backspace backspace");
+    until(cx, "the search emptied", |cx| {
+        cx.debug_bounds(event).is_some()
     });
 
     // Send hands a session what the node said of the event, and nothing
