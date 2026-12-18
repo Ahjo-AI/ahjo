@@ -20,6 +20,8 @@ pub struct Settings {
     pub peek_font: Option<u8>,
     /// Copy a selection to the clipboard as the mouse is released.
     pub copy_on_select: bool,
+    /// The project groups folded in the list, by
+    /// [`fold_key`](super::sessions::Group::fold_key).
     pub collapsed_groups: Vec<String>,
     pub recent_targets: Vec<String>,
     pub last_harness: Option<String>,
@@ -191,6 +193,8 @@ impl Settings {
         self.font_size = self.font_size.clamp(size::TERM_MIN, size::TERM_MAX);
         let most = (ahjo_terminals_contract::MAX_SEND >> 10) as f32;
         self.send_file_above_kib = self.send_file_above_kib.clamp(1., most);
+        // Groups named by a session's first word are gone (ahjo-yudz.2).
+        self.collapsed_groups.retain(|key| key.contains("::"));
         self
     }
 }
@@ -307,6 +311,8 @@ mod tests {
         let odd = parse(r#"{"font_size":40,"workspace":{"tabs":[]}}"#).unwrap();
         assert_eq!(odd.font_size, size::TERM_MAX);
         assert_eq!(odd.workspace, Workspace::default());
+        let folded = parse(r#"{"collapsed_groups":["claude","n1::/srv/ahjo"]}"#).unwrap();
+        assert_eq!(folded.collapsed_groups, ["n1::/srv/ahjo"]);
         // A device plays tones only once asked to, as CHROTE's.
         assert!(!odd.event_tone && odd.event_toast);
         // A settings file that is not an object does not read; the app's

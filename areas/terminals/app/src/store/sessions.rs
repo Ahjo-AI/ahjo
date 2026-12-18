@@ -41,33 +41,25 @@ pub fn find<'a>(sessions: &'a [Session], k: &Key) -> Option<&'a Session> {
     sessions.iter().find(|s| is(s, k))
 }
 
-/// A name's group: `main` and `shell` are main; otherwise its first word,
-/// the part before the first `-` or the name without trailing digits, so
-/// sessions named after one folder (`ahjo`, `ahjo-2`) group together. A
-/// group of one goes to other ([`groups`]).
-pub fn group(name: &str) -> String {
-    if name == "main" || name == "shell" {
-        return "main".into();
-    }
-    if let Some((prefix, _)) = name.split_once('-')
-        && !prefix.is_empty()
-    {
-        return prefix.into();
-    }
-    let trimmed = name.trim_end_matches(|c: char| c.is_ascii_digit());
-    if !trimmed.is_empty() {
-        return trimmed.into();
-    }
-    "other".into()
+/// Sessions of one project, as the list shows them together.
+#[derive(Debug, PartialEq)]
+pub struct Group<'a> {
+    /// What says it is the same group: the project's folder, or [`OTHER`].
+    pub key: &'a str,
+    pub name: &'a str,
+    pub members: Vec<&'a Session>,
 }
 
-fn group_rank(g: &str) -> u8 {
-    match g {
-        "main" => 1,
-        "other" => 100,
-        _ => 4,
+impl Group<'_> {
+    /// What the settings keep while the group is folded: its own on each
+    /// node, where one folder can hold another project.
+    pub fn fold_key(&self, node: &str) -> String {
+        format!("{node}::{}", self.key)
     }
 }
+
+/// The group of sessions started in no project's folder.
+pub const OTHER: &str = "Other";
 
 /// Names in natural order: a run of digits compares as its number, so
 /// `agent-2` comes before `agent-10`; letters compare case aside, then as
@@ -101,35 +93,37 @@ pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
     key(a).cmp(&key(b)).then_with(|| a.cmp(b))
 }
 
-/// Sessions in groups: main first, other last, the rest by name; within a
-/// group by name, in natural order. A group of one among `all` is no group:
-/// its session joins other, so a header never stands over a single row, and
-/// a search that shows one of a group still shows it under that group.
-pub fn groups<'a>(all: &[Session], shown: &[&'a Session]) -> Vec<(String, Vec<&'a Session>)> {
-    let named = |s: &Session| {
-        let g = group(&s.name);
-        let alone = g != "main" && all.iter().filter(|o| group(&o.name) == g).count() < 2;
-        if alone { "other".to_string() } else { g }
-    };
-    let mut list: Vec<(String, &Session)> = shown.iter().map(|s| (named(s), *s)).collect();
-    list.sort_by(|(ga, a), (gb, b)| {
-        (group_rank(ga), ga)
-            .cmp(&(group_rank(gb), gb))
-            .then_with(|| natural(&a.name, &b.name))
-            .then_with(|| a.user.cmp(&b.user))
-    });
-    let mut out: Vec<(String, Vec<&Session>)> = Vec::new();
-    for (g, s) in list {
-        match out.last_mut() {
-            Some((name, v)) if *name == g => v.push(s),
-            _ => out.push((g, vec![s])),
+/// Sessions by the project they were started in: projects by name, then
+/// [`OTHER`]; within a group by name, both in natural order.
+pub fn groups<'a>(shown: &[&'a Session]) -> Vec<Group<'a>> {
+    let mut list = shown.to_vec();
+    list.sort_by(|a, b| natural(&a.name, &b.name).then_with(|| a.user.cmp(&b.user)));
+    let mut out: Vec<Group<'a>> = Vec::new();
+    for s in list {
+        let (key, name) = match &s.project {
+            Some(project) => (project.folder.as_str(), project.name.as_str()),
+            None => (OTHER, OTHER),
+        };
+        match out.iter_mut().find(|g| g.key == key) {
+            Some(group) => group.members.push(s),
+            None => out.push(Group {
+                key,
+                name,
+                members: vec![s],
+            }),
         }
     }
+    out.sort_by(|a, b| {
+        (a.key == OTHER)
+            .cmp(&(b.key == OTHER))
+            .then_with(|| natural(a.name, b.name))
+            .then_with(|| a.key.cmp(b.key))
+    });
     out
 }
 
 /// Sessions found by the words typed, forgivingly ([`fuzzy`]): by name,
-/// else by the program they run or their folder; best first, names that
+/// else by the program they run, their folder or their project; best first, names that
 /// start with what was typed before the rest.
 pub fn search<'a>(sessions: &'a [Session], query: &str) -> Vec<&'a Session> {
     if query.trim().is_empty() {
@@ -144,15 +138,17 @@ pub fn search<'a>(sessions: &'a [Session], query: &str) -> Vec<&'a Session> {
     found.into_iter().map(|(_, _, s)| s).collect()
 }
 
-/// What [`search`] finds a session by: its name, its program, its folder.
-fn fields(s: &Session) -> [&str; 3] {
+/// What [`search`] finds a session by: its name, its program, its folder,
+/// its project.
+fn fields(s: &Session) -> [&str; 4] {
     let program = s.command.as_deref().map(program).unwrap_or("");
-    [s.name.as_str(), program, folder(s)]
+    let project = s.project.as_ref().map_or("", |p| p.name.as_str());
+    [s.name.as_str(), program, folder(s), project]
 }
 
 /// The letters of the session's name (character indices) that the words
-/// typed found it by, as [`search`] reads them; none where only its
-/// program or folder has them.
+/// typed found it by, as [`search`] reads them; none where only another
+/// of its fields has them.
 pub fn found_in_name(s: &Session, query: &str) -> Vec<usize> {
     fuzzy::find_each_field(query, &fields(s))
         .and_then(|h| h.at.into_iter().next())
@@ -469,33 +465,51 @@ mod tests {
     }
 
     #[test]
-    fn a_session_groups_by_its_first_word() {
-        assert_eq!(group("claude-srv"), "claude");
-        assert_eq!(group("main"), "main");
-        assert_eq!(group("build12"), "build");
-        assert_eq!(group("ahjo"), "ahjo");
-        assert_eq!(group("ahjo-2"), "ahjo");
-        assert_eq!(group("42"), "other");
+    fn sessions_group_by_the_project_they_were_started_in() {
+        let at = |name: &str, folder: &str, project: &str| Session {
+            project: Some(ahjo_terminals_contract::SessionProject {
+                folder: folder.into(),
+                name: project.into(),
+            }),
+            ..s(name)
+        };
         let list = [
-            s("solo"),
-            s("claude-b"),
-            s("main"),
-            s("claude-a"),
-            s("api-x"),
+            s("ahjo-notes"),
+            at("toolbar", "/srv/ahjo", "Ahjo"),
+            at("review-10", "/srv/ahjo", "Ahjo"),
+            at("search", "/srv/brain", "brain"),
+            at("ahjo-copy", "/old/ahjo", "Ahjo"),
+            at("review-9", "/srv/ahjo", "Ahjo"),
         ];
-        let refs: Vec<&Session> = list.iter().collect();
-        let g: Vec<(String, Vec<String>)> = groups(&list, &refs)
-            .into_iter()
-            .map(|(g, v)| (g, v.iter().map(|s| s.name.clone()).collect()))
-            .collect();
-        let names: Vec<&str> = g.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["main", "claude", "other"]);
-        assert_eq!(g[1].1, ["claude-a", "claude-b"]);
-        // api-x is alone in its group, so it joins other.
-        assert_eq!(g[2].1, ["api-x", "solo"]);
-        // A search showing one of the claude sessions keeps it under claude.
-        let found = groups(&list, &[&list[1]]);
-        assert_eq!(found[0].0, "claude");
+        let shown = |list: &[&Session]| -> Vec<(String, String, Vec<String>)> {
+            (groups(list).iter())
+                .map(|g| {
+                    let members = g.members.iter().map(|s| s.name.clone()).collect();
+                    (g.key.into(), g.name.into(), members)
+                })
+                .collect()
+        };
+        let group = |key: &str, name: &str, members: &[&str]| {
+            let members = members.iter().map(|m| m.to_string()).collect();
+            (key.to_string(), name.to_string(), members)
+        };
+        assert_eq!(
+            shown(&list.iter().collect::<Vec<_>>()),
+            [
+                // Two projects of one name stay two.
+                group("/old/ahjo", "Ahjo", &["ahjo-copy"]),
+                group("/srv/ahjo", "Ahjo", &["review-9", "review-10", "toolbar"]),
+                group("/srv/brain", "brain", &["search"]),
+                group(OTHER, OTHER, &["ahjo-notes"]),
+            ]
+        );
+        assert_eq!(
+            shown(&search(&list, "brain")),
+            [group("/srv/brain", "brain", &["search"])],
+            "a search finds a project's sessions"
+        );
+        let other = groups(&[&list[0]]).remove(0);
+        assert_ne!(other.fold_key("one"), other.fold_key("two"));
     }
 
     #[test]
@@ -520,11 +534,6 @@ mod tests {
                 "agent-10"
             ]
         );
-        let list = [s("build10"), s("build9")];
-        let refs: Vec<&Session> = list.iter().collect();
-        let g = groups(&list, &refs);
-        let names: Vec<&str> = g[0].1.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["build9", "build10"]);
     }
 
     #[test]

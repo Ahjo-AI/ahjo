@@ -1,5 +1,5 @@
 //! The Sessions rail and Peek. The rail lists every session the node
-//! follows, by device and environment, then in CHROTE's name groups; it is
+//! follows, by device and environment, then by project; it is
 //! this page's section of the side panel, so it shows on every page. On
 //! any page a click peeks, Ctrl+ and Shift+click pick rows to kill
 //! together, the menu does the rest; on this page a drag puts the session
@@ -177,11 +177,12 @@ impl Terminals {
                 shown += found.len();
                 block =
                     block.child(self.environment_heading(&t, &n.environment, n.live || !d.live));
-                for (group, members) in sessions::groups(&n.sessions, &found) {
-                    if !self.settings.collapsed_groups.contains(&group) {
-                        self.rail_shown.extend(members.iter().map(|s| Key::of(s)));
+                for group in sessions::groups(&found) {
+                    if !self.collapsed(&group.fold_key(&n.node)) {
+                        self.rail_shown
+                            .extend(group.members.iter().map(|s| Key::of(s)));
                     }
-                    block = block.child(self.group(&t, &group, &members, n.live, cx));
+                    block = block.child(self.group(&t, &n.node, &group, n.live, cx));
                 }
             }
             list = list.child(block.when(!d.live, |b| b.opacity(crate::theme::fade::DIMMED)));
@@ -265,7 +266,8 @@ impl Terminals {
             .py(px(4.));
         for d in self.rail_devices() {
             for n in d.nodes.iter().filter(|_| d.live) {
-                for s in &n.sessions {
+                let all: Vec<&Session> = n.sessions.iter().collect();
+                for s in sessions::groups(&all).into_iter().flat_map(|g| g.members) {
                     let key = Key::of(s);
                     let in_focused = self.in_focused(&key);
                     let corner = match self.row_marks(s) {
@@ -349,18 +351,26 @@ impl Terminals {
             .into_any_element()
     }
 
+    fn collapsed(&self, fold_key: &str) -> bool {
+        let collapsed = &self.settings.collapsed_groups;
+        collapsed.iter().any(|key| key == fold_key)
+    }
+
+    /// A project's sessions under its name, which a click folds.
     fn group(
         &self,
         t: &Theme,
-        name: &str,
-        members: &[&Session],
+        node: &str,
+        group: &sessions::Group,
         live: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let collapsed = self.settings.collapsed_groups.iter().any(|g| g == name);
-        let g = name.to_string();
+        let g = group.fold_key(node);
+        let collapsed = self.collapsed(&g);
+        let selector = format!("group-{g}");
         let header = div()
-            .id(gpui::SharedString::from(format!("group-{name}")))
+            .id(gpui::SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
             .mx(px(size::ROW_INSET))
             .border_t_1()
             .border_color(t.divider)
@@ -382,11 +392,11 @@ impl Terminals {
             // A group's name reads before its rows: the label in full
             // colour, under a rule that starts the group.
             .child(
-                kit::group_label(t, name.to_string())
+                kit::group_label(t, group.name.to_string())
                     .flex_1()
                     .text_color(t.text),
             )
-            .child(kit::count(t, members.len()))
+            .child(kit::count(t, group.members.len()))
             .on_click(cx.listener(move |s, _, _, cx| {
                 let list = &mut s.settings.collapsed_groups;
                 if let Some(i) = list.iter().position(|x| *x == g) {
@@ -399,7 +409,7 @@ impl Terminals {
             }));
         let mut items = div().flex().flex_col();
         if !collapsed {
-            for s in members {
+            for s in &group.members {
                 items = items.child(self.row(t, s, live, cx));
             }
         }
