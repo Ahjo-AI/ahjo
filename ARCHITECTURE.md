@@ -260,6 +260,7 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Theme picker | choosing the theme, in every app | `widgets::theme_picker::button`, `open` |
 | Tip | an explanation shown on hover | `kit::tip` |
 | Buttons and toggles | an act, a chosen option, a switch, an act in a head, a link in text | `kit::button`, `kit::option`, `kit::toggle`, `pane::act`, `kit::link`, `kit::linked_text` |
+| Folded text | what shows the rest of a text cut short, or cuts it again | `kit::fold` |
 | Folding head actions | a head's actions that fold into its "…" menu when there is no room | `pane::folding`, `pane::Fold` |
 | Tabs | a bar of tabs with the shown tab marked | `kit::tab_bar`, `kit::tab`, `kit::tab_label` |
 | Dragged file | a file on a node, dragged from one page onto another | `drag::NodeFile` |

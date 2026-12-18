@@ -28,6 +28,7 @@
 
 use crate::theme::{Theme, theme};
 use crate::widgets::cursor::{self, Step};
+use crate::widgets::field::FieldEvent;
 use crate::widgets::pane::{self, Scroll};
 use gpui::{
     App, ClickEvent, Div, ElementId, FocusHandle, Global, MouseButton, MouseDownEvent,
@@ -47,6 +48,15 @@ pub enum Pick<K> {
     Take(K),
     /// The second click of a double click on it, after its first's `Take`.
     Act(K),
+}
+
+/// What a key did to a list ([`Highlight::key`], [`Highlight::field`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Keyed<K> {
+    /// The lit row may have moved: draw the list again.
+    Lit,
+    /// Enter on this row.
+    Took(K),
 }
 
 /// A list's lit row, by key, and its scroll, which brings a row the keys
@@ -96,6 +106,37 @@ impl<K: Clone + PartialEq + Hash + 'static> Highlight<K> {
         if let Some(to) = cursor::step(order, self.lit_in(order), step) {
             self.set(Some(to));
         }
+    }
+
+    /// What an unmodified `key` (GPUI's name) does to a list of `order`
+    /// that has the keyboard itself: the arrows, Home and End light a row,
+    /// Enter takes the lit one. None for a key that is not the list's.
+    pub fn key(&mut self, order: &[K], key: &str) -> Option<Keyed<K>> {
+        match key {
+            "enter" => self.lit_in(order).cloned().map(Keyed::Took),
+            "up" | "down" | "home" | "end" => {
+                self.step(order, Step::of_key(key, 1)?);
+                Some(Keyed::Lit)
+            }
+            _ => None,
+        }
+    }
+
+    /// What the field a list narrows by does to it: typing lights the best
+    /// match, Up and Down move on from there, and Enter takes the lit row,
+    /// or the best match while none is. None for an event not the list's.
+    pub fn field(&mut self, order: &[K], event: &FieldEvent) -> Option<Keyed<K>> {
+        match event {
+            FieldEvent::Changed => self.set(order.first().cloned()),
+            FieldEvent::Down => self.step(order, Step::By(1)),
+            FieldEvent::Up => self.step(order, Step::By(-1)),
+            FieldEvent::Submit => {
+                let took = self.lit_in(order).or(order.first()).cloned();
+                return took.map(Keyed::Took);
+            }
+            _ => return None,
+        }
+        Some(Keyed::Lit)
     }
 
     /// Moves the lit row `by` rows among `order`, round the ends, as a
@@ -338,6 +379,25 @@ fn hash<K: Hash>(key: &K) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_and_a_field_light_and_take_rows() {
+        let order = ["a", "b", "c"];
+        let mut h = Highlight::<&str>::new();
+        assert_eq!(h.key(&order, "enter"), None, "nothing lit, nothing taken");
+        assert_eq!(h.key(&order, "end"), Some(Keyed::Lit));
+        assert_eq!(h.key(&order, "up"), Some(Keyed::Lit));
+        assert_eq!(h.key(&order, "enter"), Some(Keyed::Took("b")));
+        assert_eq!(h.key(&order, "x"), None, "not the list's key");
+        assert_eq!(h.field(&["c"], &FieldEvent::Changed), Some(Keyed::Lit));
+        assert_eq!(h.field(&order, &FieldEvent::Submit), Some(Keyed::Took("c")));
+        h.set(None);
+        assert_eq!(
+            h.field(&order, &FieldEvent::Submit),
+            Some(Keyed::Took("a")),
+            "Enter in a find takes the best match"
+        );
+    }
 
     #[test]
     fn keys_and_pointer_move_one_lit_row() {

@@ -29,6 +29,8 @@ struct Lab {
     release: Mutex<Option<mpsc::Receiver<()>>>,
     watches: Mutex<Vec<Vec<u8>>>,
     fail_gate_read: AtomicBool,
+    /// Whether reading a relay or its layout fails.
+    fail_relay_read: AtomicBool,
     hold_start: AtomicBool,
     start_go: tokio::sync::Notify,
     starts_held: std::sync::atomic::AtomicUsize,
@@ -46,6 +48,7 @@ impl Lab {
             release: Mutex::new(Some(release)),
             watches: Mutex::default(),
             fail_gate_read: AtomicBool::new(false),
+            fail_relay_read: AtomicBool::new(false),
             hold_start: AtomicBool::new(false),
             start_go: tokio::sync::Notify::new(),
             starts_held: Default::default(),
@@ -109,6 +112,19 @@ impl ahjo_node_kit::Area for ObservedArea {
                             }
                             original(args).await
                         })
+                    });
+                }
+                if command.name == "relay_show" || command.name == "layout_show" {
+                    let original = command.call.clone();
+                    let lab = self.1.clone();
+                    command.call = Arc::new(move |args| {
+                        if lab.fail_relay_read.load(Ordering::SeqCst) {
+                            Box::pin(async {
+                                Err(ahjo_core::Error::new("test_relay_read", "test refused"))
+                            })
+                        } else {
+                            original(args)
+                        }
                     });
                 }
                 if command.name == "run_show" {
@@ -1319,6 +1335,156 @@ fn the_latest_step_link_opens_the_run_with_that_step_inspected(cx: &mut TestAppC
         cx.debug_bounds(detail).is_some()
             && cx.debug_bounds("run-card-fmn_work").is_some()
             && cx.debug_bounds("run-attempt-1").is_some()
+    });
+    release.send(()).unwrap();
+}
+
+/// Starts a run of the gated relay, its step held, and gives its id.
+fn held_run(running: &Served<std::path::PathBuf>) -> String {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let client = NodeClient::new(Some(&format!("{}/", running.url))).unwrap();
+    runtime.block_on(async {
+        common::call(
+            &client,
+            "relay_run",
+            json!({"relay": "gated", "input": "inp_start", "inputs": {"brief": "held"}}),
+        )
+        .await
+        .unwrap()
+    })["run_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Opened on Relays while the node answers no read, a run keeps its place;
+/// Try again reads the relay and its layout too, so no error outlives what
+/// it was about, and the panel's own read has its own retry (ahjo-lcfc,
+/// ahjo-srum).
+#[gpui::test]
+fn try_again_on_a_run_clears_every_read_that_failed(cx: &mut TestAppContext) {
+    let (release, receiver) = mpsc::channel();
+    let lab = Lab::new(receiver);
+    let running = start(false, &lab);
+    let run = held_run(&running);
+    let (shell, cx) = panel_app(cx, &running);
+    shell.update(cx, |s, cx| {
+        Host::new(s.hub()).for_page("other", &[]).show(cx);
+    });
+    lab.fail_gate_read.store(true, Ordering::SeqCst);
+    lab.fail_relay_read.store(true, Ordering::SeqCst);
+    cx.simulate_keystrokes("ctrl-shift-r");
+    let card = format!("relays-panel-run-{run}");
+    let shown: &'static str = Box::leak(card.clone().into_boxed_str());
+    until(cx, "the run going now", |cx| {
+        cx.debug_bounds(shown).is_some()
+    });
+    click(cx, &card);
+    until(cx, "why its steps are missing", |cx| {
+        cx.debug_bounds("relays-panel-steps-error").is_some()
+    });
+    click(cx, "relays-panel-open");
+    let detail: &'static str = Box::leak(format!("run-detail-{run}").into_boxed_str());
+    until(cx, "the run on Relays, its reads failed", |cx| {
+        cx.debug_bounds(detail).is_some()
+            && cx.debug_bounds("retry-run-definition").is_some()
+            && cx.debug_bounds("retry-relay-definition").is_some()
+    });
+    lab.fail_gate_read.store(false, Ordering::SeqCst);
+    lab.fail_relay_read.store(false, Ordering::SeqCst);
+    click(cx, "retry-run-definition");
+    until(cx, "no error left", |cx| {
+        cx.debug_bounds("run-error").is_none()
+            && cx.debug_bounds("relays-error").is_none()
+            && cx.debug_bounds("retry-relay-definition").is_none()
+    });
+    assert!(
+        cx.debug_bounds(detail).is_some(),
+        "the same run stays shown"
+    );
+    click(cx, "relays-panel-steps-retry");
+    until(cx, "the panel's steps", |cx| {
+        cx.debug_bounds("relays-panel-step-fmn_work").is_some()
+            && cx.debug_bounds("relays-panel-steps-error").is_none()
+    });
+    release.send(()).unwrap();
+}
+
+/// A relay file written outside Ahjo shows in the open page's list, and an
+/// edit that keeps the version shows on the open board (ahjo-t01k).
+#[gpui::test]
+fn a_relay_file_written_outside_shows_on_the_open_page(cx: &mut TestAppContext) {
+    let (_release, receiver) = mpsc::channel();
+    let lab = Lab::new(receiver);
+    let running = start(false, &lab);
+    let (shell, cx) = panel_app(cx, &running);
+    shell.update(cx, |s, cx| {
+        Host::new(s.hub()).for_page("relays", &[]).show(cx);
+    });
+    let row = |slug: &str| -> &'static str {
+        Box::leak(format!("relay-{}-{slug}", running.id).into_boxed_str())
+    };
+    let (gated, outside) = (row("gated"), row("outside"));
+    until(cx, "the list", |cx| cx.debug_bounds(gated).is_some());
+    let file = running.value.join("relays/relays/outside.relay.toml");
+    let written = include_str!("fixtures/gated.relay.toml")
+        .replace("msn_gated", "msn_outside")
+        .replace("slug = \"gated\"", "slug = \"outside\"");
+    let newer = written.replace("rev = 1\n", "rev = 2\n");
+    assert_ne!(newer, written);
+    std::fs::write(&file, &newer).unwrap();
+    until(cx, "the new file's row", |cx| {
+        cx.debug_bounds(outside).is_some()
+    });
+    click(cx, outside);
+    until(cx, "its board", |cx| {
+        cx.debug_bounds("relay-card-end_done").is_some()
+    });
+    std::fs::write(
+        &file,
+        newer.replace("[[wire]]\nid = \"edge_start\"", "[[end]]\nid = \"end_more\"\ntitle = \"More\"\noutcome = \"done\"\n[[wire]]\nid = \"edge_start\""),
+    )
+    .unwrap();
+    until(cx, "the edited board", |cx| {
+        cx.debug_bounds("relay-card-end_more").is_some()
+    });
+    // Put back as it was, with the lower version it had then.
+    std::fs::write(&file, &written).unwrap();
+    until(cx, "the board put back", |cx| {
+        cx.debug_bounds("relay-card-end_done").is_some()
+            && cx.debug_bounds("relay-card-end_more").is_none()
+    });
+}
+
+/// At 1600 px with Sessions open, a step's panel beside a run leaves the run
+/// room to read: the list gives way, and comes back when it closes
+/// (ahjo-5dks).
+#[gpui::test]
+fn a_steps_panel_leaves_the_run_room_to_read(cx: &mut TestAppContext) {
+    let (release, receiver) = mpsc::channel();
+    let lab = Lab::new(receiver);
+    let running = start(false, &lab);
+    let run = held_run(&running);
+    let (shell, cx) = panel_app(cx, &running);
+    cx.simulate_resize(gpui::size(px(1600.), px(1000.)));
+    shell.update(cx, |s, cx| {
+        Host::new(s.hub()).for_page("relays", &[]).show(cx);
+    });
+    let link: &'static str = Box::leak(format!("latest-step-{run}-1").into_boxed_str());
+    until(cx, "the run's latest step", |cx| {
+        cx.debug_bounds(link).is_some()
+    });
+    assert!(cx.debug_bounds("relays-rail").is_some());
+    click(cx, link);
+    let detail: &'static str = Box::leak(format!("run-detail-{run}").into_boxed_str());
+    until(cx, "the step beside the run", |cx| {
+        cx.debug_bounds("run-attempt-1").is_some() && cx.debug_bounds("relays-rail").is_none()
+    });
+    let width = cx.debug_bounds(detail).unwrap().size.width;
+    assert!(width >= px(350.), "the run keeps {width:?}");
+    ahjo_testkit::app::click(cx, "panel-close");
+    until(cx, "the list again", |cx| {
+        cx.debug_bounds("relays-rail").is_some()
     });
     release.send(()).unwrap();
 }

@@ -9,7 +9,7 @@ use super::run_state::{self, CardState};
 use super::words;
 use ahjo_relays_contract::flow::{self, FlowStepKind, Target};
 use ahjo_relays_contract::{Relay, RunProjection as Run};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 /// One of the panel's views.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,11 +58,103 @@ impl Trail {
         self.views.pop();
     }
 
+    /// Whether one of the views is run `run` on `node`.
+    pub fn holds_run(&self, node: &str, run: &str) -> bool {
+        self.views
+            .iter()
+            .any(|v| matches!(v, View::Run { node: n, run: r } if n == node && r == run))
+    }
+
     /// Takes out every view of a run or relay that is gone, so Back never
     /// leads to nothing.
     pub fn keep(&mut self, exists: impl Fn(&View) -> bool) {
         self.views.retain(|v| exists(v));
         self.views.dedup();
+    }
+}
+
+/// A run on its node.
+pub type RunKey = (String, String);
+
+/// How many runs' relays stay read beyond those the panel may draw now.
+const FROZEN_KEPT: usize = 32;
+
+/// Each run's relay as the run froze it, or why it could not be read, for
+/// the runs the panel showed last.
+#[derive(Default)]
+pub struct Frozen {
+    read: BTreeMap<RunKey, Result<Relay, String>>,
+    /// The same runs, the one looked at longest ago first.
+    recent: VecDeque<RunKey>,
+}
+
+impl Frozen {
+    pub fn get(&self, key: &RunKey) -> Option<&Result<Relay, String>> {
+        self.read.get(key)
+    }
+
+    /// Whether `key` was read, or failed to be; it is then the one looked at
+    /// last.
+    pub fn touch(&mut self, key: &RunKey) -> bool {
+        if !self.read.contains_key(key) {
+            return false;
+        }
+        if self.recent.back() != Some(key) {
+            self.recent.retain(|k| k != key);
+            self.recent.push_back(key.clone());
+        }
+        true
+    }
+
+    /// Keeps what reading `key` gave, and lets go of the ones looked at
+    /// longest ago past [`FROZEN_KEPT`], but none that is `needed`: one let
+    /// go while it is drawn would be read again at every draw.
+    pub fn insert(
+        &mut self,
+        key: RunKey,
+        read: Result<Relay, String>,
+        needed: impl Fn(&RunKey) -> bool,
+    ) {
+        self.read.insert(key.clone(), read);
+        self.touch(&key);
+        let mut over = self.recent.len().saturating_sub(FROZEN_KEPT);
+        let read = &mut self.read;
+        self.recent.retain(|k| {
+            let go = over > 0 && *k != key && !needed(k);
+            if go {
+                over -= 1;
+                read.remove(k);
+            }
+            !go
+        });
+    }
+
+    pub fn forget(&mut self, key: &RunKey) {
+        self.read.remove(key);
+        self.recent.retain(|k| k != key);
+    }
+
+    /// Forgets the failed reads, of `node` alone if named, so they are asked
+    /// again.
+    pub fn forget_failed(&mut self, node: Option<&str>) {
+        self.read
+            .retain(|(n, _), read| read.is_ok() || node.is_some_and(|node| node != n));
+        let read = &self.read;
+        self.recent.retain(|k| read.contains_key(k));
+    }
+
+    /// The relay whose names `run`'s card uses: the one the run froze, else
+    /// one another run of that relay froze, the same version if it is here.
+    pub fn names(&self, node: &str, run: &Run) -> Option<&Relay> {
+        let own = self.read.get(&(node.to_owned(), run.run_id.clone()));
+        own.and_then(|read| read.as_ref().ok()).or_else(|| {
+            self.read
+                .iter()
+                .filter(|((n, _), _)| n == node)
+                .filter_map(|(_, read)| read.as_ref().ok())
+                .filter(|relay| relay.slug == run.relay_slug)
+                .max_by_key(|relay| (relay.rev == run.relay_rev, relay.rev))
+        })
     }
 }
 
@@ -232,6 +324,65 @@ mod tests {
             feed.runs.insert(r.run_id.clone(), r);
         }
         feed
+    }
+
+    #[test]
+    fn the_relays_read_stay_few_but_never_lose_one_in_view() {
+        let key = |n: usize| ("n".to_owned(), format!("r{n}"));
+        let mut frozen = Frozen::default();
+        for n in 0..FROZEN_KEPT * 3 {
+            frozen.insert(key(n), Ok(Relay::default()), |k| *k == key(0));
+        }
+        assert!(frozen.get(&key(0)).is_some(), "one in view stays");
+        assert!(frozen.get(&key(1)).is_none(), "the oldest goes");
+        assert_eq!(frozen.read.len(), FROZEN_KEPT);
+        assert_eq!(frozen.recent.len(), FROZEN_KEPT);
+        // Looked at again, one outlives those read after it.
+        let old = key(FROZEN_KEPT * 2 + 1);
+        assert!(frozen.touch(&old));
+        for n in 200..200 + FROZEN_KEPT - 1 {
+            frozen.insert(key(n), Ok(Relay::default()), |_| false);
+        }
+        assert!(frozen.get(&old).is_some());
+        // With more in view than are kept, every one stays.
+        for n in 300..300 + FROZEN_KEPT * 2 {
+            frozen.insert(key(n), Ok(Relay::default()), |_| true);
+        }
+        assert!((300..300 + FROZEN_KEPT * 2).all(|n| frozen.get(&key(n)).is_some()));
+    }
+
+    #[test]
+    fn a_failed_read_stands_until_it_is_forgotten() {
+        let (here, there) = (("a".into(), "r".into()), ("b".into(), "r".into()));
+        let mut frozen = Frozen::default();
+        frozen.insert(here, Err("refused".into()), |_| false);
+        frozen.insert(there, Err("refused".into()), |_| false);
+        let (here, there) = (("a".into(), "r".into()), ("b".into(), "r".into()));
+        assert!(frozen.touch(&here), "drawing again does not ask again");
+        frozen.forget_failed(Some("a"));
+        assert!(!frozen.touch(&here));
+        assert!(frozen.touch(&there), "another node's stands");
+        frozen.forget_failed(None);
+        assert!(!frozen.touch(&there));
+    }
+
+    #[test]
+    fn a_card_takes_its_names_from_its_own_version_first() {
+        let relay = |rev| Relay {
+            slug: "a".into(),
+            rev,
+            ..Default::default()
+        };
+        let mut frozen = Frozen::default();
+        for rev in 1..=3 {
+            frozen.insert(("n".into(), format!("r{rev}")), Ok(relay(rev)), |_| true);
+        }
+        let mut other = run("other", "a", "running", false, "");
+        other.relay_rev = 2;
+        assert_eq!(frozen.names("n", &other).unwrap().rev, 2);
+        other.relay_rev = 9;
+        assert_eq!(frozen.names("n", &other).unwrap().rev, 3);
+        assert!(frozen.names("elsewhere", &other).is_none());
     }
 
     #[test]

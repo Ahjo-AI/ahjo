@@ -43,6 +43,10 @@ pub(super) struct Columns {
     pointed: Option<String>,
 }
 
+fn fold_id(key: &str) -> SharedString {
+    format!("run-fold-{key}").into()
+}
+
 impl RelaysPage {
     /// The attempt step `id`'s panel shows.
     pub(super) fn shown_attempt<'a>(
@@ -365,26 +369,24 @@ impl RelaysPage {
         if !open && shown.len() >= text.trim_end().len() {
             return body;
         }
-        let words = if open { "Show less" } else { "Show all" };
         div()
             .flex()
             .flex_col()
             .gap(px(EDGE))
             .child(body)
-            .child(self.toggle(t, key, words.into(), cx))
+            .child(self.toggle(kit::fold(t, fold_id(key), open), key, cx))
     }
 
-    /// Words that open what `key` names, or fold it again.
+    /// `words` open what `key` names, or fold it again.
     fn toggle(
         &self,
-        t: &Theme,
+        words: gpui::Stateful<Div>,
         key: &str,
-        words: String,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let toggled = key.to_owned();
         let selector = format!("run-fold-{key}");
-        kit::link(t, SharedString::from(selector.clone()), words, t.text2)
+        words
             .debug_selector(move || selector.clone())
             .on_click(cx.listener(move |page, _, _, cx| {
                 let open = &mut page.run.columns.open;
@@ -509,7 +511,7 @@ impl RelaysPage {
                     }
                 );
                 sheet = sheet.child(
-                    self.toggle(t, &fold, words, cx)
+                    self.toggle(kit::link(t, fold_id(&fold), words, t.text2), &fold, cx)
                         .tooltip(kit::tip("What Ahjo writes around every brief")),
                 );
             }

@@ -325,6 +325,12 @@ pub fn link(
         .child(crate::pointer::watch())
 }
 
+/// What shows the rest of a text cut short, or cuts it again once `open`,
+/// the same wherever a text folds. The page keeps whether it is open.
+pub fn fold(t: &Theme, id: impl Into<ElementId>, open: bool) -> Stateful<Div> {
+    link(t, id, if open { "Show less" } else { "Show all" }, t.text2)
+}
+
 /// Running text with some of its words as links, drawn as [`link`]
 /// draws one, in the running text rather than beside it: in `colour`,
 /// lit and underlined under the pointer, which shows a hand. `links` are

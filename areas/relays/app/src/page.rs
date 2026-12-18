@@ -664,7 +664,6 @@ impl RelaysPage {
         }
         self.reveal_card = None;
         self.generation += 1;
-        let generation = self.generation;
         self.state.selected = Some((node.clone(), slug.clone()));
         self.agents = None;
         self.read_agents(node.clone(), cx);
@@ -688,8 +687,16 @@ impl RelaysPage {
         self.state.error = None;
         self.load_comments(node.clone(), slug.clone(), cx);
         self.load_history(node.clone(), slug.clone(), cx);
-        let relay = read_definition(&self.host, NodeId(node.clone()), slug.clone(), cx);
-        let layout = self.host.call(NodeId(node), LayoutShow { relay: slug }, cx);
+        self.read_relay(node.clone(), slug.clone(), cx);
+        self.read_layout(node, slug, cx);
+        cx.notify();
+    }
+    /// Reads the open relay's definition. Why it could not is said in
+    /// `unread`, which the page shows with its own Try again.
+    fn read_relay(&mut self, node: String, slug: String, cx: &mut Context<Self>) {
+        let generation = self.generation;
+        self.state.unread.relay = None;
+        let relay = read_definition(&self.host, NodeId(node), slug, cx);
         cx.spawn(async move |this, cx| {
             let relay = relay.await;
             let _ = this.update(cx, |page, cx| {
@@ -707,12 +714,18 @@ impl RelaysPage {
                             page.start_with(&value, &folder, cx);
                         }
                     }
-                    Err(error) => page.state.error = Some(error.message),
+                    Err(error) => page.state.unread.relay = Some(error.message),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+    /// Reads the open relay's layout, as [`Self::read_relay`] does the rest.
+    fn read_layout(&mut self, node: String, slug: String, cx: &mut Context<Self>) {
+        let generation = self.generation;
+        self.state.unread.layout = None;
+        let layout = self.host.call(NodeId(node), LayoutShow { relay: slug }, cx);
         cx.spawn(async move |this, cx| {
             let layout = layout.await;
             let _ = this.update(cx, |page, cx| {
@@ -721,21 +734,68 @@ impl RelaysPage {
                 }
                 match layout {
                     Ok(v) => page.state.set_layout(v.layout, v.etag),
-                    Err(error) => page.state.error = Some(error.message),
+                    Err(error) => page.state.unread.layout = Some(error.message),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+    /// Asks again for what of the open relay could not be read, and for
+    /// nothing else: a draft may stand on the part that was. The run shown
+    /// over it stays.
+    fn retry_unread(&mut self, cx: &mut Context<Self>) {
+        let Some((node, slug)) = self.state.selected.clone() else {
+            return;
+        };
+        if self.state.unread.relay.is_some() {
+            self.read_relay(node.clone(), slug.clone(), cx);
+        }
+        if self.state.unread.layout.is_some() {
+            self.read_layout(node, slug, cx);
+        }
         cx.notify();
+    }
+    /// A file edited outside Ahjo can keep its version: once the node says a
+    /// relay changed, the open one is read again and shown if it is not the
+    /// one shown.
+    fn refresh_if_edited(&mut self, cx: &mut Context<Self>) {
+        let Some((node, slug)) = self.state.selected.clone() else {
+            return;
+        };
+        let shown = self.state.relay_etag.clone();
+        if shown.is_none() || !self.can_refresh(cx) {
+            return;
+        }
+        let generation = self.generation;
+        let reading = read_definition(&self.host, NodeId(node.clone()), slug.clone(), cx);
+        cx.spawn(async move |this, cx| {
+            // One that fails is the next change's, or the user's, to ask.
+            let Ok(read) = reading.await else { return };
+            let _ = this.update(cx, |page, cx| {
+                // Saved here since, so this answer may be the older one.
+                let is_current = page.generation == generation && page.state.relay_etag == shown;
+                // A file put back from Git can carry a lower version.
+                let is_edited = shown.as_ref() != Some(&read.etag);
+                if is_current && is_edited && page.can_refresh(cx) {
+                    page.open(node, slug, cx);
+                }
+            });
+        })
+        .detach();
+    }
+    /// Nothing of the user's stands on the open relay that reading it again
+    /// would drop.
+    fn can_refresh(&self, cx: &Context<Self>) -> bool {
+        self.editor.is_none()
+            && !self.writing
+            && self.unsaved(cx).is_none()
+            && !self.is_showing_run()
     }
     /// A newer version listed reloads the relay, unless a draft is open
     /// over it: a rename being saved brings its own version back.
     fn refresh_selected_if_newer(&mut self, cx: &mut Context<Self>) {
-        if self.editor.is_none()
-            && !self.writing
-            && self.unsaved(cx).is_none()
-            && !self.is_showing_run()
+        if self.can_refresh(cx)
             && let Some((node, slug)) = self.state.selected.clone()
             && let Some(relay) = &self.state.relay
             && let Some(listing) = self
@@ -748,6 +808,8 @@ impl RelaysPage {
                 || listing.rev.is_some_and(|rev| rev > relay.rev))
         {
             self.open(node, slug, cx);
+        } else {
+            self.refresh_if_edited(cx);
         }
     }
     fn edit_step(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -2328,6 +2390,16 @@ impl Page for RelaysPage {
         {
             self.validation.clear();
         }
+        // What failed while the node was out of reach is asked again.
+        if state == Some(ahjo_app_kit::link::client::LinkState::Open) {
+            let here = (self.state.selected.as_ref()).is_some_and(|(n, _)| n == node.as_str());
+            if here {
+                self.retry_unread(cx);
+            }
+            if let Some(panel) = &self.relays_panel {
+                panel.update(cx, |panel, cx| panel.node_back(node.as_str(), cx));
+            }
+        }
         if state.is_none() {
             self.state.nodes.remove(node.as_str());
             self.seen_run_snapshots.remove(node.as_str());
@@ -2377,12 +2449,20 @@ impl Render for RelaysPage {
         self.lend_card_panel(cx);
         let side = self.host.side_room(cx);
         let room = f32::from(window.viewport_size().width) - side - size::LIST;
-        let list = self.render_navigator(&t, &listing, cx);
+        // A step's panel and the list together can leave what is between
+        // them a word wide: the list gives way until the panel closes.
+        let list = if !self.is_card_panel_open() || room >= size::PANEL_PAGE_MIN {
+            self.render_navigator(&t, &listing, cx)
+        } else {
+            div()
+        };
         let board_was = self.board_shown.take();
         let mut errors = self
             .state
             .frame_errors()
             .chain(self.state.error.iter())
+            .cloned()
+            .chain(self.state.unread.said())
             .peekable();
         let error = errors.peek().is_some().then(|| {
             div()
@@ -2393,9 +2473,18 @@ impl Render for RelaysPage {
                 .children(errors.enumerate().map(|(i, error)| {
                     div().child(ahjo_app_kit::widgets::select::label(
                         ("relay-error", i),
-                        crate::store::validation::plain_error(self.state.relay.as_ref(), error),
+                        crate::store::validation::plain_error(self.state.relay.as_ref(), &error),
                     ))
                 }))
+                .when(self.state.unread.any(), |d| {
+                    d.child(
+                        div().flex().child(
+                            pane::act(&t, "retry-relay-definition", "Try again")
+                                .debug_selector(|| "retry-relay-definition".into())
+                                .on_click(cx.listener(|page, _, _, cx| page.retry_unread(cx))),
+                        ),
+                    )
+                })
         });
         // A relay that will not read takes the detail's place; with nothing
         // chosen, a failing feed is said above the overview, which still
@@ -2485,25 +2574,11 @@ impl Render for RelaysPage {
             });
             pane::detail_frame(head, div().size_full().flex().child(board).children(flow))
         } else if let Some(error) = error {
-            let retry = self.state.selected.is_some().then(|| {
-                pane::act(&t, "retry-relay-definition", "Try again")
-                    .debug_selector(|| "retry-relay-definition".into())
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        if let Some((node, slug)) = page.state.selected.clone() {
-                            page.open(node, slug, cx);
-                        }
-                    }))
-            });
             pane::detail(
                 &t,
                 "relays-detail",
                 pane::head(&t),
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(size::HEAD_GAP))
-                    .child(error)
-                    .children(retry),
+                div().flex().flex_col().gap(px(size::HEAD_GAP)).child(error),
             )
         } else if self.state.selected.is_some() {
             pane::detail(

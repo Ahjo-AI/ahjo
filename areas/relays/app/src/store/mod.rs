@@ -61,6 +61,35 @@ pub struct Store {
     /// for the room it is shown in until a card is placed by hand.
     pub layout_arranged: bool,
     pub error: Option<String>,
+    pub unread: Unread,
+}
+
+/// Why the open relay or its layout could not be read, until a read of it
+/// succeeds.
+#[derive(Default)]
+pub struct Unread {
+    pub relay: Option<String>,
+    pub layout: Option<String>,
+}
+
+impl Unread {
+    pub fn any(&self) -> bool {
+        self.relay.is_some() || self.layout.is_some()
+    }
+
+    /// Each in words that name what was asked for.
+    pub fn said(&self) -> impl Iterator<Item = String> {
+        let said = |what: &str, why: &Option<String>| {
+            why.as_ref()
+                .map(|why| format!("{what} could not be read: {why}"))
+        };
+        [
+            said("This relay", &self.relay),
+            said("This relay's layout", &self.layout),
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 impl Store {
     /// A board placed by hand keeps its places; Arrange's own give way

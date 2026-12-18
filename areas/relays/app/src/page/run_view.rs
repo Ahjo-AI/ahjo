@@ -14,7 +14,7 @@ use ahjo_relays_contract::{
     ResumeMode,
     run_commands::{RunLand, RunResume},
 };
-use gpui::{SharedString, rgb};
+use gpui::{AnyElement, SharedString, rgb};
 
 const STATE_W: f32 = 72.;
 const STEP_ACTS_W: f32 = 150.;
@@ -126,6 +126,7 @@ impl RelaysPage {
                         .debug_selector(|| "retry-run-definition".into())
                         .on_click(cx.listener(|page, _, _, cx| {
                             if let Some(run) = page.run.selected.clone() {
+                                page.retry_unread(cx);
                                 page.show_run(run, cx);
                             }
                         })),
@@ -398,27 +399,14 @@ impl RelaysPage {
                     .child(ahjo_app_kit::widgets::select::words(text));
                 if long {
                     let key = SharedString::from(format!("expand-input-{index}"));
-                    field = field.child(
-                        div().flex().child(
-                            pane::act(
-                                t,
-                                key,
-                                if expanded {
-                                    "Show less"
-                                } else {
-                                    "Show full input"
-                                },
-                            )
-                            .on_click(cx.listener(
-                                move |page, _, _, cx| {
-                                    if !page.run.expanded_inputs.remove(&index) {
-                                        page.run.expanded_inputs.insert(index);
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        ),
-                    );
+                    field = field.child(div().flex().child(kit::fold(t, key, expanded).on_click(
+                        cx.listener(move |page, _, _, cx| {
+                            if !page.run.expanded_inputs.remove(&index) {
+                                page.run.expanded_inputs.insert(index);
+                            }
+                            cx.notify();
+                        }),
+                    )));
                 }
                 out = out.child(pane::line(t, value.name.clone(), field));
                 continue;
@@ -736,7 +724,8 @@ impl RelaysPage {
         let state = run_state::project(&run.events);
         let evidence = self.run.evidence.evidence.as_ref();
         let seats = crate::store::seats::seats(run);
-        let mut rows = Vec::new();
+        let mut rows: Vec<[AnyElement; STEPS.len()]> = Vec::new();
+        let mut has_acts = false;
         for step in flow::build(relay).sections.iter().flat_map(|s| &s.steps) {
             let status = state.states.get(&step.id).copied();
             let word = state_word(
@@ -885,15 +874,16 @@ impl RelaysPage {
                 }
                 name = name.child(line);
             }
-            let mut acts = div().flex().justify_end().gap(px(size::HEAD_GAP));
-            for seat in seats.iter().filter(|seat| seat.step == step.id) {
-                acts =
-                    acts.children(self.seat_control(t, seat.clone(), &format!("flow-{}", step.id)));
-            }
+            let mut acts: Vec<AnyElement> = seats
+                .iter()
+                .filter(|seat| seat.step == step.id)
+                .filter_map(|seat| self.seat_control(t, seat.clone(), &format!("flow-{}", step.id)))
+                .map(IntoElement::into_any_element)
+                .collect();
             if let Some(count) = state.attempts.get(&step.id).copied().filter(|n| *n > 1) {
                 let step_id = step.id.clone();
                 let selector = format!("run-step-attempts-{step_id}");
-                acts = acts.child(
+                acts.push(
                     pane::act(
                         t,
                         SharedString::from(selector.clone()),
@@ -904,7 +894,8 @@ impl RelaysPage {
                     .on_popup_click(popup::to_page(
                         cx.entity().downgrade(),
                         move |page, spot, _, cx| page.show_step_attempt(&step_id, None, spot, cx),
-                    )),
+                    ))
+                    .into_any_element(),
                 );
             }
             if let Some(brief) = evidence
@@ -914,30 +905,43 @@ impl RelaysPage {
             {
                 let selector = format!("run-brief-{}", brief.dispatch_seq);
                 let (path, owner) = (brief.path.clone(), node.to_owned());
-                acts = acts.child(
+                acts.push(
                     pane::act(t, SharedString::from(selector.clone()), "Brief")
                         .debug_selector(move || selector.clone())
                         .tooltip(kit::tip("What its agent was told"))
-                        .on_click(cx.listener(move |p, _, _, cx| p.open_beside(&owner, &path, cx))),
+                        .on_click(cx.listener(move |p, _, _, cx| p.open_beside(&owner, &path, cx)))
+                        .into_any_element(),
                 );
             }
-            rows.push(
-                pane::table_row(
-                    t,
-                    &STEPS,
-                    vec![
-                        name.into_any_element(),
-                        pane::cell(who).text_color(t.text2).into_any_element(),
-                        pane::cell(word)
-                            .text_color(state_colour(t, status, word))
-                            .into_any_element(),
-                        acts.into_any_element(),
-                    ],
-                )
-                .into_any_element(),
-            );
+            has_acts |= !acts.is_empty();
+            rows.push([
+                name.into_any_element(),
+                pane::cell(who).text_color(t.text2).into_any_element(),
+                pane::cell(word)
+                    .text_color(state_colour(t, status, word))
+                    .into_any_element(),
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(size::HEAD_GAP))
+                    .children(acts)
+                    .into_any_element(),
+            ]);
         }
-        pane::section(t, "Steps").child(pane::table(t, &STEPS, rows))
+        // With no step to act on, the names take the room of the controls.
+        let cols = &STEPS[..if has_acts {
+            STEPS.len()
+        } else {
+            STEPS.len() - 1
+        }];
+        let rows = rows
+            .into_iter()
+            .map(|cells| {
+                let cells = cells.into_iter().take(cols.len()).collect();
+                pane::table_row(t, cols, cells).into_any_element()
+            })
+            .collect();
+        pane::section(t, "Steps").child(pane::table(t, cols, rows))
     }
 
     /// Who does step `id`: its seats' agents, "command", or "gate".

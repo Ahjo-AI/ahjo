@@ -12,6 +12,7 @@ pub fn put_back_upgrades(node_dir: &std::path::Path) -> Result<usize, ahjo_core:
 }
 mod handover;
 mod notify;
+mod outside;
 mod run_commands;
 mod sketch;
 
@@ -62,6 +63,8 @@ struct Relays {
     /// Where this node's harnesses keep their conversations.
     roots: TranscriptRoots,
     notify_task: Option<Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>>,
+    /// Tells the pages of a relay file written outside Ahjo, while held.
+    _outside: Option<Arc<outside::Watch>>,
 }
 impl Relays {
     fn changed(&self) {
@@ -113,6 +116,7 @@ pub fn build_with_executor(
             .with_repositories(repositories.clone());
         let executor = SeatExecutor::new(Arc::new(seats), tokio::runtime::Handle::current());
         let blocked_events = events.clone();
+        let watch_events = events.clone();
         let settings = RunSettings {
             environment,
             repositories,
@@ -140,10 +144,23 @@ pub fn build_with_executor(
             notify_command,
             events,
         )))));
+        let changes = broadcast::channel(32).0;
+        let outside = match outside::watch(&store, changes.clone()) {
+            Ok(watch) => Some(Arc::new(watch)),
+            Err(error) => {
+                watch_events.record(
+                    "relays",
+                    true,
+                    format!("relay files written outside Ahjo show after Ahjo's next own change: their folder is not watched ({error})"),
+                );
+                None
+            }
+        };
         Ok(Arc::new(Relays {
             store,
             coordinator,
-            changes: broadcast::channel(32).0,
+            _outside: outside,
+            changes,
             resolver,
             node,
             roots,

@@ -18,11 +18,10 @@ use crate::store::panel::{self as model, StepLine, Trail, View};
 use crate::store::run_state::{self, CardState};
 use crate::store::words;
 use ahjo_app_kit::theme::Theme;
-use ahjo_app_kit::widgets::pick::{Highlight, Pick};
+use ahjo_app_kit::widgets::pick::{Highlight, Keyed, Pick};
 use ahjo_relays_contract::run_commands::{RunResume, RunShow};
 use ahjo_relays_contract::{Relay, RunProjection as Run};
 use gpui::{AnyElement, Focusable, Hsla, SharedString, WeakEntity};
-use std::collections::HashMap;
 
 /// The panel's name among the page's contents.
 pub(super) const PANEL: &str = "relays-panel";
@@ -69,13 +68,13 @@ pub(super) struct RelaysPanel {
     focus: FocusHandle,
     lit: Highlight<Key>,
     /// Each opened run's relay as it froze it, or why it could not be read.
-    frozen: HashMap<(String, String), Result<Relay, String>>,
+    frozen: model::Frozen,
     /// The run's input shows whole.
     input_whole: bool,
     /// Frozen relays asked for and not yet answered.
     asking: std::collections::HashSet<(String, String)>,
-    /// The runs this panel has seen on their node: only such a run, gone
-    /// from it, has left; a run just started may not be heard yet.
+    /// The runs on the trail this panel has seen on their node: only such a
+    /// run, gone from it, has left; a run just started may not be heard yet.
     seen: std::collections::HashSet<(String, String)>,
     /// A resume asked and not yet answered, by run.
     resuming: Option<String>,
@@ -130,7 +129,7 @@ impl RelaysPanel {
             find,
             focus: cx.focus_handle(),
             lit: Highlight::new(),
-            frozen: HashMap::new(),
+            frozen: Default::default(),
             input_whole: false,
             seen: Default::default(),
             asking: Default::default(),
@@ -166,9 +165,8 @@ impl RelaysPanel {
         self.input_whole = false;
         self.error = None;
         self.lit.set(None);
-        if let View::Run { node, run } = self.trail.now().clone() {
-            self.read_frozen(node, run, true, cx);
-        }
+        // Every view asks again for what failed before: its draw reads it.
+        self.frozen.forget_failed(None);
         // A start answered after the panel was put away moves its view, not
         // the keyboard.
         if self.showing(cx) {
@@ -177,16 +175,19 @@ impl RelaysPanel {
         cx.notify();
     }
 
-    /// Reads the relay as run `run` froze it, once; again after a failed
-    /// read only when `retry` (the user opened the run).
-    fn read_frozen(&mut self, node: String, run: String, retry: bool, cx: &mut Context<Self>) {
+    /// What node `node` could not answer is asked again by the next draw:
+    /// it is in reach again.
+    pub(super) fn node_back(&mut self, node: &str, cx: &mut Context<Self>) {
+        self.frozen.forget_failed(Some(node));
+        cx.notify();
+    }
+
+    /// Reads the relay as run `run` froze it, once, as a view that names its
+    /// steps is drawn. A failed read stands until it is forgotten
+    /// ([`model::Frozen::forget_failed`]), so drawing never asks in a loop.
+    fn read_frozen(&mut self, node: String, run: String, cx: &mut Context<Self>) {
         let key = (node.clone(), run.clone());
-        let known = match self.frozen.get(&key) {
-            Some(Ok(_)) => true,
-            Some(Err(_)) => !retry,
-            None => false,
-        };
-        if known || !self.asking.insert(key.clone()) {
+        if self.frozen.touch(&key) || !self.asking.insert(key.clone()) {
             return;
         }
         let Some(page) = self.page.upgrade() else {
@@ -212,7 +213,19 @@ impl RelaysPanel {
                     Err(error) => Err(error.message),
                 };
                 panel.asking.remove(&key);
-                panel.frozen.insert(key, read);
+                // What the panel may draw now stays, however many that is.
+                let page = panel.page.upgrade();
+                let trail = &panel.trail;
+                panel.frozen.insert(key, read, |(node, run)| {
+                    trail.holds_run(node, run)
+                        || page.as_ref().is_some_and(|page| {
+                            let nodes = &page.read(cx).state.nodes;
+                            nodes
+                                .get(node)
+                                .and_then(|feed| feed.runs.get(run))
+                                .is_some_and(|run| !run.r#final)
+                        })
+                });
                 cx.notify();
             });
         })
@@ -221,22 +234,11 @@ impl RelaysPanel {
 
     fn find_event(&mut self, event: &FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
         let order = self.list_keys(cx);
-        match event {
-            FieldEvent::Changed => self.lit.set(order.first().cloned()),
-            FieldEvent::Down => self
-                .lit
-                .step(&order, ahjo_app_kit::widgets::cursor::Step::By(1)),
-            FieldEvent::Up => self
-                .lit
-                .step(&order, ahjo_app_kit::widgets::cursor::Step::By(-1)),
-            FieldEvent::Submit => {
-                if let Some(key) = self.lit.lit_in(&order).or(order.first()).cloned() {
-                    self.open(key.view(), window, cx);
-                }
-            }
-            _ => return,
+        match self.lit.field(&order, event) {
+            Some(Keyed::Took(key)) => self.open(key.view(), window, cx),
+            Some(Keyed::Lit) => cx.notify(),
+            None => {}
         }
-        cx.notify();
     }
 
     /// The rows the list shows, in order, as the find narrows them.
@@ -251,16 +253,7 @@ impl RelaysPanel {
     /// The relay whose names a run's card uses: the relay the run froze,
     /// else one another run of that relay froze, once read.
     fn names(&self, node: &str, run: &Run) -> Option<&Relay> {
-        self.frozen
-            .get(&(node.to_owned(), run.run_id.clone()))
-            .and_then(|r| r.as_ref().ok())
-            .or_else(|| {
-                self.frozen.iter().find_map(|((n, _), r)| {
-                    r.as_ref()
-                        .ok()
-                        .filter(|relay| n == node && relay.slug == run.relay_slug)
-                })
-            })
+        self.frozen.names(node, run)
     }
 
     /// The runs going now and every relay, as the find narrows them.
@@ -334,7 +327,7 @@ impl RelaysPanel {
         // A live run's card names its step: its relay is read once.
         for c in &live {
             if let Key::Run(node, run) = &c.key {
-                self.read_frozen(node.clone(), run.clone(), false, cx);
+                self.read_frozen(node.clone(), run.clone(), cx);
             }
         }
         let finding = !self.find.read(cx).text.trim().is_empty();
@@ -453,7 +446,7 @@ impl RelaysPanel {
             },
         )) = cards.first()
         {
-            self.read_frozen(n.clone(), r.clone(), false, cx);
+            self.read_frozen(n.clone(), r.clone(), cx);
         }
         let rows = self
             .lit
@@ -577,6 +570,7 @@ impl RelaysPanel {
         else {
             return pane::empty(t, "Reading the run…", None).into_any_element();
         };
+        self.read_frozen(node.to_owned(), id.to_owned(), cx);
         if !run.r#final && !self.ticking {
             // Its clock moves while it runs: one redraw a second.
             self.ticking = true;
@@ -687,15 +681,10 @@ impl RelaysPanel {
             let whole = self.input_whole;
             body = body.child(
                 div()
-                    .id("relays-panel-input")
                     .debug_selector(|| "relays-panel-input".into())
                     .flex()
+                    .items_start()
                     .gap(px(size::HEAD_GAP))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|panel, _, _, cx| {
-                        panel.input_whole = !panel.input_whole;
-                        cx.notify();
-                    }))
                     .child(
                         div()
                             .flex_1()
@@ -705,11 +694,15 @@ impl RelaysPanel {
                             .child(input),
                     )
                     .when(longer, |d| {
-                        d.child(pane::meta(
-                            t,
-                            if whole { "less" } else { "more" },
-                            Some(t.accent),
-                        ))
+                        d.child(
+                            kit::fold(t, "relays-panel-input-fold", whole)
+                                .debug_selector(|| "relays-panel-input-fold".into())
+                                .flex_none()
+                                .on_click(cx.listener(|panel, _, _, cx| {
+                                    panel.input_whole = !panel.input_whole;
+                                    cx.notify();
+                                })),
+                        )
                     }),
             );
         }
@@ -779,7 +772,32 @@ impl RelaysPanel {
                 }
                 body = body.child(steps);
             }
-            Some(Err(why)) => body = body.child(pane::meta(t, why.clone(), Some(t.error))),
+            Some(Err(why)) => {
+                let key = (node.to_owned(), id.to_owned());
+                body = body.child(
+                    div()
+                        .debug_selector(|| "relays-panel-steps-error".into())
+                        .flex()
+                        .flex_col()
+                        .gap(px(size::HEAD_GAP))
+                        .child(div().text_color(t.error).child(
+                            ahjo_app_kit::widgets::select::label(
+                                "relays-panel-steps-why",
+                                format!("This run's steps could not be read: {why}"),
+                            ),
+                        ))
+                        .child(
+                            div().flex().child(
+                                pane::act(t, "relays-panel-steps-retry", "Try again")
+                                    .debug_selector(|| "relays-panel-steps-retry".into())
+                                    .on_click(cx.listener(move |panel, _, _, cx| {
+                                        panel.frozen.forget(&key);
+                                        cx.notify();
+                                    })),
+                            ),
+                        ),
+                )
+            }
             None => {}
         }
         // What came out.
@@ -1064,22 +1082,12 @@ impl RelaysPanel {
                 .unwrap_or_default(),
             View::Run { .. } => Vec::new(),
         };
-        match e.keystroke.key.as_str() {
-            "down" => self
-                .lit
-                .step(&order, ahjo_app_kit::widgets::cursor::Step::By(1)),
-            "up" => self
-                .lit
-                .step(&order, ahjo_app_kit::widgets::cursor::Step::By(-1)),
-            "enter" => {
-                if let Some(key) = self.lit.lit_in(&order).cloned() {
-                    self.open(key.view(), window, cx);
-                }
-            }
-            _ => return,
+        match self.lit.key(&order, &e.keystroke.key) {
+            Some(Keyed::Took(key)) => self.open(key.view(), window, cx),
+            Some(Keyed::Lit) => cx.notify(),
+            None => return,
         }
         cx.stop_propagation();
-        cx.notify();
     }
 }
 
@@ -1112,6 +1120,8 @@ impl Render for RelaysPanel {
             {
                 self.seen.insert((node.clone(), run.clone()));
             }
+            let trail = &self.trail;
+            self.seen.retain(|(node, run)| trail.holds_run(node, run));
         }
         let content = match self.trail.now().clone() {
             View::List => self.render_list(&t, cx),
@@ -1160,6 +1170,7 @@ impl RelaysPage {
             .relays_panel
             .get_or_insert_with(|| cx.new(|cx| RelaysPanel::new(&page, host, window, cx)))
             .clone();
+        panel.update(cx, |panel, _| panel.frozen.forget_failed(None));
         self.host
             .show_panel(ahjo_app_kit::panel::Panel::new(PANEL, panel.clone()), cx);
         let focus = panel.read(cx).entry_focus(cx);
