@@ -63,7 +63,7 @@ check_value = "UI-CHECK: CLEAN"
 [[end]]
 id = "end_posted"
 title = "Posted"
-outcome = "done"
+outcome = "desk"
 
 [[end]]
 id = "end_sent_back"

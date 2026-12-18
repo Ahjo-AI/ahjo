@@ -4,8 +4,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentSeat, GateDecision, PublicEvent, Relay, ResumeMode, RunAttempts, RunEvidence, RunGate,
-    RunInput, RunOutput, RunSendBack, RunSummary, RunTimeline, SeatConversation,
+    AgentSeat, DeskAsk, GateDecision, PublicEvent, Relay, ResumeMode, RunAttempts, RunEvidence,
+    RunGate, RunInput, RunOutput, RunSendBack, RunSummary, RunTimeline, SeatConversation,
 };
 
 /// List runs, optionally for one relay, and optionally only those that
@@ -237,6 +237,9 @@ pub struct RunState {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub rerun_of: String,
     pub inputs: Vec<RunInput>,
+    /// The Desk asks a run that ended on Desk posted, with their addresses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub desk_asks: Vec<DeskAsk>,
     pub event_count: usize,
     pub started_by: String,
     pub started_at: String,

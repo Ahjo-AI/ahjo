@@ -141,6 +141,7 @@ impl RelaysPage {
                     "A run that ends here is",
                     match end.outcome {
                         EndOutcome::Rejected => "Rejected",
+                        EndOutcome::Desk => "Posted to Desk",
                         _ => "Done",
                     }
                     .into(),

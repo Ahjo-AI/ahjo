@@ -1488,3 +1488,59 @@ fn a_steps_panel_leaves_the_run_room_to_read(cx: &mut TestAppContext) {
     });
     release.send(()).unwrap();
 }
+
+/// A run that ended on Desk links to the ask its step posted, on the page
+/// and in the panel (ahjo-hmfl).
+#[gpui::test]
+fn a_run_that_ended_on_desk_opens_its_ask(cx: &mut TestAppContext) {
+    let (_release, receiver) = mpsc::channel();
+    let lab = Lab::new(receiver);
+    let running = start(false, &lab);
+    std::fs::write(
+        running.value.join("relays/relays/posts.relay.toml"),
+        include_str!("fixtures/posts.relay.toml"),
+    )
+    .unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let client = NodeClient::new(Some(&format!("{}/", running.url))).unwrap();
+    let run = runtime.block_on(async {
+        let run = common::call(
+            &client,
+            "relay_run",
+            json!({"relay": "posts", "input": "inp_start", "inputs": {"brief": "post it"}}),
+        )
+        .await
+        .unwrap()["run_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        common::call(&client, "run_wait", json!({"run": run, "until": "final"}))
+            .await
+            .unwrap();
+        run
+    });
+    let url = "http://rig.example:18782/#AH7";
+    let (shell, cx) = panel_app(cx, &running);
+    shell.update(cx, |s, cx| {
+        let host = Host::new(s.hub()).for_page("relays", &[]);
+        host.ask(
+            Ask::Reveal {
+                node: None,
+                what: "run".into(),
+                id: run.clone(),
+                part: None,
+                beside: false,
+            },
+            cx,
+        )
+        .unwrap();
+    });
+    // The timeline comes with the relay, after the run, and moves the ask down.
+    until(cx, "the ask under the run's timeline", |cx| {
+        cx.debug_bounds("run-timeline").is_some() && cx.debug_bounds("run-desk-ask-AH7").is_some()
+    });
+    click(cx, "run-desk-ask-AH7");
+    until(cx, "the ask opened", |cx| {
+        cx.opened_url().as_deref() == Some(url)
+    });
+}

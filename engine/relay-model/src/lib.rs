@@ -68,8 +68,8 @@ pub use run_gates::{
     GateState, RunGate,
 };
 pub use run_projection::{
-    Escalation, GateInput, GateRequest, PublicEvent, PublicInputRef, PublicOrigin, RunProjection,
-    RunSendBack, WaitingGate, plain_reason,
+    DeskAsk, Escalation, GateInput, GateRequest, PublicEvent, PublicInputRef, PublicOrigin,
+    RunProjection, RunSendBack, WaitingGate, plain_reason,
 };
 pub use run_timeline::{
     MarkKind, NamedPaths, RunTimeline, SpanEnd, SpanKind, TimelineMark, TimelineSpan, TurnWait,

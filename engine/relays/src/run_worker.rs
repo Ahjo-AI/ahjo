@@ -143,6 +143,16 @@ pub fn execute(
         c.inner.controls.lock().unwrap().remove(&id);
         return;
     }
+    // What reached a Desk end is told however the run ended, so an ask that
+    // was posted is never lost with a run that failed after it.
+    let desk = if req.step_id.is_empty() {
+        c.ledger(&id)
+            .and_then(|ledger| ledger.read().map_err(crate::error::to_io))
+            .map(|events| crate::desk_end::read(&relay, &events))
+            .unwrap_or_default()
+    } else {
+        Default::default()
+    };
     let event = if canceled {
         RunEvent {
             kind: "run_canceled".into(),
@@ -159,7 +169,10 @@ pub fn execute(
             Ok(Outcome::Succeeded(end_ids)) => match if req.step_id.is_empty() {
                 c.ledger(&id).map_err(crate::outputs::MissingOutput::Ledger).and_then(|ledger| crate::outputs::resolve_with_picks(&ledger, &relay))
             } else { Ok(crate::outputs::Resolved { outputs: Vec::new(), picks: Vec::new() }) } {
-                Ok(resolved) => success_event(end_ids, resolved),
+                Ok(resolved) => match &desk.unposted {
+                    Some((end, why)) => RunEvent { kind: "run_failed".into(), actor: "archond".into(), card_id: end.clone(), timestamp: now(), data: json!({"final":true,"end_ids":end_ids,"code":"desk_not_posted","reason":why,"detail":why}).as_object().unwrap().clone(), ..Default::default() },
+                    None => success_event(end_ids, resolved),
+                },
                 Err(crate::outputs::MissingOutput::Missing(reason)) => RunEvent { kind: "run_failed".into(), actor: "archond".into(), timestamp: now(), data: json!({"final":true,"end_ids":end_ids,"code":"missing_output","reason":reason}).as_object().unwrap().clone(), ..Default::default() },
                 Err(crate::outputs::MissingOutput::Ledger(error)) => { eprintln!("ahjo: cannot resolve run {id} outputs: {error}"); RunEvent { kind:"run_blocked".into(), timestamp:now(), data:json!({"code":"executor_failed","reason":error.to_string(),"resume_allowed":true}).as_object().unwrap().clone(), ..Default::default() } }
             },
@@ -247,6 +260,9 @@ pub fn execute(
         }
     };
     let mut event = event;
+    if !desk.asks.is_empty() {
+        event.data.insert("desk_asks".into(), json!(desk.asks));
+    }
     // A run that stopped on a step says where that step's work was kept.
     if !kept.is_empty() && matches!(event.kind.as_str(), "run_blocked" | "run_failed") {
         for field in ["reason", "detail"] {

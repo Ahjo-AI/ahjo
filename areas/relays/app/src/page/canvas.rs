@@ -1743,7 +1743,16 @@ fn card_face(
                         .flex_none()
                         .rounded_full()
                         .border_2()
-                        .border_color(colour),
+                        .border_color(colour)
+                        // The one end that leads somewhere: out to Desk.
+                        .when(e.outcome == EndOutcome::Desk, |d| {
+                            d.flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(size::TINY * z))
+                                .text_color(colour)
+                                .child("↗")
+                        }),
                 )
                 .child(
                     div()
@@ -1751,6 +1760,18 @@ fn card_face(
                         .text_color(t.text)
                         .truncate()
                         .child(e.title.clone()),
+                )
+                .when(
+                    e.outcome == EndOutcome::Desk && !e.title.to_lowercase().contains("desk"),
+                    |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(size::SMALL * z))
+                                .text_color(t.text2)
+                                .child("Desk"),
+                        )
+                    },
                 )
         }
     }
@@ -2642,6 +2663,10 @@ fn new_card_items(
             "End · rejected",
             new_end("Rejected", EndOutcome::Rejected, x, y),
         ),
+        (
+            "End · Desk ask",
+            new_end("Desk ask", EndOutcome::Desk, x, y),
+        ),
     ]
     .into_iter()
     .skip(usize::from(!show_input))
@@ -2722,7 +2747,7 @@ mod tests {
     #[test]
     fn canvas_card_and_wire_patches_decode() {
         let menu: Vec<_> = new_card_items(10, 20, true).collect();
-        assert_eq!(menu.len(), 7);
+        assert_eq!(menu.len(), 8);
         for (_, patch) in menu {
             super::super::assert_patch_decodes(&patch);
         }

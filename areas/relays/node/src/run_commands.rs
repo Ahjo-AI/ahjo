@@ -270,6 +270,7 @@ fn state(run: &RunProjection) -> RunState {
         context_paths: run.context_paths.clone(),
         rerun_of: run.rerun_of.clone(),
         inputs: run.inputs.clone(),
+        desk_asks: run.desk_asks.clone(),
         event_count: run.event_count,
         started_by: run.started_by.clone(),
         started_at: run.started_at.clone(),

@@ -139,12 +139,7 @@ pub(crate) fn apply(
                 n.outcome = EndOutcome::Done;
             }
             if n.title.trim().is_empty() {
-                n.title = if n.outcome == EndOutcome::Done {
-                    "Done"
-                } else {
-                    "Rejected"
-                }
-                .into();
+                n.title = crate::authoring_create::end_title(n.outcome).into();
             }
             put(doc, "end", n, index)?;
         }

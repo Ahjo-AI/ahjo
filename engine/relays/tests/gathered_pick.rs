@@ -89,7 +89,9 @@ impl Executor for Drafts {
                         git(&request.cwd, &["add", "draft.txt"]);
                         git(&request.cwd, &["commit", "-m", &format!("work of {step}")]);
                     }
-                    format!("draft {step}")
+                    // What `desk ask` prints, a different ask from each.
+                    let ask = if step == "fmn_a" { "AH1" } else { "AH2" };
+                    format!("draft {step}\n{ask} http://rig.example/#{ask}")
                 }
                 "fmn_judge" => {
                     if request.pick_steps != ["fmn_a", "fmn_b"] || request.pick_attempts != [1, 1] {
@@ -138,6 +140,15 @@ struct Race {
 
 impl Race {
     fn start(kinds: &str, repository: bool, judge_picks: &'static str) -> Self {
+        Self::start_relay(race(kinds), kinds, repository, judge_picks)
+    }
+
+    fn start_relay(
+        relay: String,
+        kinds: &str,
+        repository: bool,
+        judge_picks: &'static str,
+    ) -> Self {
         let root = Scratch::new();
         let place = root.0.join(if repository { "checkout" } else { "folder" });
         std::fs::create_dir(&place).unwrap();
@@ -151,7 +162,7 @@ impl Race {
             git(&place, &["commit", "-m", "base"]);
             settings.repositories = BTreeMap::from([("owner/repo".into(), place.clone())]);
         }
-        std::fs::write(root.0.join("relays/hello.relay.toml"), race(kinds)).unwrap();
+        std::fs::write(root.0.join("relays/hello.relay.toml"), relay).unwrap();
         let judged = Arc::new(Mutex::new(Vec::new()));
         let executor = Drafts {
             repository,
@@ -344,4 +355,17 @@ fn a_folder_run_publishes_only_the_picked_siblings_files() {
     assert_eq!(done.status, "succeeded", "{}", race.ledger());
     assert_eq!(race.draft(), "from fmn_a");
     assert_eq!(race.attempts(), picked("fmn_a"));
+}
+
+#[test]
+fn only_the_picked_siblings_ask_reaches_a_desk_end() {
+    let kinds = "[\"step\"]";
+    let relay = race(kinds).replace("outcome = \"done\"", "outcome = \"desk\"");
+    let race = Race::start_relay(relay, kinds, false, "fmn_b");
+    let done = race.settle();
+    assert_eq!(done.status, "succeeded", "{}", race.ledger());
+    let asks: Vec<_> = (done.desk_asks.iter())
+        .map(|ask| (ask.id.as_str(), ask.url.as_str(), ask.card_id.as_str()))
+        .collect();
+    assert_eq!(asks, [("AH2", "http://rig.example/#AH2", "end_done")]);
 }

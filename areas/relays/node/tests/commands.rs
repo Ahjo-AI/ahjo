@@ -301,7 +301,7 @@ async fn relay_command_schemas_and_cli_help_match_the_document_surface() {
     let vocabulary: &[(&str, &[&str])] = &[
         ("formation", &["", "solo", "peer", "orchestrated"]),
         ("kinds", &["code", "judge", "user"]),
-        ("outcome", &["", "done", "rejected"]),
+        ("outcome", &["", "done", "desk", "rejected"]),
         ("kind", &["", "text", "file", "folder"]),
         ("user_channel", &["", "notify", "session"]),
         ("when_spent", &["", "stop", "best", "fail"]),
@@ -1510,7 +1510,7 @@ async fn relay_edit_batches_commit_once_or_leave_the_relay_and_layout_untouched(
         (
             json!({"create_end":{"outcome":"invalid"}}),
             "invalid_argument",
-            "unknown variant `invalid`, expected one of ``, `done`, `rejected`",
+            "unknown variant `invalid`, expected one of ``, `done`, `desk`, `rejected`",
         ),
         (
             json!({"create_end":{"unexpected":null}}),

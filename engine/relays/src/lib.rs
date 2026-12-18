@@ -29,6 +29,7 @@ mod contract_outputs;
 mod contract_verdict;
 mod conversation_story;
 mod coordinator;
+mod desk_end;
 mod document_migrate;
 mod error;
 mod examples;

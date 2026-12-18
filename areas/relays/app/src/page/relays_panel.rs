@@ -800,9 +800,11 @@ impl RelaysPanel {
             }
             None => {}
         }
-        // What came out.
-        if !run.outputs.is_empty() {
-            let mut out = pane::section(t, "Output").pt(px(size::ROW_INSET));
+        // What came out, an ask on Desk first.
+        if !run.outputs.is_empty() || !run.desk_asks.is_empty() {
+            let mut out = pane::section(t, "Output")
+                .pt(px(size::ROW_INSET))
+                .children(super::run_view::desk_asks(t, "relays-panel", &run));
             let frozen = self
                 .frozen
                 .get(&(node.to_owned(), id.to_owned()))

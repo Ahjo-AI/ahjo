@@ -130,6 +130,10 @@ pub struct RunProjection {
     pub rerun_of: String,
     pub inputs: Vec<RunInput>,
     pub outputs: Vec<crate::RunOutput>,
+    /// The Desk asks the run's steps said they posted, for a run that ended
+    /// on Desk; also kept on a run that failed after one was posted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub desk_asks: Vec<DeskAsk>,
     pub event_count: usize,
     pub started_by: String,
     pub started_at: String,
@@ -138,6 +142,17 @@ pub struct RunProjection {
     pub ended_by: String,
     pub waiting_gates: Vec<WaitingGate>,
     pub events: Vec<PublicEvent>,
+}
+
+/// A Desk ask a run ended on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeskAsk {
+    /// The ask's id on its desk, such as `AH141`.
+    pub id: String,
+    /// Where it opens.
+    pub url: String,
+    /// The End it reached.
+    pub card_id: String,
 }
 
 /// The finding delivered to the rejected End, and the decision that routed it.

@@ -174,12 +174,7 @@ pub(crate) fn apply(
                 outcome = EndOutcome::Done;
             }
             if title.is_empty() {
-                title = if outcome == EndOutcome::Done {
-                    "Done"
-                } else {
-                    "Rejected"
-                }
-                .into();
+                title = end_title(outcome).into();
             }
             let card = End {
                 id: crate::authoring::id("end")?,
@@ -190,5 +185,14 @@ pub(crate) fn apply(
             Ok(ahjo_relay_model::LayoutCard { id: card.id, x, y })
         }
         _ => unreachable!(),
+    }
+}
+
+/// What an End left without a title is called.
+pub(crate) fn end_title(outcome: EndOutcome) -> &'static str {
+    match outcome {
+        EndOutcome::Desk => "Desk ask",
+        EndOutcome::Rejected => "Rejected",
+        EndOutcome::Done | EndOutcome::Unset => "Done",
     }
 }

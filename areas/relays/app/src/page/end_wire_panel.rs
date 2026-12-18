@@ -6,8 +6,9 @@ use ahjo_relays_contract::{EndOutcome, EndUpdate, InputCardUpdate, UserChannel};
 use gpui::SharedString;
 
 /// How a run that reaches an end ends, as the panel offers it.
-const OUTCOMES: [(EndOutcome, &str); 2] = [
+const OUTCOMES: [(EndOutcome, &str); 3] = [
     (EndOutcome::Done, "Done"),
+    (EndOutcome::Desk, "Posted to Desk"),
     (EndOutcome::Rejected, "Rejected"),
 ];
 
@@ -106,7 +107,18 @@ impl RelaysPage {
                 .flex_col()
                 .gap(px(TAB_GAP))
                 .child(kit::label(t, "A run that ends here is"))
-                .child(chips),
+                .child(chips)
+                .when(e.outcome == EndOutcome::Desk, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "end-desk-how".into())
+                            .text_size(px(size::SMALL))
+                            .text_color(t.text2)
+                            .child(
+                                "The step before this end posts the ask with desk ask and gives what that prints. The run links to the ask at the address that prints, and fails without one. Nothing starts when you answer.",
+                            ),
+                    )
+                }),
         )
     }
 

@@ -85,6 +85,7 @@ pub fn project_run(events: &[RunEvent], run_id: &str) -> Result<RunProjection, c
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default(),
             outputs: Vec::new(),
+            desk_asks: Vec::new(),
             event_count: events.len(),
             started_by: first.actor.clone(),
             started_at: first.timestamp.clone(),
@@ -98,6 +99,12 @@ pub fn project_run(events: &[RunEvent], run_id: &str) -> Result<RunProjection, c
             result.epoch = event.epoch;
             let code = string(event, "code");
             let sent_back = event.kind == "run_failed" && code == "path_rejected";
+            // A blocked run tells the asks it has posted so far too.
+            if let Some(asks) =
+                (event.data.get("desk_asks")).and_then(|v| serde_json::from_value(v.clone()).ok())
+            {
+                result.desk_asks = asks;
+            }
             match event.kind.as_str() {
                 "run_started" | "run_resumed" => {
                     result.status = "running".into();

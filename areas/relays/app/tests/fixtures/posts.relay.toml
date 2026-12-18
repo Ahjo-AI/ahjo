@@ -1,0 +1,32 @@
+# One command step that says it posted a Desk ask, wired to a Desk end.
+schema = 9
+id = "rel_posts"
+slug = "posts"
+title = "Posts"
+rev = 1
+
+[[input_card]]
+id = "inp_start"
+title = "Input"
+
+[[step]]
+id = "stp_post"
+title = "Post to desk"
+command = 'echo "AH7 http://rig.example:18782/#AH7"'
+input = [{ id = "port_in", label = "Input" }]
+output = [{ id = "port_out", label = "Output" }]
+
+[[end]]
+id = "end_desk"
+title = "Posted"
+outcome = "desk"
+
+[[wire]]
+id = "edge_start"
+from = "inp_start:out"
+to = "stp_post:port_in"
+
+[[wire]]
+id = "edge_posted"
+from = "stp_post:port_out"
+to = "end_desk:in"

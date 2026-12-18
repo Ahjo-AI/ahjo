@@ -78,6 +78,7 @@ relay_enum! {
     pub enum EndOutcome {
         #[default] Unset => "",
         Done => "done",
+        Desk => "desk",
         Rejected => "rejected",
     }
 }

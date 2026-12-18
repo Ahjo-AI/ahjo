@@ -32,6 +32,29 @@ const STEPS: [Col; 4] = [
     Col::fixed("", STEP_ACTS_W),
 ];
 
+/// The Desk asks a run posted, each opening on its desk: where the run's
+/// result is read and answered. `at` tells the page's from the panel's.
+pub(super) fn desk_asks(t: &Theme, at: &'static str, run: &RunProjection) -> Vec<Div> {
+    run.desk_asks
+        .iter()
+        .map(|ask| {
+            let selector = format!("{at}-desk-ask-{}", ask.id);
+            let url = ask.url.clone();
+            div().flex().child(
+                kit::link(
+                    t,
+                    SharedString::from(selector.clone()),
+                    format!("Desk ask {} ↗", ask.id),
+                    t.accent,
+                )
+                .debug_selector(move || selector.clone())
+                .tooltip(kit::tip("Open it on Desk"))
+                .on_click(move |_, _, cx| cx.open_url(&url)),
+            )
+        })
+        .collect()
+}
+
 impl RelaysPage {
     /// The run shown, as the detail's head and body; `None` while no run is
     /// chosen or the start form stands in for one.
@@ -559,10 +582,12 @@ impl RelaysPage {
             .as_ref()
             .map(|e| crate::store::evidence::written_outputs(e, &run.cwd, &run.outputs))
             .unwrap_or_default();
-        if run.outputs.is_empty() && written.is_empty() {
+        if run.outputs.is_empty() && written.is_empty() && run.desk_asks.is_empty() {
             return None;
         }
-        let mut section = pane::section(t, "Result").debug_selector(|| "run-result".into());
+        let mut section = pane::section(t, "Result")
+            .debug_selector(|| "run-result".into())
+            .children(desk_asks(t, "run", run));
         for output in &run.outputs {
             section = section.child(self.output(t, run, output, "", node, node_name, name_of, cx));
         }

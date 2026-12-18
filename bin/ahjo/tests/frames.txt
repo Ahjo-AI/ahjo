@@ -1,6 +1,6 @@
-protocol 22
-hello	\x00{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":22,"off":["relays"]}
-nodes	\x03[{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":22,"state":"online","address":"100.64.0.1:7777"}]
+protocol 23
+hello	\x00{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":23,"off":["relays"]}
+nodes	\x03[{"node":"0123abcd","device":"rig","environment":"wsl","version":"1.2.3","protocol":23,"state":"online","address":"100.64.0.1:7777"}]
 nodes on	\x1b\x01
 view shown	\xb0{"page":"sessions"}
 view done	\xb1\x04\x00\x00\x00{"ok":true,"view":{"page":"sessions"}}
@@ -36,7 +36,7 @@ issue snapshot	\x90{"projects":[{"tracker":"github","name":"owner/repo","checkou
 issue watch	\x98\x01
 issue refresh	\x98\x02
 relays snapshot	\xa0{"relays":[{"slug":"hello","id":"relay_1","title":"Hello","rev":2,"steps":3,"broken":"its file moved"}]}
-runs snapshot	\xa1[{"run_id":"r1","status":"running","final":false,"resume_allowed":true,"epoch":1,"resume_policy":"ask","block_code":"blocked","relay_slug":"hello","relay_id":"relay_1","relay_rev":2,"input_card_id":"card_in","issue":"ahjo-1","cwd":"/srv/a","repository":"/srv/a","base":"main","request_id":"req-1","context_paths":["docs/a.md"],"rerun_of":"r0","inputs":[{"name":"brief","kind":"text","value":"do it"}],"outputs":[{"name":"result","kind":"text","value":"done","card_id":"card_out","port_id":"port_1","attempt":1,"picks":[{"pick":1}]}],"event_count":3,"started_by":"u","started_at":"2026-12-03T10:00:00Z","updated_at":"2026-12-03T10:01:00Z","ended_by":"u","waiting_gates":[{"gate_id":"gate_1","requested_seq":2,"requested_at":"2026-12-03T10:00:30Z","pick":{"candidates":["a","b"]}}],"events":[{"seq":1,"type":"seat_created","card_id":"card_in","seat_id":"seat_1","gate_id":"gate_1","attempt":1,"requested_seq":2,"status":"running","commit":"abc123","verdict":"pass","outcome":"ok","code":"c","session_name":"s","seat_node":"0123abcd","session_id":"$3","state":"ready","detail":"d","since":"2026-12-03T10:00:00Z","end_ids":["end_1"],"input_refs":[{"wire_id":"wire_1","from_card_id":"card_in","from_port_id":"port_1","to_port_id":"port_2","origin":{"card_id":"card_in","port_id":"port_1","attempt":1}}]}]}]
+runs snapshot	\xa1[{"run_id":"r1","status":"running","final":false,"resume_allowed":true,"epoch":1,"resume_policy":"ask","block_code":"blocked","relay_slug":"hello","relay_id":"relay_1","relay_rev":2,"input_card_id":"card_in","issue":"ahjo-1","cwd":"/srv/a","repository":"/srv/a","base":"main","request_id":"req-1","context_paths":["docs/a.md"],"rerun_of":"r0","inputs":[{"name":"brief","kind":"text","value":"do it"}],"outputs":[{"name":"result","kind":"text","value":"done","card_id":"card_out","port_id":"port_1","attempt":1,"picks":[{"pick":1}]}],"desk_asks":[{"id":"AH7","url":"http://rig.example:18782/#AH7","card_id":"end_desk"}],"event_count":3,"started_by":"u","started_at":"2026-12-03T10:00:00Z","updated_at":"2026-12-03T10:01:00Z","ended_by":"u","waiting_gates":[{"gate_id":"gate_1","requested_seq":2,"requested_at":"2026-12-03T10:00:30Z","pick":{"candidates":["a","b"]}}],"events":[{"seq":1,"type":"seat_created","card_id":"card_in","seat_id":"seat_1","gate_id":"gate_1","attempt":1,"requested_seq":2,"status":"running","commit":"abc123","verdict":"pass","outcome":"ok","code":"c","session_name":"s","seat_node":"0123abcd","session_id":"$3","state":"ready","detail":"d","since":"2026-12-03T10:00:00Z","end_ids":["end_1"],"input_refs":[{"wire_id":"wire_1","from_card_id":"card_in","from_port_id":"port_1","to_port_id":"port_2","origin":{"card_id":"card_in","port_id":"port_1","attempt":1}}]}]}]
 relays watch	\xa8\x01
 runs watch	\xa9\x01
 scheduled changed	\xc0

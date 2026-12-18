@@ -252,7 +252,8 @@ pub const GATE_JUDGE: &str = "judge";
 pub struct End {
     pub id: String,
     pub title: String,
-    /// What this path ends with.
+    /// What this path ends with: `done`, `desk` (the step before it posted a
+    /// Desk ask, which the run links to) or `rejected`.
     pub outcome: EndOutcome,
 }
 

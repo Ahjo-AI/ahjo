@@ -164,6 +164,11 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
             attempt: 1,
             picks: vec![json!({ "pick": 1 })],
         }],
+        desk_asks: vec![relays::DeskAsk {
+            id: "AH7".into(),
+            url: "http://rig.example:18782/#AH7".into(),
+            card_id: "end_desk".into(),
+        }],
         event_count: 3,
         started_by: "u".into(),
         started_at: "2026-12-03T10:00:00Z".into(),

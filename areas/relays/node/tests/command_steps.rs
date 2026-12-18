@@ -32,9 +32,14 @@ fi
 echo "UI-CHECK: CLEAN"
 "#;
 const DESK: &str = r#"#!/bin/sh
-echo "posted by $DESK_SESSION to $DESK_ROOT: $*"
-echo AH7
-echo POSTED
+for ask; do :; done
+if grep -q "desk-refuses" "$ask"; then
+    echo "desk: nothing was posted"
+    exit 1
+fi
+echo post >> posts
+echo "AH7 http://rig.example:18782/#AH7"
+echo "Tied to tmux session $DESK_SESSION of $DESK_ROOT: $*"
 "#;
 
 fn executable(path: &Path, text: &str) {
@@ -127,7 +132,7 @@ async fn review_before_desk_runs_both_paths_with_commands_and_no_seat() {
     assert_eq!(applied["validation"]["errors"], json!([]), "{applied}");
 
     // Both checks clean: posted, with the desk's answer as the output.
-    let (_, posted) = run(&node, "clean", "a clean ask").await;
+    let (posted_run, posted) = run(&node, "clean", "a clean ask").await;
     assert_eq!(posted["state"]["status"], "succeeded", "{posted}");
     let noise = attempt(&posted, "stp_noise");
     assert_eq!(
@@ -141,10 +146,32 @@ async fn review_before_desk_runs_both_paths_with_commands_and_no_seat() {
     assert_eq!(
         output(post),
         format!(
-            "posted by lead to /scratch/desk: ask --project ahjo --file {}\nAH7\nPOSTED\nexit code: 0",
+            "AH7 http://rig.example:18782/#AH7\nTied to tmux session lead of /scratch/desk: ask --project ahjo --file {}\nexit code: 0",
             ask.display()
         )
     );
+
+    // The run links to the ask, posted once.
+    assert_eq!(
+        posted["state"]["desk_asks"],
+        json!([{"id":"AH7","url":"http://rig.example:18782/#AH7","card_id":"end_posted"}]),
+        "{posted}"
+    );
+    let posts = std::fs::read_to_string(node.dir().join("clean/posts")).unwrap();
+    assert_eq!(posts, "post\n");
+    let shown = cli(&node, "run", &["show", &posted_run]).await;
+    assert!(shown.contains("http://rig.example:18782/#AH7"), "{shown}");
+
+    // A desk that refuses the ask: the run fails and says what desk said,
+    // rather than ending as if it were posted, and it cannot be resumed
+    // into posting twice.
+    let (refused_run, refused) = run(&node, "refused", "desk-refuses").await;
+    assert_eq!(refused["state"]["status"], "failed", "{refused}");
+    assert!(refused["state"].get("desk_asks").is_none(), "{refused}");
+    assert_eq!(refused["state"]["resume_allowed"], false);
+    let failed = cli(&node, "run", &["show", &refused_run]).await;
+    assert!(failed.contains("desk: nothing was posted"), "{failed}");
+    assert!(!node.dir().join("refused/posts").exists());
 
     // A flagged check sends the ask back with its findings, by the exit
     // code gate on the noise check and the text gate on the clip check.
