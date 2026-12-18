@@ -18,8 +18,8 @@ pub const CARDS_MOST: usize = 4;
 pub const FADED: f32 = 0.5;
 /// The events beside the processes: the panel, its time column, and an
 /// event's card.
-pub const EVENTS_W: f32 = 360.;
+pub const EVENTS_W: f32 = 400.;
 /// The events panel narrows to this, to leave a card of processes room.
 pub const EVENTS_MIN: f32 = 260.;
-pub const EVENT_WHEN_W: f32 = 52.;
+pub const EVENT_WHEN_W: f32 = 48.;
 pub const EVENT_CARD_W: f32 = 440.;

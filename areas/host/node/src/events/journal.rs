@@ -433,11 +433,18 @@ fn event(scope: Scope, o: &Occurrence, rows: &[Process], is_private: bool) -> Ma
                 .restarts
                 .map(|n| format!(" It was restart {n} in a row."))
                 .unwrap_or_default();
-            let said = match o.said.is_empty() {
+            // How it ended, said once and plainly; systemd's own lines
+            // only where they add to that.
+            let how = plain(o).map(|how| format!(" {how}.")).unwrap_or_default();
+            let rest: Vec<&str> = (o.said.iter())
+                .map(String::as_str)
+                .filter(|l| !routine(l))
+                .collect();
+            let said = match rest.is_empty() {
                 true => String::new(),
-                false => format!(" systemd said: {}", o.said.join(" ")),
+                false => format!(" systemd also said: {}", rest.join(" ")),
             };
-            (text, format!("{of} {state}.{count}{said}"))
+            (text, format!("{of} {state}.{how}{count}{said}"))
         }
     };
     MachineEvent {
@@ -453,6 +460,56 @@ fn event(scope: Scope, o: &Occurrence, rows: &[Process], is_private: bool) -> Ma
         detail,
         is_private,
     }
+}
+
+/// How a run ended, in words: `Exited with status 1`, `Killed by
+/// SIGKILL`, from systemd's line on its main process, else its result.
+fn plain(o: &Occurrence) -> Option<String> {
+    let status = |line: &str, code: &str| {
+        let rest = line.split(&format!("code={code}, status=")).nth(1)?;
+        Some(rest.trim_end_matches('.').to_owned())
+    };
+    for line in &o.said {
+        if let Some(s) = status(line, "exited") {
+            let n = s.split('/').next().unwrap_or(&s);
+            return Some(format!("Exited with status {n}"));
+        }
+        for (code, words) in [("killed", "Killed by"), ("dumped", "Dumped core on")] {
+            if let Some(s) = status(line, code) {
+                let signal = s.split('/').nth(1).unwrap_or(&s);
+                return Some(format!("{words} SIG{signal}"));
+            }
+        }
+    }
+    let words = match o.result.as_deref()? {
+        "signal" => "Killed by a signal",
+        "core-dump" => "Dumped core",
+        "oom-kill" => "Killed for running out of memory",
+        "timeout" => "Timed out",
+        "watchdog" => "Stopped by its watchdog",
+        "start-limit-hit" => "Started too often in a row to start again",
+        "resources" => "Could not get what it needs to start",
+        "exit-code" => "Exited with an error",
+        _ => return None,
+    };
+    Some(words.to_owned())
+}
+
+/// Whether systemd's line only says what [`plain`] and the event say
+/// already: how its process ended, its result, its restart, its cost.
+fn routine(line: &str) -> bool {
+    [
+        "Main process exited",
+        "Failed with result",
+        "Scheduled restart job",
+        "Consumed ",
+        "Deactivated successfully",
+        "Failed to start",
+        "Start request repeated too quickly",
+        "Unit entered failed state",
+    ]
+    .iter()
+    .any(|routine| line.contains(routine))
 }
 
 #[cfg(test)]
@@ -480,6 +537,35 @@ mod tests {
             .unwrap()
             .extend(more.as_object().unwrap().clone());
         e.to_string()
+    }
+
+    #[test]
+    fn how_a_run_ended_is_said_once_and_plainly() {
+        let run = |said: &[&str], result: Option<&str>| Occurrence {
+            said: said.iter().map(|l| l.to_string()).collect(),
+            result: result.map(str::to_owned),
+            ..Occurrence::default()
+        };
+        let exited = run(
+            &[
+                "x.service: Main process exited, code=exited, status=1/FAILURE",
+                "x.service: Failed with result 'exit-code'.",
+            ],
+            Some("exit-code"),
+        );
+        assert_eq!(plain(&exited).as_deref(), Some("Exited with status 1"));
+        assert!(exited.said.iter().all(|l| routine(l)));
+        let killed = run(
+            &["x.service: Main process exited, code=killed, status=9/KILL"],
+            Some("signal"),
+        );
+        assert_eq!(plain(&killed).as_deref(), Some("Killed by SIGKILL"));
+        let oom = run(&[], Some("oom-kill"));
+        assert_eq!(
+            plain(&oom).as_deref(),
+            Some("Killed for running out of memory")
+        );
+        assert!(!routine("x.service: cannot open the database"));
     }
 
     #[test]

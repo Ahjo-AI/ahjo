@@ -186,6 +186,62 @@ fn moment(at: u64) -> String {
         .unwrap_or_else(|_| "--".into())
 }
 
+/// How far back one source holds, across the nodes.
+pub(crate) struct Held {
+    pub source: MachineEventSource,
+    /// None when it holds the whole 90 days.
+    pub from: Option<u64>,
+    pub unread: bool,
+}
+
+/// The panel's foot, a line each: how far back the histories hold, when
+/// any holds under 90 days (`Holds from 4 Oct; job records from 14 Dec`),
+/// and which sources were not read. The boot check and the software
+/// reading tell what they found last, not a history: they reach nowhere.
+pub(crate) fn reach(held: &[Held]) -> (Option<String>, Option<String>) {
+    use MachineEventSource as S;
+    let histories: Vec<&Held> = (held.iter())
+        .filter(|h| !h.unread && !matches!(h.source, S::BootCheck | S::SoftwareReading))
+        .collect();
+    let short = histories.iter().any(|h| h.from.is_some());
+    let reach = short.then(|| {
+        let whole = histories.iter().any(|h| h.from.is_none());
+        let oldest = histories.iter().filter_map(|h| h.from).min();
+        let latest = (histories.iter())
+            .filter_map(|h| h.from.map(|f| (f, h.source)))
+            .max_by_key(|(f, _)| *f);
+        let mut line = match (whole, oldest) {
+            (false, Some(oldest)) => format!("Holds from {}", day(oldest)),
+            _ => "Holds 90 days".to_owned(),
+        };
+        if let Some((from, source)) = latest
+            && (whole || Some(day(from)) != oldest.map(day))
+        {
+            line.push_str(&format!("; {} from {}", short_word(source), day(from)));
+        }
+        line
+    });
+    let unread: Vec<&str> = (held.iter())
+        .filter(|h| h.unread)
+        .map(|h| short_word(h.source))
+        .collect();
+    let unread = (!unread.is_empty()).then(|| capital(&format!("{} not read", unread.join(", "))));
+    (reach, unread)
+}
+
+/// A source's short name, for the panel's foot.
+fn short_word(source: MachineEventSource) -> &'static str {
+    use MachineEventSource as S;
+    match source {
+        S::SystemdJournal => "journal",
+        S::BootList => "boot list",
+        S::SetupHistory => "setup history",
+        S::JobRecords => "job records",
+        S::BootCheck => "boot check",
+        S::SoftwareReading => "software reading",
+    }
+}
+
 /// A day, for how far back a source holds: `4 Oct`.
 fn day(at: u64) -> String {
     jiff::Timestamp::from_millisecond(at as i64)
@@ -371,7 +427,7 @@ impl ProcessesPage {
         );
         let closed = cx.entity().downgrade();
         let id = self.host.popup(
-            Popup::beside(spot, view)
+            Popup::beside(spot.to_left(px(tokens::EVENT_CARD_W)), view)
                 .focus(self.events.card_focus.clone())
                 .on_dismiss(move |_, cx| {
                     let _ = closed.update(cx, |p, cx| {
@@ -590,8 +646,7 @@ impl ProcessesPage {
             );
         }
         let mut troubles = vec![];
-        let mut unread = vec![];
-        let mut short: Vec<(u64, MachineEventSource)> = vec![];
+        let mut held: Vec<Held> = vec![];
         let reading = self
             .events
             .nodes
@@ -602,31 +657,35 @@ impl ProcessesPage {
                 troubles.push(format!("The events on {node} were not read: {error}"));
             }
             for source in n.listed.iter().flat_map(|l| &l.sources) {
-                if let Some(why) = &source.not_read {
-                    unread.push(format!(
-                        "{} not read: {why}",
-                        capital(source_word(source.source))
-                    ));
-                }
-                // Across nodes, a source holds from the latest of its starts.
-                if let Some(from) = source.holds_from {
-                    match short.iter_mut().find(|(_, s)| *s == source.source) {
-                        Some(held) => held.0 = held.0.max(from),
-                        None => short.push((from, source.source)),
+                // Across nodes, a source holds from the latest of its
+                // starts, and is unread where any node did not read it.
+                let unread = source.not_read.is_some();
+                match held.iter_mut().find(|h| h.source == source.source) {
+                    Some(h) => {
+                        h.from = h.from.max(source.holds_from);
+                        h.unread |= unread;
                     }
+                    None => held.push(Held {
+                        source: source.source,
+                        from: source.holds_from,
+                        unread,
+                    }),
                 }
             }
         }
-        // The panel names the oldest day it reaches whenever that is less
-        // than 90 days back, for each source that holds less.
-        short.sort_by_key(|(from, _)| *from);
-        let reach = (!short.is_empty()).then(|| {
-            let each: Vec<String> = short
-                .iter()
-                .map(|(from, source)| format!("{} from {}", source_word(*source), day(*from)))
-                .collect();
-            format!("Under 90 days held: {}.", each.join(", "))
-        });
+        let (reach, unread) = reach(&held);
+        let sources_tip = held
+            .iter()
+            .map(|h| {
+                let how = match (h.unread, h.from) {
+                    (true, _) => "not read".to_owned(),
+                    (false, Some(from)) => format!("from {}", day(from)),
+                    (false, None) => "90 days".to_owned(),
+                };
+                format!("{}: {how}", capital(short_word(h.source)))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         let page = cx.entity().downgrade();
         let opener = page.clone();
         let t2 = t.clone();
@@ -696,16 +755,18 @@ impl ProcessesPage {
             )
             .children(empty)
             .when(count > 0, |d| d.child(list))
-            .children(reach.map(|r| {
-                kit::note(t, r, None)
-                    .whitespace_normal()
-                    .debug_selector(|| "events-reach".into())
-            }))
-            .children(
-                unread
-                    .into_iter()
-                    .map(|w| kit::note(t, w, Some(t.dim)).whitespace_normal()),
-            )
+            .when(reach.is_some() || unread.is_some(), |d| {
+                d.child(
+                    div()
+                        .id("events-reach")
+                        .debug_selector(|| "events-reach".into())
+                        .flex()
+                        .flex_col()
+                        .children(reach.map(|r| kit::note(t, r, None)))
+                        .children(unread.map(|u| kit::note(t, u, Some(t.dim))))
+                        .tooltip(kit::tip(sources_tip)),
+                )
+            })
             .into_any_element()
     }
 }
@@ -753,6 +814,7 @@ fn event_row(
             div()
                 .flex_none()
                 .w(px(tokens::EVENT_WHEN_W))
+                .whitespace_nowrap()
                 .text_color(t.dim)
                 .child(when(e.at, now)),
         )
@@ -771,11 +833,7 @@ fn event_row(
         });
     // The row takes the list's width, so its words give way to the time
     // and the flag and end in an ellipsis.
-    div()
-        .w_full()
-        .px(px(size::ROW_INSET))
-        .child(row)
-        .into_any_element()
+    div().w_full().child(row).into_any_element()
 }
 
 #[cfg(test)]
@@ -851,6 +909,41 @@ mod tests {
             ids("web", Some(MachineEventKind::Failure)),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn the_foot_says_in_a_line_how_far_back_the_histories_hold() {
+        use MachineEventSource as S;
+        let at = |day: i64| {
+            jiff::civil::date(2026, 12, 1)
+                .at(12, 0, 0, 0)
+                .to_zoned(jiff::tz::TimeZone::system())
+                .unwrap()
+                .checked_add(jiff::Span::new().days(day))
+                .unwrap()
+                .timestamp()
+                .as_millisecond() as u64
+        };
+        let held = |source, from, unread| Held {
+            source,
+            from,
+            unread,
+        };
+        let (reach_line, unread) = reach(&[
+            held(S::SystemdJournal, Some(at(-58)), false),
+            held(S::SetupHistory, Some(at(-24)), false),
+            held(S::JobRecords, Some(at(13)), false),
+            held(S::BootCheck, Some(at(16)), false),
+            held(S::SoftwareReading, None, true),
+        ]);
+        assert_eq!(
+            reach_line.as_deref(),
+            Some("Holds from 4 Oct; job records from 14 Dec")
+        );
+        assert_eq!(unread.as_deref(), Some("Software reading not read"));
+        // Where the histories hold 90 days, the foot says nothing.
+        let (reach_line, unread) = reach(&[held(S::SystemdJournal, None, false)]);
+        assert_eq!((reach_line, unread), (None, None));
     }
 
     #[test]

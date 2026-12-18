@@ -28,8 +28,8 @@ struct Named {
 }
 
 /// How a job of `kind` (`heavy`, `GPU`) named `name` is called at the
-/// start of a sentence: `Heavy job ahjo`, `A heavy job in a private
-/// workspace`, or `A heavy job` when nothing names it.
+/// start of a sentence: `Heavy job ahjo`, `Private heavy job` (a private
+/// workspace's), or `A heavy job` when nothing names it.
 fn called(kind: &str, name: &str) -> String {
     let within = match kind {
         "Heavy" => "heavy",
@@ -37,7 +37,7 @@ fn called(kind: &str, name: &str) -> String {
     };
     match name {
         HEAVY_JOB => format!("A {within} job"),
-        PRIVATE_JOB => format!("A {within} job in a private workspace"),
+        PRIVATE_JOB => format!("Private {within} job"),
         _ => format!("{kind} job {name}"),
     }
 }
@@ -468,7 +468,7 @@ mod tests {
                 ),
                 (
                     "group:g-hidden",
-                    "A heavy job in a private workspace was stopped for memory",
+                    "Private heavy job was stopped for memory",
                     None,
                     true
                 ),
