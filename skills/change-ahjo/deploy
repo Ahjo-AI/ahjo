@@ -89,9 +89,10 @@ git fetch origin
 git fetch --tags origin
 git checkout --detach origin/main
 C=$(git rev-parse HEAD)
-# The version: the commit's own when it has one, else the next, tagged here
+# The version: the commit's own v<N> when it has one (a release's vX.Y.Z is
+# not a version here), else the next, tagged here
 # and pushed only once the node runs it.
-TAG=$(git tag -l 'v[0-9]*' --points-at "$C" | head -1)
+TAG=$(git tag -l 'v[0-9]*' --points-at "$C" | { grep -E '^v[0-9]+$' || true; } | head -1)
 MADE=
 if [ -z "$TAG" ]; then
   grep -q '[^[:space:]]' "$NOTES" 2>/dev/null ||
