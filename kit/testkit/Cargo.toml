@@ -18,6 +18,8 @@ ahjo-term = { path = "../../engine/term" }
 ahjo-core = { path = "../core" }
 anyhow = "1"
 axum = { version = "0.8", default-features = false }
+schemars.workspace = true
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std", "display"] }
 tokio = { version = "1", features = ["full"] }
@@ -25,3 +27,6 @@ gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"],
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

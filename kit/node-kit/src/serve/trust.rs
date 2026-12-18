@@ -104,14 +104,6 @@ impl Trust {
         })
     }
 
-    /// Trusts `address` too, where one is bound that `hosts` need not repeat.
-    /// A closed server answers on loopback alone, whatever it is bound to.
-    pub(crate) fn add_address(&mut self, address: IpAddr) {
-        if let Some(addresses) = self.addresses.as_mut().filter(|_| !self.closed) {
-            addresses.push(address.to_canonical());
-        }
-    }
-
     /// Trusts these tailnet names from now on, instead of those learnt before.
     pub fn learn(&self, names: impl IntoIterator<Item = String>) {
         *self.tailnet.write().unwrap() = host_names(names);
@@ -348,6 +340,12 @@ mod tests {
         if let Some(own) = hostname().filter(|own| own != "localhost") {
             assert!(only(&[], &[("host", &own)]).is_some(), "{own}");
         }
+        assert_eq!(only(&[], &[("host", "[::ffff:127.0.0.1]:7399")]), None);
+        assert!(only(&[], &[("host", "[::ffff:100.64.0.1]:7399")]).is_some());
+        let from = |origin| only(&[], &[("host", "127.0.0.1:7399"), ("origin", origin)]);
+        assert_eq!(from("http://127.0.0.1:7399"), None);
+        assert!(from("http://evil.example").is_some());
+        assert!(from("http://127.0.0.1:7398").is_some());
         for proxied in FORWARDED {
             let sent = [("host", "127.0.0.1:7399"), (*proxied, "x")];
             assert!(only(&[], &sent).is_some(), "{proxied}");
@@ -367,6 +365,8 @@ mod tests {
         let from = |origin| only(&hosts, &[("host", hosts[0]), ("origin", origin)]);
         assert_eq!(from("https://laptop.tail1.ts.net"), None);
         assert!(from("https://evil.example").is_some());
+        assert!(from("https://laptop.tail1.ts.net:8443").is_some());
+        assert_eq!(only(&hosts, &[("host", "[::ffff:100.64.0.1]:7399")]), None);
         let funnel = [("host", hosts[0]), (FUNNEL, "?1")];
         assert!(only(&hosts, &funnel).is_some());
     }

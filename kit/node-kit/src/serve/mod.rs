@@ -143,8 +143,9 @@ impl Serving {
         Serving { stop, task }
     }
 
-    /// Open sockets keep a graceful shutdown waiting; they are dropped with
-    /// the task.
+    /// Answers nothing new, and waits a moment for the requests under way.
+    /// Those that take longer, and open sockets, go on: each connection is a
+    /// task of its own.
     pub(crate) async fn stop(self) -> Result<()> {
         let _ = self.stop.send(());
         if let Ok(served) = tokio::time::timeout(Duration::from_secs(2), self.task).await {
@@ -297,6 +298,7 @@ pub async fn start_with_config_commit(
         _mcp: mcp.clone(),
     });
     let trust = Arc::new(Trust::local(section.names));
+    let named: Arc<str> = mcp::Server::Node.name().into();
     let app = Router::new()
         .route("/api/health", get(health))
         .route("/api/versions", get(versions))
@@ -307,6 +309,7 @@ pub async fn start_with_config_commit(
             node.id.clone(),
             addressed::guard,
         ))
+        .layer(middleware::from_fn_with_state(named, crate::product::meant))
         .layer(middleware::from_fn_with_state(trust.clone(), trust::guard));
     let door = connectors.map(|(listener, _)| {
         let routes = mcp

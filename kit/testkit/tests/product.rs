@@ -1,92 +1,22 @@
-//! A made-up product, Ahjo Lamps, with one area and no Swarm node: its
-//! server starts through the kit, its command answers the same over HTTP,
-//! MCP and the command line, two of its instances keep apart, and a closed
-//! one is not reached through a forward.
+//! A made-up product, Ahjo Lamps (`src/bin/lamps`), with one area and no
+//! Swarm node: its server starts through the kit, its command answers the
+//! same over HTTP, MCP and its own command line, two of its instances keep
+//! apart, and a closed one is not reached through a forward.
 
+#[path = "../src/bin/lamps/product.rs"]
+mod product;
+
+use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
 
-use ahjo_core::{Error, typed_commands};
-use ahjo_node_kit::product::{Instance, Product, Server, serve};
-use ahjo_node_kit::{Area, Built, Command, Effect, Listing, Setup};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use ahjo_core::Error;
+use ahjo_node_kit::product::{Instance, Server, serve};
+use ahjo_testkit::node::Node;
+use product::{AREAS, LAMPS, LightLamp, NAMES, WaitLamp};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-
-const LAMPS: Product = Product {
-    name: "lamps",
-    title: "Ahjo Lamps",
-    port: 7399,
-};
-
-/// Light one lamp.
-#[derive(Serialize, Deserialize, JsonSchema)]
-struct LightLamp {
-    lamp: String,
-}
-
-/// Wait longer than any command does.
-#[derive(Serialize, Deserialize, JsonSchema)]
-struct WaitLamp {}
-
-#[derive(Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-struct LampLit {
-    lamp: String,
-    room: String,
-}
-
-typed_commands! {
-    names NAMES;
-    LightLamp => "lamp_light", LampLit;
-    WaitLamp => "lamp_wait", LampLit, timeout Duration::from_millis(50);
-}
-
-struct Lamps {
-    room: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LampsSection {
-    room: String,
-}
-
-impl Area for Lamps {
-    fn commands(&self) -> Vec<Command> {
-        let room = self.room.clone();
-        vec![
-            Command::for_request(Effect::Sets, move |asked: LightLamp| {
-                let room = room.clone();
-                async move {
-                    match asked.lamp.as_str() {
-                        "broken" => Err(Error::new("not_found", "no lamp is called broken")),
-                        _ => Ok(LampLit {
-                            lamp: asked.lamp,
-                            room,
-                        }),
-                    }
-                }
-            }),
-            Command::for_request(Effect::Reads, |_: WaitLamp| {
-                std::future::pending::<Result<LampLit, Error>>()
-            }),
-        ]
-    }
-}
-
-fn lamps(setup: &Setup) -> anyhow::Result<Built> {
-    let section: LampsSection = setup.config.section("lamps")?;
-    Built::now(Lamps { room: section.room })
-}
-
-const AREAS: &[Listing] = &[Listing {
-    name: "lamps",
-    kinds: &[],
-    commands: NAMES,
-    build: &lamps,
-}];
 
 fn instance(dir: &Path, name: &str, server: &str) -> Instance {
     let path = dir.join(format!("{name}.toml"));
@@ -97,13 +27,40 @@ fn instance(dir: &Path, name: &str, server: &str) -> Instance {
     Instance::load(LAMPS, &path).unwrap()
 }
 
-/// The product's own command line, as thin as a real one: what it prints,
-/// and its exit code.
-async fn lamps_light(instance: &Instance, lamp: &str) -> (String, i32) {
-    match instance.call(&LightLamp { lamp: lamp.into() }).await {
-        Ok(lit) => (format!("{} lit in {}\n", lit.lamp, lit.room), 0),
-        Err(error) => (format!("lamps: {error}\n"), 1),
+/// The product's program, in a home of the test's own.
+fn lamps(home: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lamps"));
+    command
+        .args(args)
+        .env_clear()
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("APPDATA", home.join(".config"));
+    // Windows opens no socket without it.
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
     }
+    command
+}
+
+/// What a command prints, its error output and its exit code.
+fn ran(mut command: Command) -> (String, String, i32) {
+    let done = command.output().unwrap();
+    (
+        String::from_utf8(done.stdout).unwrap(),
+        String::from_utf8(done.stderr).unwrap(),
+        done.status.code().unwrap(),
+    )
+}
+
+/// `lamps light <lamp>` as a process, for `instance`.
+async fn lamps_light(instance: &Instance, lamp: &str) -> (String, String, i32) {
+    let file = instance.config.file().to_owned();
+    let mut command = lamps(file.parent().unwrap(), &["light", lamp]);
+    command.env("AHJO_LAMPS", file);
+    tokio::task::spawn_blocking(move || ran(command))
+        .await
+        .unwrap()
 }
 
 /// One HTTP request as written, to `at`: the status, and the JSON body.
@@ -143,7 +100,7 @@ async fn a_command_and_its_refusal_are_the_same_every_way() {
     let (_, mcp) = local(&server, "/mcp", tool("desk")).await;
     assert_eq!(mcp["result"]["structuredContent"], lit);
     let line = lamps_light(&hall, "desk").await;
-    assert_eq!(line, ("desk lit in hall\n".into(), 0));
+    assert_eq!(line, ("desk lit in hall\n".into(), String::new(), 0));
 
     let refused = json!({"code": "not_found", "message": "no lamp is called broken"});
     let http = local(&server, "/api/call/lamp_light", json!({"lamp": "broken"})).await;
@@ -154,7 +111,7 @@ async fn a_command_and_its_refusal_are_the_same_every_way() {
     assert_eq!(serde_json::from_str::<Value>(said).unwrap(), refused);
     let line = lamps_light(&hall, "broken").await;
     let said = "lamps: no lamp is called broken (not_found)\n";
-    assert_eq!(line, (said.into(), 1));
+    assert_eq!(line, (String::new(), said.into(), 1));
 
     let late = hall.call(&WaitLamp {}).await.unwrap_err();
     assert_eq!(late.code, "timeout");
@@ -229,6 +186,7 @@ async fn two_instances_run_at_once_and_neither_answers_for_the_other() {
     assert_eq!(
         gone,
         (
+            String::new(),
             "lamps: Ahjo Lamps \"hall\" is not running (no_server)\n".into(),
             1
         )
@@ -289,4 +247,95 @@ async fn a_forward_reaches_only_a_server_that_names_the_host() {
     assert_eq!(light(to_closed, proxied).await, 403);
     closed.stop().await.unwrap();
     open.stop().await.unwrap();
+}
+
+/// A server process, killed if the test ends first.
+struct Serving(Child);
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `lamps serve`, once it serves.
+fn serving(home: &Path) -> Serving {
+    let mut command = lamps(home, &["serve"]);
+    let mut server = Serving(command.stdout(Stdio::piped()).spawn().unwrap());
+    let mut ready = String::new();
+    let out = server.0.stdout.take().unwrap();
+    BufReader::new(out).read_line(&mut ready).unwrap();
+    assert_eq!(ready, "ready\n");
+    server
+}
+
+#[test]
+fn its_program_finds_the_only_instance_and_a_killed_server_starts_again() {
+    let home = tempfile::tempdir().unwrap();
+    let light = || ran(lamps(home.path(), &["light", "desk"]));
+    let (_, said, code) = light();
+    assert!(said.contains("no Ahjo Lamps is set up"), "{said}");
+    assert_eq!(code, 1);
+
+    let folder = match cfg!(windows) {
+        true => home.path().join(".config/Ahjo/lamps"),
+        false => home.path().join(".config/ahjo/lamps"),
+    };
+    std::fs::create_dir_all(&folder).unwrap();
+    instance(&folder, "hall", "");
+    for _ in 0..2 {
+        let mut server = serving(home.path());
+        assert_eq!(light(), ("desk lit in hall\n".into(), String::new(), 0));
+        let (_, said, _) = ran(lamps(home.path(), &["serve"]));
+        assert!(said.contains("data_in_use"), "{said}");
+        server.0.kill().unwrap();
+        server.0.wait().unwrap();
+        let (_, said, code) = light();
+        assert!(said.contains("no_server"), "{said}");
+        assert_eq!(code, 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn swarms_node_refuses_a_products_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Node::start(AREAS, "[lamps]\nroom = \"swarm\"\n")
+        .await
+        .unwrap();
+    let mut hall = instance(dir.path(), "hall", "");
+    hall.listen = node.address();
+    let refused = hall
+        .call(&LightLamp {
+            lamp: "desk".into(),
+        })
+        .await;
+    assert_eq!(refused.unwrap_err().code, "wrong_server");
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_still_running_keeps_the_data_from_another_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let hall = instance(dir.path(), "hall", "");
+    let server = serve(&hall, AREAS).await.unwrap();
+    let mut waiting = TcpStream::connect(server.address).await.unwrap();
+    let request = "POST /api/call/lamp_wait HTTP/1.1\r\nHost: localhost\r\n\
+                   Content-Length: 2\r\n\r\n{}";
+    waiting.write_all(request.as_bytes()).await.unwrap();
+    product::WAITING.notified().await;
+    server.stop().await.unwrap();
+    let refused = serve(&hall, AREAS).await.err().unwrap();
+    assert_eq!(refused.downcast_ref::<Error>().unwrap().code, "data_in_use");
+
+    drop(waiting);
+    let next = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            match serve(&hall, AREAS).await {
+                Ok(server) => break server,
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+            }
+        }
+    });
+    next.await.unwrap().stop().await.unwrap();
 }

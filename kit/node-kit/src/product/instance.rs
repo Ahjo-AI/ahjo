@@ -80,9 +80,15 @@ impl Instance {
             .listen
             .unwrap_or_else(|| SocketAddr::from((Ipv4Addr::LOCALHOST, product.port)));
         Trust::only(&section.hosts).map_err(said)?;
-        if section.hosts.is_empty() && !listen.ip().is_loopback() {
+        // It answers only to what `hosts` names, its own address included.
+        let is_named = match listen.ip() {
+            ip if ip.is_loopback() => true,
+            ip if ip.is_unspecified() => !section.hosts.is_empty(),
+            ip => section.hosts.iter().any(|host| host.parse() == Ok(ip)),
+        };
+        if !is_named {
             return Err(said(bad(format!(
-                "listen is {listen}, which other machines reach, and hosts names none of them"
+                "listen is {listen}, which other machines reach, and hosts does not name it"
             ))));
         }
         Ok(Instance {
@@ -360,6 +366,10 @@ mod tests {
             (
                 "[server]\ndata = \"x\"\nlisten = \"0.0.0.0:7399\"\n",
                 "hosts",
+            ),
+            (
+                "[server]\ndata = \"x\"\nlisten = \"100.64.0.1:7399\"\nhosts = [\"rig\"]\n",
+                "100.64.0.1",
             ),
             (
                 "[server]\ndata = \"x\"\nhosts = [\"localhost\"]\n",

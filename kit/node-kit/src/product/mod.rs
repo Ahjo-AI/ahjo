@@ -12,11 +12,12 @@ mod instance;
 mod server;
 
 pub use instance::{Instance, SECTION};
+pub(crate) use server::meant;
 pub use server::{Server, serve};
 
 /// The header naming the server a request is for, `<product>/<instance>`: a
 /// server it does not name refuses it, so a command never acts on another
-/// instance that has taken the port.
+/// instance, or on Swarm's node, that has taken the port.
 pub const SERVER: &str = "ahjo-server";
 
 /// A product with a server of its own.

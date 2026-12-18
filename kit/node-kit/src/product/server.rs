@@ -4,6 +4,7 @@ use std::fs::{File, TryLockError};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ahjo_core::{Error, PROTOCOL};
 use anyhow::{Context, Result};
@@ -12,8 +13,9 @@ use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 
 use super::{Instance, SECTION, SERVER};
 use crate::config::NodeSection;
@@ -33,8 +35,16 @@ pub struct Server {
     shared: Arc<Shared>,
     serving: Serving,
     _recorded: address::Recorded,
-    // Last, so the folder is given up once nothing uses it.
+    freed: oneshot::Receiver<()>,
+}
+
+/// The data folder, held by the server's routes and so by each connection
+/// and request: one still running after [`Server::stop`] keeps another
+/// server off what it may be writing.
+struct Held {
+    /// Dropped before `_freed` tells of it.
     _lock: File,
+    _freed: oneshot::Sender<()>,
 }
 
 /// Takes the instance's data folder, builds the areas its file leaves on
@@ -89,14 +99,19 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         _mcp: mcp.clone(),
     });
     let label: Arc<str> = instance.label().into();
-    let mut trust = Trust::only(&instance.hosts)?;
-    trust.add_address(address.ip());
+    let trust = Trust::only(&instance.hosts)?;
+    let (_freed, freed) = oneshot::channel();
+    let held = Arc::new(Held {
+        _lock: lock,
+        _freed,
+    });
     let routes = Router::new()
         .route("/api/health", get(health))
         .with_state((shared.clone(), instance.product.name, instance.name.clone()))
         .merge(shared.routes(&mcp))
         .layer(middleware::from_fn_with_state(label.clone(), meant))
-        .layer(middleware::from_fn_with_state(Arc::new(trust), guard));
+        .layer(middleware::from_fn_with_state(Arc::new(trust), guard))
+        .layer(Extension(held));
     let recorded = address::record(&instance.data, address)?;
     setup.events.record(
         events::NODE,
@@ -113,21 +128,24 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         shared,
         serving: Serving::start(listener, routes),
         _recorded: recorded,
-        _lock: lock,
+        freed,
     })
 }
 
 impl Server {
-    /// Stops serving, then stops each area and gives up the data folder.
+    /// Stops serving, then each area. The data folder is free once no
+    /// request is left, which this waits for a moment; the process ending
+    /// frees it in any case.
     pub async fn stop(self) -> Result<()> {
         self.serving.stop().await?;
         self.shared.stop_areas().await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), self.freed).await;
         Ok(())
     }
 }
 
-/// Holds the instance's data folder, until the file is dropped or the
-/// process ends however it ends.
+/// Takes the instance's data folder, until the file is dropped or the
+/// process ends, however it ends.
 fn take(instance: &Instance) -> Result<File> {
     let data = &instance.data;
     std::fs::create_dir_all(data).with_context(|| format!("creating {}", data.display()))?;
@@ -165,7 +183,7 @@ fn take(instance: &Instance) -> Result<File> {
 }
 
 /// Refuses a request that names another server ([`SERVER`]).
-async fn meant(State(label): State<Arc<str>>, request: Request, next: Next) -> Response {
+pub(crate) async fn meant(State(label): State<Arc<str>>, request: Request, next: Next) -> Response {
     match request.headers().get(SERVER) {
         Some(named) if named.as_bytes() != label.as_bytes() => Failure(
             StatusCode::MISDIRECTED_REQUEST,
