@@ -394,7 +394,7 @@ fn work_column_and_terminal_links_open_cards_and_send(cx: &mut TestAppContext) {
         let found = sessions.read_with(cx, |list, _| {
             list.sessions
                 .iter()
-                .any(|s| s.node == running.id && s.name == "fixture-1")
+                .any(|s| s.node == running.id && s.name == "read-the-fixture")
         });
         if found {
             break;

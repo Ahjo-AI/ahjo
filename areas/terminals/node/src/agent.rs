@@ -18,6 +18,7 @@ use ahjo_issue_contract::IssueRef;
 use ahjo_term::control::PaneId;
 use ahjo_term::engine::{NotReady, SessionInfo};
 use ahjo_term::waiting::harness::{self, Harness};
+use ahjo_terminals_contract::session_name;
 use ahjo_terminals_contract::{
     MAX_SEND,
     commands::{AgentState as State, *},
@@ -362,24 +363,34 @@ async fn folder(ctx: &Ctx, folder: &str) -> Result<String> {
     }
 }
 
-/// A session name from the folder's, free on `user`'s server (none: the
-/// node's own): the rule the launcher shares (`session_name::from_folder`),
-/// with the projects the last walk found; a launch never waits on a walk.
-/// Another user's `~` is not the node's, so only the node's own reads it.
-fn session_name(ctx: &Ctx, folder: &str, user: Option<&str>) -> String {
+/// A name for a session of `harness`, free on `user`'s server (none: the
+/// node's own): from its issue's `title`, else its folder, by the rule the
+/// launcher shares (`session_name`), with the projects the last walk found;
+/// a launch never waits on a walk. Another user's `~` is not the node's, so
+/// only the node's own reads it.
+fn session_name(
+    ctx: &Ctx,
+    harness: session_name::Harness,
+    title: Option<&str>,
+    folder: &str,
+    user: Option<&str>,
+) -> String {
     let sessions = ctx.hub.sessions();
     let taken: Vec<&str> = sessions
         .iter()
         .filter(|s| s.user.as_deref() == user)
         .map(|s| s.name.as_str())
         .collect();
+    if let Some(name) = title.and_then(|title| session_name::from_title(harness, title, &taken)) {
+        return name;
+    }
     let projects = ctx.projects.known();
     let projects: Vec<&str> = projects.iter().map(|p| p.path.as_str()).collect();
     let home = match user {
         None => ctx.projects.home().map(|h| h.display().to_string()),
         Some(_) => None,
     };
-    ahjo_terminals_contract::session_name::from_folder(folder, &projects, home.as_deref(), &taken)
+    session_name::from_folder(harness, folder, &projects, home.as_deref(), &taken)
 }
 
 /// An issue as an agent names it to its tracker.
@@ -426,7 +437,7 @@ pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunche
         Some(written) => Some(ctx.issue(written).await?),
         None => None,
     };
-    let short = issue.as_ref().map(short);
+    let short = issue.as_ref().map(|issue| short(&issue.reference));
     let brief = match (args.brief.as_deref().map(str::trim), &short) {
         (Some(""), _) => bail!("brief is empty: say what the agent is to do"),
         (Some(brief), None) => Some(brief.to_owned()),
@@ -459,7 +470,15 @@ pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunche
     let user = args.user.unwrap_or_default();
     let name = match args.name {
         Some(name) => name,
-        None => session_name(&ctx, &folder, Some(user.as_str()).filter(|u| !u.is_empty())),
+        None => {
+            let harness = session_name::Harness {
+                id: harness.map_or("", |h| &h.id),
+                command: harness.map_or("", |h| &h.command),
+            };
+            let title = issue.as_ref().map(|issue| issue.title.as_str());
+            let user = Some(user.as_str()).filter(|u| !u.is_empty());
+            session_name(&ctx, harness, title, &folder, user)
+        }
     };
     check_name(&name)?;
     let launch = Launch {
@@ -474,7 +493,7 @@ pub async fn launch(ctx: Arc<Ctx>, args: SessionLaunch) -> Result<SessionLaunche
         user,
         install_completion_hooks: args.install_completion_hooks.unwrap_or(brief.is_some()),
         size,
-        issue: issue.map(|issue| issue.to_string()),
+        issue: issue.map(|issue| issue.reference.to_string()),
     };
     let (session, warning) = ctx.hub.launch(&launcher, &launch).await?;
     let (Some(brief), Some(harness)) = (brief, agent) else {

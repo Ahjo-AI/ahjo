@@ -12,7 +12,7 @@ pub use ahjo_issue_ref::IssueRef;
 pub use item::{Family, Item};
 pub use list::{Line, List, Listed};
 pub use model::*;
-pub use resolver::{Resolver, Resolving};
+pub use resolver::{Found, Resolver, Resolving};
 /// Watch the snapshot (1), stop watching (0), or watch and read everything
 /// again now (2), a Refresh press; up.
 pub const WATCH: u8 = 0x98;

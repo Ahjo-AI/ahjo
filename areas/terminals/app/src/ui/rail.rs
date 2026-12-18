@@ -21,6 +21,7 @@ use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::popup::OpensPopup;
 use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::{field, fit, pane, pick};
+use ahjo_terminals_contract::session_name;
 use ahjo_terminals_contract::{AgentEvent, EventKind, Session};
 use gpui::{
     AnyElement, Context, Entity, ExternalPaths, FontWeight, MouseButton, MouseDownEvent,
@@ -275,8 +276,7 @@ impl Terminals {
                         (None, Some(e)) => Some(event_dot(&t, &key, &e)),
                         (None, None) => None,
                     };
-                    let initials: String = s
-                        .name
+                    let initials: String = session_name::without_code(&s.name)
                         .chars()
                         .filter(|c| c.is_alphanumeric())
                         .take(2)

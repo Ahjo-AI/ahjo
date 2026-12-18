@@ -66,7 +66,7 @@ pub fn folder_problem(folder: &str) -> Option<&'static str> {
     (!fine).then_some("A folder starts with / or ~.")
 }
 
-/// The word a session name starts with for a harness.
+/// The short word the launcher calls a harness by.
 pub fn short(harness: &str) -> &str {
     if harness == "claude-code" {
         "claude"

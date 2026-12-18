@@ -426,6 +426,14 @@ fn open_pages_with_alpha<'a>(
     (shell, cx, settings)
 }
 
+/// A new folder `name` beside the test's settings, which a session started
+/// there is named after.
+fn folder_named(settings: &std::path::Path, name: &str) -> String {
+    let folder = settings.parent().expect("its folder").join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    folder.to_string_lossy().into_owned()
+}
+
 #[gpui::test]
 fn a_session_in_a_window_takes_typing_and_shows_its_output(cx: &mut TestAppContext) {
     let Some(running) = start("terminals-page-typing") else {
@@ -558,11 +566,10 @@ fn sessions_open_and_start_in_peek_over_another_page(cx: &mut TestAppContext) {
 
     // A session the page asks to start opens in Peek over it.
     let toy = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy", &[]));
-    let folder = settings.parent().expect("its folder").to_string_lossy();
+    let folder = folder_named(&settings, "asked");
     let ask = Ask::Launch {
         node: NodeId(running.node.clone()),
         folder: folder.to_string(),
-        name: "asked".into(),
         issue: None,
     };
     cx.update(|_, cx| toy.ask(ask, cx)).expect("answered");
@@ -1361,12 +1368,11 @@ fn a_page_starts_a_session_in_a_folder_through_launch(cx: &mut TestAppContext) {
     let sessions = cx
         .update(|_, cx| toy.model::<SessionList>(cx))
         .expect("the hub");
-    let folder = settings.parent().expect("its folder").to_string_lossy();
+    let folder = folder_named(&settings, "alpha");
     // The suggested name is taken, so the session takes the next free one.
     let ask = Ask::Launch {
         node: NodeId(running.node.clone()),
         folder: folder.to_string(),
-        name: "alpha".into(),
         issue: None,
     };
     cx.update(|_, cx| toy.ask(ask, cx))
@@ -1418,7 +1424,6 @@ fn a_page_starts_a_session_in_a_folder_through_launch(cx: &mut TestAppContext) {
     let ask = Ask::Launch {
         node: NodeId("nowhere".into()),
         folder: "/".into(),
-        name: "lost".into(),
         issue: None,
     };
     cx.update(|_, cx| toy.ask(ask, cx))
@@ -1431,7 +1436,7 @@ fn a_page_starts_a_session_in_a_folder_through_launch(cx: &mut TestAppContext) {
     assert_eq!(
         said,
         Some((
-            "Could not start lost: its node is not in the fleet".into(),
+            "Could not start a session in /: its node is not in the fleet".into(),
             true
         ))
     );
@@ -1626,13 +1631,12 @@ fn launches_use_each_tile_grid(cx: &mut TestAppContext) {
         p.launch_grids.borrow()[p.settings.workspace.focus].unwrap()
     });
     let host = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy", &[]));
-    let folder = settings.parent().unwrap().to_string_lossy().to_string();
+    let folder = folder_named(&settings, "asked-size");
     cx.update(|_, cx| {
         host.ask(
             Ask::Launch {
                 node: NodeId(running.node.clone()),
                 folder,
-                name: "asked-size".into(),
                 issue: None,
             },
             cx,
@@ -2592,13 +2596,12 @@ fn late_launch_success_does_not_replace_a_newer_failure(cx: &mut TestAppContext)
         })
     });
     let toy = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy", &[]));
-    let folder = settings.parent().unwrap().to_string_lossy().to_string();
+    let folder = folder_named(&settings, "alpha");
     cx.update(|_, cx| {
         toy.ask(
             Ask::Launch {
                 node: NodeId(running.node.clone()),
                 folder,
-                name: "alpha".into(),
                 issue: None,
             },
             cx,
@@ -2624,7 +2627,6 @@ fn late_launch_success_does_not_replace_a_newer_failure(cx: &mut TestAppContext)
             Ask::Launch {
                 node: NodeId("nowhere".into()),
                 folder: "/".into(),
-                name: "lost".into(),
                 issue: None,
             },
             cx,
@@ -2641,7 +2643,8 @@ fn late_launch_success_does_not_replace_a_newer_failure(cx: &mut TestAppContext)
                 .as_ref()
                 .is_some_and(|status| {
                     status.failure
-                        && status.text == "Could not start lost: its node is not in the fleet"
+                        && status.text
+                            == "Could not start a session in /: its node is not in the fleet"
                 })
         })
     });
@@ -2657,7 +2660,7 @@ fn late_launch_success_does_not_replace_a_newer_failure(cx: &mut TestAppContext)
     assert_eq!(
         status.map(|s| (s.text, s.failure)),
         Some((
-            "Could not start lost: its node is not in the fleet".into(),
+            "Could not start a session in /: its node is not in the fleet".into(),
             true
         ))
     );

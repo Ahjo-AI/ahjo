@@ -17,7 +17,7 @@ pub(crate) mod tokens;
 mod view;
 mod words;
 
-use ahjo_app_kit::ask::{Answers, Ask};
+use ahjo_app_kit::ask::{Answers, Ask, LaunchIssue};
 use ahjo_app_kit::widgets::cursor::{self, Step};
 use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
 use ahjo_app_kit::widgets::select::Selectable;
@@ -1407,8 +1407,10 @@ impl Issue {
             Ask::Launch {
                 node: NodeId(node),
                 folder,
-                name: session_name(&project.label, &item.id),
-                issue: Some(item.reference.clone()),
+                issue: Some(LaunchIssue {
+                    reference: item.reference.clone(),
+                    title: item.title.clone(),
+                }),
             },
             cx,
         );
@@ -1469,25 +1471,4 @@ fn combined(snapshots: &BTreeMap<String, Arc<Snapshot>>) -> Snapshot {
             .flat_map(|s| s.projects.iter().cloned())
             .collect(),
     }
-}
-
-/// Suggest a tmux-safe name; the answering page resolves collisions.
-fn session_name(project: &str, id: &str) -> String {
-    let short = project.rsplit('/').next().unwrap_or(project);
-    let id = id.trim_start_matches('#');
-    let raw = if id.starts_with(short) {
-        id.to_string()
-    } else {
-        format!("{short}-{id}")
-    };
-    raw.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .take(48)
-        .collect()
 }

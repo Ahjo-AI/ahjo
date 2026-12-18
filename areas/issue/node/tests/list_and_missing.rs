@@ -57,7 +57,9 @@ async fn list_filters_closed_without_changing_the_page_and_missing_is_not_found(
     let resolver = node
         .provided::<dyn ahjo_issue_contract::Resolver>()
         .unwrap();
-    assert!(resolver.existing("tst-1mt").await.is_ok());
+    let found = resolver.existing("tst-1mt").await.unwrap();
+    assert!(found.reference.to_string().ends_with("#tst-1mt"));
+    assert!(!found.title.is_empty());
     let missing = resolver.existing("tst-none").await.unwrap_err();
     assert_eq!(missing.code, ahjo_issue_contract::NOT_FOUND, "{missing}");
 

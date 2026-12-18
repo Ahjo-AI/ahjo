@@ -6,9 +6,11 @@
 use super::launcher::notify_offered;
 use super::page::{Act, Lands, Terminals};
 use crate::store::selection::{Receipt, Sent};
+use crate::store::session_copy;
 use crate::store::sessions::Key;
-use crate::store::{launch, session_copy};
+use ahjo_app_kit::ask::LaunchIssue;
 use ahjo_app_kit::menu::MenuRow;
+use ahjo_terminals_contract::session_name;
 use gpui::{Context, KeyDownEvent, Pixels, Point, Window};
 
 /// How a click on a rail row changes the pick: Ctrl (or Cmd) flips it,
@@ -184,21 +186,29 @@ impl Terminals {
     }
 
     /// Starts a session another page asked for (`Ask::Launch`): on `node`,
-    /// in `folder`, as `name` or the next free name in its family, with the
-    /// harness last launched (else the node's first) and its kept flags;
-    /// once started it opens in Peek over the page that asked.
-    pub fn launch_asked(&mut self, node: &str, folder: &str, name: &str, issue: Option<String>) {
+    /// in `folder`, named for its issue or else its folder, with the harness
+    /// last launched (else the node's first) and its kept flags; once
+    /// started it opens in Peek over the page that asked.
+    pub fn launch_asked(&mut self, node: &str, folder: &str, issue: Option<LaunchIssue>) {
         let Some(c) = self.fleet.get(node) else {
             let why = match self.where_is(node) {
                 Some(p) => format!("{} is away", p.device),
                 None => "its node is not in the fleet".into(),
             };
-            self.report(&format!("Could not start {name}: {why}"), true, None);
+            self.report(
+                &format!("Could not start a session in {folder}: {why}"),
+                true,
+                None,
+            );
             return;
         };
         let Some(conf) = c.launcher.clone() else {
             let why = "the node has not said what it can launch yet";
-            self.report(&format!("Could not start {name}: {why}"), true, None);
+            self.report(
+                &format!("Could not start a session in {folder}: {why}"),
+                true,
+                None,
+            );
             return;
         };
         let Some(harness) = (self.settings.last_harness.as_ref())
@@ -207,22 +217,30 @@ impl Terminals {
             .cloned()
         else {
             let why = "the node lists no harness";
-            self.report(&format!("Could not start {name}: {why}"), true, None);
+            self.report(
+                &format!("Could not start a session in {folder}: {why}"),
+                true,
+                None,
+            );
             return;
         };
-        if let Some(why) = launch::name_problem(name) {
-            self.report(&format!("Could not start {name}: {why}"), true, None);
-            return;
-        }
         let taken: Vec<&str> = (c.sessions.iter())
             .filter(|s| s.user.as_deref().unwrap_or("").is_empty())
             .map(|s| s.name.as_str())
             .collect();
-        let name = if taken.contains(&name) {
-            session_copy::next_name(name, &taken)
-        } else {
-            name.to_string()
+        let named = session_name::Harness {
+            id: &harness.id,
+            command: &harness.command,
         };
+        let name = (issue.as_ref())
+            .and_then(|issue| session_name::from_title(named, &issue.title, &taken))
+            .unwrap_or_else(|| {
+                // The projects its sessions are grouped under.
+                let projects: Vec<&str> = (c.sessions.iter())
+                    .filter_map(|s| Some(s.project.as_ref()?.folder.as_str()))
+                    .collect();
+                session_name::from_folder(named, folder, &projects, conf.home.as_deref(), &taken)
+            });
         let flags = (self.settings.flags.get(&harness.id).cloned())
             .unwrap_or_else(|| harness.flags.clone());
         let launch = ahjo_terminals_contract::Launch {
@@ -235,7 +253,7 @@ impl Terminals {
                 && notify_offered(&harness.command, "")
                 && conf.notify_off.is_none(),
             size: self.launch_grids.borrow()[self.settings.workspace.focus],
-            issue,
+            issue: issue.map(|issue| issue.reference),
         };
         match self.fleet.launch_on(node, launch.clone(), None) {
             Some(id) => {

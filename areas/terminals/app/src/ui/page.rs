@@ -2186,10 +2186,9 @@ impl Page for Terminals {
             Ask::Launch {
                 node,
                 folder,
-                name,
                 issue,
             } => {
-                self.launch_asked(node.as_str(), &folder, &name, issue);
+                self.launch_asked(node.as_str(), &folder, issue);
                 self.flush(cx);
                 cx.notify();
             }

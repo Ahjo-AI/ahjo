@@ -39,7 +39,7 @@ pub(crate) struct Ctx {
 
 impl Ctx {
     /// The issue `written` names, refused when there is none.
-    pub async fn issue(&self, written: &str) -> Result<ahjo_issue_contract::IssueRef> {
+    pub async fn issue(&self, written: &str) -> Result<ahjo_issue_contract::Found> {
         let issues = (self.issues.as_ref())
             .context("Issues is off on this node, so no session can be given an issue")?;
         (issues.existing(written.trim()).await).map_err(|error| anyhow::anyhow!(error.message))
@@ -538,7 +538,7 @@ async fn edit(ctx: Arc<Ctx>, args: SessionEdit) -> Result<SessionRenamed> {
     let issue = match args.issue.as_deref().map(str::trim) {
         None => None,
         Some("") => Some(None),
-        Some(written) => Some(Some(ctx.issue(written).await?.to_string())),
+        Some(written) => Some(Some(ctx.issue(written).await?.reference.to_string())),
     };
     if let Some(name) = &args.name {
         ctx.hub.rename(&session.id, name).await?;

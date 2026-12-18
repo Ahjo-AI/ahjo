@@ -396,6 +396,10 @@ impl Launcher {
             .map(|s| s.name.as_str())
             .collect();
         let suggested = ahjo_terminals_contract::session_name::from_folder(
+            ahjo_terminals_contract::session_name::Harness {
+                id: &h.id,
+                command: &h.command,
+            },
             &folder,
             &self.folder.read(cx).projects(),
             self.home(l),

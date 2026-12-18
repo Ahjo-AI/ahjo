@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ahjo_core::Error;
-use ahjo_issue_contract::{IssueRef, Resolver, Resolving};
+use ahjo_issue_contract::{Found, IssueRef, Resolver, Resolving};
 use ahjo_node_kit::{Area, Built, Listing, Setup};
 use ahjo_testkit::node::Node;
 use ahjo_testkit::tmux::{Server, compile_program, eventually, session_text, write_script};
@@ -83,8 +83,12 @@ impl Resolver for Tracker {
             }
         })
     }
-    fn existing<'a>(&'a self, written: &'a str) -> Resolving<'a> {
-        self.resolve(written)
+    fn existing<'a>(&'a self, written: &'a str) -> Resolving<'a, Found> {
+        Box::pin(async move {
+            let reference = self.resolve(written).await?;
+            let title = "Plan the island: the shore".to_owned();
+            Ok(Found { reference, title })
+        })
     }
 }
 
@@ -428,7 +432,7 @@ async fn a_brief_is_handed_to_an_agent_followed_and_answered() {
     let started = h
         .call(
             "session_launch",
-            json!({ "folder": "korpi", "brief": "Fix the build.", "issue": "korpi-7" }),
+            json!({ "folder": "korpi", "brief": "Fix the build.", "issue": "korpi-7", "name": "korpi" }),
         )
         .await
         .unwrap();
@@ -1143,7 +1147,7 @@ async fn a_brief_from_an_agents_session_names_that_session() {
         .node
         .call_with_meta(
             "session_launch",
-            json!({ "folder": "korpi", "brief": "Fix the build.", "issue": "korpi-7" }),
+            json!({ "folder": "korpi", "brief": "Fix the build.", "issue": "korpi-7", "name": "korpi" }),
             meta,
         )
         .await
@@ -1549,6 +1553,7 @@ async fn a_session_knows_the_issue_it_works_on() {
         .await
         .unwrap();
     assert_eq!(started["brief_sent"], true, "{started}");
+    assert_eq!(started["name"], "plan-the-island-the-shore", "{started}");
     assert!(
         screen(&started).contains("got: You lead issue korpi-7."),
         "{started}"
@@ -1562,13 +1567,13 @@ async fn a_session_knows_the_issue_it_works_on() {
         ),
         "marked before the harness started"
     );
-    let found = listed(&h, "korpi").await;
+    let found = listed(&h, "plan-the-island-the-shore").await;
     assert_eq!(found["issue"], reference(7), "{found}");
     assert_eq!(found["dedicated"], true, "{found}");
 
     h.call(
         "session_edit",
-        json!({ "session": "korpi", "name": "lead" }),
+        json!({ "session": "plan-the-island-the-shore", "name": "lead" }),
     )
     .await
     .unwrap();

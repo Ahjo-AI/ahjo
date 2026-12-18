@@ -8,7 +8,14 @@ use std::pin::Pin;
 use ahjo_core::Error;
 use ahjo_issue_ref::IssueRef;
 
-pub type Resolving<'a> = Pin<Box<dyn Future<Output = Result<IssueRef, Error>> + Send + 'a>>;
+pub type Resolving<'a, T = IssueRef> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>;
+
+/// An issue that is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub reference: IssueRef,
+    pub title: String,
+}
 
 pub trait Resolver: Send + Sync {
     /// The canonical reference for `written` in any written form. A bare
@@ -18,5 +25,5 @@ pub trait Resolver: Send + Sync {
 
     /// [`Self::resolve`], refused as well when there is no such issue or
     /// this node cannot read it.
-    fn existing<'a>(&'a self, written: &'a str) -> Resolving<'a>;
+    fn existing<'a>(&'a self, written: &'a str) -> Resolving<'a, Found>;
 }

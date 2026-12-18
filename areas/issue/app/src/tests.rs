@@ -507,17 +507,6 @@ fn says_it_is_reading_while_no_project_has_answered(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds(words).is_some());
 }
 
-#[test]
-fn session_names() {
-    use ahjo_terminals_contract::session_copy::next_name;
-    assert_eq!(super::session_name("example/project", "#42"), "project-42");
-    assert_eq!(super::session_name("ctx", "ctx-1a.2"), "ctx-1a-2");
-    assert_eq!(
-        next_name(&super::session_name("o/r", "#1"), &["r-1", "r-1-2"]),
-        "r-1-3"
-    );
-}
-
 /// The page on `layout`, its clock at UTC and today 2026-10-21, so the
 /// fixture's days fall where the test says.
 fn on(layout: crate::Layout, cx: &mut TestAppContext) -> (Entity<Issue>, &mut VisualTestContext) {

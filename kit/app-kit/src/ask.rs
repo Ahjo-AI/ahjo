@@ -4,6 +4,14 @@
 
 use ahjo_core::NodeId;
 
+/// The issue a session is started for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchIssue {
+    pub reference: String,
+    /// What the session is named for.
+    pub title: String,
+}
+
 /// Something a page wants done where another page does it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
@@ -41,9 +49,8 @@ pub enum Ask {
     Launch {
         node: NodeId,
         folder: String,
-        name: String,
-        /// The issue it is started for, by its reference.
-        issue: Option<String>,
+        /// The issue it is started for.
+        issue: Option<LaunchIssue>,
     },
     /// Report something the asking page shows, with the report flow of the
     /// page that answers it (the pin layer over the frozen screen, filed in
@@ -146,7 +153,6 @@ mod tests {
         let launch = Ask::Launch {
             node: NodeId("n".into()),
             folder: "/srv/x".into(),
-            name: "x-1".into(),
             issue: None,
         };
         assert!(launch.answered_by(&Answers::Launch));
@@ -173,7 +179,6 @@ mod tests {
         let launch = Ask::Launch {
             node: NodeId("n".into()),
             folder: "/srv/x".into(),
-            name: "x-1".into(),
             issue: None,
         };
         assert!(launch.beside());

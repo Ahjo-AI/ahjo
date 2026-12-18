@@ -16,7 +16,7 @@ mod reports;
 
 use ahjo_core::{Error, NodeId};
 use ahjo_issue_contract::commands::*;
-use ahjo_issue_contract::{Item, List, Resolver, Resolving};
+use ahjo_issue_contract::{Found, Item, List, Resolver, Resolving};
 use ahjo_node_kit::{Area, BoxFuture, Built, Channel, Client, Command, Effect, Listing, Setup};
 use anyhow::Result;
 pub use issues::{Bd, Gh};
@@ -104,13 +104,16 @@ impl Resolver for Provided {
         })
     }
 
-    fn existing<'a>(&'a self, written: &'a str) -> Resolving<'a> {
+    fn existing<'a>(&'a self, written: &'a str) -> Resolving<'a, Found> {
         Box::pin(async move {
             let reference = self.resolve(written).await?;
-            (self.0.item(&reference).await).map_err(|error| {
+            let item = (self.0.item(&reference).await).map_err(|error| {
                 Error::new(ahjo_issue_contract::NOT_FOUND, format!("{error:#}"))
             })?;
-            Ok(reference)
+            Ok(Found {
+                reference,
+                title: item.title,
+            })
         })
     }
 }
