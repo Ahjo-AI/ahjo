@@ -288,6 +288,33 @@ pub struct Ask {
     pub revision: u64,
     pub created_at: String,
     pub updated_at: String,
+    /// A Completion notice's (kind `completion`): how the work on its root
+    /// issue ended, what came of it, what shows it and what it taught.
+    pub ending: String,
+    pub outcome: String,
+    pub evidence: String,
+    pub retro: String,
+    /// The notice he closed before this one, when the work went on.
+    pub follows: Option<String>,
+}
+
+/// How the work a Completion notice tells of ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    Finished,
+    Failed,
+    /// Its objective cannot be reached for now.
+    Blocked,
+}
+
+impl Ending {
+    pub fn name(self) -> &'static str {
+        match self {
+            Ending::Finished => "Finished",
+            Ending::Failed => "Failed",
+            Ending::Blocked => "Blocked",
+        }
+    }
 }
 
 /// How the app answers an ask. Every one is answered in words first; what
@@ -300,6 +327,9 @@ pub enum Form {
     Grill,
     /// A job for his hands: Done is checked where the job is.
     Hands,
+    /// A Completion notice: it asks nothing. He closes the work, or sends
+    /// it back.
+    Notice,
 }
 
 impl Ask {
@@ -309,6 +339,26 @@ impl Ask {
 
     pub fn is_open(&self) -> bool {
         self.status == "open"
+    }
+
+    pub fn is_notice(&self) -> bool {
+        self.kind == "completion"
+    }
+
+    /// Open and a question to him: what the counts count. A notice asks
+    /// nothing.
+    pub fn is_waiting(&self) -> bool {
+        self.is_open() && !self.is_notice()
+    }
+
+    /// A notice's ending; none for an ask, or for a word the desk adds later.
+    pub fn ending(&self) -> Option<Ending> {
+        match self.ending.as_str() {
+            "finished" => Some(Ending::Finished),
+            "failed" => Some(Ending::Failed),
+            "blocked" => Some(Ending::Blocked),
+            _ => None,
+        }
     }
 
     /// When it left Waiting, as the desk dates it (RFC 3339, which sorts
@@ -356,7 +406,12 @@ impl Ask {
             .questions
             .iter()
             .flat_map(|q| [q.title.as_str(), q.question.as_str()])
-            .chain([self.question.as_str()])
+            .chain([
+                self.question.as_str(),
+                self.outcome.as_str(),
+                self.evidence.as_str(),
+                self.retro.as_str(),
+            ])
             .collect::<Vec<_>>()
             .join(" ");
         vec![self.title.clone(), self.id.clone(), said.join(" "), asked]
@@ -376,6 +431,8 @@ impl Ask {
             Form::Grill
         } else if self.kind == "hands" {
             Form::Hands
+        } else if self.is_notice() {
+            Form::Notice
         } else {
             Form::Open
         }
@@ -528,6 +585,7 @@ pub fn effort(ask: &Ask) -> u32 {
         Form::Grill => 3 * ask.questions.len() as u32,
         // Done where the job is: after everything answered here.
         Form::Hands => 1000,
+        Form::Notice => 1,
     };
     base + 2 * clips
 }

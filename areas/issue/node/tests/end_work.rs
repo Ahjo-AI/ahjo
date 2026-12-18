@@ -316,6 +316,14 @@ async fn only_the_idle_sessions_started_for_the_work_end() {
     let turned = ("turns", "stays: it runs sleep");
     work.settles(&all(&[("root", would), ("child", would), turned]))
         .await;
+    // Told which to end, it ends no other, whatever else would.
+    let args = json!({ "ref": "es-1", "only": [] });
+    let none = work.call("issue_end_work", args).await;
+    let root = none["sessions"].as_array().unwrap().iter();
+    let root = root.into_iter().find(|s| s["name"] == "root").unwrap();
+    assert_eq!(root["outcome"], "stays", "{none}");
+    assert_eq!(root["why"], "it was not named", "{none}");
+    assert_eq!(work.live(), before, "none was named");
     let ended = work.end(false).await;
     assert_eq!(ended["root"], "ended", "{ended:?}");
     assert_eq!(ended["child"], "ended", "{ended:?}");

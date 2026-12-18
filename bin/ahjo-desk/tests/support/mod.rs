@@ -180,7 +180,8 @@ fn route(method: &str, path: &str, body: &[u8], state: &Mutex<State>) -> (&'stat
                         "comment": payload["comment"],
                         "at": "2026-11-23T10:00:00+00:00",
                     });
-                    ask["status"] = json!("answered");
+                    let closed = payload["verdict"] == "close work";
+                    ask["status"] = json!(if closed { "closed" } else { "answered" });
                 }
                 // As desk-whq: dropped, unanswered, his words kept.
                 "drop" => {
@@ -217,6 +218,26 @@ pub fn picture_ask(id: &str) -> Value {
         "recommend": "Moss", "comments": [], "marks": [], "answer": null,
         "created_at": "2026-11-23T09:00:00+00:00", "updated_at": "2026-11-23T09:00:00+00:00",
     })
+}
+
+/// A Completion notice, open, as the desk keeps one.
+pub fn notice(id: &str, ending: &str) -> Value {
+    let mut ask = picture_ask(id);
+    for (k, v) in [
+        ("kind", "completion"),
+        ("ending", ending),
+        ("title", "The hut keeps the rain out"),
+        ("outcome", "Rain stops at the walls."),
+        ("evidence", "The weather tests pass."),
+        ("retro", "The roof was fitted twice."),
+        ("session", "hut-lead"),
+        ("question", ""),
+        ("recommend", ""),
+    ] {
+        ask[k] = json!(v);
+    }
+    ask["options"] = json!([]);
+    ask
 }
 
 /// A press of the right button at `at`.
@@ -407,6 +428,13 @@ pub struct NodeState {
     /// list names them only when asked for the retired too, as the
     /// node's does for a retired one.
     pub statuses: Vec<(String, String)>,
+    /// The sessions started for an issue's work: name, and why it stays
+    /// (empty for one that ends).
+    pub work: Vec<(String, String)>,
+    /// Every `issue_end_work`: the issue, and whether only checked.
+    pub end_calls: Vec<(String, bool)>,
+    /// It refuses `issue_end_work` with these words.
+    pub end_fails: Option<String>,
 }
 
 /// Ahjo Swarm's node as the Desk reaches it: its MCP's session and
@@ -531,6 +559,38 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
             s.launched.push(args.clone());
             s.live.push(name.clone());
             done(json!({"node": "test", "session": name, "name": name, "folder": args["folder"]}))
+        }
+        "issue_end_work" => {
+            let check = args["check"] == true;
+            s.end_calls
+                .push((args["ref"].as_str().unwrap_or("").to_string(), check));
+            if let Some(why) = &s.end_fails {
+                return failed("not_read", why.clone());
+            }
+            let unnamed = |name: &str| {
+                let only = args["only"].as_array();
+                only.is_some_and(|o| !o.contains(&json!(format!("${name}"))))
+            };
+            let sessions: Vec<Value> = (s.work.iter())
+                .map(|(name, why)| {
+                    let why = if unnamed(name) { "it was not named" } else { why };
+                    let outcome = match (why.is_empty(), check) {
+                        (false, _) => "stays",
+                        (true, true) => "would_end",
+                        (true, false) => "ended",
+                    };
+                    let mut one = json!({"session": format!("${name}"), "name": name, "issue": args["ref"], "outcome": outcome});
+                    if !why.is_empty() {
+                        one["why"] = json!(why);
+                    }
+                    one
+                })
+                .collect();
+            if !check {
+                s.work
+                    .retain(|(name, why)| unnamed(name) || !why.is_empty());
+            }
+            done(json!({"node": "test", "issue": args["ref"], "sessions": sessions}))
         }
         other => failed("unknown_tool", format!("no tool {other}")),
     }

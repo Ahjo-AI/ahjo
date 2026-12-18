@@ -80,6 +80,8 @@ pub const SETTINGS_W: f32 = 860.;
 pub const SECTION_GAP: f32 = 28.;
 pub const SETTINGS_FIELD: f32 = 320.;
 pub const THEME_CARD: f32 = 160.;
+/// On a notice, the words before what Close work ends and what stays.
+pub const ENDS_LABEL: f32 = 144.;
 /// The list of his marks before it scrolls.
 pub const MARKS_MAX_H: f32 = 220.;
 /// A list row's picture.

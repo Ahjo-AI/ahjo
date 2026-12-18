@@ -1042,6 +1042,58 @@ pub async fn launch(
         .ok_or_else(|| unreadable("Ahjo Swarm's node", "launch", "it named no session"))
 }
 
+/// A session started for an issue, or for one under it, as Close work
+/// leaves it: ended (or, only checked, one that would be), or staying.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkSession {
+    pub session: String,
+    pub name: String,
+    pub ends: bool,
+    /// Why it stays; empty for one that ends.
+    pub why: String,
+}
+
+/// What is asked of the sessions started for an issue.
+#[derive(Clone, Debug, PartialEq)]
+pub enum End {
+    /// Only to say which would end.
+    Check,
+    /// To end these, and no others.
+    Only(Vec<String>),
+}
+
+/// Ends the sessions started for `issue` on the node (its
+/// `issue_end_work`), or only says which would end.
+pub async fn end_work(node: String, issue: String, end: End) -> Result<Vec<WorkSession>, Error> {
+    const NODE: &str = "Ahjo Swarm's node";
+    let arguments = match end {
+        End::Check => serde_json::json!({"ref": issue, "check": true}),
+        End::Only(these) => serde_json::json!({"ref": issue, "only": these}),
+    };
+    // The node gives itself 95 s to read the store and end them.
+    let within = Duration::from_secs(100);
+    let got = call(&node, "issue_end_work", arguments, within).await?;
+    let odd = |what: &str| unreadable(NODE, "list of sessions", what);
+    got["sessions"]
+        .as_array()
+        .ok_or_else(|| odd("it named none"))?
+        .iter()
+        .map(|s| {
+            let word = |k: &str| s[k].as_str().map(str::to_owned);
+            Ok(WorkSession {
+                session: word("session").ok_or_else(|| odd("one has no id"))?,
+                name: word("name").ok_or_else(|| odd("one has no name"))?,
+                ends: match s["outcome"].as_str() {
+                    Some("ended" | "would_end") => true,
+                    Some("stays") => false,
+                    _ => return Err(odd("one says neither that it ends nor that it stays")),
+                },
+                why: word("why").unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
 /// Ties an ask to `session`: the one its agent works in now. The desk
 /// answers with the ask as it now is.
 pub async fn tie(base: String, id: String, session: String) -> Result<Ask, Error> {

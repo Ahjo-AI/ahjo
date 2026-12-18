@@ -68,7 +68,10 @@ pub async fn end(
                 && !family.contains(bead.reference.as_str())
                 && (bead.assignees.iter()).any(|a| assigned_session(a) == session.name)
         });
-        let why = if let Some(other) = other {
+        let unnamed = (args.only.as_ref()).is_some_and(|only| !only.contains(&session.id));
+        let why = if unnamed {
+            Some("it was not named".to_owned())
+        } else if let Some(other) = other {
             Some(format!("it has {}, which is not finished", other.id))
         } else if let Some((_, prompt)) = prompts.iter().find(|(to, _)| *to == label) {
             Some(format!("the scheduled prompt {prompt} sends to it"))

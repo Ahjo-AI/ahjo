@@ -216,6 +216,8 @@ pub enum Verdict {
     GrillRest,
     /// He answered in the agent's session or by voice; any words say how.
     Elsewhere,
+    /// A Completion notice: the work is closed, his words kept with it.
+    CloseWork,
 }
 
 /// The answer's JSON for the desk, or the words saying what is missing.
@@ -232,11 +234,26 @@ pub fn payload(ask: &Ask, draft: &Draft, verdict: Verdict, marks: usize) -> Resu
         }
         p
     };
-    // A picture says something, as a mark does.
-    let marks = marks + attachments.len();
+    if ask.form() == Form::Notice {
+        // The desk sends a notice back on words or drawn marks, not on
+        // files alone.
+        return match verdict {
+            Verdict::CloseWork => Ok(with("close work", vec![])),
+            Verdict::SendBack if !words.is_empty() || marks > 0 => Ok(with("send back", vec![])),
+            Verdict::SendBack => {
+                missing("Write what is not done yet, or mark it, then press Send back again")
+            }
+            _ => missing("Press Close work or Send back"),
+        };
+    }
     if verdict == Verdict::Elsewhere {
         return Ok(with("elsewhere", vec![]));
     }
+    if verdict == Verdict::CloseWork {
+        return missing("Only a Completion notice is closed with Close work");
+    }
+    // A picture says something, as a mark does.
+    let marks = marks + attachments.len();
     match ask.form() {
         Form::Grill => {
             if verdict == Verdict::LooksGood {
@@ -283,7 +300,8 @@ pub fn payload(ask: &Ask, draft: &Draft, verdict: Verdict, marks: usize) -> Resu
             }
             _ => missing("A job for your hands is done with Done: the desk checks out/"),
         },
-        Form::Open => match verdict {
+        // Answered above.
+        Form::Notice | Form::Open => match verdict {
             Verdict::LooksGood => Ok(with("accept", vec![])),
             // A document goes back for another round on what he wrote or
             // marked on it, as the web desk sends it.
@@ -388,6 +406,34 @@ mod tests {
             payload(&a, &d, Verdict::LooksGood, 0).unwrap()["verdict"],
             "accept"
         );
+    }
+
+    #[test]
+    fn a_notice_takes_close_work_or_send_back_and_nothing_else() {
+        let n = ask(r#"{"id":"AH1","kind":"completion","ending":"finished","status":"open"}"#);
+        let mut d = Draft::default();
+        assert_eq!(
+            payload(&n, &d, Verdict::CloseWork, 0).unwrap()["verdict"],
+            "close work"
+        );
+        for v in [Verdict::Send, Verdict::LooksGood, Verdict::Elsewhere] {
+            assert!(payload(&n, &d, v, 1).is_err(), "{v:?}");
+        }
+        assert!(payload(&n, &d, Verdict::SendBack, 0).is_err(), "no reason");
+        assert!(payload(&n, &d, Verdict::SendBack, 1).is_ok(), "a mark says");
+        d.words = " The roof still drips ".into();
+        for (v, said) in [
+            (Verdict::CloseWork, "close work"),
+            (Verdict::SendBack, "send back"),
+        ] {
+            let p = payload(&n, &d, v, 0).unwrap();
+            assert_eq!(
+                (p["verdict"].as_str(), p["comment"].as_str()),
+                (Some(said), Some("The roof still drips"))
+            );
+        }
+        let look = ask(r#"{"id":"AH2","kind":"look","status":"open"}"#);
+        assert!(payload(&look, &d, Verdict::CloseWork, 0).is_err());
     }
 
     #[test]

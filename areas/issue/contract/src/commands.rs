@@ -415,6 +415,9 @@ pub struct EndWork {
     /// Only say which would end and which would stay.
     #[serde(default)]
     pub check: bool,
+    /// End none but these, each by its `session` in an earlier answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Vec<String>>,
 }
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct WorkEnded {

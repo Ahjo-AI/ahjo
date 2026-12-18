@@ -143,6 +143,8 @@ pub struct PendingAnswer {
     next: Option<Key>,
     /// Dropped, not answered: no answer goes, and no session is told.
     dropping: bool,
+    /// Close work: the sessions he was shown it would end.
+    closing: Option<Vec<String>>,
 }
 
 /// Which asks the list on the left shows: those waiting on him, or those
@@ -347,6 +349,12 @@ pub struct DeskApp {
     /// The answers handed on, by desk, ask and round: a press after that
     /// sends nothing again.
     pub handed: std::collections::HashSet<(String, String, u32)>,
+    /// What Close work would end, by notice and round, as the node last
+    /// said; those it is being asked about, and the notices whose sessions
+    /// are ending.
+    pub(crate) ends: HashMap<(Key, u32), crate::closing::Ends>,
+    pub(crate) ends_reading: std::collections::HashSet<(Key, u32)>,
+    pub(crate) ending: std::collections::HashSet<Key>,
     /// The selected mark's words.
     pub mark_note: Entity<TextField>,
     pub selected: Option<String>,
@@ -363,8 +371,14 @@ pub struct DeskApp {
     /// status line began to say so.
     pub pending_answer: Option<PendingAnswer>,
     pending_said: Option<SystemTime>,
+    /// When the status line said why an answer could not be sent as it
+    /// stood: the answer that goes takes it back.
+    refused: Option<SystemTime>,
     undo_gen: u64,
     pub sending: bool,
+    /// How many answers are on their way: one that waited out its undo may
+    /// go beside the next.
+    posting: usize,
     live: Arc<AtomicU64>,
     /// Where each surface panel was laid out, where its picture was drawn
     /// in it, and the clip's track.
@@ -622,6 +636,9 @@ impl DeskApp {
             checking: Default::default(),
             handing: Default::default(),
             handed: Default::default(),
+            ends: Default::default(),
+            ends_reading: Default::default(),
+            ending: Default::default(),
             mark_note,
             selected: None,
             tool: Tool::Look,
@@ -632,8 +649,10 @@ impl DeskApp {
             app_wheel: Rc::default(),
             pending_answer: None,
             pending_said: None,
+            refused: None,
             undo_gen: 0,
             sending: false,
+            posting: 0,
             live: Arc::new(AtomicU64::new(0)),
             rooms: Rc::new(RefCell::new(vec![])),
             stage_at: Rc::new(Cell::new(None)),
@@ -758,9 +777,17 @@ impl DeskApp {
         self.desks.get(d)?.world.as_ref()
     }
 
-    /// Open asks on desk `d`.
+    /// Open asks on desk `d`. A notice asks nothing and is not counted.
     pub fn waiting_on(&self, d: usize) -> usize {
-        self.desks[d].asks.iter().filter(|a| a.is_open()).count()
+        self.desks[d].asks.iter().filter(|a| a.is_waiting()).count()
+    }
+
+    /// The asks the list counts as waiting on him.
+    pub fn waiting(&self) -> usize {
+        self.queue()
+            .iter()
+            .filter(|k| self.ask(k).is_some_and(Ask::is_waiting))
+            .count()
     }
 
     /// Shows the asks waiting, or those answered, with the first in front.
@@ -907,6 +934,10 @@ impl DeskApp {
                 draft.words,
                 "What stops the job, or a note on how it went".into(),
             ),
+            (Some(a), _) if a.is_notice() => (
+                draft.words,
+                "A word to keep, or what is not done yet".into(),
+            ),
             // A document: his words go with his marks, or alone.
             (Some(a), _) if a.is_paper() => (
                 draft.words,
@@ -966,6 +997,7 @@ impl DeskApp {
             }
         }
         self.sync_player(cx);
+        self.read_ends(cx);
         cx.notify();
     }
 
@@ -2015,7 +2047,8 @@ impl DeskApp {
     /// Sends his answer (his marks first when he changed them), and opens
     /// the next ask while the desk keeps it. Answered elsewhere waits out
     /// a short undo before anything is posted: it says nothing of its own,
-    /// so a slip would close a round on nothing.
+    /// so a slip would close a round on nothing. Close work does too: the
+    /// desk closes a notice for good.
     pub fn send(&mut self, verdict: Verdict, cx: &mut Context<Self>) {
         if self.uploading() > 0 {
             return self.fail("Wait for the files to finish uploading", cx);
@@ -2038,8 +2071,15 @@ impl DeskApp {
         let marks = draft.marks(&ask).to_vec();
         let payload = match answer::payload(&ask, &draft, verdict, marks.len()) {
             Ok(p) => p,
-            Err(why) => return self.fail(why.message, cx),
+            Err(why) => {
+                let why = Status::failure(why.message);
+                self.refused = Some(why.at);
+                return self.frame.update(cx, |f, cx| f.report(why, cx));
+            }
         };
+        if let Some(at) = self.refused.take() {
+            self.frame.update(cx, |f, cx| f.withdraw(at, cx));
+        }
         let queue = self.queue();
         let next = queue
             .iter()
@@ -2055,11 +2095,15 @@ impl DeskApp {
             payload,
             next,
             dropping: false,
+            closing: (verdict == Verdict::CloseWork)
+                .then(|| self.ends().map(|e| e.shown()).unwrap_or_default()),
         };
-        if verdict != Verdict::Elsewhere {
-            return self.post(answer, cx);
-        }
-        let words = format!("Answered elsewhere · {}", answer.title);
+        let words = match verdict {
+            Verdict::Elsewhere => format!("Answered elsewhere · {}", answer.title),
+            // Not "Closed": the desk does not have it yet.
+            Verdict::CloseWork => format!("Closing · {}", answer.title),
+            _ => return self.post(answer, cx),
+        };
         self.wait_out(answer, words, cx);
     }
 
@@ -2070,7 +2114,8 @@ impl DeskApp {
         if self.uploading() > 0 {
             return self.fail("Wait for the files to finish uploading", cx);
         }
-        if self.sending || self.read_only() {
+        // The desk takes no drop of a notice.
+        if self.sending || self.read_only() || self.current_ask().is_some_and(Ask::is_notice) {
             return;
         }
         if let Some(waiting) = self.pending_answer.take() {
@@ -2098,6 +2143,7 @@ impl DeskApp {
             payload: serde_json::Value::String(self.draft().words.trim().to_string()),
             next,
             dropping: true,
+            closing: None,
         };
         let words = format!("Dropped · {}", answer.title);
         self.wait_out(answer, words, cx);
@@ -2161,7 +2207,9 @@ impl DeskApp {
             payload,
             next,
             dropping,
+            closing,
         } = answer;
+        self.posting += 1;
         self.sending = true;
         let base = self.desks[key.0].place.url.clone();
         cx.spawn(async move |this, cx| {
@@ -2178,7 +2226,8 @@ impl DeskApp {
             })
             .await;
             let _ = this.update(cx, |app, cx| {
-                app.sending = false;
+                app.posting -= 1;
+                app.sending = app.posting > 0;
                 match sent {
                     Ok(now) => {
                         if let Some(a) = app.desks[key.0].asks.iter_mut().find(|a| a.id == now.id) {
@@ -2190,6 +2239,9 @@ impl DeskApp {
                         // A dropped ask wakes nobody: no note to its session.
                         if dropping {
                             app.toast(format!("Dropped · {title}"), cx);
+                        } else if let Some(shown) = closing {
+                            app.toast(format!("Closed · {title}"), cx);
+                            app.end_work(key.clone(), shown, cx);
                         } else {
                             app.toast(format!("Sent · {title}"), cx);
                             if let Some(a) = app.ask(&key).cloned() {
@@ -2201,6 +2253,9 @@ impl DeskApp {
                         }
                     }
                     Err(e) if dropping => app.fail(format!("Not dropped: {}", e.message), cx),
+                    Err(e) if closing.is_some() => {
+                        app.fail(format!("{} is not closed: {}", key.1, e.message), cx)
+                    }
                     Err(e) => app.fail(format!("Not sent: {}", e.message), cx),
                 }
             });
@@ -2316,6 +2371,8 @@ impl DeskApp {
                     && !app.sending
                 {
                     app.show(first, cx);
+                } else if app.current.as_ref().is_some_and(|k| k.0 == d) {
+                    app.read_ends(cx);
                 }
                 cx.notify();
             });

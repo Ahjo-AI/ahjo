@@ -502,6 +502,9 @@ impl DeskApp {
                     meta.push(counted(ask.options.len(), "option"))
                 }
                 Form::Hands => meta.push("by hand".into()),
+                _ if ask.follows.is_some() => {
+                    meta.extend(ask.follows.iter().map(|f| format!("follows {f}")))
+                }
                 _ => {}
             }
             let all = ask.all_media();
@@ -655,7 +658,7 @@ impl DeskApp {
                                 )
                             }),
                     )
-                    .child(meta_line(rt, &meta, when))
+                    .child(meta_line(rt, ask.ending(), &meta, when))
                     .on_popup(
                         MouseButton::Right,
                         DeskApp::on_right(Target::Ask(key.clone()), cx),
@@ -990,7 +993,7 @@ impl DeskApp {
     /// The list's head: what waits on him and what he answered, and the
     /// menu; the column's Close puts the list away.
     fn lists(&mut self, t: &Theme, cx: &mut Context<Self>) -> Div {
-        let waiting = self.queue().len();
+        let waiting = self.waiting();
         let known = self.reached() == Reached::Some;
         let tab = |id: &'static str, words: &'static str, n: String, on: bool, hot: bool| {
             div()
@@ -1186,7 +1189,8 @@ impl DeskApp {
             )
             // Up here, away from the answer's own buttons: it closes the
             // round on no words of the agent's, and waits out an undo.
-            .when(open, |d| {
+            // The desk takes neither on a notice, which asks nothing.
+            .when(open && !ask.is_notice(), |d| {
                 d.child(
                     button(t, "elsewhere", "Answered elsewhere", Kind::Quiet)
                         .debug_selector(|| "elsewhere".into())
@@ -1293,6 +1297,10 @@ impl DeskApp {
         } else {
             format!("{by} · {}", age(&round.created_at))
         };
+        let meta = match &round.follows {
+            Some(last) => format!("{meta} · follows {last}"),
+            None => meta,
+        };
         let mut turn = div()
             .flex()
             .flex_col()
@@ -1300,8 +1308,18 @@ impl DeskApp {
                 div()
                     .text_size(px(META))
                     .text_color(t.dim)
-                    .truncate()
-                    .child(meta),
+                    .flex()
+                    .children(round.ending().map(|e| {
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_color(ending_ink(t, e))
+                            .child(e.name())
+                    }))
+                    .child(div().min_w_0().truncate().child(match round.ending() {
+                        Some(_) => format!(" · {meta}"),
+                        None => meta,
+                    })),
             )
             .child(
                 div()
@@ -1323,6 +1341,36 @@ impl DeskApp {
                 .mt(px(tokens::TITLE_TO_QUESTION))
                 .text_color(t.text2),
             );
+        }
+        if round.is_notice() {
+            turn = turn.child(
+                prose(
+                    t,
+                    readable(&self.prose, t, round.outcome.trim(), BLOCK),
+                    past,
+                )
+                .mt(px(tokens::TITLE_TO_QUESTION))
+                .text_color(t.text2),
+            );
+            for (head, words) in [
+                ("Evidence", &round.evidence),
+                ("What it taught", &round.retro),
+            ] {
+                if words.trim().is_empty() {
+                    continue;
+                }
+                turn = turn
+                    .child(
+                        prose(t, readable(&self.prose, t, head, BLOCK), past)
+                            .mt(px(tokens::BEFORE_OPTIONS))
+                            .font_weight(FontWeight::BOLD),
+                    )
+                    .child(
+                        prose(t, readable(&self.prose, t, words.trim(), BLOCK), past)
+                            .mt(px(tokens::CARD_LINES))
+                            .text_color(t.text2),
+                    );
+            }
         }
         if let Some(doc) = &round.doc {
             turn = turn.child(
@@ -1399,12 +1447,18 @@ impl DeskApp {
                 }
             }
         }
-        let words = [round.title.trim(), round.question.trim()]
-            .iter()
-            .filter(|w| !w.is_empty())
-            .copied()
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let words = [
+            round.title.trim(),
+            round.question.trim(),
+            round.outcome.trim(),
+            round.evidence.trim(),
+            round.retro.trim(),
+        ]
+        .iter()
+        .filter(|w| !w.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n\n");
         turn.on_popup(
             MouseButton::Right,
             DeskApp::on_right(Target::Words(words), cx),
@@ -2076,7 +2130,18 @@ fn said_line(t: &Theme, g: &Gist) -> Div {
 /// A row's quiet line: its parts kept whole, a part that does not fit
 /// going down a line rather than cut to a stub, and how long it has
 /// waited last.
-fn meta_line(t: &Theme, meta: &[String], when: String) -> Div {
+/// A notice's ending in its colour. Blocked is not `needs`, which means
+/// that something waits on him.
+fn ending_ink(t: &Theme, ending: model::Ending) -> Hsla {
+    match ending {
+        model::Ending::Finished => t.done,
+        model::Ending::Failed => t.error,
+        model::Ending::Blocked => t.accent,
+    }
+}
+
+/// A row's quiet line; on a notice its ending comes first.
+fn meta_line(t: &Theme, ending: Option<model::Ending>, meta: &[String], when: String) -> Div {
     div()
         .flex()
         .flex_wrap()
@@ -2084,17 +2149,25 @@ fn meta_line(t: &Theme, meta: &[String], when: String) -> Div {
         .gap_x(px(CAP_TEXT * 0.6))
         .text_size(px(CAP_TEXT))
         .text_color(t.text2)
+        .children(ending.map(|e| {
+            div()
+                .whitespace_nowrap()
+                .text_color(ending_ink(t, e))
+                .child(e.name())
+        }))
         .children(
             meta.iter()
                 .cloned()
                 .chain(std::iter::once(when))
                 .enumerate()
                 .map(|(i, part)| {
-                    div().whitespace_nowrap().child(if i == 0 {
-                        part
-                    } else {
-                        format!("· {part}")
-                    })
+                    div()
+                        .whitespace_nowrap()
+                        .child(if i == 0 && ending.is_none() {
+                            part
+                        } else {
+                            format!("· {part}")
+                        })
                 }),
         )
 }
@@ -2124,6 +2197,7 @@ fn verdict_words(a: &model::Answer, round: &Ask) -> String {
             (n, _) => format!("Your words and {n} marks"),
         },
         "elsewhere" => "Answered elsewhere".into(),
+        "close work" => "Closed work".into(),
         "grill" => format!("Answered {} of {}", a.answers.len(), round.questions.len()),
         v => v.to_string(),
     }

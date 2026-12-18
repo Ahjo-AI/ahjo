@@ -520,6 +520,7 @@ impl DeskApp {
         let form = ask.form();
         let grill = form == Form::Grill;
         let hands = form == Form::Hands;
+        let notice = form == Form::Notice;
         let paper = ask.is_paper();
         let elsewhere_q = grill && draft.at.is_some();
         let focused = self.words.read(cx).is_focused(window);
@@ -607,6 +608,26 @@ impl DeskApp {
                 .tooltip(kit::tip(
                     "Send it back to be worked on, as your marks and words say",
                 ))
+                .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.send(Verdict::SendBack, cx)))
+        });
+        let close = notice.then(|| {
+            big(button(t, "close-work", "Close work", Kind::Primary), t)
+                .debug_selector(|| "close-work".into())
+                .when(self.sending, |d| d.opacity(0.5))
+                .tooltip(kit::tip(
+                    "Closes this notice for good, after a moment to undo, and ends the sessions named above; your words are kept with the work",
+                ))
+                .on_click(
+                    cx.listener(|app, _: &ClickEvent, _, cx| app.send(Verdict::CloseWork, cx)),
+                )
+        });
+        let back = notice.then(|| {
+            big(button(t, "send-back", "Send back", Kind::Plain), t)
+                .debug_selector(|| "send-back".into())
+                .when(self.sending, |d| d.opacity(0.5))
+                .tooltip(kit::tip(format!(
+                    "The work is not done: your words and marks say why{told}"
+                )))
                 .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.send(Verdict::SendBack, cx)))
         });
         let rest = grill.then(|| {
@@ -700,7 +721,9 @@ impl DeskApp {
             .px(px(tokens::FOOT_PAD))
             .pb(px(tokens::FOOT_PAD))
             .map(|d| {
-                if paper {
+                if notice {
+                    d.children(close).children(back)
+                } else if paper {
                     d.children(good).children(again).child(send)
                 } else {
                     d.child(send).children(done).children(good)
@@ -720,6 +743,7 @@ impl DeskApp {
                 d.child(div().flex().flex_wrap().gap(px(GAP_SMALL)).children(links))
             })
             .children(ask.check.as_ref().map(|c| check_block(&self.prose, t, c)))
+            .children(notice.then(|| self.ends_block(t)))
             .child(
                 div()
                     .flex()
@@ -738,6 +762,73 @@ impl DeskApp {
                     .child(foot)
                     .child(grip),
             )
+            .into_any_element()
+    }
+}
+
+impl DeskApp {
+    /// What Close work ends and what stays, over the card its button is in.
+    /// A long list scrolls in its own room.
+    fn ends_block(&self, t: &Theme) -> AnyElement {
+        use crate::closing::Ends;
+        let says = |words: String| {
+            div()
+                .debug_selector(|| "ends-said".into())
+                .text_color(t.text2)
+                .child(readable(&self.prose, t, words, BLOCK))
+                .into_any_element()
+        };
+        let body = match self.ends() {
+            None | Some(Ends::Reading) => {
+                says("Reading which sessions Close work would end…".into())
+            }
+            Some(Ends::Failed(why)) => says(format!("Close work ends no session: {why}")),
+            Some(Ends::Read(all)) if all.is_empty() => {
+                says("No session is running for this work.".into())
+            }
+            Some(Ends::Read(all)) => {
+                let (ends, stay): (Vec<_>, Vec<_>) = all.iter().partition(|s| s.ends);
+                let ends = match ends.is_empty() {
+                    true => vec!["no session".to_string()],
+                    false => ends.iter().map(|s| s.name.clone()).collect(),
+                };
+                let stay = stay.iter().map(|s| format!("{}: {}", s.name, s.why));
+                let part = |label: &'static str, lines: Vec<String>| {
+                    (!lines.is_empty()).then(|| {
+                        div()
+                            .flex()
+                            .gap(px(tokens::CARD_PAD_X))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(tokens::ENDS_LABEL))
+                                    .text_color(t.dim)
+                                    .child(label),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().text_color(t.text).children(
+                                    lines
+                                        .into_iter()
+                                        .map(|l| div().child(readable(&self.prose, t, l, LINE))),
+                                ),
+                            )
+                    })
+                };
+                div()
+                    .debug_selector(|| "ends-read".into())
+                    .flex()
+                    .flex_col()
+                    .gap(px(tokens::CARD_LINES))
+                    .children(part("Close work ends", ends))
+                    .children(part("Stays", stay.collect()))
+                    .into_any_element()
+            }
+        };
+        ahjo_app_kit::widgets::pane::scroll("ends")
+            .flex_none()
+            .max_h(px(tokens::MARKS_MAX_H))
+            .text_size(px(META))
+            .child(body)
             .into_any_element()
     }
 }
