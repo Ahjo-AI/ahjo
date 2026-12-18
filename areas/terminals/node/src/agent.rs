@@ -189,6 +189,17 @@ pub(crate) async fn session_state(ctx: &Ctx, info: &SessionInfo) -> (SessionHarn
     (harness, state)
 }
 
+/// Whether the agent `program` names works in `pane`, by its screen; never
+/// for a program that is no agent Ahjo knows.
+pub(crate) async fn works(ctx: &Ctx, pane: PaneId, program: &str) -> Result<bool> {
+    let Some(kind) = kind_of(program) else {
+        return Ok(false);
+    };
+    visible(ctx, pane).await?;
+    let screen = ctx.hub.read_screen(pane).context("the pane went")?;
+    Ok(harness::working(kind, &screen))
+}
+
 /// A question on the active pane takes precedence over a running turn.
 /// Without a harness screen, use the engine's activity observation.
 fn observe(

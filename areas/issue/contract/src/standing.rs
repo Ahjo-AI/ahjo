@@ -16,6 +16,8 @@ const QUIET: SignedDuration = SignedDuration::from_hours(2);
 /// The label the desk keeps on a Bead while an ask on it is open, before
 /// the ask's id (`ask-AH153`).
 const ASK_LABEL: &str = "ask-";
+/// The label the desk keeps on a Bead while its Completion notice is open.
+const NOTICE_LABEL: &str = "notice-";
 /// The label of a Bead that waits on the user. Agents set it by hand too,
 /// so alone it does not show that anything asks.
 const WAITS_ON_USER: &str = "needs-wisqi";
@@ -327,9 +329,7 @@ impl<'a> Board<'a> {
     /// anything. None when nobody is found.
     fn lead(&self, item: &Item, started: bool) -> Option<Lead> {
         let sessions = self.live.sessions.as_ref()?;
-        // An assignee is written `<session> · <harness> · …`.
-        let named = item.assignees.first().map(|a| a.split(" · ").next());
-        let named = named.flatten().map(str::trim);
+        let named = item.assignees.first().map(|a| assigned_session(a));
         let assigned = sessions.iter().find(|s| Some(s.name.as_str()) == named);
         let marked: Vec<&Worker> = sessions
             .iter()
@@ -454,9 +454,20 @@ impl<'a> Board<'a> {
     }
 }
 
+/// The session an assignee names: one is written `<session> · <harness> · …`.
+pub fn assigned_session(assignee: &str) -> &str {
+    assignee.split(" · ").next().unwrap_or(assignee).trim()
+}
+
 /// The open asks on `item`, by the desk's ids.
 pub fn asks(item: &Item) -> impl Iterator<Item = &str> {
     item.labels.iter().filter_map(|l| l.strip_prefix(ASK_LABEL))
+}
+
+/// The open Completion notice on an issue with these labels, by the desk's
+/// id.
+pub fn notice(labels: &[String]) -> Option<&str> {
+    labels.iter().find_map(|l| l.strip_prefix(NOTICE_LABEL))
 }
 
 /// A reference's shortest name: a Bead's id.

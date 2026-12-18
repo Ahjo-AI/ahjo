@@ -10,6 +10,7 @@
 //! projects = ["beads /srv/games/korpi", "beads ~/notes"]
 //! repositories = ["github owner/name /srv/name"]
 //! ```
+mod end;
 mod issues;
 mod live;
 mod page;
@@ -280,6 +281,12 @@ impl Area for WorkArea {
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
+        let commands = self.commands.clone();
+        let end = Command::for_request(Effect::Destroys, move |args: EndWork| {
+            let (work, node, commands) = (work.clone(), node.clone(), commands.clone());
+            async move { end::end(&work, &commands, node, args).await }
+        });
+        let (work, node) = (self.work.clone(), self.node.to_string());
         let comment = Command::for_request(Effect::Writes, move |args: CommentIssue| {
             let (work, node) = (work.clone(), node.clone());
             async move {
@@ -403,6 +410,7 @@ impl Area for WorkArea {
             snapshot_search,
             claim,
             release,
+            end,
             comment,
             link,
             unlink,

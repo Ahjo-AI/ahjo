@@ -519,13 +519,47 @@ async fn keys(ctx: Arc<Ctx>, args: SessionSendKeys) -> Result<SessionSent> {
 
 async fn kill(ctx: Arc<Ctx>, args: SessionDelete) -> Result<SessionKilled> {
     let session = find(&ctx, &args.session)?;
-    let (server, id) = ctx.hub.session(&session.id)?;
-    crate::launch::delete(server.backend(), id).await?;
+    let kept = match &args.dedicated_to {
+        Some(issue) => stays(&ctx, &session.id, issue).await?,
+        None => None,
+    };
+    let killed = kept.is_none() && !args.check;
+    if killed {
+        let (server, id) = ctx.hub.session(&session.id)?;
+        crate::launch::delete(server.backend(), id).await?;
+    }
     Ok(SessionKilled {
         node: ctx.node.clone(),
         session: session.id,
-        killed: true,
+        killed,
+        kept,
     })
+}
+
+/// Why a session started for `issue` is not to end with it, asked of its
+/// server now: the list lags a mark just changed or a program just started.
+/// Refused when any of it cannot be read.
+async fn stays(ctx: &Ctx, session: &str, issue: &str) -> Result<Option<String>> {
+    let (server, id) = ctx.hub.session(session)?;
+    let (held, dedicated) = crate::launch::marks(server.backend(), id).await?;
+    if !dedicated || held.as_deref() != Some(issue) {
+        return Ok(Some("it is no longer dedicated to the issue".into()));
+    }
+    let launcher = ctx.launcher.get();
+    let harnesses = || launcher.harnesses.iter().map(|h| h.command.as_str());
+    let panes = ctx.hub.programs(session).await?;
+    for (_, program) in &panes {
+        if ahjo_terminals_contract::session_copy::harness_index(program, harnesses()).is_none() {
+            return Ok(Some(format!("it runs {program}")));
+        }
+    }
+    for (pane, program) in panes {
+        if agent::works(ctx, pane, &program).await? {
+            return Ok(Some("its agent is working".into()));
+        }
+    }
+    let writes = find(ctx, session)?.activity.active;
+    Ok(writes.then(|| "its agent is working".into()))
 }
 
 async fn edit(ctx: Arc<Ctx>, args: SessionEdit) -> Result<SessionRenamed> {

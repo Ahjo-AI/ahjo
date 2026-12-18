@@ -406,6 +406,43 @@ pub struct SearchSnapshot {
 pub struct SnapshotMatches {
     pub references: Vec<String>,
 }
+/// Clear away the sessions started for an issue, or for one under it, once its work is over; the issue stays as it is. One that is in use stays, with why: it works, has another unfinished issue, gets a scheduled prompt, is a running relay's seat or runs a program of its own. If any of that cannot be read, none ends.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EndWork {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    /// Only say which would end and which would stay.
+    #[serde(default)]
+    pub check: bool,
+}
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct WorkEnded {
+    pub node: String,
+    /// The issue, by its canonical reference.
+    pub issue: String,
+    /// Every session started for it or for an issue under it; empty when there is none.
+    pub sessions: Vec<SessionEnd>,
+}
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SessionEnd {
+    pub session: String,
+    pub name: String,
+    /// The issue it was started for.
+    pub issue: String,
+    pub outcome: EndOutcome,
+    /// Why it stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EndOutcome {
+    Ended,
+    /// With check: it can end.
+    WouldEnd,
+    Stays,
+}
 ahjo_core::typed_commands! {
     names NAMES;
     ListIssues => "issue_list", IssuesListed, timeout Duration::from_secs(35);
@@ -418,6 +455,7 @@ ahjo_core::typed_commands! {
     EditIssue => "issue_edit", IssueShown, timeout Duration::from_secs(185);
     ClaimIssue => "issue_claim", IssueShown, timeout Duration::from_secs(95);
     ReleaseIssue => "issue_release", IssueShown, timeout Duration::from_secs(95);
+    EndWork => "issue_end_work", WorkEnded, timeout Duration::from_secs(95);
     CommentIssue => "issue_comment", IssueShown, timeout Duration::from_secs(95);
     LinkIssue => "issue_link", IssueShown, timeout Duration::from_secs(95);
     UnlinkIssue => "issue_unlink", IssueShown, timeout Duration::from_secs(95);

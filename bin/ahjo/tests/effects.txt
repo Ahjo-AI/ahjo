@@ -80,6 +80,7 @@ report_move writes open-world
 issue_search_snapshot reads
 issue_claim sets
 issue_release sets
+issue_end_work destroys
 issue_comment writes
 issue_link sets
 issue_unlink sets

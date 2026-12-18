@@ -30,7 +30,7 @@
       "queries": 53,
       "recall_at_1": 1.0,
       "recall_at_3": 1.0,
-      "precision_at_3": 0.78,
+      "precision_at_3": 0.77,
       "mean_answer_bytes": 755
     },
     "held_out": {

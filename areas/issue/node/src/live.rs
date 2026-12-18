@@ -19,8 +19,8 @@ const CALLER: &str = "issue";
 
 pub async fn read(commands: &Commands) -> Live {
     let (sessions, runs) = tokio::join!(
-        ask(commands, SessionList { project: None }),
-        ask(commands, RunList::default())
+        ask(commands, SessionList { project: None }, WAIT),
+        ask(commands, RunList::default(), WAIT)
     );
     let sessions = sessions.ok().map(|listed| {
         let sessions = listed.sessions.into_iter();
@@ -51,8 +51,13 @@ pub async fn read(commands: &Commands) -> Live {
     Live { sessions, runs }
 }
 
-async fn ask<C: TypedCommand>(commands: &Commands, request: C) -> Result<C::Output, Error> {
-    tokio::time::timeout(WAIT, commands.call(CALLER, &request))
+/// `request`'s answer, or a refusal once `wait` has passed.
+pub async fn ask<C: TypedCommand>(
+    commands: &Commands,
+    request: C,
+    wait: Duration,
+) -> Result<C::Output, Error> {
+    tokio::time::timeout(wait, commands.call(CALLER, &request))
         .await
         .unwrap_or_else(|_| Err(Error::new("timeout", "no answer in time")))
 }

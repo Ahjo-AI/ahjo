@@ -4,14 +4,16 @@
 //! each with why. A click takes one out or puts it in, Shift+click selects
 //! a range, the arrows move the list's cursor and Space flips the row it is
 //! on; Kill, or Enter, asks before it kills what is selected. Who sends to
-//! a session (scheduled prompts, running relays' seats) is read from every
-//! node when the list opens, not before. Waved away, the offer stays quiet
+//! a session (scheduled prompts, running relays' seats), and whether the
+//! notice of the issue it was started for is open, is read from every node when the list opens, not before. Waved away, the offer stays quiet
 //! until something new joins (`store::tidy`).
+
+use std::collections::BTreeSet;
 
 use super::page::{Act, Terminals, now_ms};
 use super::surface::{Surface, TIDY};
 use crate::store::sessions::{Key, ago};
-use crate::store::tidy::{self, Row, Scheduled, Seat, Senders, Tidy};
+use crate::store::tidy::{self, Notice, Row, Scheduled, Seat, Senders, Tidy};
 use crate::store::workspace::{Binding, TileState};
 use crate::theme::{size, theme};
 use ahjo_app_kit::menu::MenuRow;
@@ -21,11 +23,15 @@ use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::widgets::pick::{Highlight, Pick, Rows};
 use ahjo_core::NodeId;
+use ahjo_issue_contract::commands::ShowIssue;
 use ahjo_relays_contract::run_commands::{RunList, RunShow};
 use ahjo_scheduled_contract::commands::{ListedPrompt, ScheduledList};
 use gpui::{
     AnyElement, Context, FocusHandle, KeyDownEvent, MouseButton, Window, div, prelude::*, px,
 };
+
+/// The codes that say there is no such issue to read.
+const NO_ISSUE: &[&str] = &["area_off", "not_found", "no_store", "invalid_reference"];
 
 /// The list while it is open.
 #[derive(Default)]
@@ -99,6 +105,10 @@ impl Terminals {
             focus: Some(focus),
             ..Default::default()
         };
+        for (node, issue) in self.issues_started_for() {
+            self.tidy_list.reads += 1;
+            self.read_notice(opening, node, issue, cx);
+        }
         for node in nodes {
             self.read_scheduled(opening, node.clone(), cx);
             self.read_relays(opening, node, cx);
@@ -107,6 +117,48 @@ impl Terminals {
             self.tidy_list.selection = self.tidy_listed().opening();
         }
         self.open(Surface::Tidy, window, cx);
+    }
+
+    /// The issues that quiet sessions were started for, each once with its
+    /// node.
+    fn issues_started_for(&self) -> BTreeSet<(String, String)> {
+        let rows = self.tidy().rows;
+        let quiet = rows.iter().filter_map(|row| self.fleet.session(&row.key));
+        quiet
+            .filter(|session| session.dedicated)
+            .filter_map(|session| Some((session.node.clone(), session.issue.clone()?)))
+            .collect()
+    }
+
+    fn read_notice(&mut self, opening: u64, node: String, issue: String, cx: &mut Context<Self>) {
+        let read = ShowIssue {
+            reference: issue.clone(),
+        };
+        let task = self.host.call(NodeId(node.clone()), read, cx);
+        cx.spawn(async move |page, cx| {
+            let answer = task.await;
+            let _ = page.update(cx, |p, cx| {
+                if opening != p.tidy_list.opening {
+                    return;
+                }
+                match answer {
+                    Ok(stands) => {
+                        let labels = &stands.shown.item.labels;
+                        if let Some(id) = ahjo_issue_contract::standing::notice(labels) {
+                            let id = id.to_owned();
+                            p.tidy_list.senders.notices.push(Notice { node, issue, id });
+                        }
+                    }
+                    // An issue that is gone, or Issues off, has no notice.
+                    Err(e) if NO_ISSUE.contains(&e.code.as_str()) => {}
+                    Err(e) => {
+                        p.tidy_unread(&format!("{issue} on {node}: {}", e.message), Some(&node))
+                    }
+                }
+                p.tidy_read(cx);
+            });
+        })
+        .detach();
     }
 
     fn read_scheduled(&mut self, opening: u64, node: String, cx: &mut Context<Self>) {

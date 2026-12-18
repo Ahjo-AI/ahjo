@@ -325,6 +325,30 @@ impl Hub {
         Ok(ahjo_term::engine::pid_program(command.trim()))
     }
 
+    /// Every pane of a session with the program in its foreground, asked now
+    /// as [`Hub::foreground`] is.
+    pub async fn programs(&self, session: &str) -> Result<Vec<(PaneId, String)>> {
+        let (server, id) = self.session(session)?;
+        let format = "#{pane_id} #{pane_pid} #{pane_current_command}";
+        let listed = server
+            .backend()
+            .command(&["list-panes", "-s", "-t", id, "-F", format])
+            .await
+            .context("the programs in its panes")?;
+        let panes: Vec<_> = (listed.lines())
+            .map(|line| {
+                let (pane, program) = line.split_once(' ').context("missing program")?;
+                let pane = pane.strip_prefix('%').context("invalid pane")?.parse()?;
+                let pane = self.pane_id(server, pane).context("pane id too large")?;
+                anyhow::Ok((pane, ahjo_term::engine::pid_program(program)))
+            })
+            .collect::<Result<_>>()?;
+        if panes.is_empty() {
+            bail!("the session's panes are not listed");
+        }
+        Ok(panes)
+    }
+
     /// The pane an unattended send or read goes to (CHROTE's rule): the
     /// session's one pane, or else the active pane of its active window.
     /// Refused when none is clearly active, rather than guessing a pane

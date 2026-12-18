@@ -4,6 +4,8 @@
 
 use ahjo_issue_contract::issue_ref::{IssueRef, Written};
 use anyhow::{Context, Result, bail};
+use futures_util::{StreamExt, TryStreamExt};
+use std::sync::Arc;
 use tokio::task::JoinSet;
 
 use super::config::Project;
@@ -161,6 +163,18 @@ impl Issues {
             }
         }
         out
+    }
+
+    /// Every Bead of every store on this node, as its store holds it now.
+    pub async fn beads_now(&self) -> Result<Vec<Arc<Vec<Item>>>> {
+        let folders: Vec<String> = self.stores().cloned().collect();
+        let read = async |folder: String| {
+            let read = self.0.store(&folder).await;
+            let (items, _) = read.with_context(|| format!("reading the issues of {folder}"))?;
+            anyhow::Ok(items)
+        };
+        let reads = futures_util::stream::iter(folders.into_iter().map(read));
+        reads.buffered(4).try_collect().await
     }
 
     /// How `item` stands by the stores as last read; none for a GitHub

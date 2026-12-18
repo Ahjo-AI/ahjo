@@ -559,6 +559,8 @@ const VERBS: &[&str] = &[
     "comment",
     "copy",
     "diff",
+    // Ends the sessions started for an issue (issue_end_work).
+    "end_work",
     "export",
     "land",
     "launch",

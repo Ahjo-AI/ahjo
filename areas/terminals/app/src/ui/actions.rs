@@ -47,10 +47,19 @@ impl Terminals {
                 });
             }
             Action::Delete { id, session } => {
-                self.answer(node, SessionDelete { session }, cx, move |answer| {
-                    let (ok, text) = said(answer.map(|k| k.session));
-                    Some(Notice::Deleted { id, ok, text })
-                });
+                self.answer(
+                    node,
+                    SessionDelete {
+                        session,
+                        dedicated_to: None,
+                        check: false,
+                    },
+                    cx,
+                    move |answer| {
+                        let (ok, text) = said(answer.map(|k| k.session));
+                        Some(Notice::Deleted { id, ok, text })
+                    },
+                );
             }
             Action::Rename { id, session, name } => {
                 let edit = SessionEdit {

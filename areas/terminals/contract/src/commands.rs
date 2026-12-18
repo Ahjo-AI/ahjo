@@ -130,12 +130,18 @@ pub struct SessionEdit {
     pub issue: Option<String>,
 }
 
-/// End a session and everything running in it.
+/// End a session, its agent and everything running in it.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionDelete {
     /// A session id or name.
     pub session: String,
+    /// End it only while it is dedicated to this issue, its agent is not working and it runs nothing but an agent or a shell. Otherwise it stays, and the answer says why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedicated_to: Option<String>,
+    /// Only say whether it would end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check: bool,
 }
 
 /// Set mouse mode on all tmux servers this node follows.
@@ -352,6 +358,9 @@ pub struct SessionKilled {
     pub node: NodeId,
     pub session: String,
     pub killed: bool,
+    /// Why it stays, or would.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]

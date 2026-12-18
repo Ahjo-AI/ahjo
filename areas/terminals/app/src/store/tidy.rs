@@ -5,7 +5,8 @@
 //! a session (desk AH96): its agent works, it waits for an answer in its
 //! terminal, it is the session being typed into, a program other than its
 //! shell or agent runs in it, or a scheduled prompt or a running relay
-//! sends to it. An open desk ask does not: when the user answers, a fresh
+//! sends to it, or the Completion notice of the issue it was started for is
+//! still open. An open desk ask does not: when the user answers, a fresh
 //! session starts on the ask. What was offered and waved away is not
 //! offered again until something new joins it.
 
@@ -35,6 +36,9 @@ pub enum Keep {
     Scheduled(String),
     /// A running relay of this name has a seat in it.
     Relay(String),
+    /// The Completion notice of this id, on the issue it was started for,
+    /// is open: Close work ends it.
+    Notice(String),
     /// Who sends to sessions on its node could not be read: never killed
     /// from the list.
     Unread,
@@ -50,6 +54,7 @@ impl Keep {
             Keep::Runs(program) => format!("runs {program}"),
             Keep::Scheduled(name) => format!("scheduled prompt \u{201c}{name}\u{201d} sends to it"),
             Keep::Relay(name) => format!("relay \u{201c}{name}\u{201d} is running in it"),
+            Keep::Notice(id) => format!("its Completion notice {id} is open"),
             Keep::Unread => "its device could not be read".into(),
         }
     }
@@ -95,13 +100,23 @@ pub struct Seat {
     pub relay: String,
 }
 
+/// An open Completion notice: the node its issue was read on, the issue's
+/// reference and the notice's id.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    pub node: String,
+    pub issue: String,
+    pub id: String,
+}
+
 /// Who sends to sessions, as the nodes listed them when the list opened:
-/// scheduled prompts that will send again, running relays' seats, and the
-/// nodes that could not be read, where nobody can say.
+/// scheduled prompts that will send again, running relays' seats, the open
+/// notices of issues that sessions were started for, and the nodes that could not be read, where nobody can say.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Senders {
     pub scheduled: Vec<Scheduled>,
     pub seats: Vec<Seat>,
+    pub notices: Vec<Notice>,
     pub unread: Vec<String>,
 }
 
@@ -119,6 +134,12 @@ impl Senders {
             (self.seats.iter()).find(|seat| seat.node == k.node && seat.session_id == s.id)
         {
             return Some(Keep::Relay(seat.relay.clone()));
+        }
+        let notice = self.notices.iter().find(|notice| {
+            s.dedicated && notice.node == k.node && s.issue.as_ref() == Some(&notice.issue)
+        });
+        if let Some(notice) = notice {
+            return Some(Keep::Notice(notice.id.clone()));
         }
         self.unread.contains(&k.node).then_some(Keep::Unread)
     }
@@ -381,6 +402,11 @@ mod tests {
                 session_id: "$seat".into(),
                 relay: "daily".into(),
             }],
+            notices: vec![Notice {
+                node: "n".into(),
+                issue: "bead:n:/p#a-1".into(),
+                id: "AH170".into(),
+            }],
             unread: vec![],
         }
     }
@@ -432,6 +458,14 @@ mod tests {
             agent,
             shell,
         ];
+        // The lead waits for Close work; one only marked with its issue does not.
+        let on = |name: &str, dedicated| {
+            let mut s = session(name, 2 * IDLE_LONG_MS);
+            s.issue = Some("bead:n:/p#a-1".into());
+            s.dedicated = dedicated;
+            s
+        };
+        let sessions = [&sessions[..], &[on("lead", true), on("marked", false)]].concat();
         let agents = |_: &str| vec![String::new(), "claude".to_string()];
         let senders = senders();
         let t = find(
@@ -446,7 +480,7 @@ mod tests {
         let can: Vec<&str> = t.can_end().map(|r| r.key.name.as_str()).collect();
         assert_eq!(
             can,
-            ["shown", "agent", "shell", "old"],
+            ["shown", "agent", "shell", "old", "marked"],
             "the longest quiet first"
         );
         let kept: Vec<(&str, String)> = t
@@ -468,9 +502,10 @@ mod tests {
                     "seat",
                     "relay \u{201c}daily\u{201d} is running in it".to_string()
                 ),
+                ("lead", "its Completion notice AH170 is open".to_string()),
             ]
         );
-        assert_eq!(t.line(), "1 ended session \u{b7} 4 sessions can end");
+        assert_eq!(t.line(), "1 ended session \u{b7} 5 sessions can end");
         // Waved away, it stays quiet until something new joins it.
         let seen = t.texts();
         assert!(!t.news(&seen));
