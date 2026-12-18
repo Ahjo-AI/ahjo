@@ -43,6 +43,17 @@ pub enum Ask {
         folder: String,
         name: String,
     },
+    /// Report something the asking page shows, with the report flow of the
+    /// page that answers it (the pin layer over the frozen screen, filed in
+    /// a project's store, ADR 0008): `about` is what it is about, in words
+    /// that go with the report, and `project` the project it most likely
+    /// belongs to, by a name its window would show (`landmass-host`), for
+    /// the flow to choose when it is one it files in. `about` never holds
+    /// a private workspace's lines.
+    Report {
+        about: String,
+        project: Option<String>,
+    },
 }
 
 /// A terminal session, wherever it runs: its node, whose tmux server (the
@@ -60,6 +71,7 @@ pub enum Answers {
     Send,
     OpenPath,
     Launch,
+    Report,
     /// Reveals of this kind of thing.
     Reveal(&'static str),
 }
@@ -70,7 +82,8 @@ impl Ask {
         match (self, a) {
             (Ask::Send { .. }, Answers::Send)
             | (Ask::OpenPath { .. }, Answers::OpenPath)
-            | (Ask::Launch { .. }, Answers::Launch) => true,
+            | (Ask::Launch { .. }, Answers::Launch)
+            | (Ask::Report { .. }, Answers::Report) => true,
             (Ask::Reveal { what, .. }, Answers::Reveal(w)) => what == w,
             _ => false,
         }
@@ -80,12 +93,14 @@ impl Ask {
     /// page shown: in the panel ([`crate::Host::show_panel`]) or over the
     /// page (a session in Peek). Send always is: one writes to a session
     /// while reading what one sends. So is Launch: the page that asked
-    /// stays shown, so the user stays at their work.
+    /// stays shown, so the user stays at their work. So is Report: the
+    /// report stands on what the page that asked shows.
     pub fn beside(&self) -> bool {
         matches!(
             self,
             Ask::Send { .. }
                 | Ask::Launch { .. }
+                | Ask::Report { .. }
                 | Ask::OpenPath { beside: true, .. }
                 | Ask::Reveal { beside: true, .. }
         )
@@ -98,6 +113,7 @@ impl Ask {
             Ask::OpenPath { path, .. } => format!("open {path}"),
             Ask::Reveal { what, id, .. } => format!("show the {what} {id}"),
             Ask::Launch { folder, .. } => format!("start a session in {folder}"),
+            Ask::Report { .. } => "file a report".into(),
         }
     }
 }
@@ -133,6 +149,18 @@ mod tests {
         assert!(!launch.answered_by(&Answers::Send));
         assert!(!send.answered_by(&Answers::Launch));
         assert_eq!(launch.describe(), "start a session in /srv/x");
+    }
+
+    #[test]
+    fn a_report_is_answered_by_what_files_reports_beside_the_asker() {
+        let report = Ask::Report {
+            about: "web failed".into(),
+            project: Some("landmass-host".into()),
+        };
+        assert!(report.answered_by(&Answers::Report));
+        assert!(!report.answered_by(&Answers::Send));
+        assert!(report.beside(), "the report stands on what the asker shows");
+        assert_eq!(report.describe(), "file a report");
     }
 
     #[test]

@@ -8,7 +8,9 @@
 //! whole in a folder of its own (`report_create`) and files it in a
 //! project at once, so its lead reads it: the one guessed from the pinned
 //! window, or the one the user picks; with none, filing lists the projects
-//! first (ADR 0008).
+//! first (ADR 0008). Another page may ask for one (`Ask::Report`), about
+//! a thing it shows: its words go with the report, and the project it
+//! names is the one guessed.
 use crate::{Issue, tokens::*};
 use ahjo_app_kit::Host;
 use ahjo_app_kit::ask::Ask;
@@ -103,6 +105,16 @@ pub(crate) struct Report {
     layer: Option<Entity<PinLayer>>,
     error: Option<String>,
     filing: bool,
+    /// What another page asked the report to be about, in its words, and
+    /// the project it named.
+    about: Option<About>,
+}
+
+/// What a page that asked for the report said it is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct About {
+    pub what: String,
+    pub project: Option<String>,
 }
 
 impl Report {
@@ -145,6 +157,7 @@ impl Report {
             layer: None,
             error: None,
             filing: false,
+            about: None,
         }
     }
 
@@ -422,9 +435,16 @@ impl Report {
             .layer
             .as_ref()
             .and_then(|l| l.read(cx).windows_marked().into_iter().next());
-        let guess = window.as_ref().and_then(|w| {
-            guessed(&self.projects, &format!("{} {}", w.title, w.program))
-                .map(|p| (p, w.title.to_string()))
+        // The project the asking page named comes first: it knows whose
+        // its thing is; then the window pinned.
+        let named = (self.about.as_ref())
+            .and_then(|a| a.project.as_deref())
+            .and_then(|name| named(&self.projects, name).map(|p| (p, a_page(name))));
+        let guess = named.or_else(|| {
+            window.as_ref().and_then(|w| {
+                guessed(&self.projects, &format!("{} {}", w.title, w.program))
+                    .map(|p| (p, w.title.to_string()))
+            })
         });
         (self.selected, self.guessed_from) = guess.unzip();
     }
@@ -450,6 +470,12 @@ impl Report {
         };
         let node = project.node.clone();
         let text = self.field.read(cx).text.trim().to_owned();
+        // What it is about goes with it, under the user's words.
+        let text = match &self.about {
+            Some(about) if text.is_empty() => format!("About: {}", about.what),
+            Some(about) => format!("{text}\n\nAbout: {}", about.what),
+            None => text,
+        };
         let evidence = self.evidence.clone();
         let pins = self.pins(cx);
         let marked: Vec<(u32, u32, u32, u32)> = self.layer.as_ref().map_or(Vec::new(), |l| {
@@ -557,6 +583,12 @@ impl Report {
     }
 }
 
+/// Where a guess from the asking page's project came from, as the line
+/// says it.
+fn a_page(project: &str) -> String {
+    format!("the page's {project}")
+}
+
 /// The project named in `shown` (a window's title and program): the one
 /// whose name, by its last part, stands there as words of its own. None
 /// when no project or several do.
@@ -578,6 +610,19 @@ fn guessed(projects: &[Project], shown: &str) -> Option<Project> {
         !name.trim().is_empty() && shown.contains(&name)
     });
     match (named.next(), named.next()) {
+        (Some(project), None) => Some(project.clone()),
+        _ => None,
+    }
+}
+
+/// The one project a page named by its name: the last part of its folder,
+/// whatever the case. A name two projects share names none.
+fn named(projects: &[Project], name: &str) -> Option<Project> {
+    let mut found = projects.iter().filter(|p| {
+        let last = p.name.rsplit(['/', '\\']).next().unwrap_or(&p.name);
+        !last.is_empty() && last.eq_ignore_ascii_case(name.trim())
+    });
+    match (found.next(), found.next()) {
         (Some(project), None) => Some(project.clone()),
         _ => None,
     }
@@ -766,6 +811,15 @@ impl Render for Report {
                 .flex()
                 .flex_col()
                 .gap(px(SPACE_XL))
+                .when_some(self.about.clone(), |d, about| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "report-about".into())
+                            .text_color(t.text2)
+                            .whitespace_normal()
+                            .child(about.what),
+                    )
+                })
                 .child(
                     div()
                         .debug_selector(|| "report-field".into())
@@ -857,7 +911,14 @@ impl Report {
 }
 
 impl Issue {
-    pub(crate) fn open_report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the report over what shows, `about` what another page asked
+    /// it to be about, if one did.
+    pub(crate) fn open_report(
+        &mut self,
+        about: Option<About>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let on_screen = self
             .report
             .as_ref()
@@ -885,7 +946,10 @@ impl Issue {
             }
         };
         let state = self.host.window_state(window, cx);
-        report.update(cx, |report, cx| report.open(picture, state, cx));
+        report.update(cx, |report, cx| {
+            report.about = about;
+            report.open(picture, state, cx)
+        });
         let focus = report.read(cx).field.read(cx).focus_handle(cx);
         // On the frozen window, where the user points at what it is about
         // (ADR 0008); without a picture, over the page as before.
@@ -965,6 +1029,24 @@ mod tests {
         // Part of a word names nothing, and two projects named leave it open.
         assert_eq!(named("Korpimaa.txt - Notepad"), None);
         assert_eq!(named("korpi and ahjo side by side"), None);
+    }
+
+    #[test]
+    fn a_page_names_its_project_by_its_whole_name() {
+        let projects = [
+            project("/srv/landmass-host"),
+            project("/srv/host"),
+            project("/srv/games/korpi"),
+        ];
+        let named = |name: &str| named(&projects, name).map(|p| p.name);
+        assert_eq!(
+            named("landmass-host").as_deref(),
+            Some("/srv/landmass-host")
+        );
+        assert_eq!(named("Korpi").as_deref(), Some("/srv/games/korpi"));
+        // A name is a whole name: part of one names nothing.
+        assert_eq!(named("landmass"), None);
+        assert_eq!(named(""), None);
     }
 
     #[test]

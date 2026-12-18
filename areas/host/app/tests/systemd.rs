@@ -1,11 +1,13 @@
 //! A disposable user unit exercised through the Processes page and the
 //! CLI on a testkit node, against the user's own systemd: a unit linked for
-//! this run only, removed after.
+//! this run only, removed after. The page's events come from a journalctl
+//! the test writes, which can read nothing: the real journal is not read.
 #![cfg(target_os = "linux")]
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_node_kit::{NodeClient, cli};
 use ahjo_testkit::app::{Served, Started, click, serve, until};
 use ahjo_testkit::node::Node;
+use ahjo_testkit::tmux::{stubbed_path, write_script};
 use gpui::TestAppContext;
 use serde_json::{Value, json};
 use std::{path::PathBuf, process::Command};
@@ -56,13 +58,19 @@ struct Fixture {
     config: PathBuf,
 }
 fn start() -> Served<Fixture> {
+    let fakes = ahjo_testkit::fresh_dir("ahjo-host-systemd-fakes");
+    write_script(
+        &fakes.join("journalctl"),
+        "#!/bin/sh\necho 'No journal files were opened.' >&2\nexit 1\n",
+    );
+    // SAFETY: nextest runs each test in a process of its own.
+    unsafe { std::env::set_var("PATH", stubbed_path(&fakes)) };
+    let config = format!(
+        "[host]\nenabled = true\nsetup = \"\"\nboot_check = {:?}\n",
+        fakes.join("boot-check.txt").display().to_string(),
+    );
     serve(move || async move {
-        let node = Node::start(
-            &[ahjo_host::LISTING],
-            "[host]\nenabled = true\nsetup = \"\"\n",
-        )
-        .await
-        .unwrap();
+        let node = Node::start(&[ahjo_host::LISTING], &config).await.unwrap();
         let config = node.dir().join("config.toml");
         Started::new(node, Fixture { config })
     })

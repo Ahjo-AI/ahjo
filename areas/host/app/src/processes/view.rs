@@ -25,8 +25,12 @@ impl Render for ProcessesPage {
         let nodes = self.host.nodes(cx);
         let chosen = self.chosen(cx);
         let several = nodes.len() > 1;
-        let room =
+        let content =
             f32::from(window.viewport_size().width) - self.host.side_room(cx) - size::PAD * 2.;
+        // The events give way to one card of processes, down to their
+        // narrowest.
+        let events_w = (content - tokens::CARD_MIN).clamp(tokens::EVENTS_MIN, tokens::EVENTS_W);
+        let room = content - events_w;
         let (mut running, mut failed) = (0, 0);
         let mut body = div().flex().flex_col().gap(px(size::SECTION_GAP));
         if nodes.is_empty() {
@@ -101,20 +105,29 @@ impl Render for ProcessesPage {
                     .tooltip(kit::tip("Read the processes again"))
                     .on_click(cx.listener(|s, _, _, cx| s.read_all(cx))),
             );
+        let events = self.events_panel(&t, events_w, ahjo_app_kit::hub::now_ms(), cx);
         div()
             .id("processes")
             .size_full()
+            .flex()
             .bg(t.bg)
             .text_color(t.text)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| s.key(e, cx)))
-            .child(pane::detail_wide_scrolled(
-                &t,
-                "processes-scroll",
-                &self.scroll,
-                head,
-                body,
-            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(pane::detail_wide_scrolled(
+                        &t,
+                        "processes-scroll",
+                        &self.scroll,
+                        head,
+                        body,
+                    )),
+            )
+            .child(events)
     }
 }
 

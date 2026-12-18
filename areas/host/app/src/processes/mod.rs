@@ -5,9 +5,12 @@
 //!
 //! Processes are read as the page comes forward, when a node comes into
 //! reach, on Refresh, and after an action until it settles; nothing reads
-//! on a timer, and no log is read: a private workspace's units show by
-//! name, state and description alone.
+//! on a timer. Beside them stand the machine's events ([`events`]), read
+//! at the same times; an event's card reads the last lines its service
+//! logged, never a private workspace's: its units show by name, state and
+//! description alone.
 
+mod events;
 mod store;
 mod view;
 
@@ -45,11 +48,15 @@ pub struct ProcessesPage {
     /// A process another page asked to see (its node, its id or a unit of
     /// it), waiting for the node's processes to be read.
     pending_reveal: Option<(Option<String>, String)>,
+    /// The events beside the processes.
+    pub(crate) events: events::Events,
 }
 
 impl ProcessesPage {
-    pub fn new(host: Host, _: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Host, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let events = events::Events::new(window, cx);
         Self {
+            events,
             host,
             processes: Processes::default(),
             chosen: None,
@@ -86,10 +93,11 @@ impl ProcessesPage {
         .detach();
     }
 
-    /// Reads every node's processes.
+    /// Reads every node's processes, and what happened on it.
     pub(crate) fn read_all(&mut self, cx: &mut Context<Self>) {
         for node in self.host.nodes(cx) {
             self.read(node.id.as_str(), cx);
+            self.read_events_of(node.id.as_str(), cx);
         }
     }
 
@@ -346,6 +354,7 @@ impl Page for ProcessesPage {
     ) {
         if self.shown && state == Some(LinkState::Open) {
             self.read(node.as_str(), cx);
+            self.read_events_of(node.as_str(), cx);
         }
     }
 }

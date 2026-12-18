@@ -234,7 +234,7 @@ impl Page for Issue {
     const AREA: Option<&'static str> = Some(NAME);
     const KINDS: ahjo_core::frame::Kinds = &[SNAPSHOT..=SNAPSHOT];
     const CHANNELS: &'static [u8] = &[WATCH];
-    const ANSWERS: &'static [Answers] = &[Answers::Reveal("item")];
+    const ANSWERS: &'static [Answers] = &[Answers::Reveal("item"), Answers::Report];
     const SETTINGS: &'static [ahjo_app_kit::declared::Setting] =
         &[ahjo_app_kit::declared::Setting::choice(
             "layout",
@@ -274,7 +274,13 @@ impl Page for Issue {
         }
     }
     fn answer(&mut self, ask: Ask, _: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Ask::Reveal {
+        if let Ask::Report { about, project } = ask {
+            let about = report::About {
+                what: about,
+                project,
+            };
+            self.open_report(Some(about), window, cx);
+        } else if let Ask::Reveal {
             id,
             node,
             beside: true,
@@ -295,7 +301,7 @@ impl Page for Issue {
         let fold = self.me.clone();
         vec![
             ahjo_app_kit::chords::Chord::new(REPORT, move |window, cx| {
-                let _ = report.update(cx, |work, cx| work.open_report(window, cx));
+                let _ = report.update(cx, |work, cx| work.open_report(None, window, cx));
             })
             .ctrl_shift("f12")
             .everywhere(),
