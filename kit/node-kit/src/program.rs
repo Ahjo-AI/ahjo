@@ -38,6 +38,7 @@ pub async fn run(
         std::io::ErrorKind::NotFound => format!("{name} is not on PATH"),
         _ => format!("{name} did not start: {error}"),
     })?;
+    #[cfg(unix)]
     let group = Group(child.id());
     let mut stdin = child.stdin.take().expect("piped");
     let mut stdout = child.stdout.take().expect("piped");
@@ -51,9 +52,12 @@ pub async fn run(
             Ok(())
         };
         let ended = async {
-            group.ended().await;
-            // What it left running would hold its output open.
-            drop(group);
+            #[cfg(unix)]
+            {
+                group.ended().await;
+                // What it left running would hold its output open.
+                drop(group);
+            }
             child.wait().await
         };
         let reads = (
@@ -85,14 +89,16 @@ async fn read(output: impl AsyncRead + Unpin, into: &mut Vec<u8>) -> std::io::Re
 }
 
 /// A program and all it started, which may be the program itself: some are
-/// installed as a script that starts it. They end with this.
+/// installed as a script that starts it. They end with this. Windows has no
+/// such group: only the program itself is ended there.
+#[cfg(unix)]
 struct Group(Option<u32>);
 
+#[cfg(unix)]
 impl Group {
     /// Waits for the program to end and leaves it to be collected, so that
     /// no other process can have its number when the group is killed.
     async fn ended(&self) {
-        #[cfg(unix)]
         if let Some(id) = self.id() {
             use rustix::process::{WaitId, WaitIdOptions, waitid};
             let ended = move || {
@@ -103,15 +109,14 @@ impl Group {
         }
     }
 
-    #[cfg(unix)]
     fn id(&self) -> Option<rustix::process::Pid> {
         rustix::process::Pid::from_raw(i32::try_from(self.0?).ok()?)
     }
 }
 
+#[cfg(unix)]
 impl Drop for Group {
     fn drop(&mut self) {
-        #[cfg(unix)]
         if let Some(id) = self.id() {
             // Most have ended already.
             let _ = rustix::process::kill_process_group(id, rustix::process::Signal::KILL);
