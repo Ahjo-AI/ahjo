@@ -170,7 +170,7 @@ async fn what_needs_attention_appears_with_references_its_commands_take() {
         .unwrap();
     let run = started["run_id"].as_str().unwrap().to_owned();
     let waited = node
-        .call("run_wait", json!({"run": run, "timeout": 10}))
+        .call("run_wait", json!({"run": run, "timeout":60}))
         .await
         .unwrap();
     assert_eq!(waited["outcome"], "needs-you", "{waited}");

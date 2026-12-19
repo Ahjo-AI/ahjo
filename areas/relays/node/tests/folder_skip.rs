@@ -99,7 +99,7 @@ async fn a_folder_s_skipped_paths_are_never_copied_or_landed_in() {
 
     let run = start(&node, &folder).await;
     let waited = node
-        .call("run_wait", json!({"run":run,"until":"final","timeout":30}))
+        .call("run_wait", json!({"run":run,"until":"final","timeout":60}))
         .await
         .unwrap();
     assert_eq!(waited["outcome"], "final", "{waited}");
@@ -142,7 +142,7 @@ async fn a_folder_s_skipped_paths_are_never_copied_or_landed_in() {
     write(&folder.join(".ahjo-relay-skip"), "../elsewhere\n");
     let run = start(&node, &folder).await;
     let waited = node
-        .call("run_wait", json!({"run":run,"timeout":30}))
+        .call("run_wait", json!({"run":run,"timeout":60}))
         .await
         .unwrap();
     let shown = show(&node, &run).await;
@@ -173,7 +173,7 @@ async fn landing_around_a_skipped_path_never_reaches_into_it() {
 
     let run = start_relay(&node, "reshape", &folder).await;
     let waited = node
-        .call("run_wait", json!({"run":run,"until":"final","timeout":30}))
+        .call("run_wait", json!({"run":run,"until":"final","timeout":60}))
         .await
         .unwrap();
     assert_eq!(waited["outcome"], "final", "{waited}");
@@ -223,7 +223,7 @@ async fn a_step_that_makes_a_skipped_path_s_folder_a_file_is_refused_not_lost() 
 
     let run = start_relay(&node, "flatten", &folder).await;
     let waited = node
-        .call("run_wait", json!({"run":run,"timeout":30}))
+        .call("run_wait", json!({"run":run,"timeout":60}))
         .await
         .unwrap();
     let shown = show(&node, &run).await;

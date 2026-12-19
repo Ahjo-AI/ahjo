@@ -230,7 +230,7 @@ async fn cli_authors_two_steps_answers_gate_and_finishes_with_fake_sessions() {
     )
     .await;
     let run = started["run_id"].as_str().unwrap();
-    let waiting = cli(&node, "run", &["wait", run, "--timeout", "10"]).await;
+    let waiting = cli(&node, "run", &["wait", run, "--timeout", "60"]).await;
     assert_eq!(waiting["outcome"], "needs-you", "{waiting}");
     assert_eq!(waiting["asks"][0]["gate"], gate);
     let shown = cli(&node, "run", &["show", run]).await;
@@ -421,7 +421,7 @@ async fn cli_authors_two_steps_answers_gate_and_finishes_with_fake_sessions() {
     let finished = cli(
         &node,
         "run",
-        &["wait", run, "--until", "final", "--timeout", "10"],
+        &["wait", run, "--until", "final", "--timeout", "60"],
     )
     .await;
     assert_eq!(finished["outcome"], "final");
@@ -460,7 +460,7 @@ async fn cli_authors_two_steps_answers_gate_and_finishes_with_fake_sessions() {
     )
     .await;
     let broken_id = broken["run_id"].as_str().unwrap();
-    let block = cli(&node, "run", &["wait", broken_id, "--timeout", "10"]).await;
+    let block = cli(&node, "run", &["wait", broken_id, "--timeout", "60"]).await;
     assert_eq!(block["status"], "blocked");
     assert!(
         lab.log

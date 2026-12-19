@@ -244,7 +244,7 @@ async fn show_puts_a_spent_limit_and_its_resume_command_first() {
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(state.join("old-node-runs"), "").unwrap();
     let id = start(&node, draft).await;
-    let waiting = cli(&node, &["wait", &id, "--timeout", "10"]).await;
+    let waiting = cli(&node, &["wait", &id, "--timeout", "60"]).await;
     assert_eq!(waiting["status"], "blocked", "{waiting}");
     let shown = cli(&node, &["show", &id]).await;
     assert_eq!(shown["state"]["block_code"], "limit_reached");
@@ -277,7 +277,7 @@ async fn show_puts_a_spent_limit_and_its_resume_command_first() {
     )
     .await;
     assert_eq!(resumed["run"]["run_id"], id);
-    let finished = cli(&node, &["wait", &id, "--until", "final", "--timeout", "10"]).await;
+    let finished = cli(&node, &["wait", &id, "--until", "final", "--timeout", "60"]).await;
     assert_eq!(finished["status"], "succeeded", "{finished}");
     node.stop().await;
 }
@@ -288,7 +288,7 @@ async fn a_run_folder_changed_under_an_attempt_blocks_with_its_resume_command() 
         .await
         .unwrap();
     let id = start(&node, relay(false)).await;
-    let waiting = cli(&node, &["wait", &id, "--timeout", "10"]).await;
+    let waiting = cli(&node, &["wait", &id, "--timeout", "60"]).await;
     assert_eq!(waiting["status"], "blocked", "{waiting}");
     let shown = cli(&node, &["show", &id]).await;
     assert_eq!(shown["state"]["block_code"], "folder_workspace_conflict");

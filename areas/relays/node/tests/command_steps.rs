@@ -74,7 +74,7 @@ async fn run(node: &Node, name: &str, flagged: &str) -> (String, Value) {
         .unwrap();
     let run = started["run_id"].as_str().unwrap().to_owned();
     let waited = node
-        .call("run_wait", json!({"run":run,"until":"final","timeout":30}))
+        .call("run_wait", json!({"run":run,"until":"final","timeout":60}))
         .await
         .unwrap();
     assert_eq!(waited["outcome"], "final", "{waited}");

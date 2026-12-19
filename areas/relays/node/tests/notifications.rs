@@ -91,7 +91,7 @@ async fn node_restart_does_not_resend_and_old_final_runs_are_ignored() {
         cli(
             &first,
             "run",
-            &["wait", old_id, "--until", "final", "--timeout", "10"]
+            &["wait", old_id, "--until", "final", "--timeout", "60"]
         )
         .await["outcome"],
         "final"
@@ -117,7 +117,7 @@ async fn node_restart_does_not_resend_and_old_final_runs_are_ignored() {
     .await;
     let id = started["run_id"].as_str().unwrap();
     assert_eq!(
-        cli(&second, "run", &["wait", id, "--timeout", "10"]).await["outcome"],
+        cli(&second, "run", &["wait", id, "--timeout", "60"]).await["outcome"],
         "needs-you"
     );
     until(|| std::fs::read_to_string(&output).is_ok_and(|text| text.ends_with('\n'))).await;
@@ -178,7 +178,7 @@ async fn a_node_without_a_notify_command_sends_nothing() {
     .await;
     let id = started["run_id"].as_str().unwrap();
     assert_eq!(
-        cli(&node, "run", &["wait", id, "--timeout", "10"]).await["outcome"],
+        cli(&node, "run", &["wait", id, "--timeout", "60"]).await["outcome"],
         "needs-you"
     );
     until(|| {

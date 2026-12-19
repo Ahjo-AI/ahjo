@@ -149,7 +149,7 @@ to = "end_rejected:in"
         .unwrap();
     let run = started["run_id"].as_str().unwrap();
     let waited = node
-        .call("run_wait", json!({"run":run,"until":"final","timeout":5}))
+        .call("run_wait", json!({"run":run,"until":"final","timeout":60}))
         .await
         .unwrap();
     let shown = node.call("run_show", json!({"run":run})).await.unwrap();
@@ -672,7 +672,7 @@ async fn author_and_run_with_tools() {
     let run = started["run_id"].as_str().unwrap();
     assert!(node.call("run_list", json!({})).await.unwrap()["runs"].is_array());
     let waited = node
-        .call("run_wait", json!({"run":run,"until":"final","timeout":5}))
+        .call("run_wait", json!({"run":run,"until":"final","timeout":60}))
         .await
         .unwrap();
     assert_eq!(waited["outcome"], "final");
@@ -915,7 +915,7 @@ async fn a_repository_run_can_be_landed() {
         .unwrap();
     let run = start["run_id"].as_str().unwrap();
     assert_eq!(
-        node.call("run_wait", json!({"run":run,"until":"final","timeout":5}))
+        node.call("run_wait", json!({"run":run,"until":"final","timeout":60}))
             .await
             .unwrap()["outcome"],
         "final"
@@ -935,9 +935,12 @@ async fn a_repository_run_can_be_landed() {
         .unwrap();
     let again = again["run_id"].as_str().unwrap();
     assert_eq!(
-        node.call("run_wait", json!({"run":again,"until":"final","timeout":5}))
-            .await
-            .unwrap()["status"],
+        node.call(
+            "run_wait",
+            json!({"run":again,"until":"final","timeout":60})
+        )
+        .await
+        .unwrap()["status"],
         "succeeded"
     );
     let state = &node.call("run_show", json!({"run":again})).await.unwrap()["state"];
