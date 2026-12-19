@@ -127,7 +127,7 @@ has tried macOS yet.
 ### Install
 
 ```sh
-git clone https://github.com/Perttulands/ahjo && cd ahjo
+git clone https://github.com/Ahjo-AI/ahjo && cd ahjo
 cargo build --release -p ahjo -p ahjo-app-swarm
 target/release/ahjo install --app target/release/ahjo-swarm
 ~/.local/bin/ahjo version     # the build, and the node that answers
@@ -171,7 +171,7 @@ you.
 Your coding agent can do the setup with you. Tell it:
 
 > Set up Ahjo on this machine with me, following
-> https://github.com/Perttulands/ahjo/blob/main/docs/setup-with-an-agent.md
+> https://github.com/Ahjo-AI/ahjo/blob/main/docs/setup-with-an-agent.md
 
 It asks you before it installs anything or changes your agent's settings, and
 at the end it tells you what it set up.

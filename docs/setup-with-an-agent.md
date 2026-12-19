@@ -30,7 +30,7 @@ WSL, or on macOS, stop and tell the user: a node does not run there yet
    memory.
 
    ```sh
-   git clone https://github.com/Perttulands/ahjo && cd ahjo
+   git clone https://github.com/Ahjo-AI/ahjo && cd ahjo
    cargo build --release -p ahjo -p ahjo-app-swarm
    target/release/ahjo install --app target/release/ahjo-swarm
    ```
@@ -82,7 +82,7 @@ there ([other-machines.md](other-machines.md)).
    teaches an agent to drive Ahjo: a folder holding `SKILL.md` and
    `references/`. Take it from the node's commit, because a newer skill may
    name commands the node does not have yet. Download
-   `https://github.com/Perttulands/ahjo/archive/<commit>.zip` and expand it.
+   `https://github.com/Ahjo-AI/ahjo/archive/<commit>.zip` and expand it.
    Its one top folder is `ahjo-<full commit>`, and the skill is
    `skills/ahjo` inside it. If GitHub has no such commit, ask the user.
    Ask the user which harnesses they use on this machine. Then copy the

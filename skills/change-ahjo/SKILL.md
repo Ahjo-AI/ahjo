@@ -76,7 +76,7 @@ test "$(git -C /srv/ahjo branch --show-current)" = main \
   && git -C /srv/ahjo merge --ff-only origin/main
 ```
 
-Then look at the CI run for your commit (`gh run list -R Perttulands/ahjo`).
+Then look at the CI run for your commit (`gh run list -R Ahjo-AI/ahjo`).
 Afterwards remove what you made:
 `git -C /srv/ahjo worktree remove /srv/ahjo-worktrees/<name>` and
 `git -C /srv/ahjo branch -D <name>`.

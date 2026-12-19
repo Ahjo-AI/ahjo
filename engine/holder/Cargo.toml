@@ -4,7 +4,7 @@ version = "0.0.1"
 edition = "2024"
 license = "MIT"
 description = "Ahjo's Windows session holder: a detached per-user process that owns ConPTY sessions."
-repository = "https://github.com/Perttulands/ahjo"
+repository = "https://github.com/Ahjo-AI/ahjo"
 publish = false
 
 [lints]

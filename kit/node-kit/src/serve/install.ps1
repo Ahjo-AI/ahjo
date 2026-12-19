@@ -165,6 +165,6 @@ if ($onPath) { Write-Host "ahjo, the command line, is on your PATH; try: ahjo he
 if (Test-Path -LiteralPath $cli) { & $cli version }
 Write-Host "Each offers Update when $node runs a newer build."
 Write-Host "To teach your coding agents Ahjo too, ask one to follow"
-Write-Host "https://github.com/Perttulands/ahjo#set-up-a-machine-with-an-agent"
+Write-Host "https://github.com/Ahjo-AI/ahjo#set-up-a-machine-with-an-agent"
 if (-not $trial) { Start-Process -FilePath (Join-Path $dir 'ahjo-swarm.exe') -WorkingDirectory $dir }
 }
