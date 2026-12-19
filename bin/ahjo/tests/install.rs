@@ -889,8 +889,7 @@ file="$FAKE_RELEASES/${url#*/releases/}"
 cat "$file" > "$out"
 "#;
 
-/// The compiled-in key's line: a key once the real one is set, a
-/// placeholder of a key's length until then.
+/// The compiled-in key's line: Ahjo's release key.
 fn compiled_key() -> &'static str {
     let file = include_str!("../src/install/release-key.pub");
     file.lines().nth(1).unwrap()
@@ -932,7 +931,18 @@ fn sha256_hex(bytes: &[u8]) -> String {
 impl Machine {
     /// A build of ahjo at `builds/<name>/ahjo` that carries `key`.
     fn carrying(&self, name: &str, key: &minisign::PublicKey) -> PathBuf {
-        let key = key.to_base64();
+        self.carrying_line(name, &key.to_base64())
+    }
+
+    /// This build with no release key: a line of a key's length that is
+    /// none, as the repository held before the key was made.
+    fn keyless(&self) -> PathBuf {
+        let line = format!("{:-<1$}", "no-release-key:", compiled_key().len());
+        self.carrying_line("keyless", &line)
+    }
+
+    /// This build with `key` written over its compiled-in key line.
+    fn carrying_line(&self, name: &str, key: &str) -> PathBuf {
         let slot = compiled_key();
         assert_eq!(slot.len(), key.len(), "release-key.pub holds a key line");
         let mut bytes = std::fs::read(AHJO).unwrap();
@@ -1167,8 +1177,7 @@ async fn a_release_that_fails_a_check_changes_nothing() {
 
     // The key that counts is the running build's: one without a key checks
     // nothing and refuses.
-    let keyless = machine.build("keyless");
-    let out = machine.ahjo(&keyless, "upgrade", &["--release", OLDER]);
+    let out = machine.ahjo(&machine.keyless(), "upgrade", &["--release", OLDER]);
     machine.refused(&out, "no_release_key");
     assert_eq!(machine.state(), before);
 
