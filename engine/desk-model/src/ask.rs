@@ -134,6 +134,25 @@ pub struct Media {
     pub root: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caption: Option<String>,
+    /// The desk's own copies: first the one to show, then the rest of a
+    /// page, or a clip as it was posted where the first was made from it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<Copied>,
+    /// Why a clip is kept only as it was posted, though a browser may not
+    /// play that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unconverted: Option<String>,
+}
+
+/// A file the desk has a copy of.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Copied {
+    /// Where it was beside the others: `index.html`, `fonts/plain.woff2`.
+    pub name: String,
+    /// The SHA-256 of what is in it, which is what its copy is called.
+    pub hash: String,
+    pub size: u64,
 }
 
 /// A document, whole in the round: a mark quotes what was asked.

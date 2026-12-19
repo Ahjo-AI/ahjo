@@ -5,6 +5,8 @@
 //! [desk]
 //! user = "Robin"                   # whose answers these are; else "User"
 //! url = "https://desk.example/"    # where the user opens it; else its address
+//! media = "/mnt/big/desk"          # keeps the copies of what was shown, such as on
+//!                                  # another drive; it must be there. Else with the rest
 //!
 //! [desk.desks.lamps]               # one for each project with a desk
 //! name = "Lamps"                   # else its key
@@ -46,6 +48,7 @@
 mod check;
 mod drawn;
 mod job;
+mod media;
 mod settings;
 mod wire;
 
@@ -59,13 +62,17 @@ use ahjo_desk_contract::{
     Ask, AskAnswer, AskCheck, AskComment, AskCreate, AskCreated, AskDone, AskDraw, AskDrawn,
     AskEnd, AskList, AskMark, AskSearch, AskShow, AskTake, AskWait, AsksFound, AsksListed,
     AsksTaken, DeskFind, DeskFound, DeskList, DesksListed, InboxList, InboxListed, InboxMarkSeen,
-    InboxSeen, LONGEST_WAIT, NAMES, Status, Verdict,
+    InboxSeen, LONGEST_WAIT, MediaCheck, MediaMissing, NAMES, Status, Verdict,
 };
-use ahjo_desk_engine::{DraftAnswer, Store};
+pub use ahjo_desk_engine::hash;
+use ahjo_desk_engine::{Copies, DraftAnswer, Store};
 use ahjo_node_kit::{Area, BoxFuture, Built, Command, Effect, Listing, Setup};
+use axum::Router;
 use axum::http::StatusCode;
+use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
+use media::Media;
 use settings::Settings;
 
 /// Its section of the instance's file, and its name.
@@ -83,10 +90,11 @@ struct Desk {
     settings: Arc<Settings>,
     /// Ends in `/`.
     url: String,
+    media: Arc<Media>,
     /// Where its marked pictures are kept, which may be emptied.
     drawn: PathBuf,
-    /// The checks of hands jobs that run.
-    checks: Arc<Mutex<JoinSet<()>>>,
+    /// The checks of hands jobs that run, and the moving of copies.
+    tasks: Arc<Mutex<JoinSet<()>>>,
     /// Held by the one check that may run in a folder.
     turns: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
@@ -118,25 +126,48 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
     if !url.ends_with('/') {
         url.push('/');
     }
+    let store = Arc::new(Store::open(&setup.dir, settings.desks())?);
+    let media = Arc::new(Media {
+        store: store.clone(),
+        copies: Arc::new(Copies::open(&setup.dir, settings.media.clone())?),
+        small: setup.dir.join("small"),
+        came: Notify::default(),
+        waiting: Mutex::default(),
+    });
+    let mut tasks = JoinSet::new();
+    if settings.media.is_some() {
+        tasks.spawn(media.clone().keep_moving());
+    }
     Built::now(Desk {
-        store: Arc::new(Store::open(&setup.dir, settings.desks())?),
+        store,
+        media,
         settings: Arc::new(settings),
         url,
         drawn: setup.dir.join("drawn"),
-        checks: Arc::default(),
+        tasks: Arc::new(Mutex::new(tasks)),
         turns: Arc::default(),
     })
 }
 
 impl Area for Desk {
+    fn routes(&self) -> Router {
+        media::routes(self.media.clone())
+    }
+
+    fn needs(&self) -> Vec<String> {
+        self.media.needs()
+    }
+
     fn commands(&self) -> Vec<Command> {
         let url = self.url.clone();
+        let media = self.media.clone();
         vec![
             self.find(),
             self.desk_list(),
             self.search(),
             self.done(),
             self.draw(),
+            self.media_check(),
             self.command(Effect::Reads, {
                 let settings = self.settings.clone();
                 move |store, desk, asked: AskCheck| {
@@ -145,6 +176,8 @@ impl Area for Desk {
                 }
             }),
             self.command(Effect::Writes, move |store, desk, asked: AskCreate| {
+                media::have_come(&media.copies, &asked.ask)?;
+                media.came.notify_one();
                 let ask = store.post(desk, asked.ask, asked.round_of.as_deref())?;
                 let url = format!("{url}#{}", ask.id);
                 Ok(AskCreated { ask, url })
@@ -212,7 +245,7 @@ impl Area for Desk {
 
     /// Ends the checks that run: the next start says so on their asks.
     fn stop(&self) -> BoxFuture<'_, ()> {
-        let mut checks = std::mem::take(&mut *self.checks());
+        let mut checks = std::mem::take(&mut *self.tasks());
         Box::pin(async move { checks.shutdown().await })
     }
 }
@@ -255,8 +288,20 @@ impl Desk {
         .with_error_status(status)
     }
 
-    fn checks(&self) -> std::sync::MutexGuard<'_, JoinSet<()>> {
-        self.checks.lock().unwrap_or_else(PoisonError::into_inner)
+    fn tasks(&self) -> std::sync::MutexGuard<'_, JoinSet<()>> {
+        self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn media_check(&self) -> Command {
+        let copies = self.media.copies.clone();
+        Command::for_request(Effect::Reads, move |asked: MediaCheck| {
+            let copies = copies.clone();
+            blocking(move || {
+                let missing = copies.missing(&asked.hashes);
+                Ok(MediaMissing { missing })
+            })
+        })
+        .with_error_status(status)
     }
 
     fn desk_list(&self) -> Command {
@@ -291,10 +336,10 @@ impl Desk {
 
     fn draw(&self) -> Command {
         let (store, settings) = (self.store.clone(), self.settings.clone());
-        let folder = self.drawn.clone();
+        let (folder, copies) = (self.drawn.clone(), self.media.copies.clone());
         Command::for_request(Effect::Reads, move |asked: AskDraw| {
             let (store, settings) = (store.clone(), settings.clone());
-            let folder = folder.clone();
+            let (folder, copies) = (folder.clone(), copies.clone());
             async move {
                 let desk = settings.meant(asked.desk.as_deref())?.to_owned();
                 let (id, number) = (asked.id.clone(), asked.round);
@@ -305,7 +350,7 @@ impl Desk {
                     })?,
                     None => &ask.now,
                 };
-                let pictures = drawn::draw(&folder, &id, round).await?;
+                let pictures = drawn::draw(&copies, &folder, &id, round).await?;
                 Ok(AskDrawn { pictures })
             }
         })
@@ -315,7 +360,7 @@ impl Desk {
     /// Starts the check of a hands job, which goes on after the answer.
     fn done(&self) -> Command {
         let (store, settings) = (self.store.clone(), self.settings.clone());
-        let (checks, turns) = (self.checks.clone(), self.turns.clone());
+        let (checks, turns) = (self.tasks.clone(), self.turns.clone());
         Command::for_request(Effect::Writes, move |asked: AskDone| {
             let (store, settings) = (store.clone(), settings.clone());
             let (checks, turns) = (checks.clone(), turns.clone());
@@ -427,8 +472,9 @@ async fn blocking<T: Send + 'static>(
 fn status(error: &Error) -> Option<StatusCode> {
     Some(match error.code.as_str() {
         "old_round" | "ask_changed" => StatusCode::CONFLICT,
-        "unknown_ask" | "unknown_desk" => StatusCode::NOT_FOUND,
-        "store_failed" | "not_drawn" => StatusCode::INTERNAL_SERVER_ERROR,
+        "media_away" => StatusCode::SERVICE_UNAVAILABLE,
+        "unknown_ask" | "unknown_desk" | "no_copy" => StatusCode::NOT_FOUND,
+        "store_failed" | "not_drawn" | "changed_copy" => StatusCode::INTERNAL_SERVER_ERROR,
         _ => return None,
     })
 }

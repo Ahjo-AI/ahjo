@@ -64,6 +64,28 @@ impl Home {
         command
     }
 
+    /// Writes a file in this home, in folders made for it.
+    pub fn file(&self, name: &str, text: impl AsRef<[u8]>) -> PathBuf {
+        let path = self.dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// A program of this home's own, a shell script, in its folder `bin`.
+    #[cfg(unix)]
+    pub fn program(&self, name: &str, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.file(&format!("bin/{name}"), format!("#!/bin/sh\n{script}\n"));
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Runs `desk` with only this home's own programs, so that what the
+    /// machine has installed changes nothing.
+    pub fn run_alone(&self, args: &[&str]) -> Ran {
+        ran(self.command(args).env("PATH", self.dir.path().join("bin")))
+    }
+
     pub fn run(&self, args: &[&str]) -> Ran {
         ran(&mut self.command(args))
     }

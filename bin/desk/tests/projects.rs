@@ -570,7 +570,7 @@ fn the_users_marks_are_drawn_on_the_pictures() {
     // What is no picture still shows what was said.
     assert_eq!(pictures[2].1.dimensions(), (1000, 600 + 2 * 26 + 20));
 
-    // They are drawn once, and again when a mark or the picture changes.
+    // They are drawn once, and again when a mark changes.
     let kept = || {
         std::fs::read_dir(home.config().join("data/drawn"))
             .unwrap()
@@ -584,9 +584,11 @@ fn the_users_marks_are_drawn_on_the_pictures() {
         json!([[0.2, 0.3], [0.5, 0.7]])
     )]));
     assert_eq!(kept(), 4);
+    // What becomes of the file it was posted from changes nothing.
     picture(&home, "gate.png", (400, 300));
-    let smaller = drawn(&home.desk(&["show", "Q1"]));
-    assert_eq!((smaller[0].1.width(), kept()), (400, 5));
+    std::fs::remove_dir_all(home.config().join("data/drawn")).unwrap();
+    let again = drawn(&home.desk(&["show", "Q1"]));
+    assert_eq!((again[0].1.width(), kept()), (800, 1));
 }
 
 #[cfg(unix)]
@@ -596,15 +598,15 @@ fn a_clip_is_drawn_once_for_each_moment_marked() {
     let bin = home.dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     picture(&home, "bin/frame.png", (640, 360));
-    let ffmpeg = "#!/bin/sh\ncase \"$4 $8\" in \"1.5 file:/\"*) ;; *) exit 1;; esac\ncat \"${0%/*}/frame.png\"\n";
-    std::fs::write(bin.join("ffmpeg"), ffmpeg).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    let runs = std::fs::Permissions::from_mode(0o755);
-    std::fs::set_permissions(bin.join("ffmpeg"), runs).unwrap();
+    let ffmpeg =
+        "case \"$4 $8\" in \"1.5 file:/\"*) ;; *) exit 1;; esac\ncat \"${0%/*}/frame.png\"";
+    home.program("ffmpeg", ffmpeg);
+    home.file("walk.mp4", "clip");
     let _server = home.serve_with_path(&format!("{}:/usr/bin:/bin", bin.display()));
-    home.desk(&[
+    let (_, said, code) = home.run_alone(&[
         "ask", "--bead", "oil-1", "--title", "T", "--media", "walk.mp4",
     ]);
+    assert_eq!((said.as_str(), code), ("", 0));
     let pin = |id: &str, time: f64| json!({"id": id, "kind": "pin", "media": "m1", "points": [[0.5, 0.5]], "time": time});
     let asked =
         json!({"id": "Q1", "round": 1, "marks": [pin("a", 7.), pin("b", 1.5), pin("c", 1.5)]});

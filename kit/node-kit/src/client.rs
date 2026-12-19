@@ -277,6 +277,13 @@ impl NodeClient {
         };
         Ok(builder.body(Body::from(bytes))?)
     }
+    /// A request that sends the file `body` streams, `length` bytes long.
+    pub(crate) fn sending(&self, path: &str, body: Body, length: u64) -> Result<Request<Body>> {
+        let mut request = self.written(Method::PUT, path, None, None)?;
+        *request.body_mut() = body;
+        (request.headers_mut()).insert(header::CONTENT_LENGTH, length.into());
+        Ok(request)
+    }
     /// One connection to the server: whatever answers on it is one process,
     /// so what it said of itself holds until the connection ends.
     pub(crate) async fn connect(&self) -> Result<Connection<'_>> {
@@ -351,7 +358,7 @@ impl Connection<'_> {
     }
 
     /// The answer's bytes and ETag, or the refusal as a [`NodeError`].
-    async fn send_raw(&mut self, request: Request<Body>) -> Result<(Vec<u8>, String)> {
+    pub(crate) async fn send_raw(&mut self, request: Request<Body>) -> Result<(Vec<u8>, String)> {
         self.sender.ready().await?;
         let response = self.sender.send_request(request).await?;
         let status = response.status();

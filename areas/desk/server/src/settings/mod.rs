@@ -24,6 +24,8 @@ use world::WorldSection;
 pub struct Settings {
     pub user: String,
     pub url: Option<String>,
+    /// Where copies of what was shown are kept; else in the data folder.
+    pub media: Option<PathBuf>,
     pub check: Checks,
     desks: BTreeMap<String, DeskSection>,
 }
@@ -57,6 +59,7 @@ impl Default for Settings {
         Settings {
             user: "User".into(),
             url: None,
+            media: None,
             check: Checks::default(),
             desks: BTreeMap::new(),
         }
@@ -78,6 +81,7 @@ impl Settings {
         if settings.user.trim().is_empty() {
             return bad("[desk] user is the user's name, not empty".into());
         }
+        settings.media = settings.media.as_deref().map(|media| config.path(media));
         for (key, desk) in &mut settings.desks {
             if desk.prefix.is_empty() || !desk.prefix.bytes().all(|b| b.is_ascii_uppercase()) {
                 return bad(format!(

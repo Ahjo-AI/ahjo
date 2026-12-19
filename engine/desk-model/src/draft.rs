@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::Tmux;
+use crate::{Copied, Tmux};
 
 /// A round to post. A new round of an ask takes from the one before it: bead, kind, project, asked_by and session, where they are left out.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -97,6 +97,11 @@ pub struct DraftMedia {
     /// What it shows, in a line.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub caption: Option<String>,
+    /// Required: what the desk is to keep, sent to it before.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<Copied>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unconverted: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -143,4 +148,32 @@ pub struct DraftReply {
     pub text: Option<String>,
     /// Whether the mark is dealt with.
     pub done: bool,
+}
+
+impl Draft {
+    /// Every picture of it, its options' and its questions' too.
+    pub fn all_media(&self) -> impl Iterator<Item = &DraftMedia> {
+        fn within<'a>(
+            media: &'a [DraftMedia],
+            options: &'a [DraftChoice],
+        ) -> impl Iterator<Item = &'a DraftMedia> {
+            (media.iter()).chain(options.iter().flat_map(|option| &option.media))
+        }
+        let questions = self.questions.iter();
+        within(&self.media, &self.options)
+            .chain(questions.flat_map(|asked| within(&asked.media, &asked.options)))
+    }
+
+    /// The same, to say what is in them.
+    pub fn all_media_mut(&mut self) -> impl Iterator<Item = &mut DraftMedia> {
+        fn within<'a>(
+            media: &'a mut [DraftMedia],
+            options: &'a mut [DraftChoice],
+        ) -> impl Iterator<Item = &'a mut DraftMedia> {
+            (media.iter_mut()).chain(options.iter_mut().flat_map(|option| &mut option.media))
+        }
+        let questions = self.questions.iter_mut();
+        within(&mut self.media, &mut self.options)
+            .chain(questions.flat_map(|asked| within(&mut asked.media, &mut asked.options)))
+    }
 }

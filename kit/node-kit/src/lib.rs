@@ -5,6 +5,7 @@
 
 pub mod address;
 mod area;
+pub mod bytes;
 pub mod checkout;
 pub mod cli;
 mod client;

@@ -1,0 +1,395 @@
+//! What an ask showed stays what it was: the desk keeps its own copies,
+//! whatever becomes of the files, the folder they are kept in, or the way
+//! they came.
+
+mod home;
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use ahjo_desk_contract::{Ask, AskCreate, MEDIA_PATH, SHOWN_PATH};
+use home::{Home, PATIENCE, Serving};
+use serde_json::json;
+
+const ASK: &[&str] = &["ask", "--bead", "oil-1", "--title", "T", "--media"];
+
+fn post(home: &Home, media: &[&str]) -> String {
+    home.desk(&[ASK, media].concat())
+}
+
+/// An answer of the server's: its status, its headers and its body.
+struct Page {
+    status: u16,
+    head: String,
+    body: Vec<u8>,
+}
+
+/// Asks the server as a browser does, one request to a connection.
+fn http(home: &Home, request: &str, body: &[u8]) -> Page {
+    let at = std::fs::read_to_string(home.config().join("data/listen")).unwrap();
+    let at = at
+        .trim()
+        .trim_start_matches("http://")
+        .trim_end_matches('/');
+    let mut stream = TcpStream::connect(at).unwrap();
+    stream.set_read_timeout(Some(PATIENCE)).unwrap();
+    let (first, more) = request.split_once('\n').unwrap_or((request, ""));
+    let more: String = more.lines().map(|line| format!("{line}\r\n")).collect();
+    let head = format!("{first} HTTP/1.1\r\nHost: {at}\r\nConnection: close\r\n{more}\r\n");
+    stream.write_all(head.as_bytes()).unwrap();
+    stream.write_all(body).unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).unwrap();
+    let end = answer
+        .windows(4)
+        .position(|four| four == b"\r\n\r\n")
+        .unwrap();
+    let head = String::from_utf8(answer[..end].to_vec()).unwrap();
+    Page {
+        status: head.split(' ').nth(1).unwrap().parse().unwrap(),
+        head,
+        body: answer[end + 4..].to_vec(),
+    }
+}
+
+/// What the desk shows for a picture, after being led to it.
+fn shown(home: &Home, of: &str) -> Page {
+    let page = http(home, &format!("GET {SHOWN_PATH}/desk/{of}"), b"");
+    match page.status {
+        302 => {
+            let to = page
+                .head
+                .lines()
+                .find_map(|line| line.strip_prefix("location: "));
+            http(home, &format!("GET {}", to.unwrap()), b"")
+        }
+        _ => page,
+    }
+}
+
+fn ask(home: &Home, id: &str) -> Ask {
+    serde_json::from_str(&home.desk(&["show", id, "--json"])).unwrap()
+}
+
+/// Every file under `folder`.
+fn files(folder: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let within = |entry: std::io::Result<std::fs::DirEntry>| {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files(&path)
+        } else {
+            vec![path]
+        }
+    };
+    entries.flat_map(within).collect()
+}
+
+fn near(home: &Home) -> Vec<PathBuf> {
+    files(&home.config().join("data/media"))
+}
+
+#[test]
+fn a_picture_stays_as_it_was_posted_and_is_kept_once() {
+    let home = Home::new("");
+    let server = home.serve();
+    // Larger than a server takes in one piece unless told to.
+    let oak: Vec<u8> = (0..5_000_000_u32).map(|at| (at % 251) as u8).collect();
+    let path = home.file("oak.png", &oak);
+    home.file("same.png", &oak);
+    post(&home, &["oak.png", "same.png"]);
+    assert_eq!(near(&home).len(), 1);
+    home.file("oak.png", "pine");
+    post(&home, &["oak.png"]);
+    std::fs::remove_file(path).unwrap();
+    for picture in ["Q1/1/m1", "Q1/1/m2"] {
+        let page = shown(&home, picture);
+        assert!(page.status == 200 && page.body == oak, "{}", page.head);
+        assert!(
+            page.head.contains("content-type: image/png"),
+            "{}",
+            page.head
+        );
+        assert!(page.head.contains("default-src 'none'"), "{}", page.head);
+    }
+    assert_eq!(shown(&home, "Q2/1/m1").body, b"pine");
+    let part = format!("GET {SHOWN_PATH}/desk/Q1/1/m1/oak.png\nRange: bytes=2-4");
+    let part = http(&home, &part, b"");
+    assert_eq!((part.status, &*part.body), (206, &[2, 3, 4][..]));
+    for none in [
+        "Q1/1/m3",
+        "Q1/2/m1",
+        "Q9/1/m1",
+        "Q1/1/m1/other.png",
+        "Q1/1/m1/..%2Foak.png",
+    ] {
+        assert_eq!(shown(&home, none).status, 404, "{none}");
+    }
+    drop(server);
+    let _server = home.serve();
+    assert_eq!(shown(&home, "Q1/1/m1").body, oak);
+
+    // One that was changed is never shown as what was posted, and posting
+    // that again mends it.
+    let hash = &ask(&home, "Q2").now.posted.media[0].files[0].hash;
+    let copy = near(&home)
+        .into_iter()
+        .find(|copy| copy.ends_with(hash))
+        .unwrap();
+    std::fs::write(&copy, "bark!").unwrap();
+    let page = shown(&home, "Q2/1/m1");
+    let said = String::from_utf8(page.body).unwrap();
+    assert!(
+        page.status == 500 && said.contains("is not what was posted"),
+        "{said}"
+    );
+    home.file("oak.png", "pine");
+    post(&home, &["oak.png"]);
+    assert_eq!(shown(&home, "Q2/1/m1").body, b"pine");
+}
+
+#[test]
+fn a_page_keeps_what_is_beside_it() {
+    let home = Home::new("");
+    let _server = home.serve();
+    let css = "@font-face { src: url('../fonts/My%20Oak.woff2') } p { background: url(oak.png) }";
+    home.file("page/css/look.css", css);
+    home.file("page/css/oak.png", "oak");
+    home.file("page/fonts/My Oak.woff2", "letters");
+    home.file("page/.secret", "no");
+    home.file(
+        "page/a/index.html",
+        "<link rel=stylesheet href=../css/look.css>",
+    );
+    let page = home.file("page/index.html", "<link rel=stylesheet href=css/look.css>");
+    post(&home, &["page/index.html"]);
+    std::fs::remove_file(page).unwrap();
+    let names = |id: &str| -> Vec<String> {
+        let files = ask(&home, id).now.posted.media[0].files.clone();
+        files.into_iter().map(|file| file.name).collect()
+    };
+    assert_eq!(
+        names("Q1"),
+        [
+            "index.html",
+            "a/index.html",
+            "css/look.css",
+            "css/oak.png",
+            "fonts/My Oak.woff2"
+        ]
+    );
+    let page = shown(&home, "Q1/1/m1");
+    assert_eq!(page.body, b"<link rel=stylesheet href=css/look.css>");
+    assert!(
+        page.head
+            .contains("sandbox allow-scripts; default-src 'self'"),
+        "{}",
+        page.head
+    );
+    // The address it was led to ends in its name, so this is beside it.
+    let look = shown(&home, "Q1/1/m1/css/look.css").body;
+    assert_eq!(
+        String::from_utf8(look).unwrap(),
+        "@font-face { src: url(data:font/woff2;base64,bGV0dGVycw==) } \
+         p { background: url(oak.png) }"
+    );
+    let font = shown(&home, "Q1/1/m1/fonts/My%20Oak.woff2");
+    assert_eq!(font.body, b"letters");
+
+    // A root takes in what is above the page.
+    let root = home.dir.path().join("page").display().to_string();
+    let file = json!({"bead": "oil-1", "title": "T",
+                      "media": [{"path": "page/a/index.html", "root": root}]});
+    home.file("ask.json", file.to_string());
+    home.desk(&["ask", "--file", "ask.json"]);
+    assert_eq!(names("Q2")[0], "a/index.html");
+    assert_eq!(shown(&home, "Q2/1/m1/css/oak.png").body, b"oak");
+
+    for at in 0..2_000 {
+        home.file(&format!("many/{at}.txt"), "x");
+    }
+    home.file("many/index.html", "x");
+    let (_, said, code) = home.run(&[ASK, &["many/index.html"]].concat());
+    assert!(code == 1 && said.contains("name one as \"root\""), "{said}");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("../ask.json", home.dir.path().join("page/out.json")).unwrap();
+        let (_, said, code) = home.run(&[ASK, &["page/a/../index.html"]].concat());
+        assert_eq!(code, 1, "{said}");
+        home.file("page/index.html", "x");
+        let (_, said, code) = home.run(&[ASK, &["page/index.html"]].concat());
+        assert!(
+            code == 1 && said.contains("leads out of the page's folder"),
+            "{said}"
+        );
+    }
+    assert_eq!(home.desk(&["list"]).lines().count(), 2);
+}
+
+#[test]
+fn nothing_is_posted_until_every_file_has_come_whole() {
+    let home = Home::new("");
+    let _server = home.serve();
+    let (_, said, code) = home.run(&[ASK, &["none.png"]].concat());
+    assert!(code == 1 && said.contains("cannot read"), "{said}");
+    // The SHA-256 of "oak".
+    let oak = home.file("oak.png", "oak");
+    let oak = ahjo_desk_server::hash(&mut std::fs::File::open(oak).unwrap(), &mut std::io::sink());
+    let oak = oak.unwrap();
+    let put = |hash: &str, length: usize, body: &[u8]| {
+        let request = format!("PUT {MEDIA_PATH}/{hash}\nContent-Length: {length}");
+        http(&home, &request, body).status
+    };
+    let asked = json!({"ask": {"bead": "oil-1", "title": "T", "media": [
+        {"path": "/oak.png", "files": [{"name": "oak.png", "hash": oak, "size": 3}]}]}});
+    let asked: AskCreate = serde_json::from_value(asked).unwrap();
+    assert_ne!(put(&oak, 3, b"elm"), 201);
+    assert_ne!(put("../../oak", 3, b"oak"), 201);
+    assert_ne!(put(&"0".repeat(63), 3, b"oak"), 201);
+    assert_eq!(home.call(&asked).unwrap_err().code, "no_copy");
+    assert!(near(&home).is_empty(), "{:?}", near(&home));
+    assert_eq!(home.desk(&["list"]), "\n");
+    assert_eq!(put(&oak, 3, b"oak"), 201);
+    home.call(&asked).unwrap();
+    assert_eq!(shown(&home, "Q1/1/m1").body, b"oak");
+    // Another site's page sends the desk nothing.
+    let request = format!("PUT {MEDIA_PATH}/{oak}\nOrigin: https://example.com\nContent-Length: 3");
+    assert_eq!(http(&home, &request, b"oak").status, 403);
+    let bare = json!({"ask": {"bead": "oil-1", "title": "T", "media": [{"path": "/oak.png"}]}});
+    let bare: AskCreate = serde_json::from_value(bare).unwrap();
+    assert!(home.call(&bare).unwrap_err().message.contains("desk ask"));
+}
+
+#[test]
+fn another_machine_sends_what_its_ask_shows() {
+    let home = Home::new("");
+    let _server = home.serve();
+    let device = home.device();
+    device.file("oak.png", "oak");
+    post(&device, &["oak.png"]);
+    drop(device);
+    assert_eq!(shown(&home, "Q1/1/m1").body, b"oak");
+}
+
+#[test]
+fn copies_wait_for_the_folder_the_user_keeps_them_in() {
+    let home = Home::new("[desk]\nmedia = \"drive\"\n");
+    let drive = home.config().join("drive");
+    let start = || -> Serving { home.serve() };
+    let until = |what: &str, is_so: &dyn Fn() -> bool| {
+        let started = Instant::now();
+        while !is_so() {
+            assert!(
+                started.elapsed() < PATIENCE,
+                "never {what}: {:?}",
+                near(&home)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let status = || String::from_utf8(http(&home, "GET /api/health", b"").body).unwrap();
+    let server = start();
+    home.file("oak.png", "oak");
+    post(&home, &["oak.png"]);
+    assert_eq!(shown(&home, "Q1/1/m1").body, b"oak");
+    until("said", &|| {
+        status().contains("1 copies of what was shown wait")
+    });
+    std::fs::create_dir(&drive).unwrap();
+    until("moved", &|| near(&home).is_empty());
+    assert_eq!(shown(&home, "Q1/1/m1").body, b"oak");
+    until("done", &|| !status().contains("copies of what was shown"));
+    drop(server);
+
+    // The drive is gone, with an empty folder where it was.
+    let away = home.config().join("away");
+    std::fs::rename(&drive, &away).unwrap();
+    std::fs::create_dir(&drive).unwrap();
+    let _server = start();
+    let page = shown(&home, "Q1/1/m1");
+    assert_eq!(page.status, 503, "{}", String::from_utf8_lossy(&page.body));
+    home.file("elm.png", "elm");
+    post(&home, &["elm.png"]);
+    assert!(home.desk(&["show", "Q1"]).contains("oak.png"));
+    assert_eq!(shown(&home, "Q2/1/m1").body, b"elm");
+    until("said", &|| {
+        status().contains("does not hold this desk's media")
+    });
+    assert!(files(&drive).is_empty());
+    std::fs::remove_dir(&drive).unwrap();
+    std::fs::rename(&away, &drive).unwrap();
+    until("moved", &|| near(&home).is_empty());
+    assert_eq!(shown(&home, "Q1/1/m1").body, b"oak");
+    assert_eq!(shown(&home, "Q2/1/m1").body, b"elm");
+}
+
+#[test]
+fn a_small_picture_is_made_of_a_large_one() {
+    let home = Home::new("");
+    let _server = home.serve();
+    let large = image::RgbaImage::from_pixel(2400, 1000, image::Rgba([200, 40, 40, 255]));
+    large.save(home.dir.path().join("large.png")).unwrap();
+    home.file("broken.png", "oak");
+    post(&home, &["large.png", "broken.png"]);
+    let small = |of: &str| {
+        http(
+            &home,
+            &format!("GET {SHOWN_PATH}/desk/{of}?small=true"),
+            b"",
+        )
+    };
+    let page = small("Q1/1/m1");
+    assert!(
+        page.head.contains("content-type: image/jpeg"),
+        "{}",
+        page.head
+    );
+    let picture = image::load_from_memory(&page.body).unwrap();
+    assert_eq!((picture.width(), picture.height()), (1200, 500));
+    // What is no picture after all is shown as it is.
+    assert_eq!(small("Q1/1/m2").status, 302);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_clip_is_made_to_play_and_kept_as_posted_too() {
+    let home = Home::new("");
+    let _server = home.serve();
+    home.file("walk.webm", "vp9");
+    home.file("plays.mp4", "h264");
+    let names = |id: &str| -> Vec<String> {
+        let files = ask(&home, id).now.posted.media[0].files.clone();
+        files.into_iter().map(|file| file.name).collect()
+    };
+    let probe = "for last; do :; done\ncase \"$last\" in *plays.mp4) echo h264,yuv420p;; *) echo vp9,yuv420p;; esac";
+    home.program("ffprobe", probe);
+    home.program("ffmpeg", "for last; do :; done\nprintf made > \"$last\"");
+    let (_, said, code) = home.run_alone(&[ASK, &["walk.webm"]].concat());
+    assert_eq!((said.as_str(), code), ("", 0));
+    assert_eq!(names("Q1"), ["walk.h264.mp4", "walk.webm"]);
+    let page = shown(&home, "Q1/1/m1");
+    assert!(
+        page.head.contains("content-type: video/mp4"),
+        "{}",
+        page.head
+    );
+    assert_eq!(page.body, b"made");
+    assert_eq!(shown(&home, "Q1/1/m1/walk.webm").body, b"vp9");
+    home.run_alone(&[ASK, &["plays.mp4"]].concat());
+    assert_eq!(names("Q2"), ["plays.mp4"]);
+
+    home.program("ffmpeg", "echo 'no such stream' >&2\nexit 1");
+    let (_, said, code) = home.run_alone(&[ASK, &["walk.webm"]].concat());
+    assert!(
+        code == 1 && said.contains("could not be made to play: no such stream"),
+        "{said}"
+    );
+    std::fs::remove_dir_all(home.dir.path().join("bin")).unwrap();
+    let (out, _, code) = home.run_alone(&[ASK, &["walk.webm"]].concat());
+    assert!(code == 0 && out.contains("ffprobe is not on PATH"), "{out}");
+    assert_eq!(names("Q3"), ["walk.webm"]);
+}

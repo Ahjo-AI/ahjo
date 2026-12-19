@@ -232,7 +232,11 @@ fn document(round: &Round, lines: &mut Vec<String>) {
 fn media(round: &Round, marked: &[(&Mark, String)], lines: &mut Vec<String>) {
     let has_paths = round.status == Status::Open || marked.is_empty();
     for Media {
-        id, path, caption, ..
+        id,
+        path,
+        caption,
+        unconverted,
+        ..
     } in round.posted.all_media()
     {
         let caption = (caption.as_deref())
@@ -244,7 +248,13 @@ fn media(round: &Round, marked: &[(&Mark, String)], lines: &mut Vec<String>) {
             false if is_marked && caption.is_none() => continue,
             false => file_name(path),
         };
-        lines.push(format!("{id}: {shown}{}", caption.unwrap_or_default()));
+        let as_posted = (unconverted.as_ref())
+            .map(|why| format!(" (kept as posted, and may not play everywhere: {why})"));
+        lines.push(format!(
+            "{id}: {shown}{}{}",
+            caption.unwrap_or_default(),
+            as_posted.unwrap_or_default()
+        ));
     }
     let questions = &round.posted.questions;
     let rest = marked

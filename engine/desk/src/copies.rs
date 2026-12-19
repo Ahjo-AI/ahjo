@@ -1,0 +1,496 @@
+//! The desk's own copies of what was shown: each file once, named by what
+//! is in it (its SHA-256), so an old ask shows what the user saw whatever
+//! became of the file it was posted from.
+//!
+//! A copy is written and synced in the data folder first. When the user
+//! keeps copies elsewhere (another drive), it is moved there afterwards, and
+//! waits in the data folder while that is away: posting never needs it.
+//! Where a copy is says what is left to do, so nothing else is recorded.
+
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::SystemTime;
+
+use ahjo_core::Error;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tempfile::NamedTempFile;
+
+/// The folder in the data folder, and the file beside it that says which
+/// folder elsewhere is this desk's.
+const NEAR: &str = "media";
+const ELSEWHERE: &str = "media.json";
+/// The file in the folder elsewhere that says whose it is. A drive that is
+/// not there may leave an empty folder in its place, which lacks this.
+const MARKER: &str = "ahjo-desk-media";
+/// How the name of a copy that has not arrived whole starts.
+const PART: &str = ".part-";
+
+/// Which folder elsewhere is this desk's.
+#[derive(Deserialize, Serialize)]
+struct Elsewhere {
+    id: String,
+    /// Copies may be in it.
+    used: bool,
+}
+
+/// A file as it was when its content was last read.
+type State = (PathBuf, u64, Option<SystemTime>, (u64, i64, i64));
+
+pub struct Copies {
+    near: PathBuf,
+    record: PathBuf,
+    far: Option<PathBuf>,
+    /// The copies read and found to be what they are named for.
+    sound: Mutex<HashMap<String, State>>,
+    /// One move at a time.
+    moving: Mutex<()>,
+}
+
+/// What [`Copies::move_waiting`] left.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Waiting {
+    pub copies: usize,
+    /// Why they wait.
+    pub why: String,
+}
+
+impl Copies {
+    /// The copies in the data folder `data`, and in `far` if the user keeps
+    /// them there: a folder that must be there, as the desk never makes it.
+    pub fn open(data: &Path, far: Option<PathBuf>) -> Result<Copies, Error> {
+        let near = data.join(NEAR);
+        fs::create_dir_all(&near).map_err(failed)?;
+        // What a stopped server was still receiving.
+        for entry in fs::read_dir(&near).map_err(failed)? {
+            let entry = entry.map_err(failed)?;
+            if entry.file_name().to_string_lossy().starts_with(PART) {
+                fs::remove_file(entry.path()).map_err(failed)?;
+            }
+        }
+        Ok(Copies {
+            near,
+            record: data.join(ELSEWHERE),
+            far,
+            sound: Mutex::default(),
+            moving: Mutex::default(),
+        })
+    }
+
+    /// Which of these are not held, or no longer what they were: to be sent.
+    pub fn missing(&self, hashes: &[String]) -> Vec<String> {
+        let is_missing = |hash: &&String| self.find(hash).is_err();
+        hashes.iter().filter(is_missing).cloned().collect()
+    }
+
+    /// The copy named `hash`, once its content is seen to be that: where it
+    /// is, and open, as it may be moved from there at any time.
+    pub fn find(&self, hash: &str) -> Result<(PathBuf, File), Error> {
+        if !is_hash(hash) {
+            return Err(Error::new("no_copy", format!("{hash} names no copy")));
+        }
+        let mut changed = None;
+        let mut look = |folder: &Path| {
+            let path = place(folder, hash);
+            match self.sound(hash, &path) {
+                Ok(Some(file)) => Ok(Some((path, file))),
+                Ok(None) => {
+                    changed = Some(path);
+                    Ok(None)
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(failed(error)),
+            }
+        };
+        if let Some(found) = look(&self.near)? {
+            return Ok(found);
+        }
+        // Only now: one that moves is there before it goes from here.
+        let far = self.far();
+        if let Ok(Some(folder)) = &far
+            && let Some(found) = look(folder)?
+        {
+            return Ok(found);
+        }
+        if let Some(path) = changed {
+            return Err(Error::new(
+                "changed_copy",
+                format!("The desk's copy {} is not what was posted", path.display()),
+            ));
+        }
+        Err(match far {
+            Err(why) => Error::new("media_away", why),
+            Ok(_) => Error::new("no_copy", format!("The desk holds no copy {hash}")),
+        })
+    }
+
+    /// Starts a copy of a file whose content should have this hash.
+    pub fn receive(&self, hash: &str) -> Result<Incoming, Error> {
+        if !is_hash(hash) {
+            return Err(Error::new("bad_copy", format!("{hash} is no SHA-256")));
+        }
+        let part = tempfile::Builder::new()
+            .prefix(PART)
+            .tempfile_in(&self.near);
+        Ok(Incoming {
+            part: part.map_err(failed)?,
+            read: Sha256::new(),
+            hash: hash.to_owned(),
+            place: place(&self.near, hash),
+        })
+    }
+
+    /// Moves every copy in the data folder to the folder elsewhere, if there
+    /// is one, and says what still waits.
+    pub fn move_waiting(&self) -> Result<Waiting, Error> {
+        if self.far.is_none() {
+            return Ok(Waiting::default());
+        }
+        let _one = self.moving.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut waiting = Vec::new();
+        for folder in fs::read_dir(&self.near).map_err(failed)? {
+            let folder = folder.map_err(failed)?.path();
+            if folder.is_dir() {
+                for copy in fs::read_dir(folder).map_err(failed)? {
+                    waiting.push(copy.map_err(failed)?.path());
+                }
+            }
+        }
+        let (mut copies, mut why) = (0, String::new());
+        for copy in waiting {
+            let moved = (self.claim()).and_then(|far| self.move_one(&copy, &far));
+            if let Err(error) = moved {
+                copies += 1;
+                why = error;
+            }
+        }
+        Ok(Waiting { copies, why })
+    }
+
+    fn move_one(&self, copy: &Path, far: &Path) -> Result<(), String> {
+        let said = |error: io::Error| format!("{}: {error}", far.display());
+        let hash = copy.file_name().unwrap_or_default().to_string_lossy();
+        let to = place(far, &hash);
+        if !matches!(self.sound(&hash, &to), Ok(Some(_))) {
+            let folder = to.parent().unwrap_or(far);
+            fs::create_dir_all(folder).map_err(said)?;
+            let part = tempfile::Builder::new().prefix(PART).tempfile_in(folder);
+            let mut part = part.map_err(said)?;
+            let mut from = File::open(copy).map_err(said)?;
+            if read(&mut from, &mut part).map_err(said)? != *hash {
+                // Kept, so that what is left of it can be looked at.
+                return Err(format!("{} is not what was posted", copy.display()));
+            }
+            part.as_file().sync_all().map_err(said)?;
+            part.persist(&to).map_err(|error| said(error.error))?;
+            synced(folder).map_err(said)?;
+        }
+        fs::remove_file(copy).map_err(said)
+    }
+
+    /// The folder elsewhere, if there is one, or why it cannot be used now.
+    fn far(&self) -> Result<Option<PathBuf>, String> {
+        let Some(far) = &self.far else {
+            return Ok(None);
+        };
+        let shown = far.display();
+        let ours = self.ours()?;
+        match fs::read_to_string(far.join(MARKER)) {
+            Ok(id) if ours.as_ref().is_some_and(|ours| ours.id == id) => Ok(Some(far.clone())),
+            Ok(_) => Err(format!("{shown} holds another desk's media")),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                Err(format!("{shown}: {error}"))
+            }
+            Err(_) if !far.is_dir() => Err(format!("{shown} is not there")),
+            Err(_) if ours.is_some_and(|ours| ours.used) => {
+                Err(format!("{shown} does not hold this desk's media"))
+            }
+            // New: there is nothing in it to find.
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// The folder elsewhere, marked as this desk's.
+    fn claim(&self) -> Result<PathBuf, String> {
+        if let Some(far) = self.far()? {
+            return Ok(far);
+        }
+        let far = self.far.clone().ok_or("no folder is named")?;
+        let said = |error: io::Error| format!("{}: {error}", far.display());
+        // Named here first: a marker nobody here knows would lock it out.
+        let mut ours = match self.ours()? {
+            Some(ours) => ours,
+            None => Elsewhere {
+                id: new_id().map_err(said)?,
+                used: false,
+            },
+        };
+        self.keep(&ours)?;
+        written(&far.join(MARKER), ours.id.as_bytes()).map_err(said)?;
+        ours.used = true;
+        self.keep(&ours)?;
+        Ok(far)
+    }
+
+    fn ours(&self) -> Result<Option<Elsewhere>, String> {
+        let said = |error: String| format!("{}: {error}", self.record.display());
+        match fs::read(&self.record) {
+            Ok(text) => {
+                (serde_json::from_slice(&text).map(Some)).map_err(|error| said(error.to_string()))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(said(error.to_string())),
+        }
+    }
+
+    fn keep(&self, ours: &Elsewhere) -> Result<(), String> {
+        let text = serde_json::to_vec(ours).map_err(|error| error.to_string())?;
+        written(&self.record, &text).map_err(|error| format!("{}: {error}", self.record.display()))
+    }
+
+    /// The file at `path`, if it holds what `hash` names. It is read again
+    /// only when it was written to or replaced since it was read before.
+    fn sound(&self, hash: &str, path: &Path) -> io::Result<Option<File>> {
+        let mut file = File::open(path)?;
+        let state = state(path, &file.metadata()?);
+        let known = || self.sound.lock().unwrap_or_else(PoisonError::into_inner);
+        if known().get(hash) == Some(&state) {
+            return Ok(Some(file));
+        }
+        if read(&mut file, &mut io::sink())? != hash {
+            return Ok(None);
+        }
+        file.rewind()?;
+        known().insert(hash.to_owned(), state);
+        Ok(Some(file))
+    }
+}
+
+fn state(path: &Path, about: &fs::Metadata) -> State {
+    // Writing to a file changes this, whatever its times are set to.
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        (about.ino(), about.ctime(), about.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let changed = (0, 0, 0);
+    (path.to_owned(), about.len(), about.modified().ok(), changed)
+}
+
+/// A copy that is arriving. Dropped before its end, nothing is left of it.
+pub struct Incoming {
+    part: NamedTempFile,
+    read: Sha256,
+    hash: String,
+    place: PathBuf,
+}
+
+impl Incoming {
+    pub fn write(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.read.update(bytes);
+        self.part.write_all(bytes).map_err(failed)
+    }
+
+    /// Keeps it, if all of it came.
+    pub fn finish(self) -> Result<(), Error> {
+        let came = hex(&self.read.finalize());
+        if came != self.hash {
+            let why = format!("What came is {came}, not {}: send it again", self.hash);
+            return Err(Error::new("bad_copy", why));
+        }
+        let folder = self.place.parent().unwrap_or(Path::new("."));
+        fs::create_dir_all(folder).map_err(failed)?;
+        self.part.as_file().sync_all().map_err(failed)?;
+        (self.part.persist(&self.place)).map_err(|error| failed(error.error))?;
+        synced(folder)
+            .and_then(|()| synced(folder.parent().unwrap_or(folder)))
+            .map_err(failed)
+    }
+}
+
+/// The SHA-256 of what `from` holds, written to `to` as it is read.
+pub fn read(from: &mut impl Read, to: &mut impl Write) -> io::Result<String> {
+    let mut hash = Sha256::new();
+    let mut piece = vec![0; 256 << 10];
+    loop {
+        match from.read(&mut piece)? {
+            0 => return Ok(hex(&hash.finalize())),
+            count => {
+                hash.update(&piece[..count]);
+                to.write_all(&piece[..count])?;
+            }
+        }
+    }
+}
+
+pub(crate) fn is_hash(text: &str) -> bool {
+    let is_digit = |byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    text.len() == 64 && text.bytes().all(is_digit)
+}
+
+/// In a folder by its first letters: some file systems are slow with many
+/// thousand files in one.
+fn place(folder: &Path, hash: &str) -> PathBuf {
+    folder.join(hash.get(..2).unwrap_or_default()).join(hash)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn new_id() -> io::Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+    Ok(hex(&bytes))
+}
+
+/// Writes a small file whole, or not at all.
+fn written(path: &Path, text: &[u8]) -> io::Result<()> {
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let mut part = NamedTempFile::new_in(folder)?;
+    part.write_all(text)?;
+    part.as_file().sync_all()?;
+    part.persist(path).map_err(|error| error.error)?;
+    synced(folder)
+}
+
+/// A name in a folder outlives a power cut once the folder is synced.
+fn synced(folder: &Path) -> io::Result<()> {
+    match cfg!(unix) {
+        true => File::open(folder)?.sync_all(),
+        // Windows opens no folder as a file.
+        false => Ok(()),
+    }
+}
+
+fn failed(error: io::Error) -> Error {
+    Error::new("store_failed", error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn post(copies: &Copies, text: &str) -> String {
+        let hash = read(&mut text.as_bytes(), &mut io::sink()).unwrap();
+        let mut coming = copies.receive(&hash).unwrap();
+        coming.write(text.as_bytes()).unwrap();
+        coming.finish().unwrap();
+        hash
+    }
+
+    fn held(copies: &Copies, hash: &str) -> String {
+        match copies.find(hash) {
+            Ok((_, file)) => io::read_to_string(file).unwrap(),
+            Err(error) => error.code,
+        }
+    }
+
+    fn files(folder: &Path) -> usize {
+        let count = |entry: io::Result<fs::DirEntry>| {
+            let path = entry.unwrap().path();
+            if path.is_dir() { files(&path) } else { 1 }
+        };
+        fs::read_dir(folder).unwrap().map(count).sum()
+    }
+
+    #[test]
+    fn a_file_is_kept_once_and_only_whole() {
+        let data = tempfile::tempdir().unwrap();
+        let copies = Copies::open(data.path(), None).unwrap();
+        let oak = post(&copies, "oak");
+        assert_eq!((post(&copies, "oak"), files(data.path())), (oak.clone(), 1));
+        assert_eq!(held(&copies, &oak), "oak");
+
+        let elm = read(&mut &b"elm"[..], &mut io::sink()).unwrap();
+        let mut cut = copies.receive(&elm).unwrap();
+        cut.write(b"el").unwrap();
+        assert_eq!(cut.finish().unwrap_err().code, "bad_copy");
+        assert_eq!(copies.missing(&[oak.clone(), elm.clone()]), [elm]);
+        assert!(copies.receive("../../elm").is_err() && copies.find("../elm").is_err());
+        assert_eq!(files(data.path()), 1);
+        // What a killed server leaves of one goes at the next start.
+        fs::write(data.path().join("media/.part-x"), "el").unwrap();
+        let copies = Copies::open(data.path(), None).unwrap();
+        assert_eq!((files(data.path()), held(&copies, &oak)), (1, "oak".into()));
+    }
+
+    #[test]
+    fn a_changed_copy_is_never_given_and_a_new_one_mends_it() {
+        let data = tempfile::tempdir().unwrap();
+        let copies = Copies::open(data.path(), None).unwrap();
+        let oak = post(&copies, "oak");
+        assert_eq!(held(&copies, &oak), "oak");
+        let (path, _) = copies.find(&oak).unwrap();
+        fs::write(&path, "pine").unwrap();
+        assert_eq!(held(&copies, &oak), "changed_copy");
+        assert_eq!(copies.missing(std::slice::from_ref(&oak)).len(), 1);
+        post(&copies, "oak");
+        assert_eq!(held(&copies, &oak), "oak");
+        // Not even one as long, with its time set back.
+        #[cfg(unix)]
+        {
+            let then = fs::metadata(&path).unwrap().modified().unwrap();
+            fs::write(&path, "elm").unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(then).unwrap();
+            assert_eq!(held(&copies, &oak), "changed_copy");
+        }
+    }
+
+    #[test]
+    fn copies_wait_for_the_drive_they_belong_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, drive, away) = (
+            dir.path().join("data"),
+            dir.path().join("drive"),
+            dir.path().join("away"),
+        );
+        let open = || Copies::open(&data, Some(drive.clone())).unwrap();
+        let near = || files(&data.join("media"));
+        let copies = open();
+        let oak = post(&copies, "oak");
+        let waits = copies.move_waiting().unwrap();
+        assert_eq!(waits.copies, 1);
+        assert!(waits.why.ends_with("is not there"), "{}", waits.why);
+        assert_eq!(held(&copies, &oak), "oak");
+
+        fs::create_dir(&drive).unwrap();
+        let (_, reading) = copies.find(&oak).unwrap();
+        assert_eq!(copies.move_waiting().unwrap(), Waiting::default());
+        // Whoever was reading it reads on.
+        assert_eq!(io::read_to_string(reading).unwrap(), "oak");
+        assert_eq!((near(), held(&copies, &oak)), (0, "oak".into()));
+
+        // The drive goes, and an empty folder is left in its place.
+        fs::rename(&drive, &away).unwrap();
+        fs::create_dir(&drive).unwrap();
+        let copies = open();
+        assert_eq!(held(&copies, &oak), "media_away");
+        // The same file posted now is sent and shown again.
+        let elm = post(&copies, "elm");
+        post(&copies, "oak");
+        assert_eq!(copies.move_waiting().unwrap().copies, 2);
+        assert_eq!(
+            (held(&copies, &elm), held(&copies, &oak)),
+            ("elm".into(), "oak".into())
+        );
+        assert_eq!(files(&drive), 0);
+
+        fs::remove_dir(&drive).unwrap();
+        fs::rename(&away, &drive).unwrap();
+        assert_eq!(copies.move_waiting().unwrap(), Waiting::default());
+        // Two copies and the marker.
+        assert_eq!(
+            (near(), files(&drive), held(&copies, &elm)),
+            (0, 3, "elm".into())
+        );
+        let other = Copies::open(&dir.path().join("other"), Some(drive.clone())).unwrap();
+        post(&other, "ash");
+        assert!(other.move_waiting().unwrap().why.contains("another desk's"));
+    }
+}

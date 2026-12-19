@@ -5,12 +5,15 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::fs::File;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use ahjo_core::Error;
-use ahjo_desk_contract::{DrawnPicture, Mark, MarkKind, Media, Round, Stamp};
+use ahjo_desk_contract::{CLIPS, DrawnPicture, Mark, MarkKind, Media, Round, Stamp};
+use ahjo_desk_engine::Copies;
 use ahjo_node_kit::program;
 use image::{Rgba, RgbaImage};
 use resvg::tiny_skia::{Pixmap, Transform};
@@ -48,6 +51,7 @@ const WIDE: f64 = 0.6;
 
 /// Draws the marked pictures of a round into `folder`.
 pub(crate) async fn draw(
+    copies: &Arc<Copies>,
     folder: &Path,
     id: &str,
     round: &Round,
@@ -62,14 +66,23 @@ pub(crate) async fn draw(
         if marks.is_empty() || !seen.insert(&media.id) {
             continue;
         }
-        let file = folder.join(name(id, media, &marks)?);
+        let copy = find(copies, media).await;
+        let file = folder.join(name(id, media, copy.is_some(), &marks)?);
         let turn = DRAWING.lock().await;
         if !file.exists() {
-            let frames = frames(media, &marks).await;
+            let mut shown = frames(media, copy, &marks).await;
+            // ffmpeg is given where a clip is, and it may have been moved to
+            // the user's folder before that was read: once for all.
+            let is_blank = |frame: &Frame| frame.picture.as_ref().is_ok_and(Vec::is_empty);
+            if shown.iter().any(is_blank)
+                && let Some(copy) = find(copies, media).await
+            {
+                shown = frames(media, Some(copy), &marks).await;
+            }
             let file = file.clone();
             let draw = move || {
                 let _turn = turn;
-                keep(&file, &sheet(&marks, frames)?)
+                keep(&file, &sheet(&marks, shown)?)
             };
             blocking(draw).await?;
         }
@@ -81,32 +94,57 @@ pub(crate) async fn draw(
     Ok(drawn)
 }
 
+/// The desk's copy of what `media` shows, if it can be read now.
+async fn find(copies: &Arc<Copies>, media: &Media) -> Option<(PathBuf, File)> {
+    let hash = media.files.first()?.hash.clone();
+    let copies = copies.clone();
+    blocking(move || copies.find(&hash)).await.ok()
+}
+
 fn failed(error: impl std::fmt::Display) -> Error {
     Error::new("not_drawn", error.to_string())
 }
 
 /// A name of its own for everything that changes how it looks.
-fn name(id: &str, media: &Media, marks: &[Mark]) -> Result<String, Error> {
-    let changed = std::fs::metadata(&media.path).and_then(|about| about.modified());
-    let of = serde_json::to_vec(&(DRAWN, media, marks)).map_err(failed)?;
-    let mut hash = Sha256::new();
-    hash.update(of);
-    hash.update(format!("{:?}", changed.ok()));
-    let hash: String = (hash.finalize().iter().take(8))
+fn name(id: &str, media: &Media, is_there: bool, marks: &[Mark]) -> Result<String, Error> {
+    let of = serde_json::to_vec(&(DRAWN, media, is_there, marks)).map_err(failed)?;
+    let hash: String = (Sha256::digest(of).iter().take(8))
         .map(|byte| format!("{byte:02x}"))
         .collect();
     Ok(format!("{id}-{}-{hash}.png", media.id))
 }
 
-/// Writes `picture` whole, or not at all.
 fn keep(file: &Path, picture: &Pixmap) -> Result<(), Error> {
+    let png = picture.encode_png().map_err(failed)?;
+    written(file, |part| part.write_all(&png).map_err(failed))
+}
+
+/// Writes a file whole, or not at all.
+fn written(file: &Path, write: impl FnOnce(&mut File) -> Result<(), Error>) -> Result<(), Error> {
     let folder = file.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(folder).map_err(failed)?;
     let mut part = tempfile::NamedTempFile::new_in(folder).map_err(failed)?;
-    let png = picture.encode_png().map_err(failed)?;
-    std::io::Write::write_all(&mut part, &png).map_err(failed)?;
+    write(part.as_file_mut())?;
     part.persist(file).map_err(failed)?;
     Ok(())
+}
+
+/// Makes `file`, a JPEG of the picture in `from` no more than `wide` across.
+pub(crate) fn small(from: File, wide: u32, file: &Path) -> Result<(), Error> {
+    let _turn = DRAWING.blocking_lock();
+    let picture = decoded(std::io::BufReader::new(from)).ok_or_else(|| failed("no picture"))?;
+    let picture = match picture.width() > wide {
+        true => picture.thumbnail(wide, wide * 4),
+        false => picture,
+    };
+    // A JPEG has no see-through parts: they are the page's ground.
+    let mut ground = RgbaImage::from_pixel(picture.width(), picture.height(), PANEL);
+    image::imageops::overlay(&mut ground, &picture.to_rgba8(), 0, 0);
+    let ground = image::DynamicImage::ImageRgba8(ground).to_rgb8();
+    written(file, |part| {
+        let coder = image::codecs::jpeg::JpegEncoder::new_with_quality(part, 85);
+        ground.write_with_encoder(coder).map_err(failed)
+    })
 }
 
 /// One thing to draw marks on.
@@ -114,21 +152,24 @@ struct Frame {
     title: String,
     /// When in the clip it is.
     at: Option<f64>,
-    /// The picture's file, or the frame itself.
-    picture: Result<Vec<u8>, PathBuf>,
+    /// The frame itself, or the picture's file if there is one.
+    picture: Result<Vec<u8>, Option<File>>,
 }
 
 /// The picture, or the frames of a clip that have marks on them.
-async fn frames(media: &Media, marks: &[Mark]) -> Vec<Frame> {
-    let file = PathBuf::from(&media.path);
+/// `copy` is the desk's own, if it can be read now.
+async fn frames(media: &Media, copy: Option<(PathBuf, File)>, marks: &[Mark]) -> Vec<Frame> {
+    let file = Path::new(&media.path);
+    let (copy, open) = copy.unzip();
+    let copy = copy.unwrap_or_default();
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     let end = file.extension().map(|end| end.to_ascii_lowercase());
-    let is_clip = end.is_some_and(|end| ["mp4", "webm", "mov"].iter().any(|clip| end == *clip));
+    let is_clip = end.is_some_and(|end| CLIPS.iter().any(|clip| end == *clip));
     if !is_clip {
         return vec![Frame {
             title: name.into_owned(),
             at: None,
-            picture: Err(file),
+            picture: Err(open),
         }];
     }
     let mut times: Vec<f64> = marks.iter().map(moment).collect();
@@ -145,7 +186,7 @@ async fn frames(media: &Media, marks: &[Mark]) -> Vec<Frame> {
         frames.push(Frame {
             title,
             at: Some(at),
-            picture: Ok(frame(&file, at).await.unwrap_or_default()),
+            picture: Ok(frame(&copy, at).await.unwrap_or_default()),
         });
     }
     frames
@@ -205,11 +246,9 @@ fn decoded(from: impl std::io::BufRead + std::io::Seek) -> Option<image::Dynamic
 }
 
 fn panel(marks: &[Mark], frame: Frame) -> Result<Pixmap, Error> {
-    let picture = match &frame.picture {
+    let picture = match frame.picture {
         Ok(frame) => decoded(std::io::Cursor::new(frame)),
-        Err(file) => {
-            (std::fs::File::open(file).ok()).and_then(|file| decoded(std::io::BufReader::new(file)))
-        }
+        Err(file) => file.and_then(|file| decoded(std::io::BufReader::new(file))),
     };
     let is_there = picture.is_some();
     let picture = match picture {

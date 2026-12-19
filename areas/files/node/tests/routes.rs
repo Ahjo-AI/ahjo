@@ -639,8 +639,11 @@ async fn a_range_past_64_mib_is_served_from_where_it_starts() {
     assert_eq!(headers["content-length"], "9");
     assert_eq!(headers["content-type"], "video/mp4");
 
-    let (status, _, headers) = ranged(&app, &uri, &format!("bytes={length}-")).await;
+    let (status, body, headers) = ranged(&app, &uri, &format!("bytes={length}-")).await;
     assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+    let refused: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let code = ahjo_files_contract::RANGE_NOT_SATISFIABLE;
+    assert_eq!(refused["error"]["code"], code);
     assert_eq!(
         headers["content-range"],
         format!("bytes */{length}").as_str()

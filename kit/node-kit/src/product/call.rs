@@ -19,10 +19,13 @@ use std::time::{Duration, Instant};
 
 use ahjo_core::versions::compare;
 use ahjo_core::{Error, TypedCommand};
+use axum::body::Body;
 use axum::http::Method;
+use futures_util::StreamExt;
 use serde::Deserialize;
 
 use super::{Instance, Place};
+use crate::bytes;
 use crate::client::Connection;
 use crate::mcp;
 use crate::{NodeClient, NodeError, Unreachable};
@@ -33,6 +36,9 @@ const WAIT: Duration = Duration::from_secs(5);
 
 /// How long of that the server may take to say which release it is.
 const GREETING: Duration = Duration::from_secs(4);
+
+/// How long a file being sent may stand still ([`Instance::send`]).
+const SILENCE: Duration = Duration::from_secs(60);
 
 /// How long a tool may take over stdio ([`Instance::mcp`]), where no contract
 /// says how long its command does.
@@ -87,6 +93,41 @@ impl Instance {
             }
         };
         serde_json::from_value(answer).map_err(|error| internal("answer does not read", error))
+    }
+
+    /// Sends what is in `file` to the route `path` of its server. However
+    /// long that takes, it goes on while bytes move, and is given up once
+    /// none has for [`SILENCE`].
+    pub async fn send(&self, path: &str, file: std::fs::File) -> Result<(), Error> {
+        let who = self.who();
+        let broken = |error: String| Error::new("not_sent", format!("{who} {error}"));
+        let length = file.metadata().map_err(|error| broken(error.to_string()))?;
+        let length = length.len();
+        let (client, at) = self.client()?;
+        let (mut connection, _) = self.greet(&client, &at).await?;
+        let (moved, mut moves) = tokio::sync::watch::channel(());
+        let pieces = bytes::stream(file, 0, length).inspect(move |_| {
+            moved.send_replace(());
+        });
+        let request = client.sending(path, Body::from_stream(pieces), length);
+        let request = request.map_err(|error| broken(format!("{error:#}")))?;
+        let sent = connection.send_raw(request);
+        tokio::pin!(sent);
+        let silent = || broken(format!("took nothing for {} s", SILENCE.as_secs()));
+        let mut is_sending = true;
+        let answer = loop {
+            tokio::select! {
+                answer = &mut sent => break answer,
+                next = moves.changed(), if is_sending => is_sending = next.is_ok(),
+                () = tokio::time::sleep(SILENCE) => return Err(silent()),
+            }
+        };
+        answer
+            .map(drop)
+            .map_err(|error| match error.downcast::<NodeError>() {
+                Ok(refused) => Error::new(refused.code, refused.message),
+                Err(error) => broken(format!("broke off ({error:#})")),
+            })
     }
 
     /// Whether this instance's server answers, and is of a release this

@@ -8,9 +8,11 @@
 //! ask's status is worked out from its records. The database itself refuses
 //! the rest (`schema.sql`).
 
+mod copies;
 mod draft;
 mod feedback;
 mod store;
 
+pub use copies::{Copies, Incoming, Waiting, read as hash};
 pub use feedback::{DraftAnswer, DraftComment, Seen};
 pub use store::{Desk, End, Jobs, Store};

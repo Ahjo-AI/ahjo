@@ -319,6 +319,7 @@ fn media(fields: &Fields) -> Result<Vec<DraftMedia>, Failed> {
             },
             root: path(item, "root", "Media root")?,
             caption: text(item, "caption", "Media caption", 2000)?,
+            ..DraftMedia::default()
         }),
         _ => Err(Failed::said("Media must be a path or object")),
     };

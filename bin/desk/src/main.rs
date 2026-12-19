@@ -4,6 +4,7 @@
 
 mod check;
 mod draft;
+mod media;
 mod session;
 
 use std::path::Path;
@@ -328,9 +329,11 @@ async fn ask(args: Args) -> Result<(), Failed> {
     let server = Server::of(&args).await?;
     request.desk = server.desk.clone();
     let posting = async {
+        let files = media::Files::of(&mut request.ask).await?;
         if !args.has("--no-review") {
             checked(&server, &request).await?;
         }
+        files.send(&server).await?;
         Ok::<_, Failed>(server.call(&request).await?)
     };
     // An agent that checks the ask is in a group of its own: it is not told
@@ -351,6 +354,14 @@ async fn ask(args: Args) -> Result<(), Failed> {
             "\nTied to tmux session {session} ({how}): the Desk app tells it when {} answers.",
             server.user
         ));
+    }
+    for media in posted.ask.now.posted.all_media() {
+        if let Some(why) = &media.unconverted {
+            words.push_str(&format!(
+                "\n{} is kept as posted, and may not play everywhere: {why}",
+                media.id
+            ));
+        }
     }
     print(&args, &posted.ask, words)
 }

@@ -12,11 +12,11 @@ workspace = true
 [dependencies]
 ahjo-core = { path = "../../kit/core" }
 ahjo-desk-model = { path = "../desk-model" }
+getrandom = { version = "0.3", features = ["std"] }
 jiff = "0.2"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["sync"] }
-
-[dev-dependencies]
+sha2 = "0.10"
 tempfile = "3"
+tokio = { version = "1", features = ["sync"] }

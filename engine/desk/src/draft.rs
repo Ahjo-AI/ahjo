@@ -5,10 +5,11 @@ use std::path::Path;
 
 use ahjo_core::Error;
 use ahjo_desk_model::{
-    Ask, Choice, Compare, Doc, Draft, DraftChoice, DraftDoc, DraftMedia, DraftQuestion, DraftReply,
-    Ending, KINDS, Media, Notice, Posted, Question, Reply, Round, Status, Tmux,
+    Ask, Choice, Compare, Copied, Doc, Draft, DraftChoice, DraftDoc, DraftMedia, DraftQuestion,
+    DraftReply, Ending, KINDS, Media, Notice, Posted, Question, Reply, Round, Status, Tmux,
 };
 
+use crate::copies::is_hash;
 use crate::store::Desk;
 
 /// The most characters a long text, and a document, hold.
@@ -299,6 +300,8 @@ impl Numbers {
                     .map(|root| path(Some(root), "Media root"))
                     .transpose()?,
                 caption: Some(caption.trim().to_owned()).filter(|caption| !caption.is_empty()),
+                files: files(draft.files)?,
+                unconverted: draft.unconverted,
             })
         };
         drafts.into_iter().map(one).collect()
@@ -407,6 +410,26 @@ fn replies(drafts: Vec<DraftReply>, before: &Round, posted: &Posted) -> Result<V
         });
     }
     Ok(replies)
+}
+
+/// A picture's files, as they are asked for by name once it is posted.
+fn files(files: Vec<Copied>) -> Result<Vec<Copied>, Error> {
+    if files.is_empty() {
+        return Err(bad(
+            "A picture comes with what is in it: post it with desk ask",
+        ));
+    }
+    for file in &files {
+        let is_name =
+            |part: &str| !matches!(part, "" | "." | "..") && !part.contains(char::is_control);
+        if !file.name.split('/').all(is_name) || file.name.contains('\\') || !is_hash(&file.hash) {
+            return Err(bad(format!("{:?} is no file of a picture", file.name)));
+        }
+    }
+    if is_repeated(files.iter().map(|file| file.name.as_str())) {
+        return Err(bad("A picture has two files of one name"));
+    }
+    Ok(files)
 }
 
 fn path(value: Option<&str>, field: &str) -> Result<String, Error> {

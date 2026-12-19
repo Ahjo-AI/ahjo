@@ -15,8 +15,8 @@ mod text;
 
 pub use answer::{Answer, GrillAnswer, Verdict};
 pub use ask::{
-    Ask, AskLine, CheckLine, Choice, Comment, Compare, Doc, Dropped, Ending, JobCheck, KINDS,
-    Links, Media, Notice, Posted, Question, Reply, Round, Status, Tmux,
+    Ask, AskLine, CheckLine, Choice, Comment, Compare, Copied, Doc, Dropped, Ending, JobCheck,
+    KINDS, Links, Media, Notice, Posted, Question, Reply, Round, Status, Tmux,
 };
 pub use draft::{Draft, DraftChoice, DraftDoc, DraftMedia, DraftQuestion, DraftReply};
 pub use found::AskFound;

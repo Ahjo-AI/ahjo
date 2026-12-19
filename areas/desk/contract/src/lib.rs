@@ -114,6 +114,30 @@ pub struct DrawnPicture {
     pub path: String,
 }
 
+/// The route a file of an ask is sent to (PUT), under its SHA-256, before the ask is posted.
+pub const MEDIA_PATH: &str = "/api/desk/media";
+
+/// The route that shows what an ask showed, from the desk's own copies: `/<desk>/<ask>/<round>/<media>`
+/// leads to its first file, with `?small=true` to a small picture of it, and `/<name>` after that is the
+/// file of that name.
+pub const SHOWN_PATH: &str = "/api/desk/shown";
+
+/// How the names of clips end; any other file is a page or a picture.
+pub const CLIPS: [&str; 7] = ["mp4", "m4v", "webm", "mov", "ogv", "mkv", "avi"];
+
+/// Say which files the desk has no copy of, so that they are sent before an ask that shows them.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaCheck {
+    /// The SHA-256 of each, in small hexadecimal digits.
+    pub hashes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MediaMissing {
+    pub missing: Vec<String>,
+}
+
 /// Say a hands job is done, which starts its project's check of it. Answers at once, with the check running. A job that passes is answered; one that fails stays open with the reasons. Wait for either with ask_wait's `checked`.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -394,6 +418,7 @@ ahjo_core::typed_commands! {
     AskDraw => "ask_draw", AskDrawn, timeout Duration::from_secs(120);
     AskMark => "ask_mark", Ask;
     AskShow => "ask_show", Ask;
+    MediaCheck => "media_check", MediaMissing, timeout Duration::from_secs(120);
     AskWait => "ask_wait", Ask, timeout LONGEST_WAIT.saturating_add(Duration::from_secs(10));
     AskList => "ask_list", AsksListed;
     AskSearch => "ask_search", AsksFound;

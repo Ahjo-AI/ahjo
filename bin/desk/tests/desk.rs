@@ -285,6 +285,8 @@ fn a_killed_server_keeps_every_write_it_answered() {
 fn a_bad_ask_is_refused_as_the_desk_before_refused_it() {
     let home = Home::new("");
     let _server = home.serve();
+    home.file("p/x.png", "x");
+    home.file("p/y.png", "y");
     home.desk(ASK);
     let long = "x".repeat(2001);
     let flags: &[(&[&str], &str)] = &[
@@ -388,11 +390,11 @@ fn a_bad_ask_is_refused_as_the_desk_before_refused_it() {
             "Replies answer the marks of the round before: post them with --round",
         ),
         (
-            r#"{"bead": "lamps-1", "title": "T", "media": "/x.png"}"#,
+            r#"{"bead": "lamps-1", "title": "T", "media": "p/x.png"}"#,
             "Media must be a list",
         ),
         (
-            r#"{"bead": "lamps-1", "title": "T", "media": [{"path": "/x.png", "id": "m2"}, "/y.png"]}"#,
+            r#"{"bead": "lamps-1", "title": "T", "media": [{"path": "p/x.png", "id": "m2"}, "p/y.png"]}"#,
             "Media IDs must be unique within an ask",
         ),
         (
@@ -464,7 +466,11 @@ fn marks(home: &Home, id: &str, round: i64, marks: serde_json::Value) -> Result<
 fn pictures_are_marked_and_the_next_round_answers_the_marks() {
     let home = Home::new("[desk]\nuser = \"Robin\"\n");
     let _server = home.serve();
-    home.desk(&[
+    for name in ["room", "wide", "tall", "new", "x", "y"] {
+        home.file(&format!("p/{name}.png"), name);
+    }
+    home.file("p/tall.mp4", "clip");
+    let (_, said, code) = home.run_alone(&[
         "ask",
         "--bead",
         "lamps-1",
@@ -473,25 +479,31 @@ fn pictures_are_marked_and_the_next_round_answers_the_marks() {
         "--compare",
         "fade",
         "--media",
-        "/p/room.png",
+        "p/room.png",
         "--option",
         "Wide — calm",
         "--media",
-        "/p/wide.png",
+        "p/wide.png",
         "--caption",
         "At dusk",
         "--option",
         "Tall",
         "--media",
-        "/p/tall.png",
-        "/p/tall.mp4",
+        "p/tall.png",
+        "p/tall.mp4",
     ]);
+    assert_eq!((said.as_str(), code), ("", 0));
+    let at = home.dir.path().join("p");
+    let at = at.display();
     assert_eq!(
         home.desk(&["show", "Q1"]),
-        "Q1 round 1 look lamps-1 open: Which shade?\n\
+        format!(
+            "Q1 round 1 look lamps-1 open: Which shade?\n\
          Option Wide: calm\nOption Tall: \n\
-         m1: /p/room.png\nm2: /p/wide.png — \"At dusk\"\nm3: /p/tall.png\nm4: /p/tall.mp4\n\
+         m1: {at}/room.png\nm2: {at}/wide.png — \"At dusk\"\nm3: {at}/tall.png\n\
+         m4: {at}/tall.mp4 (kept as posted, and may not play everywhere: ffprobe is not on PATH)\n\
          Compared by fade\n"
+        )
     );
     let marked = marks(
         &home,
@@ -561,8 +573,8 @@ fn pictures_are_marked_and_the_next_round_answers_the_marks() {
         "--title",
         "Warmer",
         "--media",
-        "/p/new.png",
-        "/p/wide.png",
+        "p/new.png",
+        "p/wide.png",
         "--reply",
         "p1",
         "Amber now",
@@ -603,7 +615,7 @@ fn pictures_are_marked_and_the_next_round_answers_the_marks() {
     )
     .unwrap();
     home.desk(&[
-        "ask", "--round", "Q1", "--title", "Warmest", "--media", "/p/x.png", "/p/y.png", "--reply",
+        "ask", "--round", "Q1", "--title", "Warmest", "--media", "p/x.png", "p/y.png", "--reply",
         "p1", "Redrawn",
     ]);
     let shown = home.desk(&["show", "Q1"]);
@@ -617,9 +629,10 @@ fn pictures_are_marked_and_the_next_round_answers_the_marks() {
 fn a_mark_on_nothing_is_refused_and_leaves_the_marks_there() {
     let home = Home::new("");
     let _server = home.serve();
+    home.file("p/a.png", "a");
     std::fs::write(home.dir.path().join("plan.md"), "# Plan\rÄ lamp 🙂 end\r\n").unwrap();
     home.desk(&[
-        "ask", "--bead", "lamps-1", "--title", "Read", "--media", "/p/a.png", "--text", "plan.md",
+        "ask", "--bead", "lamps-1", "--title", "Read", "--media", "p/a.png", "--text", "plan.md",
     ]);
     let kept = marks(
         &home,
@@ -723,13 +736,16 @@ fn a_mark_on_nothing_is_refused_and_leaves_the_marks_there() {
 fn a_grilling_round_is_answered_question_by_question() {
     let home = Home::new("");
     let _server = home.serve();
+    for name in ["cloth", "foot", "a"] {
+        home.file(&format!("p/{name}.png"), name);
+    }
     let file = |text: &serde_json::Value| {
         std::fs::write(home.dir.path().join("ask.json"), text.to_string()).unwrap();
     };
     file(&json!({"bead": "lamps-1", "title": "Shades", "questions": [
-        {"title": "Cloth", "recommend": "Linen", "media": ["/p/cloth.png"],
+        {"title": "Cloth", "recommend": "Linen", "media": ["p/cloth.png"],
          "options": [{"name": "Linen", "why": "soft"}, {"name": "B: Silk"}]},
-        {"title": "Height"}, {"title": "Cord"}, {"title": "Foot", "media": ["/p/foot.png"]},
+        {"title": "Height"}, {"title": "Cord"}, {"title": "Foot", "media": ["p/foot.png"]},
     ]}));
     home.desk(&["ask", "--file", "ask.json"]);
     let answer = |verdict: Verdict, answers: serde_json::Value| {
@@ -803,7 +819,7 @@ fn a_grilling_round_is_answered_question_by_question() {
 
     // What was only marked is read in the round after too.
     file(
-        &json!({"title": "Shades 3", "questions": [{"title": "Cloth", "media": ["/p/a.png"]}, {"title": "New"}]}),
+        &json!({"title": "Shades 3", "questions": [{"title": "Cloth", "media": ["p/a.png"]}, {"title": "New"}]}),
     );
     home.desk(&["ask", "--round", "Q1", "--file", "ask.json"]);
     marks(

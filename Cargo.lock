@@ -424,10 +424,12 @@ version = "0.0.1"
 dependencies = [
  "ahjo-core",
  "ahjo-desk-model",
+ "getrandom 0.3.4",
  "jiff",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
 ]
@@ -450,6 +452,8 @@ dependencies = [
  "ahjo-node-kit",
  "anyhow",
  "axum",
+ "base64 0.22.1",
+ "futures-util",
  "image",
  "resvg",
  "schemars",
