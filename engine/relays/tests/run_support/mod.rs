@@ -115,20 +115,17 @@ fn payload_parity(root: &Scratch, id: &str, expected: &str, concurrent: bool) {
         }
     }
     let text = std::fs::read_to_string(root.0.join("runs").join(format!("{id}.ndjson"))).unwrap();
-    let request_seq = if concurrent {
-        let event = text
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .find(|event| event["type"] == "user_input_requested");
-        event.map(|event| event["seq"].as_u64().unwrap())
-    } else {
-        None
-    };
+    // Each gate's latest request so far: the one a verdict answers.
+    let mut requests = std::collections::BTreeMap::<String, u64>::new();
     let actual: Vec<Value> = text
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .filter_map(|event| {
             let kind = event["type"].as_str().unwrap();
+            let gate = event["gate_id"].as_str().unwrap_or_default();
+            if kind == "user_input_requested" {
+                requests.insert(gate.to_owned(), event["seq"].as_u64().unwrap());
+            }
             if ![
                 "card_started",
                 "gate_evaluating",
@@ -161,7 +158,7 @@ fn payload_parity(root: &Scratch, id: &str, expected: &str, concurrent: bool) {
                     if concurrent && key == "requested_seq" {
                         assert_eq!(
                             value.as_u64(),
-                            request_seq,
+                            requests.get(gate).copied(),
                             "verdict must reference its actual request"
                         );
                         value = Value::String("<request>".into());

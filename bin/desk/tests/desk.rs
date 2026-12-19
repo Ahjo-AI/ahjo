@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// How long a step may take on a busy machine.
@@ -306,11 +306,11 @@ fn a_killed_server_keeps_every_write_it_answered() {
     let mut kept: Vec<(String, String, bool)> = Vec::new();
     for kill in 0..6_u64 {
         let server = home.serve();
-        let is_over = AtomicBool::new(false);
+        let (is_over, taken) = (AtomicBool::new(false), AtomicUsize::new(0));
         std::thread::scope(|scope| {
             let writers: Vec<_> = (0..4)
                 .map(|writer| {
-                    let (home, is_over) = (&home, &is_over);
+                    let (home, is_over, taken) = (&home, &is_over, &taken);
                     scope.spawn(move || {
                         let mut posted = Vec::new();
                         for n in 0.. {
@@ -321,6 +321,7 @@ fn a_killed_server_keeps_every_write_it_answered() {
                                 let id = out.split(' ').next().unwrap().to_owned();
                                 let answer = ["answer", &id, "--round", "1", "--comment", &title];
                                 let is_answered = home.run(&answer).2 == 0;
+                                taken.fetch_add(usize::from(is_answered), Ordering::AcqRel);
                                 posted.push((id, title, is_answered));
                             }
                             if is_over.load(Ordering::Acquire) {
@@ -331,7 +332,14 @@ fn a_killed_server_keeps_every_write_it_answered() {
                     })
                 })
                 .collect();
-            std::thread::sleep(Duration::from_millis(60 + 17 * kill));
+            // However slow the machine is, some writes are done before a kill:
+            // an answer more each time, and then a moment into the next.
+            let started = Instant::now();
+            while taken.load(Ordering::Acquire) <= usize::try_from(kill).unwrap() {
+                assert!(started.elapsed() < Duration::from_secs(60), "no answer");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::thread::sleep(Duration::from_millis(7 * kill));
             drop(server);
             is_over.store(true, Ordering::Release);
             for writer in writers {

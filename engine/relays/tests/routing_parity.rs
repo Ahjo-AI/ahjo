@@ -899,8 +899,9 @@ fn a_newer_user_request_makes_the_old_sequence_stale() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert_eq!(normalized_ledger(&root, &id), expected);
-    run_support::assert_payload_parity(
+    // The two steps run at once, so what comes first between them is open.
+    run_support::assert_concurrent_ledger(&normalized_ledger(&root, &id), &expected);
+    run_support::assert_concurrent_payload_parity(
         &root,
         &id,
         include_str!("parity/runs/archon-ledgers/user-stale-409.payload.ndjson"),
