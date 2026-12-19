@@ -67,7 +67,10 @@ there ([other-machines.md](other-machines.md)).
    apps to the Start menu and ends with `ahjo version`. A shell started
    before the install does not see the new `PATH`, and yours is one: call
    `& "$env:LOCALAPPDATA\Ahjo\ahjo.exe"` until the user opens a new one.
-   Nodes hand out builds only for Windows. On Linux, clone this repository,
+   On Linux, `curl -fsS <node>/install.sh | sh` makes this machine a node
+   of its own that follows that node and updates from it by itself
+   (`docs/other-machines.md`); the user says whether they want that. To
+   only use the node, clone this repository,
    check out the node's commit (`git checkout <commit>`) and build with
    `cargo build --release -p ahjo`. Copy `target/release/ahjo` into a folder
    on the `PATH`, such as `~/.local/bin`, and in that same folder write

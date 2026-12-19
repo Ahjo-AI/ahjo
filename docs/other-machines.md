@@ -56,7 +56,40 @@ builds themselves; you put them there once per build:
 
 ## Linux
 
-Clone this repository, check out the node's commit and build `ahjo` with
+Another Linux machine can follow your node: it runs a node of its own, with
+its own sessions, on your node's build, and keeps to it. Your node hands out
+the build it runs from its next upgrade on, so after a deploy it is there.
+On the other machine, in a terminal, with Tailscale running:
+
+```sh
+curl -fsS http://<your-node>:7300/install.sh | sh
+```
+
+The line comes in plain HTTP, as the Windows one does, which is why the
+network must be one you trust. It fetches `ahjo` from the node, checks it
+against the SHA-256 the node gave with the script, and runs `ahjo install
+--follow http://<your-node>:7300` (add `ahjo install`'s flags after
+`sh -s --`). That asks Tailscale which machine holds the node's address and
+records its tailnet name, installs the node's build as the systemd user unit
+`ahjo` with `ahjo-swarm` beside it, and starts the unit `ahjo-follow`.
+
+From then on the machine updates by itself: whenever your node runs another
+build, it takes it, checks each file against the node's manifest, and
+replaces its own node and commands the way `ahjo upgrade` does, putting the
+old build back if the new one fails. Terminal sessions live on through both.
+An open app keeps running; it starts as the new build next time. A machine
+that was off catches up when it starts. Only the machine Tailscale names as
+your node is asked; another answering on its address is refused.
+
+- `ahjo upgrade` updates from the node now.
+- `ahjo upgrade --automatic off` stops updates by themselves on this machine;
+  `--automatic on` starts them again, and catches up at once.
+- `ahjo installed` says which node the machine follows and how its last
+  update went.
+- `ahjo uninstall` takes it all away, the following too.
+
+For a machine that only uses your node, with no node of its own, clone this
+repository, check out the node's commit and build `ahjo` with
 `cargo build --release -p ahjo`. Copy `target/release/ahjo` into a folder on
 your `PATH`, such as `~/.local/bin`, and in that same folder write
 `install.json` holding `{"from": "http://<your-node>:7300"}`. Every

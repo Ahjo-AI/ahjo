@@ -34,7 +34,9 @@ These boundaries hold across them:
   to it over the user's private network and keep nothing there that has to be
   merged.
 - **One installation looks after everything on a machine: the installed
-  products and each workspace's own servers.** One command updates all of it.
+  products and each workspace's own servers.** It remembers where its updates
+  come from, the releases or a node it follows, and one command updates all of
+  it from there.
 - **Different versions work together during an update.** Connected products
   go on working with the version just before or after their own. When two are
   too far apart, they say so and name the command that fixes it. The rule
@@ -248,8 +250,10 @@ of an instance's file (`bin/ahjo/src/install/product.rs`). The steps are in
 `skills/change-ahjo/lead-and-deploy.md`.
 
 A node serves the Windows builds of Swarm, Brain, Desk and `ahjo` made from
-its own commit. Another machine on the tailnet installs them from that node,
-and so stays in step with it. Nothing is published.
+its own commit, and the Linux build it runs. Another machine on the tailnet
+installs them from that node, and so stays in step with it; a Linux machine
+that follows the node updates from it by itself
+(`bin/ahjo/src/install/follow.rs`). Nothing is published.
 
 ## Kit
 

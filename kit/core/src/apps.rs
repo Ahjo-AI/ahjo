@@ -9,4 +9,13 @@ pub const WINDOWS: &[&str] = &[
     "ahjo.exe",
 ];
 
-pub const LINUX: &[&str] = &["ahjo-swarm", "ahjo-brain", "ahjo-desk", "ahjo"];
+/// On Linux the node also hands out its products' programs, `desk` and
+/// `brain`, which a machine following it takes with the rest.
+pub const LINUX: &[&str] = &[
+    "ahjo-swarm",
+    "ahjo-brain",
+    "ahjo-desk",
+    "ahjo",
+    "desk",
+    "brain",
+];

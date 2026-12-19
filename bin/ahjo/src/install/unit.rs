@@ -186,6 +186,64 @@ WantedBy=default.target
     }
 }
 
+/// The systemd user unit that keeps a machine on the build of the node it
+/// follows (`ahjo install --follow`): `<ahjo> upgrade --watch` and the
+/// flags that name Swarm's unit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FollowUnit {
+    /// The node it follows, for the description.
+    pub node: String,
+    /// The installed `ahjo`.
+    pub binary: PathBuf,
+    /// What `ahjo upgrade --watch` runs with: `--unit`, `--unit-dir`, `--timeout`.
+    pub args: Vec<String>,
+    /// `NAME=value` pairs it starts with (PATH, AHJO_TMUX), as the node's.
+    pub environment: Vec<(String, String)>,
+}
+
+impl FollowUnit {
+    /// The unit file's text.
+    pub fn render(&self) -> String {
+        let mut exec = vec![
+            quote(&self.binary.to_string_lossy(), Line::Exec),
+            "upgrade".into(),
+            "--watch".into(),
+        ];
+        exec.extend(self.args.iter().map(|arg| quote(arg, Line::Exec)));
+        let environment: String = (self.environment.iter())
+            .map(|(name, value)| {
+                format!(
+                    "Environment={}\n",
+                    quote(&format!("{name}={value}"), Line::Env)
+                )
+            })
+            .collect();
+        format!(
+            "# Written by ahjo install --follow; ahjo upgrade --automatic off stops it.
+[Unit]
+Description=Ahjo: updates from {node}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+{environment}ExecStart={exec}
+# An update under way ends, held or rolled back, before the unit stops; its
+# own health-check timeouts bound it.
+TimeoutStopSec=infinity
+Restart=always
+RestartSec=60
+
+[Install]
+WantedBy=default.target
+",
+            node = self.node.replace('%', "%%"),
+            exec = exec.join(" "),
+        )
+    }
+}
+
 /// Where a word goes: in ExecStart `$` names a variable, in Environment
 /// it is itself.
 #[derive(Clone, Copy, PartialEq, Eq)]

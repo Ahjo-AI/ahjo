@@ -25,6 +25,11 @@
 //!
 //! A server is restarted with `KillMode=process`, so only its own process
 //! stops: tmux, and every session in it, lives on.
+//!
+//! An upgrade that replaces Swarm's node hands out the programs it put in
+//! as the node's Linux build, for the machines that follow it, once
+//! everything it restarted is healthy (`apps::stage`); a failed upgrade
+//! hands out nothing new. A machine that follows a node publishes nothing.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -36,8 +41,8 @@ use serde_json::{Value, json};
 
 use super::product::{files, folder, is_ours, record, recorded, service};
 use super::{
-    Answered, Flags, Identity, Unit, answers, app_path, apps, io, linux_only, place, previous,
-    release, served, source, state, systemctl, unit_dir, version_of, version_of_program,
+    Answered, Flags, Identity, Unit, answers, app_path, apps, follow, io, linux_only, place,
+    previous, release, served, source, state, systemctl, unit_dir, version_of, version_of_program,
 };
 
 /// What one `ahjo upgrade` covers.
@@ -193,7 +198,13 @@ struct Installed {
     instances: Vec<Instance>,
 }
 
-pub(super) async fn upgrade(flags: &Flags, scope: Scope) -> Result<Value, Error> {
+/// Upgrades what `scope` covers from the build `flags` name, or, with
+/// `follows`, from the build of the node this machine follows.
+pub(super) async fn upgrade(
+    flags: &Flags,
+    scope: Scope,
+    follows: Option<&follow::Record>,
+) -> Result<Value, Error> {
     linux_only()?;
     let units = unit_dir(flags.unit_dir.as_deref())?;
     let unit_file = units.join(format!("{}.service", flags.unit));
@@ -252,39 +263,65 @@ pub(super) async fn upgrade(flags: &Flags, scope: Scope) -> Result<Value, Error>
         }
     }
 
-    // A release is fetched and checked whole before anything is touched,
-    // and its files stay until the upgrade is over.
-    let release = match &flags.release {
-        None => None,
-        Some(wanted) => {
+    // A release, or the followed node's build, is fetched and checked
+    // whole before anything is touched, and its files stay until the
+    // upgrade is over.
+    let release = match (&flags.release, follows) {
+        (None, None) => None,
+        (wanted, follows) => {
             let beside = match (&node, products.first()) {
                 (Some(node), _) => node.binary.clone(),
                 (None, Some(first)) => first.program.clone(),
                 (None, None) => unreachable!("an upgrade has something installed"),
             };
             let beside = beside.parent().unwrap_or(Path::new(".")).to_owned();
-            let mut installed = Vec::new();
-            if let Some(node) = &node {
-                installed.push(version_of(&node.binary).ok());
-            }
-            for found in &products {
-                installed.push(version_of_program(&found.program, found.product.name).ok());
-            }
-            match release::fetch(wanted, &installed, &beside)? {
+            let fetched = match (wanted, follows) {
+                (Some(wanted), _) => {
+                    let mut installed = Vec::new();
+                    if let Some(node) = &node {
+                        installed.push(version_of(&node.binary).ok());
+                    }
+                    for found in &products {
+                        installed.push(version_of_program(&found.program, found.product.name).ok());
+                    }
+                    release::fetch(wanted, &installed, &beside)?
+                }
+                (None, Some(follows)) => {
+                    let mut installed = Vec::new();
+                    if let Some(node) = &node {
+                        installed.push(("ahjo", node.binary.clone()));
+                        installed.push(("ahjo-swarm", app_path(&node.binary)));
+                    }
+                    for found in &products {
+                        installed.push((found.product.name, found.program.clone()));
+                    }
+                    follow::fetch(follows, &installed, &beside, false).await?
+                }
+                (None, None) => unreachable!("matched above"),
+            };
+            match fetched {
                 release::Fetched::Ready(release) => Some(release),
                 release::Fetched::Current { release } => {
                     let what = match &node {
                         Some(_) => service.clone(),
                         None => "this machine".into(),
                     };
-                    return Ok(json!({
-                        "summary": format!(
+                    let summary = match follows {
+                        Some(follows) => format!(
+                            "{what} runs the build of {} ({release}); nothing changed.",
+                            follows.node
+                        ),
+                        None => format!(
                             "{what} runs {release}, the latest release; nothing changed. \
                              Name the version to put it in again."
                         ),
+                    };
+                    return Ok(json!({
+                        "summary": summary,
                         "changed": false,
                         "version": release,
-                        "release": release,
+                        "release": follows.is_none().then_some(&release),
+                        "node": follows.map(|follows| &follows.node),
                         "unit": node.as_ref().map(|_| &service),
                         "listen": node.as_ref().map(|node| &node.listen),
                     }));
@@ -346,6 +383,7 @@ pub(super) async fn upgrade(flags: &Flags, scope: Scope) -> Result<Value, Error>
     let mut swarm = None;
     let mut windows_apps = None;
     let mut apps_dir = None;
+    let mut swarm_apps = None;
     if let Some((node, from, app, binary, dir)) = swarm_source {
         let version = version_of(&from)?;
         // The build it replaces, which a failed upgrade puts back. It need
@@ -375,8 +413,9 @@ pub(super) async fn upgrade(flags: &Flags, scope: Scope) -> Result<Value, Error>
             touched: false,
         });
         if flags.windows_apps.is_some() {
-            apps_dir = Some(dir);
+            apps_dir = Some(dir.clone());
         }
+        swarm_apps = Some(dir);
     }
     // Swarm's node restarts last: the servers before it are what can fail
     // most cheaply.
@@ -387,8 +426,39 @@ pub(super) async fn upgrade(flags: &Flags, scope: Scope) -> Result<Value, Error>
         windows_apps = Some(apps::put(windows, dir, version)?);
     }
 
+    // The node's Linux build, for the machines that follow it: the programs
+    // as they will be in place, handed out once the upgrade holds.
+    let handout = match &swarm_apps {
+        Some(dir) if follow::load().is_ok_and(|follows| follows.is_none()) => {
+            let mut programs = Vec::new();
+            for part in &parts {
+                for (n, swap) in part.swaps.iter().enumerate() {
+                    let name = match (part.is_swarm(), n) {
+                        (true, 0) => "ahjo",
+                        (true, _) => "ahjo-swarm",
+                        (false, _) => part.name,
+                    };
+                    programs.push((name.to_owned(), swap.to.clone()));
+                }
+            }
+            // Swarm alone: the products here stay as they are, and are
+            // handed out as they are.
+            if matches!(scope, Scope::Swarm) {
+                for product in PRODUCTS {
+                    if let Ok(Some(found)) = installed(*product) {
+                        programs.push((product.name.to_owned(), found.program));
+                    }
+                }
+            }
+            let version = parts.last().expect("Swarm's part").version.clone();
+            Some((dir.clone(), programs, version))
+        }
+        _ => None,
+    };
+
     // Keep: each file to be replaced, beside itself. A failure here has
     // changed nothing yet.
+    PLACING.store(true, std::sync::atomic::Ordering::SeqCst);
     let kept = keep(&mut parts);
     if let Err(error) = kept {
         for part in &mut parts {
@@ -407,12 +477,30 @@ pub(super) async fn upgrade(flags: &Flags, scope: Scope) -> Result<Value, Error>
 
     let failed = run(&mut parts, flags).await;
     let Some(failure) = failed else {
-        return finish(parts, release.as_ref(), windows_apps, apps_dir).await;
+        return finish(parts, release.as_ref(), windows_apps, apps_dir, handout).await;
     };
     if let (Some(dir), Some(_)) = (&apps_dir, &windows_apps) {
         apps::remove(dir, &parts.last().expect("Swarm's part").version);
     }
     Err(roll_back(parts, failure, flags).await)
+}
+
+/// The Linux build an upgrade hands out when it holds: the apps folder,
+/// each program's name and installed path, and the version.
+type Handout = (PathBuf, Vec<(String, PathBuf)>, String);
+
+/// Set once an upgrade in this process starts putting files in place: from
+/// then on it must run to its end or roll back, not be dropped.
+static PLACING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether an upgrade in this process has started putting files in place.
+pub fn placing() -> bool {
+    PLACING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Says the upgrade in this process has ended, held or rolled back.
+pub fn settled() {
+    PLACING.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// The product's program and instances, when `ahjo install` put it here.
@@ -483,7 +571,7 @@ fn product_part(
         Some(release) => (release.programs.iter())
             .find(|(name, _)| name == product.name)
             .map(|(_, path)| path.clone())
-            .ok_or_else(|| lacking(format!("release {}", release.version)))?,
+            .ok_or_else(|| lacking(release.label()))?,
         None => {
             let given = match (scope, &flags.from) {
                 (Scope::Product(_), Some(from)) => from.clone(),
@@ -640,13 +728,18 @@ async fn finish(
     release: Option<&release::Release>,
     windows_apps: Option<PathBuf>,
     apps_dir: Option<PathBuf>,
+    handout: Option<Handout>,
 ) -> Result<Value, Error> {
     let mut lines = Vec::new();
-    if let Some(release) = release {
-        lines.push(format!(
+    match release.map(|release| &release.origin) {
+        Some(release::Origin::Published) => lines.push(format!(
             "Release {} matched its signature and checksums.",
-            release.version
-        ));
+            release.expect("a release").version
+        )),
+        Some(release::Origin::Node(node)) => lines.push(format!(
+            "The build of {node} matched its manifest, file by file."
+        )),
+        None => {}
     }
     let mut products = Vec::new();
     // The new builds are healthy, so nothing can need the old ones again.
@@ -734,12 +827,39 @@ async fn finish(
             put.display()
         ));
     }
+    // Handed out only now that the upgrade has held: a follower that sees
+    // it takes a build its node keeps.
+    let handed = handout.map(|(dir, programs, version)| {
+        apps::stage(&programs, &dir, &version).and_then(apps::Staged::publish)
+    });
+    match handed {
+        Some(Ok(published)) => {
+            if let Err(error) = published.keep() {
+                summary.push_str(&format!(
+                    "\nAn older Linux build it handed out was not removed: {}",
+                    error.message
+                ));
+            }
+        }
+        Some(Err(error)) => summary.push_str(&format!(
+            "\nIt does not hand out this build to the machines that follow it: {}",
+            error.message
+        )),
+        None => {}
+    }
     let main = swarm.or(parts.first()).expect("an upgrade has a part");
+    let (released, node) = match release.map(|release| (&release.origin, &release.version)) {
+        Some((release::Origin::Published, version)) => (Some(version), None),
+        Some((release::Origin::Node(node), _)) => (None, Some(node)),
+        None => (None, None),
+    };
     Ok(json!({
         "summary": summary,
+        "changed": true,
         "version": main.version,
         "previous": main.old,
-        "release": release.map(|release| &release.version),
+        "release": released,
+        "node": node,
         "unit": swarm.map(|swarm| &swarm.servers[0].service),
         "listen": swarm.map(|swarm| &swarm.servers[0].listen),
         "binary": swarm.map(|swarm| &swarm.program),

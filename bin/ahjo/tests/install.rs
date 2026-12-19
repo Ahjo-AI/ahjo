@@ -56,6 +56,7 @@ impl Machine {
         write_script(&dir.join("fakebin/systemctl"), FAKE_SYSTEMCTL);
         write_script(&dir.join("fakebin/curl"), FAKE_CURL);
         write_script(&dir.join("fakebin/journalctl"), FAKE_JOURNALCTL);
+        write_script(&dir.join("fakebin/tailscale"), FAKE_TAILSCALE);
         std::fs::write(
             dir.join("config.toml"),
             format!(
@@ -126,7 +127,8 @@ impl Machine {
             .env_remove("DESK_PROJECT")
             .env("FAKE_SYSTEMD", self.dir.join("systemd"))
             .env("FAKE_SYSTEMD_UNITS", self.dir.join("units"))
-            .env("FAKE_RELEASES", self.dir.join("releases"));
+            .env("FAKE_RELEASES", self.dir.join("releases"))
+            .env("FAKE_PEERS", self.dir.join("peers"));
         command
     }
 
@@ -295,9 +297,12 @@ async fn a_build_that_fails_its_health_check_is_rolled_back() {
     tmux.new_session("alpha", 100, 30);
     let machine = Machine::new(&tmux);
     let first = machine.build("first");
-    machine.succeeded(&machine.install(&first));
+    machine.succeeded(&machine.install(&machine.build("installed")));
+    machine.succeeded(&machine.ahjo(&first, "upgrade", &[]));
     send(&machine, "alpha", "echo kept-$((6*7))").await;
     shows(&machine, "alpha", "kept-42").await;
+    let handed_out = get(&machine.listen(), "/apps/linux");
+    assert_eq!(handed_out.0, 200);
 
     // A build that says its version and runs upgrade, but cannot serve.
     let broken = machine.dir.join("builds/broken");
@@ -326,6 +331,8 @@ async fn a_build_that_fails_its_health_check_is_rolled_back() {
     let health = health(&machine.listen()).await;
     assert_eq!(health["status"], "ok");
     shows(&machine, "alpha", "kept-42").await;
+    // The machines that follow it were never offered the broken build.
+    assert_eq!(get(&machine.listen(), "/apps/linux"), handed_out);
 }
 
 /// A build that upgraded a stored relay file and then failed its health
@@ -2036,4 +2043,420 @@ async fn a_machine_two_releases_behind_catches_up_in_one_run() {
     assert!(std::fs::read(machine.installed()).unwrap() == std::fs::read(&shipped).unwrap());
     assert_ne!(machine.pid_of("ahjo-desk-main.service"), desk_pid);
     assert_eq!(health(&at).await["product"], "desk");
+}
+
+// Machines that follow a node (ahjo-ssz1.15). The home and the follower are
+// two scratch machines, each with its own HOME, units, node and tmux, on
+// loopback. `tailscale whois` is a fake that names the peer holding an
+// address from the follower's `peers` file, so which machine is taken for
+// the node is the test's to say.
+
+/// `tailscale whois --json <ip>`: the peer `$FAKE_PEERS` names for `ip` on
+/// a line `<ip> <name>`, or no peer.
+const FAKE_TAILSCALE: &str = r#"#!/bin/sh
+[ "$1" = whois ] || { echo "fake tailscale: only whois" >&2; exit 2; }
+ip=$3
+name=$(awk -v ip="$ip" '$1 == ip { print $2 }' "$FAKE_PEERS" 2>/dev/null)
+[ -n "$name" ] || { echo "no match for IP:port" >&2; exit 1; }
+printf '{"Node":{"ID":1,"Name":"%s","Addresses":["%s/32"]},"UserProfile":{"LoginName":"user@example.com"}}\n' "$name" "$ip"
+"#;
+
+/// The home's name on the fake tailnet.
+const HOME_PEER: &str = "home.tail.ts.net";
+
+/// Waits up to `seconds` for `check`: a follower's update fetches and puts
+/// in several copies of a debug build, which a busy runner takes a while
+/// over.
+async fn within<T>(seconds: u64, what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    loop {
+        if let Some(value) = check() {
+            return value;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+impl Machine {
+    /// A build of ahjo at `builds/<name>/ahjo` whose bytes differ from every
+    /// other build by `name`, as another commit's do: this ahjo with `name`
+    /// after its end, which an ELF loader does not read.
+    fn deployable(&self, name: &str) -> PathBuf {
+        let dir = self.dir.join("builds").join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("ahjo");
+        let made = Command::new("sh")
+            .arg("-c")
+            .arg(r#"cp "$1" "$2" && printf '\n%s\n' "$3" >> "$2""#)
+            .args(["sh", AHJO])
+            .arg(&path)
+            .arg(name)
+            .status()
+            .unwrap();
+        assert!(made.success(), "making {}", path.display());
+        path
+    }
+
+    /// An ahjo-swarm at `builds/<name>/ahjo-swarm`: a program that runs a
+    /// while, saying `name`, as an app open on the desktop does.
+    fn app(&self, name: &str) -> PathBuf {
+        let path = self.dir.join("builds").join(name).join("ahjo-swarm");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        write_script(&path, format!("#!/bin/sh\n# {name}\nexec sleep 600\n"));
+        path
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}", self.listen())
+    }
+
+    /// The fake tailnet, as this machine sees it: `node`'s address is held
+    /// by the peer `name`.
+    fn sees(&self, node: &Machine, name: &str) {
+        std::fs::write(
+            self.dir.join("peers"),
+            format!("{} {name}.\n", node.listen.ip()),
+        )
+        .unwrap();
+    }
+
+    /// `ahjo install --follow <node>` from this test's ahjo, with the
+    /// scratch flags.
+    fn enroll(&self, node: &Machine) -> Output {
+        let root = self.dir.join("root");
+        let config = self.dir.join("config.toml");
+        self.ahjo(
+            Path::new(AHJO),
+            "install",
+            &[
+                "--follow",
+                &node.url(),
+                "--root",
+                root.to_str().unwrap(),
+                "--listen",
+                &self.listen(),
+                "--config",
+                config.to_str().unwrap(),
+            ],
+        )
+    }
+
+    /// The node puts in `build` and `app`, as a deploy does.
+    fn deploy(&self, build: &Path, app: &Path) {
+        self.succeeded(&self.ahjo(build, "upgrade", &["--app", app.to_str().unwrap()]));
+    }
+
+    fn follows(&self) -> Value {
+        let text = std::fs::read(self.dir.join("xdg/ahjo/follow.json")).unwrap();
+        serde_json::from_slice(&text).unwrap()
+    }
+
+    fn watch_pid(&self) -> Option<u32> {
+        self.pid_of(&format!("{UNIT}-follow.service"))
+    }
+
+    fn runs(&self, build: &Path) -> bool {
+        std::fs::read(self.installed()).ok() == std::fs::read(build).ok()
+    }
+
+    /// `systemctl --user <args>` through this machine's fake systemd.
+    fn systemctl(&self, args: &[&str]) {
+        let mut command = self.command(Path::new("systemctl"));
+        assert!(command.arg("--user").args(args).status().unwrap().success());
+    }
+}
+
+/// A node that has put in a build of its own hands out its Linux build and
+/// the script that installs it.
+fn a_home(tmux: &Server) -> (Machine, PathBuf, PathBuf) {
+    let home = Machine::new(tmux);
+    home.succeeded(&home.install(&home.build("first")));
+    let (build, app) = (home.deployable("one"), home.app("app-one"));
+    home.deploy(&build, &app);
+    (home, build, app)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_installs_from_its_node_with_one_line_and_then_updates_by_itself() {
+    let Some(home_tmux) = Server::start_in("ahjo-home") else {
+        return;
+    };
+    let Some(tmux) = Server::start_in("ahjo-follower") else {
+        return;
+    };
+    tmux.new_session("alpha", 100, 30);
+    let (home, one, app_one) = a_home(&home_tmux);
+
+    // The node hands out what it put in, and waits on a request for
+    // another manifest while it has none.
+    let (status, body) = get(&home.listen(), "/apps/linux");
+    assert_eq!(status, 200);
+    let manifest: Value = serde_json::from_slice(&body).unwrap();
+    let names: Vec<&str> = (manifest["files"].as_array().unwrap().iter())
+        .map(|file| file["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["ahjo", "ahjo-swarm"], "{manifest}");
+    let client =
+        ahjo_node_kit::NodeClient::new(Some(&format!("http://{}/", home.listen()))).unwrap();
+    let (_, tag) = (client.request(axum::http::Method::GET, "/apps/linux", None, None))
+        .await
+        .unwrap();
+    let asked = std::time::Instant::now();
+    let path = format!("/apps/linux?unless={}&wait=1", tag.trim_matches('"'));
+    let (_, again) = (client.request(axum::http::Method::GET, &path, None, None))
+        .await
+        .unwrap();
+    assert_eq!(again, tag);
+    assert!(asked.elapsed() >= std::time::Duration::from_secs(1));
+
+    // One line on the other machine, with its real curl.
+    let follower = Machine::new(&tmux);
+    std::fs::remove_file(follower.dir.join("fakebin/curl")).unwrap();
+    follower.sees(&home, HOME_PEER);
+    let root = follower.dir.join("root");
+    let config = follower.dir.join("config.toml");
+    let units = follower.dir.join("units");
+    let line = format!(
+        "curl -fsS {}/install.sh | sh -s -- --root '{}' --listen {} --config '{}' --unit {UNIT} \
+         --unit-dir '{}' --timeout {HEALTHY_WITHIN} --json",
+        home.url(),
+        root.display(),
+        follower.listen(),
+        config.display(),
+        units.display()
+    );
+    let installed = follower.succeeded(
+        &follower
+            .command(Path::new("sh"))
+            .args(["-c", &line])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(installed["follows"], home.url(), "{installed}");
+    assert!(
+        follower.runs(&one),
+        "the follower does not run the node's build"
+    );
+    let app = follower.installed().with_file_name("ahjo-swarm");
+    assert_eq!(
+        std::fs::read(&app).unwrap(),
+        std::fs::read(&app_one).unwrap()
+    );
+    let record = follower.follows();
+    assert_eq!(record["peer"], HOME_PEER, "{record}");
+    assert_eq!(record["automatic"], true);
+    let watch = follower.watch_pid().expect("the watch unit runs");
+    // A machine that follows a node hands out no build of its own.
+    assert!(!follower.dir.join("root/apps/linux").exists());
+
+    send(&follower, "alpha", "echo before-$((6*7))").await;
+    shows(&follower, "alpha", "before-42").await;
+    let pane = tmux.display("alpha", "#{pane_pid}");
+    let node = follower.node_pid().unwrap();
+    // The app is open while the update comes.
+    let mut open = Stopped(
+        Command::new(&app)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+
+    // A deploy on the node: the follower takes it by itself.
+    let (two, app_two) = (home.deployable("two"), home.app("app-two"));
+    home.deploy(&two, &app_two);
+    within(90, "the follower to run the node's new build", || {
+        (follower.runs(&two) && follower.follows()["last"]["outcome"] == "updated").then_some(())
+    })
+    .await;
+    assert_eq!(
+        std::fs::read(&app).unwrap(),
+        std::fs::read(&app_two).unwrap()
+    );
+    assert_ne!(follower.node_pid(), Some(node), "the node did not restart");
+    assert_eq!(health(&follower.listen()).await["status"], "ok");
+    // The open app runs on as it was, and starts as the new one next time.
+    assert!(
+        open.0.try_wait().unwrap().is_none(),
+        "the update stopped the app"
+    );
+    open.0.kill().unwrap();
+    // The session, its process and its screen, through the new node.
+    assert_eq!(tmux.display("alpha", "#{pane_pid}"), pane);
+    shows(&follower, "alpha", "before-42").await;
+    send(&follower, "alpha", "echo after-$((6*7))").await;
+    shows(&follower, "alpha", "after-42").await;
+    // The watch goes on, as the new build, in the same process.
+    assert_eq!(follower.watch_pid(), Some(watch));
+
+    let listed = follower
+        .succeeded(&follower.product(&follower.installed(), &["installed", "--unit", UNIT]));
+    let summary = listed["summary"].as_str().unwrap();
+    assert!(
+        summary.contains(&format!(
+            "Follows {} ({HOME_PEER}), updating by itself.",
+            home.url()
+        )),
+        "{summary}"
+    );
+    // Uninstall takes the following away with the rest.
+    follower.succeeded(&follower.ahjo(&follower.installed(), "uninstall", &[]));
+    assert!(follower.watch_pid().is_none());
+    assert!(!follower.dir.join("xdg/ahjo/follow.json").exists());
+    assert!(!units.join(format!("{UNIT}-follow.service")).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follower_turned_off_stays_put_and_one_that_was_off_catches_up() {
+    let Some(home_tmux) = Server::start_in("ahjo-home-off") else {
+        return;
+    };
+    let Some(tmux) = Server::start_in("ahjo-follower-off") else {
+        return;
+    };
+    let (home, one, _) = a_home(&home_tmux);
+    let follower = Machine::new(&tmux);
+    follower.sees(&home, HOME_PEER);
+    follower.succeeded(&follower.enroll(&home));
+    assert!(follower.runs(&one));
+
+    // Turned off here: a deploy leaves it as it is.
+    let off = follower.succeeded(&follower.ahjo(
+        &follower.installed(),
+        "upgrade",
+        &["--automatic", "off"],
+    ));
+    assert_eq!(off["automatic"], false, "{off}");
+    assert!(follower.watch_pid().is_none(), "the watch still runs");
+    assert_eq!(follower.follows()["automatic"], false);
+    let (two, app_two) = (home.deployable("two"), home.app("app-two"));
+    home.deploy(&two, &app_two);
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert!(follower.runs(&one), "a follower turned off updated");
+
+    // On again, it catches up at once.
+    follower.succeeded(&follower.ahjo(&follower.installed(), "upgrade", &["--automatic", "on"]));
+    within(90, "the follower to catch up when turned on", || {
+        follower.runs(&two).then_some(())
+    })
+    .await;
+
+    // A machine that was off: its watch did not run while the node moved
+    // on, and catches up when the machine starts.
+    let watch = format!("{UNIT}-follow.service");
+    follower.systemctl(&["stop", &watch]);
+    let (three, app_three) = (home.deployable("three"), home.app("app-three"));
+    home.deploy(&three, &app_three);
+    assert!(follower.runs(&two));
+    follower.systemctl(&["start", &watch]);
+    within(90, "the follower that was off to catch up", || {
+        follower.runs(&three).then_some(())
+    })
+    .await;
+    // By hand, nothing is left to do, once the watch's update is over: till
+    // then one by hand is refused as busy.
+    let current = within(60, "the watch's update to finish", || {
+        let out = follower.ahjo(&follower.installed(), "upgrade", &[]);
+        let busy = String::from_utf8_lossy(&out.stderr).contains("upgrade_busy");
+        (!busy).then(|| follower.succeeded(&out))
+    })
+    .await;
+    assert_eq!(current["changed"], false, "{current}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follower_takes_nothing_its_node_did_not_send_and_rolls_back_a_build_that_fails() {
+    let Some(home_tmux) = Server::start_in("ahjo-home-refuse") else {
+        return;
+    };
+    let Some(tmux) = Server::start_in("ahjo-follower-refuse") else {
+        return;
+    };
+    tmux.new_session("alpha", 100, 30);
+    let (home, one, _) = a_home(&home_tmux);
+    let follower = Machine::new(&tmux);
+
+    // An address no tailnet peer holds is no node to follow.
+    let refused = follower.refused(&follower.enroll(&home), "not_a_peer");
+    assert!(refused.contains("not a node on the tailnet"), "{refused}");
+    assert!(!follower.installed().exists());
+    assert!(!follower.unit_file().exists());
+
+    follower.sees(&home, HOME_PEER);
+    follower.succeeded(&follower.enroll(&home));
+    follower.succeeded(&follower.ahjo(&follower.installed(), "upgrade", &["--automatic", "off"]));
+    send(&follower, "alpha", "echo kept-$((6*7))").await;
+    shows(&follower, "alpha", "kept-42").await;
+    let before = follower.state();
+
+    // A changed file: the manifest check refuses it before anything moves.
+    let (two, app_two) = (home.deployable("two"), home.app("app-two"));
+    home.deploy(&two, &app_two);
+    let kept = home
+        .dir
+        .join(format!("root/apps/linux/{}/ahjo", ahjo_node_kit::VERSION));
+    let mut bytes = std::fs::read(&kept).unwrap();
+    bytes.extend_from_slice(b"changed");
+    std::fs::write(&kept, bytes).unwrap();
+    let out = follower.ahjo(&follower.installed(), "upgrade", &[]);
+    let said = follower.refused(&out, "follow_file_bad");
+    assert!(
+        said.contains("does not match the node's manifest"),
+        "{said}"
+    );
+    assert_eq!(follower.state(), before);
+    assert_eq!(
+        follower.follows()["last"]["error"]["code"],
+        "follow_file_bad"
+    );
+
+    // Another peer answering on the node's address is not the node.
+    follower.sees(&home, "impostor.tail.ts.net");
+    let out = follower.ahjo(&follower.installed(), "upgrade", &[]);
+    let said = follower.refused(&out, "not_the_node");
+    assert!(said.contains("impostor.tail.ts.net"), "{said}");
+    assert_eq!(follower.state(), before);
+    follower.sees(&home, HOME_PEER);
+
+    // A build that does not start here, offered by the node: the follower
+    // takes it by itself, puts the old one back and keeps its session.
+    let broken = home.dir.join("builds/broken");
+    std::fs::create_dir(&broken).unwrap();
+    let broken = broken.join("ahjo");
+    write_script(
+        &broken,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in serve) echo 'broken build' >&2; exit 3 ;; esac\nexec {AHJO} \"$@\"\n"
+        ),
+    );
+    let folder = kept.parent().unwrap();
+    std::fs::copy(&broken, &kept).unwrap();
+    let bytes = std::fs::read(&broken).unwrap();
+    let manifest = serde_json::json!({
+        "version": ahjo_node_kit::VERSION,
+        "files": [{"name": "ahjo", "size": bytes.len(), "sha256": sha256_hex(&bytes)}],
+    });
+    std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+    follower.succeeded(&follower.ahjo(
+        &follower.installed(),
+        "upgrade",
+        &["--automatic", "on", "--timeout", "15"],
+    ));
+    let last = within(90, "the follower's failed update", || {
+        let last = follower.follows()["last"].clone();
+        let earlier = ["follow_file_bad", "not_the_node"];
+        let code = last["error"]["code"].as_str().unwrap_or_default();
+        (last["outcome"] == "failed" && !earlier.contains(&code)).then_some(last)
+    })
+    .await;
+    assert_eq!(last["error"]["code"], "upgrade_failed", "{last}");
+    assert!(follower.runs(&one), "the old build is not back");
+    assert_eq!(health(&follower.listen()).await["status"], "ok");
+    shows(&follower, "alpha", "kept-42").await;
+    // The watch waits for another build rather than trying this one again.
+    assert!(follower.watch_pid().is_some());
 }

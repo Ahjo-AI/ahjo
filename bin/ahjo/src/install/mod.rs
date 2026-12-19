@@ -13,6 +13,7 @@
 //! `KillMode=process` lets a restart signal only the node.
 
 mod apps;
+mod follow;
 mod installed;
 mod product;
 mod release;
@@ -36,23 +37,31 @@ pub use product::{
 };
 pub use unit::Unit;
 
-pub const INSTALL_USAGE: &str = "usage: ahjo install [--from file] [--app file] [--root dir] \
-[--unit name] [--unit-dir dir] [--listen addr:port] [--config file] [--timeout seconds] [--json]";
+pub const INSTALL_USAGE: &str = "usage: ahjo install [--from file] [--app file] [--follow node] \
+[--root dir] [--unit name] [--unit-dir dir] [--listen addr:port] [--config file] [--timeout seconds] [--json]";
 pub const UPGRADE_USAGE: &str = "usage: ahjo upgrade [swarm|desk|brain] [--from file] [--app file] \
-[--release latest|version] [--windows-apps dir] [--unit name] [--unit-dir dir] [--timeout seconds] [--json]";
+[--release latest|version] [--windows-apps dir] [--automatic on|off] [--watch] [--unit name] \
+[--unit-dir dir] [--timeout seconds] [--json]";
 
 pub const UNINSTALL_USAGE: &str = "usage: ahjo uninstall [--unit name] [--unit-dir dir] [--json]";
 
-pub const INSTALL_HELP: &str = "usage: ahjo install [--from file] [--app file] [--root dir] \
-[--unit name] [--unit-dir dir] [--listen addr:port] [--config file] [--timeout seconds] [--json]
+pub const INSTALL_HELP: &str = "usage: ahjo install [--from file] [--app file] [--follow node] \
+[--root dir] [--unit name] [--unit-dir dir] [--listen addr:port] [--config file] [--timeout seconds] [--json]
 Put this build in place as a systemd user unit, enable it and start it, then
 wait until the node answers as this build. Linux and WSL. Run again it changes
 only what differs. A unit already running another build is refused: ahjo
 upgrade replaces a running node. The unit starts with this command's PATH
 (and AHJO_TMUX), which is where the node finds tmux and the agent programs.
 
+With --follow this machine follows another node on the tailnet: it installs
+that node's own build instead of this one, checked file by file against the
+node's manifest, and from then on updates by itself whenever the node runs
+another build (unit <unit>-follow). Only the peer Tailscale names as that
+node at enrollment is taken for it.
+
   --from      file: the ahjo to install (default: the one running this)
   --app       file: an ahjo-swarm to put beside it
+  --follow    node: http://<name>:<port> of the node to follow
   --root      dir: binaries go in <root>/bin (default ~/.local)
   --unit      name: the unit is <name>.service (default ahjo)
   --unit-dir  dir: where units live (default ~/.config/systemd/user)
@@ -86,6 +95,16 @@ file whose signature does not match the key this build carries, and changes
 nothing then. latest never goes back to the installed version or an older
 one; name a version to do that.
 
+On a machine that follows a node (ahjo install --follow), the new build is
+that node's, unless --from, --app or --release names another: each file is
+checked against the node's manifest, and only the peer enrolled as the node
+is asked. It does so by itself too; --automatic off stops that here, and on
+starts it again. --watch is what does it: it updates now, then whenever the
+node offers another build, until stopped.
+
+A node that replaces its own ahjo hands the programs it put in to the
+machines following it.
+
 The node hands its Windows apps to other machines (irm <node>/install.ps1 |
 iex), and they update from it: --windows-apps gives the builds of the same
 commit, which go in <root>/apps/windows/<version>. Run from the installed
@@ -96,6 +115,9 @@ build, it puts them beside that build and restarts nothing.
   --app       file: an ahjo-swarm to put beside it
   --release   latest, or a version such as 0.2.0: the release to put in
               (downloaded with curl from Ahjo's GitHub releases)
+  --automatic on|off: whether this machine updates by itself from the node
+              it follows
+  --watch     update from the node now and whenever it changes
   --windows-apps
               dir: holding ahjo-swarm.exe, ahjo-brain.exe, ahjo-desk.exe and
               ahjo.exe built from this build's commit
@@ -106,7 +128,7 @@ build, it puts them beside that build and restarts nothing.
 
 pub const UNINSTALL_HELP: &str = "usage: ahjo uninstall [--unit name] [--unit-dir dir] [--json]
 Stop and disable the unit, and remove it and the binaries ahjo install put
-in place. Terminal sessions live on in tmux, and the node's config and state
+in place, and what follows another node, if this machine does. Terminal sessions live on in tmux, and the node's config and state
 (~/.config/ahjo) stay: remove that folder yourself for a clean slate.
 
   --unit      name: the unit is <name>.service (default ahjo)
@@ -119,6 +141,12 @@ struct Flags {
     app: Option<PathBuf>,
     release: Option<release::Wanted>,
     windows_apps: Option<PathBuf>,
+    /// `install --follow`: the node to follow.
+    follow: Option<String>,
+    /// `upgrade --automatic on|off`.
+    automatic: Option<bool>,
+    /// `upgrade --watch`.
+    watch: bool,
     root: Option<PathBuf>,
     unit: String,
     unit_dir: Option<PathBuf>,
@@ -139,7 +167,7 @@ pub async fn run(verb: &str, args: &[String]) -> i32 {
         _ if names_product => upgrade_one(args).await,
         Ok(flags) if verb == "install" => install(&flags).await,
         Ok(flags) if verb == "uninstall" => uninstall(&flags),
-        Ok(flags) => upgrade::upgrade(&flags, upgrade::Scope::All).await,
+        Ok(flags) => upgrade(&flags, upgrade::Scope::All).await,
         Err(error) => Err(error),
     };
     match done {
@@ -174,6 +202,9 @@ fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
         app: None,
         release: None,
         windows_apps: None,
+        follow: None,
+        automatic: None,
+        watch: false,
         root: None,
         unit: "ahjo".into(),
         unit_dir: None,
@@ -187,6 +218,18 @@ fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
         if flag == "--json" {
             flags.json = true;
             continue;
+        }
+        if flag == "--watch" && verb == "upgrade" {
+            flags.watch = true;
+            continue;
+        }
+        if flag == "--follow" && verb != "install" {
+            return Err(bad(format!(
+                "{flag}: ahjo install --follow <node> makes this machine follow a node"
+            )));
+        }
+        if matches!(flag.as_str(), "--automatic" | "--watch") && verb != "upgrade" {
+            return Err(bad(format!("{flag} goes with ahjo upgrade")));
         }
         if flag == "--windows-apps" && verb != "upgrade" {
             return Err(bad(format!("{flag}: ahjo upgrade puts the apps in place")));
@@ -214,6 +257,14 @@ fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
             "--app" => flags.app = Some(value.into()),
             "--windows-apps" => flags.windows_apps = Some(value.into()),
             "--release" => flags.release = Some(release::Wanted::parse(value).map_err(bad)?),
+            "--follow" => flags.follow = Some(value.clone()),
+            "--automatic" => {
+                flags.automatic = Some(match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(bad(format!("--automatic {value}: on or off"))),
+                })
+            }
             "--root" => flags.root = Some(value.into()),
             "--unit" => flags.unit = value.clone(),
             "--unit-dir" => flags.unit_dir = Some(value.into()),
@@ -232,6 +283,24 @@ fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
         return Err(bad(
             "--release brings its own ahjo and ahjo-swarm: give it without --from and --app".into(),
         ));
+    }
+    if flags.follow.is_some() && (flags.from.is_some() || flags.app.is_some()) {
+        return Err(bad(
+            "--follow installs the node's own build: give it without --from and --app".into(),
+        ));
+    }
+    let builds = flags.from.is_some()
+        || flags.app.is_some()
+        || flags.release.is_some()
+        || flags.windows_apps.is_some();
+    if (flags.automatic.is_some() || flags.watch) && builds {
+        return Err(bad(
+            "--automatic and --watch are about the node this machine follows: give them alone"
+                .into(),
+        ));
+    }
+    if flags.automatic.is_some() && flags.watch {
+        return Err(bad("--automatic and --watch go one at a time".into()));
     }
     if flags.release.is_some() && flags.windows_apps.is_some() {
         return Err(bad(
@@ -266,7 +335,35 @@ async fn upgrade_one(args: &[String]) -> Result<Value, Error> {
     {
         return Err(bad(format!("{flag} goes with Swarm, not {}", product.name)));
     }
-    upgrade::upgrade(&flags, scope).await
+    if flags.automatic.is_some() || flags.watch {
+        return Err(bad(
+            "--automatic and --watch cover everything installed here: name no product".into(),
+        ));
+    }
+    upgrade(&flags, scope).await
+}
+
+/// `ahjo upgrade`: from the build the flags name; on a machine following a
+/// node with none named, from that node's ([`follow`]).
+async fn upgrade(flags: &Flags, scope: upgrade::Scope) -> Result<Value, Error> {
+    linux_only()?;
+    if let Some(on) = flags.automatic {
+        return follow::automatic(flags, on);
+    }
+    if flags.watch {
+        return follow::watch(flags).await;
+    }
+    let names_build = flags.from.is_some()
+        || flags.app.is_some()
+        || flags.release.is_some()
+        || flags.windows_apps.is_some();
+    match follow::load()? {
+        Some(record) if !names_build => follow::update(flags, scope, &record).await,
+        _ => {
+            let _held = follow::lock()?;
+            upgrade::upgrade(flags, scope, None).await
+        }
+    }
 }
 
 fn linux_only() -> Result<(), Error> {
@@ -574,13 +671,26 @@ fn previous(path: &Path) -> PathBuf {
 
 async fn install(flags: &Flags) -> Result<Value, Error> {
     linux_only()?;
-    let from = source(flags)?;
-    let version = version_of(&from)?;
     let root = match &flags.root {
         Some(root) => root.clone(),
         None => home()?.join(".local"),
     };
     let binary = root.join("bin/ahjo");
+    // With --follow, the node's build, fetched and checked; its files stay
+    // until the install is over.
+    let (from, app, follows, _build) = match &flags.follow {
+        None => (source(flags)?, flags.app.clone(), None, None),
+        Some(node) => {
+            let (record, build) = follow::enroll(node, &binary).await?;
+            (
+                build.ahjo.clone(),
+                build.app.clone(),
+                Some(record),
+                Some(build),
+            )
+        }
+    };
+    let version = version_of(&from)?;
     let config_file = match &flags.config {
         Some(file) => std::path::absolute(file).map_err(|e| io("finding", file, e))?,
         None => Identity::config_dir()
@@ -610,7 +720,7 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     let service = format!("{}.service", flags.unit);
 
     let mut copies = vec![(from.clone(), binary.clone())];
-    if let Some(app) = &flags.app {
+    if let Some(app) = &app {
         copies.push((app.clone(), app_path(&binary)));
     }
     let binaries_changed = copies.iter().any(|(from, to)| !same_bytes(from, to));
@@ -657,6 +767,19 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
                 ),
             )
         })?;
+    // Only once its build serves does the machine follow the node.
+    if let Some(record) = &follows {
+        follow::enrolled(record)?;
+        let unit = Unit::parse(&text, &unit_file)?;
+        follow::start_watch(flags, record, &unit)?;
+        did.push(format!(
+            "follows {} ({}): it updates by itself whenever the node runs another build \
+             ({}; ahjo upgrade --automatic off stops that)",
+            record.node,
+            record.peer,
+            follow::service(&flags.unit)
+        ));
+    }
     let config_note = if config_file.exists() {
         "its settings"
     } else {
@@ -686,6 +809,7 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
         "listen": listen,
         "binary": binary,
         "config": config_file,
+        "follows": follows.as_ref().map(|record| &record.node),
     }))
 }
 
@@ -711,7 +835,11 @@ fn uninstall(flags: &Flags) -> Result<Value, Error> {
             format!("{}; remove it by hand if it is yours", error.message),
         ));
     }
-    let mut did = Vec::new();
+    // What follows a node goes first, so nothing updates what is taken away.
+    let mut did = follow::stop_watch(flags, true)?;
+    if follow::forget()? {
+        did.push("this machine no longer follows a node".into());
+    }
     if state(&service) == "active" {
         systemctl(&["stop", &service])?;
         did.push(format!("stopped {service}"));

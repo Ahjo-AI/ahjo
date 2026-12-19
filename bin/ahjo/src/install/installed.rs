@@ -12,7 +12,7 @@ use axum::http::Method;
 use serde_json::{Value, json};
 
 use super::product::{files, folder, service};
-use super::{Unit, health_url, linux_only, state, unit_dir, version_of};
+use super::{Unit, follow, health_url, linux_only, state, unit_dir, version_of};
 
 pub const USAGE: &str = "usage: ahjo installed [--unit name] [--unit-dir dir] [--json]";
 
@@ -21,6 +21,8 @@ List what ahjo install set up on this machine: Swarm's node and each
 instance of Ahjo Desk and Ahjo Brain, one line each, with the address it
 answers at, its version and its health: ok, not answering, or stopped. An
 instance another machine serves says so, and its health is that machine's.
+On a machine that follows a node, the last line says which, whether it
+updates by itself, and how its last update went.
 
   --unit      name: the node's unit is <name>.service (default ahjo)
   --unit-dir  dir: where units live (default ~/.config/systemd/user)
@@ -127,8 +129,14 @@ pub async fn list(args: &[String]) -> Result<Value, Error> {
             });
         }
     }
+    let follows = follow::told();
+    let mut summary = table(&rows);
+    if let Some((line, _)) = &follows {
+        summary.push_str(&format!("\n{line}"));
+    }
     Ok(json!({
-        "summary": table(&rows),
+        "summary": summary,
+        "follows": follows.map(|(_, record)| record),
         "installed": rows.iter().map(|row| json!({
             "product": row.product,
             "instance": row.instance,

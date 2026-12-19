@@ -6,9 +6,16 @@
 //!
 //! - `GET /apps/<platform>`: the manifest, `{version, files: [{name, size,
 //!   sha256}]}`, or `no_apps` (404) when no build for this version is kept.
+//!   Its `ETag` is the manifest's SHA-256. With `?unless=<etag>&wait=<s>`
+//!   the answer waits, up to `wait` seconds (at most [`WAIT_LONGEST`]),
+//!   until the manifest is another: a machine following this node hears of
+//!   a new build as soon as there is one, and a deploy, which restarts the
+//!   node, ends the wait at once.
 //! - `GET /apps/<platform>/<file>`: a file the manifest names.
 //! - `GET /install.ps1`: the Windows install script, pointed at this node
 //!   as the request reached it, and at `[node] desk`.
+//! - `GET /install.sh`: the Linux one, pointed at this node the same way and
+//!   carrying `ahjo`'s SHA-256 from the Linux manifest.
 //!
 //! `<apps>` is `[node] apps`, or `apps` beside the folder holding this
 //! binary (`~/.local/share/ahjo/apps` for `~/.local/share/ahjo/bin/ahjo`).
@@ -18,11 +25,12 @@ use std::sync::Arc;
 
 use ahjo_core::Error;
 use axum::Router;
-use axum::extract::{Path as Route, State};
+use axum::extract::{Path as Route, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::Failure;
 
@@ -73,6 +81,7 @@ pub(super) fn routes(dir: Option<PathBuf>, desk: Option<String>) -> Router {
         .route("/apps/{platform}", get(manifest))
         .route("/apps/{platform}/{file}", get(file))
         .route("/install.ps1", get(script))
+        .route("/install.sh", get(linux_script))
         .with_state(apps)
 }
 
@@ -124,10 +133,53 @@ fn read(apps: &Apps, platform: &str) -> Result<(Manifest, PathBuf), Failure> {
     Ok((manifest, here))
 }
 
-async fn manifest(State(apps): State<Arc<Apps>>, Route(platform): Route<String>) -> Response {
-    match read(&apps, &platform) {
-        Ok((manifest, _)) => axum::Json(manifest).into_response(),
-        Err(failure) => failure.into_response(),
+/// The longest a request for the manifest waits for another one.
+pub const WAIT_LONGEST: u64 = 600;
+
+/// How often a waiting request reads the manifest again.
+const REREAD: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A manifest's tag: the SHA-256 of what it says, in hex.
+pub fn tag(manifest: &Manifest) -> String {
+    hex(&Sha256::digest(serde_json::to_vec(manifest).unwrap()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `?unless=<tag>&wait=<seconds>`.
+#[derive(Deserialize)]
+struct Unless {
+    unless: Option<String>,
+    #[serde(default)]
+    wait: u64,
+}
+
+async fn manifest(
+    State(apps): State<Arc<Apps>>,
+    Route(platform): Route<String>,
+    Query(asked): Query<Unless>,
+) -> Response {
+    let until =
+        std::time::Instant::now() + std::time::Duration::from_secs(asked.wait.min(WAIT_LONGEST));
+    loop {
+        let read = read(&apps, &platform);
+        let same = match (&read, &asked.unless) {
+            (Ok((manifest, _)), Some(unless)) => tag(manifest) == unless.trim_matches('"'),
+            _ => false,
+        };
+        if !same || std::time::Instant::now() >= until {
+            return match read {
+                Ok((manifest, _)) => (
+                    [(header::ETAG, format!("\"{}\"", tag(&manifest)))],
+                    axum::Json(manifest),
+                )
+                    .into_response(),
+                Err(failure) => failure.into_response(),
+            };
+        }
+        tokio::time::sleep(REREAD).await;
     }
 }
 
@@ -185,6 +237,36 @@ async fn script(State(apps): State<Arc<Apps>>, headers: HeaderMap) -> Response {
 
 const SCRIPT: &str = include_str!("install.ps1");
 
+/// The Linux script for whoever asked, as [`script`], or `no_apps` when
+/// this node keeps no Linux build of its own.
+async fn linux_script(State(apps): State<Arc<Apps>>, headers: HeaderMap) -> Response {
+    let (manifest, _) = match read(&apps, "linux") {
+        Ok(found) => found,
+        Err(failure) => return failure.into_response(),
+    };
+    let Some(ahjo) = manifest.files.iter().find(|f| f.name == "ahjo") else {
+        return missing("linux", Some("its manifest names no ahjo".into())).into_response();
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("127.0.0.1");
+    let text = linux_install_script(&format!("http://{host}"), &ahjo.sha256);
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response()
+}
+
+const LINUX_SCRIPT: &str = include_str!("install.sh");
+
+/// The Linux install script pointed at `node`, for the `ahjo` whose
+/// SHA-256 is `sha256`. Each is written into a single-quoted `sh` string.
+pub fn linux_install_script(node: &str, sha256: &str) -> String {
+    let quoted = |s: &str| s.replace('\'', "'\\''");
+    LINUX_SCRIPT
+        .replace("{{NODE}}", &quoted(node.trim_end_matches('/')))
+        .replace("{{SHA256}}", &quoted(sha256))
+        .replace("{{VERSION}}", crate::VERSION)
+}
+
 /// The install script pointed at `node` and `desk`. Each is written into a
 /// single-quoted PowerShell string, where only `'` needs doubling.
 pub fn install_script(node: &str, desk: Option<&str>) -> String {
@@ -211,6 +293,16 @@ mod tests {
         let odd = install_script("http://it's", None);
         assert!(odd.contains("$node = 'http://it''s'"));
         assert!(odd.contains("$desk = ''"));
+    }
+
+    #[test]
+    fn the_linux_script_names_the_node_and_the_sum_it_checks() {
+        let text = linux_install_script("http://rig.tail1.ts.net:7300/", "ab12");
+        assert!(text.contains("node='http://rig.tail1.ts.net:7300'"));
+        assert!(text.contains("sum='ab12'"));
+        assert!(!text.contains("{{"));
+        let odd = linux_install_script("http://it's", "x");
+        assert!(odd.contains("node='http://it'\\''s'"), "{odd}");
     }
 
     #[test]

@@ -236,6 +236,13 @@ impl NodeClient {
         let request = self.written(method, path, body, etag)?;
         self.connect().await?.send(request).await
     }
+    /// The bytes `path` answers with, whatever they are: a file the node
+    /// hands out. A refusal is a [`NodeError`] as [`NodeClient::request`]'s.
+    pub async fn download(&self, path: &str) -> Result<Vec<u8>> {
+        let request = self.written(Method::GET, path, None, None)?;
+        let (bytes, _) = self.connect().await?.send_raw(request).await?;
+        Ok(bytes)
+    }
     fn written(
         &self,
         method: Method,
@@ -330,6 +337,13 @@ impl Connection<'_> {
     }
 
     async fn send(&mut self, request: Request<Body>) -> Result<(Value, String)> {
+        let (bytes, tag) = self.send_raw(request).await?;
+        let value: Value = serde_json::from_slice(&bytes).context("invalid JSON from node")?;
+        Ok((value, tag))
+    }
+
+    /// The answer's bytes and ETag, or the refusal as a [`NodeError`].
+    async fn send_raw(&mut self, request: Request<Body>) -> Result<(Vec<u8>, String)> {
         self.sender.ready().await?;
         let response = self.sender.send_request(request).await?;
         let status = response.status();
@@ -360,7 +374,6 @@ impl Connection<'_> {
             }
             .into());
         }
-        let value: Value = serde_json::from_slice(&bytes).context("invalid JSON from node")?;
-        Ok((value, tag))
+        Ok((bytes.to_vec(), tag))
     }
 }

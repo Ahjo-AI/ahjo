@@ -1,7 +1,8 @@
-//! The Windows apps an upgrade puts beside the node, which it hands to other
-//! machines (`ahjo_node_kit::serve::apps`): the three builds of the node's
-//! own commit in `<root>/apps/windows/<version>/` with their manifest, and
-//! no other version's.
+//! The builds an upgrade puts beside the node, which it hands to other
+//! machines (`ahjo_node_kit::serve::apps`): the Windows apps of the node's
+//! own commit in `<root>/apps/windows/<version>/`, and the Linux programs it
+//! puts in itself in `<root>/apps/linux/<version>/` ([`publish`]), each with
+//! its manifest, and no other version's.
 
 use std::path::{Path, PathBuf};
 
@@ -102,4 +103,115 @@ pub fn remove(apps: &Path, version: &str) {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The Linux build an upgrade publishes beside the node, for machines that
+/// follow it (`ahjo install --follow`): copies of the programs it puts in,
+/// in `<root>/apps/linux/<version>/` with their manifest. Copied beside the
+/// folder ([`stage`]) and then put in its place whole ([`Staged::publish`]),
+/// once the upgrade has held, so no follower takes a build its node put back
+/// or half a folder.
+pub struct Staged {
+    apps: PathBuf,
+    version: String,
+    next: PathBuf,
+}
+
+/// A Linux build handed out, with what it replaced not yet removed.
+pub struct Published {
+    apps: PathBuf,
+    version: String,
+}
+
+const LINUX: &str = "linux";
+
+/// Copies `files` (name, path) as `version`'s Linux build under `apps`,
+/// with its manifest, not yet handed out.
+pub fn stage(files: &[(String, PathBuf)], apps: &Path, version: &str) -> Result<Staged, Error> {
+    let to = folder(apps, LINUX, version);
+    let parent = to.parent().unwrap_or(apps);
+    std::fs::create_dir_all(parent).map_err(|e| io("creating", parent, e))?;
+    let next = parent.join(format!(".{version}.{}.new", std::process::id()));
+    let _ = std::fs::remove_dir_all(&next);
+    std::fs::create_dir(&next).map_err(|e| io("creating", &next, e))?;
+    let filled = (|| {
+        let mut listed = Vec::new();
+        for (name, from) in files {
+            let path = next.join(name);
+            std::fs::copy(from, &path)
+                .map_err(|e| io(&format!("copying {} to", from.display()), &path, e))?;
+            let read = std::fs::read(&path).map_err(|e| io("reading", &path, e))?;
+            listed.push(File {
+                name: name.clone(),
+                size: read.len() as u64,
+                sha256: hex(&Sha256::digest(&read)),
+            });
+        }
+        let number = ahjo_core::versions::of(&ahjo_node_kit::versions(), version).map(|v| v.number);
+        let manifest = Manifest {
+            version: version.to_owned(),
+            number,
+            files: listed,
+        };
+        let path = next.join(MANIFEST);
+        std::fs::write(&path, serde_json::to_vec_pretty(&manifest).unwrap())
+            .map_err(|e| io("writing", &path, e))
+    })();
+    if let Err(error) = filled {
+        let _ = std::fs::remove_dir_all(&next);
+        return Err(error);
+    }
+    Ok(Staged {
+        apps: apps.to_owned(),
+        version: version.to_owned(),
+        next,
+    })
+}
+
+impl Staged {
+    /// Hands it out, putting aside what this version's folder held.
+    pub fn publish(self) -> Result<Published, Error> {
+        let Staged {
+            apps,
+            version,
+            next,
+        } = self;
+        let to = folder(&apps, LINUX, &version);
+        let parent = to.parent().unwrap_or(&apps);
+        let mut aside = None;
+        if to.exists() {
+            let kept = parent.join(format!(".{version}.{}.previous", std::process::id()));
+            if let Err(e) = std::fs::rename(&to, &kept) {
+                let _ = std::fs::remove_dir_all(&next);
+                return Err(io("moving aside", &to, e));
+            }
+            aside = Some(kept);
+        }
+        if let Err(e) = std::fs::rename(&next, &to) {
+            if let Some(kept) = &aside {
+                let _ = std::fs::rename(kept, &to);
+            }
+            let _ = std::fs::remove_dir_all(&next);
+            return Err(io("putting in place", &to, e));
+        }
+        Ok(Published { apps, version })
+    }
+}
+
+impl Published {
+    /// Keeps it as the only Linux build handed out, removing the others and
+    /// what it replaced.
+    pub fn keep(self) -> Result<(), Error> {
+        let dir = self.apps.join(LINUX);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Ok(());
+        };
+        for entry in entries.flatten() {
+            if entry.file_name() != self.version.as_str() {
+                let path = entry.path();
+                std::fs::remove_dir_all(&path).map_err(|e| io("removing", &path, e))?;
+            }
+        }
+        Ok(())
+    }
 }

@@ -136,7 +136,8 @@ it last loaded, so after changing the `chatgpt` set press Refresh tools under
 Plugins > Ahjo Swarm in ChatGPT's settings). Upgrade only to what is on main,
 built in the deploy worktree, which holds nothing but main, together with
 the Windows apps of the same commit, which the node hands to other machines
-(the laptop installs and updates from it). Each deploy is a version, Ahjo 13,
+(the laptop installs and updates from it). The node hands out its own Linux
+build too, and Linux machines that follow it update to it by themselves. Each deploy is a version, Ahjo 13,
 the annotated tag `v13` on the deployed commit, whose message is its notes:
 what moved, which the apps show after they update, in Settings, and
 `ahjo version list` prints. `deploy` does all of it: it fetches, tags main as

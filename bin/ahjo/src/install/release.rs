@@ -57,15 +57,36 @@ impl Wanted {
     }
 }
 
-/// A release, checked and unpacked beside the installed build. Its files
-/// go when it drops.
+/// A build to put in, checked and unpacked beside the installed one: a
+/// release, or the build of the node this machine follows (`follow`). Its
+/// files go when it drops.
 pub struct Release {
-    _dir: tempfile::TempDir,
+    pub(super) _dir: tempfile::TempDir,
     pub version: String,
     pub ahjo: PathBuf,
     pub app: Option<PathBuf>,
     /// Each product's program it carries, by the product's name.
     pub programs: Vec<(String, PathBuf)>,
+    pub origin: Origin,
+}
+
+/// Where a [`Release`] came from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Origin {
+    /// Ahjo's releases, checked against the compiled-in key.
+    Published,
+    /// The node this machine follows, checked against its manifest.
+    Node(String),
+}
+
+impl Release {
+    /// What the user calls it: `release 0.2.0`, or `the build of <node>`.
+    pub fn label(&self) -> String {
+        match &self.origin {
+            Origin::Published => format!("release {}", self.version),
+            Origin::Node(node) => format!("the build of {node}"),
+        }
+    }
 }
 
 /// What asking for a release found.
@@ -166,6 +187,7 @@ pub fn fetch(
         ahjo,
         app,
         programs,
+        origin: Origin::Published,
     }))
 }
 
@@ -300,7 +322,7 @@ fn download(url: &str, to: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn sha256(path: &Path) -> Result<String, Error> {
+pub(super) fn sha256(path: &Path) -> Result<String, Error> {
     let mut file = std::fs::File::open(path).map_err(|e| super::io("reading", path, e))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; 1 << 16];

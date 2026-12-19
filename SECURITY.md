@@ -178,7 +178,15 @@ tests are in `kit/node-kit/tests/areas.rs`.
   signed with the leaked key (`bin/ahjo/src/install/release.rs`).
 - **Apps come from the user's own node.** A machine installs and updates the
   Windows apps from a node on the tailnet, and each file is checked against
-  that node's manifest before it is put in place. Nothing is published.
+  that node's manifest before it is put in place. Nothing is published. A
+  Linux machine that follows a node (`ahjo install --follow`) trusts
+  whatever answers at the node's address when it enrolls, as the Windows
+  install line does, and records that peer's tailnet name; from then on it
+  takes the manifest
+  and every build only from the peer Tailscale names as that node, refusing
+  any other (`bin/ahjo/src/install/follow.rs`). The follower trusts that
+  node as the node trusts the tailnet: what it hands out runs on the
+  follower as the user.
 
 ## Not defended against
 
