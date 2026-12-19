@@ -1,0 +1,26 @@
+//! An ask as it reads: its rounds, what each showed, what the user answered
+//! and marked, and all of it in words ([`Ask::text`], [`AskLine`]). It is
+//! plain data, so the desk area's contract may use it (ARCHITECTURE.md,
+//! rule 3). `engine/desk` stores it and decides what may be recorded.
+//!
+//! The same types are stored and sent, so a field added later is one that
+//! what was stored or sent before may lack.
+
+mod answer;
+mod ask;
+mod draft;
+mod mark;
+mod text;
+
+pub use answer::{Answer, GrillAnswer, Verdict};
+pub use ask::{
+    Ask, AskLine, Choice, Comment, Compare, Doc, Dropped, Ending, KINDS, Media, Notice, Posted,
+    Question, Reply, Round, Status, Tmux,
+};
+pub use draft::{Draft, DraftChoice, DraftDoc, DraftMedia, DraftQuestion, DraftReply};
+pub use mark::{Mark, MarkKind, Stamp};
+
+/// Every word of `text`, on one line.
+pub fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}

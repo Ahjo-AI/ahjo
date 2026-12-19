@@ -413,6 +413,7 @@ name = "ahjo-desk-contract"
 version = "0.0.1"
 dependencies = [
  "ahjo-core",
+ "ahjo-desk-model",
  "schemars",
  "serde",
 ]
@@ -422,12 +423,21 @@ name = "ahjo-desk-engine"
 version = "0.0.1"
 dependencies = [
  "ahjo-core",
+ "ahjo-desk-model",
  "jiff",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "ahjo-desk-model"
+version = "0.0.1"
+dependencies = [
+ "schemars",
+ "serde",
 ]
 
 [[package]]

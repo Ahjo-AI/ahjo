@@ -109,7 +109,7 @@ bin/
     desk/        Ahjo Desk's server and the `desk` command
     brain/       Ahjo Brain's server and the `brain` command
 engine/         terminal engine, session holder, issue references, relay model and engine,
-                the desk's records, the brain's pages
+                an ask's model and the desk's records, the brain's pages
 vendor/         patched upstream crates (`Cargo.toml`, `[patch.crates-io]`)
 ```
 
@@ -138,10 +138,10 @@ holds the contracts; the guards hold the layout and the dependency rules.
    area adds a line to `AREAS`, one to `PAGES` if it has a page, and the
    matching dependency line in each binary's `Cargo.toml`.
 3. **Dependencies point one way.**
-   - `contract` depends on `core` and on two crates in `engine/`: `issue-ref`
-     (an issue's reference, plain data) and `relay-model` (the relays' wire
-     data). A node or an app reaches those two only through a contract that
-     re-exports them.
+   - `contract` depends on `core` and on three crates in `engine/`: `issue-ref`
+     (an issue's reference, plain data), `relay-model` (the relays' wire
+     data) and `desk-model` (an ask as it reads). A node, a server or an app
+     reaches those three only through a contract that re-exports them.
    - `node` depends on its own `contract` and on `node-kit`.
    - `app` depends on its own `contract` and on `app-kit`.
    - `server` depends on its own `contract`, on `node-kit` and on `engine/`

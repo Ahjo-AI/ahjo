@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use ahjo_desk_contract::{Agent, AskCreate, Reader, Text};
+use ahjo_desk_contract::{Agent, Draft, DraftChoice, DraftMedia, Reader, Text};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -44,11 +44,7 @@ struct Passage {
 
 /// What `reader` finds wrong with the words of `ask`, told; none when
 /// nothing is.
-pub async fn wording(
-    reader: &Reader,
-    ask: &AskCreate,
-    user: &str,
-) -> Result<Option<String>, String> {
+pub async fn wording(reader: &Reader, ask: &Draft, user: &str) -> Result<Option<String>, String> {
     let prompt = format!(
         "An agent is about to ask {user} the question below. Read it once, as {user} will, and \
          judge it only by the rules below. Report only what breaks them, each with the exact \
@@ -77,11 +73,7 @@ pub async fn wording(
 
 /// What the documents `reader` has already say that bears on `ask`, told;
 /// none when nothing does.
-pub async fn sources(
-    reader: &Reader,
-    ask: &AskCreate,
-    user: &str,
-) -> Result<Option<String>, String> {
+pub async fn sources(reader: &Reader, ask: &Draft, user: &str) -> Result<Option<String>, String> {
     let words = words(ask);
     let prompt = format!(
         "An agent is about to ask {user} the question below. Find the passages in the documents \
@@ -125,23 +117,59 @@ pub async fn sources(
 }
 
 /// Everything in the ask that the user reads.
-fn words(ask: &AskCreate) -> String {
-    let fields = [
-        ("title", &ask.title),
-        ("question", &ask.question),
-        ("recommendation", &ask.recommend),
-    ];
-    let mut lines: Vec<String> = (fields.into_iter())
-        .filter_map(|(name, said)| Some(format!("{name}: {}", said.as_deref()?)))
-        .collect();
-    for (at, option) in (1..).zip(&ask.options) {
-        let name = option.name.as_deref().unwrap_or_default();
-        lines.push(match option.why.as_deref().unwrap_or_default() {
-            "" => format!("option {at}: {name}"),
-            why => format!("option {at}: {name} — {why}"),
-        });
+fn words(ask: &Draft) -> String {
+    let mut lines = Vec::new();
+    let mut say = |name: &str, said: &Option<String>| {
+        if let Some(said) = said.as_deref().filter(|said| !said.is_empty()) {
+            lines.push(format!("{name}: {said}"));
+        }
+    };
+    say("title", &ask.title);
+    say("question", &ask.question);
+    say("recommendation", &ask.recommend);
+    say("outcome", &ask.outcome);
+    say("evidence", &ask.evidence);
+    say("retro", &ask.retro);
+    lines.extend(choices("", &ask.media, &ask.options));
+    for (at, question) in (1..).zip(&ask.questions) {
+        let mut say = |name: &str, said: &Option<String>| {
+            if let Some(said) = said.as_deref().filter(|said| !said.is_empty()) {
+                lines.push(format!("question {at}{name}: {said}"));
+            }
+        };
+        say("", &question.title);
+        say(" in full", &question.question);
+        say(" recommendation", &question.recommend);
+        let of = format!("question {at} ");
+        lines.extend(choices(&of, &question.media, &question.options));
+    }
+    for reply in &ask.replies {
+        let text = reply.text.as_deref().unwrap_or_default();
+        lines.push(format!("reply to a mark: {text}"));
+    }
+    if let Some(text) = ask.doc.as_ref().and_then(|doc| doc.text.as_deref()) {
+        lines.push(format!("document to read and mark:\n{text}"));
     }
     lines.join("\n")
+}
+
+/// The options `of` the ask or one of its questions, and every caption.
+fn choices(of: &str, media: &[DraftMedia], options: &[DraftChoice]) -> Vec<String> {
+    let captions = |of: &str, media: &[DraftMedia]| -> Vec<String> {
+        (media.iter())
+            .filter_map(|item| Some(format!("{of}picture caption: {}", item.caption.as_deref()?)))
+            .collect()
+    };
+    let mut lines = captions(of, media);
+    for (at, option) in (1..).zip(options) {
+        let name = option.name.as_deref().unwrap_or_default();
+        lines.push(match option.why.as_deref().unwrap_or_default() {
+            "" => format!("{of}option {at}: {name}"),
+            why => format!("{of}option {at}: {name} — {why}"),
+        });
+        lines.extend(captions(&format!("{of}option {at} "), &option.media));
+    }
+    lines
 }
 
 fn documents(texts: &[Text]) -> String {

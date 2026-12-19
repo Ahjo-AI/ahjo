@@ -1,15 +1,19 @@
 //! The desk area's wire types. An agent puts an ask to the user, the user
-//! answers, and the agent reads the answer.
+//! answers and marks it, and the agent reads what was said. What an ask is,
+//! and how it reads in words, is `engine/desk-model`, handed on from here.
 //!
 //! Every command names its desk by key (`desk`); a server with one desk
 //! needs none named. Its refusals' codes: `bad_ask` (the ask or answer is
 //! not well formed), `not_yet` (a kind this version does not take), `bad_id`,
 //! `unknown_ask`, `unknown_desk`, `which_desk`, `old_round` (the ask has a
-//! newer round, which the message names), `no_check` (what an ask is checked
+//! newer round, which the message names), `ask_changed` (the same for its
+//! change number), `no_check` (what an ask is checked
 //! against does not read) and `store_failed`.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
+pub use ahjo_desk_model::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -38,55 +42,10 @@ pub struct DeskFound {
 pub struct AskCreate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desk: Option<String>,
-    /// The ask this is a new round of. The round takes from the one before it: bead, kind, project, asked_by and session, where they are left out.
+    /// The ask this is a new round of.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub round_of: Option<String>,
-    /// The Bead the ask is about: required for a new ask.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bead: Option<String>,
-    /// look, decide or do; look when left out.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    /// Required.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    /// The title when left out.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub question: Option<String>,
-    /// What the asker recommends, and why.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub recommend: Option<String>,
-    /// The desk's name when left out.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub asked_by: Option<String>,
-    /// The tmux session to tell of the answer.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
-    /// What finds that session after it is renamed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tmux: Option<Tmux>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub options: Vec<OptionDraft>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-pub struct OptionDraft {
-    /// Required, and unlike the others'.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub why: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Tmux {
-    pub socket: String,
-    pub id: String,
-    pub created: i64,
-    pub pane: String,
+    pub ask: Draft,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -100,7 +59,11 @@ pub struct AskCreated {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AskCheck {
-    pub ask: AskCreate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_of: Option<String>,
+    pub ask: Draft,
 }
 
 /// Neither, unless the desk's settings ask for it.
@@ -154,37 +117,36 @@ pub struct AskAnswer {
     pub id: String,
     /// The round the user was shown. An older round than the ask's current one is refused.
     pub round: i64,
+    /// The change the user was shown: refused when anything happened to the ask since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<i64>,
     pub verdict: Verdict,
     /// The names of the options picked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub comment: String,
+    /// To a grilling round: each question's answer, by its id. One left out is skipped.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub answers: BTreeMap<String, GrillAnswer>,
     /// What the user answers in, such as `the command line`. It is shown with the answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub enum Verdict {
-    #[serde(rename = "accept")]
-    Accept,
-    /// Needs a comment saying why.
-    #[serde(rename = "send back")]
-    SendBack,
-    /// One or more of the options.
-    #[serde(rename = "pick")]
-    Pick,
-    #[serde(rename = "acknowledge")]
-    Acknowledge,
-    #[serde(rename = "reject")]
-    Reject,
-    /// No verdict: the comment is the answer.
-    #[serde(rename = "marks")]
-    Marks,
-    /// Given in the agent's session or by voice.
-    #[serde(rename = "elsewhere")]
-    Elsewhere,
+/// Record what the user marked on an ask's pictures and document, all of it: these take the place of the marks there. An agent never marks for the user.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AskMark {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    pub id: String,
+    /// The round the user was shown. An older round than the ask's current one is refused.
+    pub round: i64,
+    /// The change the user was shown: refused when anything happened to the ask since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<i64>,
+    pub marks: Vec<Mark>,
 }
 
 /// Read one ask with its answer and every earlier round.
@@ -231,17 +193,72 @@ pub struct AsksListed {
     pub asks: Vec<AskLine>,
 }
 
+/// Say something under an ask's current round. Its status stays as it was.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct AskLine {
+#[serde(deny_unknown_fields)]
+pub struct AskComment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
     pub id: String,
-    pub kind: String,
-    pub bead: String,
-    pub status: Status,
-    pub round: i64,
-    /// The answer in a few words, else the title.
-    pub says: String,
-    pub revision: i64,
-    pub updated_at: String,
+    /// The round it is about: an older one than the ask's current one is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<i64>,
+    pub text: String,
+    /// The agent that says it, and never the user's name. Left out only by what the user answers in: the words are then the user's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// The tmux session the agent works in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+/// Tie asks to another tmux session, which is then told of their answers: as when the one that asked is gone. All of them, or none.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AskTake {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    pub ids: Vec<String>,
+    pub session: String,
+    /// What finds that session after it is renamed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmux: Option<Tmux>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct AsksTaken {
+    pub asks: Vec<AskLine>,
+}
+
+/// List the asks that changed since a reader last marked what it had seen, the latest change last. Marks nothing: do that with inbox_mark_seen once they are read.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InboxList {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    /// Any name; each has its own place.
+    pub reader: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct InboxListed {
+    pub asks: Vec<AskLine>,
+    /// The change they are read up to.
+    pub upto: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct InboxSeen {}
+
+/// Mark what a reader has read, so that its inbox lists only later changes. Never moves it back.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InboxMarkSeen {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    pub reader: String,
+    /// What the list it read said it was read up to.
+    pub upto: i64,
 }
 
 /// End an ask: close it once its answer is acted on, or withdraw it when the question no longer stands.
@@ -252,6 +269,12 @@ pub struct AskEnd {
     pub desk: Option<String>,
     pub id: String,
     pub how: End,
+    /// The round it is about: an older one than the ask's current one is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<i64>,
+    /// Why the user drops it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -263,80 +286,19 @@ pub enum End {
     Drop,
 }
 
-/// An ask at its current round, with the rounds before.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Ask {
-    pub id: String,
-    pub bead: String,
-    #[serde(flatten)]
-    pub now: Round,
-    /// The desk's change number when anything last happened to the ask.
-    pub revision: i64,
-    /// Its line in a list: the answer in a few words, else the title.
-    pub says: String,
-    /// The earlier rounds, oldest first.
-    pub history: Vec<Round>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Round {
-    pub round: i64,
-    pub kind: String,
-    pub status: Status,
-    pub title: String,
-    pub question: String,
-    pub recommend: String,
-    pub project: String,
-    pub asked_by: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tmux: Option<Tmux>,
-    pub options: Vec<Choice>,
-    pub answer: Option<Answer>,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum Status {
-    Open,
-    Answered,
-    Closed,
-    Withdrawn,
-    Dropped,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Choice {
-    pub name: String,
-    pub why: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Answer {
-    /// Who gave it.
-    pub by: String,
-    /// What it was given in, as that said of itself: no proof of who typed it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub via: Option<String>,
-    pub verdict: Verdict,
-    pub options: Vec<String>,
-    pub comment: String,
-    pub at: String,
-    /// The whole answer in words.
-    pub words: String,
-}
-
 ahjo_core::typed_commands! {
     names NAMES;
     DeskFind => "desk_find", DeskFound;
     AskCheck => "ask_check", AskChecks;
     AskCreate => "ask_create", AskCreated;
     AskAnswer => "ask_answer", Ask;
+    AskMark => "ask_mark", Ask;
     AskShow => "ask_show", Ask;
     AskWait => "ask_wait", Ask, timeout LONGEST_WAIT.saturating_add(Duration::from_secs(10));
     AskList => "ask_list", AsksListed;
+    AskComment => "ask_comment", Ask;
+    AskTake => "ask_take", AsksTaken;
     AskEnd => "ask_end", Ask;
+    InboxList => "inbox_list", InboxListed;
+    InboxMarkSeen => "inbox_mark_seen", InboxSeen;
 }

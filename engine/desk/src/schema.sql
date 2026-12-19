@@ -16,7 +16,8 @@ CREATE TABLE ask (
     UNIQUE (desk, number)
 ) STRICT;
 
--- kind: posted (a round, whose content it holds), answered, closed,
+-- kind: posted (a round, whose content it holds), answered, marked (all
+-- the marks there then are), commented, taken (by another session), closed,
 -- withdrawn or dropped.
 CREATE TABLE record (
     desk INTEGER NOT NULL REFERENCES desk (id),
@@ -27,6 +28,15 @@ CREATE TABLE record (
     at TEXT NOT NULL,
     content TEXT NOT NULL,
     PRIMARY KEY (desk, change)
+) STRICT;
+
+-- How far each reader has read a desk's changes. Not a record: a reader who
+-- loses its place only reads again.
+CREATE TABLE reader (
+    desk INTEGER NOT NULL REFERENCES desk (id),
+    name TEXT NOT NULL,
+    seen INTEGER NOT NULL,
+    PRIMARY KEY (desk, name)
 ) STRICT;
 
 CREATE INDEX record_by_ask ON record (ask, change);

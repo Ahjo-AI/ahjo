@@ -10,5 +10,6 @@ workspace = true
 
 [dependencies]
 ahjo-core = { path = "../../../kit/core" }
+ahjo-desk-model = { path = "../../../engine/desk-model" }
 schemars.workspace = true
 serde = { version = "1", features = ["derive"] }

@@ -7,6 +7,11 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use ahjo_core::{Error, TypedCommand};
+use ahjo_desk_contract::{Ask, AskAnswer, AskMark, AskShow, Verdict};
+use ahjo_node_kit::product::{DESK, Instance};
+use serde_json::json;
+
 /// How long a step may take on a busy machine.
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -72,6 +77,14 @@ impl Home {
         let (out, err, code) = self.run(args);
         assert_eq!((code, err.as_str()), (0, ""), "desk {args:?}: {out}");
         out
+    }
+
+    /// Asks this home's server as the app does.
+    fn call<C: TypedCommand>(&self, request: &C) -> Result<C::Output, Error> {
+        let file = self.config().join("main.toml");
+        let instance = Instance::find(DESK, file.to_str()).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(instance.call(request))
     }
 
     fn serve(&self) -> Serving {
@@ -152,6 +165,8 @@ fn an_agent_asks_the_user_answers_and_the_agent_reads_it() {
     );
     let open = "Q1 decide lamps-1 open: Which wood? · 0 comments · 0 marks\n";
     assert_eq!(home.desk(&["list", "--open"]), open);
+    assert_eq!(home.desk(&["list", "--kind", "look"]), "\n");
+    assert_eq!(home.run(&["list", "--kind", "looks"]).2, 2);
     let (out, err, code) = home.run(&["wait", "Q1", "--timeout", "0.1"]);
     assert_eq!((out.as_str(), code), ("", 2));
     assert_eq!(err, "Q1: timed out waiting for an answer\n");
@@ -425,6 +440,18 @@ fn a_bad_ask_is_refused_as_the_desk_before_refused_it() {
         (&["--title", "T", "--round", "Q9"], "Unknown ask: Q9"),
         (&["--title", "T", "--round", "X1"], "Invalid Q number"),
         (
+            &["--title", "T", "--bead", "lamps-1", "--compare", "flip"],
+            "compare is swipe, fade or side",
+        ),
+        (
+            &["--title", "T", "--bead", "lamps-1", "--kind", "grill"],
+            "A grilling round needs a list of questions",
+        ),
+        (
+            &["--title", "T", "--file", "ask.json"],
+            "--title and --file both say what is asked: put it in the file",
+        ),
+        (
             &["--title", "T", "--round", "Q1", "--bead", "boats-1"],
             "A new round must keep the same Bead",
         ),
@@ -467,8 +494,36 @@ fn a_bad_ask_is_refused_as_the_desk_before_refused_it() {
             "tmux is the session's socket, id, created and pane, beside its name",
         ),
         (
-            r#"{"bead": "lamps-1", "title": "T", "replies": []}"#,
+            r#"{"bead": "lamps-1", "title": "T", "replies": [{"mark": "p", "text": "x"}]}"#,
             "Replies answer the marks of the round before: post them with --round",
+        ),
+        (
+            r#"{"bead": "lamps-1", "title": "T", "media": "/x.png"}"#,
+            "Media must be a list",
+        ),
+        (
+            r#"{"bead": "lamps-1", "title": "T", "media": [{"path": "/x.png", "id": "m2"}, "/y.png"]}"#,
+            "Media IDs must be unique within an ask",
+        ),
+        (
+            r#"{"bead": "lamps-1", "title": "T", "questions": []}"#,
+            "A grilling round needs a list of questions",
+        ),
+        (
+            r#"{"bead": "lamps-1", "title": "T", "questions": [{"title": "Q", "was": "1"}]}"#,
+            "\"was\" names a question of the previous round: q1, q2, ...",
+        ),
+        (
+            r##"{"bead": "lamps-1", "title": "T", "text": "# Plan\nmore"}"##,
+            "\"text\" names a Markdown file to post, not the text itself",
+        ),
+        (
+            r#"{"bead": "lamps-1", "title": "T", "text": "a.md", "doc": {"text": "x"}}"#,
+            "\"text\" and \"doc\" both give a document: keep one",
+        ),
+        (
+            r#"{"bead": "lamps-1", "title": "T", "kind": "hands", "session": "a"}"#,
+            "This desk does not take a hands ask yet",
         ),
     ];
     for (text, said) in files {
@@ -497,25 +552,490 @@ fn a_file_keeps_the_session_it_names() {
         said.contains("tmux session yard ($4, followed if renamed)"),
         "{said}"
     );
+    // A round from another session is not told to the one before by its id.
+    let said = home.desk(&["ask", "--round", "Q1", "--title", "T", "--session", "shed"]);
+    assert!(said.contains("tmux session shed (by name only)"), "{said}");
 }
 
-/// What this desk cannot show yet is refused, never left out unsaid.
+/// What the user draws, which no command does: only the app marks.
+fn marks(home: &Home, id: &str, round: i64, marks: serde_json::Value) -> Result<Ask, Error> {
+    let revision = None;
+    let marks = serde_json::from_value(marks).unwrap();
+    home.call(&AskMark {
+        desk: None,
+        id: id.into(),
+        round,
+        revision,
+        marks,
+    })
+}
+
 #[test]
-fn what_the_desk_does_not_take_yet_is_refused() {
+fn pictures_are_marked_and_the_next_round_answers_the_marks() {
+    let home = Home::new("[desk]\nuser = \"Robin\"\n");
+    let _server = home.serve();
+    home.desk(&[
+        "ask",
+        "--bead",
+        "lamps-1",
+        "--title",
+        "Which shade?",
+        "--compare",
+        "fade",
+        "--media",
+        "/p/room.png",
+        "--option",
+        "Wide — calm",
+        "--media",
+        "/p/wide.png",
+        "--caption",
+        "At dusk",
+        "--option",
+        "Tall",
+        "--media",
+        "/p/tall.png",
+        "/p/tall.mp4",
+    ]);
+    assert_eq!(
+        home.desk(&["show", "Q1"]),
+        "Q1 round 1 look lamps-1 open: Which shade?\n\
+         Option Wide: calm\nOption Tall: \n\
+         m1: /p/room.png\nm2: /p/wide.png — \"At dusk\"\nm3: /p/tall.png\nm4: /p/tall.mp4\n\
+         Compared by fade\n"
+    );
+    let marked = marks(
+        &home,
+        "Q1",
+        1,
+        json!([
+            {"id": "p1", "kind": "pin", "media": "m2", "points": [[0.25, 0.5]], "text": "warmer"},
+            {"id": "p2", "kind": "stamp", "stamp": "keep", "media": "m2", "points": [[0.1, 0.2]]},
+            {"id": "p4", "kind": "pin", "media": "m1", "points": [[0, 0]], "selector": "main > p", "quote": "Any\n words"},
+            {"id": "p3", "kind": "box", "media": "m4", "points": [[0, 0], [0.5, 1]], "time": 75.25, "frame": 9},
+        ]),
+    )
+    .unwrap();
+    home.desk(&["answer", "Q1", "--pick", "Wide"]);
+    let shown = home.desk(&["show", "Q1"]);
+    assert!(
+        shown.ends_with(
+            "Robin (on the command line): picked Wide + 4 marks\n\
+             m2: wide.png — \"At dusk\"\nm3: tall.png\n\
+             m2 #1 (wide.png) at 25%,50% pin: \"warmer\"\n\
+             m2 #2 (wide.png) at 10%,20% stamp keep: \"\"\n\
+             m1 #1 (room.png) at 0%,0% on `main > p` \"Any words\" pin: \"\"\n\
+             m4 #1 (tall.mp4) at 1:15.2 (frame 9) at 0%,0% → 50%,100% box: \"\"\n\
+             Compared by fade\n"
+        ),
+        "{shown}"
+    );
+
+    // What was drawn over a page since changed takes nothing away.
+    let late = home.call(&AskMark {
+        desk: None,
+        id: "Q1".into(),
+        round: 1,
+        revision: Some(marked.revision),
+        marks: Vec::new(),
+    });
+    assert_eq!(late.unwrap_err().code, "ask_changed");
+
+    let title = ["--bead", "lamps-1", "--title", "T"];
+    refused(
+        &home,
+        &[&title[..], &["--reply", "p1", "x"]].concat(),
+        "Replies answer the marks of the round before: post them with --round",
+    );
+    let round = ["--round", "Q1", "--title", "Again"];
+    for (flags, said) in [
+        (
+            &["--reply", "p9", "x"][..],
+            "A reply names a mark of round 1: 'p9' is not one (its marks: p1, p2, p4, p3)",
+        ),
+        (
+            &["--reply", "p1", "x", "--reply", "p1", "y"],
+            "Mark p1 has two replies",
+        ),
+        (
+            &["--reply", "p1", "x", "--done", "p2"],
+            "--done marks a --reply done; give the reply to p2 too",
+        ),
+    ] {
+        refused(&home, &[&round[..], flags].concat(), said);
+    }
+    home.desk(&[
+        "ask",
+        "--no-review",
+        "--round",
+        "Q1",
+        "--title",
+        "Warmer",
+        "--media",
+        "/p/new.png",
+        "/p/wide.png",
+        "--reply",
+        "p1",
+        "Amber now",
+        "--done",
+        "p1",
+        "--reply",
+        "p3",
+        "Cut",
+    ]);
+    let shown = home.desk(&["show", "Q1"]);
+    assert!(
+        shown.contains(
+            "Reply to round 1 mark p1 (\"warmer\") on m2 (done): Amber now\n\
+             Reply to round 1 mark p3 (\"box\"): Cut\n"
+        ),
+        "{shown}"
+    );
+    assert_eq!(
+        marks(&home, "Q1", 1, json!([])).unwrap_err().code,
+        "old_round"
+    );
+    let old = home.desk(&["show", "Q1", "--round", "1"]);
+    assert!(old.contains("m2 #1 (wide.png)"), "{old}");
+    let old = home.desk(&["show", "Q1", "--round", "1", "--json"]);
+    let old: Ask = serde_json::from_str(&old).unwrap();
+    assert_eq!(
+        (old.id.as_str(), old.bead.as_str(), old.now.round),
+        ("Q1", "lamps-1", 1)
+    );
+    assert!(old.history.is_empty());
+
+    // A reply whose picture was made anew stands on the one in its place.
+    marks(
+        &home,
+        "Q1",
+        2,
+        json!([{"id": "p1", "kind": "pin", "media": "m2", "points": [[0, 0]], "text": "and now"}]),
+    )
+    .unwrap();
+    home.desk(&[
+        "ask", "--round", "Q1", "--title", "Warmest", "--media", "/p/x.png", "/p/y.png", "--reply",
+        "p1", "Redrawn",
+    ]);
+    let shown = home.desk(&["show", "Q1"]);
+    assert!(
+        shown.contains("mark p1 (\"and now\") on m2: Redrawn\n"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_mark_on_nothing_is_refused_and_leaves_the_marks_there() {
     let home = Home::new("");
     let _server = home.serve();
-    for text in [
-        r#"{"bead": "lamps-1", "title": "T", "media": ["/x.png"]}"#,
-        r#"{"bead": "lamps-1", "title": "T", "options": [{"name": "A", "media": ["/x.png"]}]}"#,
-        r#"{"bead": "lamps-1", "title": "T", "kind": "grill", "questions": [{"title": "Q"}]}"#,
-        r#"{"bead": "lamps-1", "title": "T", "kind": "completion", "ending": "failed"}"#,
+    std::fs::write(home.dir.path().join("plan.md"), "# Plan\rÄ lamp 🙂 end\r\n").unwrap();
+    home.desk(&[
+        "ask", "--bead", "lamps-1", "--title", "Read", "--media", "/p/a.png", "--text", "plan.md",
+    ]);
+    let kept = marks(
+        &home,
+        "Q1",
+        1,
+        json!([
+            {"id": "b", "kind": "rewrite", "start": 9, "end": 13, "text": "light"},
+            {"id": "a", "kind": "tick", "start": 0, "end": 6, "quote": "# Plan"},
+        ]),
+    )
+    .unwrap();
+    let on_words = &kept.now.marks[0];
+    assert_eq!(
+        (on_words.quote.as_deref(), on_words.line),
+        (Some("lamp"), Some(2))
+    );
+    assert_eq!(on_words.before.as_deref(), Some("# Plan\nÄ "));
+    assert_eq!(on_words.after.as_deref(), Some(" 🙂 end\n"));
+    let at = json!([[0.5, 0.5]]);
+    for (mark, said) in [
+        (
+            json!({"id": "a b", "kind": "pin", "media": "m1", "points": at}),
+            "Marks need unique IDs",
+        ),
+        (
+            json!({"id": "a", "kind": "pin", "media": "m2", "points": at}),
+            "Mark references unknown media",
+        ),
+        (
+            json!({"id": "a", "kind": "pin", "media": "m1"}),
+            "Mark points must be normalized 0..1 coordinate pairs",
+        ),
+        (
+            json!({"id": "a", "kind": "pin", "media": "m1", "points": [[0, 1.1]]}),
+            "Mark points must be normalized 0..1 coordinate pairs",
+        ),
+        (
+            json!({"id": "a", "kind": "pin", "media": "m1", "points": at, "color": "red"}),
+            "Mark color must be #rrggbb",
+        ),
+        (
+            json!({"id": "a", "kind": "pin", "media": "m1", "points": at, "time": -1}),
+            "Video time must be nonnegative seconds",
+        ),
+        (
+            json!({"id": "a", "kind": "stamp", "media": "m1", "points": at}),
+            "A stamp mark says keep, lose or unclear in \"stamp\"",
+        ),
+        (
+            json!({"id": "a", "kind": "note", "start": 3, "end": 3}),
+            "A text mark needs 0 <= start < end within the document",
+        ),
+        (
+            json!({"id": "a", "kind": "note", "start": 0, "end": 99}),
+            "A text mark needs 0 <= start < end within the document",
+        ),
+        (
+            json!({"id": "a", "kind": "note", "start": 0, "end": 6, "quote": "Plan"}),
+            "Mark quote does not match the document",
+        ),
     ] {
-        std::fs::write(home.dir.path().join("ask.json"), text).unwrap();
-        let (out, err, code) = home.run(&["ask", "--file", "ask.json"]);
-        assert_eq!((out.as_str(), code), ("", 1), "{text}");
-        assert!(err.starts_with("desk: This desk does not take "), "{err}");
+        let refused = marks(&home, "Q1", 1, json!([mark])).unwrap_err();
+        assert_eq!(refused.message, said, "{mark}");
     }
-    assert_eq!(home.desk(&["list"]), "\n");
+    // The marks are reason enough for another round, which starts unmarked.
+    home.desk(&["answer", "Q1", "--verdict", "send back"]);
+    home.desk(&[
+        "ask",
+        "--round",
+        "Q1",
+        "--title",
+        "Read again",
+        "--text",
+        "plan.md",
+    ]);
+    let now = home
+        .call(&AskShow {
+            desk: None,
+            id: "Q1".into(),
+        })
+        .unwrap();
+    assert!(now.now.marks.is_empty());
+    assert_eq!(now.history[0].marks, kept.now.marks);
+    let path = home.dir.path().join("plan.md");
+    let old = home.desk(&["show", "Q1", "--round", "1"]);
+    let said = format!(
+        "User (on the command line): another round\n\
+         Document: plan.md ({}), 2 lines as posted this round; --json has the text.\n\
+         #1 line 1 tick: \"# Plan\"\n#2 line 2 rewrite: \"lamp\" → \"light\"\n",
+        path.display()
+    );
+    assert!(old.contains(&said), "{old}");
+    let (_, said, code) = home.run(&["answer", "Q1", "--verdict", "send back"]);
+    assert_eq!(
+        (said.as_str(), code),
+        ("desk: Send back needs a reason\n", 1)
+    );
+}
+
+#[test]
+fn a_grilling_round_is_answered_question_by_question() {
+    let home = Home::new("");
+    let _server = home.serve();
+    let file = |text: &serde_json::Value| {
+        std::fs::write(home.dir.path().join("ask.json"), text.to_string()).unwrap();
+    };
+    file(&json!({"bead": "lamps-1", "title": "Shades", "questions": [
+        {"title": "Cloth", "recommend": "Linen", "media": ["/p/cloth.png"],
+         "options": [{"name": "Linen", "why": "soft"}, {"name": "B: Silk"}]},
+        {"title": "Height"}, {"title": "Cord"}, {"title": "Foot", "media": ["/p/foot.png"]},
+    ]}));
+    home.desk(&["ask", "--file", "ask.json"]);
+    let answer = |verdict: Verdict, answers: serde_json::Value| {
+        home.call(&AskAnswer {
+            desk: None,
+            id: "Q1".into(),
+            round: 1,
+            revision: None,
+            verdict,
+            options: Vec::new(),
+            comment: String::new(),
+            answers: serde_json::from_value(answers).unwrap(),
+            via: None,
+        })
+    };
+    for (verdict, answers, said) in [
+        (
+            Verdict::Accept,
+            json!({}),
+            "This page is out of date and does not show the questions: reload it",
+        ),
+        (
+            Verdict::Grill,
+            json!({}),
+            "Answer at least one question, mark something or write a word",
+        ),
+        (
+            Verdict::Grill,
+            json!({"q1": {"pick": "Wool"}}),
+            "Unknown option for q1",
+        ),
+        (
+            Verdict::Grill,
+            json!({"q9": {"comment": "x"}}),
+            "Unknown question q9",
+        ),
+    ] {
+        assert_eq!(answer(verdict, answers).unwrap_err().message, said);
+    }
+    marks(
+        &home,
+        "Q1",
+        1,
+        json!([{"id": "p", "kind": "pin", "media": "m2", "points": [[0, 0]], "text": "wider"}]),
+    )
+    .unwrap();
+    let given = json!({"q1": {"pick": "Linen", "rec": true}, "q2": {"comment": " Knee\nhigh "}, "q3": {"comment": " "}});
+    answer(Verdict::Grill, given).unwrap();
+    assert_eq!(
+        home.desk(&["show", "Q1"]),
+        "Q1 round 1 grill lamps-1 answered: Shades\n\
+         Q1 Cloth\n  A. Linen: soft\n  B: Silk\n  Recommend: Linen\n  User: took the recommendation, A. Linen\n\
+         Q2 Height\n  User: wrote \"Knee high\"\n\
+         Q3 Cord\n  User: skipped\n\
+         Q4 Foot\n  User: 1 pin only\n  m2 #1 (foot.png) at 0%,0% pin: \"wider\"\n\
+         User: answered 2 of 4 questions + 1 pin\n\
+         m1: cloth.png\n"
+    );
+    file(
+        &json!({"title": "Shades 2", "questions": [{"title": "Cloth"}, {"title": "How tall", "was": "q2"}, {"title": "New"}]}),
+    );
+    home.desk(&["ask", "--round", "Q1", "--file", "ask.json"]);
+    let shown = home.desk(&["show", "Q1"]);
+    assert!(
+        shown.contains(
+            "Q1 Cloth\n  Round 1 (Cloth): User took the recommendation, A. Linen\n\
+             Q2 How tall\n  Round 1 (Height): User wrote \"Knee high\"\nQ3 New\n"
+        ),
+        "{shown}"
+    );
+
+    // What was only marked is read in the round after too.
+    file(
+        &json!({"title": "Shades 3", "questions": [{"title": "Cloth", "media": ["/p/a.png"]}, {"title": "New"}]}),
+    );
+    home.desk(&["ask", "--round", "Q1", "--file", "ask.json"]);
+    marks(
+        &home,
+        "Q1",
+        3,
+        json!([{"id": "p", "kind": "pin", "media": "m1", "points": [[0, 0]]}]),
+    )
+    .unwrap();
+    home.desk(&["ask", "--round", "Q1", "--file", "ask.json"]);
+    let shown = home.desk(&["show", "Q1"]);
+    assert!(
+        shown.contains(
+            "Q1 Cloth\n  Round 3 (Cloth): 1 pin only\nQ2 New\n  Round 3 (New): not answered\n"
+        ),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_notice_says_how_the_work_ended_and_only_the_user_closes_it() {
+    let home = Home::new("");
+    let _server = home.serve();
+    let about = [
+        "ask",
+        "--no-review",
+        "--kind",
+        "completion",
+        "--title",
+        "Lamps",
+    ];
+    let says = [
+        "--ending",
+        "finished",
+        "--outcome",
+        "Lit",
+        "--evidence",
+        "Seen",
+        "--retro",
+        "Measure first",
+    ];
+    let notice = [&about[..], &["--bead", "lamps-1"], &says].concat();
+    let refuses = |args: &[&str], said: &str| {
+        assert_eq!(
+            home.run(args),
+            (String::new(), format!("desk: {said}\n"), 1),
+            "{args:?}"
+        );
+    };
+    refuses(&notice[..notice.len() - 2], "Retro cannot be empty");
+    refuses(
+        &[&notice[..], &["--option", "A"]].concat(),
+        "A completion notice asks nothing, so it has no options; post a question as its own ask",
+    );
+    home.desk(&notice);
+    assert!(
+        home.desk(&["show", "Q1"])
+            .ends_with("Ending: finished\nOutcome: Lit\nEvidence: Seen\nRetro: Measure first\n")
+    );
+    refuses(
+        &notice,
+        "Q1 is already the notice on lamps-1: post a round of it (--round Q1)",
+    );
+    refuses(
+        &["close", "Q1"],
+        "Only the user closes a completion notice, with Close work; withdraw it when the work goes on",
+    );
+    refuses(
+        &["answer", "Q1", "--verdict", "accept"],
+        "A completion notice takes Close work or Send back: reload the page",
+    );
+    home.desk(&[
+        "answer",
+        "Q1",
+        "--verdict",
+        "send back",
+        "--comment",
+        "One flickers",
+    ]);
+    refuses(
+        &["answer", "Q1", "--verdict", "close work"],
+        "Q1 is sent back: its next round can be answered",
+    );
+    let round = [&about[..], &["--round", "Q1"], &says].concat();
+    home.desk(&round);
+    home.desk(&["answer", "Q1", "--verdict", "close work"]);
+    assert_eq!(
+        home.desk(&["list"]),
+        "Q1 completion lamps-1 closed: closed the work · 0 comments · 0 marks\n"
+    );
+    refuses(&["withdraw", "Q1"], "The work on Q1 is closed");
+    refuses(
+        &["take", "Q1", "--session", "shed"],
+        "The work on Q1 is closed",
+    );
+    refuses(
+        &round,
+        "The work on Q1 is closed: post a new notice, which will name it",
+    );
+    // Work that goes on after all has a notice of its own.
+    home.desk(&notice);
+    assert!(
+        home.desk(&["show", "Q2"])
+            .contains("Ending: finished (follows Q1)\n")
+    );
+    home.desk(&["ask", "--bead", "lamps-1", "--title", "Which wood?"]);
+    refuses(
+        &[
+            "ask",
+            "--round",
+            "Q3",
+            "--title",
+            "x",
+            "--kind",
+            "completion",
+        ],
+        "A Completion notice and an ask are not rounds of each other",
+    );
+    refuses(
+        &["answer", "Q3", "--verdict", "close work"],
+        "Close work answers a completion notice",
+    );
 }
 
 #[test]
@@ -759,4 +1279,56 @@ fn what_an_agent_leaves_running_ends_with_it() {
     let (out, err, code) = home.checked(ASK);
     assert_eq!((code, err.as_str()), (0, ""));
     assert!(out.starts_with("Q1 "), "{out}");
+}
+
+#[test]
+fn an_agent_reads_its_inbox_replies_and_takes_over() {
+    let home = Home::new("[desk]\nuser = \"Robin\"\n");
+    let _server = home.serve();
+    home.desk(&[ASK, &["--session", "lamps-lead"]].concat());
+    home.desk(ASK);
+    let line = |id: &str, says: &str, comments: u8| {
+        format!("{id} decide lamps-1 open: {says} · {comments} comments · 0 marks\n")
+    };
+    let both = line("Q1", "Which wood?", 0) + &line("Q2", "Which wood?", 0);
+    assert_eq!(home.desk(&["inbox"]), both);
+    assert_eq!(home.desk(&["inbox"]), "\n");
+    assert_eq!(home.desk(&["inbox", "--as", "other"]), both);
+    assert_eq!(home.desk(&["inbox", "--all"]), both);
+
+    let in_session = |session: &str, args: &[&str]| {
+        let mut command = home.command(args);
+        command.env("DESK_SESSION", session);
+        ran(command)
+    };
+    let (out, _, code) = in_session("lamps-lead-2", &["reply", "Q1", "Sanded\nboth."]);
+    assert_eq!((out, code), (line("Q1", "Which wood?", 1), 0));
+    let named = ["reply", "Q1", "And oiled.", "--author", "varnisher"];
+    assert_eq!(in_session("lamps-lead-2", &named).2, 0);
+    home.desk(&["reply", "Q1", "From a script."]);
+    assert_eq!(home.desk(&["inbox"]), line("Q1", "Which wood?", 3));
+    let shown = home.desk(&["show", "Q1"]);
+    let said = "\nlamps-lead-2: Sanded both.\nvarnisher (lamps-lead-2): And oiled.\n\
+                agent: From a script.\n";
+    assert!(shown.ends_with(said), "{shown}");
+    // Neither the user's name nor the login every agent runs under.
+    for user in ["robin", "Robin", "ROBIN "] {
+        let (_, err, code) = home.run(&["reply", "Q1", "Yes!", "--author", user]);
+        assert_eq!(code, 1);
+        assert!(err.contains("speaks for an agent"), "{err}");
+    }
+    assert_eq!(home.run(&["reply", "Q1"]).2, 2);
+
+    let (_, err, code) = home.run(&["take", "Q1", "Q2"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("--session"), "{err}");
+    let (out, _, code) = in_session("lamps-lead-2", &["take", "Q1", "Q2"]);
+    let tied = |id| {
+        format!(
+            "{id} is tied to tmux session lamps-lead-2: the Desk app tells it when Robin answers.\n"
+        )
+    };
+    assert_eq!((out, code), (tied("Q1") + &tied("Q2"), 0));
+    let json = home.desk(&["show", "Q2", "--json"]);
+    assert!(json.contains("\"session\":\"lamps-lead-2\""), "{json}");
 }

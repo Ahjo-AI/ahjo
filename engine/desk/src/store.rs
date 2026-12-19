@@ -8,10 +8,15 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use ahjo_core::Error;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::ask::{Answer, Ask, Posted, Round, Status};
-use crate::draft::{Draft, DraftAnswer};
+use ahjo_desk_model::{
+    Answer, Ask, Comment, Draft, Dropped, Mark, Posted, Round, Status, Tmux, Verdict,
+};
+
+use crate::draft::{Around, TEXT, bad, check_session, text};
+use crate::feedback::{self, DraftAnswer, DraftComment, Seen, check_is_not_over};
 
 /// The file in the data folder that holds the records.
 const FILE: &str = "desk.sqlite";
@@ -32,20 +37,21 @@ pub struct Desk {
 }
 
 /// How an ask ends without an answer, or after one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
     Close,
     Withdraw,
-    /// The user sets an open ask aside, and no session is told.
-    Drop,
+    /// The user sets an open ask aside, and no session is told. Holds why,
+    /// or nothing.
+    Drop(String),
 }
 
 impl End {
-    fn kind(self) -> &'static str {
+    fn kind(&self) -> &'static str {
         match self {
             End::Close => "closed",
             End::Withdraw => "withdrawn",
-            End::Drop => "dropped",
+            End::Drop(_) => "dropped",
         }
     }
 }
@@ -113,24 +119,20 @@ impl Store {
     /// Refuses what [`Store::post`] would.
     pub fn check(&self, desk: &str, draft: Draft, round_of: Option<&str>) -> Result<(), Error> {
         let (desk_id, desk) = self.desk(desk)?;
-        let previous = match round_of {
-            Some(id) => Some(read(&self.db(), *desk_id, desk, id)?.1),
-            None => None,
-        };
-        draft.checked(previous.as_ref(), &desk.name).map(drop)
+        drafted(&self.db(), *desk_id, desk, draft, round_of).map(drop)
     }
 
     /// Posts a new ask, or a new round of the ask `round_of`.
     pub fn post(&self, desk: &str, draft: Draft, round_of: Option<&str>) -> Result<Ask, Error> {
         let (desk_id, desk) = self.desk(desk)?;
         self.write(|tx| {
-            let previous = match round_of {
-                Some(id) => Some(read(tx, *desk_id, desk, id)?),
-                None => None,
-            };
-            let (bead, posted) = draft.checked(previous.as_ref().map(|(_, ask)| ask), &desk.name)?;
+            let Drafted {
+                previous,
+                bead,
+                posted,
+            } = drafted(tx, *desk_id, desk, draft, round_of)?;
             let (ask, id, round) = match previous {
-                Some((key, ask)) => (key, ask.id, ask.now.number + 1),
+                Some((key, ask)) => (key, ask.id, ask.now.round + 1),
                 None => {
                     let number: i64 = tx
                         .query_row(
@@ -154,44 +156,142 @@ impl Store {
 
     /// Records the user's answer to an ask's current round. One given before
     /// stays recorded, and this one stands.
-    pub fn answer(&self, desk: &str, id: &str, draft: DraftAnswer) -> Result<Ask, Error> {
+    pub fn answer(
+        &self,
+        desk: &str,
+        id: &str,
+        seen: Seen,
+        draft: DraftAnswer,
+    ) -> Result<Ask, Error> {
+        self.add(desk, id, seen, "answered", |ask| json(&draft.checked(ask)?))
+    }
+
+    /// Records the marks on an ask's current round, in place of those there.
+    pub fn mark(&self, desk: &str, id: &str, seen: Seen, marks: Vec<Mark>) -> Result<Ask, Error> {
+        self.add(desk, id, seen, "marked", |ask| {
+            check_is_not_over(ask)?;
+            json(&feedback::marks(marks, &ask.now)?)
+        })
+    }
+
+    /// Adds what the user or an agent says under an ask's current round.
+    pub fn comment(
+        &self,
+        desk: &str,
+        id: &str,
+        seen: Seen,
+        draft: DraftComment,
+    ) -> Result<Ask, Error> {
+        self.add(desk, id, seen, "commented", |_| json(&draft.checked()?))
+    }
+
+    /// Ends an ask.
+    pub fn end(&self, desk: &str, id: &str, seen: Seen, end: End) -> Result<Ask, Error> {
+        self.add(desk, id, seen, end.kind(), |ask| {
+            check_is_not_over(ask)?;
+            if ask.now.posted.is_notice() && end != End::Withdraw {
+                return Err(bad(
+                    "Only the user closes a completion notice, with Close work; withdraw it when \
+                     the work goes on",
+                ));
+            }
+            let End::Drop(reason) = &end else {
+                return Ok("{}".into());
+            };
+            if ask.now.status != Status::Open {
+                let status = ask.now.status.word();
+                return Err(bad(format!(
+                    "Only an open ask can be dropped; {id} is {status}"
+                )));
+            }
+            text(reason, "Drop comment", TEXT)?;
+            json(&Dropped {
+                at: String::new(),
+                comment: reason.trim().to_owned(),
+            })
+        })
+    }
+
+    /// Ties asks to another session, where their answers are then told: all
+    /// of them, or none when one cannot be.
+    pub fn take(
+        &self,
+        desk: &str,
+        ids: &[String],
+        session: &str,
+        tmux: Option<Tmux>,
+    ) -> Result<Vec<Ask>, Error> {
+        let (desk_id, desk) = self.desk(desk)?;
+        check_session(Some(session), tmux.as_ref())?;
+        let taken = json(&Taken {
+            session: session.to_owned(),
+            tmux,
+        })?;
+        self.write(|tx| {
+            let take = |id: &String| {
+                let (key, ask) = read(tx, *desk_id, desk, id)?;
+                check_is_not_over(&ask)?;
+                record(tx, *desk_id, key, ask.now.round, "taken", &taken)?;
+                Ok(read(tx, *desk_id, desk, id)?.1)
+            };
+            ids.iter().map(take).collect()
+        })
+    }
+
+    /// Adds a record of this kind to an ask's current round, holding what
+    /// `content` makes of the ask.
+    fn add(
+        &self,
+        desk: &str,
+        id: &str,
+        seen: Seen,
+        kind: &str,
+        content: impl FnOnce(&Ask) -> Result<String, Error>,
+    ) -> Result<Ask, Error> {
         let (desk_id, desk) = self.desk(desk)?;
         self.write(|tx| {
             let (key, ask) = read(tx, *desk_id, desk, id)?;
-            draft.check(&ask)?;
-            let answer = Answer {
-                by: draft.by,
-                via: draft.via,
-                verdict: draft.verdict,
-                options: draft.options,
-                comment: draft.comment,
-                at: String::new(),
-            };
-            record(
-                tx,
-                *desk_id,
-                key,
-                ask.now.number,
-                "answered",
-                &json(&answer)?,
-            )?;
+            seen.check(&ask)?;
+            record(tx, *desk_id, key, ask.now.round, kind, &content(&ask)?)?;
             Ok(read(tx, *desk_id, desk, id)?.1)
         })
     }
 
-    pub fn end(&self, desk: &str, id: &str, end: End) -> Result<Ask, Error> {
+    /// The asks that changed since `reader` last said what it had seen, the
+    /// latest change last, and the change they are read up to.
+    pub fn inbox(&self, desk: &str, reader: &str) -> Result<(Vec<Ask>, i64), Error> {
         let (desk_id, desk) = self.desk(desk)?;
-        self.write(|tx| {
-            let (key, ask) = read(tx, *desk_id, desk, id)?;
-            if end == End::Drop && ask.now.status != Status::Open {
-                return Err(crate::draft::bad(format!(
-                    "Only an open ask can be dropped; {id} is {}",
-                    ask.now.status.word()
-                )));
-            }
-            record(tx, *desk_id, key, ask.now.number, end.kind(), "{}")?;
-            Ok(read(tx, *desk_id, desk, id)?.1)
-        })
+        let db = self.db();
+        let seen: i64 = db
+            .query_row(
+                "SELECT seen FROM reader WHERE desk = ?1 AND name = ?2",
+                params![desk_id, reader],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(failed)?
+            .unwrap_or(0);
+        let mut asks = listed(&db, *desk_id, desk)?;
+        let upto = asks.iter().map(|ask| ask.revision).max().unwrap_or(0);
+        asks.retain(|ask| ask.revision > seen);
+        asks.sort_by_key(|ask| ask.revision);
+        Ok((asks, upto))
+    }
+
+    /// Records that `reader` has seen every change up to `change`.
+    pub fn seen(&self, desk: &str, reader: &str, change: i64) -> Result<(), Error> {
+        let (desk_id, _) = self.desk(desk)?;
+        // Never past the last one: what comes later would be missed. Never
+        // back: two reads of one reader may end in either order.
+        self.db()
+            .execute(
+                "INSERT INTO reader (desk, name, seen) VALUES (?1, ?2, \
+                 min(?3, (SELECT coalesce(max(change), 0) FROM record WHERE desk = ?1))) \
+                 ON CONFLICT (desk, name) DO UPDATE SET seen = max(seen, excluded.seen)",
+                params![desk_id, reader, change],
+            )
+            .map_err(failed)?;
+        Ok(())
     }
 
     pub fn ask(&self, desk: &str, id: &str) -> Result<Ask, Error> {
@@ -203,32 +303,7 @@ impl Store {
     /// is left empty.
     pub fn list(&self, desk: &str) -> Result<Vec<Ask>, Error> {
         let (desk_id, desk) = self.desk(desk)?;
-        let db = self.db();
-        let mut found = db
-            .prepare_cached(
-                "SELECT ask.number, ask.bead, record.change, record.round, record.kind, \
-                        record.at, record.content \
-                 FROM ask JOIN record ON record.ask = ask.id \
-                 WHERE ask.desk = ?1 AND record.round = \
-                     (SELECT max(round) FROM record AS newest WHERE newest.ask = ask.id) \
-                 ORDER BY ask.number, record.change",
-            )
-            .map_err(failed)?;
-        let mut rows = found.query([desk_id]).map_err(failed)?;
-        let mut asks: Vec<Ask> = Vec::new();
-        let mut reading: Option<(i64, Reading)> = None;
-        while let Some(row) = rows.next().map_err(failed)? {
-            let number: i64 = row.get(0).map_err(failed)?;
-            if reading.as_ref().is_none_or(|(of, _)| *of != number) {
-                let next = Reading::of(desk, number, row.get(1).map_err(failed)?);
-                asks.extend(finished(reading.replace((number, next)))?);
-            }
-            if let Some((_, reading)) = &mut reading {
-                reading.add(Record::read(row, 2)?)?;
-            }
-        }
-        asks.extend(finished(reading)?);
-        Ok(asks)
+        listed(&self.db(), *desk_id, desk)
     }
 
     fn desk(&self, key: &str) -> Result<&(i64, Desk), Error> {
@@ -259,6 +334,53 @@ impl Store {
         self.changed.send_replace(());
         Ok(done)
     }
+}
+
+/// What a draft makes.
+struct Drafted {
+    /// The ask it is a round of, with its row's key.
+    previous: Option<(i64, Ask)>,
+    bead: String,
+    posted: Posted,
+}
+
+fn drafted(
+    db: &Connection,
+    desk_id: i64,
+    desk: &Desk,
+    draft: Draft,
+    round_of: Option<&str>,
+) -> Result<Drafted, Error> {
+    let previous = match round_of {
+        Some(id) => Some(read(db, desk_id, desk, id)?),
+        None => None,
+    };
+    let before = previous.as_ref().map(|(_, ask)| ask);
+    let bead = before.map(|ask| &ask.bead).or(draft.bead.as_ref());
+    let is_notice = match &draft.kind {
+        Some(kind) => kind == "completion",
+        None => before.is_some_and(|ask| ask.now.posted.is_notice()),
+    };
+    let mut notices = Vec::new();
+    if is_notice {
+        notices = listed(db, desk_id, desk)?;
+        notices.retain(|ask| {
+            ask.now.posted.is_notice()
+                && Some(&ask.bead) == bead
+                && Some(ask.id.as_str()) != round_of
+        });
+    }
+    let around = Around {
+        previous: before,
+        notices: &notices,
+        desk: &desk.name,
+    };
+    let (bead, posted) = around.checked(draft)?;
+    Ok(Drafted {
+        previous,
+        bead,
+        posted,
+    })
 }
 
 /// The desk's row, made on first use. Its prefix is its asks' names, so it
@@ -328,6 +450,35 @@ fn record(
     Ok(())
 }
 
+/// Every ask of a desk by number, each at its current round.
+fn listed(db: &Connection, desk_id: i64, desk: &Desk) -> Result<Vec<Ask>, Error> {
+    let mut found = db
+        .prepare_cached(
+            "SELECT ask.number, ask.bead, record.change, record.round, record.kind, \
+                    record.at, record.content \
+             FROM ask JOIN record ON record.ask = ask.id \
+             WHERE ask.desk = ?1 AND record.round = \
+                 (SELECT max(round) FROM record AS newest WHERE newest.ask = ask.id) \
+             ORDER BY ask.number, record.change",
+        )
+        .map_err(failed)?;
+    let mut rows = found.query([desk_id]).map_err(failed)?;
+    let mut asks: Vec<Ask> = Vec::new();
+    let mut reading: Option<(i64, Reading)> = None;
+    while let Some(row) = rows.next().map_err(failed)? {
+        let number: i64 = row.get(0).map_err(failed)?;
+        if reading.as_ref().is_none_or(|(of, _)| *of != number) {
+            let next = Reading::of(desk, number, row.get(1).map_err(failed)?);
+            asks.extend(finished(reading.replace((number, next)))?);
+        }
+        if let Some((_, reading)) = &mut reading {
+            reading.add(Record::read(row, 2)?)?;
+        }
+    }
+    asks.extend(finished(reading)?);
+    Ok(asks)
+}
+
 /// The ask `id` names, with its row's key.
 fn read(db: &Connection, desk_id: i64, desk: &Desk, id: &str) -> Result<(i64, Ask), Error> {
     let number = number(desk, id)?;
@@ -386,6 +537,14 @@ impl Record {
     }
 }
 
+/// What a record of another session taking an ask holds.
+#[derive(Serialize, Deserialize)]
+struct Taken {
+    session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tmux: Option<Tmux>,
+}
+
 /// An ask as its records are read, in order.
 struct Reading {
     id: String,
@@ -406,45 +565,72 @@ impl Reading {
 
     fn add(&mut self, record: Record) -> Result<(), Error> {
         self.revision = record.change;
+        let at = record.at.clone();
         if record.kind == "posted" {
             let posted: Posted = self.content(&record)?;
             self.rounds.push(Round {
-                number: record.round,
+                round: record.round,
                 status: Status::Open,
                 posted,
-                posted_at: record.at.clone(),
-                updated_at: record.at,
                 answer: None,
+                marks: Vec::new(),
+                comments: Vec::new(),
+                dropped: None,
+                created_at: at.clone(),
+                updated_at: at,
             });
             return Ok(());
         }
-        let answer = match record.kind.as_str() {
-            "answered" => Some(Answer {
-                at: record.at.clone(),
-                ..self.content(&record)?
-            }),
-            _ => None,
-        };
         let status = match record.kind.as_str() {
-            "answered" => Status::Answered,
-            "closed" => Status::Closed,
-            "withdrawn" => Status::Withdrawn,
-            "dropped" => Status::Dropped,
+            "commented" => {
+                let said: Comment = self.content(&record)?;
+                let at = at.clone();
+                self.round(&record)?.comments.push(Comment { at, ..said });
+                None
+            }
+            "marked" => {
+                self.round(&record)?.marks = self.content(&record)?;
+                None
+            }
+            "taken" => {
+                let Taken { session, tmux } = self.content(&record)?;
+                let posted = &mut self.round(&record)?.posted;
+                (posted.session, posted.tmux) = (Some(session), tmux);
+                None
+            }
+            "answered" => {
+                let given: Answer = self.content(&record)?;
+                let status = match given.verdict {
+                    Verdict::CloseWork => Status::Closed,
+                    _ => Status::Answered,
+                };
+                let at = at.clone();
+                self.round(&record)?.answer = Some(Answer { at, ..given });
+                Some(status)
+            }
+            "dropped" => {
+                let given: Dropped = self.content(&record)?;
+                let at = at.clone();
+                self.round(&record)?.dropped = Some(Dropped { at, ..given });
+                Some(Status::Dropped)
+            }
+            "closed" => Some(Status::Closed),
+            "withdrawn" => Some(Status::Withdrawn),
             kind => return Err(self.unreadable(&record, &format!("no record is a {kind}"))),
         };
-        let Some(round) = self
-            .rounds
-            .last_mut()
-            .filter(|round| round.number == record.round)
-        else {
-            return Err(self.unreadable(&record, "its round is not there"));
-        };
-        round.status = status;
-        round.updated_at = record.at;
-        if answer.is_some() {
-            round.answer = answer;
-        }
+        let round = self.round(&record)?;
+        round.status = status.unwrap_or(round.status);
+        round.updated_at = at;
         Ok(())
+    }
+
+    /// The round a record is about, which is the last one read.
+    fn round(&mut self, record: &Record) -> Result<&mut Round, Error> {
+        let is_there = (self.rounds.last()).is_some_and(|round| round.round == record.round);
+        if !is_there {
+            return Err(self.unreadable(record, "its round is not there"));
+        }
+        Ok(self.rounds.last_mut().expect("it is there"))
     }
 
     fn content<T: DeserializeOwned>(&self, record: &Record) -> Result<T, Error> {

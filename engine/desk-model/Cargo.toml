@@ -1,0 +1,14 @@
+[package]
+name = "ahjo-desk-model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "An ask as it reads: its rounds, answers and marks, and what they say in words. No I/O."
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+schemars.workspace = true
+serde = { version = "1", features = ["derive"] }

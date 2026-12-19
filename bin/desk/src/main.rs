@@ -5,7 +5,6 @@
 mod check;
 mod draft;
 mod session;
-mod show;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -13,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use ahjo_core::{Error, TypedCommand};
 use ahjo_desk_contract::{
-    Ask, AskAnswer, AskCheck, AskCreate, AskEnd, AskList, AskShow, AskWait, DeskFind, End,
-    LONGEST_WAIT, Status, Verdict,
+    Ask, AskAnswer, AskCheck, AskComment, AskCreate, AskEnd, AskLine, AskList, AskShow, AskTake,
+    AskWait, DeskFind, End, InboxList, InboxMarkSeen, KINDS, LONGEST_WAIT, Status, Verdict,
 };
 use ahjo_desk_server::LISTING;
 use ahjo_node_kit::product::{Args, BadWords, DESK, Instance, serve};
@@ -30,6 +29,10 @@ usage:
   desk wait ID [--timeout SECONDS]        wait for the answer, then show it
   desk list [--open|--dropped] [--bead ID] [--kind KIND]
                                           one line per ask
+  desk inbox [--as READER] [--all]        what changed since READER (default lead) last looked;
+                                          --all: every open ask, and READER's place is kept
+  desk reply ID TEXT [--author NAME]      say something under an ask, as an agent
+  desk take ID... [--session NAME]        have the answers to asks told to this session
   desk close ID                           end an ask whose answer is acted on
   desk withdraw ID                        end an ask that no longer stands
   desk answer ID [--pick NAME]...|[--verdict VERDICT] [--comment TEXT] [--round N]
@@ -39,12 +42,23 @@ usage:
   desk --version                          this build's version
 
 desk ask takes
-  --bead ID  --kind look|decide|do  --title TEXT  --question TEXT  --recommend TEXT
-  --option \"NAME — WHY\"                   once for each option
-  --round ID                              a new round of that ask
+  --bead ID  --kind look|decide|do|grill|completion  --title TEXT  --question TEXT
+  --recommend TEXT  --option \"NAME — WHY\"  once for each option
+  --media FILE...                         pictures, clips or pages: before the first --option
+                                          the ask's, after one that option's
+  --caption TEXT                          what the last --media shows, in a line
+  --compare swipe|fade|side               how two pictures are best compared
+  --text FILE                             a Markdown document to read and mark
+  --round ID                              a new round of that ask, and in it:
+  --reply MARK TEXT  --done MARK          what was done about a mark of the round before
+  --ending finished|failed|blocked  --outcome TEXT  --evidence TEXT  --retro TEXT
+                                          how the work on a Bead ended, with --kind completion
   --asked-by NAME                         --session NAME: the tmux session to tell
                                           (default: the one this runs in)
   --no-review                             post without the check, where the desk has one
+
+A grilling round, several questions at once, goes in a --file: \"questions\" is a list of objects
+with title, question, options, media, compare and recommend.
 
 Every command takes --json for the whole answer, and --project DESK where the folder it runs
 in does not say which desk. AHJO_DESK names the server's instance, or its file, where this
@@ -146,11 +160,32 @@ async fn run(command: &str, words: &[String]) -> Result<(), Failed> {
             let flags = &["--open", "--dropped", "--bead=", "--kind="];
             list(read(words, flags, 0)?).await
         }
+        "inbox" => inbox(read(words, &["--as=", "--all"], 0)?).await,
+        "reply" => {
+            let missing = "name an ask and what to say, such as Q1 \"Done.\"";
+            reply(Args::read(
+                words,
+                &[&["--author="], COMMON],
+                2..=2,
+                missing,
+            )?)
+            .await
+        }
+        "take" => {
+            let missing = "name the asks to take, such as Q1 Q2";
+            take(Args::read(
+                words,
+                &[&["--session="], COMMON],
+                1..=usize::MAX,
+                missing,
+            )?)
+            .await
+        }
         "close" => end(read(words, &[], 1)?, End::Close).await,
         "withdraw" => end(read(words, &[], 1)?, End::Withdraw).await,
-        "inbox" | "reply" | "take" | "done" | "export" | "sync" | "record" => Err(Failed::said(
-            format!("this desk does not have {command} yet"),
-        )),
+        "done" | "export" | "sync" | "record" => Err(Failed::said(format!(
+            "this desk does not have {command} yet"
+        ))),
         _ => Err(Failed::usage(format!(
             "there is no {command}; desk --help lists the commands"
         ))),
@@ -236,8 +271,8 @@ async fn serve_here(words: &[String]) -> Result<(), Failed> {
 
 async fn ask(args: Args) -> Result<(), Failed> {
     let mut request = draft::read(&args)?;
-    if request.session.is_none() {
-        (request.session, request.tmux) = session::here();
+    if request.ask.session.is_none() {
+        (request.ask.session, request.ask.tmux) = session::here();
     }
     let server = Server::of(&args).await?;
     request.desk = server.desk.clone();
@@ -256,8 +291,8 @@ async fn ask(args: Args) -> Result<(), Failed> {
         }
     };
     let mut words = format!("{} {}", posted.ask.id, posted.url);
-    if let Some(session) = &posted.ask.now.session {
-        let how = match &posted.ask.now.tmux {
+    if let Some(session) = &posted.ask.now.posted.session {
+        let how = match &posted.ask.now.posted.tmux {
             Some(tmux) => format!("{}, followed if renamed", tmux.id),
             None => "by name only".into(),
         };
@@ -273,7 +308,9 @@ async fn ask(args: Args) -> Result<(), Failed> {
 /// posts one that could not be checked: the one who asks decides.
 async fn checked(server: &Server, request: &AskCreate) -> Result<(), Failed> {
     let asked = AskCheck {
-        ask: request.clone(),
+        desk: request.desk.clone(),
+        round_of: request.round_of.clone(),
+        ask: request.ask.clone(),
     };
     let checks = match server.call(&asked).await {
         Ok(checks) => checks,
@@ -285,13 +322,13 @@ async fn checked(server: &Server, request: &AskCreate) -> Result<(), Failed> {
     let user = &server.user;
     let wording = async {
         match &checks.wording {
-            Some(reader) => check::wording(reader, request, user).await,
+            Some(reader) => check::wording(reader, &request.ask, user).await,
             None => Ok(None),
         }
     };
     let sources = async {
         match &checks.sources {
-            Some(reader) => check::sources(reader, request, user).await,
+            Some(reader) => check::sources(reader, &request.ask, user).await,
             None => Ok(None),
         }
     };
@@ -357,10 +394,11 @@ async fn answer(args: Args) -> Result<(), Failed> {
         Some("acknowledge") => Verdict::Acknowledge,
         Some("reject") => Verdict::Reject,
         Some("elsewhere") => Verdict::Elsewhere,
+        Some("close work") => Verdict::CloseWork,
         None if args.value("--comment").is_some() => Verdict::Marks,
         _ => {
             return Err(Failed::usage(
-                "--verdict is accept, send back, acknowledge, reject or elsewhere; \
+                "--verdict is accept, send back, acknowledge, reject, elsewhere or close work; \
                  else --pick an option, or --comment alone",
             ));
         }
@@ -376,13 +414,15 @@ async fn answer(args: Args) -> Result<(), Failed> {
             desk: server.desk.clone(),
             id,
             round,
+            revision: None,
             verdict,
             options,
             comment: args.value("--comment").unwrap_or_default().to_owned(),
+            answers: std::collections::BTreeMap::new(),
             via: Some("the command line".into()),
         })
         .await?;
-    let words = show::summary(&answered);
+    let words = answered.line().to_string();
     print(&args, &answered, words)
 }
 
@@ -395,14 +435,25 @@ async fn show(args: Args) -> Result<(), Failed> {
     let ask = Server::of(&args).await?.show(id(&args)).await?;
     match args.number("--round")? {
         Some(number) => {
-            let round = std::iter::once(&ask.now)
-                .chain(&ask.history)
-                .find(|round| round.round == number)
+            let round = (ask.round(number))
                 .ok_or_else(|| Failed::said(format!("{} has no round {number}", ask.id)))?;
-            print(&args, round, show::round(&ask, round))
+            let words = ask.text(round);
+            // The whole ask as it was then, with its id and Bead.
+            let then = Ask {
+                now: round.clone(),
+                history: (ask.history.iter())
+                    .filter(|old| old.round < number)
+                    .cloned()
+                    .collect(),
+                ..ask.clone()
+            };
+            print(&args, &then, words)
         }
-        None if args.has("--all-rounds") => print(&args, &ask, show::all_rounds(&ask)),
-        None => print(&args, &ask, show::round(&ask, &ask.now)),
+        None if args.has("--all-rounds") => {
+            let rounds: Vec<String> = ask.rounds().map(|round| ask.text(round)).collect();
+            print(&args, &ask, rounds.join("\n\n"))
+        }
+        None => print(&args, &ask, ask.text(&ask.now)),
     }
 }
 
@@ -429,7 +480,7 @@ async fn wait(args: Args) -> Result<(), Failed> {
         };
         match server.call(&request).await {
             Ok(ask) if ask.now.answer.is_some() => {
-                return print(&args, &ask, show::round(&ask, &ask.now));
+                return print(&args, &ask, ask.text(&ask.now));
             }
             Ok(ask) => match ask.now.status {
                 Status::Dropped => {
@@ -440,7 +491,7 @@ async fn wait(args: Args) -> Result<(), Failed> {
                     )));
                 }
                 Status::Closed | Status::Withdrawn => {
-                    let how = show::word(ask.now.status);
+                    let how = ask.now.status.word();
                     return Err(Failed::said(format!("{id} was {how} without an answer")));
                 }
                 Status::Open | Status::Answered => away = None,
@@ -464,6 +515,12 @@ async fn wait(args: Args) -> Result<(), Failed> {
 }
 
 async fn list(args: Args) -> Result<(), Failed> {
+    if let Some(kind) = args.value("--kind")
+        && !KINDS.contains(&kind)
+    {
+        let kinds = KINDS.join(", ");
+        return Err(Failed::usage(format!("--kind is one of {kinds}")));
+    }
     let server = Server::of(&args).await?;
     let listed = server
         .call(&AskList {
@@ -474,12 +531,102 @@ async fn list(args: Args) -> Result<(), Failed> {
                 (false, true) => Some(Status::Dropped),
                 (false, false) => None,
             },
-            bead: args.value("--bead").map(str::to_owned),
+            bead: (args.value("--bead"))
+                .filter(|bead| !bead.is_empty())
+                .map(str::to_owned),
             kind: args.value("--kind").map(str::to_owned),
         })
         .await?;
-    let lines: Vec<String> = listed.asks.iter().map(show::line).collect();
-    print(&args, &listed.asks, lines.join("\n"))
+    print(&args, &listed.asks, lines(&listed.asks))
+}
+
+/// One line for each ask.
+fn lines(asks: &[AskLine]) -> String {
+    let lines: Vec<String> = asks.iter().map(AskLine::to_string).collect();
+    lines.join("\n")
+}
+
+async fn inbox(args: Args) -> Result<(), Failed> {
+    let server = Server::of(&args).await?;
+    let desk = server.desk.clone();
+    if args.has("--all") {
+        let open = AskList {
+            desk,
+            status: Some(Status::Open),
+            ..AskList::default()
+        };
+        let mut asks = server.call(&open).await?.asks;
+        asks.sort_by_key(|ask| ask.revision);
+        return print(&args, &asks, lines(&asks));
+    }
+    let set = std::env::var("DESK_READER").ok();
+    let reader = args.value("--as").or(set.as_deref()).unwrap_or("lead");
+    let reader = reader.to_owned();
+    let list = InboxList {
+        desk: desk.clone(),
+        reader: reader.clone(),
+    };
+    let found = server.call(&list).await?;
+    print(&args, &found.asks, lines(&found.asks))?;
+    // Only now: what did not get this far is listed again.
+    let upto = found.upto;
+    server.call(&InboxMarkSeen { desk, reader, upto }).await?;
+    Ok(())
+}
+
+/// An agent's comment, under the name of the session it runs in unless it
+/// gives another.
+async fn reply(args: Args) -> Result<(), Failed> {
+    let (session, _) = session::here();
+    let given = args.value("--author").map(str::trim);
+    let author = (given.filter(|name| !name.is_empty()))
+        .or(session.as_deref())
+        .unwrap_or("agent")
+        .to_owned();
+    let server = Server::of(&args).await?;
+    // Every agent of the user's runs under their login name.
+    let login = std::env::var("USER").unwrap_or_default().to_lowercase();
+    if [server.user.to_lowercase(), login].contains(&author.to_lowercase()) {
+        return Err(Failed::said(format!(
+            "desk reply speaks for an agent, not as {author}: the words of {} come from the desk",
+            server.user
+        )));
+    }
+    let request = AskComment {
+        desk: server.desk.clone(),
+        id: id(&args).to_owned(),
+        round: None,
+        text: args.named()[1].clone(),
+        author: Some(author),
+        session,
+    };
+    let said = server.call(&request).await?;
+    print(&args, &said, said.line().to_string())
+}
+
+async fn take(args: Args) -> Result<(), Failed> {
+    let (session, tmux) = match args.value("--session") {
+        Some(named) => (Some(named.to_owned()), None),
+        None => session::here(),
+    };
+    let session = session.ok_or_else(|| {
+        Failed::said(
+            "take runs inside the tmux session that takes the asks, or names one with --session",
+        )
+    })?;
+    let server = Server::of(&args).await?;
+    let request = AskTake {
+        desk: server.desk.clone(),
+        ids: args.named().to_vec(),
+        session: session.clone(),
+        tmux,
+    };
+    let taken = server.call(&request).await?;
+    let told = format!("the Desk app tells it when {} answers.", server.user);
+    let words: Vec<String> = (taken.asks.iter())
+        .map(|ask| format!("{} is tied to tmux session {session}: {told}", ask.id))
+        .collect();
+    print(&args, &taken.asks, words.join("\n"))
 }
 
 async fn end(args: Args, how: End) -> Result<(), Failed> {
@@ -489,8 +636,10 @@ async fn end(args: Args, how: End) -> Result<(), Failed> {
             desk: server.desk.clone(),
             id: id(&args).to_owned(),
             how,
+            round: None,
+            comment: String::new(),
         })
         .await?;
-    let words = show::summary(&ended);
+    let words = ended.line().to_string();
     print(&args, &ended, words)
 }

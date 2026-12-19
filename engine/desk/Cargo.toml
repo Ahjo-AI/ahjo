@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 ahjo-core = { path = "../../kit/core" }
+ahjo-desk-model = { path = "../desk-model" }
 jiff = "0.2"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

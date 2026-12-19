@@ -38,10 +38,11 @@ use std::time::Duration;
 
 use ahjo_core::Error;
 use ahjo_desk_contract::{
-    AskAnswer, AskCheck, AskCreate, AskCreated, AskEnd, AskList, AskShow, AskWait, AsksListed,
-    DeskFind, DeskFound, LONGEST_WAIT, NAMES,
+    Ask, AskAnswer, AskCheck, AskComment, AskCreate, AskCreated, AskEnd, AskList, AskMark, AskShow,
+    AskTake, AskWait, AsksListed, AsksTaken, DeskFind, DeskFound, InboxList, InboxListed,
+    InboxMarkSeen, InboxSeen, LONGEST_WAIT, NAMES, Status,
 };
-use ahjo_desk_engine::{Ask, Status, Store};
+use ahjo_desk_engine::Store;
 use ahjo_node_kit::{Area, Built, Command, Effect, Listing, Setup};
 use axum::http::StatusCode;
 
@@ -88,51 +89,72 @@ impl Area for Desk {
             self.command(Effect::Reads, {
                 let settings = self.settings.clone();
                 move |store, desk, asked: AskCheck| {
-                    let round_of = asked.ask.round_of.clone();
-                    store.check(desk, wire::draft(asked.ask), round_of.as_deref())?;
+                    store.check(desk, asked.ask, asked.round_of.as_deref())?;
                     settings.check.of(desk)
                 }
             }),
             self.command(Effect::Writes, move |store, desk, asked: AskCreate| {
-                let round_of = asked.round_of.clone();
-                let ask = store.post(desk, wire::draft(asked), round_of.as_deref())?;
+                let ask = store.post(desk, asked.ask, asked.round_of.as_deref())?;
                 let url = format!("{url}#{}", ask.id);
-                Ok(AskCreated {
-                    ask: wire::ask(ask),
-                    url,
-                })
+                Ok(AskCreated { ask, url })
             }),
             self.command(Effect::Writes, {
                 let user = self.settings.user.clone();
                 move |store, desk, asked: AskAnswer| {
                     let id = asked.id.clone();
-                    let answered = store.answer(desk, &id, wire::answer(asked, &user))?;
-                    Ok(wire::ask(answered))
+                    let (seen, answer) = wire::answer(asked, &user);
+                    store.answer(desk, &id, seen, answer)
                 }
             }),
+            self.command(Effect::Writes, |store, desk, asked: AskMark| {
+                let seen = wire::seen(Some(asked.round), asked.revision);
+                store.mark(desk, &asked.id, seen, asked.marks)
+            }),
             self.command(Effect::Reads, |store, desk, asked: AskShow| {
-                Ok(wire::ask(store.ask(desk, &asked.id)?))
+                store.ask(desk, &asked.id)
             }),
             self.wait(),
             self.command(Effect::Reads, |store, desk, asked: AskList| {
                 let is_wanted = |ask: &Ask| {
-                    asked
-                        .status
-                        .is_none_or(|s| s == wire::status(ask.now.status))
+                    (asked.status).is_none_or(|status| status == ask.now.status)
                         && asked.bead.as_ref().is_none_or(|bead| *bead == ask.bead)
                         && (asked.kind.as_ref()).is_none_or(|kind| *kind == ask.now.posted.kind)
                 };
-                let asks = store.list(desk)?.into_iter().filter(is_wanted);
+                let asks = store.list(desk)?;
+                let asks = asks.iter().filter(|ask| is_wanted(ask)).map(Ask::line);
                 Ok(AsksListed {
-                    asks: asks.map(wire::line).collect(),
+                    asks: asks.collect(),
                 })
             }),
             self.command(Effect::Writes, |store, desk, asked: AskEnd| {
-                Ok(wire::ask(store.end(
-                    desk,
-                    &asked.id,
-                    wire::end(asked.how),
-                )?))
+                let seen = wire::seen(asked.round, None);
+                let how = wire::end(asked.how, asked.comment);
+                store.end(desk, &asked.id, seen, how)
+            }),
+            self.command(Effect::Writes, {
+                let user = self.settings.user.clone();
+                move |store, desk, asked: AskComment| {
+                    let id = asked.id.clone();
+                    let (seen, said) = wire::comment(asked, &user)?;
+                    store.comment(desk, &id, seen, said)
+                }
+            }),
+            self.command(Effect::Writes, |store, desk, asked: AskTake| {
+                let asks = store.take(desk, &asked.ids, &asked.session, asked.tmux)?;
+                Ok(AsksTaken {
+                    asks: asks.iter().map(Ask::line).collect(),
+                })
+            }),
+            self.command(Effect::Reads, |store, desk, asked: InboxList| {
+                let (asks, upto) = store.inbox(desk, &asked.reader)?;
+                Ok(InboxListed {
+                    asks: asks.iter().map(Ask::line).collect(),
+                    upto,
+                })
+            }),
+            self.command(Effect::Writes, |store, desk, asked: InboxMarkSeen| {
+                store.seen(desk, &asked.reader, asked.upto)?;
+                Ok(InboxSeen {})
             }),
         ]
     }
@@ -194,7 +216,7 @@ impl Desk {
                     let (store, desk, id) = (store.clone(), desk.clone(), asked.id.clone());
                     let ask = blocking(move || store.ask(&desk, &id)).await?;
                     if is_late || ask.now.status != Status::Open || ask.now.answer.is_some() {
-                        return Ok(wire::ask(ask));
+                        return Ok(ask);
                     }
                     // Read once more when the time runs out: an answer may
                     // have come with it.
@@ -219,7 +241,7 @@ async fn blocking<T: Send + 'static>(
 
 fn status(error: &Error) -> Option<StatusCode> {
     Some(match error.code.as_str() {
-        "old_round" => StatusCode::CONFLICT,
+        "old_round" | "ask_changed" => StatusCode::CONFLICT,
         "unknown_ask" | "unknown_desk" => StatusCode::NOT_FOUND,
         "store_failed" => StatusCode::INTERNAL_SERVER_ERROR,
         _ => return None,

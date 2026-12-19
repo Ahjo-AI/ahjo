@@ -173,19 +173,19 @@ fn crates_of_areas() -> Vec<(String, PathBuf)> {
     areas
 }
 
-/// An engine crate that depends on nothing, or the relay model, which
-/// depends only on `core`, serde's data formats and their schemas. A contract
+/// An engine crate that depends on nothing, or the model of a relay or of an
+/// ask, which depends only on `core`, serde's data formats and their schemas. A contract
 /// using it still does no I/O.
 fn is_plain_engine_crate(path: &str) -> bool {
     if !path.starts_with("engine/") {
         return false;
     }
-    const RELAY_MODEL_USES: [&str; 5] = ["ahjo-core", "schemars", "serde", "serde_json", "toml"];
+    const MODEL_USES: [&str; 5] = ["ahjo-core", "schemars", "serde", "serde_json", "toml"];
     let deps = dependencies(&root().join(path));
     match path {
-        "engine/relay-model" => deps
+        "engine/relay-model" | "engine/desk-model" => deps
             .iter()
-            .all(|dep| RELAY_MODEL_USES.contains(&dep.package.as_str())),
+            .all(|dep| MODEL_USES.contains(&dep.package.as_str())),
         _ => deps.is_empty(),
     }
 }
