@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+# Installs Ahjo Swarm on a machine that has never seen Perttu's, and checks
+# what a stranger gets (ahjo-ssz1.2.5). It builds a release of this checkout
+# in the release workflow's format, boots a throwaway Ubuntu 24.04 cloud
+# image under QEMU, and there, as a user without sudo who has only tmux, git
+# and bd (fetched with Beads' own install script), runs the release's
+# install.sh against it and checks:
+#
+#   - install.sh stops with exit 5 while lingering is off, then installs
+#     the latest release and, run again, the named version;
+#   - the node answers on its default port, and each area the node serves
+#     answers a read-only command, ready or plainly unconfigured;
+#   - nothing the node answered, logged or printed names perttu, landmass,
+#     /srv, korpi, wisqi or ts.net;
+#   - no model or other large file was fetched (Swarm carries no brain);
+#   - the app connects to the node from the same machine, on an Xvfb display
+#     (the Linux app is X11 only), with a screenshot;
+#   - ahjo uninstall removes the unit and binaries and keeps ~/.config/ahjo,
+#     leaving nothing else in ~.
+#
+# Run it from the repository's root, through heavy (the build wants 8 GiB,
+# the VM about 5):
+#
+#   heavy run --memory 8 -- scripts/fresh-machine-check --dir <scratch folder>
+#
+#   --dir DIR    a new or empty folder for the image, the VM's disk, the log
+#                and the screenshot (never in the repository); required
+#   --image FILE an Ubuntu 24.04 cloud image (default: DIR/noble-server-
+#                cloudimg-amd64.img, downloaded and checked if missing)
+#   --dist DIR   a release folder already made (the archive, install.sh,
+#                SHA256SUMS), instead of building one
+#   --keep       leave the VM running at the end (its ssh port is logged)
+#
+# The VM uses KVM when /dev/kvm is open to this user, or else plain
+# emulation, which is several times slower. Its network is QEMU's user mode:
+# it reaches the internet (apt, Beads' install) and the host only through
+# one forwarded ssh port on 127.0.0.1. The release is copied in and installed
+# from file://, as AHJO_RELEASES allows. Exit 0 when every check passed.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir='' image='' dist='' keep=no
+while [[ $# -gt 0 ]]; do
+	case $1 in
+	--dir) dir=$2; shift 2 ;;
+	--image) image=$2; shift 2 ;;
+	--dist) dist=$2; shift 2 ;;
+	--keep) keep=yes; shift ;;
+	-h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+	*) echo "fresh-machine-check: unknown argument $1 (see --help)" >&2; exit 2 ;;
+	esac
+done
+[[ -n $dir ]] || { echo "fresh-machine-check: --dir is required (see --help)" >&2; exit 2; }
+case $(realpath -m "$dir")/ in "$root"/*)
+	echo "fresh-machine-check: --dir must be outside the repository" >&2; exit 2 ;;
+esac
+# A folder of this run's own, as everything in it is made and removed here.
+if [[ -e $dir && -n $(ls -A "$dir") ]]; then
+	echo "fresh-machine-check: --dir $dir is not empty; name a new folder" >&2
+	exit 2
+fi
+mkdir -p "$dir"
+dir=$(realpath "$dir")
+for program in qemu-system-x86_64 qemu-img mformat mcopy ssh scp ssh-keygen curl ffmpeg; do
+	command -v "$program" >/dev/null || { echo "fresh-machine-check: needs $program" >&2; exit 2; }
+done
+
+log=$dir/check.log
+exec > >(tee "$log") 2>&1
+started=$(date +%s)
+step() { echo; echo "== $(date +%T) (+$(($(date +%s) - started)) s) $*"; }
+
+# 1. The release, as .github/workflows/release.yml lays it out.
+version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")
+stem=ahjo-$version-x86_64-linux
+if [[ -z $dist ]]; then
+	step "build: scripts/release-build (Ahjo $version)"
+	"$root/scripts/release-build"
+	target=${CARGO_TARGET_DIR:-$root/target}/release
+	dist=$dir/dist
+	mkdir -p "$dist/$stem"
+	cp "$target/ahjo" "$target/ahjo-swarm" "$dist/$stem/"
+	cp "$root/bin/ahjo/install.sh" "$dist/"
+	(cd "$dist" && tar --owner=0 --group=0 --numeric-owner -czf "$stem.tar.gz" "$stem" &&
+		rm -r "$stem" && sha256sum "$stem.tar.gz" install.sh >SHA256SUMS)
+fi
+dist=$(realpath "$dist")
+(cd "$dist" && sha256sum -c SHA256SUMS)
+# The releases folder install.sh reads: download/v<version>/ and latest/download/.
+releases=$dir/releases
+mkdir -p "$releases/download/v$version" "$releases/latest"
+cp "$dist"/* "$releases/download/v$version/"
+cp -R "$releases/download/v$version" "$releases/latest/download"
+
+# 2. The image, its throwaway disk and cloud-init's seed.
+step "image"
+if [[ -z $image ]]; then
+	image=$dir/noble-server-cloudimg-amd64.img
+	if [[ ! -e $image ]]; then
+		base=https://cloud-images.ubuntu.com/noble/current
+		curl -fsSL -o "$dir/SHA256SUMS.ubuntu" "$base/SHA256SUMS"
+		curl -fsSL -o "$image.part" "$base/noble-server-cloudimg-amd64.img"
+		want=$(awk '$2 ~ /^\*?noble-server-cloudimg-amd64.img$/ { print $1 }' "$dir/SHA256SUMS.ubuntu")
+		[[ $(sha256sum "$image.part" | cut -d' ' -f1) == "$want" ]] ||
+			{ echo "fresh-machine-check: the image does not match Ubuntu's SHA256SUMS" >&2; exit 1; }
+		mv "$image.part" "$image"
+	fi
+fi
+image=$(realpath "$image")
+vm=$dir/vm
+mkdir -p "$vm"
+qemu-img create -q -f qcow2 -b "$image" -F qcow2 "$vm/disk.qcow2" 20G
+ssh-keygen -q -t ed25519 -N '' -C fresh-machine-check -f "$vm/key"
+key=$(cat "$vm/key.pub")
+cat >"$vm/user-data" <<EOF
+#cloud-config
+hostname: fresh
+users:
+  - name: keeper
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    ssh_authorized_keys: ["$key"]
+  - name: stranger
+    shell: /bin/bash
+    ssh_authorized_keys: ["$key"]
+package_update: true
+packages: [tmux, git]
+EOF
+printf 'instance-id: fresh-%s\nlocal-hostname: fresh\n' "$(date +%s)" >"$vm/meta-data"
+mformat -C -f 1440 -v CIDATA -i "$vm/seed.img" ::
+mcopy -i "$vm/seed.img" "$vm/user-data" "$vm/meta-data" ::
+
+# 3. Boot, with one ssh port on the host's loopback nobody uses.
+while :; do
+	port=$((20000 + RANDOM % 10000))
+	[[ -z $(ss -ltnH "sport = :$port") ]] && break
+done
+# Without KVM the CPU is emulated without AVX: Mesa's software renderer,
+# which draws the app here, compiles AVX code that QEMU's emulation runs
+# wrongly (the app crashed in an llvmpipe thread with it on).
+if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+	accel=kvm cpu=host
+else
+	accel=tcg,thread=multi cpu=max,avx=off,avx2=off,fma=off,f16c=off
+fi
+step "boot: QEMU ($accel), ssh on 127.0.0.1:$port"
+qemu-system-x86_64 -name fresh-machine-check -machine q35 -accel "$accel" -cpu "$cpu" \
+	-smp 4 -m 4096 \
+	-drive "file=$vm/disk.qcow2,if=virtio" -drive "file=$vm/seed.img,if=virtio,format=raw" \
+	-netdev "user,id=net,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-pci,netdev=net \
+	-display none -serial "file:$vm/console.log" -daemonize -pidfile "$vm/qemu.pid"
+# shellcheck disable=SC2329 # the EXIT trap runs it
+stop_vm() {
+	[[ -s $vm/qemu.pid ]] || return 0
+	if [[ $keep == yes ]]; then
+		echo "the VM keeps running: ssh -i $vm/key -p $port stranger@127.0.0.1; kill $(cat "$vm/qemu.pid") stops it"
+	else
+		kill "$(cat "$vm/qemu.pid")" 2>/dev/null || true
+	fi
+}
+trap stop_vm EXIT
+
+opts=(-i "$vm/key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
+	-o ConnectTimeout=10 -o BatchMode=yes)
+as() { local user=$1; shift; ssh "${opts[@]}" -p "$port" "$user@127.0.0.1" "$@"; }
+for _ in $(seq 1 180); do
+	as keeper true 2>/dev/null && break
+	sleep 10
+done
+as keeper true || { echo "fresh-machine-check: the VM's ssh never answered (console: $vm/console.log)" >&2; exit 1; }
+step "booted; waiting for cloud-init"
+as keeper 'cloud-init status --wait >/dev/null; cloud-init status --long | head -3; lsb_release -ds; uname -r'
+
+# 4. Beads, as a stranger gets it: its own install script, as that user.
+step "bd: Beads' install script, as stranger"
+# It puts bd in ~/.local/bin and, that folder being new, says it is not on
+# PATH and exits 1; the next login's ~/.profile adds it, which "before"
+# checks.
+as stranger 'curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | bash' 2>&1 | tail -4 || true
+scp "${opts[@]}" -P "$port" -q -r "$releases" "$root/scripts/fresh-machine-guest" stranger@127.0.0.1:
+# A login shell, so ~/.profile puts ~/.local/bin (where bd went) on PATH.
+guest() { as stranger "bash -lc './fresh-machine-guest $*'"; }
+
+results=$dir/results.txt
+: >"$results"
+run() { guest "$@" | tee -a "$results"; }
+
+step "before: what the fresh machine has"
+run before
+
+# 5. install.sh: first with lingering off, as a fresh account has it.
+step "install.sh with lingering off (expect exit 5)"
+out=$(guest install)
+echo "$out"
+code=$(tail -1 <<<"$out")
+if [[ $code == "exit 5" ]] && grep -q 'enable-linger' <<<"$out"; then
+	echo "PASS install-needs-linger: exit 5, naming loginctl enable-linger" | tee -a "$results"
+else
+	echo "FAIL install-needs-linger: $code" | tee -a "$results"
+fi
+step "lingering on, as install.sh says"
+if as stranger 'loginctl enable-linger' 2>&1; then
+	echo "stranger turned lingering on without root"
+else
+	echo "stranger could not; keeper turns it on"
+	as keeper 'sudo loginctl enable-linger stranger'
+fi
+
+step "install.sh (latest)"
+out=$(guest install)
+echo "$out"
+if [[ $(tail -1 <<<"$out") == "exit 0" ]]; then
+	echo "PASS install-latest: exit 0" | tee -a "$results"
+else
+	echo "FAIL install-latest: $(tail -1 <<<"$out")" | tee -a "$results"
+fi
+as stranger "cat > answers/install-latest.txt" <<<"$out"
+step "install.sh --version $version (again: nothing changes)"
+out=$(guest install --version "$version")
+echo "$out"
+if [[ $(tail -1 <<<"$out") == "exit 0" ]] && grep -q 'Already installed' <<<"$out"; then
+	echo "PASS install-named: exit 0, already installed" | tee -a "$results"
+else
+	echo "FAIL install-named: $(tail -1 <<<"$out")" | tee -a "$results"
+fi
+as stranger "cat > answers/install-named.txt" <<<"$out"
+
+step "checks: node, areas, names, model"
+run checks
+
+# 6. The app, once the libraries install.sh warned of are on the machine.
+step "app: libraries, Xvfb and Mesa's software Vulkan (keeper, apt)"
+as keeper 'sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q xvfb x11-apps libxkbcommon-x11-0 libxcb-xkb1 mesa-vulkan-drivers >/dev/null && echo installed'
+step "app: ahjo-swarm --node http://127.0.0.1:7300"
+run app
+if scp "${opts[@]}" -P "$port" -q stranger@127.0.0.1:app/shot.xwd "$dir/shot.xwd"; then
+	ffmpeg -loglevel error -y -i "$dir/shot.xwd" "$dir/shot.png" && rm "$dir/shot.xwd"
+	echo "screenshot: $dir/shot.png"
+fi
+# An empty display is one colour; the app's page has many shades.
+shades=$(ffmpeg -loglevel error -i "$dir/shot.png" -f rawvideo -pix_fmt gray - 2>/dev/null |
+	od -An -v -tu1 -w4096 | tr -s ' ' '\n' | sort -u | grep -c . || true)
+if [[ $shades -gt 16 ]]; then
+	echo "PASS app-drawn: the screenshot has $shades shades of grey" | tee -a "$results"
+else
+	echo "FAIL app-drawn: the screenshot has $shades shades of grey: nothing drawn" | tee -a "$results"
+fi
+
+step "uninstall"
+run uninstall
+
+step "answers: copied to $dir/answers"
+scp "${opts[@]}" -P "$port" -q -r stranger@127.0.0.1:answers "$dir/answers"
+
+step "result"
+passed=$(grep -c '^PASS' "$results" || true)
+failed=$(grep -c '^FAIL' "$results" || true)
+grep '^FAIL' "$results" || true
+echo "$passed passed, $failed failed, in $(($(date +%s) - started)) s; log $log"
+if [[ $failed == 0 && $passed -gt 0 ]]; then exit 0; else exit 1; fi

@@ -1,0 +1,315 @@
+#!/usr/bin/env bash
+# The fresh machine's side of scripts/fresh-machine-check (ahjo-ssz1.2.5).
+# It runs inside the throwaway VM as the user "stranger", who has no sudo,
+# one step at a time as the driver calls it:
+#
+#   fresh-machine-guest before       what a fresh machine has, and a snapshot of ~
+#   fresh-machine-guest install      install.sh from the local release (exit code kept)
+#   fresh-machine-guest checks       the node, its areas, Perttu's names, no model
+#   fresh-machine-guest app          the app on an Xvfb display, and its screenshot
+#   fresh-machine-guest uninstall    ahjo uninstall, and what it leaves
+#
+# Each check prints "PASS <name>: ..." or "FAIL <name>: ..."; the driver
+# counts them. Everything the node answered is kept in ~/answers for the
+# names check and for the driver to copy out.
+set -uo pipefail
+
+releases=$HOME/releases
+answers=$HOME/answers
+port=7300
+node=http://127.0.0.1:$port
+export PATH=$HOME/.local/bin:$PATH
+
+pass() { echo "PASS $1: $2"; }
+# json <file> <python expression over j>: prints the value, or fails. The
+# cloud image has python3 (cloud-init runs on it); jq is not installed.
+json() { python3 -I -c 'import json,sys; j=json.load(open(sys.argv[1])); v=eval(sys.argv[2]); print(v) if v not in (None, False) else sys.exit(1)' "$1" "$2"; }
+fail() { echo "FAIL $1: $2"; }
+
+# What may never show on a stranger's machine (scripts/release-build's list).
+names='perttu|landmass|/srv|ts\.net|wisqi|korpi'
+
+# Files under ~ outside what the check itself writes.
+home_files() {
+	find "$HOME" -xdev \( -path "$HOME/answers" -o -path "$HOME/releases" \
+		-o -path "$HOME/fresh-machine-guest" -o -path "$HOME/.ssh" \
+		-o -path "$HOME/app" -o -path "$HOME/.cache/motd.legal-displayed" \) -prune -o -print |
+		sort
+}
+
+before() {
+	mkdir -p "$answers"
+	home_files >"$answers/home-before.txt"
+	for program in tmux git bd; do
+		if command -v "$program" >/dev/null; then
+			pass "has-$program" "$(command -v "$program"): $("$program" -V 2>/dev/null || "$program" --version 2>/dev/null | head -1)"
+		else
+			fail "has-$program" "not on PATH"
+		fi
+	done
+	for program in gh claude codex ahjo ahjo-swarm; do
+		if command -v "$program" >/dev/null; then
+			fail "lacks-$program" "$(command -v "$program") is here"
+		else
+			pass "lacks-$program" "not on PATH"
+		fi
+	done
+	# Ubuntu ships /srv empty.
+	local inside
+	inside=$(find /srv -mindepth 1 -maxdepth 1 2>/dev/null | head -5)
+	if [[ -n $inside ]]; then
+		fail no-srv "/srv holds $(tr '\n' ' ' <<<"$inside")"
+	else
+		pass no-srv "/srv is empty or missing"
+	fi
+	if [[ -e $HOME/.config/ahjo ]]; then
+		fail no-config "$HOME/.config/ahjo exists"
+	else
+		pass no-config "$HOME/.config/ahjo does not exist"
+	fi
+	if sudo -n true 2>/dev/null; then fail no-sudo "$USER can sudo"; else pass no-sudo "$USER cannot sudo"; fi
+	echo "linger: $(loginctl show-user "$USER" --property=Linger --value)"
+	echo "glibc: $(ldd --version | head -1)"
+}
+
+# install [args...]: runs the release's own install.sh, as a person would
+# after downloading it, and prints its exit code last.
+install() {
+	mkdir -p "$answers"
+	AHJO_RELEASES=file://$releases sh "$releases/latest/download/install.sh" "$@" 2>&1
+	echo "exit $?"
+}
+
+# probe <name> <ahjo words...>: a read-only command. Ready is exit 0; a
+# plain refusal (unconfigured, or no such thing) is exit 1 with an error
+# that has a code and a message; anything else (no node, a crash, a hang,
+# a command line the node does not take) fails.
+probe() {
+	local name=$1
+	shift
+	local out=$answers/probe-$name.json err=$answers/probe-$name.err code
+	timeout 120 ahjo "$@" --json --node "$node" >"$out" 2>"$err"
+	code=$?
+	if [[ $code == 0 ]]; then
+		pass "area-$name" "ready (ahjo $*)"
+	elif [[ $code == 1 ]] && json "$err" 'j["error"]["code"] and j["error"]["message"]' >/dev/null 2>&1; then
+		pass "area-$name" "a plain refusal: $(json "$err" 'j["error"]["code"] + ": " + j["error"]["message"]' | head -c 300)"
+	else
+		fail "area-$name" "ahjo $* exited $code: $(head -c 300 "$err")"
+	fi
+}
+
+checks() {
+	mkdir -p "$answers"
+	if curl -fsS "$node/api/health" >"$answers/health.json"; then
+		pass node-answers "$node/api/health: $(cat "$answers/health.json")"
+	else
+		fail node-answers "nothing answers on $node"
+		return
+	fi
+	if systemctl --user is-active --quiet ahjo.service; then
+		pass unit-active "ahjo.service is active"
+	else
+		fail unit-active "ahjo.service is $(systemctl --user is-active ahjo.service)"
+	fi
+	ahjo version --node "127.0.0.1:$port" >"$answers/version.txt" 2>&1
+	echo "version: $(head -3 "$answers/version.txt" | tr '\n' ' ')"
+	local off
+	off=$(json "$answers/health.json" '", ".join(j["off"])')
+	echo "areas the config turned off: ${off:-none}"
+
+	ahjo help --all --node "$node" >"$answers/help-all.txt" 2>&1
+	ahjo config show --json --node "$node" >"$answers/config.json" 2>&1
+	curl -fsS "$node/api/versions" >"$answers/versions.json" 2>&1
+	# What an agent is told over MCP: the instructions and every tool.
+	local method id=0
+	for method in initialize tools/list; do
+		id=$((id + 1))
+		curl -sS -X POST "$node/mcp" -H 'content-type: application/json' \
+			-H 'accept: application/json, text/event-stream' \
+			-d '{"jsonrpc":"2.0","id":'"$id"',"method":"'"$method"'","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fresh-machine-check","version":"0"}}}' \
+			>"$answers/mcp-${method/\//-}.json" 2>&1
+	done
+	if json "$answers/mcp-tools-list.json" 'len(j["result"]["tools"])' >/dev/null 2>&1; then
+		pass mcp-answers "/mcp lists $(json "$answers/mcp-tools-list.json" 'len(j["result"]["tools"])') tools"
+	else
+		fail mcp-answers "/mcp tools/list: $(head -c 300 "$answers/mcp-tools-list.json")"
+	fi
+
+	# One read-only command for each noun the node serves; the help lists
+	# them, so a noun with no probe here fails rather than going unseen.
+	local -A probes=(
+		[harness]="harness show"
+		[skill]="skill search $HOME"
+		[agent]="agent list"
+		[session]="session list"
+		[launcher]="launcher list"
+		[project]="project list"
+		[scheduled]="scheduled list"
+		[host]="host show"
+		[process]="process list"
+		[service]="service list"
+		[timer]="timer list"
+		[load]="load show"
+		[software]="software show"
+		[event]="event list"
+		[heavy]="heavy show"
+		[issue]="issue list"
+		[report]="report list"
+		[brain]="brain list-collections"
+		[file]="file list-recent"
+		[relay]="relay list"
+		[layout]="layout show fresh-check-no-such-relay"
+		[run]="run list"
+		[attention]="attention show"
+		[plugin]="plugin list"
+		[config]="config show"
+		[view]="view show"
+		[version]="version list"
+	)
+	local help nouns noun
+	if help=$(ahjo help --node "$node" 2>&1); then
+		nouns=$(awk '/^The running node/ { on = 1; next } on && NF >= 2 && $1 != "ahjo" { print $1 }' <<<"$help")
+	else
+		fail area-list "ahjo help failed: $(head -c 300 <<<"$help")"
+	fi
+	# Every noun the table names must be served (a fresh config turns no
+	# area off), and every noun served must have a probe.
+	if [[ -z $off ]]; then
+		pass areas-on "the fresh config turns no area off"
+	else
+		fail areas-on "the fresh config turns off: $off"
+	fi
+	for noun in "${!probes[@]}"; do
+		grep -qx "$noun" <<<"$nouns" || fail "area-$noun" "ahjo help does not list $noun"
+	done
+	for noun in $nouns; do
+		if [[ -n ${probes[$noun]-} ]]; then
+			# shellcheck disable=SC2086 # the probe is words
+			probe "$noun" ${probes[$noun]}
+		else
+			fail "area-$noun" "the node serves $noun, which this check has no probe for"
+		fi
+	done
+
+	journalctl --user -u ahjo.service --no-pager >"$answers/node.log" 2>&1
+	if grep -qiE 'panicked|thread .* panicked' "$answers/node.log"; then
+		fail node-log "the node's log has a panic: $(grep -iE -m1 'panicked' "$answers/node.log")"
+	else
+		pass node-log "no panic in the node's log ($(wc -l <"$answers/node.log") lines)"
+	fi
+
+	names_check
+
+	# Swarm alone carries no brain server, so nothing should fetch a model:
+	# no model file and nothing large anywhere the user can write.
+	local models big
+	models=$(find "$HOME" /tmp /var/tmp -xdev \( -iname '*huggingface*' -o -iname '*fastembed*' \
+		-o -iname '*.onnx' -o -iname '*.gguf' -o -iname '*.safetensors' -o -iname '*.bin' \) \
+		-not -path "$releases/*" 2>/dev/null)
+	big=$(find "$HOME" /tmp /var/tmp -xdev -type f -size +20M -not -path "$releases/*" \
+		-not -path "$HOME/.local/bin/ahjo" -not -path "$HOME/.local/bin/ahjo-swarm" 2>/dev/null |
+		grep -vxFf "$answers/home-before.txt")
+	if [[ -z $models$big ]]; then
+		pass no-brain-model "no model file and no file over 20 MB beside ahjo's own binaries; ahjo-brain not installed: $(command -v ahjo-brain || echo yes)"
+	else
+		fail no-brain-model "found: $models $big"
+	fi
+}
+
+# Perttu's names in anything the node or install said.
+names_check() {
+	local hits
+	hits=$(grep -rIiE -o ".{0,60}($names).{0,60}" "$answers" --exclude='home-*.txt' 2>/dev/null | sort -u | head -40)
+	if [[ -z $hits ]]; then
+		pass no-perttu-names "nothing the node answered, logged or printed names $names ($(find "$answers" -type f | wc -l) files)"
+	else
+		fail no-perttu-names "$(wc -l <<<"$hits") places name $names:$(printf '\n  %s' "$hits")"
+	fi
+}
+
+# app <display>: the app connects to this machine's node, on an Xvfb
+# display (the Linux app is X11 only), rendered by Mesa's software Vulkan.
+# The app shows in ahjo view show once it is connected.
+connected() { json "$answers/view.json" 'any(isinstance(a, dict) and a.get("page") for a in j["apps"])' >/dev/null 2>&1; }
+
+app() {
+	local display=${1:-:7} shot=$HOME/app/shot.xwd
+	mkdir -p "$HOME/app" "$answers"
+	Xvfb "$display" -screen 0 1600x1000x24 -nolisten tcp >"$HOME/app/xvfb.log" 2>&1 &
+	sleep 3
+	env DISPLAY="$display" VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
+		AHJO_SWARM_BOUNDS=0,0,1600,1000 \
+		ahjo-swarm --node "$node" >"$answers/app.log" 2>&1 &
+	local app_pid=$! i
+	for i in $(seq 1 90); do
+		sleep 5
+		kill -0 "$app_pid" 2>/dev/null || break
+		ahjo view show --json --node "$node" >"$answers/view.json" 2>&1 || true
+		connected && break
+	done
+	if kill -0 "$app_pid" 2>/dev/null && connected; then
+		pass app-connects "ahjo view show names the app after $((i * 5)) s: $(head -c 300 "$answers/view.json")"
+	else
+		fail app-connects "the app did not show in ahjo view show: $(head -c 300 "$answers/view.json"); app log: $(tail -5 "$answers/app.log")"
+	fi
+	# Let it draw, under software rendering in an emulated machine.
+	sleep 60
+	if xwd -root -display "$display" -out "$shot"; then
+		pass app-screenshot "taken"
+	else
+		fail app-screenshot "xwd failed"
+	fi
+	names_check
+	kill "$app_pid" 2>/dev/null
+	kill %1 2>/dev/null
+	wait 2>/dev/null
+}
+
+uninstall() {
+	local config_before=no
+	[[ -d $HOME/.config/ahjo ]] && config_before=yes
+	# Something of the user's own in the config folder, which must stay.
+	mkdir -p "$HOME/.config/ahjo"
+	[[ -e $HOME/.config/ahjo/config.toml ]] || echo '# the user wrote this' >"$HOME/.config/ahjo/config.toml"
+	local kept code
+	kept=$(sha256sum "$HOME/.config/ahjo/config.toml")
+	ahjo uninstall 2>&1
+	code=$?
+	if [[ $code == 0 ]]; then pass uninstall-exit "ahjo uninstall exited 0"; else fail uninstall-exit "ahjo uninstall exited $code"; fi
+	local left=()
+	[[ -e $HOME/.config/systemd/user/ahjo.service ]] && left+=(unit)
+	[[ -e $HOME/.local/bin/ahjo ]] && left+=(ahjo)
+	[[ -e $HOME/.local/bin/ahjo-swarm ]] && left+=(ahjo-swarm)
+	systemctl --user is-active --quiet ahjo.service && left+=(running)
+	curl -fsS -m 5 "$node/api/health" >/dev/null 2>&1 && left+=(answering)
+	if [[ ${#left[@]} == 0 ]]; then
+		pass uninstall-removes "no unit file, no binaries, nothing running or answering on $port"
+	else
+		fail uninstall-removes "still here: ${left[*]}"
+	fi
+	if [[ $(sha256sum "$HOME/.config/ahjo/config.toml" 2>/dev/null) == "$kept" ]]; then
+		pass uninstall-keeps-config "$HOME/.config/ahjo stays (the node had made it: $config_before)"
+	else
+		fail uninstall-keeps-config "$HOME/.config/ahjo/config.toml is gone or changed"
+	fi
+	home_files >"$answers/home-after.txt"
+	local extra
+	extra=$(comm -13 "$answers/home-before.txt" "$answers/home-after.txt" |
+		grep -vE "^$HOME/\.config(/ahjo(/.*)?)?$" |
+		grep -vE "^$HOME/\.local(/bin|/share|/state)?$|^$HOME/\.config/systemd(/user)?$" |
+		grep -vE "^$HOME/(\.beads(/.*)?|\.config/bd(/.*)?|\.cache|\.cache/mesa_shader_cache(/.*)?)$")
+	if [[ -z $extra ]]; then
+		pass uninstall-leaves-nothing "beside ~/.config/ahjo, the empty folders install made, and what bd and Mesa keep of their own (~/.beads, ~/.config/bd, ~/.cache/mesa_shader_cache), ~ is as before"
+	else
+		fail uninstall-leaves-nothing "left in $HOME: $(head -40 <<<"$extra" | sed 's/^/  /')"
+	fi
+}
+
+case ${1-} in
+before | install | checks | app | uninstall) "$@" ;;
+*)
+	echo "usage: fresh-machine-guest before|install [args]|checks|app [display]|uninstall" >&2
+	exit 2
+	;;
+esac

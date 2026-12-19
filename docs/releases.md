@@ -33,6 +33,13 @@ refuses a tag that is not `v` plus the workspace version or is not on main.
 
 ## Make a release
 
+First see what a stranger gets: `heavy run --memory 8 --
+scripts/fresh-machine-check --dir <new folder>` builds this checkout as a
+release, installs it with `install.sh` on a throwaway Ubuntu 24.04 VM as a
+user who has only tmux, git and bd, and checks the node, its areas, that
+nothing names this machine, the app and `ahjo uninstall` (about 8 minutes
+under QEMU without KVM; its `--help` says more).
+
 Bump `[workspace.package] version` in `Cargo.toml` on main, then tag that
 commit with the release notes as the tag's message and push the tag:
 
