@@ -5,7 +5,7 @@
 //! unless `AHJO_REQUIRE_TMUX=1`.
 #![cfg(unix)]
 
-use ahjo_testkit::app::{Served, Started, click, right_click, serve, until};
+use ahjo_testkit::app::{Served, Started, bounds, click, right_click, serve, until};
 
 use ahjo_app_kit::Host;
 use ahjo_app_kit::link::client::LinkState;
@@ -100,19 +100,65 @@ fn start() -> Option<Served<Fixture>> {
 }
 
 /// The point at `hour:minute` (plus a minute, inside its step) on the
-/// week's hours, at `x`: where the hour rules put that time.
+/// week's hours, at `x`: where the hour rules put that time, once they hold
+/// still ([`still`]).
 fn at_time(
     cx: &mut VisualTestContext,
     x: gpui::Pixels,
     hour: u8,
     minute: u8,
 ) -> gpui::Point<gpui::Pixels> {
-    let rule = |cx: &mut VisualTestContext, h: u8| {
-        let s: &'static str = format!("calendar-rule-{h}").leak();
-        cx.debug_bounds(s).expect("an hour rule").origin.y
-    };
-    let (top, next) = (rule(cx, hour), rule(cx, hour + 1));
-    gpui::point(x, top + (next - top) * ((minute as f32 + 1.) / 60.))
+    let [top, next] = still(cx, [&rule(hour), &rule(hour + 1)]);
+    gpui::point(x, between(top, next, minute))
+}
+
+/// Where a drag of the send drawn with `send` starts, and the point at
+/// `hour:minute` on its day it goes to, both read from one settled frame.
+fn send_to(
+    cx: &mut VisualTestContext,
+    send: &str,
+    hour: u8,
+    minute: u8,
+) -> (gpui::Point<gpui::Pixels>, gpui::Point<gpui::Pixels>) {
+    let [send, top, next] = still(cx, [send, &rule(hour), &rule(hour + 1)]);
+    let from = send.center();
+    (from, gpui::point(from.x, between(top, next, minute)))
+}
+
+fn rule(hour: u8) -> String {
+    format!("calendar-rule-{hour}")
+}
+
+/// The height `minute` (plus one) past the hour whose rule is `top`.
+fn between(
+    top: gpui::Bounds<gpui::Pixels>,
+    next: gpui::Bounds<gpui::Pixels>,
+    minute: u8,
+) -> gpui::Pixels {
+    let (top, next) = (top.origin.y, next.origin.y);
+    top + (next - top) * ((minute as f32 + 1.) / 60.)
+}
+
+/// Where each element drawn with `selectors` is, once all are on screen
+/// and stand in the same place over two frames. The week draws its first
+/// frame with its hours at their least height, before it knows its room,
+/// and the next at the room's: a point read from the first lands at
+/// another time once the drag draws the second.
+fn still<const N: usize>(
+    cx: &mut VisualTestContext,
+    selectors: [&str; N],
+) -> [gpui::Bounds<gpui::Pixels>; N] {
+    let mut was = None;
+    let mut held = 0;
+    until(cx, &format!("{selectors:?} holding still"), |cx| {
+        let now: Option<Vec<_>> = selectors.iter().map(|s| bounds(cx, s)).collect();
+        held = match now.is_some() && std::mem::replace(&mut was, now) == was {
+            true => held + 1,
+            false => 0,
+        };
+        held >= 2
+    });
+    was.expect("on screen").try_into().expect("one each")
 }
 
 /// A drag with the primary button from `from` to `to`, dropped there.
@@ -879,8 +925,11 @@ fn the_page_shows_prompts_on_the_week_and_makes_them_where_pressed(cx: &mut Test
         }
         hour
     };
+    // Read from a settled frame: the week's first draws its hours at their
+    // least height, before it knows its room.
+    let [over, _, _] = still(cx, [send, &rule(1), &rule(23)]);
+    let over = over.center();
     let before = hour(cx);
-    let over = cx.debug_bounds(send).unwrap().center();
     cx.simulate_event(gpui::ScrollEvent {
         position: over,
         delta: gpui::ScrollDelta::Lines(gpui::point(0., 3.)),
@@ -905,8 +954,7 @@ fn the_page_shows_prompts_on_the_week_and_makes_them_where_pressed(cx: &mut Test
     // Dragged at the new scale, it lands at the time shown under it. On
     // a node that does not move one send alone, the question says so and
     // offers Every send, which moves the schedule.
-    let from = cx.debug_bounds(send).unwrap().center();
-    let to = at_time(cx, from.x, 10, 30);
+    let (from, to) = send_to(cx, send, 10, 30);
     drag(cx, from, to);
     until(cx, "the question at the drop", |cx| {
         cx.debug_bounds("move-card").is_some()
@@ -1212,8 +1260,7 @@ fn a_dropped_send_asks_only_this_send_or_every_send(cx: &mut TestAppContext) {
             && cx.debug_bounds("calendar-rule-10").is_some()
     });
     let before = prompt();
-    let from = cx.debug_bounds(shown(tue, "09:00")).unwrap().center();
-    let to = at_time(cx, from.x, 10, 30);
+    let (from, to) = send_to(cx, shown(tue, "09:00"), 10, 30);
     drag(cx, from, to);
     until(cx, "the question at the drop", |cx| {
         cx.debug_bounds("move-only").is_some() && cx.debug_bounds("move-every").is_some()
@@ -1247,8 +1294,7 @@ fn a_dropped_send_asks_only_this_send_or_every_send(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds(ghost(tue, "09:00")).is_none());
     assert_eq!(prompt(), before, "Escape writes nothing");
     // So does a press outside the question.
-    let from = cx.debug_bounds(shown(tue, "09:00")).unwrap().center();
-    let to = at_time(cx, from.x, 10, 30);
+    let (from, to) = send_to(cx, shown(tue, "09:00"), 10, 30);
     drag(cx, from, to);
     until(cx, "the question", |cx| {
         cx.debug_bounds("move-card").is_some()
@@ -1263,8 +1309,7 @@ fn a_dropped_send_asks_only_this_send_or_every_send(cx: &mut TestAppContext) {
     // refused by the node: the status line says why, and the week is as
     // the node has it.
     for answer in ["o", "e"] {
-        let from = cx.debug_bounds(shown(tue, "09:00")).unwrap().center();
-        let to = at_time(cx, from.x, 10, 30);
+        let (from, to) = send_to(cx, shown(tue, "09:00"), 10, 30);
         drag(cx, from, to);
         until(cx, "the question", |cx| {
             cx.debug_bounds("move-card").is_some()
@@ -1296,8 +1341,7 @@ fn a_dropped_send_asks_only_this_send_or_every_send(cx: &mut TestAppContext) {
     }
     // Dropped again, the keyboard points at Every send and back; O moves
     // only this send.
-    let from = cx.debug_bounds(shown(tue, "09:00")).unwrap().center();
-    let to = at_time(cx, from.x, 10, 30);
+    let (from, to) = send_to(cx, shown(tue, "09:00"), 10, 30);
     drag(cx, from, to);
     until(cx, "the question again", |cx| {
         cx.debug_bounds("move-card").is_some()
