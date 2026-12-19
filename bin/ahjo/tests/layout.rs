@@ -293,6 +293,48 @@ fn a_server_uses_its_own_contract_the_node_kit_and_engine_crates() {
     }
 }
 
+/// Types with a serde form that hides the fields it does not know, which a
+/// product's server only answers with and never takes.
+const ANSWERS: &[&str] = &["Ask"];
+
+/// A product's server refuses a request with a field it does not know, so a
+/// newer command loses nothing to it (`kit/node-kit/src/product/call.rs`).
+/// serde cannot see such a field in a flattened, untagged or tagged type.
+#[test]
+fn a_products_requests_hide_no_unknown_field() {
+    let mut found = Vec::new();
+    for (_, dir) in crates_of_areas() {
+        if !dir.join("server").is_dir() {
+            continue;
+        }
+        for file in fs::read_dir(dir.join("contract/src")).unwrap() {
+            let text = fs::read_to_string(file.unwrap().path()).unwrap();
+            // Each type with the attributes above it and its fields.
+            for item in text.split("\n\n") {
+                let mut names = item.lines().filter_map(|line| {
+                    let named = line
+                        .strip_prefix("pub struct ")
+                        .or(line.strip_prefix("pub enum "))?;
+                    named.split([' ', '<', '(', ';']).next()
+                });
+                let hides = item.lines().any(|line| {
+                    line.trim_start().starts_with("#[serde(")
+                        && ["flatten", "untagged", "tag = "]
+                            .iter()
+                            .any(|form| line.contains(form))
+                });
+                if hides && !names.clone().all(|name| ANSWERS.contains(&name)) {
+                    found.push(names.next().unwrap_or_default().to_owned());
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "name its fields, or list it in ANSWERS: {found:#?}"
+    );
+}
+
 #[test]
 fn dependencies_point_one_way() {
     for parent in ["kit", "engine"] {
