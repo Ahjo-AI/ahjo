@@ -54,13 +54,21 @@ fn request() -> RunStart {
         ..Default::default()
     }
 }
+/// Waits for the run to end: a minute, as a busy machine can take many
+/// times its usual half second (ahjo-vzpd), and if not, says where it stopped.
 fn wait_final(c: &Coordinator, id: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        if c.run(id).unwrap().r#final {
+        let run = c.run(id).unwrap();
+        if run.r#final {
             return;
         }
-        assert!(Instant::now() < deadline);
+        let kinds: Vec<&str> = run.events.iter().map(|e| e.kind.as_str()).collect();
+        assert!(
+            Instant::now() < deadline,
+            "run {id} is still {} after a minute, its events {kinds:?}",
+            run.status
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
