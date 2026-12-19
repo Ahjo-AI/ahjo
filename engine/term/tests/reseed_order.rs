@@ -1,17 +1,20 @@
-//! Force output between a pause reseed's capture and cursor replies against
-//! a real scratch tmux. The proxy gates a command; it does not fake screens.
+//! Force the orders tmux can give replies and notifications in against a
+//! real scratch tmux: output between a pause reseed's capture and cursor
+//! replies, and a claim's resize between a follower's first listing and
+//! its capture. The proxies gate or hold lines; they do not fake screens.
 #![cfg(unix)]
 
+use std::collections::VecDeque;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
 
 use ahjo_term::backend::{Attaching, Backend, ControlClient, Reply, Stream, tmux::Socket};
 use ahjo_term::control::{Event, Notification, Parser};
-use ahjo_term::engine::{Engine, PaneUpdate};
-use ahjo_testkit::tmux::{Server, capture, normalise, write_script};
+use ahjo_term::engine::{Engine, EngineTimings, PaneUpdate};
+use ahjo_testkit::tmux::{Server, capture, eventually, normalise, write_script};
 use anyhow::Result;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, mpsc};
@@ -247,4 +250,249 @@ async fn late_output_after_pause_capture_is_not_lost() -> Result<()> {
     );
     engine.stop().await;
     Ok(())
+}
+
+/// Holds a follower's lines in the order a claim made at once can meet
+/// them: its first listing's reply waits until the claim's resize has gone
+/// to tmux, so the first capture is taken at the new size, and tmux's
+/// layout change and the program's redraw come only after that capture's
+/// cursor reply, as tmux sent them in CI (ahjo-a0l9).
+#[derive(Clone)]
+struct ClaimFirst {
+    socket: Socket,
+    /// Set once the held layout change and output have gone on.
+    told: Arc<AtomicBool>,
+}
+
+/// Where a [`ClaimFirst`] follower is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// Before the first listing's reply.
+    Listing,
+    /// Holding replies until the claim's resize has been sent.
+    Replies,
+    /// Holding notifications until the first capture's cursor reply.
+    Notifications,
+    /// Passing everything.
+    Done,
+}
+
+impl Backend for ClaimFirst {
+    fn create_session<'a>(
+        &'a self,
+        spec: &'a ahjo_term::SessionSpec,
+    ) -> Reply<'a, ahjo_term::SessionRef> {
+        self.socket.create_session(spec)
+    }
+    fn kill_session<'a>(&'a self, session: &'a ahjo_term::SessionRef) -> Reply<'a, ()> {
+        self.socket.kill_session(session)
+    }
+    fn command<'a>(&'a self, args: &'a [&'a str]) -> Reply<'a, String> {
+        self.socket.command(args)
+    }
+    fn size<'a>(&'a self, session: &'a str, cols: u16, rows: u16) -> Reply<'a, ()> {
+        self.socket.size(session, cols, rows)
+    }
+    fn stream<'a>(&'a self, args: &'a [&'a str]) -> Reply<'a, Stream> {
+        self.socket.stream(args)
+    }
+    fn attach<'a>(&'a self, session: &'a str) -> Attaching<'a> {
+        Box::pin(async move {
+            let ControlClient {
+                mut reader,
+                mut writer,
+                watcher,
+                parser,
+            } = self.socket.attach(session).await?;
+            let (app_read, mut proxy_write) = tokio::io::duplex(64 * 1024);
+            let (proxy_read, app_write) = tokio::io::duplex(64 * 1024);
+            // The commands sent, in order, for their replies to be told by.
+            let sent: Arc<Mutex<VecDeque<String>>> = Arc::default();
+            let resized = Arc::new(AtomicBool::new(false));
+            let (commands, claimed) = (sent.clone(), resized.clone());
+            let told = self.told.clone();
+            tokio::spawn(async move {
+                let mut input = BufReader::new(proxy_read);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if input.read_line(&mut line).await.unwrap() == 0 {
+                        break;
+                    }
+                    commands.lock().unwrap().push_back(line.clone());
+                    // Before it goes, so its reply cannot come first. The
+                    // capture the release lets the engine ask for is
+                    // written after it.
+                    if line.starts_with("refresh-client -C ") {
+                        claimed.store(true, Ordering::SeqCst);
+                    }
+                    if writer.write_all(line.as_bytes()).await.is_err()
+                        || writer.flush().await.is_err()
+                    {
+                        break;
+                    }
+                }
+                let _ = writer.shutdown().await;
+            });
+            tokio::spawn(async move {
+                let mut parser = Parser::new();
+                let mut line = Vec::new();
+                let mut block = Vec::new();
+                let mut replies = Vec::new();
+                let (mut layouts, mut notifications) = (Vec::new(), Vec::new());
+                let mut held = Held::Listing;
+                loop {
+                    line.clear();
+                    match reader.read_until(b'\n', &mut line).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    block.extend_from_slice(&line);
+                    let Some(event) = parser.line(line.strip_suffix(b"\n").unwrap_or(&line)) else {
+                        continue;
+                    };
+                    let raw = std::mem::take(&mut block);
+                    if held == Held::Replies && resized.load(Ordering::SeqCst) {
+                        held = Held::Notifications;
+                        if proxy_write
+                            .write_all(&std::mem::take(&mut replies))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    let mut pass = Vec::new();
+                    match event {
+                        Event::Reply { from_us: true, .. } => {
+                            let command = sent.lock().unwrap().pop_front().unwrap_or_default();
+                            if held == Held::Listing && command.starts_with("list-panes ") {
+                                held = Held::Replies;
+                            }
+                            if held == Held::Replies {
+                                replies.extend_from_slice(&raw);
+                            } else {
+                                pass.extend_from_slice(&raw);
+                            }
+                            if held == Held::Notifications && command.contains("#{cursor_x}") {
+                                held = Held::Done;
+                                // The layout first, as tmux tells it before
+                                // the program has redrawn.
+                                pass.append(&mut layouts);
+                                pass.append(&mut notifications);
+                            }
+                        }
+                        _ if matches!(held, Held::Replies | Held::Notifications) => {
+                            if raw.starts_with(b"%layout-change") {
+                                layouts.extend_from_slice(&raw);
+                            } else {
+                                notifications.extend_from_slice(&raw);
+                            }
+                        }
+                        _ => pass = raw,
+                    }
+                    if proxy_write.write_all(&pass).await.is_err()
+                        || proxy_write.flush().await.is_err()
+                    {
+                        break;
+                    }
+                    if held == Held::Done {
+                        told.store(true, Ordering::SeqCst);
+                    }
+                }
+            });
+            Ok(ControlClient {
+                reader: Box::pin(BufReader::new(app_read)),
+                writer: Box::pin(app_write),
+                watcher,
+                parser,
+            })
+        })
+    }
+}
+
+/// The app attaching a session nobody followed claims its window at once,
+/// and tmux can resize it before the follower's first capture and tell of
+/// the new layout only after that capture. The pane is seeded at the size
+/// the capture was taken at, so its text stays on screen, and the
+/// program's redraw for the size, showing only that text again, leaves the
+/// session idle with its last output where it was (ahjo-a0l9).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_before_the_first_capture_seeds_its_size_and_leaves_the_session_idle() {
+    let Some(server) = Server::start_in("ahjo-claim-first") else {
+        return;
+    };
+    server.new_session("alpha", 100, 30);
+    // A prompt that the program draws again for a new size, two lines
+    // lower, once told to: after tmux has told of the layout.
+    let script = server.dir().join("prompt.sh");
+    write_script(
+        &script,
+        "#!/bin/sh\nstty -echo\nprintf '\\033[3;1Hprompt$ ready'\ntrap 'read go; printf \"\\033[5;1Hprompt\\$ ready\"' WINCH\nwhile :; do sleep 0.1; done\n",
+    );
+    server.run(&[
+        "respawn-pane",
+        "-k",
+        "-t",
+        "alpha",
+        script.to_str().unwrap(),
+    ]);
+    eventually("the prompt on screen", || {
+        capture(&server, "alpha")
+            .contains("prompt$ ready")
+            .then_some(())
+    })
+    .await;
+    let told = Arc::new(AtomicBool::new(false));
+    let engine = Engine::start_lazy_timed(
+        ClaimFirst {
+            socket: server.socket(),
+            told: told.clone(),
+        },
+        EngineTimings {
+            active_for: Duration::from_secs(1),
+        },
+    );
+    let looking = engine.look();
+    let pane = eventually("alpha listed and idle", || {
+        let session = engine.sessions().into_iter().next()?;
+        let pane = session.panes.first()?.id;
+        (!session.activity.active && session.activity.last_output.is_some()).then_some(pane)
+    })
+    .await;
+    let idle = engine.sessions()[0].activity.last_output;
+    // A view starts the follower; the claim comes at once.
+    let _view = engine.subscribe(pane).expect("a listed pane");
+    engine.claim(pane, 1, 204, 51).await.unwrap();
+    eventually("the layout change told", || {
+        told.load(Ordering::SeqCst).then_some(())
+    })
+    .await;
+    assert_eq!(server.window_size("alpha"), "204x51");
+    server.run(&["send-keys", "-t", "alpha", "go", "Enter"]);
+    eventually("the redraw read at the new size", || {
+        let snapshot = engine.snapshot();
+        let seeded = snapshot.sessions.first()?.panes.first()?.clone();
+        let lines: Vec<&str> = seeded.text.lines().map(str::trim_end).collect();
+        (seeded.synced
+            && (seeded.cols, seeded.rows) == (204, 51)
+            && lines.get(2) == Some(&"prompt$ ready")
+            && lines.get(4) == Some(&"prompt$ ready"))
+        .then_some(())
+    })
+    .await;
+    assert_eq!(
+        normalise(&engine.text(pane).expect("pane seeded")),
+        normalise(&capture(&server, "alpha")),
+        "the held screen must match tmux's"
+    );
+    // The redraw has been read: what it did to the session shows now.
+    let session = &engine.sessions()[0];
+    assert!(!session.activity.active, "the redraw made alpha active");
+    assert_eq!(
+        session.activity.last_output, idle,
+        "the redraw moved alpha's last output"
+    );
+    drop(looking);
+    engine.stop().await;
 }

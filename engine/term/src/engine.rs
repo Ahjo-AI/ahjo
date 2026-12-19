@@ -225,6 +225,9 @@ struct Pane {
     seeding: bool,
     /// The capture waiting for its cursor reply.
     capture: Option<Vec<String>>,
+    /// The pane's size just before the capture, as `(rows, cols)`. The
+    /// cursor reply's must match it for the capture to be seeded at it.
+    capture_size: Option<(NonZeroU16, NonZeroU16)>,
     /// Output after the capture made that capture stale before its cursor.
     late_output: bool,
     /// Updates for whoever is watching this pane. `None` while nobody is.
@@ -1298,6 +1301,7 @@ fn discover_unfollowed(shared: &Shared, session: &str, name: &str, found: &Disco
                 synced: false,
                 seeding: false,
                 capture: None,
+                capture_size: None,
                 late_output: false,
                 viewers: None,
                 changes: 0,
@@ -1473,6 +1477,8 @@ fn no_session(error: &anyhow::Error) -> bool {
 enum Pending {
     Version,
     ListPanes,
+    /// The pane's size just before its capture.
+    CaptureSize(PaneId),
     Capture(PaneId),
     Cursor(PaneId),
     Input,
@@ -2234,11 +2240,6 @@ fn list_panes(session: &str) -> String {
     format!("list-panes -s -t '{session}' -F '{LIST_PANES_FORMAT}'")
 }
 
-/// Starts a pane over from tmux's copy: asks for its screen and cursor, and
-/// drops output before the capture reply, which already holds it. Output
-/// after that reply invalidates the capture, so the cursor reply retries it.
-/// The capture joins the rows tmux wrapped (`-J`), so the seeded screen wraps
-/// them again and they stay one line to a viewer (#186).
 /// Marks that Ahjo typed or sent into `pane` now.
 fn input_at(shared: &Shared, pane: PaneId) {
     if let Some(pane) = shared.state.lock().unwrap().panes.get_mut(&pane) {
@@ -2246,12 +2247,30 @@ fn input_at(shared: &Shared, pane: PaneId) {
     }
 }
 
+/// Starts a pane over from tmux's copy: asks for its screen and cursor, and
+/// drops output before the capture reply, which already holds it. Output
+/// after that reply invalidates the capture, so the cursor reply retries it.
+/// The capture joins the rows tmux wrapped (`-J`), so the seeded screen wraps
+/// them again and they stay one line to a viewer (#186).
+///
+/// The screen takes the size the pane had around the capture, read just
+/// before it and again with the cursor, not the size last listed: a claim
+/// can resize the window after the listing, and tmux tells of the new
+/// layout only later (ahjo-a0l9). A size that changed between the two
+/// reads retries the capture.
 fn reseed(pane: &mut Pane, id: PaneId, out: &mut String, pending: &mut VecDeque<Pending>) {
     pane.synced = false;
     pane.utf8.reset();
     pane.seeding = true;
     pane.capture = None;
+    pane.capture_size = None;
     pane.late_output = false;
+    send(
+        out,
+        pending,
+        format!("display-message -p -t %{id} '{PANE_SIZE_FORMAT}'"),
+        Pending::CaptureSize(id),
+    );
     send(
         out,
         pending,
@@ -2262,10 +2281,20 @@ fn reseed(pane: &mut Pane, id: PaneId, out: &mut String, pending: &mut VecDeque<
         out,
         pending,
         format!(
-            "display-message -p -t %{id} '#{{cursor_x}} #{{cursor_y}} #{{alternate_on}} #{{cursor_flag}} #{{mouse_any_flag}} #{{mouse_standard_flag}} #{{mouse_button_flag}} #{{mouse_all_flag}} #{{mouse_sgr_flag}} #{{mouse_utf8_flag}}'"
+            "display-message -p -t %{id} '#{{cursor_x}} #{{cursor_y}} #{{alternate_on}} #{{cursor_flag}} #{{mouse_any_flag}} #{{mouse_standard_flag}} #{{mouse_button_flag}} #{{mouse_all_flag}} #{{mouse_sgr_flag}} #{{mouse_utf8_flag}} {PANE_SIZE_FORMAT}'"
         ),
         Pending::Cursor(id),
     );
+}
+
+/// A pane's size, as [`pane_size`] reads it.
+const PANE_SIZE_FORMAT: &str = "#{pane_width} #{pane_height}";
+
+/// `(rows, cols)` from the next two fields of a [`PANE_SIZE_FORMAT`] reply.
+fn pane_size<'a>(mut fields: impl Iterator<Item = &'a str>) -> Option<(NonZeroU16, NonZeroU16)> {
+    let cols = fields.next()?.parse().ok()?;
+    let rows = fields.next()?.parse().ok()?;
+    Some((rows, cols))
 }
 
 fn send(out: &mut String, pending: &mut VecDeque<Pending>, command: String, what: Pending) {
@@ -2384,6 +2413,7 @@ fn on_reply(
                         synced: false,
                         seeding: false,
                         capture: None,
+                        capture_size: None,
                         late_output: false,
                         viewers: None,
                         changes: 0,
@@ -2437,6 +2467,14 @@ fn on_reply(
             }
         }
         Pending::ListPanes => {}
+        Pending::CaptureSize(id) => {
+            if let Some(pane) = state.panes.get_mut(&id) {
+                pane.capture_size = lines
+                    .first()
+                    .filter(|_| ok)
+                    .and_then(|line| pane_size(line.split(' ')));
+            }
+        }
         Pending::Capture(id) => {
             if let Some(pane) = state.panes.get_mut(&id) {
                 pane.capture = Some(if ok { lines } else { Vec::new() });
@@ -2467,7 +2505,23 @@ fn on_reply(
             let all = fields.next() == Some("1");
             let sgr = fields.next() == Some("1");
             let utf8 = fields.next() == Some("1");
-            let (rows, cols) = pane.screen.screen().size();
+            // The size the capture was taken at, which need not be the size
+            // last listed (`reseed`). Seeded at another, a taller capture's
+            // rows would push its text off the top, and the program's
+            // redraw for the size would read as news.
+            let size = pane_size(fields);
+            if size != pane.capture_size.take() {
+                // Resized between the capture and the cursor: retry.
+                reseed(pane, id, out, pending);
+                return;
+            }
+            let (mut rows, mut cols) = pane.screen.screen().size();
+            if let Some(size) = size
+                && size != (rows, cols)
+            {
+                (rows, cols) = size;
+                pane.resized = Some((tokio::time::Instant::now(), None));
+            }
             // A capture holds no input modes. Bracketed paste is kept from
             // the screen this one replaces: a delivery waits for it (#242).
             let bracketed = pane.screen.screen().bracketed_paste();
