@@ -758,10 +758,15 @@ async fn upgrade(flags: &Flags) -> Result<Value, Error> {
     for to in &kept {
         put_back = put_back.and_then(|()| place(&previous(to), to));
     }
-    // What was not there before, such as a first ahjo-swarm, goes again.
-    for (_, to) in copies.iter().filter(|(_, to)| !kept.contains(to)) {
-        put_back =
-            put_back.and_then(|()| std::fs::remove_file(to).map_err(|e| io("removing", to, e)));
+    // An ahjo-swarm the upgrade put where there was none goes again.
+    let placed_app = app_path(&binary);
+    if app.is_some() && !kept.contains(&placed_app) {
+        put_back = put_back.and_then(|()| match std::fs::remove_file(&placed_app) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(io("removing", &placed_app, e))
+            }
+            _ => Ok(()),
+        });
     }
     // The files are put back as well as they can be, but a file that will
     // not go back never keeps the previous build from starting: it is said.

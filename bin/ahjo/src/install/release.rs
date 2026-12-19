@@ -98,11 +98,10 @@ pub fn fetch(wanted: &Wanted, installed: Option<&str>, beside: &Path) -> Result<
     let sums =
         String::from_utf8(sums).map_err(|_| malformed("its SHA256SUMS is not text".to_owned()))?;
     let (version, archive, digest) = archive_in(&sums, wanted)?;
-    // `latest` only ever moves forward. An installed build that does not
-    // run has no version to keep, so anything replaces it.
-    if wanted == &Wanted::Latest
-        && let Some(installed) = installed
-    {
+    // `latest` only ever moves forward, so a version that cannot be
+    // compared, the installed one too, stops it.
+    if wanted == &Wanted::Latest {
+        let installed = installed.unwrap_or("build, whose version cannot be read,");
         let not_forward = |how: &str| {
             Error::new(
                 "release_older",
@@ -229,11 +228,19 @@ fn plain_version(version: &str) -> bool {
 }
 
 /// How `release` stands to `installed` (`0.2.0+abc1234`, a build of a
-/// commit), by their dotted numbers; `None` when either is not one.
+/// commit), by their dotted numbers, a missing one being 0 (`1.2` is
+/// `1.2.0`); `None` when either is not dotted numbers.
 fn compare(release: &str, installed: &str) -> Option<std::cmp::Ordering> {
     let numbers = |version: &str| -> Option<Vec<u64>> {
         let base = version.split('+').next()?;
-        base.split('.').map(|part| part.parse().ok()).collect()
+        let mut numbers: Vec<u64> = base
+            .split('.')
+            .map(|part| part.parse().ok())
+            .collect::<Option<_>>()?;
+        while numbers.last() == Some(&0) {
+            numbers.pop();
+        }
+        Some(numbers)
     };
     Some(numbers(release)?.cmp(&numbers(installed)?))
 }
@@ -361,7 +368,13 @@ mod tests {
         assert_eq!(compare("0.10.0", "0.9.0"), Some(Greater));
         assert_eq!(compare("0.1.0", "0.1.0+abc1234"), Some(Equal));
         assert_eq!(compare("0.0.9", "0.1.0"), Some(Less));
+        assert_eq!(compare("1.2", "1.2.0+abc1234"), Some(Equal));
+        assert_eq!(compare("1.2.0.1", "1.2"), Some(Greater));
         assert_eq!(compare("0.2.0-rc1", "0.1.0"), None);
+        assert_eq!(
+            compare("0.2.0", "build, whose version cannot be read,"),
+            None
+        );
     }
 
     #[test]
