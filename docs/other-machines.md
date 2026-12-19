@@ -1,8 +1,8 @@
 # Use Ahjo from other machines
 
-Your node is the machine that runs your agents. Another machine can use it
-through the app and the `ahjo` command line, and the terminals it shows are
-the node's.
+Your node is the machine that runs your agents, installed as the
+[README](../README.md#install) says. Another machine can use it through the
+app and the `ahjo` command line, and the terminals it shows are the node's.
 
 ## Reach the node
 
@@ -28,9 +28,14 @@ builds themselves; you put them there once per build:
    commit (`ahjo version` names it after the `+`) and build:
 
    ```powershell
+   git clone https://github.com/Ahjo-AI/ahjo; cd ahjo
    git checkout <commit>
    cargo build --release -p ahjo -p ahjo-app-swarm -p ahjo-app-brain -p ahjo-app-desk
    ```
+
+   The four programs are then in `target\release`: `ahjo.exe`,
+   `ahjo-swarm.exe`, `ahjo-brain.exe` and `ahjo-desk.exe`. Copy them to a
+   folder the node can read.
 
 2. On the node, hand them to it. This restarts nothing:
 
@@ -88,8 +93,15 @@ your node is asked; another answering on its address is refused.
   update went.
 - `ahjo uninstall` takes it all away, the following too.
 
-For a machine that only uses your node, with no node of its own, clone this
-repository, check out the node's commit and build `ahjo` with
+A Linux machine can instead be a node on its own, installed from a release
+with the README's command and updated with `ahjo upgrade --release latest`.
+It then keeps to the releases, not to your node.
+
+For a machine that only uses your node, with no node of its own, build
+`ahjo` from source with the tools the README's
+[Build from source](../README.md#build-from-source) names:
+`git clone https://github.com/Ahjo-AI/ahjo && cd ahjo`, check out the node's
+commit (`git checkout <commit>`) and build with
 `cargo build --release -p ahjo`. Copy `target/release/ahjo` into a folder on
 your `PATH`, such as `~/.local/bin`, and in that same folder write
 `install.json` holding `{"from": "http://<your-node>:7300"}`. Every

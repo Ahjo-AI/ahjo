@@ -11,8 +11,8 @@ use it too. It runs the agent programs you already have, signed in as you.
 
 Ahjo is three apps with one look. Ahjo Swarm is where you run your agents.
 Ahjo Brain is for exploring what you know. Ahjo Desk is where agents bring
-you questions and pictures, and you answer. You can install Swarm today, from
-source. Brain and Desk are not ready yet.
+you questions and pictures, and you answer. You can install Swarm today on
+Linux or WSL. Brain and Desk are not ready yet.
 
 ![Ahjo Swarm: three agents at work side by side in one window](docs/images/swarm-agents-working.gif)
 
@@ -101,24 +101,33 @@ server it talks to isn't published yet.
 
 ## Getting started
 
-Ahjo is early software, used every day by its author. There are no
-ready-built downloads yet, so you build Swarm from source on Linux or WSL. A
-one-line install, for you or your agent to run, is planned.
+Ahjo is early software, used every day by its author. One command installs
+Swarm on Linux or WSL from a signed GitHub release, for you or your coding
+agent to run. It needs tmux, Git and Beads, and says how to get any that are
+missing. Windows apps are built by hand on Windows
+([docs/other-machines.md](docs/other-machines.md)).
+
+**The first release is not out yet.** Until it is, the install command
+finds nothing to install: build from source instead, as
+[Build from source](#build-from-source) says.
 
 ### Requirements
 
-- Linux, or WSL 2 on Windows, with a systemd user session. If
-  `systemctl --user status` answers, you have one. On Windows, run both the
+- Linux on x86_64, or WSL 2 on Windows, with systemd user services. If
+  `systemctl --user status` answers, you have them. On Windows, run both the
   node and the app inside WSL 2.
-- [rustup](https://rustup.rs). The repository pins its Rust toolchain, and
-  rustup fetches it on the first build.
-- git, a C compiler, tmux and the libraries the app draws its window with.
-  On Debian or Ubuntu:
-
-  ```sh
-  sudo apt-get install -y git build-essential tmux pkg-config libxcb1-dev libx11-xcb-dev \
-    libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev libfreetype-dev
-  ```
+  - WSL without systemd: add `[boot]` and `systemd=true` on two lines to
+    `/etc/wsl.conf` (with sudo), run `wsl --shutdown` in PowerShell, and open
+    your WSL terminal again.
+  - Linux outside WSL: turn on lingering with `loginctl enable-linger`, so
+    the node keeps running when you log out.
+- tmux, Git and [Beads](https://github.com/gastownhall/beads#installation)
+  (`bd`), the issue tracker Ahjo keeps its work in. On Debian or Ubuntu,
+  `sudo apt-get install -y tmux git curl` gets the first two and curl; see
+  Beads' page for `bd`. The install also uses tar and sha256sum, which
+  nearly every Linux has.
+- Optional: `gh`, signed in, for GitHub issues and to check the build's
+  attestation at install; Claude Code and Codex, for the agents Ahjo starts.
 
 Other machines, Windows ones included, can use a node over a private
 network. [docs/other-machines.md](docs/other-machines.md) says how. Nobody
@@ -126,45 +135,102 @@ has tried macOS yet.
 
 ### Install
 
+Run this as the user who will use Ahjo, not as root:
+
 ```sh
+curl -fsSL https://github.com/Ahjo-AI/ahjo/releases/latest/download/install.sh | sh
+ahjo version     # the build, and the node that answers
+ahjo-swarm       # the app
+```
+
+To read the script first, download it and run it yourself:
+
+```sh
+curl -fsSLO https://github.com/Ahjo-AI/ahjo/releases/latest/download/install.sh
+sh install.sh --help      # its options and exit codes
+sh install.sh             # or --version 0.1.0 for that release, not the latest
+```
+
+The script asks nothing and prints a line for each step. It checks the
+machine and the programs above and stops, with the fix, at the first
+problem. It downloads the release's archive and checks it against the
+release's `SHA256SUMS`, both over HTTPS from GitHub, so this first install
+trusts HTTPS and GitHub. With `gh` signed in it also checks GitHub's
+attestation that this repository's release workflow built the archive. Then
+`ahjo install` puts `ahjo` and the app `ahjo-swarm` in `~/.local/bin`, starts
+the node as the systemd user service `ahjo` and waits until it answers on
+`127.0.0.1:7300`, where the app looks for it. If `~/.local/bin` is not on
+your `PATH`, the script says how to add it.
+
+The node runs with defaults until you write `~/.config/ahjo/config.toml`.
+`ahjo config show` prints what it loaded, and the app's Settings page shows
+the same. The app opens its window through X11, or WSLg in WSL. If it lacks
+a library, the script names it; on Debian or Ubuntu,
+`sudo apt-get install -y libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-xkb1`.
+
+### Update and remove
+
+`ahjo upgrade --release latest` puts in the newest release, fetched with
+curl. It refuses a
+file whose signature does not match the key built into the `ahjo` you run,
+and changes nothing then. It updates everything `ahjo install` put on the
+machine, and if any new build doesn't answer, it puts all of them back,
+and says so if it cannot.
+`ahjo upgrade --release 0.1.0` puts in that release, an older one too.
+[docs/releases.md](docs/releases.md) says how a release is made and signed.
+
+`ahjo uninstall` removes the service and the programs and keeps your config
+and the node's state in `~/.config/ahjo`. Remove that folder yourself for a
+clean slate: `rm -rf ~/.config/ahjo`.
+
+Your terminal sessions belong to tmux and keep running through all of these.
+
+### Codex's sandbox
+
+Codex in its `workspace-write` sandbox (`--full-auto`) refuses every network
+connection, the node's on `127.0.0.1` too, so `ahjo` fails there. To let it
+reach the node, set `network_access = true` in the `[sandbox_workspace_write]`
+table of `~/.codex/config.toml`, adding the table if it is not there:
+
+```toml
+[sandbox_workspace_write]
+network_access = true
+```
+
+Commands Codex runs in that sandbox can then reach the network too, not only
+the node. A relay starts Codex without its sandbox, so this is for the Codex
+sessions you start yourself.
+
+### The node has no login
+
+Anything that reaches the node acts as you, with your agents' access to your
+machine. It listens on `127.0.0.1` unless `[node] listen` in its config says
+otherwise, and it refuses requests from web pages on other sites. Reach it
+from elsewhere only over a private network you trust, such as Tailscale.
+Your own sessions run whatever agent command you set up. A relay starts
+Claude Code and Codex with their permission prompts turned off, so a relay's
+agents act without asking. [`SECURITY.md`](SECURITY.md) says what the node
+guards and what it leaves to you.
+
+### Build from source
+
+To change Ahjo, or before the first release, build it yourself. You need
+[rustup](https://rustup.rs) (the repository pins its Rust toolchain, and
+rustup fetches it on the first build), a C compiler and the libraries the app
+draws its window with. On Debian or Ubuntu:
+
+```sh
+sudo apt-get install -y git build-essential tmux pkg-config libxcb1-dev libx11-xcb-dev \
+  libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev libfreetype-dev
 git clone https://github.com/Ahjo-AI/ahjo && cd ahjo
 cargo build --release -p ahjo -p ahjo-app-swarm
 target/release/ahjo install --app target/release/ahjo-swarm
-~/.local/bin/ahjo version     # the build, and the node that answers
-~/.local/bin/ahjo-swarm       # the app
 ```
 
-The first build takes several minutes and a few GB of memory.
-
-`ahjo install` copies both programs to `~/.local/bin`, starts the node as the
-systemd user service `ahjo` and waits until it answers on `127.0.0.1:7300`,
-where the app looks for it. The node runs with defaults until you write
-`~/.config/ahjo/config.toml`. `ahjo config show` prints what it loaded, and
-the app's Settings page shows the same.
-
-To try it without installing anything, run the node in one terminal and the
-app in another:
-
-```sh
-target/release/ahjo serve
-target/release/ahjo-swarm
-```
-
-To put in a later build, run `target/release/ahjo upgrade --app
-target/release/ahjo-swarm`. It updates everything `ahjo install` put on the
-machine, and if any new build doesn't answer, it puts all of them back. `ahjo uninstall` removes the service and the programs and keeps
-your config. Your terminal sessions belong to tmux and keep running through
-all three.
-
-**The node has no login.** Anything that reaches it acts as you, with your
-agents' access to your machine. It listens on `127.0.0.1` unless
-`[node] listen` in its config says otherwise, and it refuses requests from
-web pages on other sites. Reach it from elsewhere only over a private network
-you trust, such as Tailscale. Your own sessions run whatever agent command
-you set up. A relay starts Claude Code and Codex with their permission
-prompts turned off, so a relay's agents act without asking.
-[`SECURITY.md`](SECURITY.md) says what the node guards and what it leaves to
-you.
+The first build takes several minutes and a few GB of memory. To put in a
+later build, run `target/release/ahjo upgrade --app target/release/ahjo-swarm`.
+To try it without installing anything, run `target/release/ahjo serve` in one
+terminal and `target/release/ahjo-swarm` in another.
 
 ### Set up a machine with an agent
 
@@ -191,6 +257,15 @@ before you install anything. Then:
   [`SECURITY.md`](SECURITY.md) whom a node trusts.
 - [`skills/change-ahjo`](skills/change-ahjo/SKILL.md) is how to change Ahjo
   itself.
+
+## Ideas and contributions
+
+Ideas and contributions are welcome, and so are people who enjoy this kind
+of work: please reach out. Say hello or share an idea in
+[Discussions](https://github.com/Ahjo-AI/ahjo/discussions), report a bug or
+ask for something in [Issues](https://github.com/Ahjo-AI/ahjo/issues), and
+send changes as pull requests. Report a security problem privately, through
+[the repository's security advisories](https://github.com/Ahjo-AI/ahjo/security/advisories/new).
 
 ## Licence
 

@@ -244,6 +244,13 @@ install_node() {
 	say "done: Ahjo $version is installed; open the app with ahjo-swarm, or see ahjo help"
 	[ "$on_path" = yes ] ||
 		say "add $HOME/.local/bin to your shell's PATH to run ahjo by name: echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.profile"
+	# Codex's workspace-write sandbox (--full-auto) refuses every connection,
+	# the node's on 127.0.0.1 too, unless network_access is on (ahjo-ssz1.2.6).
+	! have codex || printf '%s\n' \
+		"install.sh: Codex in its workspace-write sandbox (--full-auto) cannot reach the node, so ahjo fails there. To let it, set network_access in ~/.codex/config.toml (add the table if it is not there):" \
+		"  [sandbox_workspace_write]" \
+		"  network_access = true" \
+		"  Commands Codex runs in that sandbox can then reach the network too, not only the node."
 }
 
 main() {

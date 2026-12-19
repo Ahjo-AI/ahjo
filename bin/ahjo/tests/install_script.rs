@@ -390,6 +390,11 @@ fn it_installs_the_latest_release_and_says_what_it_checked() {
     assert!(path.starts_with(&format!("{local}:")), "{path}");
     assert!(path.split(':').any(|dir| dir.trim() == fakes), "{path}");
     ran.says(&format!("add {local} to your shell's PATH"));
+    // Codex is on PATH, so the closing lines say how its sandbox lets it
+    // reach the node.
+    ran.says("Codex in its workspace-write sandbox")
+        .says("[sandbox_workspace_write]")
+        .says("network_access = true");
     // Over HTTPS only (the stand-in refuses anything else), and nothing is left in TMPDIR.
     assert!(trial.read("calls").contains("--proto =https"));
     assert_eq!(std::fs::read_dir(trial.dir.join("tmp")).unwrap().count(), 0);
@@ -609,6 +614,7 @@ fn missing_optional_programs_only_warn() {
         .says("warning: claude is not on PATH")
         .says("warning: codex is not on PATH")
         .says("attestation: not checked, gh is not installed");
+    assert!(!ran.said().contains("network_access"), "{}", ran.said());
 
     // The app's missing libraries are named; the node installs anyway.
     let trial = Trial::new().with_releases();

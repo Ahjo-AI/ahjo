@@ -5,44 +5,84 @@ the commands yourself. Ask the user before you install anything and before
 you write into a harness's folders or settings. At the end, tell the user
 what you set up and what you left out.
 
-First ask the user whether they already run an Ahjo node, the machine that
-runs their agents and Ahjo Swarm's `ahjo` service. If they do not, this
-machine becomes one: follow **Make this machine a node**. If they do, follow
-**Use an existing node from this machine**.
+If you are Codex in its `workspace-write` sandbox (`--full-auto`), the
+sandbox refuses every network connection, so the download and every `ahjo`
+command fail. Tell the user, and do step 1 of **Make this machine a node**
+first.
+
+Then find out whether the user already runs an Ahjo node, the machine that
+runs their agents and Ahjo Swarm's `ahjo` service. `ahjo version` answers
+with a node when this machine is one or uses one; otherwise ask. If there is
+none, this machine becomes one: follow **Make this machine a node**. If there
+is, follow **Use an existing node from this machine**.
 
 ## Make this machine a node
 
-A node runs on Linux or WSL 2 with a systemd user session. On Windows outside
-WSL, or on macOS, stop and tell the user: a node does not run there yet
-(macOS has not been tried).
+A node runs on Linux on x86_64 or in WSL 2, with systemd user services. On
+Windows outside WSL, or on macOS, stop and tell the user: a node does not run
+there yet (macOS has not been tried).
 
-1. **Prerequisites.** Check for `cargo` (from [rustup](https://rustup.rs); the
-   repository pins its toolchain), `tmux`, `git` and `systemctl --user
-   status`. On Debian or Ubuntu the app needs these packages; ask before you
-   install them:
+1. **Codex's sandbox.** If the user runs Codex in its `workspace-write`
+   sandbox, `ahjo` fails there, because the sandbox refuses the connection
+   to the node. With the user's agreement, set `network_access = true` in
+   the `[sandbox_workspace_write]` table of `~/.codex/config.toml`, adding
+   the table if it is not there:
 
-   ```sh
-   sudo apt-get install -y tmux pkg-config libxcb1-dev libx11-xcb-dev \
-     libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig1-dev libfreetype-dev
+   ```toml
+   [sandbox_workspace_write]
+   network_access = true
    ```
 
-2. **Build and install.** The build takes several minutes and a few GB of
-   memory.
+   Tell them that commands Codex runs in that sandbox can then reach the
+   network too, not only the node. Codex reads it when a session starts, so
+   if you are that Codex, ask the user to start you again before you go on.
+2. **Install.** Tell the user what the install does, then run it as the
+   user, without sudo:
 
    ```sh
-   git clone https://github.com/Ahjo-AI/ahjo && cd ahjo
-   cargo build --release -p ahjo -p ahjo-app-swarm
-   target/release/ahjo install --app target/release/ahjo-swarm
+   curl -fsSLO https://github.com/Ahjo-AI/ahjo/releases/latest/download/install.sh
+   sh install.sh
    ```
 
-   `ahjo install` copies `ahjo` and `ahjo-swarm` to `~/.local/bin`, starts
-   the systemd user service `ahjo` and waits until the node answers on
-   `127.0.0.1:7300`. If `~/.local/bin` is not on the `PATH`, tell the user.
+   If `curl` fails with 404, check `https://github.com/Ahjo-AI/ahjo/releases`.
+   When it lists no release, there is none yet: build from source as the
+   README's Build from source says, and tell the user why.
+
+   The script asks nothing, prints one line per step and stops at the first
+   problem with its fix on a `fix:` line. Follow that line: it names the
+   cause, which the exit code only sorts (`sh install.sh --help` lists
+   them). The script checks the download against the release's checksums,
+   installs `ahjo` and the app `ahjo-swarm` in `~/.local/bin`, starts the
+   systemd user service `ahjo` and waits until the node answers on
+   `127.0.0.1:7300`. Where it stops:
+
+   - **4**, a program is missing: tmux, git, Beads (`bd`), curl or wget,
+     tar or sha256sum. Ask the user before you install what it names.
+   - **5**, the user's systemd cannot run the node. In WSL with systemd off,
+     the fix needs root and a restart of WSL, so give the user the steps it
+     prints. A shell reached through `su` or `sudo` must be a direct login
+     as the user instead. Outside WSL it may ask for lingering, so the node
+     keeps running after the user logs out.
+   - **6**, the download failed: the network, or no such release.
+   - **7**, the download did not check out. Stop and tell the user; do not
+     work around it.
+   - **3**, this machine cannot run Ahjo (not Linux, not x86_64, or root).
+
+   Fix one thing, then run `sh install.sh` again: it stops at the first
+   problem only. If `~/.local/bin` is not on the `PATH`, the script says how
+   to add it; tell the user, and call `~/.local/bin/ahjo` until a new shell
+   has it.
 3. **Check it.** `ahjo version` prints this build and the node that answers.
    `ahjo help` lists the node's commands. Then the user opens the app with
-   `ahjo-swarm`.
+   `ahjo-swarm`. If the script warned that the app lacks libraries, ask
+   before you install them with the `apt-get` line it gave.
 4. **Teach the harness**, **MCP** and **Ask before acting**: steps 4 to 6
-   of the next section. Take the skill from the clone you built, at `skills/ahjo`.
+   of the next section. The commit after the `+` in `ahjo version`'s
+   first line names the skill to take.
+5. **Staying current.** `ahjo upgrade --release latest` puts in the newest
+   release and refuses one whose signature does not match. If the new build
+   does not answer, it puts the old one back, and says so if it cannot.
+   Copy the skill again afterwards.
 
 The node listens only on this machine. Do not make it listen anywhere else
 without the user's agreement: it has no login, and anything that reaches it
@@ -70,8 +110,10 @@ there ([other-machines.md](other-machines.md)).
    On Linux, `curl -fsS <node>/install.sh | sh` makes this machine a node
    of its own that follows that node and updates from it by itself
    (`docs/other-machines.md`); the user says whether they want that. To
-   only use the node, clone this repository,
-   check out the node's commit (`git checkout <commit>`) and build with
+   only use the node, build `ahjo` from source with the tools the README's
+   Build from source names:
+   `git clone https://github.com/Ahjo-AI/ahjo && cd ahjo`, check out the
+   node's commit (`git checkout <commit>`) and build with
    `cargo build --release -p ahjo`. Copy `target/release/ahjo` into a folder
    on the `PATH`, such as `~/.local/bin`, and in that same folder write
    `install.json` holding `{"from": "<node>"}`. Do not run `ahjo install`: that makes this
@@ -80,7 +122,8 @@ there ([other-machines.md](other-machines.md)).
 3. **Check it.** `ahjo version` prints this build on its first line and, on
    its second, the node that answers and the version it runs. `ahjo help`
    lists the node's commands. Every command goes to the node from the
-   install, so no `--node` is needed.
+   install, so no `--node` is needed. Inside Codex's sandbox, `ahjo` fails
+   until step 1 of **Make this machine a node** allows it.
 4. **Teach the harness.** `skills/ahjo` in this repository is the skill that
    teaches an agent to drive Ahjo: a folder holding `SKILL.md` and
    `references/`. Take it from the node's commit, because a newer skill may

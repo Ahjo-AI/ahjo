@@ -18,13 +18,22 @@ ways:
 
 ## Apps and the node
 
-This repository holds three apps, built on one app kit
-([ADR 0010](docs/adr/0010-one-repository-for-three-apps.md)):
+This repository holds three products and the software they share
+([ADR 0010](docs/adr/0010-one-repository-for-three-apps.md)). Keep the
+three apart:
 
-- **Ahjo Swarm** is two binaries. `ahjo` is the node and the command line.
-  `ahjo-swarm` is the native app.
-- **Ahjo Brain** (`ahjo-brain`) and **Ahjo Desk** (`ahjo-desk`) are standalone
-  apps. They use the app kit but not Swarm's shell.
+- **Products.** Ahjo Swarm (`ahjo`, the node and command line, and
+  `ahjo-swarm`, the native app), Ahjo Brain (its server, command and app)
+  and Ahjo Desk (its server, command, browser desk and app). Each installs
+  and runs without the other two. Together they connect only through each
+  other's public interfaces.
+- **Shared software.** The app kit, the node kit, the contracts, the engine
+  crates, and the install and release. The products use them; no product
+  owns them.
+- **User data.** A brain's pages, a desk's asks and answers, Beads stores and
+  the configuration. They belong to the user and live outside the
+  installation. Upgrades never lose them, or change their format without a
+  way back. Ahjo writes each only through the product that owns its format.
 
 These boundaries hold across them:
 
@@ -249,11 +258,13 @@ instance of Ahjo Desk and Ahjo Brain, and `ahjo install` is the only writer
 of an instance's file (`bin/ahjo/src/install/product.rs`). The steps are in
 `skills/change-ahjo/lead-and-deploy.md`.
 
-A node serves the Windows builds of Swarm, Brain, Desk and `ahjo` made from
-its own commit, and the Linux build it runs. Another machine on the tailnet
-installs them from that node, and so stays in step with it; a Linux machine
-that follows the node updates from it by itself
-(`bin/ahjo/src/install/follow.rs`). Nothing is published.
+Each release puts Ahjo's Linux programs in one signed download on GitHub.
+Installing checks the download against the release's checksums; upgrading
+refuses a file whose signature does not match. Windows apps are not
+published. They are built on Windows, and a node serves the builds of its own
+commit to the user's other machines, which so stay in step with it. A Linux
+machine that follows the node updates from it by itself
+(`bin/ahjo/src/install/follow.rs`).
 
 ## Kit
 
