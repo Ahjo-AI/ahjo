@@ -22,6 +22,11 @@ pub use server::{Server, serve};
 /// instance, or on Swarm's node, that has taken the port.
 pub const SERVER: &str = "ahjo-server";
 
+/// The header on a refusal of a request that named its server and was not
+/// taken: the server's release has no such command, or the arguments do not
+/// read whole there. Nothing was done.
+pub(crate) const NOT_TAKEN: &str = "ahjo-not-taken";
+
 /// A product with a server of its own.
 #[derive(Clone, Copy, Debug)]
 pub struct Product {

@@ -151,6 +151,8 @@ pub struct Command {
     pub schema: Arc<dyn Fn() -> Value + Send + Sync>,
     pub output_schema: Arc<Value>,
     pub call: Arc<Call>,
+    /// Refuses arguments it would not take whole, running nothing.
+    pub(crate) understands: fn(&Value) -> Result<(), Error>,
     pub(crate) error_status: fn(&Error) -> Option<StatusCode>,
     /// Left out of what `swarm_search` finds ([`Command::unsearched`]).
     pub(crate) unsearched: bool,
@@ -222,6 +224,7 @@ impl Command {
                     Ok(answer)
                 })
             }),
+            understands: understood::<Input>,
             error_status: |_| None,
             unsearched: false,
         }
@@ -308,6 +311,23 @@ fn check_output(name: &str, published: &Value, answer: &Value) {
         );
         std::process::abort();
     }
+}
+
+/// Whether `args` read as an `Input` with no field left over, at any depth.
+/// (serde buffers a flattened or untagged type, and hides what is left over
+/// inside one.)
+fn understood<Input: DeserializeOwned>(args: &Value) -> Result<(), Error> {
+    let mut unknown = Vec::new();
+    let read: Result<Input, _> = serde_ignored::deserialize(args, |path| {
+        // It writes the step into an `Option` as `?`.
+        unknown.push(path.to_string().replace("?.", ""));
+    });
+    let why = match read {
+        Err(error) => error.to_string(),
+        Ok(_) if unknown.is_empty() => return Ok(()),
+        Ok(_) => format!("unknown arguments: {}", unknown.join(", ")),
+    };
+    Err(Error::new("invalid_argument", why))
 }
 
 /// Check the keys before deserializing so an unknown key is always named,

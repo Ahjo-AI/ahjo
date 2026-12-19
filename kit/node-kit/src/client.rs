@@ -16,6 +16,8 @@ pub struct NodeError {
     pub code: String,
     pub message: String,
     pub findings: Option<Value>,
+    /// A product's server said it ran nothing ([`crate::product::NOT_TAKEN`]).
+    pub(crate) not_taken: bool,
 }
 
 /// How long a connection may take. A closed port refuses at once on most
@@ -337,6 +339,7 @@ impl Connection<'_> {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_owned();
+        let not_taken = response.headers().contains_key(crate::product::NOT_TAKEN);
         let bytes = response.into_body().collect().await?.to_bytes();
         if !status.is_success() {
             let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -353,6 +356,7 @@ impl Connection<'_> {
                     })
                     .into(),
                 findings: value.get("findings").cloned(),
+                not_taken,
             }
             .into());
         }

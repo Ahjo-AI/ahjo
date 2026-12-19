@@ -9,10 +9,10 @@
 //! sends nothing further when the two are more than one apart.
 //!
 //! In the release with both forms, send the new one and, on
-//! [`OLDER_SERVER`], the old one: that refusal says nothing was done. A
-//! request's types, the nested ones too, refuse fields they do not know
-//! (`deny_unknown_fields`), so an older server never drops one unsaid; an
-//! answer's types take them.
+//! [`OLDER_SERVER`], the old one: the server itself says with that refusal
+//! that nothing was done ([`super::NOT_TAKEN`]). It refuses a request with a
+//! field it does not know, at any depth, so it never drops one unsaid. The
+//! types of an answer take such fields, so none has `deny_unknown_fields`.
 
 use std::cmp::Ordering;
 use std::time::{Duration, Instant};
@@ -87,7 +87,8 @@ impl Instance {
 
         let path = format!("/api/call/{}", C::NAME);
         let asked = connection.request(Method::POST, &path, Some(body));
-        let within = C::TIMEOUT.unwrap_or(WAIT.saturating_sub(started.elapsed()));
+        let whole = C::TIMEOUT.unwrap_or(WAIT);
+        let within = whole.saturating_sub(started.elapsed());
         let unsure = |why: String| {
             let message = format!("{who} {why}; it may still do {}", C::NAME);
             Error::new("timeout", message)
@@ -101,8 +102,8 @@ impl Instance {
                 });
             }
             Err(_) => {
-                let within = C::TIMEOUT.unwrap_or(WAIT).as_secs_f32();
-                return Err(unsure(format!("did not answer within {within} s")));
+                let whole = whole.as_secs_f32();
+                return Err(unsure(format!("did not answer within {whole} s")));
             }
         };
         serde_json::from_value(answer).map_err(|error| internal("answer does not read", error))
@@ -115,7 +116,7 @@ impl Instance {
         if server.version == ours.version {
             return Ok(());
         }
-        // A version that is no number is not known to be near.
+        // Another version that is no number is not known to be near.
         let is_older = |version: &str, oldest: &str| {
             compare(version, oldest).is_none_or(|order| order == Ordering::Less)
         };
@@ -144,22 +145,12 @@ impl Instance {
         // the same number may be the older.
         let may_be_older =
             server.version != ours && compare(&server.version, ours) != Some(Ordering::Greater);
-        // As `typed_arguments` and serde word a field or a value that the
-        // server does not know.
-        let is_unknown = refused.code == "unknown_command"
-            || refused.code == "invalid_argument"
-                && ["unknown arguments: ", "unknown field ", "unknown variant "]
-                    .iter()
-                    .any(|start| refused.message.starts_with(start));
-        if !(may_be_older && is_unknown) {
+        if !(may_be_older && refused.not_taken) {
             return Error::new(refused.code, refused.message);
         }
         let lacks = match refused.code.as_str() {
             "unknown_command" => C::NAME.to_owned(),
-            _ => {
-                let what = refused.message.split(';').next().unwrap_or_default();
-                format!("all of {} ({what})", C::NAME)
-            }
+            _ => format!("all of {} ({})", C::NAME, refused.message),
         };
         Error::new(
             OLDER_SERVER,

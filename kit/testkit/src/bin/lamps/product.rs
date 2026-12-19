@@ -45,6 +45,13 @@ pub struct LightLamp {
 pub struct SetLamp {
     pub lamp: String,
     pub percent: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shade: Option<Shade>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct Shade {
+    pub colour: String,
 }
 
 /// Wait longer than any command does.
@@ -100,6 +107,10 @@ impl Lamps {
                 .open(&lit)
                 .unwrap();
             writeln!(lit, "{lamp}").unwrap();
+            if lamp == "cracked" {
+                // After the write, in the words of a request not taken.
+                return Err(Error::new("invalid_argument", "unknown arguments: lamp"));
+            }
             let room = room.clone();
             Ok(LampLit { lamp, room })
         }

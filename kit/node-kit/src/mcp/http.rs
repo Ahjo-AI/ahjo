@@ -20,6 +20,7 @@ use serde_json::Value;
 use super::rpc::{self, Caller};
 use super::{Mcp, Reach, call_log};
 use crate::Failure;
+use crate::product;
 
 /// The path every area's tools answer on; one area's are under it.
 pub const PATH: &str = "/mcp";
@@ -118,15 +119,39 @@ async fn message(mcp: &Mcp, reach: &Reach, connector: bool, request: Request) ->
     }
 }
 
-async fn call(
-    State(mcp): State<Arc<Mcp>>,
-    Path(name): Path<String>,
+async fn call(State(mcp): State<Arc<Mcp>>, Path(name): Path<String>, request: Request) -> Response {
+    // A product's command may be of another release than this server, and
+    // acts on a refusal only when it is told that nothing was done.
+    let is_products = request.headers().contains_key(product::SERVER);
+    match called(&mcp, &name, request, is_products).await {
+        Ok(answer) => Json(answer).into_response(),
+        Err(Refused { failure, taken }) if taken || !is_products => failure.into_response(),
+        Err(Refused { failure, .. }) => {
+            ([(product::NOT_TAKEN, "1")], failure.into_response()).into_response()
+        }
+    }
+}
+
+struct Refused {
+    failure: Failure,
+    /// The command was run, or may have been.
+    taken: bool,
+}
+
+async fn called(
+    mcp: &Arc<Mcp>,
+    name: &str,
     request: Request,
-) -> Result<Json<Value>, Failure> {
+    is_products: bool,
+) -> Result<Value, Refused> {
+    let not_taken = |status, error| Refused {
+        failure: Failure(status, error),
+        taken: false,
+    };
     let (parts, body) = request.into_parts();
     let caller = caller(&parts, "api");
     let reach = mcp.everything();
-    let Some(command) = mcp.command(&reach, &name) else {
+    let Some(command) = mcp.command(&reach, name) else {
         call_log::record(
             mcp.server.name(),
             &caller,
@@ -134,7 +159,7 @@ async fn call(
             mcp.node.as_str(),
             "unknown",
         );
-        return Err(Failure(
+        return Err(not_taken(
             StatusCode::NOT_FOUND,
             Error::new("unknown_command", format!("Unknown command: {name}")),
         ));
@@ -142,13 +167,13 @@ async fn call(
     let body = axum::body::to_bytes(body, MAX_COMMAND_ARGS)
         .await
         .map_err(|_| {
-            Failure(
+            not_taken(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 Error::new("too_large", "the command arguments are too large"),
             )
         })?;
     let args = crate::json::unique(&body).map_err(|error| {
-        Failure(
+        not_taken(
             StatusCode::BAD_REQUEST,
             Error::new(
                 "invalid_argument",
@@ -156,12 +181,17 @@ async fn call(
             ),
         )
     })?;
+    if is_products {
+        (command.understands)(&args).map_err(|error| not_taken(status(&error), error))?;
+    }
     mcp.invoke(&caller, None, command, args)
         .await
-        .map(Json)
         .map_err(|error| {
             let status = (command.error_status)(&error).unwrap_or_else(|| status(&error));
-            Failure(status, error)
+            Refused {
+                failure: Failure(status, error),
+                taken: true,
+            }
         })
 }
 

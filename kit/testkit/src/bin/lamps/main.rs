@@ -38,8 +38,12 @@ async fn run(args: &[String]) -> anyhow::Result<()> {
         [verb, lamp] if verb == "light" => light(number, &instance, lamp).await?,
         // New in the second release.
         [verb, lamp] if verb == "dim" && number > 1 => {
-            let (lamp, percent) = (lamp.clone(), 20);
-            instance.call(&SetLamp { lamp, percent }).await?
+            let dim = SetLamp {
+                lamp: lamp.clone(),
+                percent: 20,
+                shade: None,
+            };
+            instance.call(&dim).await?
         }
         _ => anyhow::bail!("usage: lamps serve | lamps light <lamp> | lamps dim <lamp>"),
     };
@@ -54,6 +58,7 @@ async fn light(number: usize, instance: &Instance, lamp: &str) -> Result<LampLit
     let new = SetLamp {
         lamp: lamp.into(),
         percent: 100,
+        shade: None,
     };
     if number == 1 {
         return instance.call(&old).await;

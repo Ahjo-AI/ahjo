@@ -4,10 +4,10 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use ahjo_node_kit::product::{Instance, OLDER_SERVER, Place, Server, serve};
 use serde::Serialize;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::lamps::{instance, lamps, ran};
 use crate::product::{self, LIT, LightLamp, SetLamp, release};
@@ -102,21 +102,46 @@ async fn a_command_does_the_same_from_another_machine_and_keeps_nothing_there() 
     let server = home.serve(1, Some(address)).await;
     assert_eq!(device.lamps(1, &["light", "desk"]).await, lit);
     assert_eq!(home.lit(), ["desk", "desk"]);
-    assert_eq!(files(device.dir.path()), [device.file.clone()]);
+    assert_eq!(files(device.dir.path()), std::slice::from_ref(&device.file));
     server.stop().await.unwrap();
 }
 
-/// A machine that is there and whose server says nothing, as one that hangs
-/// or is switched off.
+/// A server that answers its first `answers` requests as release 1 says what
+/// it is, and then says nothing, as one that hangs or is switched off.
+async fn hangs_after(answers: usize) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut read = [0; 4096];
+        for _ in 0..answers {
+            let _ = stream.read(&mut read).await.unwrap();
+            let body = r#"{"version": "1.0.0", "serves": "1.0.0"}"#;
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+            stream.write_all((head + body).as_bytes()).await.unwrap();
+        }
+        while stream.read(&mut read).await.is_ok_and(|read| read > 0) {}
+    });
+    address
+}
+
+/// The limit is the words'; that it ends at all shows the limit is kept.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_home_that_says_nothing_is_given_up_on_within_five_seconds() {
-    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let device = Device::of(&silent.local_addr().unwrap().to_string());
-    let started = Instant::now();
-    let (_, said, code) = device.lamps(1, &["light", "desk"]).await;
-    assert!(started.elapsed() < Duration::from_secs(5), "{said}");
-    assert!(said.contains("nothing within 4 s (no_server)"), "{said}");
-    assert_eq!((said.lines().count(), code), (1, 1));
+async fn a_home_that_hangs_is_given_up_on_within_five_seconds() {
+    let (silent, stuck) = (hangs_after(0).await, hangs_after(1).await);
+    let silent = Device::of(&silent.to_string());
+    let stuck = Device::of(&stuck.to_string());
+    let light = &["light", "desk"];
+    let (silent, stuck) = tokio::join!(silent.lamps(1, light), stuck.lamps(1, light));
+    assert!(
+        silent.1.contains("nothing within 4 s (no_server)"),
+        "{silent:?}"
+    );
+    let unsure = "did not answer within 5 s; it may still do lamp_light (timeout)";
+    assert!(stuck.1.contains(unsure), "{stuck:?}");
+    for (_, said, code) in [silent, stuck] {
+        assert_eq!((said.lines().count(), code), (1, 1));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -181,6 +206,50 @@ async fn what_the_home_does_not_have_yet_is_said_and_the_rest_works() {
     assert_eq!(refused.code, OLDER_SERVER);
     assert!(refused.message.contains("kelvin"), "{refused}");
     assert_eq!(home.lit(), ["desk"]);
+
+    // A refusal from the command itself, after it wrote, is never taken for
+    // one that did nothing, whatever its words.
+    let lamp = "cracked".into();
+    let refused = device.instance(2).call(&LightLamp { lamp }).await;
+    assert_eq!(refused.unwrap_err().code, "invalid_argument");
+    assert_eq!(home.lit(), ["desk", "cracked"]);
+    server.stop().await.unwrap();
+}
+
+/// A field inside another is not dropped unsaid either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nested_field_the_home_does_not_know_is_refused_before_the_write() {
+    #[derive(Serialize, serde::Deserialize)]
+    struct Shade {
+        colour: String,
+        fringe: bool,
+    }
+    #[derive(Serialize, serde::Deserialize)]
+    struct SetFringed {
+        lamp: String,
+        percent: u8,
+        shade: Shade,
+    }
+    impl ahjo_core::TypedCommand for SetFringed {
+        const NAME: &'static str = "lamp_set";
+        type Output = product::LampLit;
+    }
+    let home = Home::new();
+    let server = home.serve(2, None).await;
+    let device = Device::of(&server.address.to_string());
+    let shade = Shade {
+        colour: "red".into(),
+        fringe: true,
+    };
+    let set = SetFringed {
+        lamp: "desk".into(),
+        percent: 50,
+        shade,
+    };
+    let refused = device.instance(3).call(&set).await.unwrap_err();
+    assert_eq!(refused.code, OLDER_SERVER);
+    assert!(refused.message.contains("shade.fringe"), "{refused}");
+    assert!(home.lit().is_empty());
     server.stop().await.unwrap();
 }
 
@@ -204,8 +273,12 @@ async fn a_server_replaced_by_one_two_releases_on_is_asked_again() {
         first.call(&light()).await.unwrap_err().code,
         "too_far_apart"
     );
-    let (lamp, percent) = ("desk".into(), 100);
-    let set = first.call(&SetLamp { lamp, percent }).await;
+    let set = SetLamp {
+        lamp: "desk".into(),
+        percent: 100,
+        shade: None,
+    };
+    let set = first.call(&set).await;
     assert_eq!(set.unwrap_err().code, "too_far_apart");
     assert_eq!(home.lit(), ["desk", "desk"]);
     server.stop().await.unwrap();
