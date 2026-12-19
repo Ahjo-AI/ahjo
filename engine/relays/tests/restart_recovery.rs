@@ -275,6 +275,20 @@ impl Node {
         }
     }
 
+    /// Waits until the user is told that the run needs them: a run reads as
+    /// blocked a moment before its worker ends, and only then is it told.
+    fn wait_until_told(&self, c: &Coordinator, id: &str) {
+        let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(20));
+        while c.notifications(id).unwrap().is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the user is not told:\n{}",
+                self.ledger_text(id)
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn restart_resumes(&self, id: &str) -> usize {
         self.events(id)
             .iter()
@@ -371,10 +385,7 @@ fn a_seat_gone_while_the_node_was_down_waits_for_the_user() {
     assert_eq!(run.block_code, "seat_gone");
     assert!(run.resume_allowed);
     assert_eq!(node.dispatches(&id), 1, "the work was sent again");
-    assert!(
-        !c.notifications(&id).unwrap().is_empty(),
-        "the user is told"
-    );
+    node.wait_until_told(&c, &id);
     // The user's own resume may ask a seat to go on.
     c.resume(
         &id,
@@ -508,10 +519,7 @@ fn an_abort_the_node_stop_overtook_waits_for_the_user() {
     let c = node.start();
     assert_eq!(c.run(&id).unwrap().status, "blocked");
     assert_eq!(node.restart_resumes(&id), 0, "{}", node.ledger_text(&id));
-    assert!(
-        !c.notifications(&id).unwrap().is_empty(),
-        "the user is told"
-    );
+    node.wait_until_told(&c, &id);
     c.abort(&id, "user", "not needed").unwrap();
     assert_eq!(c.run(&id).unwrap().status, "canceled");
     assert_eq!(node.dispatches(&id), 1);
@@ -618,8 +626,5 @@ fn a_run_an_older_node_stopped_waits_for_the_user() {
         ("blocked", "coordinator_shutdown")
     );
     assert_eq!(node.ledger_text(&id), before);
-    assert!(
-        !c.notifications(&id).unwrap().is_empty(),
-        "the user is told"
-    );
+    node.wait_until_told(&c, &id);
 }
