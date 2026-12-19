@@ -12,6 +12,7 @@ fn desk(key: &str, prefix: &str) -> Desk {
         name: key.into(),
         prefix: prefix.into(),
         first: 1,
+        jobs: None,
     }
 }
 

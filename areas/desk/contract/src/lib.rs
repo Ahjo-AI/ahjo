@@ -4,18 +4,21 @@
 //!
 //! Every command names its desk by key (`desk`); a server with one desk
 //! needs none named. Its refusals' codes: `bad_ask` (the ask or answer is
-//! not well formed), `not_yet` (a kind this version does not take), `bad_id`,
+//! not well formed), `bad_id`,
 //! `unknown_ask`, `unknown_desk`, `which_desk`, `old_round` (the ask has a
 //! newer round, which the message names), `ask_changed` (the same for its
-//! change number), `no_check` (what an ask is checked
-//! against does not read) and `store_failed`.
+//! change number), `not_drawn` (a marked picture could not
+//! be kept), `no_check` (what an ask is checked against does not read) and `store_failed`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+mod world;
+
 pub use ahjo_desk_model::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+pub use world::{PLACES, World};
 
 /// Say which desk a command means, and whose it is.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -34,6 +37,97 @@ pub struct DeskFound {
     pub desk: String,
     /// What the user is called.
     pub user: String,
+}
+
+/// List the desks of this server: one for each project that has one.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeskList {
+    /// This one alone, also when it is kept off the list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DesksListed {
+    pub desks: Vec<DeskLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DeskLine {
+    pub key: String,
+    /// What the user calls it.
+    pub name: String,
+    /// What its asks' ids start with.
+    pub prefix: String,
+    /// Its project's folder, on the machine the server runs on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world: Option<World>,
+}
+
+/// Find asks by the words in them: what was asked, answered, marked, said under them or written in their documents, in any round.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AskSearch {
+    /// Left out, every listed desk is searched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    /// An ask is found when it holds each of these words, in any case.
+    pub words: String,
+    /// The most to give, 20 when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AsksFound {
+    /// The last changed first.
+    pub asks: Vec<AskFound>,
+    /// How many there are, with those past the limit.
+    pub total: usize,
+}
+
+/// Draw the user's marks on the pictures of an ask's round that have some, numbered as they are in its words.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AskDraw {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    pub id: String,
+    /// The current one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AskDrawn {
+    pub pictures: Vec<DrawnPicture>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DrawnPicture {
+    /// The picture's id in the ask.
+    pub media: String,
+    /// A PNG on the machine the server runs on.
+    pub path: String,
+}
+
+/// Say a hands job is done, which starts its project's check of it. Answers at once, with the check running. A job that passes is answered; one that fails stays open with the reasons. Wait for either with ask_wait's `checked`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AskDone {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    pub id: String,
+    /// The round it is about: an older one than the ask's current one is refused.
+    pub round: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
+    /// Where the user said it, when not on the desk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 /// Put an ask to the user, or a new round of one. Answers once it is recorded.
@@ -168,6 +262,9 @@ pub struct AskWait {
     /// At most 20, and 20 when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<f64>,
+    /// Wait until the check of a hands job has ended, in place of an answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checked: bool,
 }
 
 /// The longest one [`AskWait`] waits.
@@ -289,13 +386,17 @@ pub enum End {
 ahjo_core::typed_commands! {
     names NAMES;
     DeskFind => "desk_find", DeskFound;
+    DeskList => "desk_list", DesksListed;
     AskCheck => "ask_check", AskChecks;
     AskCreate => "ask_create", AskCreated;
     AskAnswer => "ask_answer", Ask;
+    AskDone => "ask_done", Ask;
+    AskDraw => "ask_draw", AskDrawn, timeout Duration::from_secs(120);
     AskMark => "ask_mark", Ask;
     AskShow => "ask_show", Ask;
     AskWait => "ask_wait", Ask, timeout LONGEST_WAIT.saturating_add(Duration::from_secs(10));
     AskList => "ask_list", AsksListed;
+    AskSearch => "ask_search", AsksFound;
     AskComment => "ask_comment", Ask;
     AskTake => "ask_take", AsksTaken;
     AskEnd => "ask_end", Ask;

@@ -26,6 +26,7 @@ on_desk!(
     AskCheck,
     AskCreate,
     AskAnswer,
+    AskDone,
     AskMark,
     AskShow,
     AskList,

@@ -33,6 +33,7 @@ pub const FLAGS: &[&str] = &[
     "--outcome=",
     "--evidence=",
     "--retro=",
+    "--folder=",
     "--no-review",
 ];
 
@@ -120,7 +121,7 @@ fn from_flags(args: &Args) -> Result<Fields, Failed> {
                 }
             }
             "--bead" | "--kind" | "--title" | "--question" | "--recommend" | "--text"
-            | "--compare" | "--ending" | "--outcome" | "--evidence" | "--retro" => {
+            | "--compare" | "--ending" | "--outcome" | "--evidence" | "--retro" | "--folder" => {
                 fields.insert(flag.trim_start_matches('-').into(), json!(value));
             }
             _ => {}
@@ -154,9 +155,6 @@ fn from_flags(args: &Args) -> Result<Fields, Failed> {
 }
 
 fn draft(fields: &Fields) -> Result<Draft, Failed> {
-    if fields.contains_key("folder") {
-        return Err(Failed::said("Only a hands ask has a job folder"));
-    }
     if fields.contains_key("follows") {
         return Err(Failed::said(
             "The desk itself says which notice one follows",
@@ -232,6 +230,7 @@ fn draft(fields: &Fields) -> Result<Draft, Failed> {
         media: media(fields)?,
         options: options(fields, "Options must be a list")?,
         doc,
+        folder: path(fields, "folder", "Job folder")?,
         questions,
         compare: compare(fields)?,
         replies,

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ahjo_node_kit::checkout;
 use ahjo_terminals_contract::SessionProject;
 use ahjo_terminals_contract::commands::ProjectSummary;
 
@@ -160,38 +161,11 @@ fn ways(folder: &Path) -> Vec<PathBuf> {
         // where it is.
         _ => folder.to_path_buf(),
     };
-    let mut ways: Vec<PathBuf> = in_main_checkout(&real).into_iter().collect();
+    let mut ways: Vec<PathBuf> = checkout::in_main(&real).into_iter().collect();
     ways.push(real);
     ways.push(folder.to_path_buf());
     ways.dedup();
     ways
-}
-
-/// Where `folder` would be in the main checkout of the Git worktree it is
-/// in; `None` outside a worktree. A worktree's `.git` is a file naming its
-/// folder in the main checkout's (`gitdir: /srv/ahjo/.git/worktrees/x`).
-fn in_main_checkout(folder: &Path) -> Option<PathBuf> {
-    let (top, git) = folder.ancestors().find_map(|dir| {
-        let git = dir.join(".git");
-        git.exists().then_some((dir, git))
-    })?;
-    if !git.is_file() {
-        return None;
-    }
-    let said = std::fs::read_to_string(&git).ok()?;
-    let own = top.join(said.strip_prefix("gitdir:")?.trim());
-    let worktrees = own.parent()?;
-    let shared = worktrees.parent()?;
-    if worktrees.file_name()? != "worktrees" || shared.file_name()? != ".git" {
-        return None;
-    }
-    let main = shared.parent()?;
-    let main = match main.canonicalize() {
-        Ok(real) if cfg!(unix) => real,
-        Ok(_) => main.to_path_buf(),
-        Err(_) => return None,
-    };
-    Some(main.join(folder.strip_prefix(top).ok()?))
 }
 
 #[cfg(test)]

@@ -27,6 +27,7 @@ toml = { version = "1", default-features = false, features = ["parse", "serde", 
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1", features = ["process"] }
 
 [features]
 # `Command::named`: a command under a name no contract type gives, for tests

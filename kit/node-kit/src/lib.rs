@@ -5,6 +5,7 @@
 
 pub mod address;
 mod area;
+pub mod checkout;
 pub mod cli;
 mod client;
 pub mod config;
@@ -21,6 +22,7 @@ pub mod listing;
 pub mod mcp;
 pub mod own;
 pub mod product;
+pub mod program;
 mod ring;
 pub mod serve;
 mod setup;

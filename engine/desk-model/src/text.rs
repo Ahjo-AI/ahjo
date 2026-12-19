@@ -56,6 +56,7 @@ impl Ask {
         if !posted.recommend.is_empty() {
             lines.push(format!("Recommend: {}", one_line(&posted.recommend)));
         }
+        job(round, &mut lines);
         let marked = media_mark_lines(round);
         for (at, question) in (1..).zip(&posted.questions) {
             self.question(round, at, question, &marked, &mut lines);
@@ -147,6 +148,22 @@ impl Ask {
         let its = marked.iter().filter(|(mark, _)| is_on(mark, question));
         lines.extend(its.map(|(_, line)| format!("  {line}")));
     }
+}
+
+/// A hands job's folder, and what its check found wrong.
+fn job(round: &Round, lines: &mut Vec<String>) {
+    if let Some(folder) = &round.posted.folder {
+        lines.push(format!("Job folder: {folder} (in/, out/)"));
+    }
+    let Some(check) = &round.check else {
+        return;
+    };
+    lines.push(match check.running {
+        true => format!("Check: running since {}", check.at),
+        false => format!("Check: {}", one_line(&check.summary)),
+    });
+    let wrong = check.lines.iter().filter(|line| !line.ok);
+    lines.extend(wrong.map(|line| format!("  FAIL {}", one_line(&line.text))));
 }
 
 fn is_on(mark: &Mark, question: &Question) -> bool {

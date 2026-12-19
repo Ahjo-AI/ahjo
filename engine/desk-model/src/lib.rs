@@ -9,15 +9,17 @@
 mod answer;
 mod ask;
 mod draft;
+mod found;
 mod mark;
 mod text;
 
 pub use answer::{Answer, GrillAnswer, Verdict};
 pub use ask::{
-    Ask, AskLine, Choice, Comment, Compare, Doc, Dropped, Ending, KINDS, Media, Notice, Posted,
-    Question, Reply, Round, Status, Tmux,
+    Ask, AskLine, CheckLine, Choice, Comment, Compare, Doc, Dropped, Ending, JobCheck, KINDS,
+    Links, Media, Notice, Posted, Question, Reply, Round, Status, Tmux,
 };
 pub use draft::{Draft, DraftChoice, DraftDoc, DraftMedia, DraftQuestion, DraftReply};
+pub use found::AskFound;
 pub use mark::{Mark, MarkKind, Stamp};
 
 /// Every word of `text`, on one line.

@@ -17,8 +17,9 @@ CREATE TABLE ask (
 ) STRICT;
 
 -- kind: posted (a round, whose content it holds), answered, marked (all
--- the marks there then are), commented, taken (by another session), closed,
--- withdrawn or dropped.
+-- the marks there then are), commented, taken (by another session),
+-- checking (a hands job, which the user says is done), checked (what that
+-- found), closed, withdrawn or dropped.
 CREATE TABLE record (
     desk INTEGER NOT NULL REFERENCES desk (id),
     change INTEGER NOT NULL,

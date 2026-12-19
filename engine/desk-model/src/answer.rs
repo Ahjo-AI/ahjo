@@ -77,12 +77,18 @@ impl Round {
     pub fn answer_words(&self) -> Option<String> {
         let answer = self.answer.as_ref()?;
         let has_doc = self.posted.doc.is_some();
+        let is_job = self.posted.folder.is_some();
         let words = match answer.verdict {
             Verdict::Pick => format!("picked {}", answer.options.join(", ")),
             Verdict::Accept if has_doc => "move on".into(),
             Verdict::Accept => "accept".into(),
+            Verdict::SendBack if is_job => "can't do this".into(),
             Verdict::SendBack if has_doc => "another round".into(),
             Verdict::SendBack => "send back".into(),
+            Verdict::Acknowledge if is_job => {
+                let check = self.check.as_ref().map(|check| check.summary.as_str());
+                format!("done, {}", check.unwrap_or("checked"))
+            }
             Verdict::Acknowledge => "acknowledge".into(),
             Verdict::Reject => "reject".into(),
             Verdict::Grill => {

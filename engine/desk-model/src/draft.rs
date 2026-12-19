@@ -13,7 +13,7 @@ pub struct Draft {
     /// The Bead the ask is about: required for a new ask.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bead: Option<String>,
-    /// look, decide, do, grill or completion; look when left out, grill with questions.
+    /// look, decide, do, grill, hands or completion; look when left out, grill with questions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     /// Required.
@@ -44,6 +44,9 @@ pub struct Draft {
     /// A document to read and mark.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc: Option<DraftDoc>,
+    /// A hands job's folder, with `in/` and `out/` in it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// A grilling round's questions.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<DraftQuestion>,

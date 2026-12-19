@@ -5,14 +5,13 @@
 //! `--no-review`.
 
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use ahjo_desk_contract::{Agent, Draft, DraftChoice, DraftMedia, Reader, Text};
+use ahjo_node_kit::program::{self, Ran};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 /// Most passages it is asked for.
@@ -225,48 +224,13 @@ async fn read<T: DeserializeOwned>(
         Agent::Claude => claude(reader, schema),
         Agent::Codex => codex(reader, schema, folder)?,
     };
-    command
-        .current_dir(folder)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(unix)]
-    command.process_group(0);
-    let mut child = command.spawn().map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => format!("{name} is not on PATH"),
-        _ => format!("{name} did not start: {error}"),
-    })?;
-    let group = Group(child.id());
-    let mut input = child.stdin.take().expect("piped");
-    let mut output = child.stdout.take().expect("piped");
-    let mut errors = child.stderr.take().expect("piped");
-    let (mut said, mut complained) = (Vec::new(), Vec::new());
-    let answered = async {
-        let asked = async {
-            // One that ends without reading says why itself.
-            let _ = input.write_all(prompt.as_bytes()).await;
-            drop(input);
-        };
-        let ended = async {
-            group.ended().await;
-            // What it left running would hold its output open.
-            drop(group);
-            child.wait().await
-        };
-        let reads = (
-            output.read_to_end(&mut said),
-            errors.read_to_end(&mut complained),
-        );
-        let (_, out, err, status) = tokio::join!(asked, reads.0, reads.1, ended);
-        out.and(err).and(status)
-    };
-    let status = tokio::select! {
-        status = answered => status.map_err(|error| format!("{name}: {error}"))?,
-        () = tokio::time::sleep(Duration::from_secs(reader.seconds)) => {
-            return Err(format!("{name} did not answer within {} s", reader.seconds));
-        }
-    };
+    command.current_dir(folder);
+    let within = Duration::from_secs(reader.seconds);
+    let Ran {
+        status,
+        said,
+        complained,
+    } = program::run(command, name, prompt.as_bytes(), within).await?;
     let answer = match reader.agent {
         Agent::Claude => serde_json::from_slice(&said)
             .ok()
@@ -286,41 +250,6 @@ async fn read<T: DeserializeOwned>(
             let last: String = last.chars().take(600).collect();
             format!("{name} gave no answer ({status}): {last}")
         })
-}
-
-/// An agent and all it started, which may be the agent itself: some are
-/// installed as a script that starts the program. They end with this.
-struct Group(Option<u32>);
-
-impl Group {
-    /// Waits for the agent to end and leaves it to be collected, so that
-    /// no other process can have its number when the group is killed.
-    async fn ended(&self) {
-        #[cfg(unix)]
-        if let Some(id) = self.id() {
-            use rustix::process::{WaitId, WaitIdOptions, waitid};
-            let ended = move || {
-                let only_look = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
-                rustix::io::retry_on_intr(|| waitid(WaitId::Pid(id), only_look)).map(drop)
-            };
-            let _ = tokio::task::spawn_blocking(ended).await;
-        }
-    }
-
-    #[cfg(unix)]
-    fn id(&self) -> Option<rustix::process::Pid> {
-        rustix::process::Pid::from_raw(i32::try_from(self.0?).ok()?)
-    }
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(id) = self.id() {
-            // Most have ended already.
-            let _ = rustix::process::kill_process_group(id, rustix::process::Signal::KILL);
-        }
-    }
 }
 
 fn claude(reader: &Reader, schema: &Value) -> Command {

@@ -10,8 +10,23 @@
 //! name = "Lamps"                   # else its key
 //! prefix = "L"                     # its asks are L1, L2, ...: kept for good
 //! first = 1                        # the first one's number
-//! repo = "~/lamps"                 # a command run in here means this desk
+//! repo = "~/lamps"                 # a command run in here means this desk,
+//! work = "~/lamps-work"            # and in here
+//! stores = { oil = "~/oil" }       # projects without a desk that ask on it, by
+//!                                  # the prefix of their issues
 //! sources = ["VISION.md", "docs"]  # in repo: read with [desk.check.sources]
+//! unlisted = false                 # true: only who names the desk is told of it
+//!
+//! [desk.desks.lamps.hands]         # it takes hands jobs, in folders in work
+//! check = ["python3", "tools/check.py"]  # run in repo with the job's folder and
+//!                                  # --json; its last line: {"ok": false,
+//!                                  # "summary": "...", "lines": [{"ok", "text"}]}
+//! files = "https://files.example/?path="  # opens a folder, its path added
+//! guide = "https://lamps.example/guide"
+//!
+//! [desk.desks.lamps.world]         # what the app wears around its asks
+//! ground = "#101820"               # with raised, line, ink and dim; the rest of
+//! paintings = { stage = "art/stage.jpg" }  # them in the contract's World
 //!
 //! [desk.check.wording]             # an agent reads an ask before it is posted
 //! agent = "claude"                 # or "codex": the user's own, where `desk` runs
@@ -29,22 +44,27 @@
 //! A file that lists no desks has one, `desk`, whose asks are Q1, Q2, ...
 
 mod check;
+mod drawn;
+mod job;
 mod settings;
 mod wire;
 
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ahjo_core::Error;
 use ahjo_desk_contract::{
-    Ask, AskAnswer, AskCheck, AskComment, AskCreate, AskCreated, AskEnd, AskList, AskMark, AskShow,
-    AskTake, AskWait, AsksListed, AsksTaken, DeskFind, DeskFound, InboxList, InboxListed,
-    InboxMarkSeen, InboxSeen, LONGEST_WAIT, NAMES, Status,
+    Ask, AskAnswer, AskCheck, AskComment, AskCreate, AskCreated, AskDone, AskDraw, AskDrawn,
+    AskEnd, AskList, AskMark, AskSearch, AskShow, AskTake, AskWait, AsksFound, AsksListed,
+    AsksTaken, DeskFind, DeskFound, DeskList, DesksListed, InboxList, InboxListed, InboxMarkSeen,
+    InboxSeen, LONGEST_WAIT, NAMES, Status, Verdict,
 };
-use ahjo_desk_engine::Store;
-use ahjo_node_kit::{Area, Built, Command, Effect, Listing, Setup};
+use ahjo_desk_engine::{DraftAnswer, Store};
+use ahjo_node_kit::{Area, BoxFuture, Built, Command, Effect, Listing, Setup};
 use axum::http::StatusCode;
+use tokio::task::JoinSet;
 
 use settings::Settings;
 
@@ -63,7 +83,31 @@ struct Desk {
     settings: Arc<Settings>,
     /// Ends in `/`.
     url: String,
+    /// Where its marked pictures are kept, which may be emptied.
+    drawn: PathBuf,
+    /// The checks of hands jobs that run.
+    checks: Arc<Mutex<JoinSet<()>>>,
+    /// Held by the one check that may run in a folder.
+    turns: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
+
+/// Waits until an ask has a later round than `round`.
+async fn replaced(store: &Arc<Store>, desk: &str, id: &str, round: i64) {
+    let mut changes = store.changes();
+    loop {
+        let (store, desk, id) = (store.clone(), desk.to_owned(), id.to_owned());
+        let ask = blocking(move || store.ask(&desk, &id)).await;
+        if ask.is_ok_and(|ask| ask.now.round != round) {
+            return;
+        }
+        if changes.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// How many asks a search gives when it does not say.
+const FOUND: usize = 20;
 
 fn build(setup: &Setup) -> anyhow::Result<Built> {
     let settings = Settings::read(&setup.config)?;
@@ -78,6 +122,9 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
         store: Arc::new(Store::open(&setup.dir, settings.desks())?),
         settings: Arc::new(settings),
         url,
+        drawn: setup.dir.join("drawn"),
+        checks: Arc::default(),
+        turns: Arc::default(),
     })
 }
 
@@ -86,6 +133,10 @@ impl Area for Desk {
         let url = self.url.clone();
         vec![
             self.find(),
+            self.desk_list(),
+            self.search(),
+            self.done(),
+            self.draw(),
             self.command(Effect::Reads, {
                 let settings = self.settings.clone();
                 move |store, desk, asked: AskCheck| {
@@ -158,6 +209,12 @@ impl Area for Desk {
             }),
         ]
     }
+
+    /// Ends the checks that run: the next start says so on their asks.
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        let mut checks = std::mem::take(&mut *self.checks());
+        Box::pin(async move { checks.shutdown().await })
+    }
 }
 
 impl Desk {
@@ -198,6 +255,130 @@ impl Desk {
         .with_error_status(status)
     }
 
+    fn checks(&self) -> std::sync::MutexGuard<'_, JoinSet<()>> {
+        self.checks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn desk_list(&self) -> Command {
+        let settings = self.settings.clone();
+        Command::for_request(Effect::Reads, move |asked: DeskList| {
+            let desks = settings.listed(asked.desk.as_deref());
+            async move { Ok::<_, Error>(DesksListed { desks: desks? }) }
+        })
+        .with_error_status(status)
+    }
+
+    fn search(&self) -> Command {
+        let (store, settings) = (self.store.clone(), self.settings.clone());
+        Command::for_request(Effect::Reads, move |asked: AskSearch| {
+            let (store, settings) = (store.clone(), settings.clone());
+            blocking(move || {
+                if asked.words.trim().is_empty() {
+                    return Err(Error::new("bad_search", "Name the words to find"));
+                }
+                let mut asks = Vec::new();
+                for desk in settings.listed(asked.desk.as_deref())? {
+                    asks.extend(store.search(&desk.key, &asked.words)?);
+                }
+                asks.sort_by(|a, b| b.ask.updated_at.cmp(&a.ask.updated_at));
+                let total = asks.len();
+                asks.truncate(asked.limit.unwrap_or(FOUND));
+                Ok(AsksFound { asks, total })
+            })
+        })
+        .with_error_status(status)
+    }
+
+    fn draw(&self) -> Command {
+        let (store, settings) = (self.store.clone(), self.settings.clone());
+        let folder = self.drawn.clone();
+        Command::for_request(Effect::Reads, move |asked: AskDraw| {
+            let (store, settings) = (store.clone(), settings.clone());
+            let folder = folder.clone();
+            async move {
+                let desk = settings.meant(asked.desk.as_deref())?.to_owned();
+                let (id, number) = (asked.id.clone(), asked.round);
+                let ask = blocking(move || store.ask(&desk, &asked.id)).await?;
+                let round = match number {
+                    Some(number) => ask.round(number).ok_or_else(|| {
+                        Error::new("unknown_ask", format!("{id} has no round {number}"))
+                    })?,
+                    None => &ask.now,
+                };
+                let pictures = drawn::draw(&folder, &id, round).await?;
+                Ok(AskDrawn { pictures })
+            }
+        })
+        .with_error_status(status)
+    }
+
+    /// Starts the check of a hands job, which goes on after the answer.
+    fn done(&self) -> Command {
+        let (store, settings) = (self.store.clone(), self.settings.clone());
+        let (checks, turns) = (self.checks.clone(), self.turns.clone());
+        Command::for_request(Effect::Writes, move |asked: AskDone| {
+            let (store, settings) = (store.clone(), settings.clone());
+            let (checks, turns) = (checks.clone(), turns.clone());
+            async move {
+                let desk = settings.meant(asked.desk.as_deref())?.to_owned();
+                let checker = settings.job_checker(&desk).ok_or_else(|| {
+                    let why = format!("The desk {desk} has no check for hands jobs");
+                    Error::new("bad_ask", why)
+                })?;
+                let done = DraftAnswer {
+                    by: settings.user.clone(),
+                    via: asked.via.clone(),
+                    verdict: Verdict::Acknowledge,
+                    options: Vec::new(),
+                    comment: asked.comment.clone(),
+                    answers: std::collections::BTreeMap::new(),
+                };
+                let (tell, started) = tokio::sync::oneshot::channel();
+                // All of it goes on when whoever asked has gone: a check
+                // recorded as running is one that runs.
+                let check = async move {
+                    let begin = {
+                        let (store, desk, asked) = (store.clone(), desk.clone(), asked.clone());
+                        let seen = wire::seen(Some(asked.round), None);
+                        move || store.start_check(&desk, &asked.id, seen, &asked.comment)
+                    };
+                    let begun = blocking(begin).await;
+                    let folder =
+                        (begun.as_ref().ok()).and_then(|ask| ask.now.posted.folder.clone());
+                    let _ = tell.send(begun);
+                    let Some(folder) = folder else { return };
+                    let turn = {
+                        let mut turns = turns.lock().unwrap_or_else(PoisonError::into_inner);
+                        turns.entry(folder.clone()).or_default().clone()
+                    };
+                    let check = async {
+                        let _turn = turn.lock().await;
+                        checker.check(Path::new(&folder)).await
+                    };
+                    let (id, round) = (asked.id, asked.round);
+                    let found = tokio::select! {
+                        found = check => found,
+                        // The new round's check waits for the folder.
+                        () = replaced(&store, &desk, &id, round) => return,
+                    };
+                    let of = id.clone();
+                    let finish = move || store.finish_check(&desk, &id, round, found, done);
+                    if let Err(error) = blocking(finish).await {
+                        eprintln!("desk: the check of {of} is not recorded: {}", error.message);
+                    }
+                };
+                {
+                    let mut checks = checks.lock().unwrap_or_else(PoisonError::into_inner);
+                    while checks.try_join_next().is_some() {}
+                    checks.spawn(check);
+                }
+                (started.await)
+                    .unwrap_or_else(|_| Err(Error::new("store_failed", "The desk is stopping")))
+            }
+        })
+        .with_error_status(status)
+    }
+
     fn wait(&self) -> Command {
         let (store, settings) = (self.store.clone(), self.settings.clone());
         Command::for_request(Effect::Reads, move |asked: AskWait| {
@@ -215,7 +396,11 @@ impl Desk {
                 loop {
                     let (store, desk, id) = (store.clone(), desk.clone(), asked.id.clone());
                     let ask = blocking(move || store.ask(&desk, &id)).await?;
-                    if is_late || ask.now.status != Status::Open || ask.now.answer.is_some() {
+                    let is_over = match asked.checked {
+                        true => ask.now.check.as_ref().is_none_or(|check| !check.running),
+                        false => ask.now.status != Status::Open || ask.now.answer.is_some(),
+                    };
+                    if is_late || is_over {
                         return Ok(ask);
                     }
                     // Read once more when the time runs out: an answer may
@@ -243,7 +428,7 @@ fn status(error: &Error) -> Option<StatusCode> {
     Some(match error.code.as_str() {
         "old_round" | "ask_changed" => StatusCode::CONFLICT,
         "unknown_ask" | "unknown_desk" => StatusCode::NOT_FOUND,
-        "store_failed" => StatusCode::INTERNAL_SERVER_ERROR,
+        "store_failed" | "not_drawn" => StatusCode::INTERNAL_SERVER_ERROR,
         _ => return None,
     })
 }

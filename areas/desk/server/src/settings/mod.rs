@@ -1,0 +1,320 @@
+//! The desks one server holds, and which one a command means.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use ahjo_core::Error;
+use ahjo_desk_contract::DeskLine;
+use ahjo_desk_engine::Desk;
+use ahjo_desk_engine::Jobs;
+use ahjo_node_kit::Config;
+use ahjo_node_kit::checkout;
+use serde::Deserialize;
+
+use crate::check::Checks;
+use crate::job::JobChecker;
+
+mod world;
+
+use world::WorldSection;
+
+/// The area's section of the instance's file.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    pub user: String,
+    pub url: Option<String>,
+    pub check: Checks,
+    desks: BTreeMap<String, DeskSection>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct DeskSection {
+    name: Option<String>,
+    prefix: String,
+    first: Option<i64>,
+    repo: Option<PathBuf>,
+    sources: Vec<PathBuf>,
+    work: Option<PathBuf>,
+    stores: BTreeMap<String, PathBuf>,
+    hands: Option<Hands>,
+    world: Option<WorldSection>,
+    unlisted: bool,
+}
+
+/// How a desk takes hands jobs.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hands {
+    check: Vec<String>,
+    files: Option<String>,
+    guide: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            user: "User".into(),
+            url: None,
+            check: Checks::default(),
+            desks: BTreeMap::new(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn read(config: &Config) -> Result<Settings, Error> {
+        let mut settings: Settings = config.section(crate::SECTION)?;
+        if settings.desks.is_empty() {
+            let only = DeskSection {
+                prefix: "Q".into(),
+                name: Some("Desk".into()),
+                ..DeskSection::default()
+            };
+            settings.desks.insert("desk".into(), only);
+        }
+        let bad = |message: String| Err(Error::new("bad_config", message));
+        if settings.user.trim().is_empty() {
+            return bad("[desk] user is the user's name, not empty".into());
+        }
+        for (key, desk) in &mut settings.desks {
+            if desk.prefix.is_empty() || !desk.prefix.bytes().all(|b| b.is_ascii_uppercase()) {
+                return bad(format!(
+                    "desk {key}'s prefix is capital letters, such as L, not {:?}",
+                    desk.prefix
+                ));
+            }
+            if desk.first.is_some_and(|first| first < 1) {
+                return bad(format!("desk {key}'s first number is 1 or more"));
+            }
+            desk.repo = desk.repo.as_deref().map(|repo| config.path(repo));
+            desk.work = desk.work.as_deref().map(|work| config.path(work));
+            for store in desk.stores.values_mut() {
+                *store = config.path(store);
+            }
+            if let Some(hands) = &desk.hands {
+                if hands.check.first().is_none_or(String::is_empty) {
+                    return bad(format!(
+                        "desk {key}'s hands.check is the program that checks a job, and what it \
+                         is given"
+                    ));
+                }
+                if desk.work.is_none() {
+                    return bad(format!(
+                        "desk {key} takes hands jobs, whose folders are in its work folder: set \
+                         work"
+                    ));
+                }
+            }
+            if let Some(world) = &desk.world {
+                let world = world.world();
+                world.map_err(|why| {
+                    Error::new("bad_config", format!("desk {key}'s world: {why}"))
+                })?;
+            }
+            let sources = (desk.sources.iter()).map(|file| match &desk.repo {
+                Some(repo) => repo.join(file),
+                None => config.path(file),
+            });
+            settings.check.desks.insert(key.clone(), sources.collect());
+        }
+        settings.check.ready(config)?;
+        Ok(settings)
+    }
+
+    pub(crate) fn desks(&self) -> Vec<Desk> {
+        (self.desks.iter())
+            .map(|(key, desk)| Desk {
+                key: key.clone(),
+                name: desk.name.clone().unwrap_or_else(|| key.clone()),
+                prefix: desk.prefix.clone(),
+                first: desk.first.unwrap_or(1),
+                jobs: desk.hands.as_ref().map(|hands| Jobs {
+                    work: desk.work.clone().unwrap_or_default(),
+                    files: hands.files.clone(),
+                    guide: hands.guide.clone(),
+                }),
+            })
+            .collect()
+    }
+
+    /// The check of a desk's hands jobs, which runs in its repo.
+    pub(crate) fn job_checker(&self, desk: &str) -> Option<JobChecker> {
+        let desk = self.desks.get(desk)?;
+        Some(JobChecker {
+            command: desk.hands.as_ref()?.check.clone(),
+            within: desk.repo.clone().or(desk.work.clone())?,
+        })
+    }
+
+    /// The desks to name: those listed, or the one called `named`.
+    pub(crate) fn listed(&self, named: Option<&str>) -> Result<Vec<DeskLine>, Error> {
+        let named = named.map(|named| self.meant(Some(named))).transpose()?;
+        let line = |(key, desk): (&String, &DeskSection)| DeskLine {
+            key: key.clone(),
+            name: desk.name.clone().unwrap_or_else(|| key.clone()),
+            prefix: desk.prefix.clone(),
+            repo: desk.repo.as_ref().map(|repo| repo.display().to_string()),
+            world: desk.world.as_ref().and_then(|world| world.world().ok()),
+        };
+        let is_wanted = |(key, desk): &(&String, &DeskSection)| match named {
+            Some(named) => *key == named,
+            None => !desk.unlisted,
+        };
+        Ok(self.desks.iter().filter(is_wanted).map(line).collect())
+    }
+
+    /// The desks to say there are, to one who named none of them.
+    fn known(&self) -> String {
+        let listed = self.desks.iter().filter(|(_, desk)| !desk.unlisted);
+        let keys: Vec<&str> = listed.map(|(key, _)| key.as_str()).collect();
+        keys.join(", ")
+    }
+
+    /// The desk called `named`, else the only one.
+    pub fn meant(&self, named: Option<&str>) -> Result<&str, Error> {
+        match named {
+            Some(named) => match self.desks.get_key_value(named) {
+                Some((key, _)) => Ok(key),
+                None => Err(Error::new(
+                    "unknown_desk",
+                    format!("Unknown desk project '{named}'; known: {}", self.known()),
+                )),
+            },
+            None if self.desks.len() > 1 => Err(Error::new(
+                "which_desk",
+                format!("Name a desk: {}", self.known()),
+            )),
+            None => Ok(self.desks.keys().next().map_or("", String::as_str)),
+        }
+    }
+
+    /// The desk called `named`; else the one `folder` is of; else the only
+    /// one, if it names no folder.
+    pub fn meant_in(&self, named: Option<&str>, folder: &Path) -> Result<&str, Error> {
+        if named.is_some() {
+            return self.meant(named);
+        }
+        let folder = real(folder);
+        // A Git worktree may be anywhere, and is its main checkout's project.
+        let places = [checkout::in_main(&folder), Some(folder.clone())];
+        let found = (places.iter().flatten()).find_map(|place| self.holding(place));
+        let has_folders =
+            (self.desks.values()).any(|desk| desk.repo.is_some() || desk.work.is_some());
+        match found {
+            Some(key) => Ok(key),
+            None if !has_folders => self.meant(None),
+            None => Err(Error::new(
+                "which_desk",
+                format!(
+                    "No desk project for {}; run inside a project or pass --project ({})",
+                    folder.display(),
+                    self.known()
+                ),
+            )),
+        }
+    }
+
+    /// The desk whose repo or work folder holds `place`, the deepest if
+    /// several do. A repo does not hold a project inside it that has issues
+    /// of its own, in a store (`.beads`): that one asks on the desk that
+    /// names its store, if one does.
+    fn holding(&self, place: &Path) -> Option<&str> {
+        let store = place.ancestors().find(|dir| dir.join(".beads").is_dir());
+        let holds = |root: &Path, is_repo: bool| {
+            let is_anothers = store.is_some_and(|store| store != root && store.starts_with(root));
+            place.starts_with(root) && !(is_repo && is_anothers)
+        };
+        let deepest = (self.desks.iter())
+            .flat_map(|(key, desk)| {
+                let repo = desk.repo.as_deref().map(|repo| (key, real(repo), true));
+                let work = desk.work.as_deref().map(|work| (key, real(work), false));
+                repo.into_iter().chain(work)
+            })
+            .filter(|(_, root, is_repo)| holds(root, *is_repo))
+            .max_by_key(|(_, root, _)| root.components().count());
+        if let Some((key, ..)) = deepest {
+            return Some(key);
+        }
+        let store = store?;
+        let mut naming = (self.desks.iter())
+            .filter(|(_, desk)| desk.stores.values().any(|named| real(named) == store));
+        match (naming.next(), naming.next()) {
+            (Some((key, _)), None) => Some(key),
+            _ => None,
+        }
+    }
+}
+
+/// `path` with links resolved, where it is there.
+fn real(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(dir: &Path, text: &str) -> Result<Settings, Error> {
+        Settings::read(&Config::parse(text, dir.to_owned()).unwrap())
+    }
+
+    #[test]
+    fn a_folder_means_the_desk_of_the_nearest_repo_around_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = dir.path().join("yard/boats/hull");
+        std::fs::create_dir_all(&inner).unwrap();
+        let desks = read(
+            dir.path(),
+            "[desk.desks.yard]\nprefix = \"Y\"\nrepo = \"yard\"\n\
+             [desk.desks.boats]\nprefix = \"B\"\nrepo = \"yard/boats\"\n\
+             [desk.desks.den]\nprefix = \"D\"\nunlisted = true\n",
+        )
+        .unwrap();
+        for error in [
+            desks.meant(None),
+            desks.meant(Some("sea")),
+            desks.meant_in(None, dir.path()),
+        ] {
+            let said = error.unwrap_err().message;
+            assert!(
+                said.contains("boats, yard") && !said.contains("den"),
+                "{said}"
+            );
+        }
+        assert_eq!(desks.meant(Some("den")).unwrap(), "den");
+        assert_eq!(desks.meant_in(None, &inner).unwrap(), "boats");
+        assert_eq!(
+            desks.meant_in(None, &dir.path().join("yard")).unwrap(),
+            "yard"
+        );
+        assert_eq!(desks.meant_in(Some("yard"), &inner).unwrap(), "yard");
+        assert_eq!(
+            desks.meant_in(None, dir.path()).unwrap_err().code,
+            "which_desk"
+        );
+        assert_eq!(
+            desks.meant_in(Some("sea"), &inner).unwrap_err().code,
+            "unknown_desk"
+        );
+    }
+
+    #[test]
+    fn a_file_without_desks_has_one_and_a_mistake_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = read(dir.path(), "").unwrap();
+        assert_eq!(plain.meant_in(None, dir.path()).unwrap(), "desk");
+        for wrong in [
+            "[desk.desks.lamps]\nprefix = \"L1\"\n",
+            "[desk.desks.lamps]\nprefix = \"L\"\nfirst = 0\n",
+            "[desk.desks.lamps]\nprefix = \"L\"\nunlisted = \"no\"\n",
+            "[desk.desks.lamps]\nprefix = \"L\"\nhands = { check = [\"check\"] }\n",
+            "[desk.desks.lamps]\nprefix = \"L\"\nwork = \"w\"\nhands = { check = [] }\n",
+            "[desk]\nuser = \" \"\n",
+            "[desk]\nusr = \"Robin\"\n",
+        ] {
+            assert!(read(dir.path(), wrong).is_err(), "{wrong}");
+        }
+    }
+}

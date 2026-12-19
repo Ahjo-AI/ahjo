@@ -115,6 +115,19 @@ impl DraftAnswer {
         Err(bad(refused))
     }
 
+    /// The answer to a hands job whose check passed.
+    pub(crate) fn of_a_job(self) -> Answer {
+        Answer {
+            by: self.by,
+            via: self.via,
+            verdict: Verdict::Acknowledge,
+            options: Vec::new(),
+            comment: self.comment.trim().to_owned(),
+            answers: BTreeMap::new(),
+            at: String::new(),
+        }
+    }
+
     /// Refuses a verdict that another kind of ask takes.
     fn check_kind(&self, ask: &Ask) -> Result<(), Error> {
         let posted = &ask.now.posted;
@@ -143,6 +156,13 @@ impl DraftAnswer {
             return Err(bad("Close work answers a completion notice"));
         }
         let is_grill = !posted.questions.is_empty();
+        let is_made = matches!(self.verdict, Verdict::SendBack | Verdict::Elsewhere)
+            || (is_grill && self.verdict == Verdict::Grill);
+        if posted.folder.is_some() && !is_made {
+            return Err(bad(
+                "A hands job is answered with Done, which checks out/ first",
+            ));
+        }
         if is_grill && !matches!(self.verdict, Verdict::Grill | Verdict::Elsewhere) {
             return Err(bad(
                 "This page is out of date and does not show the questions: reload it",

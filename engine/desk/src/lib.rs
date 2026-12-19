@@ -1,6 +1,6 @@
 //! Ahjo Desk's records. [`Store`] is the whole interface: open a folder,
 //! post a round, answer it, mark it, say something under it, hand it to
-//! another session, end it, read. Numbering, an ask's status, which round is
+//! another session, check a hands job, end it, search, read. Numbering, an ask's status, which round is
 //! current and what may be said of it are decided here, and no caller sees
 //! the database. What an ask is, is `engine/desk-model`.
 //!
@@ -13,4 +13,4 @@ mod feedback;
 mod store;
 
 pub use feedback::{DraftAnswer, DraftComment, Seen};
-pub use store::{Desk, End, Store};
+pub use store::{Desk, End, Jobs, Store};

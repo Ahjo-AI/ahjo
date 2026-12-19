@@ -12,12 +12,14 @@ use std::time::{Duration, Instant};
 
 use ahjo_core::{Error, TypedCommand};
 use ahjo_desk_contract::{
-    Ask, AskAnswer, AskCheck, AskComment, AskCreate, AskEnd, AskLine, AskList, AskShow, AskTake,
-    AskWait, DeskFind, End, InboxList, InboxMarkSeen, KINDS, LONGEST_WAIT, Status, Verdict,
+    Ask, AskAnswer, AskCheck, AskComment, AskCreate, AskDone, AskDraw, AskEnd, AskLine, AskList,
+    AskSearch, AskShow, AskTake, AskWait, DeskFind, DrawnPicture, End, InboxList, InboxMarkSeen,
+    KINDS, LONGEST_WAIT, Round, Status, Verdict,
 };
 use ahjo_desk_server::LISTING;
 use ahjo_node_kit::product::{Args, BadWords, DESK, Instance, serve};
 use ahjo_node_kit::serve::stopped;
+use jiff::Timestamp;
 use serde::Serialize;
 
 const USAGE: &str = "desk: put an ask to the user, and read the answer.
@@ -31,10 +33,15 @@ usage:
                                           one line per ask
   desk inbox [--as READER] [--all]        what changed since READER (default lead) last looked;
                                           --all: every open ask, and READER's place is kept
+  desk search WORD...                     asks that hold all these words, on every desk
+  desk export [ID]... [--open] [--since TIME]
+                                          asks in full, as Markdown
   desk reply ID TEXT [--author NAME]      say something under an ask, as an agent
   desk take ID... [--session NAME]        have the answers to asks told to this session
   desk close ID                           end an ask whose answer is acted on
   desk withdraw ID                        end an ask that no longer stands
+  desk done ID                            say a hands job is done: runs its project's check,
+                                          and answers the ask when that passes
   desk answer ID [--pick NAME]...|[--verdict VERDICT] [--comment TEXT] [--round N]
                                           the user's own answer, typed here; an agent never runs it
   desk serve [NAME|FILE]                  run a desk server here, in the foreground
@@ -42,7 +49,7 @@ usage:
   desk --version                          this build's version
 
 desk ask takes
-  --bead ID  --kind look|decide|do|grill|completion  --title TEXT  --question TEXT
+  --bead ID  --kind look|decide|do|grill|hands|completion  --title TEXT  --question TEXT
   --recommend TEXT  --option \"NAME — WHY\"  once for each option
   --media FILE...                         pictures, clips or pages: before the first --option
                                           the ask's, after one that option's
@@ -53,6 +60,7 @@ desk ask takes
   --reply MARK TEXT  --done MARK          what was done about a mark of the round before
   --ending finished|failed|blocked  --outcome TEXT  --evidence TEXT  --retro TEXT
                                           how the work on a Bead ended, with --kind completion
+  --folder FOLDER                         the job's, with in/ and out/ in it, with --kind hands
   --asked-by NAME                         --session NAME: the tmux session to tell
                                           (default: the one this runs in)
   --no-review                             post without the check, where the desk has one
@@ -183,7 +191,16 @@ async fn run(command: &str, words: &[String]) -> Result<(), Failed> {
         }
         "close" => end(read(words, &[], 1)?, End::Close).await,
         "withdraw" => end(read(words, &[], 1)?, End::Withdraw).await,
-        "done" | "export" | "sync" | "record" => Err(Failed::said(format!(
+        "done" => done(read(words, &[], 1)?).await,
+        "search" => {
+            let missing = "name the words to find";
+            search(Args::read(words, &[COMMON], 1..=usize::MAX, missing)?).await
+        }
+        "export" => {
+            let flags = &["--open", "--since="];
+            export(Args::read(words, &[flags, COMMON], 0..=usize::MAX, "")?).await
+        }
+        "sync" | "record" => Err(Failed::said(format!(
             "this desk does not have {command} yet"
         ))),
         _ => Err(Failed::usage(format!(
@@ -224,6 +241,40 @@ impl Server {
 
     async fn call<C: TypedCommand>(&self, request: &C) -> Result<C::Output, Error> {
         self.instance.call(request).await
+    }
+
+    /// Prints these rounds of `ask` in words, each with where its marked
+    /// pictures are, or `whole` when asked for JSON.
+    async fn print(
+        &self,
+        args: &Args,
+        ask: &Ask,
+        whole: &Ask,
+        rounds: &[&Round],
+    ) -> Result<(), Failed> {
+        let mut words = Vec::new();
+        for round in rounds {
+            let mut said = ask.text(round);
+            // The files are the home's.
+            let is_here = self.instance.here().is_ok();
+            if is_here && !args.has("--json") && round.media_marks().next().is_some() {
+                let request = AskDraw {
+                    desk: self.desk.clone(),
+                    id: ask.id.clone(),
+                    round: Some(round.round),
+                };
+                match self.call(&request).await {
+                    Ok(drawn) => {
+                        for DrawnPicture { media, path } in drawn.pictures {
+                            said += &format!("\nComposite {media}: {path}");
+                        }
+                    }
+                    Err(error) => said += &format!("\nComposite unavailable: {}", error.message),
+                }
+            }
+            words.push(said);
+        }
+        print(args, whole, words.join("\n\n"))
     }
 
     async fn show(&self, id: &str) -> Result<Ask, Error> {
@@ -432,12 +483,12 @@ async fn show(args: Args) -> Result<(), Failed> {
             "--round names one round, --all-rounds is all",
         ));
     }
-    let ask = Server::of(&args).await?.show(id(&args)).await?;
+    let server = Server::of(&args).await?;
+    let ask = server.show(id(&args)).await?;
     match args.number("--round")? {
         Some(number) => {
             let round = (ask.round(number))
                 .ok_or_else(|| Failed::said(format!("{} has no round {number}", ask.id)))?;
-            let words = ask.text(round);
             // The whole ask as it was then, with its id and Bead.
             let then = Ask {
                 now: round.clone(),
@@ -447,13 +498,13 @@ async fn show(args: Args) -> Result<(), Failed> {
                     .collect(),
                 ..ask.clone()
             };
-            print(&args, &then, words)
+            server.print(&args, &ask, &then, &[round]).await
         }
         None if args.has("--all-rounds") => {
-            let rounds: Vec<String> = ask.rounds().map(|round| ask.text(round)).collect();
-            print(&args, &ask, rounds.join("\n\n"))
+            let rounds: Vec<&Round> = ask.rounds().collect();
+            server.print(&args, &ask, &ask, &rounds).await
         }
-        None => print(&args, &ask, ask.text(&ask.now)),
+        None => server.print(&args, &ask, &ask, &[&ask.now]).await,
     }
 }
 
@@ -466,10 +517,38 @@ async fn wait(args: Args) -> Result<(), Failed> {
                 .ok_or_else(|| Failed::usage(format!("--timeout is seconds, not {given}")))?,
         ),
     };
-    let (server, id, started) = (Server::of(&args).await?, id(&args), Instant::now());
+    let (server, id) = (Server::of(&args).await?, id(&args));
     // A server that is not there at the start, or an ask that is not, is
     // told at once; one that goes away later is waited for.
     server.show(id).await?;
+    let Some(ask) = watch(&server, id, timeout, false).await? else {
+        return Err(Failed {
+            message: format!("{id}: timed out waiting for an answer"),
+            code: 2,
+        });
+    };
+    if ask.now.answer.is_some() {
+        return server.print(&args, &ask, &ask, &[&ask.now]).await;
+    }
+    Err(Failed::said(match ask.now.status {
+        Status::Dropped => format!(
+            "{id} was dropped by {} without an answer; tidy it up and end it with close or \
+             withdraw",
+            server.user
+        ),
+        status => format!("{id} was {} without an answer", status.word()),
+    }))
+}
+
+/// The ask once it is answered or over, or once its check has ended
+/// (`checked`); `None` when the time runs out first.
+async fn watch(
+    server: &Server,
+    id: &str,
+    timeout: Option<Duration>,
+    checked: bool,
+) -> Result<Option<Ask>, Failed> {
+    let started = Instant::now();
     let mut away: Option<Instant> = None;
     loop {
         let left = timeout.map(|timeout| timeout.saturating_sub(started.elapsed()));
@@ -477,25 +556,19 @@ async fn wait(args: Args) -> Result<(), Failed> {
             desk: server.desk.clone(),
             id: id.to_owned(),
             seconds: left.map(|left| left.min(LONGEST_WAIT).as_secs_f64()),
+            checked,
         };
         match server.call(&request).await {
-            Ok(ask) if ask.now.answer.is_some() => {
-                return print(&args, &ask, ask.text(&ask.now));
+            Ok(ask) => {
+                away = None;
+                let is_over = match checked {
+                    true => ask.now.check.as_ref().is_none_or(|check| !check.running),
+                    false => ask.now.status != Status::Open || ask.now.answer.is_some(),
+                };
+                if is_over {
+                    return Ok(Some(ask));
+                }
             }
-            Ok(ask) => match ask.now.status {
-                Status::Dropped => {
-                    return Err(Failed::said(format!(
-                        "{id} was dropped by {} without an answer; tidy it up and end it with \
-                         close or withdraw",
-                        server.user
-                    )));
-                }
-                Status::Closed | Status::Withdrawn => {
-                    let how = ask.now.status.word();
-                    return Err(Failed::said(format!("{id} was {how} without an answer")));
-                }
-                Status::Open | Status::Answered => away = None,
-            },
             Err(error) => {
                 let is_away = ["no_server", "timeout"].contains(&error.code.as_str())
                     && away.get_or_insert_with(Instant::now).elapsed() < AWAY;
@@ -506,12 +579,96 @@ async fn wait(args: Args) -> Result<(), Failed> {
             }
         }
         if timeout.is_some_and(|timeout| started.elapsed() >= timeout) {
-            return Err(Failed {
-                message: format!("{id}: timed out waiting for an answer"),
-                code: 2,
-            });
+            return Ok(None);
         }
     }
+}
+
+/// The user's Done from here. Says what the check found either way.
+async fn done(args: Args) -> Result<(), Failed> {
+    let (server, id) = (Server::of(&args).await?, id(&args));
+    let round = server.show(id).await?.now.round;
+    let done = AskDone {
+        desk: server.desk.clone(),
+        id: id.to_owned(),
+        round,
+        comment: String::new(),
+        via: Some("the command line".into()),
+    };
+    server.call(&done).await?;
+    let watched = watch(&server, id, None, true).await?;
+    let ask = watched.expect("only a time limit ends it without one");
+    server.print(&args, &ask, &ask, &[&ask.now]).await
+}
+
+async fn search(args: Args) -> Result<(), Failed> {
+    let request = AskSearch {
+        desk: args.value("--project").map(str::to_owned),
+        words: args.named().join(" "),
+        limit: None,
+    };
+    let found = Instance::find(DESK, None)?.call(&request).await?;
+    let mut words: Vec<String> = (found.asks.iter())
+        .map(|found| format!("{}\n  {}", found.ask, found.text))
+        .collect();
+    match found.total - found.asks.len() {
+        0 if found.total == 0 => words.push("No ask holds all these words.".into()),
+        0 => {}
+        more => words.push(format!(
+            "{more} more: search with another word to narrow it"
+        )),
+    }
+    print(&args, &found, words.join("\n"))
+}
+
+async fn export(args: Args) -> Result<(), Failed> {
+    let since = args.value("--since").map(moment).transpose()?;
+    let server = Server::of(&args).await?;
+    let list = AskList {
+        desk: server.desk.clone(),
+        status: args.has("--open").then_some(Status::Open),
+        ..AskList::default()
+    };
+    let mut asks = server.call(&list).await?.asks;
+    let wanted = args.named();
+    let unknown: Vec<&str> = (wanted.iter())
+        .filter(|id| !asks.iter().any(|ask| ask.id == **id))
+        .map(String::as_str)
+        .collect();
+    if !unknown.is_empty() {
+        let which = if args.has("--open") {
+            "Not open"
+        } else {
+            "Unknown"
+        };
+        let unknown = unknown.join(", ");
+        return Err(Failed::said(format!("{which} asks: {unknown}")));
+    }
+    asks.retain(|ask| wanted.is_empty() || wanted.contains(&ask.id));
+    if let Some(since) = since {
+        asks.retain(|ask| (ask.updated_at.parse()).is_ok_and(|at: Timestamp| at >= since));
+    }
+    let mut whole = Vec::new();
+    for ask in &asks {
+        whole.push(server.show(&ask.id).await?);
+    }
+    let words: Vec<String> = (whole.iter())
+        .map(|ask| format!("## {}\n", ask.text(&ask.now)))
+        .collect();
+    print(&args, &whole, words.join("\n"))
+}
+
+/// A moment given as a date, or a date and time: in UTC unless it says.
+fn moment(given: &str) -> Result<Timestamp, Failed> {
+    let in_utc = || {
+        let given: jiff::civil::DateTime = given.parse().ok()?;
+        Some(given.to_zoned(jiff::tz::TimeZone::UTC).ok()?.timestamp())
+    };
+    (given.parse().ok()).or_else(in_utc).ok_or_else(|| {
+        Failed::usage(format!(
+            "--since is a time such as 2026-01-31 or 2026-01-31T09:00Z, not {given}"
+        ))
+    })
 }
 
 async fn list(args: Args) -> Result<(), Failed> {

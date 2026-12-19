@@ -1,135 +1,18 @@
 //! Ahjo Desk through its own program: an agent asks, the user answers, the
 //! agent hears it, with nothing but `desk` and a fresh folder.
 
+mod home;
+
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::path::Path;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use ahjo_core::{Error, TypedCommand};
+use ahjo_core::Error;
 use ahjo_desk_contract::{Ask, AskAnswer, AskMark, AskShow, Verdict};
-use ahjo_node_kit::product::{DESK, Instance};
+use home::{Home, PATIENCE, Ran, Serving, ran};
 use serde_json::json;
-
-/// How long a step may take on a busy machine.
-const PATIENCE: Duration = Duration::from_secs(60);
-
-/// A home of the test's own with one desk server's file in it.
-struct Home {
-    dir: tempfile::TempDir,
-}
-
-/// What a command printed, its error output and its exit code.
-type Ran = (String, String, i32);
-
-impl Home {
-    fn new(file: &str) -> Home {
-        Home::with(&format!(
-            "[server]\ndata = \"data\"\nlisten = \"127.0.0.1:0\"\n{file}"
-        ))
-    }
-
-    fn with(text: &str) -> Home {
-        let home = Home {
-            dir: tempfile::tempdir().unwrap(),
-        };
-        let folder = home.config();
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("main.toml"), text).unwrap();
-        home
-    }
-
-    /// Another machine of the user's, which has only `desk` and the address
-    /// of this one's server.
-    fn device(&self) -> Home {
-        let at = std::fs::read_to_string(self.config().join("data/listen")).unwrap();
-        Home::with(&format!("[server]\nhome = \"{}\"\n", at.trim()))
-    }
-
-    fn config(&self) -> PathBuf {
-        self.dir.path().join(".config/ahjo/desk")
-    }
-
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_desk"));
-        command
-            .args(args)
-            .current_dir(self.dir.path())
-            .env_clear()
-            .env("HOME", self.dir.path())
-            .env("XDG_CONFIG_HOME", self.dir.path().join(".config"))
-            .env("APPDATA", self.dir.path().join(".config"))
-            .env("USER", "robin");
-        // Windows opens no socket without it.
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            command.env("SystemRoot", root);
-        }
-        command
-    }
-
-    fn run(&self, args: &[&str]) -> Ran {
-        ran(self.command(args))
-    }
-
-    /// What a command that must succeed printed.
-    fn desk(&self, args: &[&str]) -> String {
-        let (out, err, code) = self.run(args);
-        assert_eq!((code, err.as_str()), (0, ""), "desk {args:?}: {out}");
-        out
-    }
-
-    /// Asks this home's server as the app does.
-    fn call<C: TypedCommand>(&self, request: &C) -> Result<C::Output, Error> {
-        let file = self.config().join("main.toml");
-        let instance = Instance::find(DESK, file.to_str()).unwrap();
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime.block_on(instance.call(request))
-    }
-
-    fn serve(&self) -> Serving {
-        self.until_it_answers(&["list"])
-    }
-
-    /// The same, for a home of several desks.
-    fn serve_on(&self, desk: &str) -> Serving {
-        self.until_it_answers(&["list", "--project", desk])
-    }
-
-    fn until_it_answers(&self, list: &[&str]) -> Serving {
-        let child = self
-            .command(&["serve"])
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let serving = Serving(child);
-        let started = Instant::now();
-        while self.run(list).2 != 0 {
-            assert!(started.elapsed() < PATIENCE, "the server never answered");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        serving
-    }
-}
-
-fn ran(mut command: Command) -> Ran {
-    let done = command.output().unwrap();
-    (
-        String::from_utf8(done.stdout).unwrap(),
-        String::from_utf8(done.stderr).unwrap(),
-        done.status.code().unwrap(),
-    )
-}
-
-/// A server process, killed outright when dropped.
-struct Serving(Child);
-
-impl Drop for Serving {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 
 const ASK: &[&str] = &[
     "ask",
@@ -146,6 +29,13 @@ const ASK: &[&str] = &[
     "--option",
     "Ash",
 ];
+
+/// What `show` says of an ask, but for where its marked pictures are kept.
+fn words(home: &Home, id: &str) -> String {
+    let shown = home.desk(&["show", id]);
+    let lines = shown.lines().filter(|line| !line.starts_with("Composite "));
+    lines.map(|line| format!("{line}\n")).collect()
+}
 
 #[test]
 fn an_agent_asks_the_user_answers_and_the_agent_reads_it() {
@@ -523,7 +413,7 @@ fn a_bad_ask_is_refused_as_the_desk_before_refused_it() {
         ),
         (
             r#"{"bead": "lamps-1", "title": "T", "kind": "hands", "session": "a"}"#,
-            "This desk does not take a hands ask yet",
+            "The desk desk takes no hands jobs: its settings name no check for them",
         ),
     ];
     for (text, said) in files {
@@ -616,7 +506,7 @@ fn pictures_are_marked_and_the_next_round_answers_the_marks() {
     )
     .unwrap();
     home.desk(&["answer", "Q1", "--pick", "Wide"]);
-    let shown = home.desk(&["show", "Q1"]);
+    let shown = words(&home, "Q1");
     assert!(
         shown.ends_with(
             "Robin (on the command line): picked Wide + 4 marks\n\
@@ -889,7 +779,7 @@ fn a_grilling_round_is_answered_question_by_question() {
     let given = json!({"q1": {"pick": "Linen", "rec": true}, "q2": {"comment": " Knee\nhigh "}, "q3": {"comment": " "}});
     answer(Verdict::Grill, given).unwrap();
     assert_eq!(
-        home.desk(&["show", "Q1"]),
+        words(&home, "Q1"),
         "Q1 round 1 grill lamps-1 answered: Shades\n\
          Q1 Cloth\n  A. Linen: soft\n  B: Silk\n  Recommend: Linen\n  User: took the recommendation, A. Linen\n\
          Q2 Height\n  User: wrote \"Knee high\"\n\
@@ -1055,7 +945,7 @@ fn a_development_desk_runs_beside_the_installed_one() {
     let on_dev = |args: &[&str]| {
         let mut command = home.command(args);
         command.env("AHJO_DESK", Path::new(&file));
-        ran(command)
+        ran(&mut command)
     };
     let started = Instant::now();
     while on_dev(&["list"]).2 != 0 {
@@ -1096,7 +986,7 @@ impl Home {
         let mut command = self.command(args);
         let bin = self.dir.path().join("bin");
         command.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
-        ran(command)
+        ran(&mut command)
     }
 
     fn told(&self, name: &str) -> String {
@@ -1299,7 +1189,7 @@ fn an_agent_reads_its_inbox_replies_and_takes_over() {
     let in_session = |session: &str, args: &[&str]| {
         let mut command = home.command(args);
         command.env("DESK_SESSION", session);
-        ran(command)
+        ran(&mut command)
     };
     let (out, _, code) = in_session("lamps-lead-2", &["reply", "Q1", "Sanded\nboth."]);
     assert_eq!((out, code), (line("Q1", "Which wood?", 1), 0));

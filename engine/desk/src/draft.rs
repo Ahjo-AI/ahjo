@@ -9,6 +9,8 @@ use ahjo_desk_model::{
     Ending, KINDS, Media, Notice, Posted, Question, Reply, Round, Status, Tmux,
 };
 
+use crate::store::Desk;
+
 /// The most characters a long text, and a document, hold.
 pub(crate) const TEXT: usize = 100_000;
 const DOC: usize = 200_000;
@@ -50,8 +52,7 @@ pub(crate) struct Around<'a> {
     pub previous: Option<&'a Ask>,
     /// The other completion notices on its Bead, oldest first.
     pub notices: &'a [Ask],
-    /// What the user calls its desk.
-    pub desk: &'a str,
+    pub desk: &'a Desk,
 }
 
 impl Around<'_> {
@@ -89,12 +90,16 @@ impl Around<'_> {
             let [first @ .., last] = KINDS;
             return Err(bad(format!("Kind must be {} or {last}", first.join(", "))));
         }
-        if kind == "hands" {
-            return Err(Error::new(
-                "not_yet",
-                "This desk does not take a hands ask yet",
-            ));
-        }
+        let given = draft.folder.as_deref();
+        let folder = match kind == "hands" {
+            true => {
+                Some(self.job_folder(given.or(before.and_then(|before| before.folder.as_deref())))?)
+            }
+            false if given.is_some() => {
+                return Err(bad("Only a hands ask has a job folder"));
+            }
+            false => None,
+        };
         let notice = self.notice(&draft, &kind)?;
 
         let mut numbers = Numbers(0);
@@ -117,13 +122,17 @@ impl Around<'_> {
             }),
         };
         let mut posted = Posted {
-            kind: if is_grill { "grill".into() } else { kind },
+            // A hands job may ask questions beside what is to be made.
+            kind: match is_grill && folder.is_none() {
+                true => "grill".into(),
+                false => kind,
+            },
             question: draft.question.unwrap_or_else(|| title.clone()),
             title,
             recommend: draft.recommend.unwrap_or_default(),
             project: (draft.project)
                 .or(before.map(|before| before.project.clone()))
-                .unwrap_or_else(|| self.desk.to_owned()),
+                .unwrap_or_else(|| self.desk.name.clone()),
             asked_by: (draft.asked_by)
                 .or(before.map(|before| before.asked_by.clone()))
                 .unwrap_or_else(|| "agent".into()),
@@ -132,6 +141,7 @@ impl Around<'_> {
             media,
             options,
             doc,
+            folder,
             questions,
             compare: compare(draft.compare.as_deref())?,
             replies: Vec::new(),
@@ -150,6 +160,29 @@ impl Around<'_> {
             }
         };
         Ok((bead, posted))
+    }
+
+    /// A hands job's folder, links resolved: in the desk's work folder, with
+    /// what the job starts from in `in/` and what is made in `out/`.
+    fn job_folder(&self, given: Option<&str>) -> Result<String, Error> {
+        let Some(jobs) = &self.desk.jobs else {
+            return Err(bad(format!(
+                "The desk {} takes no hands jobs: its settings name no check for them",
+                self.desk.key
+            )));
+        };
+        let given = path(Some(given.unwrap_or_default()), "Job folder")?;
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        let folder = real(Path::new(&given));
+        if !folder.starts_with(real(&jobs.work)) {
+            let work = jobs.work.display();
+            return Err(bad(format!("The job folder must be under {work}")));
+        }
+        if !["in", "out"].iter().all(|side| folder.join(side).is_dir()) {
+            let folder = folder.display();
+            return Err(bad(format!("{folder} needs in/ and out/ folders")));
+        }
+        Ok(folder.to_string_lossy().into_owned())
     }
 
     /// How a Bead's work ended. A notice sits among the asks but asks
@@ -208,6 +241,7 @@ impl Around<'_> {
             ("questions", !draft.questions.is_empty()),
             ("recommend", has(&draft.recommend)),
             ("doc", draft.doc.is_some()),
+            ("folder", draft.folder.is_some()),
             ("compare", has(&draft.compare)),
         ]
         .into_iter()

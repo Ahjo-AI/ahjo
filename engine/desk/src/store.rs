@@ -2,7 +2,7 @@
 //! server alone. A write is on the disk before it is answered.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ahjo_core::Error;
@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use ahjo_desk_model::{
-    Answer, Ask, Comment, Draft, Dropped, Mark, Posted, Round, Status, Tmux, Verdict,
+    Answer, Ask, AskFound, Comment, Draft, Dropped, JobCheck, Links, Mark, Posted, Round, Status,
+    Tmux, Verdict,
 };
 
 use crate::draft::{Around, TEXT, bad, check_session, text};
@@ -34,6 +35,43 @@ pub struct Desk {
     pub prefix: String,
     /// The number of its first ask.
     pub first: i64,
+    /// Where its hands jobs are; a desk without takes none.
+    pub jobs: Option<Jobs>,
+}
+
+/// The hands jobs of one desk.
+#[derive(Clone, Debug, Default)]
+pub struct Jobs {
+    /// The folder every job's is in.
+    pub work: PathBuf,
+    /// What a folder's path is added to, to open it.
+    pub files: Option<String>,
+    /// The page the user works from.
+    pub guide: Option<String>,
+}
+
+impl Jobs {
+    fn links(&self, folder: &str) -> Links {
+        let side = |side| {
+            let path = in_url(&format!("{folder}/{side}"));
+            (self.files.as_ref()).map(|files| format!("{files}{path}"))
+        };
+        Links {
+            from: side("in"),
+            to: side("out"),
+            guide: self.guide.clone(),
+        }
+    }
+}
+
+/// `path` as part of an address.
+fn in_url(path: &str) -> String {
+    let one = |byte: u8| match byte {
+        b'/' | b'-' | b'_' | b'.' | b'~' => char::from(byte).to_string(),
+        _ if byte.is_ascii_alphanumeric() => char::from(byte).to_string(),
+        _ => format!("%{byte:02X}"),
+    };
+    path.bytes().map(one).collect()
 }
 
 /// How an ask ends without an answer, or after one.
@@ -103,6 +141,7 @@ impl Store {
             let id = enrolled(&tx, &desk)?;
             known.insert(desk.key.clone(), (id, desk));
         }
+        end_checks(&tx)?;
         tx.commit().map_err(failed)?;
         Ok(Store {
             db: Mutex::new(db),
@@ -212,6 +251,57 @@ impl Store {
         })
     }
 
+    /// Records that the check of a hands job's current round has started: the
+    /// user says it is done, with this `comment`.
+    pub fn start_check(
+        &self,
+        desk: &str,
+        id: &str,
+        seen: Seen,
+        comment: &str,
+    ) -> Result<Ask, Error> {
+        self.add(desk, id, seen, "checking", |ask| {
+            if ask.now.posted.folder.is_none() {
+                return Err(bad("Only a hands job has a check"));
+            }
+            if ask.now.status != Status::Open {
+                return Err(bad(format!("{id} is {}", ask.now.status.word())));
+            }
+            if ask.now.check.as_ref().is_some_and(|check| check.running) {
+                return Err(bad("The check is already running"));
+            }
+            text(comment, "Answer comment", TEXT)?;
+            Ok("{}".into())
+        })
+    }
+
+    /// Records what the check of round `round` found. A job that passes is
+    /// answered with it, if nothing else has ended it meanwhile; one that
+    /// does not stays open.
+    pub fn finish_check(
+        &self,
+        desk: &str,
+        id: &str,
+        round: i64,
+        found: JobCheck,
+        done: DraftAnswer,
+    ) -> Result<Ask, Error> {
+        let (desk_id, desk) = self.desk(desk)?;
+        self.write(|tx| {
+            let (key, ask) = read(tx, *desk_id, desk, id)?;
+            // A round posted meanwhile is another job.
+            if ask.now.round != round {
+                return Ok(ask);
+            }
+            record(tx, *desk_id, key, round, "checked", &json(&found)?)?;
+            if found.ok && ask.now.status == Status::Open {
+                let answer = done.of_a_job();
+                record(tx, *desk_id, key, round, "answered", &json(&answer)?)?;
+            }
+            Ok(read(tx, *desk_id, desk, id)?.1)
+        })
+    }
+
     /// Ties asks to another session, where their answers are then told: all
     /// of them, or none when one cannot be.
     pub fn take(
@@ -271,7 +361,7 @@ impl Store {
             .optional()
             .map_err(failed)?
             .unwrap_or(0);
-        let mut asks = listed(&db, *desk_id, desk)?;
+        let mut asks = listed(&db, *desk_id, desk, Rounds::Current)?;
         let upto = asks.iter().map(|ask| ask.revision).max().unwrap_or(0);
         asks.retain(|ask| ask.revision > seen);
         asks.sort_by_key(|ask| ask.revision);
@@ -303,7 +393,22 @@ impl Store {
     /// is left empty.
     pub fn list(&self, desk: &str) -> Result<Vec<Ask>, Error> {
         let (desk_id, desk) = self.desk(desk)?;
-        listed(&self.db(), *desk_id, desk)
+        listed(&self.db(), *desk_id, desk, Rounds::Current)
+    }
+
+    /// The asks of a desk that hold every word of `query` in any round, with
+    /// where.
+    pub fn search(&self, desk: &str, query: &str) -> Result<Vec<AskFound>, Error> {
+        let (desk_id, desk) = self.desk(desk)?;
+        let asks = listed(&self.db(), *desk_id, desk, Rounds::All)?;
+        let found = asks.iter().filter_map(|ask| {
+            let text = ask.found(query)?;
+            Some(AskFound {
+                ask: ask.line(),
+                text,
+            })
+        });
+        Ok(found.collect())
     }
 
     fn desk(&self, key: &str) -> Result<&(i64, Desk), Error> {
@@ -363,7 +468,7 @@ fn drafted(
     };
     let mut notices = Vec::new();
     if is_notice {
-        notices = listed(db, desk_id, desk)?;
+        notices = listed(db, desk_id, desk, Rounds::Current)?;
         notices.retain(|ask| {
             ask.now.posted.is_notice()
                 && Some(&ask.bead) == bead
@@ -373,7 +478,7 @@ fn drafted(
     let around = Around {
         previous: before,
         notices: &notices,
-        desk: &desk.name,
+        desk,
     };
     let (bead, posted) = around.checked(draft)?;
     Ok(Drafted {
@@ -431,6 +536,29 @@ fn enrolled(tx: &Transaction, desk: &Desk) -> Result<i64, Error> {
     }
 }
 
+/// Ends the checks that ran when the server last stopped, and with it.
+fn end_checks(tx: &Transaction) -> Result<(), Error> {
+    let mut found = tx
+        .prepare(
+            "SELECT desk, ask, round FROM record AS started WHERE kind = 'checking' AND NOT EXISTS \
+             (SELECT 1 FROM record WHERE ask = started.ask AND change > started.change \
+              AND kind IN ('checked', 'posted'))",
+        )
+        .map_err(failed)?;
+    let running: Vec<(i64, i64, i64)> = found
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .and_then(Iterator::collect)
+        .map_err(failed)?;
+    let ended = json(&JobCheck {
+        summary: "The check did not finish: the desk stopped while it ran. Say Done again.".into(),
+        ..JobCheck::default()
+    })?;
+    for (desk, ask, round) in running {
+        record(tx, desk, ask, round, "checked", &ended)?;
+    }
+    Ok(())
+}
+
 /// Adds one record, under the desk's next change number.
 fn record(
     tx: &Transaction,
@@ -450,19 +578,27 @@ fn record(
     Ok(())
 }
 
-/// Every ask of a desk by number, each at its current round.
-fn listed(db: &Connection, desk_id: i64, desk: &Desk) -> Result<Vec<Ask>, Error> {
+enum Rounds {
+    /// Each ask at its current round, its `history` left empty.
+    Current,
+    All,
+}
+
+/// Every ask of a desk by number.
+fn listed(db: &Connection, desk_id: i64, desk: &Desk, rounds: Rounds) -> Result<Vec<Ask>, Error> {
     let mut found = db
         .prepare_cached(
             "SELECT ask.number, ask.bead, record.change, record.round, record.kind, \
                     record.at, record.content \
              FROM ask JOIN record ON record.ask = ask.id \
-             WHERE ask.desk = ?1 AND record.round = \
-                 (SELECT max(round) FROM record AS newest WHERE newest.ask = ask.id) \
+             WHERE ask.desk = ?1 AND (?2 OR record.round = \
+                 (SELECT max(round) FROM record AS newest WHERE newest.ask = ask.id)) \
              ORDER BY ask.number, record.change",
         )
         .map_err(failed)?;
-    let mut rows = found.query([desk_id]).map_err(failed)?;
+    let mut rows = found
+        .query(params![desk_id, matches!(rounds, Rounds::All)])
+        .map_err(failed)?;
     let mut asks: Vec<Ask> = Vec::new();
     let mut reading: Option<(i64, Reading)> = None;
     while let Some(row) = rows.next().map_err(failed)? {
@@ -551,11 +687,13 @@ struct Reading {
     bead: String,
     rounds: Vec<Round>,
     revision: i64,
+    jobs: Option<Jobs>,
 }
 
 impl Reading {
     fn of(desk: &Desk, number: i64, bead: String) -> Reading {
         Reading {
+            jobs: desk.jobs.clone(),
             id: format!("{}{number}", desk.prefix),
             bead,
             rounds: Vec::new(),
@@ -568,6 +706,10 @@ impl Reading {
         let at = record.at.clone();
         if record.kind == "posted" {
             let posted: Posted = self.content(&record)?;
+            // What its check would have said is no longer waited for.
+            if let Some(before) = self.rounds.last_mut() {
+                before.check = before.check.take().filter(|check| !check.running);
+            }
             self.rounds.push(Round {
                 round: record.round,
                 status: Status::Open,
@@ -576,6 +718,7 @@ impl Reading {
                 marks: Vec::new(),
                 comments: Vec::new(),
                 dropped: None,
+                check: None,
                 created_at: at.clone(),
                 updated_at: at,
             });
@@ -596,6 +739,21 @@ impl Reading {
                 let Taken { session, tmux } = self.content(&record)?;
                 let posted = &mut self.round(&record)?.posted;
                 (posted.session, posted.tmux) = (Some(session), tmux);
+                None
+            }
+            "checking" => {
+                let check = JobCheck {
+                    running: true,
+                    at: at.clone(),
+                    ..JobCheck::default()
+                };
+                self.round(&record)?.check = Some(check);
+                None
+            }
+            "checked" => {
+                let found: JobCheck = self.content(&record)?;
+                let at = at.clone();
+                self.round(&record)?.check = Some(JobCheck { at, ..found });
                 None
             }
             "answered" => {
@@ -649,7 +807,12 @@ impl Reading {
         let Some(now) = self.rounds.pop() else {
             return Err(failed(format!("{} has no round", self.id)));
         };
+        let links = match (&self.jobs, &now.posted.folder) {
+            (Some(jobs), Some(folder)) => Some(jobs.links(folder)),
+            _ => None,
+        };
         Ok(Ask {
+            links,
             id: self.id,
             bead: self.bead,
             now,

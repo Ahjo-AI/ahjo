@@ -18,6 +18,22 @@ pub struct Ask {
     pub history: Vec<Round>,
     /// The desk's change number when anything last happened to the ask.
     pub revision: i64,
+    /// Where the user works on a hands job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<Links>,
+}
+
+/// A hands job's folders and its guide, as the user opens them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Links {
+    /// What the job starts from.
+    #[serde(default, rename = "in", skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Where what was made goes.
+    #[serde(default, rename = "out", skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -34,15 +50,39 @@ pub struct Round {
     pub comments: Vec<Comment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dropped: Option<Dropped>,
+    /// Of a hands job the user said is done: the newest check of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<JobCheck>,
     /// When it was posted, and when anything last happened to it (RFC 3339).
     pub created_at: String,
     pub updated_at: String,
 }
 
+/// What the project's own check says of a hands job.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct JobCheck {
+    /// It has not ended, and the rest is empty.
+    pub running: bool,
+    pub ok: bool,
+    pub summary: String,
+    pub lines: Vec<CheckLine>,
+    /// When it started, then when it ended.
+    pub at: String,
+}
+
+/// One thing it looked at.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct CheckLine {
+    pub ok: bool,
+    pub text: String,
+}
+
 /// What a round shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Posted {
-    /// look, decide, do, grill or completion.
+    /// look, decide, do, grill, hands or completion.
     pub kind: String,
     pub title: String,
     pub question: String,
@@ -60,6 +100,9 @@ pub struct Posted {
     /// A document to read and mark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc: Option<Doc>,
+    /// A hands job's: `in/` and `out/` are in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// A grilling round's, each answered on its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<Question>,
