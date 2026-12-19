@@ -424,11 +424,12 @@ async fn a_claim_before_the_first_capture_seeds_its_size_and_leaves_the_session_
     };
     server.new_session("alpha", 100, 30);
     // A prompt that the program draws again for a new size, two lines
-    // lower, once told to: after tmux has told of the layout.
+    // lower, once told to: after tmux has told of the layout. Its handler is
+    // set before the prompt shows, so the claim's resize finds it.
     let script = server.dir().join("prompt.sh");
     write_script(
         &script,
-        "#!/bin/sh\nstty -echo\nprintf '\\033[3;1Hprompt$ ready'\ntrap 'read go; printf \"\\033[5;1Hprompt\\$ ready\"' WINCH\nwhile :; do sleep 0.1; done\n",
+        "#!/bin/sh\nstty -echo\ntrap 'read go; printf \"\\033[5;1Hprompt\\$ ready\"' WINCH\nprintf '\\033[3;1Hprompt$ ready'\nwhile :; do sleep 0.1; done\n",
     );
     server.run(&[
         "respawn-pane",

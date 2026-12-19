@@ -818,6 +818,16 @@ async fn seeded_pane(engine: &Engine) -> u32 {
     .await
 }
 
+/// Waits until the engine holds `text` in `pane`. A program that sets its
+/// WINCH handler and then writes `text` hears a resize made after this; one
+/// made sooner can reach it before the handler and be lost (ahjo-vswq).
+async fn read_text(engine: &Engine, pane: u32, text: &str) {
+    eventually(&format!("the engine read {text:?}"), || {
+        engine.text(pane)?.contains(text).then_some(())
+    })
+    .await;
+}
+
 /// A claim sizes the window to the app's grid without detaching anyone or
 /// touching another client's flags; typing in another client hands the
 /// window to it (tmux's `window-size latest`), a claim at the same grid
@@ -1511,6 +1521,11 @@ async fn a_repaint_for_a_new_size_is_not_activity() {
             .parse()
             .unwrap()
     };
+    // Its handler is set by the time it has painted.
+    eventually("the program painted", || {
+        capture(&server, "alpha").contains("ready").then_some(())
+    })
+    .await;
     let before = wrote_at();
     while std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1581,7 +1596,7 @@ async fn late_after_a_resize(
     write_script(
         &script,
         format!(
-            "#!/bin/sh\nprintf '\\033[H\\033[2Jprompt$ ready'\ntrap 'sleep 1.6; {trap}' WINCH\nwhile :; do sleep 0.1; done\n"
+            "#!/bin/sh\ntrap 'sleep 1.6; {trap}' WINCH\nprintf '\\033[H\\033[2Jprompt$ ready'\nwhile :; do sleep 0.1; done\n"
         ),
     );
     server.run(&[
@@ -1593,6 +1608,7 @@ async fn late_after_a_resize(
     ]);
     let engine = Engine::start(server.socket());
     let pane = seeded_pane(&engine).await;
+    read_text(&engine, pane, "prompt$ ready").await;
     eventually("idle", || {
         (!engine.sessions()[0].activity.active).then_some(())
     })
@@ -1602,10 +1618,18 @@ async fn late_after_a_resize(
         .last_output
         .expect("it wrote once");
     engine.claim(pane, 1, 100, 50).await.unwrap();
-    eventually("the engine read the late write", || {
-        drawn(&engine.text(pane)?).then_some(())
+    let read = tokio::time::timeout(ahjo_testkit::timeout(Duration::from_secs(10)), async {
+        while !engine.text(pane).is_some_and(|text| drawn(&text)) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     })
     .await;
+    assert!(
+        read.is_ok(),
+        "the engine did not read the late write; it holds {:?} and tmux {:?}",
+        engine.text(pane),
+        capture(server, "alpha")
+    );
     (engine, idle)
 }
 
@@ -1715,6 +1739,7 @@ async fn a_folder_changed_during_a_redraw_shows() {
     ]);
     let engine = Engine::start(server.socket());
     let pane = seeded_pane(&engine).await;
+    read_text(&engine, pane, "here").await;
     let here = server.dir().display().to_string();
     eventually("the first folder", || {
         (facts_of(&engine)?.path == here).then_some(())
