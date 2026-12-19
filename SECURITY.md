@@ -159,6 +159,18 @@ tests are in `kit/node-kit/tests/areas.rs`.
 - **The repository is public.** `deploy/` holds unit files, profiles and
   examples without secrets. The secrets, the real hostnames and the user's
   own tunnel config stay outside the repository.
+- **A leaked release key is retired, never handed over.** `ahjo upgrade
+  --release` trusts only the Minisign key compiled into the build that runs
+  it. A key changes through a release signed with the old key whose build
+  carries the new one; nothing else hands trust on. A key that leaked, or
+  may have, or was lost, cannot use that path, because whoever holds it
+  could sign a successor too. Then: the key is removed from the release
+  environment and never signs again; a release carrying a new key is
+  published, signed with the new key; and the README and that release's
+  notes tell every user to install again with the install command, which
+  trusts HTTPS and GitHub instead of the old key. Until a machine does,
+  it refuses every release signed with the new key and still accepts one
+  signed with the leaked key (`bin/ahjo/src/install/release.rs`).
 - **Apps come from the user's own node.** A machine installs and updates the
   Windows apps from a node on the tailnet, and each file is checked against
   that node's manifest before it is put in place. Nothing is published.

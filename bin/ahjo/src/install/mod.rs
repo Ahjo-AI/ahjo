@@ -11,6 +11,7 @@
 //! `KillMode=process` lets a restart signal only the node.
 
 mod apps;
+mod release;
 mod unit;
 
 use std::path::{Path, PathBuf};
@@ -28,7 +29,7 @@ pub use unit::Unit;
 pub const INSTALL_USAGE: &str = "usage: ahjo install [--from file] [--app file] [--root dir] \
 [--unit name] [--unit-dir dir] [--listen addr:port] [--config file] [--timeout seconds] [--json]";
 pub const UPGRADE_USAGE: &str = "usage: ahjo upgrade [--from file] [--app file] \
-[--windows-apps dir] [--unit name] [--unit-dir dir] [--timeout seconds] [--json]";
+[--release latest|version] [--windows-apps dir] [--unit name] [--unit-dir dir] [--timeout seconds] [--json]";
 
 pub const UNINSTALL_USAGE: &str = "usage: ahjo uninstall [--unit name] [--unit-dir dir] [--json]";
 
@@ -52,12 +53,17 @@ upgrade replaces a running node. The unit starts with this command's PATH
   --json      the answer as JSON";
 
 pub const UPGRADE_HELP: &str = "usage: ahjo upgrade [--from file] [--app file] \
-[--windows-apps dir] [--unit name] [--unit-dir dir] [--timeout seconds] [--json]
+[--release latest|version] [--windows-apps dir] [--unit name] [--unit-dir dir] [--timeout seconds] [--json]
 Replace the installed build with this one and restart the node; run it from
 the new build. Terminal sessions live on. A new build that does not answer in
 time is taken out again and the previous one started, and the upgrade fails
 with upgrade_failed. Where the node listens and what it reads stay as the
 unit says: ahjo install changes those.
+
+With --release the new build is a published release instead, ahjo and
+ahjo-swarm both. Upgrading refuses a file whose signature does not match the
+key this build carries, and changes nothing then. latest never goes back to
+the installed version or an older one; name a version to do that.
 
 The node hands its Windows apps to other machines (irm <node>/install.ps1 |
 iex), and they update from it: --windows-apps gives the builds of the same
@@ -66,6 +72,8 @@ build, it puts them beside that build and restarts nothing.
 
   --from      file: the ahjo to put in (default: the one running this)
   --app       file: an ahjo-swarm to put beside it
+  --release   latest, or a version such as 0.2.0: the release to put in
+              (downloaded with curl from Ahjo's GitHub releases)
   --windows-apps
               dir: holding ahjo-swarm.exe, ahjo-brain.exe, ahjo-desk.exe and
               ahjo.exe built from this build's commit
@@ -87,6 +95,7 @@ in place. Terminal sessions live on in tmux, and the node's config and state
 struct Flags {
     from: Option<PathBuf>,
     app: Option<PathBuf>,
+    release: Option<release::Wanted>,
     windows_apps: Option<PathBuf>,
     root: Option<PathBuf>,
     unit: String,
@@ -137,6 +146,7 @@ fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
     let mut flags = Flags {
         from: None,
         app: None,
+        release: None,
         windows_apps: None,
         root: None,
         unit: "ahjo".into(),
@@ -154,6 +164,9 @@ fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
         }
         if flag == "--windows-apps" && verb != "upgrade" {
             return Err(bad(format!("{flag}: ahjo upgrade puts the apps in place")));
+        }
+        if flag == "--release" && verb != "upgrade" {
+            return Err(bad(format!("{flag}: ahjo upgrade puts a release in")));
         }
         let only_install = matches!(flag.as_str(), "--root" | "--listen" | "--config");
         if only_install && verb != "install" {
@@ -174,6 +187,7 @@ fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
             "--from" => flags.from = Some(value.into()),
             "--app" => flags.app = Some(value.into()),
             "--windows-apps" => flags.windows_apps = Some(value.into()),
+            "--release" => flags.release = Some(release::Wanted::parse(value).map_err(bad)?),
             "--root" => flags.root = Some(value.into()),
             "--unit" => flags.unit = value.clone(),
             "--unit-dir" => flags.unit_dir = Some(value.into()),
@@ -187,6 +201,18 @@ fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
             }
             _ => return Err(bad(format!("unknown flag {flag}"))),
         }
+    }
+    if flags.release.is_some() && (flags.from.is_some() || flags.app.is_some()) {
+        return Err(bad(
+            "--release brings its own ahjo and ahjo-swarm: give it without --from and --app".into(),
+        ));
+    }
+    if flags.release.is_some() && flags.windows_apps.is_some() {
+        return Err(bad(
+            "--release and --windows-apps go one at a time: upgrade to the release, then run \
+             its ahjo upgrade --windows-apps"
+                .into(),
+        ));
     }
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@');
     if flags.unit.is_empty() || !flags.unit.chars().all(plain) {
@@ -594,7 +620,36 @@ async fn upgrade(flags: &Flags) -> Result<Value, Error> {
     })?;
     let unit = Unit::parse(&text, &unit_file)?;
     let binary = unit.binary.clone();
-    let from = source(flags)?;
+    // A release is fetched and checked whole before anything is touched,
+    // and its files stay until the upgrade is over.
+    let release = match &flags.release {
+        None => None,
+        Some(wanted) => {
+            let installed = version_of(&binary).ok();
+            let beside = binary.parent().unwrap_or(Path::new("."));
+            match release::fetch(wanted, installed.as_deref(), beside)? {
+                release::Fetched::Ready(release) => Some(release),
+                release::Fetched::Current { release } => {
+                    return Ok(json!({
+                        "summary": format!(
+                            "{service} runs {}, of the latest release {release}; nothing changed. \
+                             Name the version to put it in again.",
+                            installed.as_deref().unwrap_or(&release)
+                        ),
+                        "changed": false,
+                        "version": installed,
+                        "release": release,
+                        "unit": service,
+                        "listen": unit.listen,
+                    }));
+                }
+            }
+        }
+    };
+    let (from, app) = match &release {
+        Some(release) => (release.ahjo.clone(), release.app.clone()),
+        None => (source(flags)?, flags.app.clone()),
+    };
     let apps_dir = ahjo_node_kit::serve::apps::beside(&binary)
         .ok_or_else(|| Error::new("io", format!("{} has no root folder", binary.display())))?;
     if std::fs::canonicalize(&binary).is_ok_and(|installed| installed == from) {
@@ -632,7 +687,7 @@ async fn upgrade(flags: &Flags) -> Result<Value, Error> {
         None => None,
     };
     let mut copies = vec![(from.clone(), binary.clone())];
-    if let Some(app) = &flags.app {
+    if let Some(app) = &app {
         copies.push((app.clone(), app_path(&binary)));
     }
     let mut kept = Vec::new();
@@ -662,6 +717,15 @@ async fn upgrade(flags: &Flags) -> Result<Value, Error> {
             "Upgraded {service} from {from_version} to {version}; it serves on {}.",
             unit.listen
         );
+        if let Some(release) = &release {
+            summary.insert_str(
+                0,
+                &format!(
+                    "Release {} matched its signature and checksums.\n",
+                    release.version
+                ),
+            );
+        }
         if let Some(put) = &windows_apps {
             apps::prune(&apps_dir, &version)?;
             served(&unit.listen, &version)
@@ -676,6 +740,7 @@ async fn upgrade(flags: &Flags) -> Result<Value, Error> {
             "summary": summary,
             "version": version,
             "previous": old_version,
+            "release": release.as_ref().map(|release| &release.version),
             "unit": service,
             "listen": unit.listen,
             "binary": binary,
@@ -692,6 +757,11 @@ async fn upgrade(flags: &Flags) -> Result<Value, Error> {
     let mut put_back = systemctl(&["stop", &service]).map(drop);
     for to in &kept {
         put_back = put_back.and_then(|()| place(&previous(to), to));
+    }
+    // What was not there before, such as a first ahjo-swarm, goes again.
+    for (_, to) in copies.iter().filter(|(_, to)| !kept.contains(to)) {
+        put_back =
+            put_back.and_then(|()| std::fs::remove_file(to).map_err(|e| io("removing", to, e)));
     }
     // The files are put back as well as they can be, but a file that will
     // not go back never keeps the previous build from starting: it is said.

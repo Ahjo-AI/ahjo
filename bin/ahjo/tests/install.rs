@@ -39,10 +39,13 @@ struct Machine {
 impl Machine {
     fn new(tmux: &Server) -> Machine {
         let dir = fresh_dir("ahjo-install");
-        for sub in ["fakebin", "systemd", "units", "home", "xdg", "builds"] {
+        for sub in [
+            "fakebin", "systemd", "units", "home", "xdg", "builds", "releases",
+        ] {
             std::fs::create_dir(dir.join(sub)).unwrap();
         }
         write_script(&dir.join("fakebin/systemctl"), FAKE_SYSTEMCTL);
+        write_script(&dir.join("fakebin/curl"), FAKE_CURL);
         std::fs::write(
             dir.join("config.toml"),
             format!(
@@ -101,7 +104,8 @@ impl Machine {
             .env("HOME", self.dir.join("home"))
             .env("XDG_CONFIG_HOME", self.dir.join("xdg"))
             .env("FAKE_SYSTEMD", self.dir.join("systemd"))
-            .env("FAKE_SYSTEMD_UNITS", self.dir.join("units"));
+            .env("FAKE_SYSTEMD_UNITS", self.dir.join("units"))
+            .env("FAKE_RELEASES", self.dir.join("releases"));
         command.output().unwrap()
     }
 
@@ -844,4 +848,391 @@ async fn a_node_that_answered_and_then_went_quiet_is_named_in_the_failure() {
         ),
         "{message}"
     );
+}
+
+// Upgrading from a signed release (ahjo-ssz1.2.4). Releases are laid out
+// as GitHub serves them under `releases/`, in ahjo-ssz1.2.1's format, and
+// signed with keys each test makes. A build "carrying" a key is this ahjo
+// with that key in place of the one compiled in, as a build of that key
+// would be.
+
+/// `curl --output <file> <url>` for one scratch folder: a URL's part after
+/// `/releases/` is a path under `$FAKE_RELEASES`, missing as GitHub's 404
+/// is. Each URL asked for goes to `asked`.
+const FAKE_CURL: &str = r#"#!/bin/sh
+out= take= url=
+for arg; do
+  if [ -n "$take" ]; then out=$arg; take=; continue; fi
+  [ "$arg" = --output ] && take=1
+  url=$arg
+done
+echo "$url" >> "$FAKE_RELEASES/asked"
+file="$FAKE_RELEASES/${url#*/releases/}"
+[ -f "$file" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
+cat "$file" > "$out"
+"#;
+
+/// The compiled-in key's line: a key once the real one is set, a
+/// placeholder of a key's length until then.
+fn compiled_key() -> &'static str {
+    let file = include_str!("../src/install/release-key.pub");
+    file.lines().nth(1).unwrap()
+}
+
+fn key() -> minisign::KeyPair {
+    minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).unwrap()
+}
+
+/// The installed build's version, without its commit: `0.0.1`.
+fn base_version() -> &'static str {
+    ahjo_node_kit::VERSION.split('+').next().unwrap()
+}
+
+/// A version `n` patch releases after this build's.
+fn later(n: u64) -> String {
+    let mut parts: Vec<u64> = base_version()
+        .split('.')
+        .map(|p| p.parse().unwrap())
+        .collect();
+    *parts.last_mut().unwrap() += n;
+    parts
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+const OLDER: &str = "0.0.0";
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+impl Machine {
+    /// A build of ahjo at `builds/<name>/ahjo` that carries `key`.
+    fn carrying(&self, name: &str, key: &minisign::PublicKey) -> PathBuf {
+        let key = key.to_base64();
+        let slot = compiled_key();
+        assert_eq!(slot.len(), key.len(), "release-key.pub holds a key line");
+        let mut bytes = std::fs::read(AHJO).unwrap();
+        let found: Vec<usize> = memchr::memmem::find_iter(&bytes, slot.as_bytes()).collect();
+        assert!(!found.is_empty(), "the compiled-in key is not in {AHJO}");
+        for at in found {
+            bytes[at..at + slot.len()].copy_from_slice(key.as_bytes());
+        }
+        let dir = self.dir.join("builds").join(name);
+        std::fs::create_dir(&dir).unwrap();
+        // Written as plain bytes, then copied into place by a child, so no
+        // fork of this process holds the executable open for writing.
+        let bytes_file = dir.join("ahjo.bytes");
+        std::fs::write(&bytes_file, &bytes).unwrap();
+        let path = dir.join("ahjo");
+        assert!(
+            Command::new("cp")
+                .arg(&bytes_file)
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// Publishes release `version` holding `ahjo` and an `ahjo-swarm` of
+    /// `app`, signed by `signer`. Answers its folder.
+    fn publish(
+        &self,
+        version: &str,
+        signer: &minisign::KeyPair,
+        ahjo: &Path,
+        app: &[u8],
+    ) -> PathBuf {
+        let dir = self.dir.join(format!("releases/download/v{version}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let top = format!("ahjo-{version}-{}-linux", std::env::consts::ARCH);
+        let archive = format!("{top}.tar.gz");
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            // Stored, not squeezed: a debug build is large and the test
+            // is about the checks, not the size.
+            flate2::Compression::none(),
+        ));
+        tar.append_path_with_name(ahjo, format!("{top}/ahjo"))
+            .unwrap();
+        let mut header = tar::Header::new_gnu();
+        header.set_size(app.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        tar.append_data(&mut header, format!("{top}/ahjo-swarm"), app)
+            .unwrap();
+        let bytes = tar.into_inner().unwrap().finish().unwrap();
+        std::fs::write(dir.join(&archive), &bytes).unwrap();
+        std::fs::write(dir.join("install.sh"), "#!/bin/sh\n").unwrap();
+        let sums = format!(
+            "{}  {archive}\n{}  install.sh\n",
+            sha256_hex(&bytes),
+            sha256_hex(b"#!/bin/sh\n")
+        );
+        std::fs::write(dir.join("SHA256SUMS"), &sums).unwrap();
+        self.sign(&dir, signer, sums.as_bytes());
+        dir
+    }
+
+    /// Writes `dir`'s SHA256SUMS.minisig: `signer`'s signature over `what`.
+    fn sign(&self, dir: &Path, signer: &minisign::KeyPair, what: &[u8]) {
+        let signature = minisign::sign(
+            None,
+            &signer.sk,
+            std::io::Cursor::new(what),
+            Some("timestamp:0\tfile:SHA256SUMS\thashed"),
+            None,
+        )
+        .unwrap();
+        std::fs::write(dir.join("SHA256SUMS.minisig"), signature.into_string()).unwrap();
+    }
+
+    /// A small ahjo for a release that is refused before its build would
+    /// run: publishing and checking it costs less than a real build.
+    fn never_run(&self) -> PathBuf {
+        let path = self.dir.join("builds/never-run");
+        if !path.exists() {
+            write_script(&path, "#!/bin/sh\nexit 9\n");
+        }
+        path
+    }
+
+    /// Makes `version` the release GitHub answers as the latest.
+    fn make_latest(&self, version: &str) {
+        let latest = self.dir.join("releases/latest");
+        std::fs::create_dir_all(&latest).unwrap();
+        let link = latest.join("download");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(format!("../download/v{version}"), &link).unwrap();
+    }
+
+    fn upgrade_to(&self, release: &str) -> Output {
+        self.ahjo(&self.installed(), "upgrade", &["--release", release])
+    }
+
+    /// What `out` printed on stderr as JSON, after asserting it failed
+    /// with `code`.
+    fn refused(&self, out: &Output, code: &str) -> String {
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(error["error"]["code"], code, "{error}");
+        error["error"]["message"].as_str().unwrap().to_owned()
+    }
+
+    /// What is installed, and the node running it: a refused release
+    /// leaves all of it as it was.
+    fn state(&self) -> (Vec<u8>, Option<u32>, Vec<String>, Vec<String>) {
+        let mut files: Vec<String> = std::fs::read_dir(self.installed().parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        (
+            std::fs::read(self.installed()).unwrap(),
+            self.node_pid(),
+            self.calls(),
+            files,
+        )
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signed_release_replaces_ahjo_and_ahjo_swarm_and_latest_never_goes_back() {
+    let Some(tmux) = Server::start_in("ahjo-release") else {
+        return;
+    };
+    tmux.new_session("alpha", 100, 30);
+    let machine = Machine::new(&tmux);
+    let signer = key();
+    let client = machine.carrying("client", &signer.pk);
+    machine.succeeded(&machine.install(&client));
+    send(&machine, "alpha", "echo before-$((6*7))").await;
+    shows(&machine, "alpha", "before-42").await;
+    let old_node = machine.node_pid().unwrap();
+
+    let next = later(1);
+    let shipped = machine.carrying("shipped", &signer.pk);
+    machine.publish(&next, &signer, &shipped, b"the app");
+    machine.make_latest(&next);
+    let upgraded = machine.succeeded(&machine.upgrade_to("latest"));
+    assert_eq!(upgraded["release"], next.as_str());
+    assert_eq!(upgraded["version"], ahjo_node_kit::VERSION);
+    let summary = upgraded["summary"].as_str().unwrap();
+    assert!(summary.contains("matched its signature"), "{summary}");
+
+    assert!(std::fs::read(machine.installed()).unwrap() == std::fs::read(&shipped).unwrap());
+    let app = machine.installed().with_file_name("ahjo-swarm");
+    assert_eq!(std::fs::read(&app).unwrap(), b"the app");
+    assert_ne!(
+        machine.node_pid().unwrap(),
+        old_node,
+        "the node did not restart"
+    );
+    // Only the build and its app are left beside it: no download, no
+    // previous build.
+    assert_eq!(machine.state().3, ["ahjo", "ahjo-swarm"]);
+    shows(&machine, "alpha", "before-42").await;
+    let asked = std::fs::read_to_string(machine.dir.join("releases/asked")).unwrap();
+    assert!(
+        asked.lines().all(|url| url.starts_with("https://")),
+        "{asked}"
+    );
+
+    // A latest of the installed build's own version: nothing to do.
+    machine.publish(base_version(), &signer, &machine.never_run(), b"the app");
+    machine.make_latest(base_version());
+    let before = machine.state();
+    let again = machine.succeeded(&machine.upgrade_to("latest"));
+    assert_eq!(again["changed"], false, "{again}");
+    assert_eq!(machine.state(), before);
+}
+
+/// A wrong signature, a changed archive, an unknown key, an older latest
+/// and a build without a key each refuse before anything is touched.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_that_fails_a_check_changes_nothing() {
+    let Some(tmux) = Server::start_in("ahjo-release-refused") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let signer = key();
+    let client = machine.carrying("client", &signer.pk);
+    machine.succeeded(&machine.install(&client));
+    let shipped = machine.carrying("shipped", &signer.pk);
+    let before = machine.state();
+
+    let wrong = later(1);
+    let dir = machine.publish(&wrong, &signer, &machine.never_run(), b"app");
+    machine.sign(&dir, &signer, b"other sums");
+    machine.make_latest(&wrong);
+    let said = machine.refused(&machine.upgrade_to("latest"), "release_signature_bad");
+    assert!(said.contains("does not match its signature"), "{said}");
+    assert_eq!(machine.state(), before);
+
+    let changed = later(2);
+    let dir = machine.publish(&changed, &signer, &machine.never_run(), b"app");
+    let archive = dir.join(format!(
+        "ahjo-{changed}-{}-linux.tar.gz",
+        std::env::consts::ARCH
+    ));
+    let mut bytes = std::fs::read(&archive).unwrap();
+    bytes.push(0);
+    std::fs::write(&archive, bytes).unwrap();
+    let said = machine.refused(&machine.upgrade_to(&changed), "release_archive_bad");
+    assert!(
+        said.contains("does not match the release's signed SHA256SUMS"),
+        "{said}"
+    );
+    assert_eq!(machine.state(), before);
+
+    let unknown = later(3);
+    machine.publish(&unknown, &key(), &machine.never_run(), b"app");
+    machine.make_latest(&unknown);
+    let said = machine.refused(&machine.upgrade_to("latest"), "release_signature_bad");
+    assert!(said.contains("a key this build does not trust"), "{said}");
+    assert_eq!(machine.state(), before);
+
+    machine.publish(OLDER, &signer, &shipped, b"app");
+    machine.make_latest(OLDER);
+    let said = machine.refused(&machine.upgrade_to("latest"), "release_older");
+    assert!(said.contains("is older than"), "{said}");
+    assert_eq!(machine.state(), before);
+
+    // The key that counts is the running build's: one without a key checks
+    // nothing and refuses.
+    let keyless = machine.build("keyless");
+    let out = machine.ahjo(&keyless, "upgrade", &["--release", OLDER]);
+    machine.refused(&out, "no_release_key");
+    assert_eq!(machine.state(), before);
+
+    // Named, an older release is put in.
+    let went_back = machine.succeeded(&machine.upgrade_to(OLDER));
+    assert_eq!(went_back["release"], OLDER);
+    assert!(std::fs::read(machine.installed()).unwrap() == std::fs::read(&shipped).unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_whose_build_does_not_start_is_rolled_back() {
+    let Some(tmux) = Server::start_in("ahjo-release-rollback") else {
+        return;
+    };
+    tmux.new_session("alpha", 100, 30);
+    let machine = Machine::new(&tmux);
+    let signer = key();
+    let client = machine.carrying("client", &signer.pk);
+    machine.succeeded(&machine.install(&client));
+    send(&machine, "alpha", "echo kept-$((6*7))").await;
+    shows(&machine, "alpha", "kept-42").await;
+
+    let broken = machine.dir.join("builds/broken");
+    std::fs::create_dir(&broken).unwrap();
+    let broken = broken.join("ahjo");
+    write_script(
+        &broken,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in serve) echo 'broken build' >&2; exit 3 ;; esac\nexec {AHJO} \"$@\"\n"
+        ),
+    );
+    let next = later(1);
+    machine.publish(&next, &signer, &broken, b"app");
+    machine.make_latest(&next);
+    let out = machine.ahjo(
+        &machine.installed(),
+        "upgrade",
+        &["--release", "latest", "--timeout", "3"],
+    );
+    let said = machine.refused(&out, "upgrade_failed");
+    assert!(said.contains("no healthy node"), "{said}");
+
+    assert!(std::fs::read(machine.installed()).unwrap() == std::fs::read(&client).unwrap());
+    assert!(
+        !machine.installed().with_file_name("ahjo-swarm").exists(),
+        "the release's app stayed after its build was taken out"
+    );
+    assert_eq!(health(&machine.listen()).await["status"], "ok");
+    shows(&machine, "alpha", "kept-42").await;
+}
+
+/// Key rotation: a release signed with the old key carries a build with
+/// the new one, which from then on trusts the new key alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_key_is_trusted_through_a_release_signed_with_the_old_one() {
+    let Some(tmux) = Server::start_in("ahjo-release-rotation") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let (old_key, new_key) = (key(), key());
+    let client = machine.carrying("client", &old_key.pk);
+    machine.succeeded(&machine.install(&client));
+
+    let rotating = later(1);
+    let with_new_key = machine.carrying("with-new-key", &new_key.pk);
+    machine.publish(&rotating, &old_key, &with_new_key, b"app");
+    machine.make_latest(&rotating);
+    machine.succeeded(&machine.upgrade_to("latest"));
+    assert!(std::fs::read(machine.installed()).unwrap() == std::fs::read(&with_new_key).unwrap());
+
+    let signed_new = later(2);
+    machine.publish(&signed_new, &new_key, &with_new_key, b"app");
+    machine.make_latest(&signed_new);
+    let upgraded = machine.succeeded(&machine.upgrade_to("latest"));
+    assert_eq!(upgraded["release"], signed_new.as_str());
+
+    let signed_old = later(3);
+    machine.publish(&signed_old, &old_key, &machine.never_run(), b"app");
+    machine.make_latest(&signed_old);
+    let before = machine.state();
+    let said = machine.refused(&machine.upgrade_to("latest"), "release_signature_bad");
+    assert!(said.contains("a key this build does not trust"), "{said}");
+    assert_eq!(machine.state(), before);
 }

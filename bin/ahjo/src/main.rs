@@ -21,7 +21,7 @@ usage:
                                                        list: each version and what moved
   ahjo serve [--config file] [--listen addr:port]      run the node here, in the foreground
   ahjo install [--app file] [--root dir] ...           this build as a systemd user unit
-  ahjo upgrade [--app file] ...                        replace the installed build; sessions stay
+  ahjo upgrade [--release latest] ...                  replace the installed build; sessions stay
   ahjo uninstall [--unit name]                         take the unit and its build away
   ahjo mcp [--area name]... [--node addr:port]         the node's commands as MCP tools on stdio
   ahjo kinds                                           who owns which frame kinds

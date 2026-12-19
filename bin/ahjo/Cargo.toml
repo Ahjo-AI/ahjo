@@ -30,6 +30,9 @@ ahjo-issue = { path = "../../areas/issue/node" }
 ahjo-brain = { path = "../../areas/brain/node" }
 ahjo-files = { path = "../../areas/files/node" }
 ahjo-relays = { path = "../../areas/relays/node" }
+minisign-verify = "0.3"
+tar = { version = "0.4", default-features = false }
+flate2 = "1"
 
 [dev-dependencies]
 # The contracts whose encoders tests/frames.rs holds to its snapshot.
@@ -45,3 +48,4 @@ serde = { version = "1", features = ["derive"] }
 ahjo-testkit = { path = "../../kit/testkit" }
 jiff = "0.2"
 toml = { version = "1", default-features = false, features = ["parse", "std"] }
+minisign = "0.11"
