@@ -121,6 +121,11 @@ pub struct Code {
     cols: usize,
     /// The first row of each line, and the count of rows after the last.
     row_starts: Vec<usize>,
+    /// What a new width last kept at the top: the `top` it made, the line,
+    /// the letter of it and how far into the row. Until something else
+    /// scrolls, the next width is found from the same letter, so an edge
+    /// dragged through many widths does not creep.
+    kept: Option<(f32, usize, usize, f32)>,
     /// Stretches a find found, washed in the text and marked on the ruler.
     found: Vec<Range<usize>>,
     /// The line at the top and the caret's line as last told (`Moved`).
@@ -259,6 +264,7 @@ impl Code {
             wrap: false,
             cols: 0,
             row_starts: vec![0, 1],
+            kept: None,
             found: vec![],
             text_px: size::TEXT,
             told: (0, 0),
@@ -542,6 +548,7 @@ impl Code {
         }
         starts.push(row);
         self.row_starts = starts;
+        self.kept = None;
     }
 
     /// The rows the text takes, wrapped as last drawn.
@@ -1547,20 +1554,44 @@ impl Element for CodeElement {
         );
         // Wrap before both the visible rows and the thumb read this frame.
         self.code.update(cx, |c, _| {
+            // What was at the top, or the end, as last drawn.
+            let sized = c.area.is_some_and(|a| a.size != area.size);
+            let kept = c.kept.filter(|k| k.0 == c.top);
+            c.kept = kept;
+            let follow = kept.is_none() && c.area.is_some() && c.end_top() > 0. && c.at_end();
             c.area = Some(area);
             c.ruler = Some(ruler);
             c.char_w = char_w;
             let cols = ((area.size.width - char_w) / char_w).floor().max(8.) as usize;
-            if c.wrap && c.cols != cols {
-                let follow = c.cols > 0 && c.at_end();
-                let (line, _) = c.line_at_row(c.top);
+            let rewrap = c.wrap && c.cols != cols;
+            if rewrap {
+                // The row at the top, by the letter it starts with, so a
+                // long line keeps its place too.
+                let (line, letter, past) = match kept {
+                    Some((_, line, letter, past)) => (line, letter, past),
+                    None => {
+                        let (line, k) = c.line_at_row(c.top);
+                        let shown = expand(&c.text[c.line_range(line)]);
+                        let letter = c.segments(&shown).get(k).map_or(0, |s| s.start);
+                        (line, letter, c.top.fract())
+                    }
+                };
+                let shown = expand(&c.text[c.line_range(line)]);
                 c.cols = cols;
                 c.rows_again();
-                c.top = if follow {
-                    c.end_top()
-                } else {
-                    c.row_starts[line] as f32
-                };
+                let k = c.segments(&shown).iter().rposition(|s| s.start <= letter);
+                c.top = (c.row_starts[line] + k.unwrap_or(0)) as f32 + past;
+                // A top in view, or the end, holds by itself.
+                if !follow && c.top > 0. {
+                    c.kept = Some((c.top, line, letter, past));
+                }
+            }
+            if rewrap || sized {
+                let end = c.end_top();
+                c.top = if follow { end } else { c.top.min(end) };
+                if let Some(kept) = &mut c.kept {
+                    kept.0 = c.top;
+                }
             }
             if std::mem::take(&mut c.end_pending) {
                 c.top = c.end_top();
@@ -2034,6 +2065,64 @@ mod tests {
                 "track pages up rather than jumping"
             );
             assert_eq!(c.selected_text(), "line");
+        });
+    }
+
+    /// Made another size, the code keeps the letters at its top there, also
+    /// deep inside one long line, and its end if that was in view
+    /// (ahjo-nwcx.3).
+    #[gpui::test]
+    fn resized_code_keeps_the_readers_place(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::default()));
+        let (code, cx) = cx.add_window_view(|_, cx| Code::new(cx));
+        cx.simulate_resize(sz(px(600.), px(400.)));
+        let long = (0..2000).map(|n| format!("w{n} ")).collect::<String>();
+        code.update(cx, |c, cx| {
+            c.set_wrap(true, cx);
+            c.set(&format!("first\n{long}\n{}", "short\n".repeat(50)), cx);
+        });
+        cx.run_until_parked();
+        // The stretch of the long line the top row shows.
+        let top = |c: &Code| {
+            let (n, k) = c.line_at_row(c.top);
+            assert_eq!(n, 1, "in the long line");
+            c.segments(&expand(&c.text[c.line_range(n)]))[k].clone()
+        };
+        code.update(cx, |c, cx| c.scroll_lines(60.5, cx));
+        cx.run_until_parked();
+        let letter = code.read_with(cx, |c, _| top(c).start);
+        cx.simulate_resize(sz(px(300.), px(400.)));
+        cx.run_until_parked();
+        code.read_with(cx, |c, _| {
+            assert!(top(c).contains(&letter), "the same letters at the top");
+            assert_eq!(c.top.fract(), 0.5, "as far into the row");
+        });
+        // Through many widths and back, as an edge is dragged: no creep.
+        let row = code.read_with(cx, |c, _| c.top);
+        for w in (200..600).step_by(7).chain([300]) {
+            cx.simulate_resize(sz(px(w as f32), px(400.)));
+            cx.run_until_parked();
+        }
+        assert_eq!(code.read_with(cx, |c, _| c.top), row, "no creep");
+        cx.simulate_resize(sz(px(300.), px(250.)));
+        cx.run_until_parked();
+        assert_eq!(code.read_with(cx, |c, _| c.top), row, "shorter");
+        code.update(cx, |c, cx| c.show_end(cx));
+        cx.run_until_parked();
+        for (w, h) in [(300., 150.), (600., 150.), (600., 400.)] {
+            cx.simulate_resize(sz(px(w), px(h)));
+            cx.run_until_parked();
+            code.read_with(cx, |c, _| assert_eq!(c.top, c.end_top(), "at {w}x{h}"));
+        }
+        // All in view, then not: its top stays, which was in view too.
+        code.update(cx, |c, cx| c.set(&"a few words here ".repeat(12), cx));
+        cx.run_until_parked();
+        assert_eq!(code.read_with(cx, |c, _| c.end_top()), 0.);
+        cx.simulate_resize(sz(px(200.), px(60.)));
+        cx.run_until_parked();
+        code.read_with(cx, |c, _| {
+            assert!(c.end_top() > 0., "no longer all in view");
+            assert_eq!(c.top, 0.);
         });
     }
 

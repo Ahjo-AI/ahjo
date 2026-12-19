@@ -85,6 +85,9 @@ pub mod size {
     /// is caught half that, on one side.
     pub const GRIP: f32 = 6.;
     pub const GRIP_HIT: f32 = 16.;
+    /// How wide the strip along a scroll area's edge is that a press takes for
+    /// its thumb; a grip stops this far short of a corner where one starts.
+    pub const THUMB_HIT: f32 = 8.;
     /// The widest a finder row's other words (a folder that found it) are
     /// drawn at its end.
     pub const FINDER_FOUND_BY: f32 = 160.;

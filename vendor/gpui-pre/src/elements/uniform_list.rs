@@ -375,6 +375,10 @@ impl Element for UniformList {
                 item: padded_bounds.size,
                 contents: content_size,
             });
+            // Ahjo: an item asked for wins over keeping the end.
+            if handle.deferred_scroll_to_item.is_none() {
+                handle.base_handle.keep_end(bounds);
+            }
             handle.deferred_scroll_to_item.take()
         });
 

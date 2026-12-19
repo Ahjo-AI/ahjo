@@ -145,6 +145,10 @@ pub struct TextField {
     scroll_y: Pixels,
     content_h: Pixels,
     followed: (usize, usize),
+    /// The place a resize last kept and the scroll it made: until something
+    /// else scrolls the text, the next size is found from the same place,
+    /// so an edge dragged through many sizes does not creep.
+    kept: Option<(Pixels, Place)>,
     /// The caret, length and height it was last drawn with.
     drawn: (usize, usize, Pixels),
     /// Where Up and Down aim across rows of different lengths.
@@ -191,6 +195,7 @@ impl TextField {
             drawn: (0, 0, px(0.)),
             content_h: px(0.),
             followed: (0, 0),
+            kept: None,
             goal_x: None,
             selecting: false,
             was_focused: false,
@@ -789,6 +794,50 @@ impl TextField {
         cx.emit(FieldEvent::Tab);
     }
 
+    /// Where a text area scrolled inside was, as last drawn; none when its
+    /// top is in view, which stays without help.
+    fn place(&self, lh: Pixels) -> Option<Place> {
+        let room = self.content_h - self.bounds?.size.height;
+        if !self.scrolls_inside() || self.scroll_y <= px(0.) || room <= px(0.5) {
+            return None;
+        }
+        if let Some((at, place)) = self.kept
+            && at == self.scroll_y
+        {
+            return Some(place);
+        }
+        if self.scroll_y >= room - px(0.5) {
+            return Some(Place::End);
+        }
+        let mut top = px(0.);
+        for (start, line) in &self.lines {
+            let h = line.size(lh).height.max(lh);
+            if self.scroll_y < top + h {
+                let row = ((self.scroll_y - top) / lh).floor() * lh;
+                let first = match line.closest_index_for_position(point(px(0.), row + lh / 2.), lh)
+                {
+                    Ok(i) | Err(i) => i,
+                };
+                // One letter in: a row's first letter is also where the row
+                // before it ends, and reads as standing there.
+                let next = line.text[first..].chars().next().map_or(0, char::len_utf8);
+                return Some(Place::Letter {
+                    at: start + first + next,
+                    past: self.scroll_y - top - row,
+                });
+            }
+            top += h;
+        }
+        None
+    }
+
+    /// Whether the caret was in view, as last drawn.
+    fn caret_seen(&self, lh: Pixels) -> bool {
+        let Some(b) = self.bounds else { return false };
+        let y = row_of(&self.lines, self.cursor(), lh) - self.scroll_y;
+        y >= px(-0.5) && y + lh <= b.size.height + px(0.5)
+    }
+
     /// Where the text starts drawing: the box, less the scroll.
     fn origin(&self) -> Option<Point<Pixels>> {
         self.bounds
@@ -898,6 +947,31 @@ pub fn line_height(text: f32) -> Pixels {
 }
 
 const CARET: Pixels = px(1.5);
+
+/// Where the text of a scrolled text area was, to find again at another
+/// size.
+#[derive(Clone, Copy)]
+enum Place {
+    /// Its end was in view.
+    End,
+    /// The row at the top holds the letter before `at`, and starts `past`
+    /// above the top.
+    Letter { at: usize, past: Pixels },
+}
+
+/// How far down the text the row with `at` in it starts.
+fn row_of(lines: &[(usize, WrappedLine)], at: usize, lh: Pixels) -> Pixels {
+    let mut y = px(0.);
+    for (start, line) in lines {
+        if at >= *start && at <= start + line.len() {
+            return y + line
+                .position_for_index(at - start, lh)
+                .map_or(px(0.), |p| p.y);
+        }
+        y += line.size(lh).height.max(lh);
+    }
+    y
+}
 
 /// The sideways scroll that keeps a single line's caret in its box: it moves
 /// only as far as the caret left the box, and never shows empty space past
@@ -1202,31 +1276,40 @@ impl Element for TextElement {
         // Its box is known from here on in this frame, so what reads it
         // later in the frame, such as its thumb placing where a press
         // takes it, reads where it is now, not where it was last frame.
-        let (resized, shorter) = self.field.update(cx, |f, _| {
+        let (resized, place, caret_seen) = self.field.update(cx, |f, _| {
             let resized = f.bounds.map(|b| b.size.width) != Some(bounds.size.width);
-            let shorter = f.bounds.is_some_and(|b| b.size.height > bounds.size.height);
+            let sized = f.bounds.is_some_and(|b| b.size != bounds.size);
+            // Read off the last drawing, before this one replaces it.
+            let place = sized.then(|| f.place(lh)).flatten();
+            let caret_seen = sized && f.caret_seen(lh);
             f.bounds = Some(bounds);
-            (resized, shorter)
+            (resized, place, caret_seen)
         });
-        // A capped text area keeps its caret in view as it moves, the text
-        // changes or the area is made shorter; the wheel moves it
-        // otherwise.
+        // A capped text area keeps its caret in view as it moves or the
+        // text changes; the wheel moves it otherwise. Made another size,
+        // it keeps what was at its top, or its end, and a caret that was
+        // in view (ahjo-nwcx.3).
         let scroll_y = self.field.update(cx, |f, _| {
             f.content_h = content_h;
+            // A place is one in the text it was read in.
+            let same = f.lines.len() == lines.len()
+                && (f.lines.iter().zip(&lines)).all(|(a, b)| a.1.text == b.1.text);
+            let place = place.filter(|_| same);
+            if !same {
+                f.kept = None;
+            }
             let room = (content_h - bounds.size.height).max(px(0.));
             let now = (f.cursor(), f.text.len());
-            if f.scrolls_inside() && (now != f.followed || shorter) {
-                f.followed = now;
-                let mut y = px(0.);
-                for (start, line) in &lines {
-                    if now.0 >= *start && now.0 <= start + line.len() {
-                        if let Some(p) = line.position_for_index(now.0 - start, lh) {
-                            y += p.y;
-                        }
-                        break;
-                    }
-                    y += line.size(lh).height.max(lh);
+            match place {
+                Some(Place::End) => f.scroll_y = room,
+                Some(Place::Letter { at, past }) => {
+                    f.scroll_y = row_of(&lines, at, lh) + past;
                 }
+                None => {}
+            }
+            if f.scrolls_inside() && (now != f.followed || caret_seen) {
+                f.followed = now;
+                let y = row_of(&lines, now.0, lh);
                 if y < f.scroll_y {
                     f.scroll_y = y;
                 }
@@ -1235,6 +1318,9 @@ impl Element for TextElement {
                 }
             }
             f.scroll_y = f.scroll_y.clamp(px(0.), room);
+            if let Some(place) = place {
+                f.kept = Some((f.scroll_y, place));
+            }
             f.scroll_y
         });
         let origin = point(bounds.origin.x - scroll, bounds.origin.y - scroll_y);
@@ -1663,6 +1749,87 @@ mod tests {
             assert!(f.bounds.unwrap().size.height <= lh * 3. + px(0.5));
             assert!(shows(f), "the caret stays in view in the shorter area");
         });
+    }
+
+    /// A text area scrolled away from its caret and made another size keeps
+    /// the words at its top there, and its end if that was in view; a caret
+    /// in view stays in view (ahjo-nwcx.3).
+    #[gpui::test]
+    fn a_resized_area_keeps_the_readers_place(cx: &mut gpui::TestAppContext) {
+        let words = (1..=30)
+            .map(|n| format!("{n}: {}", "words that wrap in a narrow box ".repeat(8)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (f, cx) = area(cx, &words, |f| f.prose().max_lines(6));
+        let lh = line_height(size::TEXT);
+        cx.simulate_resize(sz(px(500.), px(400.)));
+        f.update(cx, |f, cx| f.move_to(0, cx));
+        cx.run_until_parked();
+        // Wheeled to the middle, three rows into a paragraph.
+        let at = words.find("15:").unwrap();
+        f.update(cx, |f, cx| {
+            f.scroll_y = row_of(&f.lines, at, lh) + lh * 3.4;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let top = |f: &TextField| match f.place(lh) {
+            Some(Place::Letter { at, past }) => (at, past),
+            _ => panic!("in the middle"),
+        };
+        let (letter, past) = f.read_with(cx, |f, _| top(f));
+        assert!(letter > at + 60, "inside the paragraph");
+        cx.simulate_resize(sz(px(260.), px(400.)));
+        cx.run_until_parked();
+        f.read_with(cx, |f, _| {
+            let y = row_of(&f.lines, letter, lh) + past;
+            assert!(
+                (f.scroll_y - y).abs() < px(0.5),
+                "narrower: its row is at the top"
+            );
+        });
+        // Through many widths and back, as an edge is dragged: no creep.
+        let start = f.read_with(cx, |f, _| f.scroll_y);
+        for w in (200..500).step_by(7).chain([260]) {
+            cx.simulate_resize(sz(px(w as f32), px(400.)));
+            cx.run_until_parked();
+        }
+        assert_eq!(f.read_with(cx, |f, _| f.scroll_y), start, "no creep");
+        // Shorter: the caret is far above, and does not pull the text to it.
+        let y = f.read_with(cx, |f, _| f.scroll_y);
+        f.update(cx, |f, cx| {
+            f.set_max_lines(3);
+            cx.notify()
+        });
+        cx.run_until_parked();
+        f.read_with(cx, |f, _| {
+            assert!(f.bounds.unwrap().size.height <= lh * 3. + px(0.5));
+            assert!(
+                (f.scroll_y - y).abs() < px(0.5),
+                "shorter: the same row at the top"
+            );
+        });
+        // At its end, it stays there.
+        let room = |f: &TextField| f.content_h - f.bounds.unwrap().size.height;
+        f.update(cx, |f, cx| {
+            f.scroll_y = room(f);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for w in [500., 220.] {
+            cx.simulate_resize(sz(px(w), px(400.)));
+            cx.run_until_parked();
+            f.read_with(cx, |f, _| {
+                assert!((f.scroll_y - room(f)).abs() < px(0.5), "at {w}: the end")
+            });
+        }
+        // A caret in view stays in view, whatever the width does to it.
+        f.update(cx, |f, cx| f.move_to(at + 200, cx));
+        cx.run_until_parked();
+        for w in [500., 220., 400.] {
+            cx.simulate_resize(sz(px(w), px(400.)));
+            cx.run_until_parked();
+            f.read_with(cx, |f, _| assert!(f.caret_seen(lh), "at {w}: the caret"));
+        }
     }
 
     /// A text area's text scrolled inside it has the thumb every scroll

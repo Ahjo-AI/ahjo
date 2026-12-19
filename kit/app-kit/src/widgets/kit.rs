@@ -791,12 +791,14 @@ pub enum Phase {
 /// pointer finds the thumb or the grip, never both, and the grip reaches no
 /// further over its neighbour than a centred grip would.
 ///
-/// Where a grip still lies over a thumb (a corner, where a strip's thumb
-/// starts beside the edge), a press on the thumb is the thumb's: the thumb
-/// marks it in the capture phase (`prevent_default`) and the grip lets any
-/// marked press pass (ahjo-nwcx). There the grip's cursor and light still
-/// show, as it is drawn last. A handle on a line drawn over a picture, with
-/// no thumb beside it, is [`grip_centred`].
+/// It also stops a thumb's strip short of the edge's bottom or right end,
+/// where the thumb of an area beyond the edge runs into the corner; its
+/// line is still drawn the whole way (ahjo-nwcx.2). Should a grip lie over
+/// a thumb elsewhere (an area beyond an upright edge whose bottom is above
+/// the edge's), a press on the thumb is the thumb's: the thumb marks it in
+/// the capture phase (`prevent_default`) and the grip lets a marked press
+/// pass. A handle on a line drawn over a picture, with no thumb beside it,
+/// is [`grip_centred`].
 ///
 /// A press holds the width `now`; the drag hands `on` the width it makes,
 /// within `range`, as [`Phase::Moving`], and the release, caught wherever
@@ -821,6 +823,7 @@ pub fn grip(
         name,
         edge,
         (0., size::GRIP_HIT / 2.),
+        size::THUMB_HIT,
         now,
         range,
         window,
@@ -848,6 +851,7 @@ pub fn grip_centred(
         name,
         edge,
         (size::GRIP_HIT / 2., size::GRIP_HIT / 2.),
+        0.,
         now,
         range,
         window,
@@ -857,13 +861,15 @@ pub fn grip_centred(
 }
 
 /// A grip caught from `reach.0` left of (or above) its edge to `reach.1`
-/// right of (or below) it, whichever side of it the box is.
+/// right of (or below) it, whichever side of it the box is, and not in the
+/// last `short` of its length.
 #[allow(clippy::too_many_arguments)]
 fn grip_at(
     t: &Theme,
     name: impl Into<SharedString>,
     edge: GripEdge,
     reach: (f32, f32),
+    short: f32,
     now: f32,
     range: (f32, f32),
     window: &mut gpui::Window,
@@ -897,13 +903,13 @@ fn grip_at(
         .when(!across, |d| {
             d.w(px(size::GRIP))
                 .top_0()
-                .bottom_0()
+                .bottom(px(-short))
                 .left(px(back - size::GRIP / 2.))
         })
         .when(across, |d| {
             d.h(px(size::GRIP))
                 .left_0()
-                .right_0()
+                .right(px(-short))
                 .top(px(back - size::GRIP / 2.))
         })
         .group_hover("grip", |d| d.bg(t.accent_soft()))
@@ -913,9 +919,12 @@ fn grip_at(
         .debug_selector(move || name.to_string())
         .group("grip")
         .absolute()
-        .when(!across, |d| d.top_0().bottom_0().w(px(back + past)))
+        .when(!across, |d| d.top_0().bottom(px(short)).w(px(back + past)))
         .when(across, |d| {
-            d.left_0().right_0().h(px(back + past)).top(px(-back))
+            d.left_0()
+                .right(px(short))
+                .h(px(back + past))
+                .top(px(-back))
         })
         .when(edge == GripEdge::Left, |d| d.left(px(-back)))
         .when(edge == GripEdge::Right, |d| d.right(px(-past)))
@@ -979,6 +988,8 @@ mod grip_beside_a_thumb {
         scroll: ScrollHandle,
         /// What scrolls under a lying edge, its thumb starting at the edge.
         answer: ScrollHandle,
+        /// How far above the edge's end the area beyond it ends.
+        foot: f32,
         /// Presses heard outside the sized column, as a selection that
         /// clears on a press elsewhere hears them.
         outside: Rc<Cell<usize>>,
@@ -1030,10 +1041,23 @@ mod grip_beside_a_thumb {
                     )
                     .child({
                         let outside = self.outside.clone();
+                        // What lies beyond pans along its bottom, a line
+                        // above the edge's end or right at it.
                         div()
                             .flex_1()
+                            .min_w_0()
                             .h_full()
+                            .flex()
+                            .flex_col()
+                            .pb(px(self.foot))
                             .on_mouse_down_out(move |_, _, _| outside.set(outside.get() + 1))
+                            .child(
+                                pane::scroll_both("answer")
+                                    .track_scroll(&self.answer)
+                                    .debug_selector(|| "answer".into())
+                                    .flex_1()
+                                    .children(rows()),
+                            )
                     }),
                 // A panel on the right; what scrolls is beside it.
                 GripEdge::Left => div()
@@ -1098,13 +1122,14 @@ mod grip_beside_a_thumb {
         edge: GripEdge,
         cx: &mut gpui::TestAppContext,
     ) -> (Rc<Cell<f32>>, ScrollHandle, &mut gpui::VisualTestContext) {
-        let (width, scroll, _, _, cx) = open_all(edge, cx);
+        let (width, scroll, _, _, cx) = open_all(edge, 0., cx);
         (width, scroll, cx)
     }
 
     #[allow(clippy::type_complexity)]
     fn open_all(
         edge: GripEdge,
+        foot: f32,
         cx: &mut gpui::TestAppContext,
     ) -> (
         Rc<Cell<f32>>,
@@ -1128,6 +1153,7 @@ mod grip_beside_a_thumb {
             width: w,
             scroll: s,
             answer: a,
+            foot,
             outside: o,
         });
         cx.simulate_resize(sz(px(800.), px(600.)));
@@ -1181,15 +1207,45 @@ mod grip_beside_a_thumb {
         assert_eq!(width.get(), 240., "the grip sized");
     }
 
-    /// Where a grip still lies over a thumb (the top of the answer's thumb,
-    /// under the edge above it), a press there is the thumb's.
+    /// A lying edge over an area: the area's thumb starts in the corner at
+    /// the edge's right end, which is the thumb's, cursor and light too.
+    #[gpui::test]
+    fn a_lying_edge_leaves_the_corner_to_the_thumb_below_it(cx: &mut gpui::TestAppContext) {
+        let (width, _, answer, _, cx) = open_all(GripEdge::Top, 0., cx);
+        let area = cx.debug_bounds("answer").expect("drawn");
+        let caught = cx.debug_bounds("grip").expect("drawn");
+        assert_eq!(caught.right(), area.right() - px(size::THUMB_HIT));
+        let corner = point(area.right() - px(4.), area.top() + px(6.));
+        drag(cx, corner, corner + point(px(0.), px(60.)));
+        assert!(answer.offset().y < px(0.), "the thumb scrolled");
+        assert_eq!(width.get(), 200., "the edge stayed");
+    }
+
+    /// An upright edge beside an area that pans: the area's lower thumb
+    /// starts in the corner at the edge's foot, which is the thumb's.
+    #[gpui::test]
+    fn an_upright_edge_leaves_the_corner_to_the_thumb_beyond_it(cx: &mut gpui::TestAppContext) {
+        let (width, _, answer, _, cx) = open_all(GripEdge::Right, 0., cx);
+        let area = cx.debug_bounds("answer").expect("drawn");
+        let caught = cx.debug_bounds("grip").expect("drawn");
+        assert_eq!(caught.bottom(), area.bottom() - px(size::THUMB_HIT));
+        let corner = point(area.left() + px(6.), area.bottom() - px(4.));
+        drag(cx, corner, corner + point(px(60.), px(0.)));
+        assert!(answer.offset().x < px(0.), "the thumb panned");
+        assert_eq!(width.get(), 200., "the edge stayed");
+    }
+
+    /// Where a grip still lies over a thumb (an area that ends above the
+    /// edge's foot), a press there is the thumb's.
     #[gpui::test]
     fn a_thumb_under_a_grip_keeps_its_press(cx: &mut gpui::TestAppContext) {
-        let (width, _, answer, _, cx) = open_all(GripEdge::Top, cx);
+        let (width, _, answer, _, cx) = open_all(GripEdge::Right, 30., cx);
         let area = cx.debug_bounds("answer").expect("drawn");
-        let under_grip = point(area.right() - px(4.), area.top() + px(6.));
-        drag(cx, under_grip, under_grip + point(px(0.), px(60.)));
-        assert!(answer.offset().y < px(0.), "the thumb scrolled");
+        let under_grip = point(area.left() + px(6.), area.bottom() - px(4.));
+        let caught = cx.debug_bounds("grip").expect("drawn");
+        assert!(caught.contains(&under_grip), "the grip lies over it");
+        drag(cx, under_grip, under_grip + point(px(60.), px(0.)));
+        assert!(answer.offset().x < px(0.), "the thumb panned");
         assert_eq!(width.get(), 200., "the edge stayed");
     }
 
@@ -1197,7 +1253,7 @@ mod grip_beside_a_thumb {
     /// a selection elsewhere clears as it would for any press.
     #[gpui::test]
     fn a_press_on_a_thumb_is_heard_outside(cx: &mut gpui::TestAppContext) {
-        let (_, scroll, _, outside, cx) = open_all(GripEdge::Right, cx);
+        let (_, scroll, _, outside, cx) = open_all(GripEdge::Right, 0., cx);
         let area = cx.debug_bounds("area").expect("drawn");
         let on_thumb = point(area.right() - px(4.), area.top() + px(10.));
         drag(cx, on_thumb, on_thumb + point(px(0.), px(100.)));

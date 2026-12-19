@@ -4326,7 +4326,6 @@ impl ScrollHandleState {
             || next.size.width <= px(0.)
             || last.size == next.size
             || self.max_offset.y <= px(0.5)
-            || self.child_bounds.is_empty()
         {
             return None;
         }
@@ -4524,6 +4523,16 @@ impl ScrollHandle {
             None => Some(active_item),
         };
         state.active_item = active_item;
+    }
+
+    /// Ahjo: a uniform list about to be laid out in `next` stays at its
+    /// end if it was there. Its rows are all one height, so any other
+    /// place holds by itself.
+    pub(crate) fn keep_end(&self, next: Bounds<Pixels>) {
+        let mut state = self.0.borrow_mut();
+        if let Some(place @ Place::End) = state.place_before(next) {
+            state.keep(place, next);
+        }
     }
 
     /// Ahjo: when the view changes size, keep the reader's place: the

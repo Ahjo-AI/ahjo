@@ -58,6 +58,7 @@ pub fn long_list<R: IntoElement>(
 ) -> UniformList {
     let id = id.into();
     let base = handle.0.borrow().base_handle.clone();
+    base.keep_place();
     let thumb = ListThumb(base.clone(), id.clone());
     uniform_list(id, count, rows)
         .track_scroll(handle)
@@ -447,8 +448,6 @@ fn scroll_to(handle: &impl Scrolled, axis: Axis, offset: Pixels, cx: &mut App) {
 
 const SCROLLBAR_W: f32 = 4.;
 const SCROLLBAR_LEAST: f32 = 24.;
-/// How wide the strip a press takes for the thumb is, at the area's edge.
-const SCROLLBAR_HIT: f32 = 8.;
 
 /// The strip along `axis` that a press takes for the thumb, while the area
 /// scrolls `most` further along it.
@@ -456,7 +455,7 @@ fn track(axis: Axis, view: Bounds<Pixels>, most: Point<Pixels>) -> Option<Bounds
     if along(axis, most) <= px(0.5) {
         return None;
     }
-    let hit = px(SCROLLBAR_HIT);
+    let hit = px(size::THUMB_HIT);
     Some(match axis {
         Axis::Vertical => Bounds::new(
             point(view.right() - hit, view.top()),
@@ -1543,6 +1542,7 @@ mod keeps_place {
     /// Paragraphs that wrap, in a scroll area `width` wide.
     struct Reading {
         width: Rc<Cell<f32>>,
+        pad: f32,
         scroll: ScrollHandle,
     }
 
@@ -1559,7 +1559,7 @@ mod keeps_place {
                         scroll("reading")
                             .track_scroll(&self.scroll)
                             .flex_1()
-                            .p(px(12.))
+                            .p(px(self.pad))
                             .children(
                                 (0..40).map(|n| div().pb(px(10.)).child(format!("{n}: {words}"))),
                             ),
@@ -1571,12 +1571,20 @@ mod keeps_place {
     fn open(
         cx: &mut gpui::TestAppContext,
     ) -> (Rc<Cell<f32>>, ScrollHandle, &mut gpui::VisualTestContext) {
+        open_padded(12., cx)
+    }
+
+    fn open_padded(
+        pad: f32,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Rc<Cell<f32>>, ScrollHandle, &mut gpui::VisualTestContext) {
         cx.update(|cx| cx.set_global(crate::theme::Theme::default()));
         let width = Rc::new(Cell::new(600.));
         let scroll = ScrollHandle::new();
         let (w, s) = (width.clone(), scroll.clone());
         let (_, cx) = cx.add_window_view(move |_, _| Reading {
             width: w,
+            pad,
             scroll: s,
         });
         cx.simulate_resize(sz(px(900.), px(500.)));
@@ -1646,6 +1654,75 @@ mod keeps_place {
             -scroll.max_offset().y,
             "shorter: the end in view"
         );
+    }
+
+    /// A column folded to nothing and opened again shows what it showed.
+    #[gpui::test]
+    fn an_area_folded_to_nothing_comes_back_to_its_place(cx: &mut gpui::TestAppContext) {
+        let (width, scroll, cx) = open_padded(0., cx);
+        let b = scroll.bounds_for_item(20).unwrap();
+        let y = scroll.bounds().top() - b.top() - b.size.height / 3.;
+        scroll.set_offset(point(px(0.), y));
+        redraw(cx);
+        let before = at_top(&scroll, 20);
+        width.set(0.);
+        redraw(cx);
+        assert_eq!(scroll.bounds().size.width, px(0.), "folded to nothing");
+        width.set(600.);
+        redraw(cx);
+        assert_eq!(scroll.top_item(), 20);
+        assert!((at_top(&scroll, 20) - before).abs() < 0.01);
+    }
+
+    /// A long list, its rows all one height.
+    struct Rows(UniformListScrollHandle);
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                long_list("rows", 200, &self.0, |range, _, _| {
+                    range
+                        .map(|n| div().h(px(20.)).child(format!("row {n}")))
+                        .collect()
+                })
+                .size_full(),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_list_keeps_its_end_or_its_top_row(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::theme::Theme::default()));
+        let handle = UniformListScrollHandle::new();
+        let h = handle.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Rows(h));
+        let base = handle.0.borrow().base_handle.clone();
+        cx.simulate_resize(sz(px(400.), px(500.)));
+        cx.run_until_parked();
+        base.set_offset(point(px(0.), -base.max_offset().y));
+        redraw(cx);
+        for height in [300., 600., 200.] {
+            cx.simulate_resize(sz(px(400.), px(height)));
+            cx.run_until_parked();
+            assert_eq!(base.max_offset().y, px(200. * 20. - height));
+            assert_eq!(
+                base.offset().y,
+                -base.max_offset().y,
+                "at {height}: the end"
+            );
+        }
+        base.set_offset(point(px(0.), px(-1010.)));
+        redraw(cx);
+        cx.simulate_resize(sz(px(300.), px(400.)));
+        cx.run_until_parked();
+        assert_eq!(base.offset().y, px(-1010.), "the same row at the top");
+        // A row asked for as the list at its end resizes is shown.
+        base.set_offset(point(px(0.), -base.max_offset().y));
+        redraw(cx);
+        handle.scroll_to_item(5, gpui::ScrollStrategy::Top);
+        cx.simulate_resize(sz(px(300.), px(200.)));
+        cx.run_until_parked();
+        assert_eq!(base.offset().y, px(-100.), "row 5 at the top");
     }
 
     #[gpui::test]
