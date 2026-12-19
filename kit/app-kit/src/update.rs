@@ -12,14 +12,24 @@
 //! update), and the app starts its new build with the arguments it was
 //! given and quits. The old files are removed the next time an app starts.
 //!
+//! Each check the node answers, and each failed update, the app also
+//! tells the node what the install holds and how its last update went
+//! ([`report`]): when that changed, else at most hourly. An open app
+//! checks every six hours too. A failed update is kept beside the apps
+//! until the files are another build, so it is still told after a restart;
+//! every app of the install tells the build of the files, not its own. The
+//! node lists the install with the other machines that install from it
+//! (`ahjo installed`).
+//!
 //! An app knows Ahjo's versions its build reaches (`ahjo_core::versions`,
 //! from its build script). Before restarting into a new build it leaves the
 //! build it was beside the apps, so the new one, if both are versions, says
 //! what moved between them once ([`Updates::moved`]).
 
 use crate::link::http::{error_text, parse};
+use ahjo_core::apps::{Attempt, Report, ReportedProduct};
 use gpui::{App, Context, Window};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -116,6 +126,11 @@ const STALL: Duration = Duration::from_secs(30);
 
 /// One GET of `path` from `base` (`http://host:port`), its whole answer.
 fn get(base: &str, path: &str) -> Result<Vec<u8>, String> {
+    send(base, "GET", path, None)
+}
+
+/// One request to `base`, with `body` as JSON when there is one.
+fn send(base: &str, method: &str, path: &str, body: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let host = base.trim_start_matches("http://").trim_end_matches('/');
     let addr = if host.contains(':') {
         host.to_owned()
@@ -130,10 +145,18 @@ fn get(base: &str, path: &str) -> Result<Vec<u8>, String> {
     let mut s = TcpStream::connect_timeout(&to, Duration::from_secs(10))
         .map_err(|e| format!("{host}: {e}"))?;
     s.set_read_timeout(Some(STALL)).map_err(|e| e.to_string())?;
+    let head = match body {
+        Some(body) => format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        ),
+        None => String::new(),
+    };
     write!(
         s,
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nAccept-Encoding: identity\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nAccept-Encoding: identity\r\n{head}\r\n"
     )
+    .and_then(|()| s.write_all(body.unwrap_or_default()))
     .map_err(|e| format!("{host}: {e}"))?;
     let mut all = Vec::new();
     s.read_to_end(&mut all)
@@ -150,6 +173,123 @@ fn get(base: &str, path: &str) -> Result<Vec<u8>, String> {
 pub fn offered(install: &Install) -> Result<Manifest, String> {
     let body = get(&install.from, &format!("/apps/{PLATFORM}"))?;
     serde_json::from_slice(&body).map_err(|e| format!("the node's list of apps does not read: {e}"))
+}
+
+/// Where an install keeps the last update that failed, beside the apps:
+/// `{"from": build, "attempt": ...}`. It holds while the files are that
+/// build, across restarts; once they are another, an update went through.
+const FAILED: &str = ".update-failed";
+
+/// Where an install keeps the build its files are, once Update put them in
+/// place: every app of the install reports that, also one still running
+/// an older build after another app updated the files.
+const VERSION: &str = ".version";
+
+/// The build the install's files are: as Update last put them in place,
+/// else as the app `own` runs, which the installer put there.
+fn files_version(install: &Install, own: &str) -> String {
+    (std::fs::read_to_string(install.dir.join(VERSION)).ok())
+        .map(|text| text.trim().to_owned())
+        .filter(|version| !version.is_empty())
+        .unwrap_or_else(|| own.to_owned())
+}
+
+#[derive(Serialize, Deserialize)]
+struct Failed {
+    from: String,
+    attempt: Attempt,
+}
+
+/// Keeps that the install, its files as the app `own` sees them, could
+/// not take `version` at `now`, and why.
+pub fn note_failure(install: &Install, own: &str, version: &str, why: &str, now: u64) {
+    let failed = Failed {
+        from: files_version(install, own),
+        attempt: Attempt {
+            at: now,
+            outcome: "failed".into(),
+            version: Some(version.to_owned()),
+            error: Some(ahjo_core::Error::new("update_failed", why)),
+        },
+    };
+    let text = serde_json::to_vec(&failed).expect("a failure is JSON");
+    if let Err(e) = std::fs::write(install.dir.join(FAILED), text) {
+        log::warn!("keeping the failed update: {e}");
+    }
+}
+
+/// The last update that failed while the files are build `files`.
+fn last_failure(install: &Install, files: &str) -> Option<Attempt> {
+    let file = install.dir.join(FAILED);
+    let failed: Failed = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
+    // One from files before these is left for the next failure to
+    // replace: removing it here could take one another app just wrote.
+    (failed.from == files).then_some(failed.attempt)
+}
+
+/// What this install tells its node of itself (`ahjo_core::apps::Report`),
+/// as the app `own` sees it: each of Ahjo's files in the install at the
+/// build they are, and its last update: one that failed while the files
+/// are that build, or else when this app's file was put in place.
+pub fn report_of(install: &Install, own: &str) -> Report {
+    let own = files_version(install, own);
+    let own = own.as_str();
+    let products = (KNOWN.iter())
+        .filter(|name| install.dir.join(name).exists())
+        .map(|name| ReportedProduct {
+            product: (*name).to_owned(),
+            instance: None,
+            version: Some(own.to_owned()),
+            health: None,
+        })
+        .collect();
+    let last = last_failure(install, own).or_else(|| {
+        std::fs::metadata(&install.exe)
+            .and_then(|file| file.modified())
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|at| Attempt {
+                at: at.as_secs(),
+                outcome: "updated".into(),
+                version: Some(own.to_owned()),
+                error: None,
+            })
+    });
+    let var = |names: &[&str]| {
+        (names.iter()).find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
+    };
+    // As the node names its device: Windows' name in lower case.
+    let device = var(&["COMPUTERNAME", "HOSTNAME"])
+        .or_else(|| std::fs::read_to_string("/proc/sys/kernel/hostname").ok())
+        .map_or_else(|| "unknown".to_owned(), |name| name.trim().to_lowercase());
+    Report {
+        device,
+        user: var(&["USERNAME", "USER"]).unwrap_or_else(|| "unknown".into()),
+        environment: PLATFORM.into(),
+        products,
+        automatic: None,
+        last,
+        seen_at: None,
+    }
+}
+
+/// Sends `report` to the install's node.
+pub fn report(install: &Install, report: &Report) -> Result<(), String> {
+    let body = serde_json::to_vec(report).map_err(|e| e.to_string())?;
+    send(&install.from, "POST", "/apps/report", Some(&body)).map(drop)
+}
+
+/// How often an app tells its node the same again.
+const REPORT_AGAIN: Duration = Duration::from_secs(60 * 60);
+
+/// How often an open app asks its node, and so reports, when nothing else
+/// made it: well within the day after which the node counts it offline.
+const ASK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -179,7 +319,11 @@ pub fn fetch(install: &Install, manifest: &Manifest) -> Result<(), String> {
                     .map_err(|e| format!("{}: {e}", at.display()))?;
             }
         }
-        swap(&install.dir, &staging, manifest)
+        swap(&install.dir, &staging, manifest)?;
+        if let Err(e) = std::fs::write(install.dir.join(VERSION), &manifest.version) {
+            log::warn!("noting the build put in place: {e}");
+        }
+        Ok(())
     })();
     let _ = std::fs::remove_dir_all(&staging);
     done
@@ -330,6 +474,10 @@ pub struct Updates {
     pub state: State,
     checking: bool,
     guard: Option<Guard>,
+    /// What this app last told its node, and when.
+    reported: Option<(std::time::Instant, String)>,
+    /// Whether it asks the node every [`ASK_EVERY`] yet.
+    asking: bool,
 }
 
 /// What the app's chrome shows of an update.
@@ -374,6 +522,8 @@ impl Updates {
             state: State::Current,
             checking: false,
             guard: None,
+            reported: None,
+            asking: false,
         }
     }
 
@@ -397,13 +547,26 @@ impl Updates {
         self.guard = Some(guard);
     }
 
-    /// Asks the node what it hands out, off the UI thread. Cheap: the app
-    /// asks when it starts, when its window comes forward and when its
-    /// node comes back.
+    /// Asks the node what it hands out, off the UI thread, and tells it
+    /// what this install holds. Cheap: the app asks when it starts, when
+    /// its window comes forward, when its node comes back and every
+    /// [`ASK_EVERY`] while it is open.
     pub fn check(&mut self, cx: &mut Context<Self>) {
         let Some(install) = self.install.clone() else {
             return;
         };
+        if !self.asking {
+            self.asking = true;
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(ASK_EVERY).await;
+                    if this.update(cx, |me, cx| me.check(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         if self.checking || matches!(self.state, State::Fetching(_) | State::Ready(_)) {
             return;
         }
@@ -418,12 +581,16 @@ impl Updates {
                 if matches!(me.state, State::Fetching(_) | State::Ready(_)) {
                     return;
                 }
+                let heard = answer.is_ok();
                 me.state = match answer {
                     Ok(m) if m.version != me.own => State::Offered(m),
                     // Unreachable or nothing kept: nothing to offer, and
                     // the app's own link says when the node is away.
                     _ => State::Current,
                 };
+                if heard {
+                    me.tell(cx);
+                }
                 cx.notify();
             });
         })
@@ -459,7 +626,13 @@ impl Updates {
                         me.state = State::Ready(manifest);
                         me.restart(window, cx);
                     }
-                    Err(why) => me.state = State::Failed(manifest, why),
+                    Err(why) => {
+                        if let Some(install) = &me.install {
+                            note_failure(install, me.own, &manifest.version, &why, now());
+                        }
+                        me.state = State::Failed(manifest, why);
+                        me.tell(cx);
+                    }
                 }
                 cx.notify();
             });
@@ -467,8 +640,44 @@ impl Updates {
         .detach();
     }
 
+    /// Tells the node what this install holds and how its last update
+    /// went, off the UI thread: when that changed, else at most hourly. A
+    /// report the node did not take goes again at the next check.
+    fn tell(&mut self, cx: &mut Context<Self>) {
+        let Some(install) = self.install.clone() else {
+            return;
+        };
+        let said = format!("{:?}", report_of(&install, self.own).last);
+        if self
+            .reported
+            .as_ref()
+            .is_some_and(|(at, before)| *before == said && at.elapsed() < REPORT_AGAIN)
+        {
+            return;
+        }
+        self.reported = Some((std::time::Instant::now(), said));
+        // One at a time, each made as it goes, so the node keeps the
+        // latest this app has seen.
+        static SENDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let own = self.own;
+        let sent = cx.background_executor().spawn(async move {
+            let _one = SENDING
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let told = report_of(&install, own);
+            report(&install, &told).map_err(|why| (install.from, why))
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err((node, why)) = sent.await {
+                log::warn!("telling {node} what is installed here: {why}");
+                let _ = this.update(cx, |me, _| me.reported = None);
+            }
+        })
+        .detach();
+    }
+
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(install) = &self.install else {
+        let Some(install) = self.install.clone() else {
             return;
         };
         if let Some(guard) = self.guard.clone()
@@ -476,9 +685,11 @@ impl Updates {
         {
             return;
         }
-        match relaunch(install, self.own) {
+        match relaunch(&install, self.own) {
             Ok(()) => cx.quit(),
             Err(why) => {
+                // The files are in place, so the install is updated: only
+                // this app did not restart, which it says itself.
                 if let State::Ready(m) = &self.state {
                     self.state = State::Failed(m.clone(), why);
                 }
@@ -550,6 +761,112 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    /// Once Update put the node's files in place, the install says it is
+    /// that build, whichever of its apps asks.
+    #[test]
+    fn an_update_notes_the_build_it_put_in_place() {
+        let d = dir();
+        std::fs::write(d.path().join(KNOWN[0]), b"old").unwrap();
+        let node = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let install = Install {
+            dir: d.path().to_owned(),
+            from: format!("http://{}", node.local_addr().unwrap()),
+            exe: d.path().join(KNOWN[0]),
+            args: vec![],
+        };
+        let new = b"new".to_vec();
+        let mut offered = manifest(&[KNOWN[0]]);
+        offered.files[0].size = new.len() as u64;
+        offered.files[0].sha256 = hex(&Sha256::digest(&new));
+        std::thread::spawn(move || {
+            let (mut s, _) = node.accept().unwrap();
+            let mut buf = [0; 4096];
+            let _ = s.read(&mut buf).unwrap();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", new.len());
+            s.write_all(head.as_bytes()).unwrap();
+            s.write_all(&new).unwrap();
+        });
+        fetch(&install, &offered).unwrap();
+        assert_eq!(std::fs::read(d.path().join(KNOWN[0])).unwrap(), b"new");
+        let said = report_of(&install, "0.0.1+old");
+        assert_eq!(said.products[0].version.as_deref(), Some("next"));
+    }
+
+    /// The install tells its node, as one POST, each of Ahjo's files it
+    /// holds at the app's build and the update that failed.
+    #[test]
+    fn an_install_reports_what_it_holds_to_its_node() {
+        let d = dir();
+        for name in [KNOWN[0], KNOWN[1], "notes.txt"] {
+            std::fs::write(d.path().join(name), b"x").unwrap();
+        }
+        let node = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let install = Install {
+            dir: d.path().to_owned(),
+            from: format!("http://{}", node.local_addr().unwrap()),
+            exe: d.path().join(KNOWN[0]),
+            args: vec![],
+        };
+        let heard = std::thread::spawn(move || {
+            let (mut s, _) = node.accept().unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0; 4096];
+            // Until the body the head announces has come.
+            loop {
+                let n = s.read(&mut buf).unwrap();
+                got.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&got).into_owned();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length: usize = (head.lines())
+                        .find_map(|l| l.strip_prefix("Content-Length: "))
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    if body.len() >= length {
+                        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                            .unwrap();
+                        return (head.to_owned(), body.to_owned());
+                    }
+                }
+            }
+        });
+        note_failure(&install, "0.0.1+old", "0.0.1+new", "disk full", 7);
+        let told = report_of(&install, "0.0.1+old");
+        report(&install, &told).unwrap();
+        let (head, body) = heard.join().unwrap();
+        assert!(head.starts_with("POST /apps/report HTTP/1.1"), "{head}");
+        let said: Report = serde_json::from_str(&body).unwrap();
+        assert_eq!(said.environment, PLATFORM);
+        assert!(said.machine().is_some(), "{said:?}");
+        let products: Vec<(&str, Option<&str>)> = (said.products.iter())
+            .map(|p| (p.product.as_str(), p.version.as_deref()))
+            .collect();
+        assert_eq!(
+            products,
+            [(KNOWN[0], Some("0.0.1+old")), (KNOWN[1], Some("0.0.1+old"))]
+        );
+        let last = said.last.unwrap();
+        assert_eq!((last.at, last.outcome.as_str()), (7, "failed"));
+        assert_eq!(last.version.as_deref(), Some("0.0.1+new"));
+        assert_eq!(last.error.unwrap().message, "disk full");
+
+        // The failure holds across a restart of the same build, and goes
+        // once the files are another: that update went through. An app
+        // still running the old build then says the files' build.
+        assert_eq!(
+            report_of(&install, "0.0.1+old").last.unwrap().outcome,
+            "failed"
+        );
+        std::fs::write(d.path().join(VERSION), "0.0.1+new\n").unwrap();
+        let later = report_of(&install, "0.0.1+old");
+        assert_eq!(later.last.unwrap().outcome, "updated");
+        assert!(
+            (later.products.iter()).all(|p| p.version.as_deref() == Some("0.0.1+new")),
+            "{:?}",
+            later.products
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@
 mod addressed;
 pub mod apps;
 mod authority;
+pub mod followers;
 mod hello;
 mod socket;
 pub(crate) mod trust;
@@ -304,6 +305,7 @@ pub async fn start_with_config_commit(
         .route("/api/versions", get(versions))
         .with_state(shared.clone())
         .merge(apps::routes(apps_dir, section.desk.clone()))
+        .merge(followers::routes(dir.clone()))
         .merge(shared.routes(&mcp))
         .layer(middleware::from_fn_with_state(
             node.id.clone(),
@@ -483,6 +485,7 @@ async fn upgrade(ws: WebSocketUpgrade, State(shared): State<Arc<Shared>>) -> Res
 
 /// An HTTP route's failure: its status, and the error as
 /// `{"error":{"code","message"}}`.
+#[derive(Debug)]
 pub struct Failure(pub StatusCode, pub Error);
 
 impl IntoResponse for Failure {

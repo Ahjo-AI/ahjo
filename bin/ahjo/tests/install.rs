@@ -2255,6 +2255,14 @@ impl Machine {
         std::fs::read(self.installed()).ok() == std::fs::read(build).ok()
     }
 
+    /// The machines that install from this one, as its `ahjo installed`
+    /// lists them.
+    fn machines(&self) -> Vec<Value> {
+        let listed =
+            self.succeeded(&self.product(&self.installed(), &["installed", "--unit", UNIT]));
+        listed["machines"].as_array().cloned().unwrap_or_default()
+    }
+
     /// `systemctl --user <args>` through this machine's fake systemd.
     fn systemctl(&self, args: &[&str]) {
         let mut command = self.command(Path::new("systemctl"));
@@ -2384,6 +2392,19 @@ async fn a_machine_installs_from_its_node_with_one_line_and_then_updates_by_itse
     shows(&follower, "alpha", "after-42").await;
     // The watch goes on, as the new build, in the same process.
     assert_eq!(follower.watch_pid(), Some(watch));
+    // The node lists the machine as it reported after the update: current,
+    // updating by itself, with its products.
+    let reported = within(30, "the follower's report on its node", || {
+        (home.machines().into_iter()).find(|m| m["last"]["outcome"] == "updated")
+    })
+    .await;
+    assert_eq!(reported["state"], "current", "{reported}");
+    assert_eq!(reported["automatic"], true, "{reported}");
+    assert!(
+        (reported["products"].as_array().unwrap().iter())
+            .any(|p| p["product"] == "swarm" && p["version"] == ahjo_node_kit::VERSION),
+        "{reported}"
+    );
 
     let listed = follower
         .succeeded(&follower.product(&follower.installed(), &["installed", "--unit", UNIT]));
@@ -2576,9 +2597,94 @@ async fn a_follower_puts_back_a_build_of_its_node_that_fails_here_and_keeps_its_
     })
     .await;
     assert_eq!(last["error"]["code"], "upgrade_failed", "{last}");
+    // The node hears of the failure, and why.
+    let reported = within(30, "the failed update's report on the node", || {
+        (home.machines().into_iter()).find(|m| m["last"]["outcome"] == "failed")
+    })
+    .await;
+    assert_eq!(
+        reported["last"]["error"]["code"], "upgrade_failed",
+        "{reported}"
+    );
     assert!(follower.runs(&one), "the old build is not back");
     assert_eq!(health(&follower.listen()).await["status"], "ok");
     shows(&follower, "alpha", "kept-42").await;
     // The watch waits for another build rather than trying this one again.
     assert!(follower.watch_pid().is_some());
+}
+
+/// A machine's report reaches the node as the Windows apps send it; the
+/// node lists it behind when it runs another build, and offline once it has
+/// not heard from it for over a day, with when it last did (ahjo-ssz1.16).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_lists_a_machine_behind_and_then_offline_with_when_it_was_last_seen() {
+    let Some(tmux) = Server::start_in("ahjo-machines") else {
+        return;
+    };
+    let home = Machine::new(&tmux);
+    home.succeeded(&home.install(&home.build("first")));
+    let client =
+        ahjo_node_kit::NodeClient::new(Some(&format!("http://{}/", home.listen()))).unwrap();
+    let report = serde_json::json!({
+        "device": "Laptop",
+        "user": "perttu",
+        "environment": "windows",
+        "products": [
+            {"product": "ahjo-swarm.exe", "version": "0.0.1+older"},
+            {"product": "ahjo.exe", "version": "0.0.1+older"},
+        ],
+        "last": {"at": 1, "outcome": "failed", "version": ahjo_node_kit::VERSION,
+                 "error": {"code": "update_failed", "message": "disk full"}},
+    });
+    let (said, _) = (client.request(axum::http::Method::POST, "/apps/report", Some(report), None))
+        .await
+        .unwrap();
+    assert_eq!(said["machine"], "perttu@laptop+windows", "{said}");
+    let refused = (client.request(
+        axum::http::Method::POST,
+        "/apps/report",
+        Some(
+            serde_json::json!({"device": "", "user": "u", "environment": "linux", "products": []}),
+        ),
+        None,
+    ))
+    .await
+    .unwrap_err();
+    let refused = refused.downcast_ref::<ahjo_node_kit::NodeError>().unwrap();
+    assert_eq!(refused.code, "bad_report");
+
+    let listed = home.machines();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["state"], "behind", "{listed:?}");
+    assert_eq!(listed[0]["last"]["error"]["message"], "disk full");
+    let summary = |home: &Machine| {
+        let out = home.succeeded(&home.product(&home.installed(), &["installed", "--unit", UNIT]));
+        out["summary"].as_str().unwrap().to_owned()
+    };
+    let text = summary(&home);
+    assert!(
+        text.contains("perttu@Laptop (windows)")
+            && text.contains("ahjo-swarm.exe, ahjo.exe 0.0.1+older")
+            && text.contains("behind")
+            && text.contains("disk full (update_failed)"),
+        "{text}"
+    );
+
+    // Two days without a word from it.
+    let kept = home
+        .dir
+        .join("xdg/ahjo/followers/perttu@laptop+windows.json");
+    let mut stored: Value = serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    stored["seen_at"] = (now - 2 * 86400 - 60).into();
+    std::fs::write(&kept, stored.to_string()).unwrap();
+    assert_eq!(home.machines()[0]["state"], "offline");
+    let text = summary(&home);
+    assert!(
+        text.contains("offline, last seen 2 days ago, behind"),
+        "{text}"
+    );
 }

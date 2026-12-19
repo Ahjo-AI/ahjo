@@ -96,6 +96,18 @@ your `PATH`, such as `~/.local/bin`, and in that same folder write
 command then goes to that node. Do not run `ahjo install` there: that makes
 the machine a node of its own.
 
+## Every machine in one view
+
+On your node, `ahjo installed` lists after its own products each machine
+that installs from it: its products and their versions, whether it is
+current or behind your node's build, its last update and the error if that
+failed. A Linux machine that follows the node tells it after each update,
+and twice a day while it updates by itself; the Windows apps tell it when
+they check for an update, which they do when they start, when a window
+comes forward and every six hours while one is open. A machine not heard from for over a day shows as offline,
+with when it was last seen: one switched off, one whose updates were turned
+off with `--automatic off`, or a laptop whose apps stayed closed.
+
 ## With an agent
 
 [setup-with-an-agent.md](setup-with-an-agent.md) walks a coding agent through

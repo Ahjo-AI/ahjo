@@ -19,7 +19,10 @@
 //! `ahjo upgrade --automatic off` stops that on this machine.
 //!
 //! Each attempt's outcome is kept in the record (`last`), which `ahjo
-//! installed` shows and which a machine is to report to its node.
+//! installed` shows. The machine reports it to its node with what is
+//! installed here ([`report`]) after each update, and while the watch
+//! runs at least every [`REPORT_EVERY`], so the node's `ahjo installed`
+//! lists it, and as offline once it has not heard from it for a day.
 
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -27,6 +30,7 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
 use ahjo_core::Error;
+use ahjo_core::apps::{Report, ReportedProduct};
 use ahjo_node_kit::NodeClient;
 use ahjo_node_kit::NodeError;
 use ahjo_node_kit::serve::apps::{Manifest, WAIT_LONGEST};
@@ -51,6 +55,14 @@ const RETRY_FAILED: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// The first wait before the node is asked again after it did not answer.
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
+
+/// How often the watch reports to the node when nothing changed: twice
+/// within the day after which the node counts the machine as offline.
+const REPORT_EVERY: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// How long a report may take, from asking this machine's servers how
+/// they are to the node taking it.
+const REPORT_LONGEST: Duration = Duration::from_secs(15);
 
 /// How long one file of the node's build may take to arrive.
 const DOWNLOAD_LONGEST: Duration = Duration::from_secs(300);
@@ -80,19 +92,9 @@ pub struct Record {
     pub last: Option<Attempt>,
 }
 
-/// One update from the node and how it ended.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Attempt {
-    /// Seconds since 1970.
-    pub at: u64,
-    /// `updated`, `current` or `failed`.
-    pub outcome: String,
-    /// The version it went to, or found.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<Error>,
-}
+/// One update from the node and how it ended, as the node is told it
+/// too.
+pub use ahjo_core::apps::Attempt;
 
 fn path() -> Result<PathBuf, Error> {
     Ok(Identity::config_dir()
@@ -623,10 +625,93 @@ pub async fn update(flags: &Flags, scope: Scope, record: &Record) -> Result<Valu
         },
     };
     // The record as it is now: `--automatic` may have changed it meanwhile.
-    if let Err(error) = change(|now| now.last = Some(attempt)) {
-        eprintln!("ahjo upgrade: keeping the outcome: {}", error.message);
+    match change(|now| now.last = Some(attempt)) {
+        Ok(now) => report(flags, &now).await,
+        Err(error) => eprintln!("ahjo upgrade: keeping the outcome: {}", error.message),
     }
     done
+}
+
+/// Tells the node this machine follows what is installed here, at which
+/// versions, and how its last update went (`ahjo_core::apps::Report`):
+/// only the peer `record` names, as every contact. A node that does not
+/// hear it changes nothing here; the next report says it all again. Why
+/// it did not is said on stderr unless that is for `--json`'s one error.
+pub async fn report(flags: &Flags, record: &Record) {
+    let sent = async {
+        // Off the runtime's threads: resolving the name and asking
+        // Tailscale block, and the timeout below bounds them too.
+        let (node, peer) = (record.node.clone(), record.peer.clone());
+        let (at, _) = tokio::task::spawn_blocking(move || reach(&node, Some(&peer)))
+            .await
+            .map_err(|e| Error::new("node_unreachable", e.to_string()))??;
+        let report = here(flags, record).await?;
+        let client = NodeClient::new(Some(&format!("http://{at}")))
+            .map_err(|e| Error::new("node_unreachable", format!("{e:#}")))?;
+        let body = serde_json::to_value(&report).expect("a report is JSON");
+        client
+            .request(Method::POST, "/apps/report", Some(body), None)
+            .await
+            .map_err(|e| from_node(&record.node, e))
+    };
+    let why = match tokio::time::timeout(REPORT_LONGEST, sent).await {
+        Ok(Ok(_)) => return,
+        Ok(Err(error)) => format!(
+            "telling {} what is installed here: {} ({})",
+            record.node, error.message, error.code
+        ),
+        Err(_) => format!(
+            "{} did not take the report within {REPORT_LONGEST:?}",
+            record.node
+        ),
+    };
+    if !flags.json {
+        eprintln!("ahjo upgrade: {why}");
+    }
+}
+
+/// This machine's report: who it is as its node names it, what `ahjo
+/// installed` lists here, and the record's last update.
+async fn here(flags: &Flags, record: &Record) -> Result<Report, Error> {
+    let config = match node_unit(flags).ok().and_then(|unit| unit.config) {
+        Some(file) => file,
+        None => Identity::config_dir()
+            .map_err(|e| Error::new("no_home", format!("{e:#}")))?
+            .join(ahjo_node_kit::config::FILE),
+    };
+    let device = (ahjo_node_kit::Config::load(&config).ok())
+        .and_then(|config| config.node().ok())
+        .and_then(|section| section.device);
+    let node = Identity::config_dir()
+        .and_then(|dir| Identity::load(&dir, device))
+        .map_err(|e| Error::new("no_home", format!("{e:#}")))?;
+    let mut args = vec!["--unit".to_owned(), flags.unit.clone()];
+    if let Some(dir) = &flags.unit_dir {
+        args.extend(["--unit-dir".to_owned(), dir.to_string_lossy().into_owned()]);
+    }
+    let listed = super::installed::list(&args).await?;
+    let text = |row: &Value, key: &str| row[key].as_str().map(str::to_owned);
+    let products = (listed["installed"].as_array().into_iter().flatten())
+        .map(|row| ReportedProduct {
+            product: text(row, "product").unwrap_or_default(),
+            instance: text(row, "instance"),
+            version: text(row, "version"),
+            health: text(row, "health"),
+        })
+        .collect();
+    let user = ["USER", "LOGNAME"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|user| !user.is_empty()))
+        .unwrap_or_else(|| "unknown".into());
+    Ok(Report {
+        device: node.device,
+        user,
+        environment: node.environment.name().into(),
+        products,
+        automatic: Some(record.automatic),
+        last: record.last.clone(),
+        seen_at: None,
+    })
 }
 
 /// `ahjo upgrade --watch`, which the watch unit runs: updates from the node
@@ -641,12 +726,18 @@ pub async fn watch(flags: &Flags) -> Result<Value, Error> {
     // A node restarting answers again within seconds: asked again after
     // one, then after twice as long each time it does not.
     let mut pause = FIRST_PAUSE;
+    // Each update reports; the first comes at once.
+    let mut reported = Instant::now();
     loop {
         let record = load()?.ok_or_else(not_following)?;
         if !record.automatic {
             return Ok(json!({
                 "summary": "Updates from the node are off here; ahjo upgrade --automatic on turns them on."
             }));
+        }
+        if reported.elapsed() >= REPORT_EVERY {
+            report(flags, &record).await;
+            reported = Instant::now();
         }
         let wait = if seen.is_some() { WAIT_LONGEST } else { 0 };
         let asked = Instant::now();
@@ -713,6 +804,7 @@ pub async fn watch(flags: &Flags) -> Result<Value, Error> {
         if asked_to_stop {
             return stopped();
         }
+        reported = Instant::now();
         match done {
             Ok(done) if done["changed"] != json!(false) => {
                 eprintln!(
