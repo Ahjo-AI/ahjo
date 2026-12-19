@@ -3,7 +3,10 @@
 use std::sync::Arc;
 
 use ahjo_brain_contract::pages as wire;
-use ahjo_brain_engine::{Direction, Entity, Finding, Link, Page, Results, Search, Shown, Step};
+use ahjo_brain_engine::{
+    Direction, Entity, Finding, Kept, Link, New, Page, Results, Search, Shown, Step, Stopped,
+    Version, Written,
+};
 
 pub fn line(page: &Page) -> wire::PageLine {
     wire::PageLine {
@@ -30,6 +33,7 @@ pub fn shown(shown: Shown) -> wire::PageShown {
         page: line(&shown.page),
         file: shown.file.display().to_string(),
         text: shown.text,
+        version: shown.version,
         dated: (shown.page.parts.iter())
             .map(|part| wire::DatedPart {
                 line: part.line,
@@ -53,6 +57,67 @@ pub fn shown(shown: Shown) -> wire::PageShown {
             })
             .collect(),
         linked_from: lines(&shown.linked_from),
+    }
+}
+
+pub fn written(done: Written) -> wire::PageWritten {
+    wire::PageWritten {
+        path: done.path,
+        version: done.version,
+        commit: done.committed.commit,
+        files: done.committed.files,
+        relinked: (done.relinked.into_iter())
+            .map(|(path, links)| wire::RelinkedPage { path, links })
+            .collect(),
+        problems: findings(done.committed.checked.problems),
+        warnings: findings(done.committed.checked.warnings),
+    }
+}
+
+pub fn new(kind: String, subject: String, title: String, about: wire::NewFields) -> New {
+    New {
+        kind,
+        subject,
+        title,
+        summary: about.summary.unwrap_or_default(),
+        facets: about.facets,
+        aliases: about.aliases,
+        origin: about.origin.unwrap_or_default(),
+        expires: about.expires,
+    }
+}
+
+pub fn version(version: Version) -> wire::PageVersion {
+    wire::PageVersion {
+        commit: version.commit,
+        time: version.time,
+        author: version.author,
+        message: version.message,
+        path: version.path,
+    }
+}
+
+pub fn kept(kept: Vec<Kept>, stopped: Vec<Stopped>) -> wire::KeptFiles {
+    let (edits, others): (Vec<Kept>, Vec<Kept>) = kept.into_iter().partition(|kept| kept.is_edit);
+    wire::KeptFiles {
+        edits: (edits.into_iter())
+            .map(|kept| wire::KeptEdit {
+                id: kept.id,
+                path: kept.path,
+                file: kept.file.display().to_string(),
+                bytes: kept.bytes,
+            })
+            .collect(),
+        stopped: (stopped.into_iter())
+            .map(|stopped| wire::StoppedWrite {
+                text: stopped.told(),
+                id: stopped.id,
+                paths: stopped.paths,
+                message: stopped.message,
+            })
+            .collect(),
+        others: others.len(),
+        others_bytes: others.iter().map(|kept| kept.bytes).sum(),
     }
 }
 

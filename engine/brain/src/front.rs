@@ -193,6 +193,33 @@ fn scalar(raw: &str) -> (String, Option<&'static str>) {
     (raw.to_owned(), error)
 }
 
+/// Front matter that holds `fields`, but for those with no value.
+pub fn written(fields: &[(&str, Value)]) -> String {
+    let string = |value: &str| serde_json::Value::from(value).to_string();
+    let mut text = "---\n".to_owned();
+    for (name, value) in fields {
+        let value = match value {
+            Value::Many(items) if items.is_empty() => continue,
+            Value::Many(items) => {
+                let items: Vec<String> = items.iter().map(|item| string(item)).collect();
+                format!("[{}]", items.join(", "))
+            }
+            Value::One(value) => {
+                let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+                let is_plain =
+                    |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+                match value.bytes().all(is_plain) {
+                    _ if value.is_empty() => continue,
+                    true => value,
+                    false => string(&value),
+                }
+            }
+        };
+        text.push_str(&format!("{name}: {value}\n"));
+    }
+    text + "---\n"
+}
+
 fn quoted(raw: &str, quote: char) -> Option<&str> {
     raw.strip_prefix(quote)?.strip_suffix(quote)
 }
@@ -207,6 +234,38 @@ mod tests {
 
     fn read(front: &str) -> Fields {
         Fields::read(&split(&format!("---\n{front}\n---\nbody")))
+    }
+
+    #[test]
+    fn what_is_written_reads_back() {
+        let one = |value: &str| Value::One(value.into());
+        let many =
+            |items: &[&str]| Value::Many(items.iter().map(|item| item.to_string()).collect());
+        let fields = [
+            ("kind", one("note")),
+            ("summary", one("A \"hull\": round\n  # and slow \\")),
+            ("none", one("")),
+            ("aliases", many(&["one, two", "[three]"])),
+            ("empty", many(&[])),
+            ("updated", one("2031-02-03")),
+        ];
+        let text = written(&fields);
+        assert_eq!(text.lines().nth(1), Some("kind: note"));
+        let read = Fields::read(&split(&text));
+        assert_eq!(read.errors, Vec::<String>::new());
+        let found: Vec<_> = read
+            .iter()
+            .map(|(name, value)| (name, value.clone()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("kind", one("note")),
+                ("summary", one("A \"hull\": round # and slow \\")),
+                ("aliases", many(&["one, two", "[three]"])),
+                ("updated", one("2031-02-03")),
+            ]
+        );
     }
 
     #[test]

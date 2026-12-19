@@ -6,9 +6,12 @@
 //! that folder whose bytes have the hash in its name is read, no link is
 //! followed, and one that seems to hold a password or a key is left out.
 
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use ahjo_core::Error;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 
@@ -22,6 +25,177 @@ const TEXT: &[&str] = &[
     "md", "txt", "markdown", "rst", "csv", "tsv", "log", "json", "jsonl", "toml", "yaml", "yml",
     "html", "xml", "vtt", "srt", "py", "js", "diff", "patch",
 ];
+
+/// A larger file is named where it is, not copied.
+const MOST_COPIED: u64 = 200 * 1024 * 1024;
+
+/// How the stored list of a folder's files ends.
+const LIST: &str = ".manifest.tsv";
+
+/// What the page of a source says of it.
+pub struct Added {
+    /// The hash of a file's bytes; none for what is no file.
+    pub hash: Option<String>,
+    pub name: String,
+    /// How it is kept: blob, external or url.
+    pub stored: &'static str,
+    pub origin: String,
+    pub fields: Vec<(&'static str, String)>,
+}
+
+/// Stores what is at `target`, a whole path on this machine or a web address,
+/// once by its hash, or says where it is.
+pub fn add(sources: &Path, target: &str, is_external: bool) -> Result<Added, Error> {
+    static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^[a-z]+://").unwrap());
+    if URL.is_match(target) {
+        return Ok(Added {
+            hash: None,
+            name: (target.trim_end_matches('/').rsplit('/').next())
+                .unwrap_or(target)
+                .to_owned(),
+            stored: "url",
+            origin: target.to_owned(),
+            fields: Vec::new(),
+        });
+    }
+    let from = Path::new(target);
+    let bad = |why: String| Error::new("bad_request", format!("{target}: {why}"));
+    if !from.is_absolute() {
+        return Err(bad("name the file by its whole path".into()));
+    }
+    let found = fs::metadata(from).map_err(|error| bad(error.to_string()))?;
+    let name = (from.file_name()).map_or_else(String::new, |name| name.to_string_lossy().into());
+    let failed = |error: io::Error| Error::new("source_failed", format!("{target}: {error}"));
+    let origin = target.to_owned();
+    if found.is_dir() {
+        let files = listed(from).map_err(failed)?;
+        let text: String = (files.iter())
+            .map(|(name, bytes)| format!("{bytes}\t{name}\n"))
+            .collect();
+        let (hash, stored) = store(sources, &mut text.as_bytes(), LIST).map_err(failed)?;
+        let bytes: u64 = files.iter().map(|(_, bytes)| bytes).sum();
+        return Ok(Added {
+            hash: None,
+            name,
+            stored: "external",
+            origin,
+            fields: vec![
+                ("files", files.len().to_string()),
+                ("bytes", bytes.to_string()),
+                ("manifest", stored),
+                ("manifest_sha256", hash),
+            ],
+        });
+    }
+    let mut file = File::open(from).map_err(failed)?;
+    let is_external = is_external || found.len() > MOST_COPIED;
+    let (hash, stored) = match is_external {
+        true => (copied(&mut file, &mut io::sink()).map_err(failed)?, None),
+        false => {
+            let kind = (from.extension()).map_or_else(String::new, |kind| {
+                format!(".{}", kind.to_string_lossy().to_lowercase())
+            });
+            let (hash, stored) = store(sources, &mut file, &kind).map_err(failed)?;
+            (hash, Some(stored))
+        }
+    };
+    let mut fields = vec![("sha256", hash.clone()), ("bytes", found.len().to_string())];
+    fields.extend(stored.map(|stored| ("blob", stored)));
+    Ok(Added {
+        hash: Some(hash),
+        name,
+        stored: if is_external { "external" } else { "blob" },
+        origin,
+        fields,
+    })
+}
+
+/// Puts what `from` gives among the sources, unless it is there, and says its
+/// hash and its name there. The hash is of what was stored.
+fn store(sources: &Path, from: &mut impl Read, kind: &str) -> io::Result<(String, String)> {
+    let store = sources.join("sha256");
+    fs::create_dir_all(&store)?;
+    let next = Unfinished(store.join(format!(".adding-{}", crate::commits::token())));
+    let mut file = File::create_new(&next.0)?;
+    let hash = copied(from, &mut file)?;
+    file.sync_all()?;
+    let mut rights = file.metadata()?.permissions();
+    rights.set_readonly(true);
+    file.set_permissions(rights)?;
+    drop(file);
+    let name = format!("{hash}{kind}");
+    let shelf = store.join(&hash[..2]);
+    fs::create_dir_all(&shelf)?;
+    // The same bytes are one source whatever their file was called, but the
+    // list of a folder is no source by itself.
+    let is_list = |name: &str| name.ends_with(LIST);
+    for entry in fs::read_dir(&shelf)?.flatten() {
+        let known = entry.file_name().to_string_lossy().into_owned();
+        if known.split('.').next() == Some(&hash) && is_list(&known) == is_list(&name) {
+            return Ok((hash, known));
+        }
+    }
+    match fs::hard_link(&next.0, shelf.join(&name)) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+        _ => Ok((hash, name)),
+    }
+}
+
+/// Copies all of `from`, and says the hash of it.
+fn copied(from: &mut impl Read, to: &mut impl Write) -> io::Result<String> {
+    let (mut hash, mut part) = (Sha256::new(), vec![0; 1 << 20]);
+    loop {
+        match from.read(&mut part)? {
+            0 => break,
+            count => {
+                hash.update(&part[..count]);
+                to.write_all(&part[..count])?;
+            }
+        }
+    }
+    Ok(hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// A file on its way into the store, removed whatever became of it.
+struct Unfinished(PathBuf);
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Ok(found) = fs::metadata(&self.0) {
+            let mut rights = found.permissions();
+            rights.set_readonly(false);
+            let _ = fs::set_permissions(&self.0, rights);
+        }
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// The files in `folder`, however deep, with their sizes, by name.
+fn listed(folder: &Path) -> io::Result<Vec<(String, u64)>> {
+    let mut files = Vec::new();
+    let mut folders = vec![folder.to_owned()];
+    while let Some(at) = folders.pop() {
+        for entry in fs::read_dir(at)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if kind.is_file() {
+                let path = entry.path();
+                let name = path.strip_prefix(folder).unwrap_or(&path);
+                let parts: Vec<_> = name.iter().map(|part| part.to_string_lossy()).collect();
+                files.push((parts.join("/"), entry.metadata()?.len()));
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
 
 /// The text to search of the stored file `name`, if it may be read.
 pub fn text(sources: &Path, name: &str) -> Option<String> {

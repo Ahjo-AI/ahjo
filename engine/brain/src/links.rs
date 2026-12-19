@@ -4,21 +4,26 @@
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Captures, Regex};
+
+static WIKI: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]").unwrap());
+static FILE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\]\(<?([^)>\s]+\.md)(?:#[^)>]*)?>?\)").unwrap());
+
+/// Whether a link's target is no file beside the page.
+fn is_elsewhere(target: &str) -> bool {
+    static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^[a-z]+://").unwrap());
+    URL.is_match(target) || target.starts_with(['/', '~'])
+}
 
 /// The slugs `body`, the page at `path`, links to as written, each once.
 pub fn links(body: &str, path: &str) -> Vec<String> {
-    static WIKI: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]").unwrap());
-    static FILE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\]\(<?([^)>\s]+\.md)(?:#[^)>]*)?>?\)").unwrap());
-    static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^[a-z]+://").unwrap());
     let text = without_code(body);
     let wiki = (WIKI.captures_iter(&text)).map(|link| slug_of_name(&link[1]).to_owned());
     let files = FILE.captures_iter(&text).filter_map(|link| {
         let target = link.get(1)?.as_str();
-        let is_elsewhere = URL.is_match(target) || target.starts_with(['/', '~']);
-        (!is_elsewhere).then(|| slug_of_path(&beside(path, &decoded(target))).to_owned())
+        (!is_elsewhere(target)).then(|| slug_of_path(&beside(path, &decoded(target))).to_owned())
     });
     let mut found: Vec<String> = Vec::new();
     for slug in wiki.chain(files) {
@@ -29,37 +34,170 @@ pub fn links(body: &str, path: &str) -> Vec<String> {
     found
 }
 
-/// `body` without its fenced blocks and inline code. A fence that never
-/// closes, and a lone backtick, are text.
-pub fn without_code(body: &str) -> String {
+/// A page that is moved, by its paths before and after.
+pub struct Move<'a> {
+    pub from: &'a str,
+    pub to: &'a str,
+}
+
+/// `text` with its links to the moved page written anew, and how many those
+/// are. Relative links were written where the page was at `before`, and must
+/// hold at `after`.
+pub fn relinked(text: &str, moved: &Move, before: &str, after: &str) -> (String, usize) {
+    let (old, new) = (slug_of_path(moved.from), slug_of_path(moved.to));
+    let folder = |path: &str| {
+        path.rsplit_once('/')
+            .map_or("", |(folder, _)| folder)
+            .to_owned()
+    };
+    let mut count = 0;
+    let mut write = |part: &str| {
+        let wiki = |link: &Captures| {
+            let name = &link[1];
+            (slug_of_name(name) == old && name.trim() != new).then(|| new.to_owned())
+        };
+        let file = |link: &Captures| {
+            let target = &link[1];
+            if is_elsewhere(target) {
+                return None;
+            }
+            let read = decoded(target);
+            let meant = beside(before, &read);
+            let is_moved = meant == moved.from;
+            if !is_moved && folder(before) == folder(after) {
+                return None;
+            }
+            let to = if is_moved { moved.to } else { &meant };
+            let next = relative(&folder(after), to);
+            (next != *read).then(|| encoded(&next, *read != *target))
+        };
+        let part = replaced(&WIKI, part, &mut count, wiki);
+        replaced(&FILE, &part, &mut count, file)
+    };
+    let text = (pieces(text).into_iter())
+        .map(|piece| match piece {
+            Piece::Text(part) => write(part),
+            Piece::Fence(code) | Piece::Inline(code) => code.to_owned(),
+        })
+        .collect();
+    (text, count)
+}
+
+/// `text` with the first group of each match as `next` has it, if it does.
+fn replaced(
+    pattern: &Regex,
+    text: &str,
+    count: &mut usize,
+    next: impl Fn(&Captures) -> Option<String>,
+) -> String {
+    let (mut out, mut at) = (String::with_capacity(text.len()), 0);
+    for link in pattern.captures_iter(text) {
+        if let (Some(name), Some(next)) = (link.get(1), next(&link)) {
+            out.push_str(&text[at..name.start()]);
+            out.push_str(&next);
+            at = name.end();
+            *count += 1;
+        }
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// The path to the file `to` from `folder`.
+fn relative(folder: &str, to: &str) -> String {
+    let of = |path: &str| -> Vec<String> {
+        (path.split('/').filter(|part| !part.is_empty()))
+            .map(str::to_owned)
+            .collect()
+    };
+    let (folder, to) = (of(folder), of(to));
+    let same = (folder.iter().zip(&to)).take_while(|(a, b)| a == b).count();
+    let same = same.min(to.len().saturating_sub(1));
+    let up = std::iter::repeat_n("..".to_owned(), folder.len() - same);
+    up.chain(to[same..].iter().cloned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// `path` as a link has it: with `%20`s where it was so or must be.
+fn encoded(path: &str, is_encoded: bool) -> String {
+    let must = |letter: char| letter.is_whitespace() || "()<>%#".contains(letter);
+    if !is_encoded && !path.contains(must) {
+        return path.to_owned();
+    }
+    (path.bytes())
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => char::from(byte).to_string(),
+            b'-' | b'_' | b'.' | b'/' | b'~' | b'!' | b'*' | b'\'' | b',' | b'&' | b'=' | b'+'
+            | b'@' | b':' => char::from(byte).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+enum Piece<'a> {
+    Text(&'a str),
+    /// A fenced block, its fences and their line ends included.
+    Fence(&'a str),
+    Inline(&'a str),
+}
+
+/// `body` in its parts, which together are it. A fence that never closes,
+/// and a lone backtick, are text.
+fn pieces(body: &str) -> Vec<Piece<'_>> {
     static INLINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`[^`\n]*`").unwrap());
-    let lines: Vec<&str> = body.split_inclusive('\n').collect();
+    let mut pieces = Vec::new();
+    let words = |text, pieces: &mut Vec<_>| {
+        let mut at = 0;
+        for code in INLINE.find_iter(text) {
+            pieces.push(Piece::Text(&text[at..code.start()]));
+            pieces.push(Piece::Inline(code.as_str()));
+            at = code.end();
+        }
+        pieces.push(Piece::Text(&text[at..]));
+    };
+    let mut starts = vec![0];
+    starts.extend(body.match_indices('\n').map(|(at, _)| at + 1));
+    if starts.last() == Some(&body.len()) {
+        starts.pop();
+    }
+    let count = starts.len();
+    starts.push(body.len());
+    let line = |at: usize| &body[starts[at]..starts[at + 1]];
     // Each kind of fence is looked for past `at` once, however many open.
-    let mut text = String::with_capacity(body.len());
-    let mut at = 0;
+    let (mut at, mut from) = (0, 0);
     let mut never = Vec::new();
-    while at < lines.len() {
+    while at < count {
         let fence = (["```", "~~~"].into_iter())
-            .find(|fence| lines[at].starts_with(fence) && !never.contains(fence));
+            .find(|fence| line(at).starts_with(fence) && !never.contains(fence));
         let close = fence.and_then(|fence| {
-            let close = (at + 1..lines.len()).find(|&line| lines[line].starts_with(fence));
+            let close = (at + 1..count).find(|&next| line(next).starts_with(fence));
             if close.is_none() {
                 never.push(fence);
             }
             close
         });
-        match close {
-            Some(close) => {
-                text.push('\n');
-                at = close + 1;
-            }
-            None => {
-                text.push_str(lines[at]);
-                at += 1;
-            }
+        if let Some(close) = close {
+            words(&body[from..starts[at]], &mut pieces);
+            pieces.push(Piece::Fence(&body[starts[at]..starts[close + 1]]));
+            at = close;
+            from = starts[close + 1];
         }
+        at += 1;
     }
-    INLINE.replace_all(&text, "").into_owned()
+    words(&body[from..], &mut pieces);
+    pieces
+}
+
+/// `body` without its fenced blocks and inline code.
+pub fn without_code(body: &str) -> String {
+    (pieces(body).into_iter())
+        .map(|piece| match piece {
+            Piece::Text(text) => text,
+            Piece::Fence(_) => "\n",
+            Piece::Inline(_) => "",
+        })
+        .collect()
 }
 
 /// The slug a link or a command names: the last part of it, without `.md`.
@@ -136,6 +274,43 @@ mod tests {
                 "tiling", "Seams", "last", "open", "part", "bench", "my notes"
             ]
         );
+    }
+
+    #[test]
+    fn links_to_a_moved_page_are_written_anew_outside_code() {
+        let moved = Move {
+            from: "notes/rig/knots.md",
+            to: "notes/loops/my guide.md",
+        };
+        let body = "[[knots]] [[ rig/knots#Bow|the knots]] [[knots-two]] [a](knots.md#bow) \
+                    [b](./knots.md) [c](sail.md) [d](https://x.example/knots.md) `[[knots]]`\n\
+                    ```\n[[knots]]\n```\n~~~\n[e](../rig/knots.md)\n";
+        assert_eq!(
+            relinked(body, &moved, "notes/rig/rig.md", "notes/rig/rig.md"),
+            (
+                "[[my guide]] [[my guide#Bow|the knots]] [[knots-two]] \
+                 [a](../loops/my%20guide.md#bow) [b](../loops/my%20guide.md) [c](sail.md) \
+                 [d](https://x.example/knots.md) `[[knots]]`\n```\n[[knots]]\n```\n~~~\n\
+                 [e](../loops/my%20guide.md)\n"
+                    .into(),
+                5
+            )
+        );
+        // The page itself: what it names stays where it is.
+        assert_eq!(
+            relinked(
+                "[[knots]] [c](sail.md) [f](knots.md)\n",
+                &moved,
+                moved.from,
+                moved.to
+            ),
+            (
+                "[[my guide]] [c](../rig/sail.md) [f](my%20guide.md)\n".into(),
+                3
+            )
+        );
+        let code = "a `b` c\n```\nd\n```\ne\n~~~\nf";
+        assert_eq!(without_code(code), "a  c\n\ne\n~~~\nf");
     }
 
     #[test]

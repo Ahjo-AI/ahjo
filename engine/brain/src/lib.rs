@@ -1,12 +1,17 @@
 //! Ahjo Brain's pages. [`Brain`] is the whole interface: open a folder of
 //! Markdown, show a page with what it names and what names it, search them
 //! all and check the lot. How a page is written, which folders hold pages and what a link
-//! means are decided here, and no caller reads a file of the brain.
+//! means are decided here, and no caller reads or writes a file of the brain.
 //!
 //! The files are the truth and anyone may edit them at any time, so every
 //! answer first follows what changed; a search alone answers from an index,
 //! which a thread keeps as the files are. A commit is made of copies, beside
-//! whoever else writes there ([`commits`]). What a brain asks of its pages is its
+//! whoever else writes there ([`commits`]).
+//!
+//! No program can stop an editor that has a page open from saving into the
+//! file that was there. So when the brain itself writes, moves or deletes a
+//! page ([`writes`]) the old file is moved aside, not removed, and such a late
+//! save is kept in it and shown until the user takes or discards it. What a brain asks of its pages is its
 //! own ([`policy`]), never this program's.
 
 mod check;
@@ -24,6 +29,7 @@ mod relation;
 mod search;
 mod sources;
 mod watch;
+mod writes;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -33,7 +39,8 @@ use std::time::{Duration, Instant};
 use ahjo_core::Error;
 
 pub use check::{Checked, Finding};
-use commits::Turn;
+pub use commits::{Cleared, Kept, Settle, Stopped};
+use commits::{Made, Turn};
 pub use expiry::Part;
 use folder::{Folder, Moment};
 use follow::Follower;
@@ -42,10 +49,12 @@ pub use page::Page;
 use pages::Edge;
 pub use relation::Relation;
 pub use search::{Found, Partial, Results, Search};
+pub use writes::{From, New, Version, Written};
 
 /// A brain's folder, open for reading.
 pub struct Brain {
     folder: Arc<Folder>,
+    sources: PathBuf,
     index: Arc<Index>,
     /// Keeps the index as the files are, until dropped.
     follower: Follower,
@@ -68,6 +77,8 @@ pub struct Shown {
     pub file: PathBuf,
     /// The whole file.
     pub text: String,
+    /// What stands for this text, to write the page from.
+    pub version: String,
     /// The paths of every page the name means, when that is several.
     pub others: Vec<String>,
     /// Pages that say they replace it.
@@ -152,6 +163,7 @@ impl Brain {
         let follower = Follower::start(folder.clone(), writer);
         Ok(Brain {
             folder,
+            sources: places.sources.clone(),
             index,
             follower,
         })
@@ -178,12 +190,12 @@ impl Brain {
         let mut turn = Turn::take(root, Instant::now() + WAIT)?;
         let settled = turn.settled.take();
         let mut tries = 0;
-        let (changed, mut checked) = loop {
+        let (changed, checked) = loop {
             let changed = turn.changed(root, paths)?;
             turn.copy(&changed.files)?;
             commits::at("copied");
             let now = self.folder.now()?;
-            if let Some(checked) = now.check_copies(root, &turn.copies(), &changed.files) {
+            if let Some(checked) = now.check_copies(root, &turn.copies(), &changed.files, false) {
                 break (changed, checked);
             }
             tries += 1;
@@ -203,6 +215,18 @@ impl Brain {
             true => None,
             false => turn.commit(message, &changed.files)?,
         };
+        Ok(self.finish(turn, made, settled, checked, changed.repositories))
+    }
+
+    /// Gives the turn back, and says what became of a commit.
+    fn finish(
+        &self,
+        mut turn: Turn,
+        made: Option<Made>,
+        settled: Option<String>,
+        mut checked: Checked,
+        repositories: Vec<String>,
+    ) -> Committed {
         // The commit stands whatever becomes of this.
         let outside = turn.outside(made.as_ref());
         drop(turn);
@@ -213,7 +237,7 @@ impl Brain {
         if let Some(settled) = settled {
             told(settled, Vec::new());
         }
-        for path in changed.repositories {
+        for path in repositories {
             let text = format!("{path} is a Git repository of its own, and was not committed");
             told(text, vec![path]);
         }
@@ -244,11 +268,11 @@ impl Brain {
             None => (None, Vec::new()),
         };
         self.caught_up();
-        Ok(Committed {
+        Committed {
             commit,
             files,
             checked,
-        })
+        }
     }
 
     /// What differs from the last commit, as paths in the brain.
@@ -350,6 +374,7 @@ impl Brain {
             links,
             page,
             file,
+            version: writes::version(text.as_bytes()),
             text,
         })
     }

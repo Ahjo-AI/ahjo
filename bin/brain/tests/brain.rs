@@ -2,6 +2,7 @@
 //! but `brain` and, for what is staged, Git.
 
 mod corpus;
+mod writes;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -216,7 +217,8 @@ fn an_empty_folder_is_a_brain_and_its_first_page_is_read() {
     holds(
         &shown,
         &[
-            "drinks/tea.md\n\n# Green tea",
+            "drinks/tea.md\nversion ",
+            "\n\n# Green tea",
             "--- links to\n  [[water]]  (missing page)",
         ],
     );
@@ -245,7 +247,8 @@ fn a_page_shows_its_text_and_what_is_around_it() {
     holds(
         &boats,
         &[
-            &format!("{}\n\n---\nkind: topic\n", file("knowledge/boats/boats.md")),
+            &format!("{}\nversion ", file("knowledge/boats/boats.md")),
+            "\n\n---\nkind: topic\n",
             "\n[until 2099-01-01]\nOak is cheap for now.\n",
             "\n--- links to\n  [[hull]]  (note) A hull's shape\n  [[keel]]  (research) Keels compared\n  \
              [[study]]  (research) A study of boats\n",
@@ -632,6 +635,7 @@ fn read_only_reads_and_refuses_every_write() {
         &["relations", "yard"],
         &["check"],
         &["where"],
+        &["kept"],
     ] {
         assert_eq!(run(read).2, 0, "{read:?}");
     }
@@ -641,7 +645,11 @@ fn read_only_reads_and_refuses_every_write() {
         &["new", "note", "boats", "x"],
         &["add-source", "boats", "x"],
         &["write", "x"],
+        &["edit", "boats"],
         &["delete", "boats"],
+        &["move", "boats", "x"],
+        &["kept", "--clear"],
+        &["settle", "x", "--undo"],
         &["serve"],
     ] {
         let (_, err, code) = run(write);
@@ -653,7 +661,7 @@ fn read_only_reads_and_refuses_every_write() {
 #[test]
 fn what_is_not_there_yet_says_so_and_a_wrong_line_is_told_apart() {
     let home = Home::new();
-    for later in ["ask", "pull", "new"] {
+    for later in ["ask", "pull"] {
         let (_, err, code) = home.run(&[later, "x"]);
         let said = format!("brain: this brain does not have {later} yet\n");
         assert_eq!((err, code), (said, 1));
@@ -666,6 +674,11 @@ fn what_is_not_there_yet_says_so_and_a_wrong_line_is_told_apart() {
         &["search", "x", "--limit", "-1"],
         &["map", "a", "b"],
         &["map", "--all"],
+        &["new", "note", "boats"],
+        &["write", "x.md"],
+        &["edit", "boats", "-m", "x", "--old", "a"],
+        &["settle", "x", "--undo", "--finish"],
+        &["kept", "--clear", "--discard", "x"],
     ] {
         assert_eq!(home.run(wrong).2, 2, "{wrong:?}");
     }

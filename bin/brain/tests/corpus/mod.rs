@@ -14,9 +14,13 @@ host_links = ["/srv", "/home"]
 volatile = ['''(?:~|/home/[^/\s]+)/\.(?:codex/sessions|claude/projects)/[^\s)`>"'\]]+''']
 
 [kinds.topic]
+folder = "knowledge/{subject}"
+template = '## Open questions'
 [kinds.research]
 record = true
+folder = "knowledge/{subject}"
 [kinds.note]
+folder = "knowledge/{subject}"
 [kinds.user-note]
 record = true
 home = "evidence"
@@ -24,6 +28,7 @@ home = "evidence"
 record = true
 home = "evidence"
 source = true
+folder = "evidence/sources/{subject}"
 
 [collections.knowledge]
 entry = "topic"

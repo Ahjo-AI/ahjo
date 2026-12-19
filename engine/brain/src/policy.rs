@@ -15,6 +15,8 @@
 //! volatile = ["/srv/runs/\\S+"]    # places whose files get deleted: quote them
 //!
 //! [kinds.topic]                    # else a page may be of any kind
+//! folder = "notes/{subject}"       # where brain new puts one; else its home, or the subject itself
+//! template = "## Open questions"   # what it has there under its title
 //! [kinds.source]
 //! record = true                    # kept as it was received
 //! home = "records"                 # the one collection it belongs in
@@ -86,6 +88,8 @@ pub struct Kind {
     pub home: Option<String>,
     pub source: bool,
     pub weight: Option<f64>,
+    pub folder: Option<String>,
+    pub template: Option<String>,
 }
 
 /// Records that rank higher when a search asks about them.
@@ -151,7 +155,11 @@ impl Policy {
             .chain(&policy.ignore)
             .chain(policy.retired.keys())
             .chain(policy.weights.keys())
-            .chain(policy.lifts.iter().map(|lift| &lift.folder));
+            .chain(policy.lifts.iter().map(|lift| &lift.folder))
+            .chain(
+                (policy.kinds.iter().flat_map(BTreeMap::values))
+                    .filter_map(|it| it.folder.as_ref()),
+            );
         for folder in folders {
             if folder.is_empty() || folder.starts_with('/') || folder.ends_with('/') {
                 return Err(format!(
@@ -188,6 +196,20 @@ impl Policy {
 
     pub fn collection(&self, name: &str) -> Option<&Collection> {
         self.collections.as_ref()?.get(name)
+    }
+
+    /// The folder a new page of `kind` about `subject` goes in, when the brain
+    /// says.
+    pub fn folder_for(&self, kind: &str, subject: &str) -> Option<String> {
+        let known = self.kinds.as_ref()?.get(kind)?;
+        let home = || {
+            known
+                .home
+                .as_ref()
+                .map(|home| format!("{home}/{{subject}}"))
+        };
+        let folder = known.folder.clone().or_else(home)?;
+        Some(folder.replace("{subject}", subject))
     }
 
     /// Whether the top folder `name` is read.
@@ -325,6 +347,11 @@ mod tests {
         assert_eq!(policy.weight("notes/a/b.md", "source"), 0.7);
         assert_eq!(policy.weight("notes/a/b.md", "topic"), 1.0);
         assert!(policy.holds("expired") && policy.holds("me") && !policy.holds("other"));
+
+        let folder = |kind: &str| policy.folder_for(kind, "boats");
+        assert_eq!(folder("topic").as_deref(), Some("notes/boats"));
+        assert_eq!(folder("source").as_deref(), Some("records/boats"));
+        assert_eq!(folder("other"), None);
 
         assert!(Policy::default().holds("anything"));
         for (wrong, said) in [

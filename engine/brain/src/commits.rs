@@ -14,6 +14,7 @@
 //!    the staged one would be lost.
 //! 3. Build the tree from HEAD and the copies in an index of its own, and the
 //!    commit on it. Journal `built`, with what Git's index held of each file.
+//!    Pages that the brain itself writes are put in place now ([`placing`]).
 //! 4. Move HEAD to the commit, if it is where it was; else again from 2.
 //! 5. Put those files, and no others, into Git's index: a new one renamed over
 //!    it. Before this Git shows the commit as staged backwards, and a
@@ -28,13 +29,14 @@
 //! Git's hooks for commits do not run, as the brain checks its pages itself.
 
 mod git;
+mod placing;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, TryLockError};
 use std::hash::{BuildHasher, RandomState};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::thread;
@@ -45,6 +47,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::pages;
 use git::{Blob, Entries, Repo, failed, fed, line, out, parts, sync_folder};
+use placing::Operation;
+pub use placing::{Cleared, Kept, Settle, Stopped, Write, hash};
 
 /// The committer's folder, beside Git's index: one for each work tree, on
 /// the index's own file system.
@@ -79,6 +83,9 @@ struct Journal {
     state: State,
     /// HEAD when commits made past the brain were last told of.
     seen: Option<String>,
+    /// What is being written to the brain's files.
+    #[serde(default)]
+    operation: Option<Operation>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -137,6 +144,77 @@ pub fn uncommitted(pages: &Path) -> Result<Vec<String>, Error> {
     match Repo::of(pages)? {
         Some(repo) => Ok(changed(&repo, pages, None)?.files),
         None => Ok(Vec::new()),
+    }
+}
+
+/// The files of the brain at `pages` that its writes replaced and that are
+/// kept, and the writes that are stopped.
+pub fn kept(pages: &Path) -> Result<(Vec<Kept>, Vec<Stopped>), Error> {
+    match Repo::of(pages)? {
+        Some(repo) => {
+            let dir = folder(&repo);
+            Ok((placing::kept(&dir, &repo.prefix)?, placing::stopped(&dir)))
+        }
+        None => Ok((Vec::new(), Vec::new())),
+    }
+}
+
+/// A version of a page: the commit that made it, and where the page was.
+pub struct Version {
+    pub commit: String,
+    pub time: String,
+    pub author: String,
+    pub message: String,
+    pub path: String,
+}
+
+/// The versions of the page at `path`, the newest first, also from where it
+/// was before it was moved, and no more than `most`.
+pub fn history(pages: &Path, path: &str, most: Option<usize>) -> Result<Vec<Version>, Error> {
+    let Some(repo) = Repo::of(pages)? else {
+        return Ok(Vec::new());
+    };
+    if repo.commit("HEAD")?.is_none() {
+        return Ok(Vec::new());
+    }
+    let mut git = repo.git();
+    git.args(["log", "--follow", "-z", "--name-only"])
+        .arg("--format=%x01%H%x00%aI%x00%an%x00%s%x00");
+    if let Some(most) = most {
+        git.arg(format!("-n{most}"));
+    }
+    let said = out(git.arg("--").arg(format!("{}{path}", repo.prefix)))?;
+    let mut at = path.to_owned();
+    let mut found = Vec::new();
+    for version in said.split(|byte| *byte == 1).skip(1) {
+        let mut parts = (version.split(|byte| *byte == 0))
+            .map(|part| String::from_utf8_lossy(part).trim().to_owned());
+        let mut next = || parts.next().unwrap_or_default();
+        let (commit, time, author, message) = (next(), next(), next(), next());
+        // A merge names no file.
+        let named = parts.find(|name| !name.is_empty());
+        if let Some(inside) = named
+            .as_deref()
+            .and_then(|name| name.strip_prefix(&repo.prefix))
+        {
+            at = inside.to_owned();
+        }
+        found.push(Version {
+            commit,
+            time,
+            author,
+            message,
+            path: at.clone(),
+        });
+    }
+    Ok(found)
+}
+
+/// The bytes of `version`'s page; none where the commit deleted it.
+pub fn bytes_of(pages: &Path, version: &Version) -> Result<Option<Vec<u8>>, Error> {
+    match Repo::of(pages)? {
+        Some(repo) => repo.file_at(&version.commit, &format!("{}{}", repo.prefix, version.path)),
+        None => Ok(None),
     }
 }
 
@@ -263,6 +341,7 @@ impl Turn {
         };
         turn.clear_scratch();
         turn.settled = turn.settle()?;
+        turn.close()?;
         Ok(turn)
     }
 
@@ -318,13 +397,41 @@ impl Turn {
 
     /// Commits the copies of `files`; none when that changes nothing.
     pub fn commit(&mut self, message: &str, files: &[String]) -> Result<Option<Made>, Error> {
+        self.refuse_stopped(files)?;
         let paths: Vec<String> = files.iter().map(|file| self.of_repo(file)).collect();
+        self.commit_files(message, &paths)
+    }
+
+    /// The same by their paths in the repository, with the journal's
+    /// operation, if it has one. Refused, all is as it was.
+    fn commit_files(&mut self, message: &str, paths: &[String]) -> Result<Option<Made>, Error> {
+        match self.run(message, paths) {
+            Ok(made) => {
+                // The commit stands; what is left over is put away later.
+                let _ = self.close();
+                Ok(made)
+            }
+            Err(error) if error.code == "commit_unfinished" => Err(error),
+            Err(error) => Err(self.refuse(error)),
+        }
+    }
+
+    /// Every step. An error other than `commit_unfinished` means that HEAD is
+    /// where it was, and leaves Git's lock and the files as they are.
+    fn run(&mut self, message: &str, paths: &[String]) -> Result<Option<Made>, Error> {
         let lock = self.dir.join("lock");
+        if self.is_lock_ours()? {
+            self.unlock()?;
+        }
+        if self.journal.token.is_empty() {
+            self.journal.token = token();
+        }
         (remove(&lock).and_then(|()| write(&lock, self.journal.token.as_bytes())))
             .map_err(|error| failed(format!("{}: {error}", lock.display())))?;
         self.note(State::Taking)?;
         at("journaled");
-        let built = match self.lock().and_then(|()| self.build(message, &paths)) {
+        self.lock()?;
+        let built = match self.build(message, paths) {
             Ok(Some(built)) => built,
             // HEAD may have moved, and only looking again can tell.
             Err(error) if matches!(self.journal.state, State::Built(_)) => {
@@ -334,10 +441,10 @@ impl Turn {
                     error.message
                 )));
             }
-            // HEAD is where it was, so there is nothing to finish.
-            none => {
+            Err(error) => return Err(error),
+            Ok(None) => {
                 self.release()?;
-                return none.map(|_| None);
+                return Ok(None);
             }
         };
         let finished = (self.repo.commit("HEAD")).and_then(|head| {
@@ -435,8 +542,9 @@ impl Turn {
     /// Steps 2 to 4. An answer means HEAD moved, an error or none that it
     /// did not.
     fn build(&mut self, message: &str, paths: &[String]) -> Result<Option<Built>, Error> {
-        let copies = self.scratch.join("files");
+        let copies = (self.new_files()).unwrap_or_else(|| self.scratch.join("files"));
         let tree = self.scratch.join("tree");
+        fs::create_dir_all(&self.scratch).map_err(|error| failed(error.to_string()))?;
         loop {
             let parent = self.repo.commit("HEAD")?;
             remove(&tree).map_err(|error| failed(error.to_string()))?;
@@ -463,6 +571,9 @@ impl Turn {
                 fed(&mut git, names.into_bytes())?;
             }
             let after = self.repo.entries(&tree, paths)?;
+            if let Some(operation) = &self.journal.operation {
+                operation.is_on(&before.held, &after.held)?;
+            }
             let index = self.repo.entries(&self.repo.index, paths)?;
             self.refuse_staged(paths, &before, &after, &index)?;
             let files: Vec<Change> = (paths.iter())
@@ -474,6 +585,7 @@ impl Turn {
                 })
                 .collect();
             if files.is_empty() {
+                self.place()?;
                 return Ok(None);
             }
             let written = line(self.repo.with_index(&tree).arg("write-tree"))?;
@@ -497,6 +609,7 @@ impl Turn {
                 files,
             };
             at("built");
+            self.place()?;
             self.note(State::Built(built.clone()))?;
             at("noted");
             let Some(error) = self.move_head(&built, message)? else {
@@ -649,6 +762,7 @@ impl Turn {
             self.unlock()?;
         }
         at("released");
+        self.journal.operation = None;
         self.note(State::Done)?;
         at("done");
         Ok(())
@@ -691,8 +805,10 @@ impl Turn {
     /// Finishes or lets go what an interrupted commit left, and says which.
     /// It may be interrupted itself.
     fn settle(&mut self) -> Result<Option<String>, Error> {
+        let is_writing = self.journal.operation.is_some();
         let built = match &self.journal.state {
-            State::Done => return Ok(None),
+            State::Done => return self.resume(),
+            State::Taking if is_writing => return self.resume(),
             State::Taking => None,
             State::Built(built) => Some(built.clone()),
         };
@@ -720,6 +836,9 @@ impl Turn {
             None => false,
         };
         if head == built.parent {
+            if is_writing {
+                return self.resume();
+            }
             self.release()?;
             return Ok(Some(format!(
                 "commit {commit} was interrupted before HEAD moved to it; nothing was committed"
@@ -761,6 +880,9 @@ impl Turn {
                  commit again",
                 lock.display()
             )));
+        }
+        if is_writing && !is_made {
+            return self.resume();
         }
         self.release()?;
         Ok(Some(match is_made {
@@ -859,7 +981,7 @@ fn quoted(word: &str) -> String {
 }
 
 /// `path` from the brain's folder, as an agent names it: from there, or whole.
-fn inside(pages: &Path, path: &str) -> Result<String, Error> {
+pub fn inside(pages: &Path, path: &str) -> Result<String, Error> {
     let outside = || {
         let message = format!("{path} is not in the brain's folder {}", pages.display());
         Error::new("bad_request", message)
@@ -942,7 +1064,7 @@ fn write(file: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// A name no other commit has: each state hashes with random keys of its own.
-fn token() -> String {
+pub fn token() -> String {
     let random = || RandomState::new().hash_one((std::process::id(), Instant::now()));
     format!("{:016x}{:016x}", random(), random())
 }

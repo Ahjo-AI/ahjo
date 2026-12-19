@@ -18,6 +18,25 @@ pub const GIT_BUSY: &str = "git_busy";
 /// An earlier commit was interrupted, and only a person can settle it.
 pub const COMMIT_UNCLEAR: &str = "commit_unclear";
 
+/// A page was not written: the version named is no longer what it is.
+pub const PAGE_CHANGED: &str = "page_changed";
+/// The page is there, and the writer did not say which version they read.
+pub const BASE_REQUIRED: &str = "base_required";
+/// There is a page where a new one was to be.
+pub const PAGE_EXISTS: &str = "page_exists";
+/// Somebody's uncommitted change is in the way.
+pub const PAGE_EDITED: &str = "page_edited";
+/// A text to replace is not in the page exactly once.
+pub const EDIT_UNCLEAR: &str = "edit_unclear";
+/// An interrupted write has files that nobody has settled.
+pub const WRITE_STOPPED: &str = "write_stopped";
+/// No write that was stopped has that id.
+pub const UNKNOWN_WRITE: &str = "unknown_write";
+/// No edit that is kept has that id.
+pub const UNKNOWN_EDIT: &str = "unknown_edit";
+/// The page has no version of that commit.
+pub const UNKNOWN_VERSION: &str = "unknown_version";
+
 /// Show a page: its text, and what it names and what names it.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 pub struct PageShow {
@@ -112,6 +131,176 @@ pub struct PageCommit {
     pub all: bool,
 }
 
+/// Write a whole page and commit it, if the check finds no problem in it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct PageWrite {
+    /// Its path in the brain.
+    pub path: String,
+    /// All of its file.
+    pub text: String,
+    /// What the change is.
+    pub message: String,
+    /// The version the text was made from, as showing the page gives it. Say
+    /// this, new or replace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// It is a new page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub new: bool,
+    /// Write over whatever the page is now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replace: bool,
+}
+
+/// Replace parts of a page and commit it, if the check finds no problem in it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct PageEdit {
+    /// Its slug, its path in the brain, its title or an alias.
+    pub page: String,
+    /// What to replace, in order: from 1 to 20.
+    pub edits: Vec<TextEdit>,
+    /// What the change is.
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct TextEdit {
+    /// The text as it is, which must be in the page exactly once.
+    pub old_text: String,
+    pub new_text: String,
+}
+
+/// Delete a page and commit that. A page that others link to is refused.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct PageDelete {
+    /// Its slug, its path in the brain, its title or an alias.
+    pub page: String,
+    /// What the change is.
+    pub message: String,
+    /// The version that was read, as showing the page gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+}
+
+/// Move or rename a page, with every link to it, in one commit.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct PageMove {
+    /// Its slug, its path in the brain, its title or an alias.
+    pub page: String,
+    /// The path it is to have.
+    pub to: String,
+    /// What the change is.
+    pub message: String,
+    /// The version that was read, as showing the page gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+}
+
+/// Make a page to fill in. Commit it once it is written.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct PageNew {
+    pub kind: String,
+    /// What it is about: the folder it goes in.
+    pub subject: String,
+    pub title: String,
+    /// What else it says of itself.
+    #[serde(default)]
+    pub about: NewFields,
+}
+
+/// Store a file once and make the page that says what it is. Commit the page
+/// once it is written.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct SourceAdd {
+    /// What it is about: the folder its page goes in.
+    pub subject: String,
+    /// A web address, or the whole path of a file or a folder on the machine
+    /// the brain is on.
+    pub target: String,
+    /// Its page's title: the file's name when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Name the file where it is, and do not copy it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub external: bool,
+    /// What else its page says of itself.
+    #[serde(default)]
+    pub about: NewFields,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct NewFields {
+    /// One line on what it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub facets: Vec<String>,
+    /// Other names it goes by.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// The last day it holds, such as 2031-02-03.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<String>,
+}
+
+/// List the versions of a page in Git, the newest first, also from before it
+/// was moved.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct PageHistory {
+    /// Its slug, its path in the brain, its title or an alias; its path when
+    /// it is deleted.
+    pub page: String,
+    /// How many at most: 20 when omitted, and no more than 1000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000))]
+    pub limit: Option<usize>,
+}
+
+/// Show a page as one commit made it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct PageVersionShow {
+    /// Its slug, its path in the brain, its title or an alias; its path when
+    /// it is deleted.
+    pub page: String,
+    /// The commit's hash, or the start of it.
+    pub commit: String,
+}
+
+/// List the files that writes replaced and that are kept: edits somebody
+/// saved too late for them, and writes that wait to be settled.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct KeptList {}
+
+/// Remove kept files for good: those that are as they were committed, or one
+/// edit.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct KeptClear {
+    /// The id of the edit to remove, and nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<String>,
+}
+
+/// Settle a write that was interrupted and then met somebody's edit.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+pub struct WriteSettle {
+    /// Its id, as listing what is kept gives it.
+    pub id: String,
+    pub how: Settling,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Settling {
+    /// Write what was to be written, and commit it.
+    Finish,
+    /// Have the files as the last commit has them.
+    Undo,
+    /// Leave the files as they are.
+    Keep,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
@@ -193,6 +382,10 @@ pub struct PageShown {
     pub file: String,
     /// The whole file as it is.
     pub text: String,
+    /// What names this version of it, to write the page from. Empty from a
+    /// server that does not write pages.
+    #[serde(default)]
+    pub version: String,
     /// Parts of the text that hold until a day.
     pub dated: Vec<DatedPart>,
     /// Where an archived page was.
@@ -319,6 +512,110 @@ pub struct PagesCommitted {
     pub warnings: Vec<Finding>,
 }
 
+/// What became of a page that was to be written, moved or deleted.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct PageWritten {
+    /// Its path now, or the one it had.
+    pub path: String,
+    /// The version it is now. None when it is deleted, or there are problems.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The commit's hash. None when nothing was committed: the page is like
+    /// that already, or there are problems.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// The paths of the files it changed.
+    pub files: Vec<String>,
+    /// The pages whose links to a moved page name it there now.
+    pub relinked: Vec<RelinkedPage>,
+    /// What is wrong, which refused the change. Nothing was changed then.
+    pub problems: Vec<Finding>,
+    /// What to look at. It refused nothing.
+    pub warnings: Vec<Finding>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct RelinkedPage {
+    pub path: String,
+    pub links: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct PageMade {
+    pub path: String,
+    /// Its file, on the machine the brain is on.
+    pub file: String,
+    /// The source was stored before, and this is the page it has.
+    #[serde(default)]
+    pub was_there: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct PageVersions {
+    pub path: String,
+    pub versions: Vec<PageVersion>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct PageVersion {
+    /// The hash of the commit that made it.
+    pub commit: String,
+    pub time: String,
+    pub author: String,
+    pub message: String,
+    /// Where the page was then.
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct PageVersionShown {
+    pub made: PageVersion,
+    /// The whole file as it was.
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct KeptFiles {
+    /// Edits saved into a file that a write had replaced. Each is kept until
+    /// it is removed by its id.
+    pub edits: Vec<KeptEdit>,
+    pub stopped: Vec<StoppedWrite>,
+    /// How many other files are kept, all as they were committed.
+    pub others: usize,
+    /// How much they hold together.
+    pub others_bytes: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct KeptEdit {
+    pub id: String,
+    /// The page it is an edit of.
+    pub path: String,
+    /// Where it is kept, on the machine the brain is on.
+    pub file: String,
+    pub bytes: u64,
+}
+
+/// A write that was interrupted and then met somebody's edit. Its files are
+/// not written to until it is settled.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct StoppedWrite {
+    pub id: String,
+    pub paths: Vec<String>,
+    /// What the change was.
+    pub message: String,
+    /// All of it in a line, and how to settle it.
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct KeptCleared {
+    pub files: usize,
+    pub bytes: u64,
+    /// The pages whose kept files somebody saved into meanwhile, so they stay.
+    pub stayed: Vec<String>,
+}
+
 /// A check reads every page that changed, so it may take longer than an
 /// answer about one.
 const CHECKING: Duration = Duration::from_secs(60);
@@ -336,4 +633,15 @@ ahjo_core::typed_commands! {
     MapShow => "map_show", MapShown;
     PageCheck => "page_check", PagesChecked, timeout CHECKING;
     PageCommit => "page_commit", PagesCommitted, timeout COMMITTING;
+    PageWrite => "page_write", PageWritten, timeout COMMITTING;
+    PageEdit => "page_edit", PageWritten, timeout COMMITTING;
+    PageDelete => "page_delete", PageWritten, timeout COMMITTING;
+    PageMove => "page_move", PageWritten, timeout COMMITTING;
+    PageNew => "page_new", PageMade;
+    SourceAdd => "source_add", PageMade, timeout COMMITTING;
+    PageHistory => "page_history", PageVersions, timeout CHECKING;
+    PageVersionShow => "page_version_show", PageVersionShown, timeout CHECKING;
+    KeptList => "kept_list", KeptFiles, timeout CHECKING;
+    KeptClear => "kept_clear", KeptCleared, timeout COMMITTING;
+    WriteSettle => "write_settle", PageWritten, timeout COMMITTING;
 }

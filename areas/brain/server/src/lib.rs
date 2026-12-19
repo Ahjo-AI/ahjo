@@ -13,11 +13,15 @@ mod wire;
 use std::sync::Arc;
 
 use ahjo_brain_contract::pages::{
-    COMMIT_UNCLEAR, EntitiesListed, EntitiesShown, EntityList, EntityShow, GIT_BUSY, MapShow,
-    MapShown, NAMES, PageCheck, PageCommit, PageSearch, PageShow, PagesChecked, PagesCommitted,
-    RelationList, RelationsListed, STAGED_OTHERWISE, UNKNOWN_PAGE, UNREADABLE_PAGE,
+    BASE_REQUIRED, COMMIT_UNCLEAR, EDIT_UNCLEAR, EntitiesListed, EntitiesShown, EntityList,
+    EntityShow, GIT_BUSY, KeptClear, KeptCleared, KeptList, MapShow, MapShown, NAMES, PAGE_CHANGED,
+    PAGE_EDITED, PAGE_EXISTS, PageCheck, PageCommit, PageDelete, PageEdit, PageHistory, PageMade,
+    PageMove, PageNew, PageSearch, PageShow, PageVersionShow, PageVersionShown, PageVersions,
+    PageWrite, PagesChecked, PagesCommitted, RelationList, RelationsListed, STAGED_OTHERWISE,
+    Settling, SourceAdd, UNKNOWN_EDIT, UNKNOWN_PAGE, UNKNOWN_VERSION, UNKNOWN_WRITE,
+    UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
 };
-use ahjo_brain_engine::Brain;
+use ahjo_brain_engine::{Brain, From, Settle};
 use ahjo_core::{Error, TypedCommand};
 use ahjo_node_kit::{Area, Built, Command, Effect, Listing, Setup};
 use axum::http::StatusCode;
@@ -114,6 +118,84 @@ impl Area for Server {
                     warnings: wire::findings(done.checked.warnings),
                 })
             }),
+            self.runs(Effect::Writes, |brain, asked: PageWrite| {
+                let from = match (asked.new, &asked.base, asked.replace) {
+                    (true, None, false) => From::Nothing,
+                    (false, Some(base), false) => From::Version(base),
+                    (false, None, true) => From::Anything,
+                    (false, None, false) => From::Unsaid,
+                    _ => {
+                        let message = "say one of new, base and replace";
+                        return Err(Error::new("bad_request", message));
+                    }
+                };
+                let done = brain.write(&asked.path, &asked.text, &asked.message, from)?;
+                Ok(wire::written(done))
+            }),
+            self.runs(Effect::Writes, |brain, asked: PageEdit| {
+                let edits: Vec<_> = (asked.edits.into_iter())
+                    .map(|edit| (edit.old_text, edit.new_text))
+                    .collect();
+                let done = brain.edit(&asked.page, &edits, &asked.message)?;
+                Ok(wire::written(done))
+            }),
+            self.runs(Effect::Writes, |brain, asked: PageDelete| {
+                let done = brain.delete(&asked.page, &asked.message, asked.base.as_deref())?;
+                Ok(wire::written(done))
+            }),
+            self.runs(Effect::Writes, |brain, asked: PageMove| {
+                let (message, base) = (&asked.message, asked.base.as_deref());
+                let done = brain.move_page(&asked.page, &asked.to, message, base)?;
+                Ok(wire::written(done))
+            }),
+            self.runs(Effect::Writes, |brain, asked: PageNew| {
+                let new = wire::new(asked.kind, asked.subject, asked.title, asked.about);
+                Ok(made(brain, brain.create(&new)?, false))
+            }),
+            self.runs(Effect::Writes, |brain, asked: SourceAdd| {
+                let title = asked.title.unwrap_or_default();
+                let new = wire::new(String::new(), asked.subject, title, asked.about);
+                let (path, was_there) = brain.add_source(&asked.target, &new, asked.external)?;
+                Ok(made(brain, path, was_there))
+            }),
+            self.reads(|brain, asked: PageHistory| {
+                let limit = asked.limit.unwrap_or(20);
+                if !(1..=1000).contains(&limit) {
+                    return Err(Error::new("bad_request", "limit is from 1 to 1000"));
+                }
+                let (path, versions) = brain.history(&asked.page, Some(limit))?;
+                Ok(PageVersions {
+                    path,
+                    versions: versions.into_iter().map(wire::version).collect(),
+                })
+            }),
+            self.reads(|brain, asked: PageVersionShow| {
+                let (version, text) = brain.version(&asked.page, &asked.commit)?;
+                Ok(PageVersionShown {
+                    made: wire::version(version),
+                    text,
+                })
+            }),
+            self.reads(|brain, _: KeptList| {
+                let (kept, stopped) = brain.kept()?;
+                Ok(wire::kept(kept, stopped))
+            }),
+            self.runs(Effect::Writes, |brain, asked: KeptClear| {
+                let cleared = brain.clear(asked.edit.as_deref())?;
+                Ok(KeptCleared {
+                    files: cleared.files,
+                    bytes: cleared.bytes,
+                    stayed: cleared.stayed,
+                })
+            }),
+            self.runs(Effect::Writes, |brain, asked: WriteSettle| {
+                let how = match asked.how {
+                    Settling::Finish => Settle::Finish,
+                    Settling::Undo => Settle::Undo,
+                    Settling::Keep => Settle::Keep,
+                };
+                Ok(wire::written(brain.settle(&asked.id, how)?))
+            }),
         ]
     }
 }
@@ -150,6 +232,14 @@ impl Server {
     }
 }
 
+fn made(brain: &Brain, path: String, was_there: bool) -> PageMade {
+    PageMade {
+        file: brain.file(&path).display().to_string(),
+        path,
+        was_there,
+    }
+}
+
 /// A commit that names nothing hears what there is to name.
 fn unnamed(brain: &Brain) -> Error {
     let changed = brain.uncommitted().unwrap_or_default();
@@ -177,10 +267,12 @@ pub fn repair(places: &Places) -> Result<Option<String>, Error> {
 
 fn status(error: &Error) -> Option<StatusCode> {
     Some(match error.code.as_str() {
-        UNKNOWN_PAGE => StatusCode::NOT_FOUND,
-        STAGED_OTHERWISE | GIT_BUSY | COMMIT_UNCLEAR | "no_repository" => StatusCode::CONFLICT,
+        UNKNOWN_PAGE | UNKNOWN_VERSION | UNKNOWN_EDIT | UNKNOWN_WRITE => StatusCode::NOT_FOUND,
+        STAGED_OTHERWISE | GIT_BUSY | COMMIT_UNCLEAR | PAGE_CHANGED | PAGE_EXISTS | PAGE_EDITED
+        | EDIT_UNCLEAR | WRITE_STOPPED | "no_repository" => StatusCode::CONFLICT,
+        BASE_REQUIRED => StatusCode::PRECONDITION_REQUIRED,
         UNREADABLE_PAGE | "no_pages_folder" | "index_failed" | "brain_failed" | "git_failed"
-        | "commit_unfinished" => StatusCode::INTERNAL_SERVER_ERROR,
+        | "source_failed" | "commit_unfinished" => StatusCode::INTERNAL_SERVER_ERROR,
         _ => return None,
     })
 }

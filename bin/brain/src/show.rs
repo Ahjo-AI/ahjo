@@ -1,8 +1,8 @@
 //! The server's answers in words.
 
 use ahjo_brain_contract::pages::{
-    Direction, EntityShown, FoundPage, PageLine, PageShown, PagesChecked, PagesCommitted,
-    PagesFound, RelationsListed,
+    Direction, EntityShown, FoundPage, KeptCleared, KeptFiles, PageLine, PageShown, PageVersions,
+    PageWritten, PagesChecked, PagesCommitted, PagesFound, RelationsListed,
 };
 
 /// How long a page holds, or that it no longer does.
@@ -126,7 +126,11 @@ pub fn page(asked: &str, shown: &PageShown) -> String {
     } else {
         until(page)
     };
-    text.push_str(&format!("{}{holds}\n\n", shown.file));
+    text.push_str(&format!("{}{holds}\n", shown.file));
+    if !shown.version.is_empty() {
+        text.push_str(&format!("version {}\n", shown.version));
+    }
+    text.push('\n');
     text.push_str(
         match page.is_expired {
             true => shown.text.trim_end().to_owned(),
@@ -257,6 +261,73 @@ pub fn committed(done: &PagesCommitted) -> String {
     };
     let warnings = (done.warnings.iter()).map(|found| format!("warning: {}", found.text));
     (std::iter::once(count).chain(warnings))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `what` was done to a page, and the version it is now.
+pub fn written(done: &PageWritten, what: &str) -> String {
+    let said = match &done.commit {
+        Some(commit) => format!("{what} {} in commit {}", done.path, &commit[..10]),
+        None if done.path.is_empty() => what.to_owned(),
+        None => format!("nothing to change in {}", done.path),
+    };
+    let version = (done.version.iter()).map(|version| format!("version {version}"));
+    let relinked = (done.relinked.iter())
+        .map(|page| format!("{} link(s) rewritten in {}", page.links, page.path));
+    let warnings = (done.warnings.iter()).map(|found| format!("warning: {}", found.text));
+    (std::iter::once(said)
+        .chain(version)
+        .chain(relinked)
+        .chain(warnings))
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+pub fn history(listed: &PageVersions) -> String {
+    if listed.versions.is_empty() {
+        return format!("{} is not committed yet", listed.path);
+    }
+    let mut at = &listed.path;
+    let mut lines = Vec::new();
+    for version in &listed.versions {
+        if version.path != *at {
+            at = &version.path;
+            lines.push(format!("  before that it was {at}"));
+        }
+        let (commit, time) = (&version.commit[..10], &version.time);
+        lines.push(format!(
+            "{commit}  {time}  {}  {}",
+            version.author, version.message
+        ));
+    }
+    lines.join("\n")
+}
+
+pub fn kept(kept: &KeptFiles) -> String {
+    let mut lines: Vec<String> = kept.stopped.iter().map(|it| it.text.clone()).collect();
+    lines.extend((kept.edits.iter()).map(|edit| {
+        format!(
+            "an edit of {} was saved into a file that a write had replaced, and is in {}\n    \
+             take from it what you need, then: brain kept --discard {}",
+            edit.path, edit.file, edit.id
+        )
+    }));
+    lines.push(match kept.others {
+        0 => "no other file is kept".to_owned(),
+        count => format!(
+            "{count} other file(s), {} bytes, as they were committed; brain kept --clear removes them",
+            kept.others_bytes
+        ),
+    });
+    lines.join("\n")
+}
+
+pub fn cleared(cleared: &KeptCleared) -> String {
+    let removed = format!("removed {} file(s), {} bytes", cleared.files, cleared.bytes);
+    let stayed = (cleared.stayed.iter())
+        .map(|path| format!("{path}: somebody saved into it meanwhile, so it is kept"));
+    (std::iter::once(removed).chain(stayed))
         .collect::<Vec<_>>()
         .join("\n")
 }

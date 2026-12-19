@@ -161,8 +161,15 @@ impl Folder {
 impl Moment {
     /// What is wrong with the copies in `copies` of the files at `paths`,
     /// among the other files as they are; none when those have changed in a
-    /// way that the copies must be made again.
-    pub fn check_copies(&self, root: &Path, copies: &Path, paths: &[String]) -> Option<Checked> {
+    /// way that the copies must be made again. Copies of what `is_to_be` need
+    /// not have files yet.
+    pub fn check_copies(
+        &self,
+        root: &Path,
+        copies: &Path,
+        paths: &[String],
+        is_to_be: bool,
+    ) -> Option<Checked> {
         let policy = std::fs::read_to_string(copies.join(policy::FILE)).unwrap_or_default();
         if paths.iter().any(|path| path == policy::FILE)
             && self.policy_fault.is_none()
@@ -170,7 +177,7 @@ impl Moment {
         {
             return None;
         }
-        let files = self.files.copied(copies, paths, &self.policy)?;
+        let files = (self.files).copied(copies, paths, &self.policy, is_to_be)?;
         let pages = self.pages.follow(&files, &self.policy);
         let check = Check {
             copies: Some(copies),

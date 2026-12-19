@@ -1,6 +1,15 @@
 # Every test runs in a process of its own, many at once: `cargo nextest run`.
-# None needs the machine to itself now. One that does gets a test group here
-# (`[test-groups]` and an override) rather than making the whole suite serial.
+# One that needs the machine to itself gets a test group here rather than making
+# the whole suite serial.
+
+# Each kills the brain's committer at every step there is, from many threads:
+# together they would share the processors until none ends in time.
+[test-groups]
+brain-kills = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = "package(ahjo-brain-engine) and test(/killed_at_any_step|killed_too|killed_again|edit_after_a_kill|edit_at_any_step|second_recovery/)"
+test-group = "brain-kills"
 
 [profile.default]
 # A flake is fixed where it lives, never retried into a pass.

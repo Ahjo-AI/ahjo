@@ -1,6 +1,8 @@
 //! Commits interrupted at every step, and raced by other programs. A process
 //! of its own is killed, and what it left is read with Git alone.
 
+mod writes;
+
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -225,7 +227,9 @@ fn a_process_that_dies() {
         index: std::env::var_os("BRAIN_INDEX").unwrap().into(),
         pages,
     });
-    if does == "commit" {
+    if let Some(does) = does.strip_prefix("write ") {
+        let _ = writes::run(&brain.unwrap(), does);
+    } else if does == "commit" {
         let paths: Vec<String> = OWN.iter().map(|page| format!("{page}.md")).collect();
         let _ = brain.unwrap().commit("a change", Some(&paths));
     }

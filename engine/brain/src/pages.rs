@@ -202,7 +202,7 @@ fn is_within(path: &str, policy: &Policy) -> bool {
 }
 
 /// Whether a file at `path` is a page.
-fn is_page(path: &str, policy: &Policy) -> bool {
+pub fn is_page(path: &str, policy: &Policy) -> bool {
     path.ends_with(".md")
         && is_within(path, policy)
         && is_shown(path, policy)
@@ -561,20 +561,33 @@ impl Files {
     }
 
     /// These, with each file of `paths` as its copy in `copies` is; none when
-    /// one has come or gone between the copying and this.
-    pub fn copied(&self, copies: &Path, paths: &[String], policy: &Policy) -> Option<Files> {
+    /// one has come or gone between the copying and this, unless that is what
+    /// the copies `are_to_be`.
+    pub fn copied(
+        &self,
+        copies: &Path,
+        paths: &[String],
+        policy: &Policy,
+        are_to_be: bool,
+    ) -> Option<Files> {
         let mut files = self.clone();
         for path in paths {
-            let Some(known) = files.read.get(path) else {
-                let copy = fs::symlink_metadata(copies.join(path));
-                match copy.is_ok_and(|copy| copy.is_file()) && is_page(path, policy) {
-                    true => return None,
-                    false => continue,
-                }
-            };
-            let (_, bytes) = read(&copies.join(path)).ok()?;
+            let copy = copies.join(path);
+            let is_there = fs::symlink_metadata(&copy).is_ok_and(|copy| copy.is_file());
+            let known = files.read.get(path).map(|known| known.page.clone());
+            if known.is_none() && !(is_there && is_page(path, policy)) {
+                continue;
+            }
+            if !are_to_be && is_there != known.is_some() {
+                return None;
+            }
+            if !is_there {
+                files.read.remove(path);
+                continue;
+            }
+            let (_, bytes) = read(&copy).ok()?;
             let copied = parsed(path, &bytes, policy);
-            if copied != *known.page {
+            if known.is_none_or(|known| copied != *known) {
                 let page = Arc::new(copied);
                 files.read.insert(path.clone(), Read { stamp: None, page });
             }

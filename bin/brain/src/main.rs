@@ -1,16 +1,17 @@
-//! `brain`: Ahjo Brain's server, and the command line an agent reads the
-//! brain through and commits its work to it with. Its output and exit codes are what agents and scripts act
+//! `brain`: Ahjo Brain's server, and the command line an agent reads and
+//! writes the brain through. Its output and exit codes are what agents and scripts act
 //! on: 0 done; 1 no such page, a check that found problems, or a command
 //! that failed; 2 the command line was wrong.
 
 mod show;
+mod write;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use ahjo_brain_contract::pages::{
-    Direction, EntityList, EntityShow, MapShow, PageCheck, PageCommit, PageSearch, PageShow,
-    RelationList, UNKNOWN_PAGE,
+    Direction, EntityList, EntityShow, MapShow, PageCheck, PageSearch, PageShow, RelationList,
+    UNKNOWN_PAGE,
 };
 use ahjo_brain_server::{LISTING, Places, repair};
 use ahjo_core::Error;
@@ -18,7 +19,7 @@ use ahjo_node_kit::product::{Args, BRAIN, BadWords, Instance, serve};
 use ahjo_node_kit::serve::stopped;
 use serde::Serialize;
 
-const USAGE: &str = "brain: read what is known, and check the pages it is written on.
+const USAGE: &str = "brain: read what is known, and write it down.
 
 usage:
   brain map [FACET]                       the pages by facet, with their summaries
@@ -37,8 +38,34 @@ usage:
   brain commit -m MESSAGE PATHS|--all     check these changed files, deleted ones included, and
                                           commit them to Git; what others have changed or staged
                                           stays as it is. PATHS are from the top of the brain
-  brain repair                            with the server stopped, settle what a commit that was
-                                          interrupted left; the server does so too when it starts
+  brain write PATH -m MESSAGE --new|--base VERSION|--replace [--file FILE]
+                                          write a whole page, from FILE or from input, and commit it:
+                                          a new one, one made from the VERSION that brain show
+                                          gave, or over whatever is there
+  brain edit PAGE -m MESSAGE --old TEXT --new TEXT ...
+                                          replace TEXT, which the page has exactly once, and commit it
+  brain move PAGE PATH -m MESSAGE --base VERSION
+                                          move or rename a page with the links to it, and commit that
+  brain delete PAGE -m MESSAGE --base VERSION
+                                          delete a page that nothing links to, and commit that
+  brain new KIND SUBJECT TITLE [--summary S] [--facets A,B] [--aliases A,B] [--origin O] [--expires DAY]
+                                          make a page to write in, where this brain has such pages;
+                                          commit it once it is written
+  brain add-source SUBJECT FILE|FOLDER|URL [--external] [--title T] [flags of new]
+                                          store a file once and make the page that says what it is;
+                                          --external, and a folder: say where it is, do not copy it
+  brain history PAGE [--limit N]          its versions in Git, also from before it was moved
+  brain history PAGE --at COMMIT          the page as that commit made it
+  brain kept                              the files that writes replaced, which are kept: an editor
+                                          with a page open can still save into its old file. Lists
+                                          such edits, and writes that wait to be settled
+  brain kept --clear|--discard EDIT       remove for good the kept files that are as they were
+                                          committed, or one edit
+  brain settle WRITE --finish|--undo|--keep
+                                          end a write that met somebody's edit: do it, have the
+                                          files as last committed, or leave them as they are
+  brain repair                            with the server stopped, settle what a commit or a write that
+                                          was interrupted left; the server does so too when it starts
   brain where [--pages|--sources|--index] where its folders are; with a flag, that one bare path
   brain serve [NAME|FILE]                 run a brain server here, in the foreground
   brain serve --dev [FOLDER]              run one of its own for development (default ./.brain-dev)
@@ -140,7 +167,8 @@ const COMMON: &[&str] = &["--json"];
 async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
     let is_read_only = std::env::var("BRAIN_READ_ONLY").is_ok_and(|set| set == "1");
     let is_map_write = command == "map" && words.iter().any(|word| word == "--write");
-    if is_read_only && (is_map_write || !READS.contains(&command)) {
+    let is_list = command == "kept" && words.iter().all(|word| word == "--json");
+    if is_read_only && (is_map_write || !(is_list || READS.contains(&command))) {
         let write = if is_map_write { " --write" } else { "" };
         return Err(Failed::usage(format!(
             "BRAIN_READ_ONLY=1 refuses {command}{write}"
@@ -171,10 +199,18 @@ async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
         _ if is_map_write => Err(not_yet("map --write")),
         "map" => map(Args::read(words, &[COMMON], 0..=1, "")?).await,
         "check" => check(Args::read(words, &[&["--staged"], COMMON], 0..=0, "")?).await,
-        "commit" => commit(words).await,
+        "commit" => write::commit(words).await,
         "repair" => mend(Args::read(words, &[COMMON], 0..=0, "")?),
-        "ask" | "write" | "edit" | "new" | "delete" | "move" | "add-source" | "history"
-        | "pull" => Err(not_yet(command)),
+        "write" => write::page(words).await,
+        "edit" => write::edit(words).await,
+        "delete" => write::delete(words).await,
+        "move" => write::move_page(words).await,
+        "new" => write::new(words).await,
+        "add-source" => write::add_source(words).await,
+        "history" => write::history(words).await,
+        "kept" => write::kept(words).await,
+        "settle" => write::settle(words).await,
+        "ask" | "pull" => Err(not_yet(command)),
         "reads" | "sessions" | "transcripts" => Err(Failed::said(format!(
             "{command} reads agents' session transcripts, which is not part of Ahjo Brain"
         ))),
@@ -439,39 +475,6 @@ async fn check(args: Args) -> Result<ExitCode, Failed> {
     let checked = brain.call(&PageCheck { paths }).await?;
     print(&args, &checked, show::checked(&checked))?;
     Ok(match checked.problems.is_empty() {
-        true => ExitCode::SUCCESS,
-        false => ExitCode::from(NOT_SO),
-    })
-}
-
-async fn commit(words: &[String]) -> Result<ExitCode, Failed> {
-    let words: Vec<String> = (words.iter())
-        .map(|word| match word.as_str() {
-            "-m" => "--message".to_owned(),
-            _ => word.clone(),
-        })
-        .collect();
-    let flags = &["--message=", "--all"];
-    let args = Args::read(&words, &[flags, COMMON], 0..=usize::MAX, "")?;
-    let message = (args.value("--message"))
-        .ok_or_else(|| Failed::usage("brain commit -m <message> <paths>"))?;
-    let request = PageCommit {
-        message: message.to_owned(),
-        paths: args.named().to_vec(),
-        all: args.has("--all"),
-    };
-    let done = meant(None)?.call(&request).await?;
-    if !done.problems.is_empty() && !args.has("--json") {
-        let problems: Vec<&str> = (done.problems.iter())
-            .map(|problem| problem.text.as_str())
-            .collect();
-        return Err(Failed::said(format!(
-            "brain check refuses this commit; fix and commit again (nothing was committed):\n{}",
-            problems.join("\n")
-        )));
-    }
-    print(&args, &done, show::committed(&done))?;
-    Ok(match done.problems.is_empty() {
         true => ExitCode::SUCCESS,
         false => ExitCode::from(NOT_SO),
     })

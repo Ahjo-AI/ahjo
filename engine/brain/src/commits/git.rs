@@ -61,9 +61,12 @@ pub fn out(command: &mut Command) -> Result<Vec<u8>, Error> {
 
 /// The commands used here, to name one that failed.
 const WORDS: &[&str] = &[
+    "cat-file",
     "commit-tree",
     "diff-tree",
+    "log",
     "ls-files",
+    "ls-tree",
     "read-tree",
     "rev-parse",
     "status",
@@ -199,6 +202,53 @@ impl Repo {
             Some(1) => Ok(false),
             _ => Err(failed(String::from_utf8_lossy(&asked.stderr).trim())),
         }
+    }
+
+    /// What HEAD has of `paths`.
+    pub fn of_head(&self, paths: &[String]) -> Result<BTreeMap<String, Blob>, Error> {
+        match self.commit("HEAD")? {
+            Some(head) => self.of_commit(&head, paths),
+            None => Ok(BTreeMap::new()),
+        }
+    }
+
+    fn of_commit(&self, commit: &str, paths: &[String]) -> Result<BTreeMap<String, Blob>, Error> {
+        let mut held = BTreeMap::new();
+        for paths in paths.chunks(MANY) {
+            let mut git = self.git();
+            git.args(["ls-tree", "-z", "--full-tree", commit, "--"])
+                .args(paths);
+            for part in parts(&out(&mut git)?)? {
+                let Some((about, path)) = part.split_once('\t') else {
+                    continue;
+                };
+                let mut words = about.split(' ').map(str::to_owned);
+                if let (Some(mode), Some(_), Some(hash)) =
+                    (words.next(), words.next(), words.next())
+                {
+                    held.insert(path.to_owned(), Blob { mode, hash });
+                }
+            }
+        }
+        Ok(held)
+    }
+
+    /// The file `path` as HEAD has it, as Git would write it.
+    pub fn file_of_head(&self, path: &str) -> Result<Option<Vec<u8>>, Error> {
+        match self.commit("HEAD")? {
+            Some(head) => self.file_at(&head, path),
+            None => Ok(None),
+        }
+    }
+
+    /// The same of another commit.
+    pub fn file_at(&self, commit: &str, path: &str) -> Result<Option<Vec<u8>>, Error> {
+        if self.of_commit(commit, &[path.to_owned()])?.is_empty() {
+            return Ok(None);
+        }
+        let mut git = self.git();
+        git.args(["cat-file", "--filters", &format!("{commit}:{path}")]);
+        out(&mut git).map(Some)
     }
 
     /// What `index` holds of `paths`, and those it holds unmerged.
