@@ -15,7 +15,8 @@ pub struct Unit {
     pub listen: String,
     /// `serve --config`, when not the node's own config folder.
     pub config: Option<PathBuf>,
-    /// `NAME=value` pairs the node starts with (PATH, AHJO_TMUX).
+    /// `NAME=value` pairs the node starts with (PATH, AHJO_TMUX,
+    /// XDG_DATA_HOME).
     pub environment: Vec<(String, String)>,
 }
 

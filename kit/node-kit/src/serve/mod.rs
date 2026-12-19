@@ -225,11 +225,17 @@ pub async fn start_with_config_commit(
     };
     let address = listener.local_addr()?;
     let events = Arc::new(Log::default());
+    let home = home.or_else(|| {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+    });
     let apps_dir = match &section.apps {
         Some(dir) => Some(config.path(dir)),
-        None => std::env::current_exe()
-            .ok()
-            .and_then(|exe| apps::beside(&exe)),
+        None => apps::in_data_home(
+            std::env::var_os("XDG_DATA_HOME").as_deref(),
+            home.as_deref(),
+        ),
     };
     // What the tool sets' instructions read: the node's section, its paths
     // as the file means them.
@@ -240,11 +246,7 @@ pub async fn start_with_config_commit(
     let setup = Setup {
         node: node.clone(),
         dir: dir.clone(),
-        home: home.or_else(|| {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(PathBuf::from)
-        }),
+        home,
         apps: apps_dir.clone(),
         config,
         address,

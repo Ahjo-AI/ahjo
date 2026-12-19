@@ -103,6 +103,17 @@ impl Machine {
         self.dir.join("root/bin/ahjo")
     }
 
+    /// The node's apps folder: `ahjo/apps` in its `XDG_DATA_HOME`.
+    fn apps(&self) -> PathBuf {
+        self.dir.join("home/.local/share/ahjo/apps")
+    }
+
+    /// `name` in the Linux build this node hands out.
+    fn handed_out(&self, name: &str) -> PathBuf {
+        self.apps()
+            .join(format!("linux/{}/{name}", ahjo_node_kit::VERSION))
+    }
+
     fn unit_file(&self) -> PathBuf {
         self.dir.join(format!("units/{UNIT}.service"))
     }
@@ -462,6 +473,8 @@ async fn a_build_that_fails_its_health_check_is_rolled_back() {
     shows(&machine, "alpha", "kept-42").await;
     let handed_out = get(&machine.listen(), "/apps/linux");
     assert_eq!(handed_out.0, 200);
+    // What it hands out is the installed program's own file (ahjo-pwj6).
+    assert!(one_file(&machine.handed_out("ahjo"), &machine.installed()));
 
     // A build that says its version and runs upgrade, but cannot serve.
     let broken = machine.dir.join("builds/broken");
@@ -495,8 +508,15 @@ async fn a_build_that_fails_its_health_check_is_rolled_back() {
     let health = health(&machine.listen()).await;
     assert_eq!(health["status"], "ok");
     shows(&machine, "alpha", "kept-42").await;
-    // The machines that follow it were never offered the broken build.
+    // The machines that follow it were never offered the broken build:
+    // the build it hands out still has the bytes its manifest names, those
+    // of the build put back, though the upgrade replaced the file it was
+    // linked to.
     assert_eq!(get(&machine.listen(), "/apps/linux"), handed_out);
+    let manifest: Value = serde_json::from_slice(&handed_out.1).unwrap();
+    assert_eq!(manifest["files"][0]["name"], "ahjo", "{manifest}");
+    assert_eq!(manifest["files"][0]["sha256"], digest(&slow), "{manifest}");
+    assert_eq!(digest(&machine.handed_out("ahjo")), digest(&slow));
 }
 
 /// A node that crashes as it starts is restarted by systemd, which says
@@ -706,6 +726,11 @@ async fn install_is_idempotent_and_writes_the_expected_unit() {
     if let Some(tmux) = std::env::var_os("AHJO_TMUX").filter(|v| !v.is_empty()) {
         environment.push(("AHJO_TMUX".into(), tmux.to_string_lossy().into()));
     }
+    // The node keeps the apps it hands out where install puts them.
+    environment.push((
+        "XDG_DATA_HOME".into(),
+        machine.dir.join("home/.local/share").display().to_string(),
+    ));
     let expected = Unit {
         binary: machine.installed(),
         listen: machine.listen(),
@@ -876,7 +901,11 @@ async fn uninstall_takes_the_unit_and_the_build_away_and_keeps_sessions_and_conf
     // The build it handed out goes with it.
     assert_eq!(
         gone["removed"],
-        serde_json::json!([machine.installed(), machine.dir.join("root/apps")]),
+        serde_json::json!([
+            machine.installed(),
+            machine.apps(),
+            machine.apps().parent().unwrap()
+        ]),
         "{gone}"
     );
     assert!(!machine.unit_file().exists());
@@ -954,7 +983,7 @@ async fn an_upgrade_puts_the_windows_apps_beside_the_node_which_hands_them_out()
     assert_eq!(status, 404);
     let error: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(error["error"]["code"], "no_apps", "{error}");
-    let apps = machine.dir.join("root/apps/windows");
+    let apps = machine.apps().join("windows");
     let stale = apps.join("0.0.0+0000000");
     std::fs::create_dir_all(&stale).unwrap();
 
@@ -1041,7 +1070,7 @@ async fn an_upgrade_puts_the_windows_apps_beside_the_node_which_hands_them_out()
 
     // Uninstall takes them away with the build.
     machine.succeeded(&machine.ahjo(&machine.installed(), "uninstall", &[]));
-    assert!(!machine.dir.join("root/apps").exists());
+    assert!(!machine.apps().exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1185,6 +1214,15 @@ fn digest(path: &Path) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// Whether `a` and `b` are one file: hard links to the same bytes.
+fn one_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
 }
 
 /// Whether the files at `a` and `b` hold the same bytes, read a piece at a
@@ -2869,7 +2907,7 @@ async fn a_machine_installs_from_its_node_with_one_line_and_then_updates_by_itse
     assert_eq!(record["automatic"], true);
     let watch = follower.watch_pid().expect("the watch unit runs");
     // A machine that follows a node hands out no build of its own.
-    assert!(!follower.dir.join("root/apps/linux").exists());
+    assert!(!follower.apps().join("linux").exists());
 
     send(&follower, "alpha", "echo before-$((6*7))").await;
     shows(&follower, "alpha", "before-42").await;
@@ -2994,7 +3032,7 @@ async fn a_node_just_installed_can_be_followed_and_one_that_follows_says_why_not
     let followed = follower.succeeded(&the_line(&follower, &home));
     assert_eq!(followed["follows"], home.url(), "{followed}");
     assert!(follower.runs(&first));
-    assert!(!follower.dir.join("root/apps/linux").exists());
+    assert!(!follower.apps().join("linux").exists());
 
     // The follower hands out nothing: the line against it says so and
     // fails, and installs nothing.
@@ -3028,7 +3066,7 @@ async fn a_build_an_upgrade_could_not_hand_out_is_handed_out_by_install_again() 
     assert_eq!(before.0, 200);
 
     // The handout's folder cannot be written to.
-    let linux = home.dir.join("root/apps/linux");
+    let linux = home.apps().join("linux");
     let mode = |m| {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&linux, std::fs::Permissions::from_mode(m)).unwrap();
@@ -3056,13 +3094,95 @@ async fn a_build_an_upgrade_could_not_hand_out_is_handed_out_by_install_again() 
 
     // A copy handed out that is not what its manifest says is handed out
     // again too.
-    let kept = home
-        .dir
-        .join(format!("root/apps/linux/{}/ahjo", ahjo_node_kit::VERSION));
+    let kept = home.handed_out("ahjo");
+    // Replaced, not written into: the copy handed out is the installed
+    // program's own file.
+    std::fs::remove_file(&kept).unwrap();
     std::fs::write(&kept, "damaged").unwrap();
     let installed = home.succeeded(&home.install(&home.installed()));
     assert_eq!(installed["changed"], true, "{installed}");
     assert_eq!(digest(&kept), digest(&two));
+}
+
+/// The build a node hands out is in its data folder, and is the installed
+/// programs' own files, not a second copy of some 150 MB: install and each
+/// upgrade link them there (ahjo-pwj6).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_hands_out_its_programs_from_its_data_folder_without_a_second_copy() {
+    let Some(tmux) = Server::start_in("ahjo-handout-links") else {
+        return;
+    };
+    let home = Machine::new(&tmux);
+    let app = home.app("app-first");
+    home.succeeded(&home.install_with(&home.build("first"), &["--app", app.to_str().unwrap()]));
+    let installed_app = home.installed().with_file_name("ahjo-swarm");
+    let linked = || {
+        assert!(one_file(&home.handed_out("ahjo"), &home.installed()));
+        assert!(one_file(&home.handed_out("ahjo-swarm"), &installed_app));
+    };
+    linked();
+    assert!(
+        !home.dir.join("root/apps").exists(),
+        "handed out beside the binaries"
+    );
+    let manifest = |listen: &str| -> Value {
+        let (status, body) = get(listen, "/apps/linux");
+        assert_eq!(status, 200);
+        serde_json::from_slice(&body).unwrap()
+    };
+    let shown = manifest(&home.listen());
+    assert_eq!(
+        shown["files"][0]["sha256"],
+        digest(&home.installed()),
+        "{shown}"
+    );
+
+    // An upgrade links its build in turn, and only that one is kept.
+    let (two, app_two) = (home.deployable("two"), home.app("app-two"));
+    home.deploy(&two, &app_two);
+    linked();
+    let shown = manifest(&home.listen());
+    assert_eq!(shown["files"][0]["sha256"], digest(&two), "{shown}");
+    let versions: Vec<_> = std::fs::read_dir(home.apps().join("linux"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(versions, [ahjo_node_kit::VERSION], "{versions:?}");
+}
+
+/// A node whose `[node] apps` names a folder hands out its build from
+/// there: install and upgrade put it where the node looks, and uninstall
+/// takes it away (ahjo-ytfy).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_hands_out_its_build_from_the_folder_its_config_names() {
+    let Some(tmux) = Server::start_in("ahjo-handout-named") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let config = machine.dir.join("config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        text.replace("[node]\n", "[node]\napps = \"handout\"\n"),
+    )
+    .unwrap();
+    let folder = machine.dir.join("handout");
+    machine.succeeded(&machine.install(&machine.build("first")));
+    assert_eq!(get(&machine.listen(), "/apps/linux").0, 200);
+    let ahjo = folder.join(format!("linux/{}/ahjo", ahjo_node_kit::VERSION));
+    assert!(one_file(&ahjo, &machine.installed()));
+    assert!(!machine.apps().exists());
+
+    let two = machine.deployable("two");
+    machine.succeeded(&machine.ahjo(&two, "upgrade", &[]));
+    let (status, body) = get(&machine.listen(), "/apps/linux");
+    assert_eq!(status, 200);
+    let manifest: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(manifest["files"][0]["sha256"], digest(&two), "{manifest}");
+    assert!(one_file(&ahjo, &machine.installed()));
+
+    machine.succeeded(&machine.ahjo(&machine.installed(), "uninstall", &[]));
+    assert!(!folder.exists(), "uninstall left what the node handed out");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3163,11 +3283,10 @@ async fn a_follower_takes_nothing_its_node_did_not_send() {
     // A changed file: the manifest check refuses it before anything moves.
     let (two, app_two) = (home.deployable("two"), home.app("app-two"));
     home.deploy(&two, &app_two);
-    let kept = home
-        .dir
-        .join(format!("root/apps/linux/{}/ahjo", ahjo_node_kit::VERSION));
+    let kept = home.handed_out("ahjo");
     let mut bytes = std::fs::read(&kept).unwrap();
     bytes.extend_from_slice(b"changed");
+    std::fs::remove_file(&kept).unwrap();
     std::fs::write(&kept, bytes).unwrap();
     let out = follower.ahjo(&follower.installed(), "upgrade", &[]);
     let said = follower.refused(&out, "follow_file_bad");
@@ -3205,9 +3324,7 @@ async fn a_follower_puts_back_a_build_of_its_node_that_fails_here_and_keeps_its_
     follower.succeeded(&follower.ahjo(&follower.installed(), "upgrade", &["--automatic", "off"]));
     send(&follower, "alpha", "echo kept-$((6*7))").await;
     shows(&follower, "alpha", "kept-42").await;
-    let kept = home
-        .dir
-        .join(format!("root/apps/linux/{}/ahjo", ahjo_node_kit::VERSION));
+    let kept = home.handed_out("ahjo");
 
     // A build that does not start here, offered by the node: the follower
     // takes it by itself, puts the old one back and keeps its session.
@@ -3221,6 +3338,7 @@ async fn a_follower_puts_back_a_build_of_its_node_that_fails_here_and_keeps_its_
         ),
     );
     let folder = kept.parent().unwrap();
+    std::fs::remove_file(&kept).unwrap();
     std::fs::copy(&broken, &kept).unwrap();
     let bytes = std::fs::read(&broken).unwrap();
     let manifest = serde_json::json!({

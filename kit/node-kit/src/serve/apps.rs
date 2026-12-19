@@ -20,8 +20,10 @@
 //!   `curl -fsS <node>/install.sh | sh` fails with the node's words, not
 //!   only curl's 404 and an exit of 0 ([`linux_refusal_script`]).
 //!
-//! `<apps>` is `[node] apps`, or `apps` beside the folder holding this
-//! binary (`~/.local/share/ahjo/apps` for `~/.local/share/ahjo/bin/ahjo`).
+//! `<apps>` is `[node] apps`, or `ahjo/apps` in the user's data folder
+//! (`$XDG_DATA_HOME`, else `~/.local/share`) wherever the binary is
+//! ([`in_data_home`]). `ahjo install` and `ahjo upgrade` put the builds in
+//! the same folder.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -67,10 +69,15 @@ pub fn folder(apps: &Path, platform: &str, version: &str) -> PathBuf {
     apps.join(platform).join(version)
 }
 
-/// `apps` beside the folder holding `binary`: `<root>/apps` for
-/// `<root>/bin/ahjo`.
-pub fn beside(binary: &Path) -> Option<PathBuf> {
-    Some(binary.parent()?.parent()?.join("apps"))
+/// Where a node keeps its apps when `[node] apps` does not say: `ahjo/apps`
+/// in the user's data folder, `data` (`$XDG_DATA_HOME`) when it is given
+/// and not empty, else `.local/share` in `home`.
+pub fn in_data_home(data: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Option<PathBuf> {
+    let data = match data.filter(|d| !d.is_empty()) {
+        Some(data) => PathBuf::from(data),
+        None => home?.join(".local/share"),
+    };
+    Some(data.join("ahjo").join("apps"))
 }
 
 struct Apps {
@@ -348,10 +355,15 @@ mod tests {
     }
 
     #[test]
-    fn apps_live_beside_the_binarys_folder() {
+    fn apps_live_in_the_users_data_folder() {
+        let home = Path::new("/home/u");
+        let default = Some(PathBuf::from("/home/u/.local/share/ahjo/apps"));
+        assert_eq!(in_data_home(None, Some(home)), default);
+        assert_eq!(in_data_home(Some("".as_ref()), Some(home)), default);
         assert_eq!(
-            beside(Path::new("/home/u/.local/share/ahjo/bin/ahjo")),
-            Some(PathBuf::from("/home/u/.local/share/ahjo/apps"))
+            in_data_home(Some("/data".as_ref()), Some(home)),
+            Some(PathBuf::from("/data/ahjo/apps"))
         );
+        assert_eq!(in_data_home(None, None), None);
     }
 }

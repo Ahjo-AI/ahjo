@@ -1,17 +1,67 @@
-//! The builds put beside the node, which it hands to other machines
-//! (`ahjo_node_kit::serve::apps`): the Windows apps of the node's own commit
-//! in `<root>/apps/windows/<version>/`, which an upgrade puts there, and the
-//! Linux programs that install or an upgrade put in in
-//! `<root>/apps/linux/<version>/` ([`stage`]), each with its manifest, and
-//! no other version's.
+//! The builds the node hands to other machines
+//! (`ahjo_node_kit::serve::apps`), in its apps folder ([`dir`]): the Windows
+//! apps of the node's own commit in `<apps>/windows/<version>/`, which an
+//! upgrade puts there, and the Linux programs that install or an upgrade put
+//! in, in `<apps>/linux/<version>/` ([`stage`]), each with its manifest, and
+//! no other version's. The Linux programs handed out are hard links to the
+//! installed ones where the folders share a filesystem, so the build is on
+//! disk once; install and upgrade replace an installed program by renaming
+//! a new file over it, never by writing into it, so a link keeps the bytes
+//! of the build it was made for.
 
 use std::path::{Path, PathBuf};
 
 use ahjo_core::Error;
-use ahjo_node_kit::serve::apps::{File, MANIFEST, Manifest, folder};
+use ahjo_node_kit::identity::Identity;
+use ahjo_node_kit::serve::apps::{File, MANIFEST, Manifest, folder, in_data_home};
+use ahjo_node_kit::{Config, config};
 use sha2::{Digest, Sha256};
 
-use super::io;
+use super::{Unit, io};
+
+/// The folder Swarm's node run by `unit` keeps the apps it hands out in, as
+/// the node finds it: `[node] apps` in its config, else [`in_data`].
+pub fn dir(unit: &Unit) -> Result<PathBuf, Error> {
+    let file = match &unit.config {
+        Some(file) => file.clone(),
+        None => Identity::config_dir()
+            .map_err(|e| Error::new("no_home", format!("{e:#}")))?
+            .join(config::FILE),
+    };
+    let config = Config::load(&file)?;
+    match config.node()?.apps {
+        Some(dir) => Ok(config.path(&dir)),
+        None => in_data(unit),
+    }
+}
+
+/// `ahjo/apps` in the data folder of the node `unit` runs, `$XDG_DATA_HOME`
+/// as the unit gives it to the node, else `~/.local/share`.
+pub fn in_data(unit: &Unit) -> Result<PathBuf, Error> {
+    let data = (unit.environment.iter())
+        .find(|(name, _)| name == "XDG_DATA_HOME")
+        .map(|(_, value)| std::ffi::OsStr::new(value));
+    in_data_home(data, Some(&super::home()?))
+        .ok_or_else(|| Error::new("no_home", "no folder for the apps the node hands out"))
+}
+
+/// Removes what the node handed out from `apps`, and the folder when that
+/// leaves it empty: `[node] apps` may name a folder that holds more.
+pub fn remove_all(apps: &Path) -> Result<Vec<PathBuf>, Error> {
+    let mut removed = Vec::new();
+    for name in [PLATFORM, LINUX] {
+        let path = apps.join(name);
+        if path.is_dir() {
+            std::fs::remove_dir_all(&path).map_err(|e| io("removing", &path, e))?;
+            removed.push(path);
+        }
+    }
+    let _ = std::fs::remove_file(apps.join(LOCK));
+    if std::fs::remove_dir(apps).is_ok() {
+        removed = vec![apps.to_owned()];
+    }
+    Ok(removed)
+}
 
 /// What a Windows install holds: the three apps and `ahjo` itself, the
 /// command line over the node.
@@ -106,10 +156,10 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The Linux build install or an upgrade publishes beside the node, for
-/// machines that follow it (`ahjo install --follow`): copies of the programs
-/// it puts in, in `<root>/apps/linux/<version>/` with their manifest.
-/// Copied beside the folder ([`stage`]) and then put in its place whole
+/// The Linux build install or an upgrade publishes in the node's apps
+/// folder, for machines that follow it (`ahjo install --follow`): the
+/// programs it puts in, in `<apps>/linux/<version>/` with their manifest.
+/// Linked or copied beside the folder ([`stage`]) and then put in its place whole
 /// ([`Staged::publish`]), once the build serves, so no follower takes a
 /// build its node put back or half a folder.
 pub struct Staged {
@@ -125,6 +175,9 @@ pub struct Published {
 }
 
 const LINUX: &str = "linux";
+
+/// What install and upgrade hold while they publish ([`hand_out`]).
+const LOCK: &str = "linux.lock";
 
 /// How [`hand_out`] went.
 pub enum Handed {
@@ -147,7 +200,7 @@ pub fn hand_out(
     unless_same: bool,
 ) -> Result<Handed, Error> {
     std::fs::create_dir_all(apps).map_err(|e| io("creating", apps, e))?;
-    let path = apps.join("linux.lock");
+    let path = apps.join(LOCK);
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -185,8 +238,9 @@ fn is_handed_out(files: &[(String, PathBuf)], apps: &Path, version: &str) -> boo
         })
 }
 
-/// Copies `files` (name, path) as `version`'s Linux build under `apps`,
-/// with its manifest, not yet handed out.
+/// Puts `files` (name, path) as `version`'s Linux build under `apps`, with
+/// its manifest, not yet handed out: each a hard link to the file named
+/// ([`link_or_copy`]).
 pub fn stage(files: &[(String, PathBuf)], apps: &Path, version: &str) -> Result<Staged, Error> {
     let to = folder(apps, LINUX, version);
     let parent = to.parent().unwrap_or(apps);
@@ -198,8 +252,7 @@ pub fn stage(files: &[(String, PathBuf)], apps: &Path, version: &str) -> Result<
         let mut listed = Vec::new();
         for (name, from) in files {
             let path = next.join(name);
-            std::fs::copy(from, &path)
-                .map_err(|e| io(&format!("copying {} to", from.display()), &path, e))?;
+            link_or_copy(from, &path)?;
             let read = std::fs::read(&path).map_err(|e| io("reading", &path, e))?;
             listed.push(File {
                 name: name.clone(),
@@ -226,6 +279,19 @@ pub fn stage(files: &[(String, PathBuf)], apps: &Path, version: &str) -> Result<
         version: version.to_owned(),
         next,
     })
+}
+
+/// Puts `from`'s file at `to`: a hard link when both are on one
+/// filesystem, so its bytes are on disk once, else a copy. A symbolic link
+/// is followed, so what is handed out is the file it names.
+fn link_or_copy(from: &Path, to: &Path) -> Result<(), Error> {
+    let from = std::fs::canonicalize(from).map_err(|e| io("finding", from, e))?;
+    if std::fs::hard_link(&from, to).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(&from, to)
+        .map(|_| ())
+        .map_err(|e| io(&format!("copying {} to", from.display()), to, e))
 }
 
 impl Staged {

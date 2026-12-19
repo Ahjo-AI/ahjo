@@ -335,7 +335,7 @@ pub(super) async fn upgrade(
     };
 
     // Swarm's source. Run from the installed build, the upgrade only puts
-    // the Windows apps beside it, and nothing else changes.
+    // the Windows apps in the node's apps folder, and nothing else changes.
     let mut swarm_source = None;
     if let Some(node) = &node {
         let (from, app) = match &release {
@@ -343,8 +343,7 @@ pub(super) async fn upgrade(
             None => (source(flags)?, flags.app.clone()),
         };
         let binary = node.binary.clone();
-        let dir = ahjo_node_kit::serve::apps::beside(&binary)
-            .ok_or_else(|| Error::new("io", format!("{} has no root folder", binary.display())))?;
+        let dir = apps::dir(node)?;
         if std::fs::canonicalize(&binary).is_ok_and(|installed| installed == from) {
             let Some(windows) = &flags.windows_apps else {
                 return Err(Error::new(
@@ -494,14 +493,17 @@ pub(super) async fn upgrade(
 type Handout = (PathBuf, Vec<(String, PathBuf)>, String);
 
 /// After `ahjo install` put Swarm's node at `binary` and it serves as
-/// `version`: hands out what is in place as the node's Linux build, as an
+/// `version`: hands out what is in place as the node's Linux build in its
+/// apps folder `dir` ([`apps::dir`]), as an
 /// upgrade that held does, unless it hands out this `ahjo` already. That
 /// is `ahjo` itself, `ahjo-swarm` beside it when there, and each product
 /// `ahjo install` put here. Answers what it did, for the summary, when it
 /// handed it out now.
-pub(super) fn hand_out_installed(binary: &Path, version: &str) -> Result<Option<String>, Error> {
-    let dir = ahjo_node_kit::serve::apps::beside(binary)
-        .ok_or_else(|| Error::new("io", format!("{} has no root folder", binary.display())))?;
+pub(super) fn hand_out_installed(
+    binary: &Path,
+    dir: &Path,
+    version: &str,
+) -> Result<Option<String>, Error> {
     let mut programs = vec![("ahjo".to_owned(), binary.to_owned())];
     let app = app_path(binary);
     if app.is_file() {
@@ -512,13 +514,13 @@ pub(super) fn hand_out_installed(binary: &Path, version: &str) -> Result<Option<
             programs.push((product.name.to_owned(), found.program));
         }
     }
-    let left = match apps::hand_out(&programs, &dir, version, true)? {
+    let left = match apps::hand_out(&programs, dir, version, true)? {
         apps::Handed::Already => return Ok(None),
         apps::Handed::Now(left) => left,
     };
     let mut did = format!(
         "hands out this build to the machines that follow it, from {}",
-        ahjo_node_kit::serve::apps::folder(&dir, "linux", version).display()
+        ahjo_node_kit::serve::apps::folder(dir, "linux", version).display()
     );
     if let Some(error) = left {
         did.push_str(&format!(

@@ -612,7 +612,7 @@ fn said(did: &[String]) -> String {
 }
 
 /// `$XDG_DATA_HOME`, or `~/.local/share`.
-fn data_home() -> Result<PathBuf, Error> {
+pub(super) fn data_home() -> Result<PathBuf, Error> {
     match std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
         Some(dir) => Ok(PathBuf::from(dir)),
         None => Ok(home()?.join(".local/share")),

@@ -223,15 +223,16 @@ checks() {
 
 	# Swarm alone carries no brain server, so nothing should fetch a model:
 	# no model file and nothing large anywhere the user can write. Ahjo's
-	# own binaries are allowed: those in ~/.local/bin, and the node's copy
-	# of the same build that it hands out to followers, in
-	# ~/.local/apps/linux/<version>/ (ahjo-p1nq), but only while each copy
-	# is the same bytes as the one installed.
+	# own binaries are allowed: those in ~/.local/bin, and the build the
+	# node hands out to followers, in ~/.local/share/ahjo/apps/linux/<version>/
+	# (ahjo-p1nq, ahjo-pwj6), but only while each is a hard link to the one
+	# installed, so it takes no space of its own: here both are on one
+	# filesystem, where install links rather than copies.
 	local models big own=$answers/own-binaries.txt name copy
 	printf '%s\n' "$HOME/.local/bin/ahjo" "$HOME/.local/bin/ahjo-swarm" >"$own"
 	for name in ahjo ahjo-swarm; do
-		for copy in "$HOME"/.local/apps/linux/*/"$name"; do
-			[[ -f $copy ]] && cmp -s "$copy" "$HOME/.local/bin/$name" && echo "$copy" >>"$own"
+		for copy in "$HOME"/.local/share/ahjo/apps/linux/*/"$name"; do
+			[[ -f $copy && $copy -ef "$HOME/.local/bin/$name" ]] && echo "$copy" >>"$own"
 		done
 	done
 	models=$(find "$HOME" /tmp /var/tmp -xdev \( -iname '*huggingface*' -o -iname '*fastembed*' \

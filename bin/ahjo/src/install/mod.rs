@@ -59,7 +59,10 @@ Put this build in place as a systemd user unit, enable it and start it, then
 wait until the node answers as this build. Linux and WSL. Run again it changes
 only what differs. A unit already running another build is refused: ahjo
 upgrade replaces a running node. The unit starts with this command's PATH
-(and AHJO_TMUX), which is where the node finds tmux and the agent programs.
+(and AHJO_TMUX), which is where the node finds tmux and the agent programs,
+and with its XDG_DATA_HOME (else ~/.local/share), in which it keeps the
+builds it hands out (ahjo/apps there, unless [node] apps names another
+folder).
 With Ahjo Brain \"main\" installed here, the node uses it, connected once
 (ahjo connect swarm off undoes it).
 
@@ -119,8 +122,9 @@ machines following it.
 
 The node hands its Windows apps to other machines (irm <node>/install.ps1 |
 iex), and they update from it: --windows-apps gives the builds of the same
-commit, which go in <root>/apps/windows/<version>. Run from the installed
-build, it puts them beside that build and restarts nothing.
+commit, which go in <apps>/windows/<version>, <apps> being [node] apps or
+ahjo/apps in $XDG_DATA_HOME (~/.local/share). Run from the installed
+build, it puts them in place for that build and restarts nothing.
 
   --from      file: the ahjo to put in (default: the one running this); with
               desk or brain named, that program
@@ -747,13 +751,19 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
             environment.push((name.to_owned(), value.to_string_lossy().into_owned()));
         }
     }
-    let text = Unit {
+    // Always, so that the node keeps its apps where install puts them
+    // (apps::dir), whatever systemd's own environment says.
+    environment.push((
+        "XDG_DATA_HOME".to_owned(),
+        product::data_home()?.to_string_lossy().into_owned(),
+    ));
+    let unit = Unit {
         binary: binary.clone(),
         listen: listen.clone(),
         config: flags.config.as_ref().map(|_| config_file.clone()),
         environment,
-    }
-    .render();
+    };
+    let text = unit.render();
     let unit_file = unit_file(flags)?;
     let service = format!("{}.service", flags.unit);
 
@@ -808,8 +818,7 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     // Only once its build serves does the machine follow the node.
     if let Some(record) = &follows {
         follow::enrolled(record)?;
-        let unit = Unit::parse(&text, &unit_file)?;
-        follow::start_watch(flags, record, &unit)?;
+        follow::start_watch(flags, record, &Unit::parse(&text, &unit_file)?)?;
         did.push(format!(
             "follows {} ({}): it updates by itself whenever the node runs another build \
              ({}; ahjo upgrade --automatic off stops that)",
@@ -822,7 +831,8 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     // follow it, now that it serves; one that follows another hands out none.
     let mut handout = None;
     if follows.is_none() && follow::load().is_ok_and(|record| record.is_none()) {
-        match upgrade::hand_out_installed(&binary, &version) {
+        match apps::dir(&unit).and_then(|dir| upgrade::hand_out_installed(&binary, &dir, &version))
+        {
             Ok(Some(line)) => did.push(line),
             Ok(None) => {}
             Err(error) => {
@@ -924,12 +934,20 @@ fn uninstall(flags: &Flags) -> Result<Value, Error> {
                 Err(e) => return Err(io("removing", &path, e)),
             }
         }
-        // The apps it handed out, which install and upgrade put beside it.
-        if let Some(apps) = ahjo_node_kit::serve::apps::beside(&unit.binary)
-            && apps.is_dir()
+        // The apps it handed out, where install and upgrade put them. A
+        // config that no longer reads does not stop the rest.
+        match apps::dir(unit) {
+            Ok(dir) => removed.extend(apps::remove_all(&dir)?),
+            Err(error) => did.push(format!(
+                "did not remove the apps it handed out: {}",
+                error.message
+            )),
+        }
+        // Ahjo's data folder too, when that was all it held.
+        if let Some(ahjo) = apps::in_data(unit).ok().as_deref().and_then(Path::parent)
+            && std::fs::remove_dir(ahjo).is_ok()
         {
-            std::fs::remove_dir_all(&apps).map_err(|e| io("removing", &apps, e))?;
-            removed.push(apps);
+            removed.push(ahjo.to_owned());
         }
         // The folder too, when the install was all it held.
         if let Some(dir) = unit.binary.parent() {

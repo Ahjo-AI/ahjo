@@ -41,8 +41,9 @@ pub struct NodeSection {
     pub names: Vec<String>,
     /// Each environment's port: `windows = 7310`.
     pub ports: BTreeMap<String, u16>,
-    /// The folder of the apps this node hands out (`serve::apps`); `apps`
-    /// beside the folder holding the binary if absent.
+    /// The folder of the apps this node hands out (`serve::apps`), where
+    /// `ahjo install` and `ahjo upgrade` put them; `ahjo/apps` in the
+    /// user's data folder if absent (`serve::apps::in_data_home`).
     pub apps: Option<PathBuf>,
     /// The decision desk the apps it hands out open on, as another machine
     /// reaches it: `http://rig.tail1.ts.net:18782`.
