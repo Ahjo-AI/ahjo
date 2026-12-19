@@ -378,14 +378,35 @@ async fn the_timer_sleeps_to_the_earliest_prompt_and_wakes_on_a_change() {
     let dir = scratch("timer");
     let fake = Arc::new(Fake::default().allow(&["ops"]));
     let s = Arc::new(Scheduled::new(dir.clone(), fake.clone()));
+    let later = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
+    let mut prompt = persisted("tsk_later", 120, None);
+    prompt.next_send = Some(later);
+    s.save(&prompt).unwrap();
     let timer = tokio::spawn(s.clone().run());
+    // The timer runs until it sleeps towards the later prompt, so only the
+    // next save can wake it in time.
+    tokio::task::yield_now().await;
     let soon = jiff::Timestamp::now() + jiff::SignedDuration::from_millis(150);
     let mut prompt = persisted("tsk_soon", 10, None);
     prompt.next_send = Some(soon);
     s.save(&prompt).unwrap();
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    assert_eq!(fake.sends(), 1, "fired at its time, woken by the save");
-    assert!(s.get("tsk_soon").unwrap().next_send.unwrap() > soon);
+    // A send is written to disk before and after it goes, which a busy disk
+    // makes slow: wait for its record, not for a time (ahjo-467k).
+    let recorded = async {
+        while s.get("tsk_soon").unwrap().recent_sends.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(ahjo_testkit::timeout(Duration::from_secs(10)), recorded)
+        .await
+        .expect("the save woke the timer, which sent it");
+    let sent = s.get("tsk_soon").unwrap();
+    assert!(
+        sent.recent_sends[0].started_at >= soon,
+        "not before its time"
+    );
+    assert!(sent.next_send.unwrap() > soon);
+    assert_eq!(fake.sends(), 1, "once, and the later prompt not at all");
     timer.abort();
     std::fs::remove_dir_all(dir).unwrap();
 }
