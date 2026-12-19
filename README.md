@@ -151,8 +151,8 @@ target/release/ahjo-swarm
 ```
 
 To put in a later build, run `target/release/ahjo upgrade --app
-target/release/ahjo-swarm`. If the new build doesn't answer, it puts the old
-one back. `ahjo uninstall` removes the service and the programs and keeps
+target/release/ahjo-swarm`. It updates everything `ahjo install` put on the
+machine, and if any new build doesn't answer, it puts all of them back. `ahjo uninstall` removes the service and the programs and keeps
 your config. Your terminal sessions belong to tmux and keep running through
 all three.
 

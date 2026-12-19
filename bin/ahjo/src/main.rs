@@ -22,7 +22,7 @@ usage:
   ahjo serve [--config file] [--listen addr:port]      run the node here, in the foreground
   ahjo install [--app file] [--root dir] ...           this build as a systemd user unit
   ahjo install desk|brain [NAME] ...                   an instance of Ahjo Desk or Ahjo Brain here
-  ahjo upgrade [--release latest] ...                  replace the installed build; sessions stay
+  ahjo upgrade [swarm|desk|brain] ...                  replace everything installed here; sessions stay
   ahjo uninstall [--unit name]                         take the unit and its build away
   ahjo uninstall desk|brain [NAME]                     take one instance's unit away
   ahjo installed [--json]                              what is installed here, and its health

@@ -214,10 +214,10 @@ pub fn files(folder: &Path) -> Result<Vec<PathBuf>, Error> {
 }
 
 /// The record of the program `ahjo install` put in place for a product.
-const RECORD: &str = "installed.json";
+pub(super) const RECORD: &str = "installed.json";
 
 /// The program install put in place for the product, and its bytes' SHA-256.
-fn recorded(folder: &Path) -> Option<(PathBuf, String)> {
+pub(super) fn recorded(folder: &Path) -> Option<(PathBuf, String)> {
     let text = std::fs::read_to_string(folder.join(RECORD)).ok()?;
     let record: Value = serde_json::from_str(&text).ok()?;
     let program = record["program"].as_str().map(PathBuf::from)?;
@@ -226,9 +226,16 @@ fn recorded(folder: &Path) -> Option<(PathBuf, String)> {
 
 /// Whether `program` is still what install put there: the record names it
 /// and its bytes are the ones recorded.
-fn is_ours(folder: &Path, program: &Path) -> bool {
+pub(super) fn is_ours(folder: &Path, program: &Path) -> bool {
     recorded(folder)
         .is_some_and(|(path, sum)| path == program && sha256(program).as_deref() == Some(&sum))
+}
+
+/// Records that install, or an upgrade, put `program` in place with the
+/// bytes it has now.
+pub(super) fn record(folder: &Path, program: &Path) -> Result<(), Error> {
+    let record = json!({ "program": program, "sha256": sha256(program) });
+    write_text(&folder.join(RECORD), &format!("{record:#}\n"))
 }
 
 fn sha256(path: &Path) -> Option<String> {
@@ -469,8 +476,7 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     }
     if program_changed {
         place(&from, &program)?;
-        let record = json!({ "program": program, "sha256": sha256(&program) });
-        write_text(&folder.join(RECORD), &format!("{record:#}\n"))?;
+        record(&folder, &program)?;
         did.push(format!("put {} at {}", from.display(), program.display()));
     }
 

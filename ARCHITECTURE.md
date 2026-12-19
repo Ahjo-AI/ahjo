@@ -33,6 +33,8 @@ These boundaries hold across them:
   desk and brain each live on one machine, their home. Other machines connect
   to it over the user's private network and keep nothing there that has to be
   merged.
+- **One installation looks after everything on a machine: the installed
+  products and each workspace's own servers.** One command updates all of it.
 - **Different versions work together during an update.** Connected products
   go on working with the version just before or after their own. When two are
   too far apart, they say so and name the command that fixes it. The rule

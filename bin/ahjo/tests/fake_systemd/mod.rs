@@ -10,7 +10,10 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 /// command and what that path holds. With a file `offline` there, systemd
 /// is not running (as in WSL without it): the user manager does not answer
 /// and the system says `offline`; with `no-user-manager`, only the user
-/// manager does not answer.
+/// manager does not answer. With a file `<unit>.restart-fails`, restarting
+/// that unit fails and leaves it as it was, and with `<unit>.stop-fails` so
+/// does stopping it; a script `<unit>.on-stop` runs after that unit's
+/// process has stopped.
 pub const FAKE_SYSTEMCTL: &str = r#"#!/bin/sh
 echo "$*" >> "$FAKE_SYSTEMD/calls"
 # With a file `watch` naming a path, each call notes what that path holds.
@@ -49,8 +52,13 @@ case $command in
   enable) touch "$FAKE_SYSTEMD/$service.enabled" ;;
   disable) rm -f "$FAKE_SYSTEMD/$service.enabled" ;;
   start) running || start ;;
-  restart) stop; start ;;
-  stop) stop ;;
+  restart)
+    if [ -e "$FAKE_SYSTEMD/$service.restart-fails" ]; then echo "Job for $service failed." >&2; exit 1; fi
+    stop; start ;;
+  stop)
+    if [ -e "$FAKE_SYSTEMD/$service.stop-fails" ]; then echo "Failed to stop $service." >&2; exit 1; fi
+    stop
+    if [ -f "$FAKE_SYSTEMD/$service.on-stop" ]; then sh "$FAKE_SYSTEMD/$service.on-stop"; fi ;;
   is-active) if running; then echo active; else echo inactive; exit 3; fi ;;
   show)
     [ -e "$FAKE_SYSTEMD/show-fails" ] && { echo "Failed to connect to bus" >&2; exit 1; }

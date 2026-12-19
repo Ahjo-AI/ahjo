@@ -1,7 +1,7 @@
 //! A signed release as `ahjo upgrade`'s source (`--release`).
 //!
 //! A release carries `ahjo-<version>-<arch>-linux.tar.gz` (holding `ahjo`,
-//! and `ahjo-swarm` when it ships), `SHA256SUMS` over its assets and
+//! and `ahjo-swarm`, `desk` and `brain` when they ship), `SHA256SUMS` over its assets and
 //! `SHA256SUMS.minisig`, Minisign's signature over the sums (ahjo-ssz1.2.1).
 //! The sums are checked against the key this build carries, the archive
 //! against the sums, and only then is anything in it run or put in place.
@@ -18,6 +18,7 @@ use std::process::Command;
 
 use ahjo_core::Error;
 use ahjo_core::versions::compare;
+use ahjo_node_kit::product::PRODUCTS;
 use minisign_verify::{PublicKey, Signature};
 use sha2::{Digest, Sha256};
 
@@ -63,6 +64,8 @@ pub struct Release {
     pub version: String,
     pub ahjo: PathBuf,
     pub app: Option<PathBuf>,
+    /// Each product's program it carries, by the product's name.
+    pub programs: Vec<(String, PathBuf)>,
 }
 
 /// What asking for a release found.
@@ -76,7 +79,11 @@ pub enum Fetched {
 /// Fetches the `wanted` release into a folder in `beside` (the installed
 /// build's folder, so its binaries can run there and move in place) and
 /// checks it. `installed` is the installed build's version, when it runs.
-pub fn fetch(wanted: &Wanted, installed: Option<&str>, beside: &Path) -> Result<Fetched, Error> {
+pub fn fetch(
+    wanted: &Wanted,
+    installed: &[Option<String>],
+    beside: &Path,
+) -> Result<Fetched, Error> {
     let key = trusted_key()?;
     let dir = tempfile::Builder::new()
         .prefix(".ahjo-release-")
@@ -99,24 +106,36 @@ pub fn fetch(wanted: &Wanted, installed: Option<&str>, beside: &Path) -> Result<
     let sums =
         String::from_utf8(sums).map_err(|_| malformed("its SHA256SUMS is not text".to_owned()))?;
     let (version, archive, digest) = archive_in(&sums, wanted)?;
-    // `latest` only ever moves forward, so a version that cannot be
-    // compared, the installed one too, stops it.
+    // `latest` only ever moves forward, for every build installed here, so
+    // a version that cannot be compared, an installed one too, stops it. It
+    // is current only when every one is that release.
     if wanted == &Wanted::Latest {
-        let installed = installed.unwrap_or("build, whose version cannot be read,");
-        let not_forward = |how: &str| {
-            Error::new(
-                "release_older",
-                format!(
-                    "the latest release, {version}, {how} the installed {installed}; nothing was \
-                     changed. Name it to put it in anyway: ahjo upgrade --release {version}"
-                ),
-            )
-        };
-        match compare(&version, installed) {
-            Some(std::cmp::Ordering::Greater) => {}
-            Some(std::cmp::Ordering::Equal) => return Ok(Fetched::Current { release: version }),
-            Some(std::cmp::Ordering::Less) => return Err(not_forward("is older than")),
-            None => return Err(not_forward("cannot be told newer than")),
+        let mut current = true;
+        for installed in installed {
+            let not_forward = |how: &str| {
+                let installed = installed
+                    .as_deref()
+                    .unwrap_or("build, whose version cannot be read,");
+                Error::new(
+                    "release_older",
+                    format!(
+                        "the latest release, {version}, {how} the installed {installed}; nothing \
+                         was changed. Name it to put it in anyway: ahjo upgrade --release {version}"
+                    ),
+                )
+            };
+            let Some(installed) = installed else {
+                return Err(not_forward("cannot be told newer than"));
+            };
+            match compare(&version, installed) {
+                Some(std::cmp::Ordering::Greater) => current = false,
+                Some(std::cmp::Ordering::Equal) => {}
+                Some(std::cmp::Ordering::Less) => return Err(not_forward("is older than")),
+                None => return Err(not_forward("cannot be told newer than")),
+            }
+        }
+        if current {
+            return Ok(Fetched::Current { release: version });
         }
     }
     let archive_file = dir.path().join(&archive);
@@ -134,12 +153,19 @@ pub fn fetch(wanted: &Wanted, installed: Option<&str>, beside: &Path) -> Result<
             ),
         ));
     }
-    let (ahjo, app) = unpack(&archive_file, dir.path())?;
+    let mut programs = unpack(&archive_file, dir.path())?;
+    let mut take = |name: &str| {
+        let at = programs.iter().position(|(named, _)| named == name)?;
+        Some(programs.remove(at).1)
+    };
+    let ahjo = take("ahjo").ok_or_else(|| malformed("its archive holds no ahjo".to_owned()))?;
+    let app = take("ahjo-swarm");
     Ok(Fetched::Ready(Release {
         _dir: dir,
         version,
         ahjo,
         app,
+        programs,
     }))
 }
 
@@ -294,16 +320,24 @@ fn sha256(path: &Path) -> Result<String, Error> {
         .collect())
 }
 
-/// Takes `ahjo` and `ahjo-swarm` out of `archive` into `into`: regular
-/// files at its top or in one folder there. Anything else in it is left.
-fn unpack(archive: &Path, into: &Path) -> Result<(PathBuf, Option<PathBuf>), Error> {
+/// Takes `ahjo`, `ahjo-swarm` and each product's program out of `archive`
+/// into `into`: regular files at its top or in one folder there, by name.
+/// Anything else in it is left.
+fn unpack(archive: &Path, into: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
     let bad = |e: std::io::Error| malformed(format!("unpacking {}: {e}", archive.display()));
     let file = std::fs::File::open(archive).map_err(|e| super::io("reading", archive, e))?;
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
-    let (mut ahjo, mut app) = (None, None);
+    let wanted: Vec<&str> = ["ahjo", "ahjo-swarm"]
+        .into_iter()
+        .chain(PRODUCTS.iter().map(|product| product.name))
+        .collect();
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
     for entry in tar.entries().map_err(bad)? {
         let mut entry = entry.map_err(bad)?;
-        if !entry.header().entry_type().is_file() {
+        // A program with holes in it may be stored as a sparse file; read,
+        // it is whole.
+        let kind = entry.header().entry_type();
+        if !kind.is_file() && !kind.is_gnu_sparse() {
             continue;
         }
         let path = entry.path().map_err(bad)?.into_owned();
@@ -317,15 +351,13 @@ fn unpack(archive: &Path, into: &Path) -> Result<(PathBuf, Option<PathBuf>), Err
             }
             _ => None,
         };
-        let slot = match name {
-            Some("ahjo") => &mut ahjo,
-            Some("ahjo-swarm") => &mut app,
-            _ => continue,
+        let Some(name) = name.filter(|name| wanted.contains(name)) else {
+            continue;
         };
-        if slot.is_some() {
+        if found.iter().any(|(named, _)| named == name) {
             return Err(malformed(format!("it holds two of {}", path.display())));
         }
-        let to = into.join(name.unwrap_or_default());
+        let to = into.join(name);
         let mut out = std::fs::File::create(&to).map_err(|e| super::io("writing", &to, e))?;
         std::io::copy(&mut entry, &mut out).map_err(bad)?;
         #[cfg(unix)]
@@ -334,15 +366,39 @@ fn unpack(archive: &Path, into: &Path) -> Result<(PathBuf, Option<PathBuf>), Err
             std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755))
                 .map_err(|e| super::io("making executable", &to, e))?;
         }
-        *slot = Some(to);
+        found.push((name.to_owned(), to));
     }
-    let ahjo = ahjo.ok_or_else(|| malformed("its archive holds no ahjo".to_owned()))?;
-    Ok((ahjo, app))
+    Ok(found)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_carries_each_products_program_beside_ahjo() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("a.tar.gz");
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
+        for name in ["ahjo", "ahjo-swarm", "desk", "notes.txt"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(name.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            tar.append_data(&mut header, format!("top/{name}"), name.as_bytes())
+                .unwrap();
+        }
+        std::fs::write(&archive, tar.into_inner().unwrap().finish().unwrap()).unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let names: Vec<String> = (unpack(&archive, &out).unwrap().into_iter())
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(names, ["ahjo", "ahjo-swarm", "desk"]);
+    }
 
     #[test]
     fn a_named_version_is_plain_so_it_cannot_reach_another_address() {

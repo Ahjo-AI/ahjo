@@ -170,9 +170,11 @@ runs the commit it built. Any other end, a non-zero exit or no such line, is
 a failed deploy, whatever came before. `deploy --check <commit>` runs only
 the check, to ask whether the node runs a commit.
 
-The upgrade restarts the node and only the node, so every tmux session lives
-on; `ahjo-tunnel` restarts with it. A build that is not healthy in time is
-put back and the upgrade fails with `upgrade_failed`. `ahjo version` names
+The upgrade restarts the node, and any Desk or Brain server `ahjo install`
+put here, and nothing else, so every tmux session lives on; `ahjo-tunnel`
+restarts with it. A build that is not healthy in time is put back, with
+everything else the upgrade replaced, and the upgrade fails with
+`upgrade_failed`. `ahjo version` names
 the build both the CLI and the node run. `--windows-apps` refuses builds
 of another commit (`apps_mismatch`) before anything changes; the apps go
 in `~/.local/share/ahjo/apps/windows/<version>/` and the upgrade checks the

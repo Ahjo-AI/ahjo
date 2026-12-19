@@ -18,6 +18,15 @@ use serde_json::Value;
 mod fake_systemd;
 use fake_systemd::{FAKE_SYSTEMCTL, own_address};
 
+/// `journalctl --user --unit <unit> ...`: the output the fake systemd kept
+/// of that unit's processes.
+const FAKE_JOURNALCTL: &str = r#"#!/bin/sh
+while [ $# -gt 0 ]; do
+  [ "$1" = --unit ] && { cat "$FAKE_SYSTEMD/$2.log" 2>/dev/null; exit 0; }
+  shift
+done
+"#;
+
 const AHJO: &str = env!("CARGO_BIN_EXE_ahjo");
 const UNIT: &str = "ahjo-install-test";
 /// How long `install` and `upgrade` wait for a healthy node where the test
@@ -46,6 +55,7 @@ impl Machine {
         }
         write_script(&dir.join("fakebin/systemctl"), FAKE_SYSTEMCTL);
         write_script(&dir.join("fakebin/curl"), FAKE_CURL);
+        write_script(&dir.join("fakebin/journalctl"), FAKE_JOURNALCTL);
         std::fs::write(
             dir.join("config.toml"),
             format!(
@@ -980,6 +990,18 @@ impl Machine {
         ahjo: &Path,
         app: &[u8],
     ) -> PathBuf {
+        self.publish_with(version, signer, ahjo, app, &[])
+    }
+
+    /// [`Machine::publish`], carrying `programs` too, by name.
+    fn publish_with(
+        &self,
+        version: &str,
+        signer: &minisign::KeyPair,
+        ahjo: &Path,
+        app: &[u8],
+        programs: &[(&str, &Path)],
+    ) -> PathBuf {
         let dir = self.dir.join(format!("releases/download/v{version}"));
         std::fs::create_dir_all(&dir).unwrap();
         let top = format!("ahjo-{version}-{}-linux", std::env::consts::ARCH);
@@ -998,6 +1020,10 @@ impl Machine {
         header.set_cksum();
         tar.append_data(&mut header, format!("{top}/ahjo-swarm"), app)
             .unwrap();
+        for (name, program) in programs {
+            tar.append_path_with_name(program, format!("{top}/{name}"))
+                .unwrap();
+        }
         let bytes = tar.into_inner().unwrap().finish().unwrap();
         std::fs::write(dir.join(&archive), &bytes).unwrap();
         std::fs::write(dir.join("install.sh"), "#!/bin/sh\n").unwrap();
@@ -1263,11 +1289,12 @@ async fn a_new_key_is_trusted_through_a_release_signed_with_the_old_one() {
     assert_eq!(machine.state(), before);
 }
 
-/// The `desk` program of this build, beside `ahjo`: built when this crate's
-/// tests ran alone.
+/// The `desk` program of this build, beside `ahjo`: built once per run,
+/// since one left from an earlier commit says another version.
 fn desk_program() -> PathBuf {
+    static BUILT: std::sync::Once = std::sync::Once::new();
     let desk = Path::new(AHJO).with_file_name("desk");
-    if !desk.exists() {
+    BUILT.call_once(|| {
         let target = desk.parent().and_then(Path::parent).unwrap();
         let built = Command::new(env!("CARGO"))
             .args(["build", "-p", "desk", "--bin", "desk", "--target-dir"])
@@ -1275,7 +1302,7 @@ fn desk_program() -> PathBuf {
             .status()
             .unwrap();
         assert!(built.success(), "building desk");
-    }
+    });
     desk
 }
 
@@ -1559,4 +1586,454 @@ async fn a_machine_that_uses_anothers_desk_runs_none_and_its_command_reaches_it(
     device.succeeded(&device.product(&build, &["uninstall", "desk", "grove"]));
     assert!(!program.exists());
     assert_eq!(health(&at).await["instance"], "grove");
+}
+
+/// The `lamps` program of the test kit, a made-up product that stands in
+/// for Ahjo Brain here (`LAMPS_AS=brain`) until Brain has a server.
+fn lamps_program() -> PathBuf {
+    let lamps = Path::new(AHJO).with_file_name("lamps");
+    if !lamps.exists() {
+        let target = lamps.parent().and_then(Path::parent).unwrap();
+        let built = Command::new(env!("CARGO"))
+            .args([
+                "build",
+                "-p",
+                "ahjo-testkit",
+                "--bin",
+                "lamps",
+                "--target-dir",
+            ])
+            .arg(target)
+            .status()
+            .unwrap();
+        assert!(built.success(), "building lamps");
+    }
+    lamps
+}
+
+/// A brain program standing in for Ahjo Brain's: lamps release `release`
+/// (1: version 1.0.0, 2: 1.1.0) under Brain's name.
+fn brain_version(release: u8) -> &'static str {
+    ["", "1.0.0", "1.1.0"][release as usize]
+}
+
+/// The new builds of everything, side by side as a build leaves them.
+struct Builds {
+    ahjo: PathBuf,
+    desk: PathBuf,
+    brain: PathBuf,
+}
+
+impl Machine {
+    /// `builds/<name>/`: ahjo (this one, or `ahjo` given), desk and a brain
+    /// of lamps release `brain`.
+    fn builds(&self, name: &str, ahjo: Option<&Path>, brain: u8) -> Builds {
+        let dir = self.dir.join("builds").join(name);
+        let ahjo = match ahjo {
+            Some(ahjo) => {
+                std::fs::create_dir_all(&dir).unwrap();
+                let to = dir.join("ahjo");
+                assert!(
+                    Command::new("cp")
+                        .arg(ahjo)
+                        .arg(&to)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+                to
+            }
+            None => self.build(name),
+        };
+        let desk = dir.join("desk");
+        assert!(
+            Command::new("cp")
+                .arg(desk_program())
+                .arg(&desk)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let brain_program = dir.join("brain");
+        write_script(
+            &brain_program,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in --version) echo 'brain {}'; exit 0 ;; esac\n\
+                 LAMPS_AS=brain LAMPS_RELEASE={brain} exec {} \"$@\"\n",
+                brain_version(brain),
+                lamps_program().display()
+            ),
+        );
+        Builds {
+            ahjo,
+            desk,
+            brain: brain_program,
+        }
+    }
+
+    /// Swarm, a Desk and a Brain, each "main", from `builds`. Answers the
+    /// Desk's and the Brain's addresses.
+    fn install_all(&self, builds: &Builds) -> (String, String) {
+        self.succeeded(&self.install(&builds.ahjo));
+        let (desk_at, brain_at) = (another_address(), another_address());
+        let root = self.dir.join("root");
+        // What lamps, standing in for the Brain, reads besides [server]:
+        // install keeps it.
+        let brain_file = self.dir.join("xdg/ahjo/brain/main.toml");
+        std::fs::create_dir_all(brain_file.parent().unwrap()).unwrap();
+        std::fs::write(&brain_file, "[lamps]\nroom = \"hall\"\n").unwrap();
+        for (product, program, at) in [
+            ("desk", &builds.desk, &desk_at),
+            ("brain", &builds.brain, &brain_at),
+        ] {
+            let args = [
+                "install",
+                product,
+                "main",
+                "--root",
+                root.to_str().unwrap(),
+                "--timeout",
+                HEALTHY_WITHIN,
+                "--listen",
+                at,
+                "--from",
+                program.to_str().unwrap(),
+            ];
+            self.succeeded(&self.product(&builds.ahjo, &args));
+        }
+        (desk_at, brain_at)
+    }
+
+    /// `ahjo upgrade <args>` from `build`, with the scratch flags.
+    fn upgrade(&self, build: &Path, args: &[&str]) -> Output {
+        self.ahjo(build, "upgrade", args)
+    }
+
+    /// The bytes of each program in the install root, and the process of
+    /// the node, the Desk and the Brain.
+    fn programs(&self) -> [Vec<u8>; 3] {
+        ["ahjo", "desk", "brain"]
+            .map(|name| std::fs::read(self.dir.join("root/bin").join(name)).unwrap())
+    }
+
+    fn pids(&self) -> [Option<u32>; 3] {
+        [
+            self.node_pid(),
+            self.pid_of("ahjo-desk-main.service"),
+            self.pid_of("ahjo-brain-main.service"),
+        ]
+    }
+
+    /// What is in the install root's bin folder besides the programs: no
+    /// kept copy or half-written file is left there.
+    fn leftovers(&self) -> Vec<String> {
+        let mut left: Vec<String> = std::fs::read_dir(self.dir.join("root/bin"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| !["ahjo", "ahjo-swarm", "desk", "brain"].contains(&name.as_str()))
+            .collect();
+        left.sort();
+        left
+    }
+}
+
+fn read_all(builds: &Builds) -> [Vec<u8>; 3] {
+    [&builds.ahjo, &builds.desk, &builds.brain].map(|path| std::fs::read(path).unwrap())
+}
+
+/// One upgrade replaces Swarm, Desk and Brain and restarts each; the
+/// session lives on; then Desk alone is upgraded and nothing else restarts.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_upgrade_replaces_swarm_desk_and_brain_and_one_can_go_alone() {
+    let Some(tmux) = Server::start_in("ahjo-upgrade-all") else {
+        return;
+    };
+    tmux.new_session("alpha", 100, 30);
+    let machine = Machine::new(&tmux);
+    let first = machine.builds("first", None, 1);
+    let (desk_at, brain_at) = machine.install_all(&first);
+    let pane = tmux.display("alpha", "#{pane_pid}");
+    send(&machine, "alpha", "echo before-$((6*7))").await;
+    shows(&machine, "alpha", "before-42").await;
+    let before = machine.pids();
+
+    let second = machine.builds("second", None, 2);
+    let upgraded = machine.succeeded(&machine.upgrade(&second.ahjo, &[]));
+    assert_eq!(
+        upgraded["products"].as_array().unwrap().len(),
+        2,
+        "{upgraded}"
+    );
+    assert!(machine.programs() == read_all(&second));
+    assert_eq!(health(&brain_at).await["version"], brain_version(2));
+    assert_eq!(health(&desk_at).await["instance"], "main");
+    let after = machine.pids();
+    for (was, now) in before.iter().zip(&after) {
+        assert_ne!(was, now, "a server did not restart: {before:?} {after:?}");
+    }
+    assert_eq!(machine.leftovers(), Vec::<String>::new());
+    assert_eq!(tmux.display("alpha", "#{pane_pid}"), pane);
+    shows(&machine, "alpha", "before-42").await;
+    let listed = machine.installed_list(&second.ahjo);
+    let rows: Vec<(&str, &str)> = (listed.iter())
+        .map(|row| {
+            (
+                row["product"].as_str().unwrap(),
+                row["health"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(rows, [("swarm", "ok"), ("desk", "ok"), ("brain", "ok")]);
+
+    // Desk alone: only its server restarts.
+    let third = machine.dir.join("builds/third-desk");
+    assert!(
+        Command::new("cp")
+            .arg(desk_program())
+            .arg(&third)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut alone = machine.command(&second.ahjo);
+    alone.args([
+        "upgrade",
+        "desk",
+        "--json",
+        "--timeout",
+        HEALTHY_WITHIN,
+        "--unit-dir",
+    ]);
+    alone
+        .arg(machine.dir.join("units"))
+        .arg("--from")
+        .arg(&third);
+    let alone = alone.output().unwrap();
+    let alone = machine.succeeded(&alone);
+    assert_eq!(alone["products"][0]["product"], "desk", "{alone}");
+    let again = machine.pids();
+    assert_eq!((again[0], again[2]), (after[0], after[2]));
+    assert_ne!(again[1], after[1], "the desk did not restart");
+
+    // What the upgrade put in place is recorded as install's: the last
+    // instance takes the new brain program with it.
+    let gone = machine.product(&second.ahjo, &["uninstall", "brain", "main"]);
+    let gone = machine.succeeded(&gone);
+    assert_eq!(
+        gone["removed"],
+        machine.dir.join("root/bin/brain").to_str().unwrap(),
+        "{gone}"
+    );
+}
+
+/// A failure while putting the files in, a restart that fails and a
+/// health check that fails each put Swarm, Desk and Brain back, Swarm's
+/// stored relay files too, and the session lives on (ahjo-o0c3).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_at_any_step_puts_swarm_desk_and_brain_back() {
+    let Some(tmux) = Server::start_in("ahjo-upgrade-back") else {
+        return;
+    };
+    tmux.new_session("alpha", 100, 30);
+    let machine = Machine::new(&tmux);
+    let first = machine.builds("first", None, 1);
+    let (desk_at, brain_at) = machine.install_all(&first);
+    send(&machine, "alpha", "echo kept-$((6*7))").await;
+    shows(&machine, "alpha", "kept-42").await;
+    let old = machine.programs();
+    let second = machine.builds("second", None, 2);
+
+    // The second of Swarm's files cannot go in after the Desk's, the
+    // Brain's and ahjo did: nothing restarted, all three files back.
+    let pids = machine.pids();
+    let not_a_file = machine.dir.join("builds/not-a-file");
+    std::fs::create_dir(&not_a_file).unwrap();
+    let out = machine.upgrade(&second.ahjo, &["--app", not_a_file.to_str().unwrap()]);
+    let said = machine.refused(&out, "upgrade_failed");
+    assert!(said.contains("in place failed"), "{said}");
+    assert!(machine.programs() == old);
+    assert!(!machine.dir.join("root/bin/ahjo-swarm").exists());
+    assert_eq!(machine.leftovers(), Vec::<String>::new());
+    assert_eq!(machine.pids(), pids);
+
+    // The Brain's restart fails after the Desk's new server answered.
+    let fails = machine
+        .dir
+        .join("systemd/ahjo-brain-main.service.restart-fails");
+    std::fs::write(&fails, "").unwrap();
+    let out = machine.upgrade(&second.ahjo, &[]);
+    std::fs::remove_file(&fails).unwrap();
+    let said = machine.refused(&out, "upgrade_failed");
+    assert!(said.contains("Ahjo Brain \"main\" 1.1.0 failed"), "{said}");
+    assert!(machine.programs() == old);
+    assert_eq!(machine.leftovers(), Vec::<String>::new());
+    assert_eq!(machine.node_pid(), pids[0], "the node restarted");
+    assert_eq!(health(&brain_at).await["version"], brain_version(1));
+    assert_eq!(health(&desk_at).await["status"], "ok");
+
+    // Swarm's new build upgrades a stored relay file, then fails its health
+    // check after the Desk's and the Brain's new servers answered.
+    let relays = machine.dir.join("xdg/ahjo/relays/relays");
+    let d = relays.display();
+    let broken = machine.dir.join("builds/broken-ahjo");
+    write_script(
+        &broken,
+        format!(
+            "#!/bin/sh
+case \"$1\" in serve)
+  mkdir -p '{d}'
+  printf old > '{d}/x.relay.toml.bak'
+  printf '%s\\n%s\\nbroken\\n' \"$(printf old | sha256sum | cut -d' ' -f1)\" \"$(printf new | sha256sum | cut -d' ' -f1)\" > '{d}/x.relay.toml.bak.ahjo-migration'
+  printf new > '{d}/x.relay.toml'
+  echo 'broken build' >&2; exit 3 ;;
+esac\nexec {AHJO} \"$@\"\n"
+        ),
+    );
+    let third = machine.builds("third", Some(&broken), 2);
+    let out = machine.upgrade(
+        &second.ahjo,
+        // Long enough for the new Desk and Brain, which answer, on a
+        // loaded runner; the broken node is waited out for all of it.
+        &["--from", third.ahjo.to_str().unwrap(), "--timeout", "20"],
+    );
+    let said = machine.refused(&out, "upgrade_failed");
+    assert!(said.contains("no healthy node"), "{said}");
+    assert!(said.contains("with the 1 stored relay files"), "{said}");
+    assert_eq!(
+        std::fs::read_to_string(relays.join("x.relay.toml")).unwrap(),
+        "old"
+    );
+    assert!(machine.programs() == old);
+    assert_eq!(machine.leftovers(), Vec::<String>::new());
+    assert_eq!(health(&brain_at).await["version"], brain_version(1));
+    assert_eq!(health(&desk_at).await["status"], "ok");
+    assert_eq!(health(&machine.listen()).await["status"], "ok");
+    shows(&machine, "alpha", "kept-42").await;
+
+    // The Brain's restart fails, and the Desk's new server will not stop:
+    // the Desk is left on its new build, kept copy and all, and said so;
+    // the others are back.
+    let desk_stop = machine
+        .dir
+        .join("systemd/ahjo-desk-main.service.stop-fails");
+    std::fs::write(&fails, "").unwrap();
+    std::fs::write(&desk_stop, "").unwrap();
+    let out = machine.upgrade(&second.ahjo, &[]);
+    std::fs::remove_file(&fails).unwrap();
+    std::fs::remove_file(&desk_stop).unwrap();
+    let said = machine.refused(&out, "upgrade_rollback_failed");
+    assert!(said.contains("could not be stopped"), "{said}");
+    assert!(said.contains("Ahjo Brain: Put 1.0.0 back"), "{said}");
+    assert_eq!(machine.leftovers(), ["desk.previous"]);
+    assert_eq!(health(&brain_at).await["version"], brain_version(1));
+    assert_eq!(health(&desk_at).await["status"], "ok");
+    shows(&machine, "alpha", "kept-42").await;
+}
+
+/// A rollback that cannot bring a server back says what state each part
+/// is in. Here the Desk's old build meets data the new one wrote in a newer
+/// format: it refuses it, the data is left as it is, and the error says so
+/// and names the build that reads it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_that_fails_says_what_each_is_and_leaves_newer_data_alone() {
+    let Some(tmux) = Server::start_in("ahjo-upgrade-newer") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.builds("first", None, 1);
+    let (desk_at, brain_at) = machine.install_all(&first);
+    let old = machine.programs();
+    let second = machine.builds("second", None, 2);
+
+    // The new Desk writes its records in format 2 (PRAGMA user_version, at
+    // byte 60 of the file) as it stops; the Brain's restart fails.
+    let records = machine
+        .dir
+        .join("home/.local/share/ahjo/desk/main/desk.sqlite");
+    std::fs::write(
+        machine.dir.join("systemd/ahjo-desk-main.service.on-stop"),
+        format!(
+            "printf '\\000\\000\\000\\002' | dd of='{}' bs=1 seek=60 count=4 conv=notrunc 2>/dev/null\n",
+            records.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        machine
+            .dir
+            .join("systemd/ahjo-brain-main.service.restart-fails"),
+        "",
+    )
+    .unwrap();
+    // The old Desk, which never answers, is waited for this long.
+    let out = machine.upgrade(&second.ahjo, &["--timeout", "20"]);
+    let said = machine.refused(&out, "upgrade_rollback_failed");
+    assert!(said.contains("Ahjo Brain \"main\" 1.1.0 failed"), "{said}");
+    assert!(said.contains("(newer_data)"), "{said}");
+    assert!(said.contains("the data is left as it is"), "{said}");
+    assert!(said.contains("Ahjo Brain: Put 1.0.0 back"), "{said}");
+    assert!(said.contains("\"main\" serves again"), "{said}");
+
+    // The old programs are back; the Desk's server refused its data and
+    // said so, and the data is as the new build left it.
+    assert!(machine.programs() == old);
+    let log =
+        std::fs::read_to_string(machine.dir.join("systemd/ahjo-desk-main.service.log")).unwrap();
+    assert!(log.contains("(newer_data)"), "{log}");
+    let bytes = std::fs::read(&records).unwrap();
+    assert_eq!(bytes[60..64], [0, 0, 0, 2]);
+    let desk = ahjo_node_kit::NodeClient::new(Some(&format!("http://{desk_at}/"))).unwrap();
+    let asked = desk.request(axum::http::Method::GET, "/api/health", None, None);
+    assert!(asked.await.is_err(), "the old desk serves the newer data");
+    assert_eq!(health(&brain_at).await["version"], brain_version(1));
+    assert_eq!(health(&machine.listen()).await["status"], "ok");
+}
+
+/// A machine two releases behind catches up in one run, its Desk with it;
+/// a release that carries no desk while one is installed changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_two_releases_behind_catches_up_in_one_run() {
+    let Some(tmux) = Server::start_in("ahjo-release-all") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let signer = key();
+    let client = machine.carrying("client", &signer.pk);
+    machine.succeeded(&machine.install(&client));
+    let root = machine.dir.join("root");
+    let at = another_address();
+    let desk = desk_program();
+    let args = [
+        "install",
+        "desk",
+        "main",
+        "--root",
+        root.to_str().unwrap(),
+        "--timeout",
+        HEALTHY_WITHIN,
+        "--listen",
+        &at,
+        "--from",
+        desk.to_str().unwrap(),
+    ];
+    machine.succeeded(&machine.product(&client, &args));
+    let desk_pid = machine.pid_of("ahjo-desk-main.service");
+
+    // Without a desk in it, the release is refused before anything changes.
+    let bare = later(1);
+    machine.publish(&bare, &signer, &machine.never_run(), b"app");
+    let before = machine.state();
+    let said = machine.refused(&machine.upgrade_to(&bare), "no_binary");
+    assert!(said.contains("Ahjo Desk is installed here"), "{said}");
+    assert_eq!(machine.state(), before);
+
+    let shipped = machine.carrying("shipped", &signer.pk);
+    let newest = later(2);
+    machine.publish_with(&newest, &signer, &shipped, b"the app", &[("desk", &desk)]);
+    machine.make_latest(&newest);
+    let upgraded = machine.succeeded(&machine.upgrade_to("latest"));
+    assert_eq!(upgraded["release"], newest.as_str());
+    assert!(std::fs::read(machine.installed()).unwrap() == std::fs::read(&shipped).unwrap());
+    assert_ne!(machine.pid_of("ahjo-desk-main.service"), desk_pid);
+    assert_eq!(health(&at).await["product"], "desk");
 }

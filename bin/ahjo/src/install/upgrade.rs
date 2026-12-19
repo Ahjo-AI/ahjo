@@ -1,0 +1,950 @@
+//! `ahjo upgrade`: the one local upgrade transaction. It puts new builds in
+//! place for what `ahjo install` set up on this machine, Swarm's node and
+//! each product with every instance of it (or one of them alone), restarts
+//! what runs, and waits until each answers as its new build. When any step
+//! fails, every part goes back to the build it ran before. Whatever chooses
+//! the source or the moment of an upgrade runs this; there is no other.
+//!
+//! The order: every file to be replaced is first kept beside itself as
+//! `<file>.previous`; then each new file goes in; then the product servers
+//! restart, one at a time, and Swarm's node last. A failure at any of these
+//! steps rolls back all of them: the servers restarted so far stop, every
+//! file goes back (a file the upgrade added goes), Swarm's stored relay
+//! files go back as the build before wrote them, and what was running
+//! starts again and must answer as its old build. Only once all of it
+//! serves again are the kept copies removed; what did not come back keeps
+//! its copy, and the error says what state each part is in.
+//!
+//! Stored data is the stores' own: each carries its format number and its
+//! owner refuses a higher one (Ahjo Desk answers `newer_data`). A release
+//! raises a store's format only when the release before it reads that
+//! format, so going back one release finds data it opens, and no copy of the
+//! data is taken. An old server that refuses its data after all is not
+//! counted as back: its data is left as it is, and the error names the
+//! build that reads it.
+//!
+//! A server is restarted with `KillMode=process`, so only its own process
+//! stops: tmux, and every session in it, lives on.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::SystemTime;
+
+use ahjo_core::Error;
+use ahjo_node_kit::product::{Instance, PRODUCTS, Place, Product};
+use serde_json::{Value, json};
+
+use super::product::{files, folder, is_ours, record, recorded, service};
+use super::{
+    Answered, Flags, Identity, Unit, answers, app_path, apps, io, linux_only, place, previous,
+    release, served, source, state, systemctl, unit_dir, version_of, version_of_program,
+};
+
+/// What one `ahjo upgrade` covers.
+#[derive(Clone, Copy)]
+pub(super) enum Scope {
+    /// Everything installed here.
+    All,
+    /// Swarm's node alone.
+    Swarm,
+    /// One product alone, with every instance of it.
+    Product(Product),
+}
+
+impl Scope {
+    /// What `ahjo upgrade <word>` names.
+    pub(super) fn named(word: &str) -> Option<Scope> {
+        match word {
+            "swarm" => Some(Scope::Swarm),
+            _ => (PRODUCTS.iter())
+                .find(|product| product.name == word)
+                .map(|product| Scope::Product(*product)),
+        }
+    }
+}
+
+/// One file the upgrade replaces, and how far it got.
+struct Swap {
+    from: PathBuf,
+    to: PathBuf,
+    /// Its old bytes are kept at `previous(to)`.
+    kept: bool,
+    /// The new bytes are in place.
+    placed: bool,
+    /// Whether it went back on a rollback, and why not.
+    back: Result<(), String>,
+}
+
+impl Swap {
+    fn new(from: PathBuf, to: PathBuf) -> Swap {
+        Swap {
+            from,
+            to,
+            kept: false,
+            placed: false,
+            back: Ok(()),
+        }
+    }
+
+    /// Takes the new file out again: the kept bytes go back, or a file the
+    /// upgrade added goes.
+    fn put_back(&mut self) {
+        if !self.placed {
+            return;
+        }
+        self.back = match self.kept {
+            true => place(&previous(&self.to), &self.to).map_err(|e| e.message),
+            false => match std::fs::remove_file(&self.to) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    Err(io("removing", &self.to, e).message)
+                }
+                _ => Ok(()),
+            },
+        };
+        if self.back.is_ok() {
+            self.placed = false;
+        }
+    }
+
+    /// Removes the kept copy, once nothing can need it.
+    fn forget(&mut self) -> Result<(), Error> {
+        if self.kept {
+            let kept = previous(&self.to);
+            std::fs::remove_file(&kept).map_err(|e| io("removing", &kept, e))?;
+            self.kept = false;
+        }
+        Ok(())
+    }
+}
+
+/// How a server stood after a rollback.
+enum Back {
+    /// It was not restarted, so it runs on as it was.
+    Untouched,
+    Serving(Answered),
+    /// Its old build refuses the data the new one left (`newer_data`).
+    NewerData,
+    /// It serves as the new build again: its program stays that build.
+    StillNew,
+    Failed(String),
+}
+
+/// A server the upgrade restarts and waits for.
+struct Server {
+    /// `Swarm's node`, or `Ahjo Desk "main"`.
+    label: String,
+    service: String,
+    listen: String,
+    /// The product and instance it answers as; none for Swarm's node.
+    named: Option<(&'static str, String)>,
+    restarted: bool,
+    back: Back,
+}
+
+impl Server {
+    fn named(&self) -> Option<(&str, &str)> {
+        self.named.as_ref().map(|(p, i)| (*p, i.as_str()))
+    }
+}
+
+/// One product's part, or Swarm's: its files and the servers of it that
+/// run here.
+struct Part {
+    /// `Swarm`, or the product's title.
+    title: String,
+    /// `ahjo upgrade <name>` upgrades it alone.
+    name: &'static str,
+    /// The program, `ahjo` for Swarm.
+    program: PathBuf,
+    version: String,
+    old: Option<String>,
+    swaps: Vec<Swap>,
+    servers: Vec<Server>,
+    /// The product's folder, whose `installed.json` names the program.
+    record: Option<PathBuf>,
+    /// The stored relay files Swarm's node had upgraded, put back with it.
+    relays: Result<usize, String>,
+    /// Any of its files was replaced before the upgrade failed.
+    touched: bool,
+}
+
+impl Part {
+    fn is_back(&self) -> bool {
+        self.swaps.iter().all(|swap| swap.back.is_ok())
+            && (self.servers.iter())
+                .all(|server| matches!(server.back, Back::Untouched | Back::Serving(_)))
+    }
+
+    /// Its program, the first file it swaps, is the build before again.
+    fn program_back(&self) -> bool {
+        self.swaps.first().is_some_and(|swap| swap.back.is_ok())
+    }
+
+    fn is_swarm(&self) -> bool {
+        self.record.is_none()
+    }
+}
+
+/// A product installed here: its program and instances.
+struct Installed {
+    product: Product,
+    folder: PathBuf,
+    program: PathBuf,
+    instances: Vec<Instance>,
+}
+
+pub(super) async fn upgrade(flags: &Flags, scope: Scope) -> Result<Value, Error> {
+    linux_only()?;
+    let units = unit_dir(flags.unit_dir.as_deref())?;
+    let unit_file = units.join(format!("{}.service", flags.unit));
+    let service = format!("{}.service", flags.unit);
+    let not_installed = |e: std::io::Error| {
+        Error::new(
+            "not_installed",
+            format!(
+                "reading {}: {e}; ahjo install puts the node in place first",
+                unit_file.display()
+            ),
+        )
+    };
+    let node = match (scope, std::fs::read_to_string(&unit_file)) {
+        (Scope::Product(_), _) => None,
+        (_, Ok(text)) => Some(Unit::parse(&text, &unit_file)?),
+        (Scope::Swarm, Err(e)) => return Err(not_installed(e)),
+        (Scope::All, Err(e)) => {
+            if !(PRODUCTS.iter()).any(|product| installed(*product).is_ok_and(|i| i.is_some())) {
+                return Err(not_installed(e));
+            }
+            if flags.app.is_some() || flags.windows_apps.is_some() {
+                return Err(Error::new(
+                    "not_installed",
+                    format!(
+                        "--app and --windows-apps go beside Swarm's node, and {} is not there",
+                        unit_file.display()
+                    ),
+                ));
+            }
+            None
+        }
+    };
+    let mut products = Vec::new();
+    for product in PRODUCTS {
+        let wanted = match scope {
+            Scope::All => true,
+            Scope::Swarm => false,
+            Scope::Product(only) => only.name == product.name,
+        };
+        if !wanted {
+            continue;
+        }
+        match installed(*product)? {
+            Some(found) => products.push(found),
+            None if matches!(scope, Scope::Product(_)) => {
+                return Err(Error::new(
+                    "not_installed",
+                    format!(
+                        "no {} is installed here; ahjo install {} puts one in place",
+                        product.title, product.name
+                    ),
+                ));
+            }
+            None => {}
+        }
+    }
+
+    // A release is fetched and checked whole before anything is touched,
+    // and its files stay until the upgrade is over.
+    let release = match &flags.release {
+        None => None,
+        Some(wanted) => {
+            let beside = match (&node, products.first()) {
+                (Some(node), _) => node.binary.clone(),
+                (None, Some(first)) => first.program.clone(),
+                (None, None) => unreachable!("an upgrade has something installed"),
+            };
+            let beside = beside.parent().unwrap_or(Path::new(".")).to_owned();
+            let mut installed = Vec::new();
+            if let Some(node) = &node {
+                installed.push(version_of(&node.binary).ok());
+            }
+            for found in &products {
+                installed.push(version_of_program(&found.program, found.product.name).ok());
+            }
+            match release::fetch(wanted, &installed, &beside)? {
+                release::Fetched::Ready(release) => Some(release),
+                release::Fetched::Current { release } => {
+                    let what = match &node {
+                        Some(_) => service.clone(),
+                        None => "this machine".into(),
+                    };
+                    return Ok(json!({
+                        "summary": format!(
+                            "{what} runs {release}, the latest release; nothing changed. \
+                             Name the version to put it in again."
+                        ),
+                        "changed": false,
+                        "version": release,
+                        "release": release,
+                        "unit": node.as_ref().map(|_| &service),
+                        "listen": node.as_ref().map(|node| &node.listen),
+                    }));
+                }
+            }
+        }
+    };
+
+    // Swarm's source. Run from the installed build, the upgrade only puts
+    // the Windows apps beside it, and nothing else changes.
+    let mut swarm_source = None;
+    if let Some(node) = &node {
+        let (from, app) = match &release {
+            Some(release) => (release.ahjo.clone(), release.app.clone()),
+            None => (source(flags)?, flags.app.clone()),
+        };
+        let binary = node.binary.clone();
+        let dir = ahjo_node_kit::serve::apps::beside(&binary)
+            .ok_or_else(|| Error::new("io", format!("{} has no root folder", binary.display())))?;
+        if std::fs::canonicalize(&binary).is_ok_and(|installed| installed == from) {
+            let Some(windows) = &flags.windows_apps else {
+                return Err(Error::new(
+                    "upgrade_same_binary",
+                    format!(
+                        "{} is the installed binary; run the new build's ahjo upgrade, or give --from",
+                        from.display()
+                    ),
+                ));
+            };
+            let version = version_of(&from)?;
+            let put = apps::put(windows, &dir, &version)?;
+            apps::prune(&dir, &version)?;
+            served(&node.listen, &version).await?;
+            return Ok(json!({
+                "summary": format!(
+                    "Put the Windows apps of {version} in {}; the node hands them out.",
+                    put.display()
+                ),
+                "version": version,
+                "unit": service,
+                "listen": node.listen,
+                "windows_apps": put,
+            }));
+        }
+        swarm_source = Some((node, from, app, binary, dir));
+    }
+    // Each product's new program is found and checked before Swarm's build
+    // runs: one that is missing refuses the upgrade with nothing changed.
+    let mut parts = Vec::new();
+    for installed in products {
+        parts.push(product_part(
+            flags,
+            scope,
+            release.as_ref(),
+            &units,
+            installed,
+        )?);
+    }
+    let mut swarm = None;
+    let mut windows_apps = None;
+    let mut apps_dir = None;
+    if let Some((node, from, app, binary, dir)) = swarm_source {
+        let version = version_of(&from)?;
+        // The build it replaces, which a failed upgrade puts back. It need
+        // not run: then a put-back node is healthy at any version.
+        let old = version_of(&binary).ok();
+        let mut swaps = vec![Swap::new(from, binary.clone())];
+        if let Some(app) = app {
+            swaps.push(Swap::new(app, app_path(&binary)));
+        }
+        swarm = Some(Part {
+            title: "Swarm".into(),
+            name: "swarm",
+            program: binary,
+            version,
+            old,
+            swaps,
+            servers: vec![Server {
+                label: "Swarm's node".into(),
+                service: service.clone(),
+                listen: node.listen.clone(),
+                named: None,
+                restarted: false,
+                back: Back::Untouched,
+            }],
+            record: None,
+            relays: Ok(0),
+            touched: false,
+        });
+        if flags.windows_apps.is_some() {
+            apps_dir = Some(dir);
+        }
+    }
+    // Swarm's node restarts last: the servers before it are what can fail
+    // most cheaply.
+    parts.extend(swarm);
+
+    if let (Some(windows), Some(dir)) = (&flags.windows_apps, &apps_dir) {
+        let version = &parts.last().expect("Swarm's part").version;
+        windows_apps = Some(apps::put(windows, dir, version)?);
+    }
+
+    // Keep: each file to be replaced, beside itself. A failure here has
+    // changed nothing yet.
+    let kept = keep(&mut parts);
+    if let Err(error) = kept {
+        for part in &mut parts {
+            for swap in &mut part.swaps {
+                let _ = swap.forget();
+            }
+        }
+        if let (Some(dir), Some(_)) = (&apps_dir, &windows_apps) {
+            apps::remove(dir, &parts.last().expect("Swarm's part").version);
+        }
+        return Err(Error::new(
+            error.code,
+            format!("{}; nothing was changed", error.message),
+        ));
+    }
+
+    let failed = run(&mut parts, flags).await;
+    let Some(failure) = failed else {
+        return finish(parts, release.as_ref(), windows_apps, apps_dir).await;
+    };
+    if let (Some(dir), Some(_)) = (&apps_dir, &windows_apps) {
+        apps::remove(dir, &parts.last().expect("Swarm's part").version);
+    }
+    Err(roll_back(parts, failure, flags).await)
+}
+
+/// The product's program and instances, when `ahjo install` put it here.
+fn installed(product: Product) -> Result<Option<Installed>, Error> {
+    let folder = folder(product)?;
+    let instances = files(&folder)?;
+    let Some((program, _)) = recorded(&folder) else {
+        return Ok(None);
+    };
+    if instances.is_empty() {
+        return Ok(None);
+    }
+    let mut loaded = Vec::new();
+    for file in instances {
+        loaded.push(Instance::load(product, &file).map_err(|e| {
+            Error::new(
+                e.code,
+                format!(
+                    "{}; nothing was changed. Mend that file, or ahjo uninstall {} {}",
+                    e.message,
+                    product.name,
+                    file.file_stem().unwrap_or_default().to_string_lossy()
+                ),
+            )
+        })?);
+    }
+    Ok(Some(Installed {
+        product,
+        folder,
+        program,
+        instances: loaded,
+    }))
+}
+
+/// A product's part: its new program from the release, from `--from`, or
+/// beside the new `ahjo`, and its instances that run here.
+fn product_part(
+    flags: &Flags,
+    scope: Scope,
+    release: Option<&release::Release>,
+    units: &Path,
+    installed: Installed,
+) -> Result<Part, Error> {
+    let Installed {
+        product,
+        folder,
+        program,
+        instances,
+    } = installed;
+    let lacking = |where_: String| {
+        Error::new(
+            "no_binary",
+            format!(
+                "{where_} has no {} program, and {} is installed here; nothing was changed. \
+                 Upgrade the others alone: ahjo upgrade swarm, or ahjo upgrade {}",
+                product.name,
+                product.title,
+                PRODUCTS
+                    .iter()
+                    .filter(|other| other.name != product.name)
+                    .map(|other| other.name)
+                    .collect::<Vec<_>>()
+                    .join(" or ")
+            ),
+        )
+    };
+    let from = match release {
+        Some(release) => (release.programs.iter())
+            .find(|(name, _)| name == product.name)
+            .map(|(_, path)| path.clone())
+            .ok_or_else(|| lacking(format!("release {}", release.version)))?,
+        None => {
+            let given = match (scope, &flags.from) {
+                (Scope::Product(_), Some(from)) => from.clone(),
+                (_, from) => from
+                    .clone()
+                    .map_or_else(
+                        || {
+                            std::env::current_exe().map_err(|e| {
+                                Error::new("io", format!("finding the running ahjo: {e}"))
+                            })
+                        },
+                        Ok,
+                    )?
+                    .with_file_name(product.name),
+            };
+            std::fs::canonicalize(&given).map_err(|e| match scope {
+                Scope::Product(_) => Error::new(
+                    "no_binary",
+                    format!(
+                        "{}: {e}; give the {} program with --from",
+                        given.display(),
+                        product.name
+                    ),
+                ),
+                _ => lacking(format!(
+                    "{}",
+                    given.parent().unwrap_or(Path::new(".")).display()
+                )),
+            })?
+        }
+    };
+    if std::fs::canonicalize(&program).is_ok_and(|installed| installed == from) {
+        return Err(Error::new(
+            "upgrade_same_binary",
+            format!(
+                "{} is the installed {}; give the new build with --from",
+                from.display(),
+                product.name
+            ),
+        ));
+    }
+    if std::fs::symlink_metadata(&program).is_ok() && !is_ours(&folder, &program) {
+        return Err(Error::new(
+            "not_ours",
+            format!(
+                "{} changed since ahjo install put it there, so it is not replaced; nothing was \
+                 changed. Move it away and ahjo install {} again",
+                program.display(),
+                product.name
+            ),
+        ));
+    }
+    let version = version_of_program(&from, product.name)?;
+    let old = version_of_program(&program, product.name).ok();
+    let mut servers = Vec::new();
+    for instance in instances {
+        let Place::Here(here) = &instance.place else {
+            continue;
+        };
+        let unit = service(product, &instance.name);
+        // One that does not run is replaced, and starts as the new build
+        // when it is started.
+        if !units.join(&unit).exists() || state(&unit) != "active" {
+            continue;
+        }
+        servers.push(Server {
+            label: format!("{} \"{}\"", product.title, instance.name),
+            service: unit,
+            listen: here.listen.to_string(),
+            named: Some((product.name, instance.name.clone())),
+            restarted: false,
+            back: Back::Untouched,
+        });
+    }
+    Ok(Part {
+        title: product.title.into(),
+        name: product.name,
+        program: program.clone(),
+        version,
+        old,
+        swaps: vec![Swap::new(from, program)],
+        servers,
+        record: Some(folder),
+        relays: Ok(0),
+        touched: false,
+    })
+}
+
+/// Keeps a copy of every file the upgrade replaces, beside it.
+fn keep(parts: &mut [Part]) -> Result<(), Error> {
+    for part in parts {
+        for swap in &mut part.swaps {
+            if swap.to.exists() {
+                place(&swap.to, &previous(&swap.to))?;
+                swap.kept = true;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Puts every new file in, then restarts each server and waits for it to
+/// answer as its new build. Answers what failed first, if anything did.
+async fn run(parts: &mut [Part], flags: &Flags) -> Option<String> {
+    for part in parts.iter_mut() {
+        for swap in &mut part.swaps {
+            if let Err(error) = place(&swap.from, &swap.to) {
+                return Some(format!(
+                    "putting {} in place failed: {}",
+                    swap.to.display(),
+                    error.message
+                ));
+            }
+            swap.placed = true;
+            part.touched = true;
+        }
+    }
+    for part in parts.iter_mut() {
+        let is_swarm = part.is_swarm();
+        for server in &mut part.servers {
+            server.restarted = true;
+            let failed = match systemctl(&["restart", &server.service]) {
+                Ok(_) => answers(
+                    &server.listen,
+                    server.named(),
+                    Some(&part.version),
+                    false,
+                    &server.service,
+                    flags.timeout,
+                )
+                .await
+                .err(),
+                Err(error) => Some(error.message),
+            };
+            if let Some(why) = failed {
+                let who = match is_swarm {
+                    true => "the new build".to_owned(),
+                    false => server.label.clone(),
+                };
+                return Some(format!(
+                    "{who} {} failed: {why}. See journalctl --user -u {}",
+                    part.version, server.service
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// After every part serves as its new build: records what is in place and
+/// drops the kept copies.
+async fn finish(
+    mut parts: Vec<Part>,
+    release: Option<&release::Release>,
+    windows_apps: Option<PathBuf>,
+    apps_dir: Option<PathBuf>,
+) -> Result<Value, Error> {
+    let mut lines = Vec::new();
+    if let Some(release) = release {
+        lines.push(format!(
+            "Release {} matched its signature and checksums.",
+            release.version
+        ));
+    }
+    let mut products = Vec::new();
+    // The new builds are healthy, so nothing can need the old ones again.
+    // What is in place is recorded as install's own first: a record left
+    // behind would have the next install refuse the program as not its own.
+    let mut unrecorded = Vec::new();
+    for part in &parts {
+        if let Some(folder) = &part.record
+            && let Err(error) = record(folder, &part.program)
+        {
+            unrecorded.push(format!("{}: {}", part.title, error.message));
+        }
+    }
+    let mut left = Vec::new();
+    for part in &mut parts {
+        for swap in &mut part.swaps {
+            if let Err(error) = swap.forget() {
+                left.push(error.message);
+            }
+        }
+        let from = part.old.as_deref().unwrap_or("an unknown build");
+        let serving: Vec<String> = (part.servers.iter())
+            .map(|server| match &server.named {
+                Some((_, instance)) => format!("\"{instance}\" serves on {}", server.listen),
+                None => format!("it serves on {}", server.listen),
+            })
+            .collect();
+        lines.push(match (part.is_swarm(), serving.is_empty()) {
+            (true, _) => format!(
+                "Upgraded {} from {from} to {}; {}.",
+                part.servers[0].service,
+                part.version,
+                serving.join("; ")
+            ),
+            (false, true) => format!(
+                "Upgraded {} from {from} to {} at {}; none of it runs here.",
+                part.title,
+                part.version,
+                part.program.display()
+            ),
+            (false, false) => format!(
+                "Upgraded {} from {from} to {}: {}.",
+                part.title,
+                part.version,
+                serving.join("; ")
+            ),
+        });
+        if !part.is_swarm() {
+            products.push(json!({
+                "product": part.name,
+                "version": part.version,
+                "previous": part.old,
+                "binary": part.program,
+                "units": part.servers.iter().map(|s| &s.service).collect::<Vec<_>>(),
+            }));
+        }
+    }
+    let swarm = parts.iter().find(|part| part.is_swarm());
+    let mut summary = lines.join("\n");
+    if !left.is_empty() {
+        summary.push_str(&format!(
+            "\nThe replaced builds' copies were not all removed: {}",
+            left.join("; ")
+        ));
+    }
+    if !unrecorded.is_empty() {
+        return Err(Error::new(
+            "upgrade_unrecorded",
+            format!(
+                "{summary}\nEverything serves as its new build, but what was put in place was \
+                 not recorded as ahjo install's ({}), so ahjo install and uninstall will take \
+                 those programs for the user's own until it is.",
+                unrecorded.join("; ")
+            ),
+        ));
+    }
+    if let (Some(put), Some(dir), Some(swarm)) = (&windows_apps, &apps_dir, swarm) {
+        apps::prune(dir, &swarm.version)?;
+        served(&swarm.servers[0].listen, &swarm.version)
+            .await
+            .map_err(|e| Error::new(e.code, format!("{summary} But {}", e.message)))?;
+        summary.push_str(&format!(
+            "\nIt hands out the Windows apps of {} from {}.",
+            swarm.version,
+            put.display()
+        ));
+    }
+    let main = swarm.or(parts.first()).expect("an upgrade has a part");
+    Ok(json!({
+        "summary": summary,
+        "version": main.version,
+        "previous": main.old,
+        "release": release.map(|release| &release.version),
+        "unit": swarm.map(|swarm| &swarm.servers[0].service),
+        "listen": swarm.map(|swarm| &swarm.servers[0].listen),
+        "binary": swarm.map(|swarm| &swarm.program),
+        "windows_apps": windows_apps,
+        "products": products,
+    }))
+}
+
+/// Puts every part back as it was before `failure`, and says how that went.
+async fn roll_back(mut parts: Vec<Part>, failure: String, flags: &Flags) -> Error {
+    // The new servers stop first, newest first, so none writes again after
+    // its files or its data are put back.
+    for part in parts.iter_mut().rev() {
+        for server in part.servers.iter_mut().rev() {
+            if server.restarted
+                && let Err(error) = systemctl(&["stop", &server.service])
+            {
+                server.back = Back::Failed(error.message);
+            }
+        }
+    }
+    // A part whose new server would not stop keeps its new files: the
+    // build it runs stays what is in place, and the error says so.
+    for part in &mut parts {
+        let running = (part.servers.iter()).any(|s| matches!(s.back, Back::Failed(_)));
+        for swap in &mut part.swaps {
+            match running {
+                true if swap.placed => {
+                    swap.back = Err("its server could not be stopped, so it was left".into())
+                }
+                true => {}
+                false => swap.put_back(),
+            }
+        }
+    }
+    // Swarm's stored relay files as the build before wrote them: it does
+    // not read a newer schema. Only once its node is stopped and its program
+    // is back; another file that will not go back never keeps it from
+    // starting.
+    for part in &mut parts {
+        let node_stopped =
+            (part.servers.iter()).any(|s| s.restarted && matches!(s.back, Back::Untouched));
+        if part.is_swarm() && node_stopped && part.program_back() {
+            part.relays = Identity::config_dir()
+                .map_err(|e| format!("{e:#}"))
+                .and_then(|dir| ahjo_relays::put_back_upgrades(&dir).map_err(|e| e.message));
+        }
+    }
+    for part in &mut parts {
+        let program_back = part.program_back();
+        let is_swarm = part.is_swarm();
+        for server in &mut part.servers {
+            if !server.restarted || !matches!(server.back, Back::Untouched) {
+                continue;
+            }
+            // Its program stays the new build when another server of it
+            // would not stop, or it would not go back: it runs that.
+            let expected = match program_back {
+                true => part.old.as_deref(),
+                false => Some(part.version.as_str()),
+            };
+            let since = SystemTime::now();
+            let started = systemctl(&["start", &server.service]);
+            server.back = match started {
+                Err(error) => Back::Failed(error.message),
+                Ok(_) => match answers(
+                    &server.listen,
+                    server.named(),
+                    expected,
+                    is_swarm,
+                    &server.service,
+                    flags.timeout,
+                )
+                .await
+                {
+                    Ok(answered) if program_back => Back::Serving(answered),
+                    Ok(_) => Back::StillNew,
+                    Err(_) if refused_newer_data(&server.service, since) => Back::NewerData,
+                    Err(why) => Back::Failed(why),
+                },
+            };
+        }
+        if part.is_back() {
+            for swap in &mut part.swaps {
+                let _ = swap.forget();
+            }
+        }
+    }
+    report(&parts, &failure)
+}
+
+/// Whether `service`'s log since `since` has its server refusing its data
+/// as written in a newer format: `newer_data`, as a server prints an error
+/// (`message (code)`).
+fn refused_newer_data(service: &str, since: SystemTime) -> bool {
+    let seconds = since
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    Command::new("journalctl")
+        .args(["--user", "--unit", service, "--output", "cat", "--no-pager"])
+        .arg(format!("--since=@{seconds}"))
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("(newer_data)"))
+}
+
+/// The error a rollback ends in: `upgrade_failed` when every part serves
+/// again as before, else `upgrade_rollback_failed` with each part's state.
+fn report(parts: &[Part], failure: &str) -> Error {
+    let mut lines = Vec::new();
+    let mut relay_note = String::new();
+    for part in parts {
+        let old = part.old.as_deref().unwrap_or("the previous build");
+        let mut said = Vec::new();
+        for swap in &part.swaps {
+            if let Err(why) = &swap.back {
+                said.push(match swap.kept {
+                    true => format!(
+                        "{} is still the new build {} ({why}); the previous one is at {}",
+                        swap.to.display(),
+                        part.version,
+                        previous(&swap.to).display()
+                    ),
+                    false => format!(
+                        "{}, which the upgrade added, is still there ({why})",
+                        swap.to.display()
+                    ),
+                });
+            }
+        }
+        if said.is_empty() && !part.touched {
+            said.push(format!(
+                "{old} stays at {}, untouched",
+                part.program.display()
+            ));
+        } else if said.is_empty() {
+            let mut put = format!("Put {old} back at {}", part.program.display());
+            if let Ok(n @ 1..) = part.relays {
+                put.push_str(&format!(
+                    ", with the {n} stored relay files the new build had upgraded"
+                ));
+            }
+            said.push(put);
+        }
+        if let Err(e) = &part.relays {
+            relay_note = format!(
+                " The stored relay files it had upgraded were not put back ({e}): the previous \
+                 build may not read them."
+            );
+        }
+        for server in &part.servers {
+            let who = match &server.named {
+                Some((_, instance)) => format!("\"{instance}\""),
+                None => "it".into(),
+            };
+            said.push(match &server.back {
+                Back::Untouched if server.restarted => format!("{who} is stopped"),
+                Back::Untouched => continue,
+                Back::Serving(answered) => format!(
+                    "{who} serves again on {}{}",
+                    server.listen,
+                    if *answered == Answered::VersionAlone {
+                        " (taken on its version alone: that build does not say its process)"
+                    } else {
+                        ""
+                    }
+                ),
+                Back::StillNew => format!(
+                    "{who} serves on {} as the new build {}",
+                    server.listen, part.version
+                ),
+                Back::NewerData => format!(
+                    "{} {old} refuses its data, which {} {} wrote in a newer format \
+                     (newer_data); the data is left as it is, and {} {} reads it. See \
+                     journalctl --user -u {}",
+                    server.label,
+                    part.title,
+                    part.version,
+                    part.title,
+                    part.version,
+                    server.service
+                ),
+                Back::Failed(why) => format!(
+                    "{} does not serve again: {why}. See journalctl --user -u {}",
+                    server.label, server.service
+                ),
+            });
+        }
+        lines.push((
+            part.is_back(),
+            format!("{}: {}.", part.title, said.join("; ")),
+        ));
+    }
+    if lines.iter().all(|(back, _)| *back) {
+        let said: Vec<&str> = lines.iter().map(|(_, line)| line.as_str()).collect();
+        return Error::new(
+            "upgrade_failed",
+            format!("{failure}. {}{relay_note}", said.join(" ")),
+        );
+    }
+    let said: Vec<String> = lines.iter().map(|(_, line)| format!("- {line}")).collect();
+    Error::new(
+        "upgrade_rollback_failed",
+        format!(
+            "{failure}. Putting the previous builds back failed; what each is now:\n{}{relay_note}",
+            said.join("\n")
+        ),
+    )
+}
