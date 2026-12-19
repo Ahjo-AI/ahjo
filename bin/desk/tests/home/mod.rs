@@ -202,7 +202,7 @@ esac"#,
         self.answering(self.command(&["serve"]), list)
     }
 
-    fn answering(&self, mut server: Command, list: &[&str]) -> Serving {
+    pub fn answering(&self, mut server: Command, list: &[&str]) -> Serving {
         let child = server.stderr(Stdio::null()).spawn().unwrap();
         let serving = Serving(child);
         let started = Instant::now();
