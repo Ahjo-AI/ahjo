@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 use regex::Regex;
 
@@ -64,11 +65,17 @@ impl Check<'_> {
     /// deleted ones included.
     pub fn run(&self, scope: Option<&[String]>) -> Checked {
         let scope = scope.map(|paths| Scope::of(self, paths));
+        // Nothing is found of the scope but in these; what else is found in
+        // them is left out below.
+        let pages: Vec<&Arc<Page>> = match &scope {
+            None => self.pages.iter().collect(),
+            Some(scope) => scope.pages(self.pages),
+        };
         let mut found = Found::default();
-        self.files_and_pages(&mut found);
-        self.entries(&mut found);
-        self.links(&mut found);
-        self.relations(&mut found);
+        self.files_and_pages(&pages, scope.is_none(), &mut found);
+        self.entries(scope.as_ref(), &mut found);
+        self.links(&pages, &mut found);
+        self.relations(&pages, &mut found);
         found.all.sort();
         let mut problems: Vec<Finding> = (found.all.into_iter())
             .filter(|(finding, names)| {
@@ -89,24 +96,35 @@ impl Check<'_> {
         }
         Checked {
             problems,
-            warnings: self.warnings(scope.as_ref()),
+            warnings: self.warnings(&pages, scope.as_ref()),
         }
     }
 
-    fn files_and_pages(&self, found: &mut Found) {
+    fn files_and_pages(&self, pages: &[&Arc<Page>], is_all: bool, found: &mut Found) {
         for (path, fault) in self.files.faults() {
             found.at(path, fault);
         }
-        for (slug, places) in self.pages.slugs().filter(|(_, places)| places.len() > 1) {
-            let mut paths: Vec<String> = (places.iter())
-                .map(|at| self.pages.place(*at).path.clone())
+        let shared = match is_all {
+            true => self.pages.shared_slugs(),
+            // Several of the pages may share one.
+            false => (pages.iter().map(|page| page.slug.as_str()))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        };
+        for slug in shared {
+            let mut paths: Vec<String> = (self.pages.of_slug(slug))
+                .map(|page| page.path.clone())
                 .collect();
+            if paths.len() < 2 {
+                continue;
+            }
             paths.sort();
             let text = format!("duplicate slug {slug}: {}", paths.join(", "));
             found.add(paths, Vec::new(), text);
         }
         let facets: HashSet<String> = self.facets().into_iter().collect();
-        for page in self.pages.iter() {
+        for page in pages {
             if let Some(fault) = &page.fault {
                 found.at(&page.path, fault);
                 continue;
@@ -206,21 +224,35 @@ impl Check<'_> {
 
     /// In a collection that asks for it, every folder is entered through the
     /// page of its name.
-    fn entries(&self, found: &mut Found) {
+    fn entries(&self, scope: Option<&Scope>, found: &mut Found) {
         let collections = self.policy.collections.iter().flatten();
         for (name, kind) in
             collections.filter_map(|(name, known)| Some((name, known.entry.as_ref()?)))
         {
-            let mut folders: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-            for page in self.pages.iter().filter(|page| page.collection == *name) {
-                let inside = page.path[name.len() + 1..].split_once('/');
-                if let Some((folder, _)) = inside
-                    && !self.policy.is_inbox(&page.path)
-                {
-                    folders.entry(folder).or_default().push(page.path.clone());
+            let folder = |path: &str| {
+                let inside = path.strip_prefix(name.as_str())?.strip_prefix('/')?;
+                Some(inside.split_once('/')?.0.to_owned())
+            };
+            let folders: BTreeSet<String> = match scope {
+                None => (self.pages.inside(name))
+                    .filter_map(|page| folder(&page.path))
+                    .collect(),
+                // An archived page may be what a folder is entered through.
+                Some(scope) => (scope.paths.iter())
+                    .filter_map(|path| {
+                        let was = path.strip_prefix(self.policy.archive.as_str());
+                        folder(was.and_then(|was| was.strip_prefix('/')).unwrap_or(path))
+                    })
+                    .collect(),
+            };
+            for folder in folders {
+                let paths: Vec<String> = (self.pages.inside(&format!("{name}/{folder}")))
+                    .filter(|page| !self.policy.is_inbox(&page.path))
+                    .map(|page| page.path.clone())
+                    .collect();
+                if paths.is_empty() {
+                    continue;
                 }
-            }
-            for (folder, paths) in folders {
                 let entry = format!("{name}/{folder}/{folder}.md");
                 // Its other pages may hold after the entry itself expired.
                 let archived = || {
@@ -248,11 +280,11 @@ impl Check<'_> {
         }
     }
 
-    fn links(&self, found: &mut Found) {
+    fn links(&self, pages: &[&Arc<Page>], found: &mut Found) {
         // An archived page may link what is gone, and one nobody has placed
         // what does not exist yet.
-        let pages = (self.pages.iter())
-            .filter(|page| !page.is_archived && !self.policy.is_inbox(&page.path));
+        let pages =
+            (pages.iter()).filter(|page| !page.is_archived && !self.policy.is_inbox(&page.path));
         for page in pages {
             for link in &page.links {
                 let Err(slugs) = self.pages.named(link) else {
@@ -267,9 +299,9 @@ impl Check<'_> {
         }
     }
 
-    fn relations(&self, found: &mut Found) {
+    fn relations(&self, pages: &[&Arc<Page>], found: &mut Found) {
         let mut seen = HashSet::new();
-        for edge in self.pages.edges() {
+        for edge in pages.iter().flat_map(|page| self.pages.edges_of(page)) {
             let (holder, name) = (&edge.from, edge.relation.name());
             let field = format!("{}: {name} [[{}]]", holder.path, edge.target);
             let mut wrong = |text: String| {
@@ -278,7 +310,7 @@ impl Check<'_> {
                 found.add(vec![holder.path.clone()], names, format!("{field}{text}"));
             };
             let target = (edge.to.clone()).unwrap_or_else(|| edge.target.to_lowercase());
-            if !seen.insert((&holder.path, edge.relation, target)) {
+            if !seen.insert((holder.path.clone(), edge.relation, target)) {
                 wrong(format!(" is named twice in {name}"));
             }
             let Some(target) = edge.to.as_ref().and_then(|to| self.pages.slug(to)) else {
@@ -291,7 +323,7 @@ impl Check<'_> {
             if target.slug == holder.slug {
                 wrong(" names the page itself".into());
             } else if target.fault.is_none()
-                && let Some(fault) = self.misfit(edge, target)
+                && let Some(fault) = self.misfit(&edge, target)
             {
                 wrong(format!(": {fault}"));
             }
@@ -344,11 +376,10 @@ impl Check<'_> {
         collections.chain(kinds).collect::<Vec<_>>().join(", ")
     }
 
-    fn warnings(&self, scope: Option<&Scope>) -> Vec<Finding> {
+    fn warnings(&self, pages: &[&Arc<Page>], scope: Option<&Scope>) -> Vec<Finding> {
         let is_asked = |path: &str| scope.is_none_or(|scope| scope.paths.contains(path));
         let mut found = Found::default();
-        self.shared_names(&is_asked, &mut found);
-        for path in self.files.strays().iter().filter(|path| is_asked(path)) {
+        for path in self.files.strays().filter(|path| is_asked(path)) {
             let mut parts = path.split('/');
             let (name, folder) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
             let only = (self
@@ -364,8 +395,11 @@ impl Check<'_> {
                 ),
             );
         }
-        let (day, sources) = (today(), self.source_slugs());
-        for page in self.pages.iter() {
+        let day = today();
+        for page in pages {
+            if is_asked(&page.path) {
+                self.shared_names(page, &mut found);
+            }
             if page.is_archived || page.fault.is_some() || !is_asked(&page.path) {
                 continue;
             }
@@ -382,7 +416,7 @@ impl Check<'_> {
                 );
                 found.at(&page.path, text);
             }
-            self.citations(page, scope.is_some(), &sources, &mut found);
+            self.citations(page, scope.is_some(), &mut found);
         }
         found.all.sort();
         found.all.into_iter().map(|(finding, _)| finding).collect()
@@ -390,53 +424,51 @@ impl Check<'_> {
 
     /// Two Entities of one type under one name are to be merged, or joined
     /// with same_as. Different types may share a name.
-    fn shared_names(&self, is_asked: &dyn Fn(&str) -> bool, found: &mut Found) {
-        let mut by_name: BTreeMap<(String, String), Vec<&Page>> = BTreeMap::new();
-        for page in self.pages.entities(self.policy) {
-            for name in page.names() {
-                let named = by_name.entry((page.entity.clone(), name)).or_default();
-                named.push(page);
-            }
+    fn shared_names(&self, page: &Page, found: &mut Found) {
+        let entity = &page.entity;
+        if entity.is_empty() || page.is_archived || self.policy.is_inbox(&page.path) {
+            return;
         }
-        let same: HashSet<(&str, &str)> = (self.pages.edges().iter())
-            .filter(|edge| edge.relation == Relation::SameAs)
-            .filter_map(|edge| Some((edge.from.slug.as_str(), edge.to.as_deref()?)))
-            .flat_map(|(a, b)| [(a, b), (b, a)])
-            .collect();
-        for ((entity, name), pages) in &by_name {
-            for page in pages.iter().filter(|page| is_asked(&page.path)) {
-                let others: Vec<&str> = (pages.iter())
-                    .filter(|other| {
-                        other.path != page.path && !same.contains(&(&page.slug, &other.slug))
-                    })
-                    .map(|other| other.path.as_str())
-                    .collect();
-                if !others.is_empty() {
-                    let others = others.join(", ");
-                    let text = format!("declares a {entity} named \"{name}\", as does {others}");
-                    found.at(&page.path, text);
-                }
+        let mut same = None;
+        for name in page.names() {
+            let mut others = self.pages.entities_named(entity, &name);
+            others.retain(|other| other.path != page.path);
+            if others.is_empty() {
+                continue;
+            }
+            let same = same.get_or_insert_with(|| {
+                let to = self.pages.edges_from(&page.slug).into_iter();
+                let to = to.filter(|edge| edge.relation == Relation::SameAs);
+                let from = self.pages.edges_to(&page.slug).into_iter();
+                let from = from.filter(|edge| edge.relation == Relation::SameAs);
+                (to.filter_map(|edge| edge.to))
+                    .chain(from.map(|edge| edge.from.slug.clone()))
+                    .collect::<HashSet<String>>()
+            });
+            let others: Vec<&str> = (others.iter())
+                .filter(|other| !same.contains(&other.slug))
+                .map(|other| other.path.as_str())
+                .collect();
+            if !others.is_empty() {
+                let others = others.join(", ");
+                let text = format!("declares a {entity} named \"{name}\", as does {others}");
+                found.at(&page.path, text);
             }
         }
     }
 
-    /// The pages that hold what others cite.
-    fn source_slugs(&self) -> HashSet<&str> {
+    /// Whether a page of `slug` holds what others cite.
+    fn is_source(&self, slug: &str) -> bool {
         let kinds = self.policy.kinds.as_ref();
-        (self.pages.iter())
-            .filter(|page| {
-                kinds
-                    .and_then(|kinds| kinds.get(&page.kind))
-                    .is_some_and(|kind| kind.source)
-            })
-            .map(|page| page.slug.as_str())
-            .collect()
+        self.pages.of_slug(slug).any(|page| {
+            (kinds.and_then(|kinds| kinds.get(&page.kind))).is_some_and(|kind| kind.source)
+        })
     }
 
     /// Links to files of this machine that are not there, and, for pages
     /// being changed, new references to files that get deleted. A Record
     /// keeps the paths it was written with.
-    fn citations(&self, page: &Page, is_change: bool, sources: &HashSet<&str>, found: &mut Found) {
+    fn citations(&self, page: &Page, is_change: bool, found: &mut Found) {
         let policy = self.policy;
         let is_kept = (policy.collection(&page.collection)).is_some_and(|known| known.records);
         let volatile = policy.is_volatile.as_ref().filter(|_| is_change);
@@ -453,7 +485,7 @@ impl Check<'_> {
         let text = String::from_utf8_lossy(&bytes);
         let body = split(&text).body;
         if let Some(volatile) = volatile {
-            for reference in self.unquoted(&page.path, body, volatile, sources) {
+            for reference in self.unquoted(&page.path, body, volatile) {
                 found.at(
                     &page.path,
                     format!(
@@ -470,13 +502,7 @@ impl Check<'_> {
 
     /// References `body` adds to files that get deleted, in paragraphs that
     /// neither quote nor link a source.
-    fn unquoted(
-        &self,
-        path: &str,
-        body: &str,
-        volatile: &Regex,
-        sources: &HashSet<&str>,
-    ) -> Vec<String> {
+    fn unquoted(&self, path: &str, body: &str, volatile: &Regex) -> Vec<String> {
         let quoted = Regex::new(r#"(?:^|\n)\s*>|"[^"]{15,400}"|“[^”]{15,400}”"#).unwrap();
         let list = Regex::new(r"^\s*(?:>|[-*]\s|\d+\.\s)").unwrap();
         let gap = Regex::new(r"\n\s*\n").unwrap();
@@ -502,8 +528,7 @@ impl Check<'_> {
                 };
                 let is_backed = quoted.is_match(&without_code(&near))
                     || (links(&near, path).iter()).any(|link| {
-                        (self.pages.linked(link))
-                            .is_some_and(|page| sources.contains(page.slug.as_str()))
+                        (self.pages.named(link)).is_ok_and(|slug| self.is_source(&slug))
                     });
                 if !is_backed {
                     found.push(reference.to_owned());
@@ -590,6 +615,16 @@ impl Scope {
             paths: paths.iter().cloned().collect(),
             names,
         }
+    }
+
+    /// The pages that something of this can be found in.
+    fn pages<'a>(&self, pages: &'a Pages) -> Vec<&'a Arc<Page>> {
+        let at = self.paths.iter().filter_map(|path| pages.at(path));
+        let naming = self.names.iter().flat_map(|name| pages.naming(name));
+        let found: BTreeMap<&str, &Arc<Page>> = (at.chain(naming))
+            .map(|page| (page.path.as_str(), page))
+            .collect();
+        found.into_values().collect()
     }
 
     fn holds(&self, paths: &[String], names: &[String]) -> bool {

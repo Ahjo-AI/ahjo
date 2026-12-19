@@ -3,6 +3,7 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 
 use crate::expiry::{self, Part, is_date};
 use crate::front::{Fields, Value, split};
@@ -11,7 +12,8 @@ use crate::policy::{Policy, top};
 use crate::relation::Relation;
 
 /// A page's facts. Its text stays in its file.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Page {
     pub slug: String,
     /// From the top of the brain, with `/` between the parts.

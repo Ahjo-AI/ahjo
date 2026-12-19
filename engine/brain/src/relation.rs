@@ -2,7 +2,9 @@
 //! matter, a quoted list of wikilinks, and shows on its target by the other
 //! name. A relationship is written once, on the page that holds it.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize)]
 pub enum Relation {
     About,
     PartOf,

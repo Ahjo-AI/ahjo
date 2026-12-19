@@ -6,8 +6,13 @@ CREATE TABLE item (
   kind TEXT NOT NULL,
   place TEXT NOT NULL UNIQUE,
   stamp TEXT NOT NULL,
-  is_archived INTEGER NOT NULL
+  is_archived INTEGER NOT NULL,
+  -- What the page says of itself, as JSON.
+  front TEXT NOT NULL
 );
+-- The policy that every `front` was read with; no row while they differ.
+DROP TABLE IF EXISTS made;
+CREATE TABLE made (policy TEXT NOT NULL);
 DROP TABLE IF EXISTS page_word;
 DROP TABLE IF EXISTS old_page_word;
 DROP TABLE IF EXISTS page;
@@ -20,3 +25,12 @@ CREATE VIRTUAL TABLE old_page USING fts5(title, aliases, summary, body, tokenize
 CREATE VIRTUAL TABLE old_section USING fts5(title, aliases, summary, body, name UNINDEXED, tokenize = 'porter unicode61');
 CREATE VIRTUAL TABLE page_word USING fts5vocab(page, row);
 CREATE VIRTUAL TABLE old_page_word USING fts5vocab(old_page, row);
+-- The words of `page_word` and of `old_page_word` at some moment, where
+-- reading those takes long: one after the other, and for each where it ends
+-- and in how many pages it is, as numbers of four bytes.
+DROP TABLE IF EXISTS word;
+CREATE TABLE word (
+  is_archive INTEGER PRIMARY KEY,
+  text TEXT NOT NULL,
+  ends BLOB NOT NULL
+);

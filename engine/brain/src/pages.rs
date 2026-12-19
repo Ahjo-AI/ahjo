@@ -1,22 +1,29 @@
 //! Every page of a brain as its files stand, and what names what.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File, Metadata};
-use std::io::{self, ErrorKind, Read};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, ErrorKind, Read as _};
+use std::panic::resume_unwind;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ahjo_core::Error;
+use imbl::ordmap::DiffItem;
+use imbl::ordset::DiffItem as SetItem;
+use imbl::{OrdMap, OrdSet};
 
 use crate::links::slug_of_name;
 use crate::page::Page;
-use crate::policy::{Collection, Policy};
+use crate::policy::{Collection, Policy, is_inside};
 use crate::relation::Relation;
+use crate::watch::Watch;
 
 /// A file as it was when it was read.
-#[derive(Clone, Debug, PartialEq)]
-struct Stamp {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stamp {
     size: u64,
     modified: Option<SystemTime>,
     /// The file itself and the last change of anything about it, which a
@@ -25,6 +32,49 @@ struct Stamp {
 }
 
 impl Stamp {
+    /// As the index keeps it.
+    pub fn to_text(self) -> String {
+        let nanos = |at: SystemTime| match at.duration_since(UNIX_EPOCH) {
+            Ok(after) => after.as_nanos().cast_signed(),
+            Err(before) => -before.duration().as_nanos().cast_signed(),
+        };
+        let modified = self.modified.map_or("-".into(), |at| nanos(at).to_string());
+        let (a, b, c) = self.identity;
+        format!("{} {modified} {a} {b} {c}", self.size)
+    }
+
+    pub fn of_text(text: &str) -> Option<Stamp> {
+        let mut parts = text.split(' ');
+        let size = parts.next()?.parse().ok()?;
+        let modified = match parts.next()? {
+            "-" => None,
+            nanos => {
+                let nanos: i128 = nanos.parse().ok()?;
+                let far = |nanos: u128| {
+                    let seconds = u64::try_from(nanos / 1_000_000_000).ok()?;
+                    let rest = u32::try_from(nanos % 1_000_000_000).ok()?;
+                    Some(Duration::new(seconds, rest))
+                };
+                let far = far(nanos.unsigned_abs())?;
+                Some(match nanos < 0 {
+                    true => UNIX_EPOCH.checked_sub(far)?,
+                    false => UNIX_EPOCH.checked_add(far)?,
+                })
+            }
+        };
+        let mut next = || parts.next();
+        let identity = (
+            next()?.parse().ok()?,
+            next()?.parse().ok()?,
+            next()?.parse().ok()?,
+        );
+        Some(Stamp {
+            size,
+            modified,
+            identity,
+        })
+    }
+
     fn of(file: &Metadata) -> Stamp {
         #[cfg(unix)]
         let identity = {
@@ -103,9 +153,9 @@ enum Role {
     Other,
 }
 
-/// What the file at `path` is, in a folder that holds pages: one at the top
-/// in `collection`, if the policy says anything of it.
-fn role(path: &str, collection: Option<&Collection>, policy: &Policy) -> Role {
+/// What the file at `path` is, in a folder that may hold pages.
+fn role(path: &str, policy: &Policy) -> Role {
+    let collection = collection(path, policy);
     let parts: Vec<&str> = path.split('/').collect();
     let name = parts[parts.len() - 1];
     if let Some(only) = collection.and_then(|known| known.only.as_deref()) {
@@ -126,171 +176,396 @@ fn role(path: &str, collection: Option<&Collection>, policy: &Policy) -> Role {
     }
 }
 
+/// What the policy says of the folder at the top that `path` is in.
+fn collection<'a>(path: &str, policy: &'a Policy) -> Option<&'a Collection> {
+    let (top, _) = path.split_once('/')?;
+    policy.collection(top).filter(|_| top != policy.archive)
+}
+
+/// Whether the folder at `path`, in one that may hold pages, may too.
+fn is_entered(path: &str, policy: &Policy) -> bool {
+    let depth = path.matches('/').count();
+    is_shown(path, policy)
+        && (depth > 0 || policy.holds(path))
+        && (depth < 2 || collection(path, policy).is_none_or(|known| known.only.is_none()))
+}
+
+/// A dot hides a name, and the policy ignores some.
+fn is_shown(path: &str, policy: &Policy) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    !name.starts_with('.') && !policy.ignore.iter().any(|known| known == path)
+}
+
+/// Whether all the folders that `path` is in may hold pages.
+fn is_within(path: &str, policy: &Policy) -> bool {
+    (path.match_indices('/')).all(|(at, _)| is_entered(&path[..at], policy))
+}
+
 /// Whether a file at `path` is a page.
 fn is_page(path: &str, policy: &Policy) -> bool {
-    let top = path.split_once('/').map(|(top, _)| top);
-    let is_hidden = path.split('/').any(|name| name.starts_with('.'));
-    let is_ignored = (path.match_indices('/').map(|(at, _)| &path[..at]))
-        .chain([path])
-        .any(|part| policy.ignore.iter().any(|known| known == part));
-    let collection = top.and_then(|top| policy.collection(top).filter(|_| top != policy.archive));
     path.ends_with(".md")
-        && !is_hidden
-        && !is_ignored
-        && top.is_none_or(|top| policy.holds(top))
-        && matches!(role(path, collection, policy), Role::Page)
+        && is_within(path, policy)
+        && is_shown(path, policy)
+        && matches!(role(path, policy), Role::Page)
 }
 
-/// The files as last read.
-#[derive(Default)]
+/// A page as it was read: its file's stamp, when a later write must show in
+/// it.
+#[derive(Clone, Debug)]
+pub struct Read {
+    stamp: Option<Stamp>,
+    pub page: Arc<Page>,
+}
+
+/// Each reading is another: what is not in [`Page`] may have changed.
+impl PartialEq for Read {
+    fn eq(&self, other: &Read) -> bool {
+        self.stamp == other.stamp && Arc::ptr_eq(&self.page, &other.page)
+    }
+}
+
+impl Read {
+    pub fn stamp(&self) -> Option<Stamp> {
+        self.stamp
+    }
+}
+
+/// The files as last read. A copy costs next to nothing, as does finding
+/// where it differs from what it was made of.
+#[derive(Clone, Default)]
 pub struct Files {
-    /// By path: the stamp to trust, if any, and the page.
-    read: BTreeMap<String, (Option<Stamp>, Arc<Page>)>,
+    /// By path.
+    read: OrdMap<String, Read>,
     /// Files that are beside a collection's one page, which no reader finds.
-    strays: BTreeSet<String>,
+    strays: OrdSet<String>,
     /// Folders that could not be listed, and why.
-    faults: BTreeMap<String, String>,
+    faults: OrdMap<String, String>,
 }
 
-impl Files {
-    /// Reads what changed since `self`, and whether anything did. Nothing of
-    /// `self` is taken when `policy` is another than it was read with.
-    pub fn follow(&self, root: &Path, policy: &Policy) -> Result<(Files, bool), Error> {
-        let mut files = Files::default();
-        let top = fs::read_dir(root).map_err(|error| {
-            Error::new(
-                "no_pages_folder",
-                format!(
-                    "the brain's folder {} cannot be read: {error}",
-                    root.display()
-                ),
-            )
-        })?;
-        files.list(root, "", top, policy, None, self);
-        let is_same = files.strays == self.strays
-            && files.faults == self.faults
-            && files.read.len() == self.read.len()
-            && files.read.iter().all(|(path, (_, page))| {
-                (self.read.get(path)).is_some_and(|(_, known)| Arc::ptr_eq(page, known))
-            });
-        Ok((files, !is_same))
+/// What is in some folders.
+#[derive(Default)]
+struct Listed {
+    read: Vec<(String, Read)>,
+    strays: Vec<String>,
+    faults: Vec<(String, String)>,
+}
+
+/// A look at files of the brain at `root`, where `before` is what is known.
+struct Look<'a> {
+    root: &'a Path,
+    policy: &'a Policy,
+    before: &'a Files,
+    /// Told of each folder before it is listed.
+    watch: Option<&'a Mutex<&'a mut Watch>>,
+}
+
+/// With more folders than this to list, several threads do.
+const FEW_FOLDERS: usize = 64;
+
+impl Look<'_> {
+    /// Lists `folders` and all that is in them.
+    fn folders(&self, folders: Vec<String>, listed: &mut Listed) {
+        let mut waiting = folders;
+        while let Some(folder) = waiting.pop() {
+            self.folder(&folder, listed, &mut waiting);
+            if waiting.len() > FEW_FOLDERS {
+                break;
+            }
+        }
+        if waiting.is_empty() {
+            return;
+        }
+        let threads = thread::available_parallelism().map_or(1, |many| many.get().min(8));
+        let mut parts = vec![Vec::new(); threads];
+        for (at, folder) in waiting.into_iter().enumerate() {
+            parts[at % threads].push(folder);
+        }
+        let found: Vec<Listed> = thread::scope(|scope| {
+            let each = |mut waiting: Vec<String>| {
+                move || {
+                    let mut listed = Listed::default();
+                    while let Some(folder) = waiting.pop() {
+                        self.folder(&folder, &mut listed, &mut waiting);
+                    }
+                    listed
+                }
+            };
+            let running: Vec<_> = (parts.into_iter())
+                .map(|part| scope.spawn(each(part)))
+                .collect();
+            (running.into_iter())
+                .map(|one| one.join().unwrap_or_else(|panic| resume_unwind(panic)))
+                .collect()
+        });
+        for found in found {
+            listed.read.extend(found.read);
+            listed.strays.extend(found.strays);
+            listed.faults.extend(found.faults);
+        }
     }
 
-    fn list(
-        &mut self,
-        root: &Path,
-        folder: &str,
-        entries: fs::ReadDir,
-        policy: &Policy,
-        collection: Option<&Collection>,
-        before: &Files,
-    ) {
+    /// Lists one folder; those in it are added to `within`.
+    fn folder(&self, folder: &str, listed: &mut Listed, within: &mut Vec<String>) {
+        if let Some(watch) = self.watch {
+            let mut watch = watch.lock().unwrap_or_else(PoisonError::into_inner);
+            watch.folder(self.root, folder);
+        }
+        let mut fault = |path: &str, why: String| listed.faults.push((path.to_owned(), why));
+        let entries = match fs::read_dir(self.root.join(folder)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return,
+            Err(error) => return fault(folder, error.to_string()),
+        };
+        let mut files = Vec::new();
         for entry in entries {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
-                    self.faults.insert(folder.to_owned(), error.to_string());
+                    fault(folder, error.to_string());
                     continue;
                 }
             };
-            // Links into other folders are for people; a dot hides a name.
+            // Links into other folders are for people.
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
                 if kind.is_dir() || kind.is_file() {
-                    let shown = format!("{folder}/{}", name.to_string_lossy());
-                    let shown = shown.trim_start_matches('/').to_owned();
-                    self.faults.insert(shown, "its name is not UTF-8".into());
+                    fault(
+                        &inside(folder, &name.to_string_lossy()),
+                        "its name is not UTF-8".into(),
+                    );
                 }
                 continue;
             };
-            if name.starts_with('.') {
-                continue;
+            let path = inside(folder, name);
+            match kind.is_dir() {
+                true if is_entered(&path, self.policy) => within.push(path),
+                true => {}
+                false => files.push((path, kind.is_file())),
             }
-            let path = match folder {
-                "" => name.to_owned(),
-                folder => format!("{folder}/{name}"),
-            };
-            let depth = path.matches('/').count();
-            if policy.ignore.contains(&path) {
-                continue;
-            }
-            if kind.is_dir() {
-                if depth == 0 && !policy.holds(name) {
-                    continue;
-                }
-                let known = match depth {
-                    0 => policy.collection(name).filter(|_| name != policy.archive),
-                    _ => collection,
-                };
-                if depth > 1 && known.is_some_and(|known| known.only.is_some()) {
-                    continue;
-                }
-                match fs::read_dir(entry.path()) {
-                    Ok(entries) => self.list(root, &path, entries, policy, known, before),
-                    Err(error) if error.kind() == ErrorKind::NotFound => {}
-                    Err(error) => {
-                        self.faults.insert(path, error.to_string());
-                    }
-                }
-                continue;
-            }
-            if !name.ends_with(".md") {
-                continue;
-            }
-            match role(&path, collection, policy) {
-                Role::Page if kind.is_file() => {}
-                // A link in the place of the one page is no page either.
-                Role::Page if collection.is_none_or(|known| known.only.is_none()) => continue,
-                Role::Page | Role::Stray => {
-                    self.strays.insert(path);
-                    continue;
-                }
-                Role::Other => continue,
-            }
-            self.page(root, path, policy, before);
+        }
+        for (path, is_file) in files {
+            self.file(path, is_file, listed);
         }
     }
 
-    fn page(&mut self, root: &Path, path: String, policy: &Policy, before: &Files) {
-        let file = root.join(&path);
+    /// What is at `path`, in a folder that may hold pages, and no folder.
+    fn file(&self, path: String, is_file: bool, listed: &mut Listed) {
+        if !path.ends_with(".md") || !is_shown(&path, self.policy) {
+            return;
+        }
+        match role(&path, self.policy) {
+            Role::Page if is_file => {}
+            // A link in the place of the one page is no page either.
+            Role::Page
+                if collection(&path, self.policy).is_none_or(|known| known.only.is_none()) => {}
+            Role::Page | Role::Stray => return listed.strays.push(path),
+            Role::Other => return,
+        }
+        if is_file && let Some(read) = self.page(&path) {
+            listed.read.push((path, read));
+        }
+    }
+
+    fn page(&self, path: &str) -> Option<Read> {
+        let file = self.root.join(path);
         let now = SystemTime::now();
         let is_there = || fs::symlink_metadata(&file).ok().filter(Metadata::is_file);
-        let Some(mut stamp) = is_there().map(|found| Stamp::of(&found)) else {
-            return;
-        };
-        let known = before.read.get(&path);
-        if let Some((Some(then), page)) = known
-            && *then == stamp
+        let mut stamp = Stamp::of(&is_there()?);
+        if let Some(known) = self.before.read.get(path)
+            && known.stamp == Some(stamp)
         {
-            self.read.insert(path, (Some(stamp), page.clone()));
-            return;
+            return Some(known.clone());
         }
         let page = match read(&file) {
             Ok((found, bytes)) => {
                 // As it was before it was read: a later write is read again.
                 stamp = Stamp::of(&found);
-                parsed(&path, &bytes, policy)
+                parsed(path, &bytes, self.policy)
             }
-            Err(_) if is_there().is_none() => return,
-            Err(error) => Page::unread(&path, format!("cannot be read: {error}"), policy),
+            Err(_) if is_there().is_none() => return None,
+            Err(error) => Page::unread(path, format!("cannot be read: {error}"), self.policy),
         };
-        let stamp = (page.fault.is_none() && stamp.is_settled(now)).then_some(stamp);
-        self.read.insert(path, (stamp, Arc::new(page)));
+        Some(Read {
+            stamp: (page.fault.is_none() && stamp.is_settled(now)).then_some(stamp),
+            page: Arc::new(page),
+        })
+    }
+}
+
+/// `name` in `folder`, as a path from the top.
+pub fn inside(folder: &str, name: &str) -> String {
+    match folder {
+        "" => name.to_owned(),
+        folder => format!("{folder}/{name}"),
+    }
+}
+
+/// Those of `names` at `path` or in the folder there.
+fn at_or_in<'a, V: Clone>(
+    names: &'a OrdMap<String, V>,
+    path: &'a str,
+) -> impl Iterator<Item = String> + 'a {
+    let within = format!("{path}/");
+    let inside = (names.range(within.clone()..))
+        .map(|(name, _)| name.clone())
+        .take_while(move |name| name.starts_with(&within));
+    (names
+        .contains_key(path)
+        .then(|| path.to_owned())
+        .into_iter())
+    .chain(inside)
+}
+
+impl Files {
+    /// What an index kept: each page with the stamp it was read at.
+    pub fn kept(mut pages: Vec<(Stamp, Arc<Page>)>) -> Files {
+        pages.sort_unstable_by(|(_, a), (_, b)| a.path.cmp(&b.path));
+        let read = (pages.into_iter()).map(|(stamp, page)| {
+            let stamp = Some(stamp);
+            (page.path.clone(), Read { stamp, page })
+        });
+        Files {
+            read: read.collect(),
+            ..Files::default()
+        }
+    }
+
+    /// Looks through the whole folder, reading what changed since `self`.
+    /// `self` was read with the same policy.
+    pub fn look(
+        &self,
+        root: &Path,
+        policy: &Policy,
+        watch: Option<&mut Watch>,
+    ) -> Result<Files, Error> {
+        fs::read_dir(root).map_err(|error| {
+            let root = root.display();
+            let message = format!("the brain's folder {root} cannot be read: {error}");
+            Error::new("no_pages_folder", message)
+        })?;
+        let watch = watch.map(Mutex::new);
+        let mut listed = Listed::default();
+        let look = Look {
+            root,
+            policy,
+            before: self,
+            watch: watch.as_ref(),
+        };
+        look.folders(vec![String::new()], &mut listed);
+        listed.read.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(Files {
+            read: listed.read.into_iter().collect(),
+            strays: listed.strays.into_iter().collect(),
+            faults: listed.faults.into_iter().collect(),
+        })
+    }
+
+    /// Looks again at `paths` alone: files, or folders with all in them.
+    pub fn look_at(
+        &self,
+        root: &Path,
+        paths: &BTreeSet<String>,
+        policy: &Policy,
+        watch: &mut Watch,
+    ) -> Files {
+        let mut files = self.clone();
+        let (mut listed, mut folders) = (Listed::default(), Vec::<String>::new());
+        let watch = Mutex::new(watch);
+        let look = Look {
+            root,
+            policy,
+            before: self,
+            watch: Some(&watch),
+        };
+        for path in paths {
+            // In order, so a folder comes before what is in it.
+            let is_listed = |folder: &String| is_inside(path, folder);
+            if folders.last().is_some_and(is_listed) {
+                continue;
+            }
+            for known in at_or_in(&self.read, path) {
+                files.read.remove(&known);
+            }
+            for known in at_or_in(&self.faults, path) {
+                files.faults.remove(&known);
+            }
+            let within = format!("{path}/");
+            let strays = self.strays.range(path.clone()..);
+            for known in strays.take_while(|name| name.starts_with(path.as_str())) {
+                if known == path || known.starts_with(&within) {
+                    files.strays.remove(known);
+                }
+            }
+            let Ok(found) = fs::symlink_metadata(root.join(path)) else {
+                continue;
+            };
+            if !is_within(path, policy) {
+                continue;
+            }
+            match found.is_dir() {
+                true if is_entered(path, policy) => folders.push(path.clone()),
+                true => {}
+                false => look.file(path.clone(), found.is_file(), &mut listed),
+            }
+        }
+        look.folders(folders, &mut listed);
+        files.read.extend(listed.read);
+        files.strays.extend(listed.strays);
+        files.faults.extend(listed.faults);
+        files
+    }
+
+    /// Where `other` is not as these.
+    pub fn differing(&self, other: &Files) -> BTreeSet<String> {
+        let mut paths: BTreeSet<String> = (self.changes(other))
+            .map(|change| change.path().to_owned())
+            .collect();
+        for item in self.faults.diff(&other.faults) {
+            let (DiffItem::Add(path, _)
+            | DiffItem::Remove(path, _)
+            | DiffItem::Update { new: (path, _), .. }) = item;
+            paths.insert(path.clone());
+        }
+        for item in self.strays.diff(&other.strays) {
+            let (SetItem::Add(path) | SetItem::Remove(path)) = item;
+            paths.insert(path.clone());
+        }
+        paths
+    }
+
+    pub fn is_same(&self, other: &Files) -> bool {
+        self.changes(other).next().is_none()
+            && self.strays.diff(&other.strays).next().is_none()
+            && self.faults.diff(&other.faults).next().is_none()
+    }
+
+    /// The pages that are other in `later`, by path.
+    pub fn changes<'a>(&'a self, later: &'a Files) -> impl Iterator<Item = Change<'a>> {
+        (self.read.diff(&later.read)).map(|item| match item {
+            DiffItem::Add(_, new) => Change {
+                old: None,
+                new: Some(new),
+            },
+            DiffItem::Update { old, new } => Change {
+                old: Some(old.1),
+                new: Some(new.1),
+            },
+            DiffItem::Remove(_, old) => Change {
+                old: Some(old),
+                new: None,
+            },
+        })
     }
 
     /// These, with each file of `paths` as its copy in `copies` is; none when
     /// one has come or gone between the copying and this.
     pub fn copied(&self, copies: &Path, paths: &[String], policy: &Policy) -> Option<Files> {
-        let mut files = Files {
-            read: self.read.clone(),
-            strays: self.strays.clone(),
-            faults: self.faults.clone(),
-        };
+        let mut files = self.clone();
         for path in paths {
-            let Some((_, page)) = files.read.get(path) else {
+            let Some(known) = files.read.get(path) else {
                 let copy = fs::symlink_metadata(copies.join(path));
                 match copy.is_ok_and(|copy| copy.is_file()) && is_page(path, policy) {
                     true => return None,
@@ -299,28 +574,40 @@ impl Files {
             };
             let (_, bytes) = read(&copies.join(path)).ok()?;
             let copied = parsed(path, &bytes, policy);
-            if copied != **page {
-                files.read.insert(path.clone(), (None, Arc::new(copied)));
+            if copied != *known.page {
+                let page = Arc::new(copied);
+                files.read.insert(path.clone(), Read { stamp: None, page });
             }
         }
         Some(files)
     }
 
-    /// Every page that was read, with what tells its file from a later one:
-    /// nothing, when a later write might not show.
-    pub fn read(&self) -> impl Iterator<Item = (&str, Option<String>, &Arc<Page>)> {
-        (self.read.iter()).map(|(path, (stamp, page))| {
-            let stamp = stamp.as_ref().map(|stamp| format!("{stamp:?}"));
-            (path.as_str(), stamp, page)
-        })
+    pub fn read(&self, path: &str) -> Option<&Read> {
+        self.read.get(path)
     }
 
-    pub fn strays(&self) -> &BTreeSet<String> {
-        &self.strays
+    pub fn count(&self) -> usize {
+        self.read.len()
     }
 
-    pub fn faults(&self) -> &BTreeMap<String, String> {
-        &self.faults
+    pub fn strays(&self) -> impl Iterator<Item = &String> {
+        self.strays.iter()
+    }
+
+    pub fn faults(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.faults.iter()
+    }
+}
+
+/// A page that came, went or was read again.
+pub struct Change<'a> {
+    pub old: Option<&'a Read>,
+    pub new: Option<&'a Read>,
+}
+
+impl Change<'_> {
+    pub fn path(&self) -> &str {
+        (self.new.or(self.old)).map_or("", |read| read.page.path.as_str())
     }
 }
 
@@ -328,6 +615,8 @@ impl Files {
 #[derive(Clone, Debug)]
 pub struct Edge {
     pub from: Arc<Page>,
+    /// Its place among those the page holds.
+    pub at: usize,
     pub relation: Relation,
     /// Its target as written.
     pub target: String,
@@ -337,96 +626,204 @@ pub struct Edge {
     pub candidates: Vec<String>,
 }
 
-/// The pages of one moment, by each name they go by.
-#[derive(Default)]
+/// A page under the hash of a name that leads to it, as millions of names
+/// take much room. Whoever finds a page here asks it for the name. One
+/// without a page comes before all of its name.
+#[derive(Clone)]
+struct Named {
+    name: u64,
+    page: Option<Arc<Page>>,
+}
+
+fn hash(name: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    name.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl Named {
+    /// The pages of one name in their order: an archived one comes last.
+    fn key(&self) -> (u64, Option<(bool, &str)>) {
+        let page = self.page.as_ref();
+        let page = page.map(|page| (page.is_archived, page.path.as_str()));
+        (self.name, page)
+    }
+}
+
+impl Ord for Named {
+    fn cmp(&self, other: &Named) -> std::cmp::Ordering {
+        self.key().cmp(&other.key())
+    }
+}
+
+impl PartialOrd for Named {
+    fn partial_cmp(&self, other: &Named) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Named {
+    fn eq(&self, other: &Named) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for Named {}
+
+/// What a name of [`Named`] is to its page.
+#[derive(Clone, Copy)]
+enum By {
+    Slug,
+    /// Of a current page.
+    Alias,
+    /// A link in its text, as written.
+    Link,
+    /// The target of a relationship it holds, as written.
+    Target,
+    /// A name it has as an Entity, after its type.
+    Entity,
+}
+
+/// The pages of one moment, by each name they go by. What a link means is
+/// worked out when it is asked, so a page that changes changes nothing of
+/// the others here.
+#[derive(Clone, Default)]
 pub struct Pages {
-    pages: Vec<Arc<Page>>,
-    /// The places in `pages` of each slug. An archived page comes last.
-    by_slug: HashMap<String, Vec<usize>>,
-    /// The slugs of the current pages each alias is one of, in lowercase.
-    by_alias: HashMap<String, BTreeSet<String>>,
-    edges: Vec<Edge>,
-    /// Per slug, the places of the pages whose text links to it.
-    linked_from: HashMap<String, BTreeSet<usize>>,
+    files: Files,
+    policy: Arc<Policy>,
+    /// For each of [`By`].
+    names: [OrdSet<Named>; 5],
 }
 
 impl Pages {
-    pub fn of(files: &Files, policy: &Policy) -> Pages {
-        let mut all = Pages {
-            pages: files.read.values().map(|(_, page)| page.clone()).collect(),
-            ..Pages::default()
+    pub fn of(files: &Files, policy: &Arc<Policy>) -> Pages {
+        let mut pages = Pages {
+            files: files.clone(),
+            policy: policy.clone(),
+            names: Default::default(),
         };
-        let current_first = (all.pages.iter().enumerate())
-            .filter(|(_, page)| !page.is_archived)
-            .chain((all.pages.iter().enumerate()).filter(|(_, page)| page.is_archived));
-        for (at, page) in current_first {
-            all.by_slug.entry(page.slug.clone()).or_default().push(at);
-            if page.is_archived {
-                continue;
-            }
-            for alias in &page.aliases {
-                let alias = alias.trim().to_lowercase();
-                if !alias.is_empty() {
-                    let slugs = all.by_alias.entry(alias).or_default();
-                    slugs.insert(page.slug.clone());
-                }
-            }
-        }
-        for (at, page) in all.pages.iter().enumerate() {
-            for link in &page.links {
-                if let Ok(slug) = all.named(link) {
-                    all.linked_from.entry(slug).or_default().insert(at);
-                }
-            }
-        }
-        all.edges = (all.pages.iter())
-            .filter(|page| !page.is_archived && !policy.is_inbox(&page.path))
-            .flat_map(|page| {
-                page.relations.iter().map(|(relation, target)| {
-                    let named = all.named(target);
-                    Edge {
-                        from: page.clone(),
-                        relation: *relation,
-                        target: target.clone(),
-                        to: named.as_ref().ok().cloned(),
-                        candidates: named.err().unwrap_or_default(),
-                    }
+        let bys = [By::Slug, By::Alias, By::Link, By::Target, By::Entity];
+        let names = thread::scope(|scope| {
+            let all = &pages;
+            let running = bys.map(|by| {
+                scope.spawn(move || {
+                    let mut named: Vec<Named> = (all.iter())
+                        .flat_map(|page| all.named_by(page, by))
+                        .collect();
+                    named.sort_unstable();
+                    named.into_iter().collect::<OrdSet<Named>>()
                 })
-            })
-            .collect();
-        all
+            });
+            running.map(|one| one.join().unwrap_or_else(|panic| resume_unwind(panic)))
+        });
+        pages.names = names;
+        pages
+    }
+
+    /// The pages of `files`, which were read with the same policy.
+    pub fn follow(&self, files: &Files, policy: &Arc<Policy>) -> Pages {
+        let changes: Vec<Change> = self.files.changes(files).collect();
+        if changes.len() > files.read.len() / 8 {
+            return Pages::of(files, policy);
+        }
+        let mut pages = self.clone();
+        pages.files = files.clone();
+        for Change { old, new } in changes {
+            for by in [By::Slug, By::Alias, By::Link, By::Target, By::Entity] {
+                for named in old.iter().flat_map(|old| self.named_by(&old.page, by)) {
+                    pages.names[by as usize].remove(&named);
+                }
+                for named in new.iter().flat_map(|new| self.named_by(&new.page, by)) {
+                    pages.names[by as usize].insert(named);
+                }
+            }
+        }
+        pages
+    }
+
+    fn named_by(&self, page: &Arc<Page>, by: By) -> impl Iterator<Item = Named> {
+        (self.names_of(page, by).into_iter()).map(|name| Named {
+            name: hash(&name),
+            page: Some(page.clone()),
+        })
+    }
+
+    /// The names of `page`, in lowercase.
+    fn names_of(&self, page: &Page, by: By) -> Vec<String> {
+        let is_placed = !page.is_archived && !self.policy.is_inbox(&page.path);
+        match by {
+            By::Slug => vec![page.slug.to_lowercase()],
+            By::Alias if page.is_archived => Vec::new(),
+            By::Alias => (page.aliases.iter())
+                .map(|alias| alias.trim().to_lowercase())
+                .filter(|alias| !alias.is_empty())
+                .collect(),
+            By::Link => page.links.iter().map(|link| link.to_lowercase()).collect(),
+            By::Target if is_placed => (page.relations.iter())
+                .map(|(_, target)| target.to_lowercase())
+                .collect(),
+            By::Entity if is_placed && !page.entity.is_empty() => (page.names().iter())
+                .map(|name| entity_name(&page.entity, name))
+                .collect(),
+            By::Target | By::Entity => Vec::new(),
+        }
+    }
+
+    /// The pages under `name`, which is in lowercase.
+    fn under(&self, by: By, name: String) -> impl Iterator<Item = &Arc<Page>> {
+        let first = Named {
+            name: hash(&name),
+            page: None,
+        };
+        let same = first.name;
+        (self.names[by as usize].range(first..))
+            .take_while(move |named| named.name == same)
+            .filter_map(|named| named.page.as_ref())
+            .filter(move |page| self.names_of(page, by).contains(&name))
     }
 
     /// Every page, by path.
     pub fn iter(&self) -> impl Iterator<Item = &Arc<Page>> {
-        self.pages.iter()
+        self.files.read.values().map(|read| &read.page)
+    }
+
+    pub fn count(&self) -> usize {
+        self.files.read.len()
     }
 
     pub fn at(&self, path: &str) -> Option<&Arc<Page>> {
-        (self.pages)
-            .binary_search_by(|page| page.path.as_str().cmp(path))
-            .ok()
-            .map(|at| &self.pages[at])
+        self.files.read.get(path).map(|read| &read.page)
+    }
+
+    /// The pages in `folder`, however deep.
+    pub fn inside(&self, folder: &str) -> impl Iterator<Item = &Arc<Page>> {
+        let within = format!("{folder}/");
+        (self.files.read.range(within.clone()..))
+            .take_while(move |(path, _)| path.starts_with(&within))
+            .map(|(_, read)| &read.page)
     }
 
     /// The slug a link means: a page's, else that of the one current page it
     /// is an alias of. Else the slugs it may mean.
     pub fn named(&self, target: &str) -> Result<String, Vec<String>> {
-        if self.by_slug.contains_key(target) {
+        if self.of_slug(target).next().is_some() {
             return Ok(target.to_owned());
         }
-        let slugs = self.by_alias.get(&target.to_lowercase());
-        let mut slugs: Vec<String> = slugs.into_iter().flatten().cloned().collect();
+        let slugs: BTreeSet<&str> = (self.under(By::Alias, target.to_lowercase()))
+            .map(|page| page.slug.as_str())
+            .collect();
+        let mut slugs: Vec<String> = slugs.into_iter().map(str::to_owned).collect();
         match slugs.len() {
             1 => Ok(slugs.remove(0)),
             _ => Err(slugs),
         }
     }
 
-    /// The pages of one slug: more than one is a mistake.
+    /// The pages of one slug: more than one is a mistake. An archived page
+    /// comes last.
     pub fn of_slug(&self, slug: &str) -> impl Iterator<Item = &Arc<Page>> {
-        let places = self.by_slug.get(slug).map_or(&[][..], Vec::as_slice);
-        places.iter().map(|at| &self.pages[*at])
+        let slug = slug.to_owned();
+        (self.under(By::Slug, slug.to_lowercase())).filter(move |page| page.slug == slug)
     }
 
     pub fn slug(&self, slug: &str) -> Option<&Arc<Page>> {
@@ -438,12 +835,21 @@ impl Pages {
         self.slug(&self.named(target).ok()?)
     }
 
-    pub fn slugs(&self) -> impl Iterator<Item = (&str, &[usize])> {
-        (self.by_slug.iter()).map(|(slug, places)| (slug.as_str(), places.as_slice()))
-    }
-
-    pub fn place(&self, at: usize) -> &Arc<Page> {
-        &self.pages[at]
+    /// The slugs that more than one page has.
+    pub fn shared_slugs(&self) -> BTreeSet<&str> {
+        let mut shared = BTreeSet::new();
+        // Those of one hash are beside each other.
+        let mut same: (u64, HashSet<&str>) = Default::default();
+        for named in &self.names[By::Slug as usize] {
+            let Some(page) = &named.page else { continue };
+            if same.0 != named.name {
+                same = (named.name, HashSet::new());
+            }
+            if !same.1.insert(&page.slug) {
+                shared.insert(page.slug.as_str());
+            }
+        }
+        shared
     }
 
     /// The pages a person means by `name`: a path, else a slug, else a title
@@ -458,7 +864,7 @@ impl Pages {
             return by_slug;
         }
         let name = slug.to_lowercase();
-        (self.pages.iter())
+        (self.iter())
             .filter(|page| {
                 page.title.to_lowercase() == name
                     || (page.aliases.iter()).any(|alias| alias.trim().to_lowercase() == name)
@@ -466,28 +872,110 @@ impl Pages {
             .collect()
     }
 
-    /// The pages whose text links to `slug`.
-    pub fn linking_to(&self, slug: &str) -> impl Iterator<Item = &Arc<Page>> {
-        let places = self.linked_from.get(slug).into_iter().flatten();
-        places.map(|at| &self.pages[*at])
+    /// Every way to write a link to `slug`, in lowercase.
+    fn ways_to(&self, slug: &str) -> BTreeSet<String> {
+        let aliases = (self.of_slug(slug)).flat_map(|page| self.names_of(page, By::Alias));
+        aliases.chain([slug.to_lowercase()]).collect()
     }
 
-    /// Every relationship, by the path of the page that holds it.
-    pub fn edges(&self) -> &[Edge] {
-        &self.edges
+    /// The pages whose text links to `slug`, by path.
+    pub fn linking_to(&self, slug: &str) -> Vec<&Arc<Page>> {
+        let mut found = BTreeMap::new();
+        for way in self.ways_to(slug) {
+            for page in self.under(By::Link, way.clone()) {
+                let mut links = (page.links.iter()).filter(|link| link.to_lowercase() == way);
+                if links.any(|link| self.named(link).is_ok_and(|to| to == slug)) {
+                    found.insert(&page.path, page);
+                }
+            }
+        }
+        found.into_values().collect()
+    }
+
+    /// The pages with a link, or the target of a relationship, that is
+    /// written as `name`, which is in lowercase, or that means a page whose
+    /// slug is so.
+    pub fn naming(&self, name: &str) -> Vec<&Arc<Page>> {
+        let slugs: BTreeSet<&str> = (self.under(By::Slug, name.to_owned()))
+            .map(|page| page.slug.as_str())
+            .collect();
+        let ways = (slugs.into_iter().flat_map(|slug| self.ways_to(slug))).chain([name.to_owned()]);
+        let mut found = Vec::new();
+        for way in ways {
+            found.extend(self.under(By::Link, way.clone()));
+            found.extend(self.under(By::Target, way));
+        }
+        found
+    }
+
+    /// The relationships that `page` holds. An archived page, and one nobody
+    /// has placed, holds none.
+    pub fn edges_of(&self, page: &Arc<Page>) -> Vec<Edge> {
+        if page.is_archived || self.policy.is_inbox(&page.path) {
+            return Vec::new();
+        }
+        (page.relations.iter().enumerate())
+            .map(|(at, (relation, target))| {
+                let named = self.named(target);
+                Edge {
+                    from: page.clone(),
+                    at,
+                    relation: *relation,
+                    target: target.clone(),
+                    to: named.as_ref().ok().cloned(),
+                    candidates: named.err().unwrap_or_default(),
+                }
+            })
+            .collect()
+    }
+
+    /// The relationships the pages of `slug` hold, by the path of the page.
+    pub fn edges_from(&self, slug: &str) -> Vec<Edge> {
+        let mut pages: Vec<_> = self.of_slug(slug).collect();
+        pages.sort_by(|a, b| a.path.cmp(&b.path));
+        (pages.into_iter())
+            .flat_map(|page| self.edges_of(page))
+            .collect()
+    }
+
+    /// The relationships that name the page of `slug`, by the path of the
+    /// page that holds them.
+    pub fn edges_to(&self, slug: &str) -> Vec<Edge> {
+        let mut holders = BTreeMap::new();
+        for way in self.ways_to(slug) {
+            for page in self.under(By::Target, way) {
+                holders.insert(&page.path, page);
+            }
+        }
+        (holders.into_values())
+            .flat_map(|page| self.edges_of(page))
+            .filter(|edge| edge.to.as_deref() == Some(slug))
+            .collect()
+    }
+
+    /// The Entities of one type that go by `name`, which is in lowercase, by
+    /// title.
+    pub fn entities_named(&self, entity: &str, name: &str) -> Vec<&Arc<Page>> {
+        let mut found: Vec<_> = self.under(By::Entity, entity_name(entity, name)).collect();
+        found.sort_by(|a, b| (&a.title, &a.path).cmp(&(&b.title, &b.path)));
+        found
     }
 
     /// Pages that declare an Entity, by type and title. An archived page and
     /// one nobody has placed declare none yet.
-    pub fn entities(&self, policy: &Policy) -> Vec<&Arc<Page>> {
-        let mut found: Vec<_> = (self.pages.iter())
+    pub fn entities(&self) -> Vec<&Arc<Page>> {
+        let mut found: Vec<_> = (self.iter())
             .filter(|page| {
-                !page.entity.is_empty() && !page.is_archived && !policy.is_inbox(&page.path)
+                !page.entity.is_empty() && !page.is_archived && !self.policy.is_inbox(&page.path)
             })
             .collect();
         found.sort_by(|a, b| (&a.entity, &a.title).cmp(&(&b.entity, &b.title)));
         found
     }
+}
+
+fn entity_name(entity: &str, name: &str) -> String {
+    format!("{entity}\n{name}")
 }
 
 #[cfg(test)]
@@ -525,7 +1013,9 @@ mod tests {
                 std::fs::create_dir_all(file.parent().unwrap()).unwrap();
                 std::fs::write(file, "# A page\n").unwrap();
             }
-            let (files, _) = super::Files::default().follow(dir.path(), &policy).unwrap();
+            let files = super::Files::default()
+                .look(dir.path(), &policy, None)
+                .unwrap();
             for (path, is_page) in paths {
                 assert_eq!(
                     super::is_page(path, &policy),

@@ -1,4 +1,5 @@
-//! The words of every page, in one SQLite file. All of it is worked out from
+//! The words of every page and what each says of itself, in one SQLite file,
+//! so a start reads only the files that changed. All of it is worked out from
 //! the pages, so it is made again whenever it is missing, damaged or of
 //! another format, and a page is found in it as soon as it is written.
 //!
@@ -6,25 +7,29 @@
 //! counts for in the pages that hold.
 
 use std::collections::{HashMap, HashSet};
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use ahjo_core::Error;
-use rusqlite::{Connection, ErrorCode, OpenFlags, ffi, params};
+use imbl::HashMap as Shared;
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, ffi, params};
 
-use crate::folder::Moment;
+use crate::folder::{Known, Moment};
 use crate::front::split;
 use crate::page::Page;
-use crate::pages;
+use crate::pages::{self, Files, Stamp};
 use crate::search::Partial;
 use crate::{Places, sources};
 
 const FILE: &str = "words.sqlite";
 /// What `PRAGMA user_version` says of a file this code made. Raise it with
-/// any change to what is in the index: the old one is then made again.
-const FORMAT: i64 = 1;
+/// any change to what is in the index, [`Page`] and how one is read included:
+/// the old one is then made again.
+const FORMAT: i64 = 3;
 /// How many pages are written before searches see them.
 const BATCH: usize = 500;
 /// A section's row is its page's number, then its place in the page.
@@ -32,6 +37,9 @@ const SECTION_BITS: u32 = 20;
 /// How old the list of words may be where reading it takes long. It serves
 /// misspelt words alone.
 const OLD_WORDS: Duration = Duration::from_secs(600);
+/// After how many pages written they are old at once, as while a brain is
+/// first indexed.
+const MANY: u64 = 10_000;
 
 /// The tables of the pages that hold, or of the archive.
 #[derive(Clone, Copy)]
@@ -74,6 +82,121 @@ pub struct Db {
     /// Set once the file is to be made again: its pages get other numbers,
     /// so what was made of the old one must not read the new.
     is_over: RwLock<bool>,
+    /// Once they were read. Held while they are, so whoever needs them waits.
+    words: Mutex<Option<Words>>,
+    /// How many pages were written to the index, and at least one for each
+    /// time it was written to.
+    writes: AtomicU64,
+    /// Whether the words are being read again.
+    is_reading: AtomicBool,
+}
+
+/// Each word of some pages, and in how many it is.
+#[derive(Default)]
+pub struct WordList {
+    /// One after the other, as a large brain has a million.
+    text: String,
+    /// Where each ends, and its pages.
+    ends: Vec<(u32, u32)>,
+}
+
+impl WordList {
+    pub fn add(&mut self, word: &str, pages: u32) {
+        // Four billion letters are enough to mend a misspelt word with.
+        if let Ok(end) = u32::try_from(self.text.len() + word.len()) {
+            self.text.push_str(word);
+            self.ends.push((end, pages));
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, u32)> {
+        let mut from = 0;
+        self.ends.iter().map(move |(end, pages)| {
+            let word = &self.text[from..*end as usize];
+            from = *end as usize;
+            (word, *pages)
+        })
+    }
+}
+
+/// The words of the pages that hold and of the archive.
+#[derive(Clone)]
+struct Words {
+    all: [Arc<WordList>; 2],
+    /// What [`Db::writes`] was before they were read.
+    writes: u64,
+    /// When they were read; none for those an earlier run left.
+    read: Option<Instant>,
+    /// Whether that was quick enough to do whenever they are asked for.
+    is_quick: bool,
+}
+
+impl Words {
+    fn read(db: &Connection, writes: u64) -> rusqlite::Result<Words> {
+        let read = Instant::now();
+        let of = |tables: Tables| -> rusqlite::Result<_> {
+            let mut list = WordList::default();
+            let mut found = db.prepare(&format!("SELECT term, doc FROM {}", tables.words))?;
+            let mut rows = found.query([])?;
+            while let Some(row) = rows.next()? {
+                list.add(row.get_ref(0)?.as_str()?, row.get(1)?);
+            }
+            Ok(Arc::new(list))
+        };
+        Ok(Words {
+            all: [of(CURRENT)?, of(ARCHIVE)?],
+            writes,
+            read: Some(read),
+            is_quick: read.elapsed() <= Duration::from_millis(50),
+        })
+    }
+
+    /// Those an earlier run left, if reading them took it long.
+    fn left(db: &Connection) -> rusqlite::Result<Option<Words>> {
+        let mut all = [Arc::default(), Arc::default()];
+        let mut found = db.prepare("SELECT is_archive, text, ends FROM word")?;
+        let mut rows = found.query([])?;
+        let mut is_there = false;
+        while let Some(row) = rows.next()? {
+            let mut list = WordList::default();
+            let (text, ends): (&str, &[u8]) =
+                (row.get_ref(1)?.as_str()?, row.get_ref(2)?.as_blob()?);
+            let mut from = 0;
+            for end in ends.as_chunks::<8>().0 {
+                let number = |at| u32::from_le_bytes(std::array::from_fn(|byte| end[at + byte]));
+                let Some(word) = text.get(from..number(0) as usize) else {
+                    return Ok(None);
+                };
+                from = number(0) as usize;
+                list.add(word, number(4));
+            }
+            all[usize::from(row.get::<_, bool>(0)?)] = Arc::new(list);
+            is_there = true;
+        }
+        Ok(is_there.then_some(Words {
+            all,
+            writes: 0,
+            read: None,
+            is_quick: false,
+        }))
+    }
+
+    /// Leaves them for the next run.
+    fn leave(&self, db: &mut Connection) -> rusqlite::Result<()> {
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM word", [])?;
+        for (is_archive, list) in self.all.iter().enumerate() {
+            let ends: Vec<u8> = (list.ends.iter())
+                .flat_map(|(end, pages)| [end.to_le_bytes(), pages.to_le_bytes()])
+                .flatten()
+                .collect();
+            tx.execute(
+                "INSERT INTO word (is_archive, text, ends) VALUES (?, ?, ?)",
+                params![is_archive == 1, list.text, ends],
+            )?;
+        }
+        tx.commit()
+    }
 }
 
 impl Db {
@@ -107,6 +230,62 @@ impl Db {
         Ok(answer)
     }
 
+    /// The words of a table, for what is misspelt. Read again by `db` after
+    /// each write, or in a large brain now and then.
+    pub fn words(&self, db: &Connection, is_archive: bool) -> rusqlite::Result<Arc<WordList>> {
+        let mut words = self.words.lock().unwrap_or_else(PoisonError::into_inner);
+        let writes = self.writes.load(Ordering::SeqCst);
+        let words = match &mut *words {
+            Some(words) if !words.is_quick || words.writes == writes => words,
+            old => old.insert(Words::read(db, writes)?),
+        };
+        Ok(words.all[usize::from(is_archive)].clone())
+    }
+
+    /// Reads the words again where that takes long and they are old, in a
+    /// thread of its own, as nobody should wait for it.
+    fn refresh_words(self: &Arc<Db>) {
+        let writes = self.writes.load(Ordering::SeqCst);
+        let is_due = match self.words.try_lock() {
+            Ok(words) => words.as_ref().is_none_or(|words| {
+                let is_old = words.read.is_none_or(|read| read.elapsed() >= OLD_WORDS);
+                let since = writes - words.writes;
+                !words.is_quick && since > 0 && (is_old || since >= MANY)
+            }),
+            // Somebody is reading them.
+            Err(_) => false,
+        };
+        if !is_due || self.is_reading.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let all = self.clone();
+        thread::spawn(move || {
+            // What is wrong with the index, the next write tells.
+            let _ = all.read(|db| {
+                let words = Words::read(db, writes)?;
+                let left = all.leave(&words);
+                let mut held = all.words.lock().unwrap_or_else(PoisonError::into_inner);
+                // A search may have read newer ones meanwhile.
+                if (held.as_ref()).is_none_or(|held| held.writes <= words.writes) {
+                    *held = Some(words);
+                }
+                left
+            });
+            all.is_reading.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// Keeps `words` for the next start, if that saves it time.
+    fn leave(&self, words: &Words) -> rusqlite::Result<()> {
+        if words.is_quick {
+            return Ok(());
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let mut db = Connection::open_with_flags(&self.file, flags)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        words.leave(&mut db)
+    }
+
     /// Whether `error` says that the index must be made again.
     pub fn is_lost(&self, error: &rusqlite::Error) -> bool {
         is_damage(error) || !self.file.exists()
@@ -119,23 +298,13 @@ impl Db {
     }
 }
 
-/// A word the index holds, and in how many pages.
-pub type Word = (Vec<char>, i64);
-
 /// What a search answers from: the index, and the pages it was made of.
 pub struct View {
     pub db: Arc<Db>,
     pub moment: Arc<Moment>,
     /// By its number in the index.
-    pub pages: Arc<HashMap<i64, Arc<Page>>>,
+    pub pages: Shared<i64, Arc<Page>>,
     pub partial: Option<Partial>,
-    words: [Arc<Vec<Word>>; 2],
-}
-
-impl View {
-    pub fn words(&self, is_archive: bool) -> &[Word] {
-        &self.words[usize::from(is_archive)]
-    }
 }
 
 /// What searches see of the index.
@@ -144,9 +313,9 @@ pub struct Index {
 }
 
 impl Index {
-    /// Opens the index of `places`, with what it already holds of `now`, and
-    /// what writes the rest. One that cannot be opened fails the searches.
-    pub fn open(places: &Places, now: &Arc<Moment>) -> (Arc<Index>, Writer) {
+    /// Opens the index of `places`, and gives what it knows of the pages. One
+    /// that cannot be opened fails the searches.
+    pub fn open(places: &Places) -> (Arc<Index>, Writer, Known) {
         let index = Arc::new(Index {
             view: RwLock::new(Err("it is not open yet".into())),
         });
@@ -158,10 +327,11 @@ impl Index {
             open: None,
             was_damaged: false,
         };
-        if let Err(error) = writer.begin(now) {
+        let known = writer.reopen().unwrap_or_else(|error| {
             writer.failed(&error);
-        }
-        (index, writer)
+            Known::default()
+        });
+        (index, writer, known)
     }
 
     pub fn view(&self) -> Result<Arc<View>, Error> {
@@ -189,7 +359,7 @@ fn is_damage(error: &rusqlite::Error) -> bool {
 #[derive(Clone)]
 struct Held {
     id: i64,
-    stamp: String,
+    stamp: Option<Stamp>,
     is_archived: bool,
 }
 
@@ -198,8 +368,15 @@ struct Open {
     readers: Arc<Db>,
     /// By path.
     held: HashMap<String, Held>,
-    words: [Arc<Vec<Word>>; 2],
-    words_read: Option<(Instant, Duration)>,
+    /// The files that `held` is of, but for `unread`.
+    followed: Files,
+    /// Pages whose text is still to be written, or looked at.
+    unread: HashSet<String>,
+    /// The policy that what is kept of the pages was read with, when all of
+    /// it was.
+    policy_text: Option<String>,
+    /// The pages whose text is written, by their numbers.
+    shown: Shared<i64, Arc<Page>>,
 }
 
 /// The one writer of the index.
@@ -214,32 +391,37 @@ pub struct Writer {
     pub is_stopped: Arc<AtomicBool>,
 }
 
-/// The pages whose text the index lacks, and those it must forget.
+/// What the index must do to hold the pages of a moment.
+#[derive(Default)]
 struct Work {
-    write: Vec<(Arc<Page>, String)>,
+    /// The pages whose text it lacks, with their stamps.
+    write: Vec<(Arc<Page>, Option<Stamp>)>,
+    /// The pages that say something else though their files are the same.
+    front: Vec<Arc<Page>>,
     forget: Vec<String>,
 }
 
 impl Writer {
-    /// Opens the file, and shows what it holds of `now`.
-    fn begin(&mut self, now: &Arc<Moment>) -> rusqlite::Result<()> {
-        if self.open.is_none() {
-            let open = match Open::at(&self.folder) {
-                Err(error) if is_damage(&error) => {
-                    self.damaged();
-                    Open::at(&self.folder)?
-                }
-                open => open?,
-            };
-            self.open = Some(open);
-        }
-        let Some(open) = &mut self.open else {
-            return Ok(());
+    /// Opens the file, and gives what it knows of the pages.
+    fn reopen(&mut self) -> rusqlite::Result<Known> {
+        let (open, known) = match Open::at(&self.folder) {
+            Err(error) if is_damage(&error) => {
+                self.damaged();
+                Open::at(&self.folder)?
+            }
+            open => open?,
         };
-        let work = open.work(now);
-        open.read_words()?;
-        self.show(now, &work.write);
-        Ok(())
+        self.open = Some(open);
+        Ok(known)
+    }
+
+    /// Shows what the index holds of `now`, before anything is written.
+    pub fn begin(&mut self, now: &Arc<Moment>) {
+        if let Some(open) = &mut self.open {
+            let work = open.work(now);
+            open.show(&work, now);
+            self.show(now, work.write.len());
+        }
     }
 
     /// Makes the index hold the pages of `now`. A file of the index that
@@ -305,22 +487,17 @@ impl Writer {
     /// False when a page could not be read.
     fn write(&mut self, root: &Path, now: &Arc<Moment>) -> rusqlite::Result<bool> {
         if self.open.is_none() {
-            self.begin(now)?;
+            self.reopen()?;
+            self.begin(now);
         }
         let Some(open) = &mut self.open else {
             return Ok(true);
         };
         let work = open.work(now);
-        let tx = open.db.transaction()?;
-        for path in &work.forget {
-            if let Some(held) = open.held.remove(path) {
-                erase(&tx, &held)?;
-                tx.execute("DELETE FROM item WHERE id = ?", [held.id])?;
-            }
-        }
-        tx.commit()?;
+        open.forget(&work, now)?;
+        open.show(&work, now);
         let mut waiting = work.write;
-        let mut unread = Vec::new();
+        let mut unread = HashSet::new();
         while !waiting.is_empty() {
             let Some(open) = &mut self.open else {
                 return Ok(true);
@@ -331,56 +508,55 @@ impl Writer {
             let batch: Vec<_> = waiting.drain(..BATCH.min(waiting.len())).collect();
             unread.extend(open.put(root, &self.sources, batch)?);
             if !waiting.is_empty() {
-                self.show(now, unread.iter().chain(&waiting));
+                self.show(now, unread.len() + waiting.len());
             }
         }
+        self.show(now, unread.len());
+        let is_all = unread.is_empty();
         if let Some(open) = &mut self.open {
-            open.read_words()?;
+            open.unread = unread;
+            open.followed = now.files.clone();
+            open.keep_policy(now)?;
         }
-        self.show(now, &unread);
-        Ok(unread.is_empty())
+        Ok(is_all)
     }
 
-    /// Lets searches see what is written, without the pages `waiting` to be.
-    fn show<'a>(
-        &self,
-        now: &Arc<Moment>,
-        waiting: impl IntoIterator<Item = &'a (Arc<Page>, String)>,
-    ) {
+    /// Lets searches see what is written: all but `left` pages of `now`.
+    fn show(&self, now: &Arc<Moment>, left: usize) {
         let Some(open) = &self.open else {
             return;
         };
-        let waiting: HashSet<&str> =
-            (waiting.into_iter().map(|(page, _)| page.path.as_str())).collect();
-        let left = waiting.len();
-        let pages: HashMap<i64, Arc<Page>> = (now.pages.iter())
-            .filter(|page| !waiting.contains(page.path.as_str()))
-            .filter_map(|page| Some((open.held.get(&page.path)?.id, page.clone())))
-            .collect();
-        let of = now.pages.iter().count();
+        let of = now.pages.count();
         self.index.set(Ok(Arc::new(View {
             db: open.readers.clone(),
             moment: now.clone(),
-            pages: Arc::new(pages),
+            pages: open.shown.clone(),
             partial: (left > 0).then_some(Partial {
                 done: of - left,
                 of,
                 was_damaged: self.was_damaged,
             }),
-            words: open.words.clone(),
         })));
+    }
+
+    /// Has the list of words read again, if it is due.
+    pub fn refresh_words(&self) {
+        if let Some(open) = &self.open {
+            open.readers.refresh_words();
+        }
     }
 }
 
 impl Open {
-    fn at(folder: &Path) -> rusqlite::Result<Open> {
+    fn at(folder: &Path) -> rusqlite::Result<(Open, Known)> {
         std::fs::create_dir_all(folder)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
         let file = folder.join(FILE);
         let mut db = Connection::open(&file)?;
         // A crash may lose the last pages written, which are written again.
+        // Whoever leaves the words may hold the file for long on a slow disk.
         db.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
+            "PRAGMA busy_timeout = 60000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;",
         )?;
         let format: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if format != FORMAT {
@@ -389,49 +565,161 @@ impl Open {
             tx.pragma_update(None, "user_version", FORMAT)?;
             tx.commit()?;
         }
-        let held = (db.prepare("SELECT place, id, stamp, is_archived FROM item")?)
-            .query_map([], |row| {
-                let held = Held {
-                    id: row.get(1)?,
-                    stamp: row.get(2)?,
-                    is_archived: row.get(3)?,
-                };
-                Ok((row.get(0)?, held))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(Open {
+        let policy_text: Option<String> =
+            (db.query_row("SELECT policy FROM made", [], |row| row.get(0))).optional()?;
+        let (held, pages) = kept(&db)?;
+        let known = match &policy_text {
+            Some(policy_text) => Known {
+                policy_text: policy_text.clone(),
+                files: Files::kept(pages),
+            },
+            None => Known::default(),
+        };
+        let words = Words::left(&db)?;
+        let is_waited_for = words.is_none() && !held.is_empty();
+        let readers = Arc::new(Db {
+            file,
+            free: Mutex::default(),
+            is_over: RwLock::default(),
+            words: Mutex::new(words),
+            // Others may have come since those that were left.
+            writes: AtomicU64::new(1),
+            is_reading: AtomicBool::new(false),
+        });
+        if is_waited_for {
+            // Long in a large brain, and only a misspelt word waits for it.
+            let readers = readers.clone();
+            thread::spawn(move || {
+                let _ = readers.read(|db| readers.words(db, false));
+                // Copied, so that no search waits while they are written.
+                let words = (readers.words.lock())
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                if let Some(words) = words {
+                    let _ = readers.read(|_| readers.leave(&words));
+                }
+            });
+        }
+        let open = Open {
             db,
-            readers: Arc::new(Db {
-                file,
-                free: Mutex::default(),
-                is_over: RwLock::default(),
-            }),
+            readers,
+            unread: (held.keys())
+                .filter(|path| known.files.read(path).is_none())
+                .cloned()
+                .collect(),
+            followed: known.files.clone(),
             held,
-            words: Default::default(),
-            words_read: None,
-        })
+            policy_text,
+            shown: Shared::new(),
+        };
+        Ok((open, known))
     }
 
+    /// What is to be done for `now`, going by what changed since the last
+    /// moment that was followed to its end.
     fn work(&self, now: &Moment) -> Work {
-        let mut write = Vec::new();
-        let mut there = HashSet::new();
-        for (path, stamp, page) in now.files.read() {
+        let mut work = Work::default();
+        let mut look = |read: &pages::Read| {
+            let (page, stamp) = (&read.page, read.stamp());
             if page.fault.is_some() {
-                continue;
+                if self.held.contains_key(&page.path) {
+                    work.forget.push(page.path.clone());
+                }
+                return;
             }
-            there.insert(path);
-            let is_held = (self.held.get(path)).is_some_and(|held| {
-                Some(&held.stamp) == stamp.as_ref() && held.is_archived == page.is_archived
+            let is_held = (self.held.get(&page.path)).is_some_and(|held| {
+                stamp.is_some() && held.stamp == stamp && held.is_archived == page.is_archived
             });
-            if !is_held {
-                write.push((page.clone(), stamp.unwrap_or_default()));
+            match is_held {
+                true => work.front.push(page.clone()),
+                false => work.write.push((page.clone(), stamp)),
+            }
+        };
+        let mut gone = HashSet::new();
+        for change in self.followed.changes(&now.files) {
+            match change.new {
+                Some(new) => look(new),
+                None => drop(gone.insert(change.path().to_owned())),
             }
         }
-        let forget = (self.held.keys())
-            .filter(|path| !there.contains(path.as_str()))
-            .cloned()
-            .collect();
-        Work { write, forget }
+        for path in &self.unread {
+            match now.files.read(path) {
+                // Else it was among the changes.
+                Some(read) if self.followed.read(path) == Some(read) => look(read),
+                Some(_) => {}
+                None => drop(gone.insert(path.clone())),
+            }
+        }
+        (work.forget).extend((gone.into_iter()).filter(|path| self.held.contains_key(path)));
+        work
+    }
+
+    /// Takes out what is gone, and keeps what pages say now under another
+    /// policy.
+    fn forget(&mut self, work: &Work, now: &Moment) -> rusqlite::Result<()> {
+        let is_other = self.policy_text.as_ref() != Some(&now.policy_text);
+        if work.forget.is_empty() && !is_other {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        for path in &work.forget {
+            if let Some(held) = self.held.remove(path) {
+                erase(&tx, &held)?;
+                tx.execute("DELETE FROM item WHERE id = ?", [held.id])?;
+                self.shown.remove(&held.id);
+            }
+        }
+        if is_other {
+            // Kept again when all the pages are of one policy.
+            tx.execute("DELETE FROM made", [])?;
+            let mut keep = tx.prepare_cached("UPDATE item SET front = ? WHERE id = ?")?;
+            for page in &work.front {
+                if let Some(held) = self.held.get(&page.path) {
+                    keep.execute(params![front(page), held.id])?;
+                }
+            }
+        }
+        tx.commit()?;
+        self.readers.writes.fetch_add(1, Ordering::SeqCst);
+        if is_other {
+            self.policy_text = None;
+        }
+        Ok(())
+    }
+
+    /// Says that all that is kept of the pages was read with one policy.
+    fn keep_policy(&mut self, now: &Moment) -> rusqlite::Result<()> {
+        // With a fault, the pages are read by the policy before it.
+        if self.policy_text.is_some() || now.policy_fault.is_some() || !self.unread.is_empty() {
+            return Ok(());
+        }
+        (self.db).execute("INSERT INTO made (policy) VALUES (?)", [&now.policy_text])?;
+        self.policy_text = Some(now.policy_text.clone());
+        Ok(())
+    }
+
+    /// Makes `shown` the pages of `now` whose text is written.
+    fn show(&mut self, work: &Work, now: &Moment) {
+        for (page, _) in &work.write {
+            if let Some(held) = self.held.get(&page.path) {
+                self.shown.remove(&held.id);
+            }
+        }
+        let all: Vec<&Arc<Page>> = match self.shown.is_empty() {
+            true => {
+                let waiting: HashSet<&str> =
+                    (work.write.iter().map(|(page, _)| page.path.as_str())).collect();
+                (now.pages.iter())
+                    .filter(|page| !waiting.contains(page.path.as_str()))
+                    .collect()
+            }
+            false => work.front.iter().collect(),
+        };
+        for page in all {
+            if let Some(held) = self.held.get(&page.path) {
+                self.shown.insert(held.id, page.clone());
+            }
+        }
     }
 
     /// Writes the pages of `batch`, and gives back those that did not read.
@@ -439,32 +727,46 @@ impl Open {
         &mut self,
         root: &Path,
         store: &Path,
-        batch: Vec<(Arc<Page>, String)>,
-    ) -> rusqlite::Result<Vec<(Arc<Page>, String)>> {
+        batch: Vec<(Arc<Page>, Option<Stamp>)>,
+    ) -> rusqlite::Result<Vec<String>> {
         let tx = self.db.transaction()?;
         let (mut written, mut unread) = (Vec::new(), Vec::new());
         for (page, stamp) in batch {
             let Ok((_, bytes)) = pages::read(&root.join(&page.path)) else {
-                unread.push((page, stamp));
+                unread.push(page.path.clone());
                 continue;
             };
             let text = String::from_utf8_lossy(&bytes);
             let body = split(&text).body;
+            let shown = stamp.map_or_else(String::new, Stamp::to_text);
             let before = self.held.get(&page.path);
             if let Some(before) = before {
                 erase(&tx, before)?;
             }
             let id = match before {
                 Some(before) => {
-                    tx.prepare_cached("UPDATE item SET stamp = ?, is_archived = ? WHERE id = ?")?
-                        .execute(params![stamp, page.is_archived, before.id])?;
+                    tx.prepare_cached(
+                        "UPDATE item SET stamp = ?, is_archived = ?, front = ? WHERE id = ?",
+                    )?
+                    .execute(params![
+                        shown,
+                        page.is_archived,
+                        front(&page),
+                        before.id
+                    ])?;
                     before.id
                 }
                 None => {
                     tx.prepare_cached(
-                        "INSERT INTO item (kind, place, stamp, is_archived) VALUES ('page', ?, ?, ?)",
+                        "INSERT INTO item (kind, place, stamp, is_archived, front) \
+                         VALUES ('page', ?, ?, ?, ?)",
                     )?
-                    .execute(params![page.path, stamp, page.is_archived])?;
+                    .execute(params![
+                        page.path,
+                        shown,
+                        page.is_archived,
+                        front(&page)
+                    ])?;
                     tx.last_insert_rowid()
                 }
             };
@@ -492,38 +794,85 @@ impl Open {
             }
             let held = Held {
                 id,
-                stamp: stamp.clone(),
+                stamp,
                 is_archived: page.is_archived,
             };
-            written.push((page.path.clone(), held));
+            written.push((page, held));
         }
         tx.commit()?;
-        self.held.extend(written);
+        let many = written.len().max(1) as u64;
+        self.readers.writes.fetch_add(many, Ordering::SeqCst);
+        for (page, held) in written {
+            self.shown.insert(held.id, page.clone());
+            self.held.insert(page.path.clone(), held);
+        }
         Ok(unread)
     }
+}
 
-    /// Reads the list of words again, unless that takes long and it is new.
-    fn read_words(&mut self) -> rusqlite::Result<()> {
-        let is_new = self
-            .words_read
-            .is_some_and(|(at, took)| took > Duration::from_millis(50) && at.elapsed() < OLD_WORDS);
-        if is_new {
-            return Ok(());
+/// What a page says of itself, as the index keeps it.
+fn front(page: &Page) -> String {
+    serde_json::to_string(page).unwrap_or_default()
+}
+
+/// What the index holds, by path, and the pages it keeps. One whose front does
+/// not read, or whose file may have changed unseen, is read from its file.
+type Kept = (HashMap<String, Held>, Vec<(Stamp, Arc<Page>)>);
+
+fn kept(db: &Connection) -> rusqlite::Result<Kept> {
+    /// How many rows are read at once by several threads: all of a large
+    /// brain's would fill the memory.
+    const ROWS: usize = 2000;
+    let threads = thread::available_parallelism().map_or(1, |many| many.get().min(8));
+    let (send, receive) = mpsc::sync_channel::<Vec<(String, Held, String)>>(threads);
+    let receive = Mutex::new(receive);
+    let parse = || {
+        let (mut held, mut pages) = (Vec::new(), Vec::new());
+        loop {
+            let next = (receive.lock().unwrap_or_else(PoisonError::into_inner)).recv();
+            let Ok(rows) = next else {
+                return (held, pages);
+            };
+            for (path, row, front) in rows {
+                let page = serde_json::from_str::<Page>(&front).ok();
+                if let (Some(stamp), Some(page)) = (row.stamp, page)
+                    && page.path == path
+                {
+                    pages.push((stamp, Arc::new(page)));
+                }
+                held.push((path, row));
+            }
         }
-        let began = Instant::now();
-        for (words, tables) in self.words.iter_mut().zip([CURRENT, ARCHIVE]) {
-            let read = (self.db)
-                .prepare(&format!("SELECT term, doc FROM {}", tables.words))?
-                .query_map([], |row| {
-                    let word: String = row.get(0)?;
-                    Ok((word.chars().collect(), row.get(1)?))
-                })?
-                .collect::<rusqlite::Result<_>>()?;
-            *words = Arc::new(read);
+    };
+    thread::scope(|scope| {
+        let running: Vec<_> = (0..threads).map(|_| scope.spawn(parse)).collect();
+        let sent = (|| {
+            let mut found = db.prepare("SELECT place, id, stamp, is_archived, front FROM item")?;
+            let mut rows = found.query([])?;
+            let mut part = Vec::with_capacity(ROWS);
+            while let Some(row) = rows.next()? {
+                let held = Held {
+                    id: row.get(1)?,
+                    stamp: Stamp::of_text(row.get_ref(2)?.as_str()?),
+                    is_archived: row.get(3)?,
+                };
+                part.push((row.get(0)?, held, row.get(4)?));
+                if part.len() == ROWS {
+                    let _ = send.send(std::mem::replace(&mut part, Vec::with_capacity(ROWS)));
+                }
+            }
+            let _ = send.send(part);
+            rusqlite::Result::Ok(())
+        })();
+        drop(send);
+        let (mut held, mut pages) = Kept::default();
+        for one in running {
+            let (more, kept) = one.join().unwrap_or_else(|panic| resume_unwind(panic));
+            held.extend(more);
+            pages.extend(kept);
         }
-        self.words_read = Some((began, began.elapsed()));
-        Ok(())
-    }
+        sent.map(|()| (held, pages))
+    })
 }
 
 /// Takes a page's text out, and leaves its number.
@@ -539,4 +888,27 @@ fn erase(tx: &Connection, held: &Held) -> rusqlite::Result<()> {
     ))?
     .execute([first, first | ((1 << SECTION_BITS) - 1)])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::Policy;
+
+    /// What an index of `FORMAT` keeps of this page. A build that reads it
+    /// otherwise would go on from what the one before it kept.
+    const KEPT: &str = r#"{"slug":"keel","path":"notes/keel.md","collection":"notes","is_archived":false,"kind":"note","title":"Keel","summary":"A keel","facets":[],"aliases":["Backbone"],"origin":"","entity":"part","relations":[["SameAs","spine"]],"links":["mast"],"stored":null,"expires":"2031-02-03","expired_on":null,"expired_from":null,"parts":[],"front_lines":8,"errors":[],"expiry_errors":[],"fault":null}"#;
+
+    #[test]
+    fn a_page_kept_otherwise_has_the_index_made_again() {
+        let policy = Policy::read("[collections.notes]\n").unwrap();
+        let text = "---\nkind: note\nsummary: A keel\naliases: [Backbone]\nentity: part\n\
+                    expires: 2031-02-03\nsame_as: [\"[[spine]]\"]\n---\n# Keel\n\nSee [[mast|the mast]].\n";
+        let page = Page::read("notes/keel.md", text, &policy);
+        assert_eq!(
+            (FORMAT, front(&page).as_str()),
+            (3, KEPT),
+            "raise FORMAT, then set both here"
+        );
+    }
 }

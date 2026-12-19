@@ -1,7 +1,6 @@
 //! The thread that keeps the index as the files are. The file system's
-//! events wake it, so a search need not look through the folder.
+//! events wake it, so a search need not look at the files.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -9,7 +8,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ahjo_core::Error;
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::folder::Folder;
 use crate::index::{Db, Writer};
@@ -44,22 +42,21 @@ pub struct Follower {
 impl Follower {
     pub fn start(folder: Arc<Folder>, writer: Writer) -> Follower {
         let (wake, woken) = mpsc::channel();
-        // Before the first look, so no change falls between the two.
-        let watcher = watch(&folder.root, wake.clone());
-        let look = match &watcher {
-            Ok(_) => LOOK,
-            Err(error) => {
-                eprintln!(
-                    "ahjo: changes to the pages in {} are not heard ({error}); searches \
-                     follow them once a minute",
-                    folder.root.display()
-                );
+        let changed = wake.clone();
+        let listener = folder.listen(move || {
+            let _ = changed.send(Wake::Changed);
+        });
+        let look = match &listener {
+            Some(_) => LOOK,
+            None => {
+                let root = folder.root.display();
+                eprintln!("ahjo: searches follow changes to the pages in {root} once a minute");
                 LOOK_UNWATCHED
             }
         };
         let is_stopped = writer.is_stopped.clone();
         let thread = thread::spawn(move || {
-            let _watcher = watcher;
+            let _listener = listener;
             run(&folder, writer, &woken, look);
         });
         Follower {
@@ -110,9 +107,15 @@ fn run(folder: &Folder, mut writer: Writer, woken: &Receiver<Wake>, look: Durati
         for done in waiting.drain(..) {
             let _ = done.send(());
         }
+        writer.refresh_words();
         let mut next = match woken.recv_timeout(if is_all { look } else { AGAIN }) {
             Ok(wake) => Some(wake),
-            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Timeout) => {
+                if is_all && let Err(error) = folder.look() {
+                    eprintln!("ahjo: {}", error.message);
+                }
+                None
+            }
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let began = Instant::now();
@@ -132,32 +135,4 @@ fn run(folder: &Folder, mut writer: Writer, woken: &Receiver<Wake>, look: Durati
             next = woken.recv_timeout(SETTLE).ok();
         }
     }
-}
-
-fn watch(root: &Path, wake: Sender<Wake>) -> notify::Result<RecommendedWatcher> {
-    // The events name real paths.
-    let root = root.canonicalize().map_err(notify::Error::io)?;
-    let here = root.clone();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        let is_change = match event {
-            // Reading the files is an event too.
-            Ok(event) if event.kind.is_access() => false,
-            Ok(event) => event.need_rescan() || event.paths.iter().any(|path| is_ours(&here, path)),
-            // Events may have been lost.
-            Err(_) => true,
-        };
-        if is_change {
-            let _ = wake.send(Wake::Changed);
-        }
-    })?;
-    watcher.watch(&root, RecursiveMode::Recursive)?;
-    Ok(watcher)
-}
-
-/// Whether the file at `path` may be a page's or the policy's: Git's own
-/// files, and others that a dot hides, are not.
-fn is_ours(root: &Path, path: &Path) -> bool {
-    path.strip_prefix(root).map_or(true, |inside| {
-        !(inside.components()).any(|part| part.as_os_str().to_string_lossy().starts_with('.'))
-    })
 }

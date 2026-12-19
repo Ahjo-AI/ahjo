@@ -1,43 +1,81 @@
 //! The brain's folder, read again wherever its files changed.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ahjo_core::Error;
 
 use crate::check::{Check, Checked};
 use crate::pages::{Files, Pages};
 use crate::policy::{self, Policy};
+use crate::watch::{Changed, Listener, Watch};
 
 pub struct Folder {
     pub root: PathBuf,
-    now: Mutex<Arc<Moment>>,
+    held: Mutex<Held>,
+}
+
+struct Held {
+    moment: Arc<Moment>,
+    watch: Watch,
+    /// Whether the whole folder was looked through, with `watch` hearing.
+    is_looked: bool,
+    /// Where the files were found other than events told.
+    missed: BTreeSet<String>,
 }
 
 /// The brain as its files stood at one moment.
 #[derive(Default)]
 pub struct Moment {
     /// The policy file's text, as last seen.
-    policy_text: String,
+    pub policy_text: String,
     pub policy: Arc<Policy>,
     /// What is wrong with it. `policy` is the last one that read.
-    policy_fault: Option<String>,
+    pub policy_fault: Option<String>,
     pub files: Files,
     pub pages: Pages,
 }
 
+/// What an earlier run knew of the files, and the policy it read them with.
+#[derive(Default)]
+pub struct Known {
+    pub policy_text: String,
+    pub files: Files,
+}
+
 impl Folder {
-    pub fn new(root: &Path) -> Folder {
+    pub fn new(root: &Path, known: Known) -> Folder {
+        let moment = match Policy::read(&known.policy_text) {
+            Ok(policy) => Moment {
+                policy_text: known.policy_text,
+                policy: Arc::new(policy),
+                files: known.files,
+                ..Moment::default()
+            },
+            Err(_) => Moment::default(),
+        };
         Folder {
             root: root.to_owned(),
-            now: Mutex::default(),
+            held: Mutex::new(Held {
+                moment: Arc::new(moment),
+                watch: Watch::new(root),
+                is_looked: false,
+                missed: BTreeSet::new(),
+            }),
         }
+    }
+
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The brain as its files stand now.
     pub fn now(&self) -> Result<Arc<Moment>, Error> {
-        let mut held = self.now.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = held.clone();
+        let mut held = self.held();
+        let held = &mut *held;
+        let before = held.moment.clone();
+        let mut changed = held.watch.changed(&self.root);
         let file = self.root.join(policy::FILE);
         let (text, read) = match std::fs::read_to_string(&file) {
             Ok(text) if text == before.policy_text => (text, None),
@@ -58,23 +96,65 @@ impl Folder {
         };
         let nothing = Files::default();
         let known = if is_other { &nothing } else { &before.files };
-        let (files, is_changed) = known.follow(&self.root, &policy)?;
-        if !is_changed
-            && !is_other
+        if is_other || !held.is_looked {
+            changed = Changed::All;
+        }
+        let files = match changed {
+            Changed::All => {
+                held.missed.clear();
+                held.is_looked = false;
+                let files = known.look(&self.root, &policy, Some(&mut held.watch))?;
+                held.is_looked = true;
+                files
+            }
+            Changed::Only(mut paths) => {
+                let missed = std::mem::take(&mut held.missed);
+                paths.extend(missed.iter().map(|path| held.watch.unheard(path)));
+                match paths.is_empty() {
+                    true => known.clone(),
+                    false => known.look_at(&self.root, &paths, &policy, &mut held.watch),
+                }
+            }
+        };
+        if !is_other
             && text == before.policy_text
             && policy_fault == before.policy_fault
+            && files.is_same(&before.files)
+            && before.pages.count() == files.count()
         {
             return Ok(before);
         }
-        let now = Arc::new(Moment {
-            pages: Pages::of(&files, &policy),
+        let pages = match is_other {
+            true => Pages::of(&files, &policy),
+            false => before.pages.follow(&files, &policy),
+        };
+        held.moment = Arc::new(Moment {
+            pages,
             policy_text: text,
             policy,
             policy_fault,
             files,
         });
-        *held = now.clone();
-        Ok(now)
+        Ok(held.moment.clone())
+    }
+
+    /// Looks through the whole folder for what no event told of. Others get
+    /// their answers meanwhile.
+    pub fn look(&self) -> Result<(), Error> {
+        if !self.held().watch.is_heard() {
+            // Each answer does.
+            return Ok(());
+        }
+        let now = self.now()?;
+        let found = now.files.look(&self.root, &now.policy, None)?;
+        let missed = now.files.differing(&found);
+        self.held().missed.extend(missed);
+        Ok(())
+    }
+
+    /// Runs `wake` after each change, until what it gives is dropped.
+    pub fn listen(&self, wake: impl Fn() + Send + 'static) -> Option<Listener> {
+        self.held().watch.listen(&self.root, wake)
     }
 }
 
@@ -91,7 +171,7 @@ impl Moment {
             return None;
         }
         let files = self.files.copied(copies, paths, &self.policy)?;
-        let pages = Pages::of(&files, &self.policy);
+        let pages = self.pages.follow(&files, &self.policy);
         let check = Check {
             copies: Some(copies),
             files: &files,
@@ -110,5 +190,39 @@ impl Moment {
             files: &self.files,
             pages: &self.pages,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_that_no_event_told_of_is_found_by_the_next_whole_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| dir.path().join("notes").join(name);
+        std::fs::create_dir(dir.path().join("notes")).unwrap();
+        std::fs::write(file("keel.md"), "# Keel\n").unwrap();
+        std::fs::write(file("mast.md"), "# Mast\n").unwrap();
+        let folder = Folder::new(dir.path(), Known::default());
+        assert_eq!(folder.now().unwrap().pages.count(), 2);
+        if !folder.held().watch.is_heard() {
+            // Every answer looks through the folder here.
+            return;
+        }
+        std::fs::write(file("keel.md"), "# Another keel\n").unwrap();
+        std::fs::write(file("sail.md"), "# Sail\n").unwrap();
+        std::fs::remove_file(file("mast.md")).unwrap();
+        // The events are lost.
+        folder.held().watch.changed(dir.path());
+        let titles = || -> Vec<String> {
+            let now = folder.now().unwrap();
+            let mut titles: Vec<_> = now.pages.iter().map(|page| page.title.clone()).collect();
+            titles.sort();
+            titles
+        };
+        assert_eq!(titles(), ["Keel", "Mast"]);
+        folder.look().unwrap();
+        assert_eq!(titles(), ["Another keel", "Sail"]);
     }
 }

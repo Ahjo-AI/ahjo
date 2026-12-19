@@ -23,6 +23,7 @@ mod policy;
 mod relation;
 mod search;
 mod sources;
+mod watch;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -38,6 +39,7 @@ use folder::{Folder, Moment};
 use follow::Follower;
 use index::Index;
 pub use page::Page;
+use pages::Edge;
 pub use relation::Relation;
 pub use search::{Found, Partial, Results, Search};
 
@@ -144,9 +146,9 @@ impl Brain {
             Ok(Some(settled)) => eprintln!("ahjo: {settled}"),
             Err(error) => eprintln!("ahjo: {}", error.message),
         }
-        let folder = Arc::new(Folder::new(&places.pages));
-        let now = folder.now()?;
-        let (index, writer) = Index::open(places, &now);
+        let (index, mut writer, known) = Index::open(places);
+        let folder = Arc::new(Folder::new(&places.pages, known));
+        writer.begin(&folder.now()?);
         let follower = Follower::start(folder.clone(), writer);
         Ok(Brain {
             folder,
@@ -317,12 +319,10 @@ impl Brain {
             target: target.clone(),
             page: pages.linked(target).cloned(),
         };
-        let held = (pages.edges().iter())
-            .filter(|edge| edge.from.slug == page.slug)
-            .map(|edge| (edge.relation.name(), link(&edge.target)));
-        let naming: Vec<_> = (pages.edges().iter())
-            .filter(|edge| edge.to.as_ref() == Some(&page.slug) && edge.from.slug != page.slug)
-            .collect();
+        let held = pages.edges_from(&page.slug);
+        let held = (held.iter()).map(|edge| (edge.relation.name(), link(&edge.target)));
+        let mut naming = pages.edges_to(&page.slug);
+        naming.retain(|edge| edge.from.slug != page.slug);
         let from = |page: &Arc<Page>| Link {
             target: page.slug.clone(),
             page: Some(page.clone()),
@@ -343,7 +343,7 @@ impl Brain {
             relations: held
                 .chain((naming.iter()).map(|edge| (edge.relation.inverse(), from(&edge.from))))
                 .collect(),
-            linked_from: (pages.linking_to(&page.slug))
+            linked_from: (pages.linking_to(&page.slug).into_iter())
                 .filter(|other| !linked.contains(other.slug.as_str()) && other.path != page.path)
                 .cloned()
                 .collect(),
@@ -365,43 +365,45 @@ impl Brain {
         let now = self.folder.now()?;
         let meant = now.pages.meant(name);
         let slug = meant.first().ok_or_else(|| no_page(name))?.slug.clone();
-        // Each page's relationships, from both of its ends.
-        let mut ends: BTreeMap<&str, Vec<(usize, &str)>> = BTreeMap::new();
-        let edges = now.pages.edges();
-        for (at, edge) in edges.iter().enumerate() {
-            let from = edge.from.slug.as_str();
-            let Some(to) = edge.to.as_deref().filter(|to| *to != from) else {
-                continue;
-            };
+        // The relationships of the page `at`, each with its other end.
+        let around = |at: &str| {
+            let mut found: Vec<(Edge, String)> = Vec::new();
             if direction != Direction::In {
-                ends.entry(from).or_default().push((at, to));
+                let held = now.pages.edges_from(at).into_iter();
+                found.extend(held.filter_map(|edge| {
+                    let to = edge.to.clone().filter(|to| to != at)?;
+                    Some((edge, to))
+                }));
             }
             if direction != Direction::Out {
-                ends.entry(to).or_default().push((at, from));
+                let naming = now.pages.edges_to(at).into_iter();
+                found.extend((naming.filter(|edge| edge.from.slug != at)).map(|edge| {
+                    let from = edge.from.slug.clone();
+                    (edge, from)
+                }));
             }
-        }
+            found.sort_by(|(a, _), (b, _)| (&a.from.path, a.at).cmp(&(&b.from.path, b.at)));
+            found
+        };
         let (mut steps, mut taken) = (Vec::new(), HashSet::new());
-        let mut visited: HashSet<&str> = HashSet::from([slug.as_str()]);
-        let mut frontier = vec![slug.as_str()];
+        let mut visited: HashSet<String> = HashSet::from([slug.clone()]);
+        let mut frontier = vec![slug.clone()];
         for depth in 1..=hops {
             let mut next = Vec::new();
-            for at in frontier {
-                for (edge, other) in ends.get(at).into_iter().flatten() {
-                    let found = &edges[*edge];
-                    let to = found.to.clone().unwrap_or_default();
-                    if !taken.insert((&found.from.path, found.relation, to.clone())) {
-                        continue;
-                    }
-                    steps.push(Step {
-                        from: found.from.slug.clone(),
-                        path: found.from.path.clone(),
-                        relation: found.relation,
-                        to,
-                        depth,
-                    });
-                    if visited.insert(other) {
-                        next.push(*other);
-                    }
+            for (edge, other) in frontier.iter().flat_map(|at| around(at)) {
+                let to = edge.to.clone().unwrap_or_default();
+                if !taken.insert((edge.from.path.clone(), edge.relation, to.clone())) {
+                    continue;
+                }
+                steps.push(Step {
+                    from: edge.from.slug.clone(),
+                    path: edge.from.path.clone(),
+                    relation: edge.relation,
+                    to,
+                    depth,
+                });
+                if visited.insert(other.clone()) {
+                    next.push(other);
                 }
             }
             frontier = next;
@@ -546,6 +548,6 @@ fn of_type<'a>(
         );
         return Err(Error::new("bad_request", message));
     }
-    let all = now.pages.entities(&now.policy).into_iter();
+    let all = now.pages.entities().into_iter();
     Ok(all.filter(move |page| kind.is_none_or(|kind| page.entity == kind)))
 }

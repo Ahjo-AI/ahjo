@@ -7,9 +7,10 @@ use std::sync::LazyLock;
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 
 /// A marked part of a page.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Part {
     /// The marker's line in the body, from 0.
     pub line: usize,

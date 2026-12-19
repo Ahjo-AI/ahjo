@@ -2,6 +2,7 @@
 //! it holds them, how many of them it has, and what its brain says such a
 //! page weighs. A long page may also be found by the section that holds them.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
@@ -11,7 +12,7 @@ use regex::Regex;
 use rusqlite::{Connection, Result};
 
 use crate::expiry::today;
-use crate::index::{Db, View, Word, page_of, tables};
+use crate::index::{Db, View, WordList, page_of, tables};
 use crate::page::Page;
 use crate::policy::{Lift, Policy, is_inside, retired_words};
 use crate::relation::Relation;
@@ -191,15 +192,15 @@ impl View {
         best.sort_by(|a, b| (b.is_named.cmp(&a.is_named)).then_with(|| b.rank.total_cmp(&a.rank)));
         best.truncate(asked.limit.unwrap_or(LIMIT));
 
-        let mut replaced: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-        for edge in self.moment.pages.edges() {
-            if let (Relation::Supersedes, Some(to)) = (edge.relation, &edge.to) {
-                let by = replaced.entry(to).or_default();
-                if !by.contains(&edge.from.slug) {
+        let replaced_by = |page: &Page| {
+            let mut by: Vec<String> = Vec::new();
+            for edge in self.moment.pages.edges_to(&page.slug) {
+                if edge.relation == Relation::Supersedes && !by.contains(&edge.from.slug) {
                     by.push(edge.from.slug.clone());
                 }
             }
-        }
+            by
+        };
         answer.found = self.db.read(|db| {
             (best.into_iter())
                 .map(|found| {
@@ -225,8 +226,7 @@ impl View {
                         section,
                         is_weak: found.is_weak,
                         coverage: found.coverage,
-                        superseded_by: (replaced.get(found.page.slug.as_str()).cloned())
-                            .unwrap_or_default(),
+                        superseded_by: replaced_by(&found.page),
                         page: found.page,
                     })
                 })
@@ -264,7 +264,8 @@ impl View {
                 // Still being typed.
                 term.any = format!("{exact}*");
             } else {
-                let near = near(word, self.words(is_archive));
+                let held = self.db.words(db, is_archive)?;
+                let near = near(word, &held);
                 if !near.is_empty() {
                     let near: Vec<String> = near.iter().map(|word| format!("\"{word}\"")).collect();
                     term.any = format!("({})", near.join(" OR "));
@@ -544,7 +545,7 @@ fn close(
 
 /// The brain's words within a small distance of `word`, whole or as the start
 /// of a longer one: the closest three, and of those as close, the most used.
-fn near(word: &str, held: &[Word]) -> Vec<String> {
+fn near(word: &str, held: &WordList) -> Vec<String> {
     let word: Vec<char> = word.chars().collect();
     let most = match word.len() {
         0..4 => return Vec::new(),
@@ -559,15 +560,18 @@ fn near(word: &str, held: &[Word]) -> Vec<String> {
     };
     let wanted = letters(&word);
     let mut rows = <[Vec<usize>; 3]>::default();
-    let mut found: Vec<(usize, i64, &[char])> = Vec::new();
-    for (term, pages) in held {
+    let mut found: Vec<(usize, Reverse<u32>, &str)> = Vec::new();
+    let mut term = Vec::new();
+    for (text, pages) in held.iter() {
+        term.clear();
+        term.extend(text.chars());
         let start = &term[..term.len().min(word.len() + most)];
         if term.len() + most < word.len() || (wanted & !letters(start)).count_ones() as usize > most
         {
             continue;
         }
         let whole = match term.len().abs_diff(word.len()) <= most {
-            true => distance(&word, term, most, &mut rows),
+            true => distance(&word, &term, most, &mut rows),
             false => None,
         };
         let start = match term.len() > word.len() {
@@ -575,12 +579,12 @@ fn near(word: &str, held: &[Word]) -> Vec<String> {
             false => None,
         };
         if let Some(apart) = whole.into_iter().chain(start).min() {
-            found.push((apart, -pages, term));
+            found.push((apart, Reverse(pages), text));
         }
     }
     found.sort();
     (found.iter().take(3))
-        .map(|(_, _, term)| term.iter().collect())
+        .map(|(_, _, word)| (*word).to_owned())
         .collect()
 }
 
@@ -630,9 +634,10 @@ mod tests {
 
     #[test]
     fn a_misspelt_word_is_near_the_one_meant() {
-        let held: Vec<Word> = [("zephyrpick", 2), ("zephyr", 9), ("boat", 5), ("boots", 1)]
-            .map(|(word, pages)| (word.chars().collect(), pages))
-            .to_vec();
+        let mut held = WordList::default();
+        for (word, pages) in [("zephyrpick", 2), ("zephyr", 9), ("boat", 5), ("boots", 1)] {
+            held.add(word, pages);
+        }
         let near = |word| super::near(word, &held);
         assert_eq!(near("zephirpick"), ["zephyrpick"]);
         assert_eq!(near("zehpyrpic"), ["zephyrpick"]);
