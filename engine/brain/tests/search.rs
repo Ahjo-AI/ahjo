@@ -23,6 +23,7 @@ impl Home {
             pages: at("pages"),
             sources: at("sources"),
             index: at("index"),
+            model: None,
         }
     }
 
@@ -462,13 +463,93 @@ const QUESTIONS: &[(&str, &str)] = &[
     ("company tax return", ""),
 ];
 
-#[test]
-fn questions_find_the_page_that_answers_them() {
+/// Questions in words that their pages do not use.
+const MEANT: &[(&str, &str)] = &[
+    ("when do I get my money at the end of the month?", "pay"),
+    ("what makes our customers angry with us?", "complaints"),
+    (
+        "how do we keep the hull from leaking at the joints?",
+        "caulking",
+    ),
+    (
+        "what should I do before cutting wood with a blunt blade?",
+        "sharpening",
+    ),
+    ("how do I make a straight board curved?", "steaming"),
+    (
+        "which ship is the easiest to steer in a straight line?",
+        "keel-study",
+    ),
+    (
+        "what stops the vessel from drifting away at night?",
+        "anchors",
+    ),
+    (
+        "how do we take on young people who want to learn the trade?",
+        "apprentices",
+    ),
+    ("where do the workers eat at noon?", "lunch"),
+    ("how much does the customer pay in advance?", "deposits"),
+    (
+        "what does it cost us to be covered against a blaze?",
+        "insurance",
+    ),
+    (
+        "how do I get a glossy surface that survives the rain?",
+        "varnish",
+    ),
+];
+
+fn yard() -> Home {
     let home = Home::new(&[]);
     for (path, kind, title, summary, text) in YARD {
         let page = format!("---\nkind: {kind}\nsummary: \"{summary}\"\n---\n# {title}\n\n{text}\n");
         home.write(&format!("yard/{path}"), &page);
     }
+    home
+}
+
+/// With the model that ships: `AHJO_BRAIN_MODEL` is the folder that
+/// `scripts/brain-model` filled, which CI sets.
+#[test]
+fn questions_find_the_page_that_means_what_they_ask() {
+    let Some(model) = std::env::var_os("AHJO_BRAIN_MODEL") else {
+        eprintln!("skipped: AHJO_BRAIN_MODEL names no folder");
+        return;
+    };
+    let home = yard();
+    let by_word = home.open();
+    let first = |brain: &Brain| {
+        let place = |(question, answer): &(&str, &str)| {
+            slugs(brain, question)
+                .iter()
+                .position(|slug| slug == answer)
+        };
+        let places: Vec<_> = MEANT.iter().map(place).collect();
+        let within = |most| {
+            let is_within = |place: &&Option<usize>| place.is_some_and(|at| at < most);
+            places.iter().filter(is_within).count()
+        };
+        (within(1), within(3))
+    };
+    let words_alone = first(&by_word);
+    drop(by_word);
+    let places = Places {
+        model: Some(model.into()),
+        ..home.places()
+    };
+    let brain = Brain::open(&places).unwrap();
+    until("every page has its vectors", || {
+        assert_eq!(brain.meaning_fault(), None);
+        search(&brain, MEANT[0].0).not_by_meaning.is_none()
+    });
+    // Raise these when the ranking gets better; never lower them to pass.
+    assert_eq!((words_alone, first(&brain)), ((3, 4), (7, 10)));
+}
+
+#[test]
+fn questions_find_the_page_that_answers_them() {
+    let home = yard();
     let brain = home.open();
     let (mut first, mut five, mut missed) = (0, 0, Vec::new());
     for (question, answer) in QUESTIONS {

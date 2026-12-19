@@ -9,10 +9,11 @@ use std::sync::{Arc, LazyLock};
 use std::thread;
 
 use regex::Regex;
-use rusqlite::{Connection, Result};
+use rusqlite::{Connection, OptionalExtension, Result};
 
 use crate::expiry::today;
-use crate::index::{Db, View, WordList, page_of, tables};
+use crate::index::{Db, Tables, View, WordList, page_of, row_of, tables};
+use crate::meaning::{Meaning, Near, NotReady, is_question, join};
 use crate::page::Page;
 use crate::policy::{Lift, Policy, is_inside, retired_words};
 use crate::relation::Relation;
@@ -59,6 +60,9 @@ pub struct Results {
     /// searched too.
     pub renamed: Renamed,
     pub partial: Option<Partial>,
+    /// Why a question was answered by its words alone, or by the meaning of
+    /// some pages only.
+    pub not_by_meaning: Option<NotReady>,
 }
 
 #[derive(Debug)]
@@ -96,6 +100,8 @@ struct Match {
     is_section: bool,
     is_named: bool,
     is_weak: bool,
+    /// It was found by what it means, and need not hold a word.
+    is_meant: bool,
     coverage: f64,
     rank: f64,
 }
@@ -117,7 +123,12 @@ struct Lifted<'a> {
 }
 
 impl View {
-    pub fn search(&self, root: &Path, asked: &Search) -> Result<Results> {
+    pub fn search(
+        &self,
+        root: &Path,
+        asked: &Search,
+        meaning: Option<&Meaning>,
+    ) -> Result<Results> {
         let policy = &*self.moment.policy;
         let names = tables(asked.is_archive);
         // A glossary that does not read is `check`'s to tell of.
@@ -190,6 +201,18 @@ impl View {
             }
         }
         best.sort_by(|a, b| (b.is_named.cmp(&a.is_named)).then_with(|| b.rank.total_cmp(&a.rank)));
+        // Who names a record wants that one.
+        let is_named = best.iter().any(|found| found.is_named);
+        if let Some(meaning) = meaning
+            && !asked.is_archive
+            && !is_named
+            && is_question(&asked.words)
+        {
+            let (near, why) = meaning.nearest(&asked.words, POOL, is_asked);
+            answer.not_by_meaning = why;
+            best.truncate(POOL);
+            best = self.with_near(best, near, is_asked)?;
+        }
         best.truncate(asked.limit.unwrap_or(LIMIT));
 
         let replaced_by = |page: &Page| {
@@ -204,6 +227,17 @@ impl View {
         answer.found = self.db.read(|db| {
             (best.into_iter())
                 .map(|found| {
+                    if found.is_meant {
+                        let (section, excerpt) = beginning(db, names, &found)?;
+                        return Ok(Found {
+                            excerpt,
+                            section,
+                            is_weak: true,
+                            coverage: found.coverage,
+                            superseded_by: replaced_by(&found.page),
+                            page: found.page,
+                        });
+                    }
                     let (table, name) = match found.is_section {
                         true => (names.sections, "name"),
                         false => (names.pages, "NULL"),
@@ -233,6 +267,48 @@ impl View {
                 .collect::<Result<_>>()
         })?;
         Ok(answer)
+    }
+
+    /// The pages found by word, joined with those near in meaning.
+    fn with_near(
+        &self,
+        by_word: Vec<Match>,
+        near: Vec<Near>,
+        is_asked: impl Fn(&Page) -> bool,
+    ) -> Result<Vec<Match>> {
+        let near = self.db.read(|db| {
+            let mut number = db.prepare_cached("SELECT id FROM item WHERE place = ?")?;
+            let mut found = Vec::new();
+            for one in near {
+                let id: Option<i64> = number.query_row([&one.path], |row| row.get(0)).optional()?;
+                // What is not indexed now is gone, or comes in a moment.
+                if let Some((id, page)) = id.and_then(|id| Some((id, self.pages.get(&id)?)))
+                    && is_asked(page)
+                {
+                    found.push(Match {
+                        row: row_of(id, one.section),
+                        page: page.clone(),
+                        is_section: one.section.is_some(),
+                        is_named: false,
+                        is_weak: true,
+                        is_meant: true,
+                        coverage: 0.0,
+                        rank: 0.0,
+                    });
+                }
+            }
+            Ok(found)
+        })?;
+        let numbers = |all: &[Match]| -> Vec<i64> {
+            (all.iter().map(|one| page_of(one.row, one.is_section))).collect()
+        };
+        let is_weak = by_word.first().is_none_or(|best| best.is_weak);
+        let order = join(&numbers(&by_word), &numbers(&near), is_weak);
+        // What words found says more of why it is there.
+        let mut all: HashMap<i64, Match> = (near.into_iter().chain(by_word))
+            .map(|one| (page_of(one.row, one.is_section), one))
+            .collect();
+        Ok((order.iter().filter_map(|page| all.remove(page))).collect())
     }
 
     /// Each word as the index is asked for it, and the retired ones.
@@ -285,6 +361,32 @@ impl View {
         }
         Ok((terms, renamed))
     }
+}
+
+/// How the part of a page that a question is near to begins, with its name.
+fn beginning(db: &Connection, names: Tables, found: &Match) -> Result<(Option<String>, String)> {
+    let (table, name) = match found.is_section {
+        true => (names.sections, "name"),
+        false => (names.pages, "NULL"),
+    };
+    let shown = db
+        .prepare_cached(&format!(
+            "SELECT {name}, substr(body, 1, 600) FROM {table} WHERE rowid = ?"
+        ))?
+        .query_row([found.row], |row| {
+            Ok((row.get(0)?, row.get::<_, String>(1)?))
+        })
+        .optional()?;
+    let Some((name, text)) = shown else {
+        return Ok((None, String::new()));
+    };
+    let said = (text.lines()).filter(|line| !line.trim_start().starts_with('#'));
+    let mut words = said.flat_map(str::split_whitespace);
+    let mut excerpt = words.by_ref().take(20).collect::<Vec<_>>().join(" ");
+    if words.next().is_some() {
+        excerpt.push_str(" …");
+    }
+    Ok((name, excerpt))
 }
 
 /// Runs the two at once, each on a connection of its own.
@@ -445,6 +547,7 @@ fn weigh(
                 is_section,
                 is_named,
                 is_weak: !(is_named || is_strong),
+                is_meant: false,
                 coverage,
                 rank: score * weight * share * share * part,
             }

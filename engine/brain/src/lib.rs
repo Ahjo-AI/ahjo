@@ -23,6 +23,8 @@ mod front;
 mod inbox;
 mod index;
 mod links;
+mod meaning;
+mod model;
 mod page;
 mod pages;
 mod policy;
@@ -30,6 +32,7 @@ mod relation;
 mod remote;
 mod search;
 mod sources;
+mod vectors;
 mod watch;
 mod writes;
 
@@ -48,6 +51,9 @@ use folder::{Folder, Moment};
 use follow::Follower;
 pub use inbox::Document;
 use index::Index;
+use meaning::Meaning;
+pub use meaning::NotReady;
+use model::Model;
 pub use page::Page;
 use pages::Edge;
 pub use relation::Relation;
@@ -64,6 +70,8 @@ pub struct Brain {
     index: Arc<Index>,
     /// Keeps the index as the files are, until dropped.
     follower: Follower,
+    /// Answers questions by what they mean; none without a model.
+    meaning: Option<Meaning>,
     /// Pushes what is committed, until dropped.
     remote: Remote,
 }
@@ -93,6 +101,9 @@ pub struct Places {
     pub sources: PathBuf,
     /// What is worked out from the two. It may be deleted at any time.
     pub index: PathBuf,
+    /// The files that searching by meaning needs (`scripts/brain-model`);
+    /// none to search by word alone.
+    pub model: Option<PathBuf>,
 }
 
 /// A page with what it names and what names it.
@@ -204,6 +215,14 @@ pub fn repair(pages: &Path) -> Result<Option<String>, Error> {
 
 impl Brain {
     pub fn open(places: &Places) -> Result<Brain, Error> {
+        let model = places.model.clone().map(|model| {
+            let open = move || Ok(Box::new(Model::open(&model)?) as Box<dyn model::Embed>);
+            Box::new(open) as Box<meaning::Open>
+        });
+        Brain::open_with(places, model)
+    }
+
+    fn open_with(places: &Places, model: Option<Box<meaning::Open>>) -> Result<Brain, Error> {
         match commits::settle(&places.pages, Instant::now() + WAIT_AT_START) {
             Ok(None) => {}
             Ok(Some(settled)) => eprintln!("ahjo: {settled}"),
@@ -212,12 +231,19 @@ impl Brain {
         let (index, mut writer, known) = Index::open(places);
         let folder = Arc::new(Folder::new(&places.pages, known));
         writer.begin(&folder.now()?);
-        let follower = Follower::start(folder.clone(), writer);
+        let meaning = model.map(|open| Meaning::start(&places.pages, &places.index, open));
+        let tell = meaning.as_ref().map(Meaning::teller);
+        let follower = Follower::start(folder.clone(), writer, move |now| {
+            if let Some(tell) = &tell {
+                tell(now);
+            }
+        });
         Ok(Brain {
             folder,
             sources: places.sources.clone(),
             index,
             follower,
+            meaning,
             remote: Remote::start(&places.pages),
         })
     }
@@ -374,8 +400,13 @@ impl Brain {
                 return Err(Error::new("bad_request", message));
             }
         }
-        let found = view.search(&self.folder.root, asked);
+        let found = view.search(&self.folder.root, asked, self.meaning.as_ref());
         found.map_err(|failed| self.follower.told(&view.db, failed))
+    }
+
+    /// Why questions are answered by word alone, when something is wrong.
+    pub fn meaning_fault(&self) -> Option<String> {
+        self.meaning.as_ref().and_then(Meaning::fault)
     }
 
     /// What its pages are sorted by now.

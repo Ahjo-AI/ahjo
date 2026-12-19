@@ -600,12 +600,18 @@ fn a_push_that_did_not_happen_is_said_until_one_does() {
         }
     };
     let _serving = home.serve();
-    assert_eq!(home.brain(&["status"]), "nothing needs you\n");
+    // These tests have no model, which is said as long as it is so.
+    let said = "Questions are answered by their words alone";
+    until("the missing model is said", &|| {
+        home.brain(&["status"]).starts_with(said)
+    });
+    let no_model = home.brain(&["status"]);
+    assert_eq!(no_model.lines().count(), 1, "{no_model}");
 
     // A commit that is not to be pushed is not, and nothing is said of it.
     let first = pushed();
     edit("Round", "Flat", true);
-    assert_eq!(home.brain(&["status"]), "nothing needs you\n");
+    assert_eq!(home.brain(&["status"]), no_model);
     assert_eq!(pushed(), first);
 
     std::fs::rename(&remote, &away).unwrap();
@@ -645,8 +651,11 @@ fn a_push_that_did_not_happen_is_said_until_one_does() {
         home.brain(&["status"]).contains("run brain pull")
     });
     assert_eq!(home.brain(&["pull"]), "pulled 2 commit(s)\n");
-    assert_eq!(home.brain(&["status"]), "nothing needs you\n");
-    assert_eq!(home.health()["needs"], serde_json::json!([]));
+    assert_eq!(home.brain(&["status"]), no_model);
+    assert_eq!(
+        home.health()["needs"],
+        serde_json::json!([no_model.trim_end()])
+    );
     assert_eq!(pushed(), home.git(&["rev-parse", "HEAD"]));
     assert_eq!(home.brain(&["pull"]), "nothing new on the remote\n");
 }

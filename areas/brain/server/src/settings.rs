@@ -12,7 +12,11 @@ use serde::Deserialize;
 struct Section {
     pages: Option<PathBuf>,
     sources: Option<PathBuf>,
+    model: Option<PathBuf>,
 }
+
+/// The folder of what it searches by meaning with (`scripts/brain-model`).
+const MODEL: &str = "brain-model";
 
 /// The folders of one brain, on the machine it is on.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,6 +25,8 @@ pub struct Places {
     pub sources: PathBuf,
     /// What is worked out from the pages. It may be deleted at any time.
     pub index: PathBuf,
+    /// What it searches by meaning with.
+    pub model: PathBuf,
     /// The file names the pages' folder, so a missing one is a mistake.
     is_named: bool,
 }
@@ -37,6 +43,10 @@ impl Places {
             pages: place(&section.pages, "pages"),
             sources: place(&section.sources, "sources"),
             index: dir.join("index"),
+            model: match &section.model {
+                Some(named) => config.path(named),
+                None => model(),
+            },
             is_named: section.pages.is_some(),
         })
     }
@@ -51,6 +61,22 @@ impl Places {
         std::fs::create_dir_all(&self.pages)
             .map_err(|error| Error::new("no_pages_folder", format!("{pages}: {error}")))
     }
+}
+
+/// Where an install puts the model, one for every brain of the machine; or
+/// beside the program, where an unpacked release has it.
+fn model() -> PathBuf {
+    let named = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    let data = (named("XDG_DATA_HOME").map(PathBuf::from))
+        .or_else(|| Some(PathBuf::from(named("HOME")?).join(".local/share")));
+    let installed = data.map(|data| data.join("ahjo").join(MODEL));
+    let program = std::env::current_exe().and_then(std::fs::canonicalize);
+    let beside = (program.ok()).and_then(|file| Some(file.parent()?.join(MODEL)));
+    (installed.iter().chain(&beside))
+        .find(|folder| folder.is_dir())
+        .or(installed.as_ref())
+        .cloned()
+        .unwrap_or_else(|| MODEL.into())
 }
 
 #[cfg(test)]

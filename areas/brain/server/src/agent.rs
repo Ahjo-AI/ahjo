@@ -581,6 +581,7 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
         found,
         renamed,
         partial,
+        not_by_meaning,
     } = brain.search(&Asked {
         words: asked.query,
         kind: asked.kind,
@@ -601,6 +602,7 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
             partial.done, partial.of
         ));
     }
+    told.extend(not_by_meaning.map(|why| why.told()));
     if !has_match {
         told.push("Nothing matches closely. Try other words or an alias.".into());
     }

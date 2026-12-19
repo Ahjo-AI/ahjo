@@ -78,6 +78,14 @@ pub fn page_of(row: i64, is_section: bool) -> i64 {
     }
 }
 
+/// The row of a page, or of one of its sections.
+pub fn row_of(page: i64, section: Option<usize>) -> i64 {
+    match section {
+        Some(at) => (page << SECTION_BITS) | at as i64,
+        None => page,
+    }
+}
+
 /// The file, and connections that only read it.
 pub struct Db {
     file: PathBuf,

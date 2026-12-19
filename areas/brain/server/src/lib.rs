@@ -5,6 +5,7 @@
 //! [brain]
 //! pages = "~/notes"          # the folder of Markdown; else the server's own
 //! sources = "~/sources"      # files kept beside it; else the server's own
+//! model = "~/brain-model"    # what it searches by meaning with; else $XDG_DATA_HOME/ahjo/brain-model
 //! ```
 
 mod agent;
@@ -53,14 +54,21 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
             pages: places.pages,
             sources: places.sources,
             index: places.index,
+            model: Some(places.model),
         })?),
     })
 }
 
+fn meaning_fault(brain: &Brain) -> Option<String> {
+    (brain.meaning_fault())
+        .map(|why| format!("Questions are answered by their words alone: {why}."))
+}
+
 impl Area for Server {
     fn needs(&self) -> Vec<String> {
-        (self.brain.unpushed().iter())
-            .map(|unpushed| unpushed.told())
+        let unpushed = self.brain.unpushed().map(|unpushed| unpushed.told());
+        (unpushed.into_iter())
+            .chain(meaning_fault(&self.brain))
             .collect()
     }
 
@@ -180,6 +188,7 @@ impl Area for Server {
                 Ok(BrainStatus {
                     unpushed: brain.unpushed().map(wire::unpushed),
                     kept: wire::kept(kept, stopped),
+                    meaning_fault: meaning_fault(brain),
                 })
             }),
             self.runs(Effect::Writes, |brain, _: PagePull| {

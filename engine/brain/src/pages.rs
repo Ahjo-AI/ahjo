@@ -228,6 +228,13 @@ impl Read {
     pub fn stamp(&self) -> Option<Stamp> {
         self.stamp
     }
+
+    /// When its file was last written; the latest of all where that may be
+    /// now.
+    pub fn modified(&self) -> (bool, Option<SystemTime>) {
+        let modified = self.stamp.and_then(|stamp| stamp.modified);
+        (self.stamp.is_none(), modified)
+    }
 }
 
 /// The files as last read. A copy costs next to nothing, as does finding

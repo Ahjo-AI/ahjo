@@ -60,6 +60,7 @@ pub fn of_search(asked: &str, found: &PagesFound) -> Vec<String> {
             "{why}: it holds {done} of {of} pages, so more may be found later."
         ));
     }
+    notes.extend((found.not_by_meaning.iter()).map(|why| why.text.clone()));
     for renamed in &found.renamed {
         let (word, term) = (&renamed.word, &renamed.term);
         notes.push(format!("{word} is now {term}; searching both."));
@@ -330,7 +331,8 @@ pub fn status(status: &BrainStatus) -> String {
     let unpushed = status.unpushed.iter().map(|it| it.text.clone());
     let needs = !status.kept.stopped.is_empty() || !status.kept.edits.is_empty();
     let kept = needs.then(|| kept(&status.kept));
-    let lines: Vec<String> = unpushed.chain(kept).collect();
+    let meaning = status.meaning_fault.clone();
+    let lines: Vec<String> = unpushed.chain(kept).chain(meaning).collect();
     match lines.is_empty() {
         true => "nothing needs you".to_owned(),
         false => lines.join("\n"),

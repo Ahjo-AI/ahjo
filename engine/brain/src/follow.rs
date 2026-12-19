@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use ahjo_core::Error;
 
-use crate::folder::Folder;
+use crate::folder::{Folder, Moment};
 use crate::index::{Db, Writer};
 
 /// How long a burst of changes has to be over before it is followed, and the
@@ -40,7 +40,13 @@ pub struct Follower {
 }
 
 impl Follower {
-    pub fn start(folder: Arc<Folder>, writer: Writer) -> Follower {
+    /// Keeps the index of `writer`, and tells `tell` each time how the files
+    /// are.
+    pub fn start(
+        folder: Arc<Folder>,
+        writer: Writer,
+        tell: impl Fn(&Arc<Moment>) + Send + 'static,
+    ) -> Follower {
         let (wake, woken) = mpsc::channel();
         let changed = wake.clone();
         let listener = folder.listen(move || {
@@ -57,7 +63,7 @@ impl Follower {
         let is_stopped = writer.is_stopped.clone();
         let thread = thread::spawn(move || {
             let _listener = listener;
-            run(&folder, writer, &woken, look);
+            run(&folder, writer, &woken, look, &tell);
         });
         Follower {
             wake,
@@ -96,12 +102,21 @@ impl Drop for Follower {
     }
 }
 
-fn run(folder: &Folder, mut writer: Writer, woken: &Receiver<Wake>, look: Duration) {
+fn run(
+    folder: &Folder,
+    mut writer: Writer,
+    woken: &Receiver<Wake>,
+    look: Duration,
+    tell: &dyn Fn(&Arc<Moment>),
+) {
     let mut waiting: Vec<Sender<()>> = Vec::new();
     loop {
         let mut is_all = true;
         match folder.now() {
-            Ok(now) => is_all = writer.follow(&folder.root, &now),
+            Ok(now) => {
+                is_all = writer.follow(&folder.root, &now);
+                tell(&now);
+            }
             Err(error) => eprintln!("ahjo: {}", error.message),
         }
         for done in waiting.drain(..) {

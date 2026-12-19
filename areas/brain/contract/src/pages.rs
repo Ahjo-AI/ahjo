@@ -369,6 +369,10 @@ pub struct PagesFound {
     /// The index does not hold every page yet, so more may be found later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial: Option<PartialIndex>,
+    /// Why a question was answered by its words alone, or by the meaning of
+    /// only some pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_by_meaning: Option<NotByMeaning>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -401,6 +405,19 @@ pub struct PartialIndex {
     pub of: usize,
     /// It is being made again because it was damaged.
     pub was_damaged: bool,
+}
+
+/// Searching by meaning is not ready: it has read `done` of `of` pages, or
+/// has failed.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct NotByMeaning {
+    pub done: usize,
+    pub of: usize,
+    /// What is wrong, when something is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault: Option<String>,
+    /// All of it in a sentence.
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -627,6 +644,10 @@ pub struct BrainStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpushed: Option<Unpushed>,
     pub kept: KeptFiles,
+    /// Why questions are answered by their words alone, when something is
+    /// wrong.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meaning_fault: Option<String>,
 }
 
 /// Commits that could not be pushed. It is shown until a push succeeds.

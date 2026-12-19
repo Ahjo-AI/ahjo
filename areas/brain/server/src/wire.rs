@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use ahjo_brain_contract::pages as wire;
 use ahjo_brain_engine::{
-    Brain, Direction, Entity, Finding, Kept, Link, New, Page, Results, Search, Shown, Step,
-    Stopped, Unpushed, Version, Written,
+    Brain, Direction, Entity, Finding, Kept, Link, New, NotReady, Page, Results, Search, Shown,
+    Step, Stopped, Unpushed, Version, Written,
 };
 
 pub fn line(page: &Page) -> wire::PageLine {
@@ -161,6 +161,19 @@ pub fn found(results: Results) -> wire::PagesFound {
             done: partial.done,
             of: partial.of,
             was_damaged: partial.was_damaged,
+        }),
+        not_by_meaning: results.not_by_meaning.map(|why| {
+            let text = why.told();
+            let (done, of, fault) = match why {
+                NotReady::Building { done, of } => (done, of, None),
+                NotReady::Failed(why) => (0, 0, Some(why)),
+            };
+            wire::NotByMeaning {
+                done,
+                of,
+                fault,
+                text,
+            }
         }),
     }
 }

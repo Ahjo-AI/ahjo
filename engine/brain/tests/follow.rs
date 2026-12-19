@@ -278,6 +278,7 @@ fn places(home: &Path, index: &str) -> Places {
         pages: home.join("pages"),
         sources: home.join("sources"),
         index: home.join(index),
+        model: None,
     }
 }
 

@@ -49,6 +49,11 @@ pub struct Page {
 }
 
 impl Page {
+    /// Whether its file could be read.
+    pub(crate) fn is_read(&self) -> bool {
+        self.fault.is_none()
+    }
+
     /// The page at `path`, whose file could not be read.
     pub fn unread(path: &str, fault: String, policy: &Policy) -> Page {
         let slug = slug(path, policy);
