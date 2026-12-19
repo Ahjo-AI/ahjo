@@ -2303,4 +2303,13 @@ fn a_run_resumes_as_soon_as_it_is_seen_to_have_blocked() {
         }
         c.resume(&id, Default::default()).unwrap();
     }
+    // The last resume's worker still writes in the scratch folder: wait for
+    // it to block again and stop the coordinator, which waits for its
+    // workers, before the folder is removed (it was not empty, ahjo-ppgp).
+    while c.run(&id).unwrap().status != "blocked" {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    c.shutdown(Instant::now() + Duration::from_secs(60))
+        .unwrap();
 }
