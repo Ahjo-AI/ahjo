@@ -49,6 +49,9 @@ const TAKEN: &[&str] = &["ahjo", "ahjo-swarm", "desk", "brain"];
 /// unless the node offers another first.
 const RETRY_FAILED: Duration = Duration::from_secs(6 * 60 * 60);
 
+/// The first wait before the node is asked again after it did not answer.
+const FIRST_PAUSE: Duration = Duration::from_secs(1);
+
 /// How long one file of the node's build may take to arrive.
 const DOWNLOAD_LONGEST: Duration = Duration::from_secs(300);
 
@@ -637,7 +640,9 @@ pub async fn watch(flags: &Flags) -> Result<Value, Error> {
     // The manifest last seen, and one that failed here and when.
     let mut seen: Option<String> = None;
     let mut failed: Option<(String, Instant)> = None;
-    let mut pause = Duration::from_secs(5);
+    // A node restarting answers again within seconds: asked again after
+    // one, then after twice as long each time it does not.
+    let mut pause = FIRST_PAUSE;
     loop {
         let record = load()?.ok_or_else(not_following)?;
         if !record.automatic {
@@ -720,7 +725,7 @@ pub async fn watch(flags: &Flags) -> Result<Value, Error> {
             }
             Ok(_) => {
                 failed = None;
-                pause = Duration::from_secs(5);
+                pause = FIRST_PAUSE;
             }
             // The node going away under the download, or another update
             // running: the same build is asked for again shortly.
@@ -736,7 +741,7 @@ pub async fn watch(flags: &Flags) -> Result<Value, Error> {
             Err(error) => {
                 eprintln!("ahjo upgrade --watch: {} ({})", error.message, error.code);
                 failed = Some((offered.tag, Instant::now()));
-                pause = Duration::from_secs(5);
+                pause = FIRST_PAUSE;
             }
         }
     }

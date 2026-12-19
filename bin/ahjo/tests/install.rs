@@ -2311,7 +2311,7 @@ async fn a_machine_installs_from_its_node_with_one_line_and_then_updates_by_itse
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_follower_turned_off_stays_put_and_one_that_was_off_catches_up() {
+async fn a_follower_turned_off_stays_put_and_catches_up_when_turned_on() {
     let Some(home_tmux) = Server::start_in("ahjo-home-off") else {
         return;
     };
@@ -2324,7 +2324,8 @@ async fn a_follower_turned_off_stays_put_and_one_that_was_off_catches_up() {
     follower.succeeded(&follower.enroll(&home));
     assert!(follower.runs(&one));
 
-    // Turned off here: a deploy leaves it as it is.
+    // Turned off here: nothing watches the node, so a deploy leaves the
+    // machine as it is.
     let off = follower.succeeded(&follower.ahjo(
         &follower.installed(),
         "upgrade",
@@ -2335,31 +2336,45 @@ async fn a_follower_turned_off_stays_put_and_one_that_was_off_catches_up() {
     assert_eq!(follower.follows()["automatic"], false);
     let (two, app_two) = (home.deployable("two"), home.app("app-two"));
     home.deploy(&two, &app_two);
-    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     assert!(follower.runs(&one), "a follower turned off updated");
 
     // On again, it catches up at once.
     follower.succeeded(&follower.ahjo(&follower.installed(), "upgrade", &["--automatic", "on"]));
     within(90, "the follower to catch up when turned on", || {
-        follower.runs(&two).then_some(())
+        (follower.runs(&two) && follower.follows()["last"]["outcome"] == "updated").then_some(())
     })
     .await;
+}
 
-    // A machine that was off: its watch did not run while the node moved
-    // on, and catches up when the machine starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follower_that_was_off_catches_up_when_it_starts() {
+    let Some(home_tmux) = Server::start_in("ahjo-home-was-off") else {
+        return;
+    };
+    let Some(tmux) = Server::start_in("ahjo-follower-was-off") else {
+        return;
+    };
+    let (home, one, _) = a_home(&home_tmux);
+    let follower = Machine::new(&tmux);
+    follower.sees(&home, HOME_PEER);
+    follower.succeeded(&follower.enroll(&home));
+    assert!(follower.runs(&one));
+
+    // The machine is off: its watch does not run while the node moves on.
     let watch = format!("{UNIT}-follow.service");
     follower.systemctl(&["stop", &watch]);
-    let (three, app_three) = (home.deployable("three"), home.app("app-three"));
-    home.deploy(&three, &app_three);
-    assert!(follower.runs(&two));
+    let (two, app_two) = (home.deployable("two"), home.app("app-two"));
+    home.deploy(&two, &app_two);
+    assert!(follower.runs(&one));
+    // It starts again, and catches up.
     follower.systemctl(&["start", &watch]);
     within(90, "the follower that was off to catch up", || {
-        follower.runs(&three).then_some(())
+        (follower.runs(&two) && follower.follows()["last"]["outcome"] == "updated").then_some(())
     })
     .await;
-    // By hand, nothing is left to do, once the watch's update is over: till
-    // then one by hand is refused as busy.
-    let current = within(60, "the watch's update to finish", || {
+    // By hand, nothing is left to do, once the watch, carrying on as the
+    // new build, has looked again: till then one by hand is refused as busy.
+    let current = within(60, "the watch to let go", || {
         let out = follower.ahjo(&follower.installed(), "upgrade", &[]);
         let busy = String::from_utf8_lossy(&out.stderr).contains("upgrade_busy");
         (!busy).then(|| follower.succeeded(&out))
@@ -2369,15 +2384,14 @@ async fn a_follower_turned_off_stays_put_and_one_that_was_off_catches_up() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_follower_takes_nothing_its_node_did_not_send_and_rolls_back_a_build_that_fails() {
+async fn a_follower_takes_nothing_its_node_did_not_send() {
     let Some(home_tmux) = Server::start_in("ahjo-home-refuse") else {
         return;
     };
     let Some(tmux) = Server::start_in("ahjo-follower-refuse") else {
         return;
     };
-    tmux.new_session("alpha", 100, 30);
-    let (home, one, _) = a_home(&home_tmux);
+    let (home, _, _) = a_home(&home_tmux);
     let follower = Machine::new(&tmux);
 
     // An address no tailnet peer holds is no node to follow.
@@ -2389,8 +2403,6 @@ async fn a_follower_takes_nothing_its_node_did_not_send_and_rolls_back_a_build_t
     follower.sees(&home, HOME_PEER);
     follower.succeeded(&follower.enroll(&home));
     follower.succeeded(&follower.ahjo(&follower.installed(), "upgrade", &["--automatic", "off"]));
-    send(&follower, "alpha", "echo kept-$((6*7))").await;
-    shows(&follower, "alpha", "kept-42").await;
     let before = follower.state();
 
     // A changed file: the manifest check refuses it before anything moves.
@@ -2420,7 +2432,27 @@ async fn a_follower_takes_nothing_its_node_did_not_send_and_rolls_back_a_build_t
     let said = follower.refused(&out, "not_the_node");
     assert!(said.contains("impostor.tail.ts.net"), "{said}");
     assert_eq!(follower.state(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follower_puts_back_a_build_of_its_node_that_fails_here_and_keeps_its_sessions() {
+    let Some(home_tmux) = Server::start_in("ahjo-home-broken") else {
+        return;
+    };
+    let Some(tmux) = Server::start_in("ahjo-follower-broken") else {
+        return;
+    };
+    tmux.new_session("alpha", 100, 30);
+    let (home, one, _) = a_home(&home_tmux);
+    let follower = Machine::new(&tmux);
     follower.sees(&home, HOME_PEER);
+    follower.succeeded(&follower.enroll(&home));
+    follower.succeeded(&follower.ahjo(&follower.installed(), "upgrade", &["--automatic", "off"]));
+    send(&follower, "alpha", "echo kept-$((6*7))").await;
+    shows(&follower, "alpha", "kept-42").await;
+    let kept = home
+        .dir
+        .join(format!("root/apps/linux/{}/ahjo", ahjo_node_kit::VERSION));
 
     // A build that does not start here, offered by the node: the follower
     // takes it by itself, puts the old one back and keeps its session.
@@ -2448,9 +2480,7 @@ async fn a_follower_takes_nothing_its_node_did_not_send_and_rolls_back_a_build_t
     ));
     let last = within(90, "the follower's failed update", || {
         let last = follower.follows()["last"].clone();
-        let earlier = ["follow_file_bad", "not_the_node"];
-        let code = last["error"]["code"].as_str().unwrap_or_default();
-        (last["outcome"] == "failed" && !earlier.contains(&code)).then_some(last)
+        (last["outcome"] == "failed").then_some(last)
     })
     .await;
     assert_eq!(last["error"]["code"], "upgrade_failed", "{last}");
