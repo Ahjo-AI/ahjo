@@ -3,23 +3,26 @@
 
 use std::fs::File;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ahjo_core::Error;
-use ahjo_desk_contract::{Copied, Draft, MEDIA_PATH, SHOWN_PATH};
-use ahjo_desk_engine::{Copies, Store, Waiting};
+use ahjo_desk_contract::{
+    ATTACHED_PATH, Attachment, Copied, Draft, LARGEST_ATTACHED, MEDIA_PATH, SHOWN_PATH,
+};
+use ahjo_desk_engine::{Copies, Store, Waiting, hash};
 use ahjo_node_kit::{Failure, bytes};
-use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path as At, Query, State};
 use axum::http::StatusCode;
 use axum::http::header::{
-    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderMap, HeaderValue, LOCATION, RANGE,
+    CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderMap,
+    HeaderValue, LOCATION, RANGE,
 };
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
 use futures_util::StreamExt;
 use serde::Deserialize;
 use tokio::sync::Notify;
@@ -93,7 +96,21 @@ impl Media {
 
 /// Refuses an ask whose files have not all arrived whole.
 pub(crate) fn have_come(copies: &Copies, draft: &Draft) -> Result<(), Error> {
-    for file in draft.all_media().flat_map(|media| &media.files) {
+    let files = draft.all_media().flat_map(|media| &media.files);
+    came(copies, files, "post it again with desk ask")
+}
+
+/// Refuses files that have not all arrived whole, and says what to do `then`.
+pub(crate) fn came<'a>(
+    copies: &Copies,
+    files: impl Iterator<Item = &'a Copied>,
+    then: &str,
+) -> Result<(), Error> {
+    let lacks = |file: &Copied| {
+        let why = format!("The desk did not get all of {}: {then}", file.name);
+        Error::new("no_copy", why)
+    };
+    for file in files {
         let (_, copy) = copies
             .find(&file.hash)
             .map_err(|error| match &*error.code {
@@ -108,14 +125,6 @@ pub(crate) fn have_come(copies: &Copies, draft: &Draft) -> Result<(), Error> {
     Ok(())
 }
 
-fn lacks(file: &Copied) -> Error {
-    let why = format!(
-        "The desk did not get all of {}: post it again with desk ask",
-        file.name
-    );
-    Error::new("no_copy", why)
-}
-
 pub(crate) fn routes(media: Arc<Media>) -> Router {
     Router::new()
         .route(&format!("{MEDIA_PATH}/{{hash}}"), put(receive))
@@ -126,6 +135,11 @@ pub(crate) fn routes(media: Arc<Media>) -> Router {
         .route(
             &format!("{SHOWN_PATH}/{{desk}}/{{ask}}/{{round}}/{{media}}/{{*name}}"),
             get(one),
+        )
+        .route(ATTACHED_PATH, post(attach))
+        .route(
+            &format!("{ATTACHED_PATH}/{{desk}}/{{ask}}/{{round}}/{{hash}}"),
+            get(attached),
         )
         .with_state(media)
 }
@@ -151,37 +165,135 @@ async fn receive(
     At(hash): At<String>,
     body: Body,
 ) -> Result<StatusCode, Refused> {
-    let (pieces, mut came) = tokio::sync::mpsc::channel::<Bytes>(4);
-    let copies = media.copies.clone();
-    let kept = tokio::spawn(blocking(move || {
-        let mut coming = copies.receive(&hash)?;
-        while let Some(piece) = came.blocking_recv() {
-            coming.write(&piece)?;
-        }
-        // One cut short is not what it is named for.
-        coming.finish()
-    }));
-    let bad = |why: &str| Refused(Error::new("bad_copy", why));
-    let (mut body, mut size) = (body.into_data_stream(), 0);
-    loop {
-        let next = tokio::time::timeout(SILENCE, body.next()).await;
-        let Some(piece) = next.map_err(|_| bad("Nothing more came"))? else {
-            break;
-        };
-        let piece = piece.map_err(|error| bad(&format!("It did not all come: {error}")))?;
-        size += piece.len() as u64;
-        if size > LARGEST {
-            return Err(bad("A file of an ask holds 4 GB at most"));
-        }
-        // A copy that cannot be written says why itself.
-        if pieces.send(piece).await.is_err() {
-            break;
-        }
-    }
-    drop(pieces);
-    let kept = kept.await;
-    kept.unwrap_or_else(|error| Err(Error::new("store_failed", error.to_string())))?;
+    let big = "A file of an ask holds 4 GB at most";
+    media.keep(Some(hash), body, LARGEST, big).await?;
     Ok(StatusCode::CREATED)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Named {
+    name: String,
+}
+
+/// Keeps a file the user attaches. A browser cannot tell its hash on a plain
+/// HTTP address, so it is told it.
+async fn attach(
+    State(media): State<Arc<Media>>,
+    Query(Named { name }): Query<Named>,
+    body: Body,
+) -> Result<Json<Copied>, Refused> {
+    let big = "An attached file holds 25 MB at most";
+    let (hash, size) = media.keep(None, body, LARGEST_ATTACHED, big).await?;
+    media.came.notify_one();
+    Ok(Json(Copied { name, hash, size }))
+}
+
+/// A file that came with an answer: a picture is shown, anything else is
+/// only downloaded, under the name the page gives it.
+async fn attached(
+    State(media): State<Arc<Media>>,
+    At((desk, id, number, hash)): At<(String, String, i64, String)>,
+    headers: HeaderMap,
+) -> Result<Response, Refused> {
+    let (store, copies) = (media.store.clone(), media.copies.clone());
+    let find = move || {
+        let ask = store.ask(&desk, &id)?;
+        let answer = ask.round(number).and_then(|round| round.answer.as_ref());
+        let file = answer.and_then(|answer| answer.attachments.iter().find(|it| it.hash == hash));
+        let none = || Error::new("no_copy", format!("{id} round {number} has no such file"));
+        let file = file.ok_or_else(none)?;
+        Ok((bytes::picture_type(&file.name), copies.find(&hash)?.1))
+    };
+    let (kind, copy) = blocking(find).await?;
+    let mut shown = shown(copy, kind, STILL, headers.get(RANGE))?;
+    if kind == ANY {
+        let saved = HeaderValue::from_static("attachment");
+        shown.headers_mut().insert(CONTENT_DISPOSITION, saved);
+    }
+    Ok(shown)
+}
+
+/// The type of what is only bytes.
+const ANY: &str = "application/octet-stream";
+
+/// What the user attached to an answer, each file under its own name in
+/// `folder`, which may be emptied: an agent tells a picture by its name.
+pub(crate) fn lay_out(
+    copies: &Copies,
+    folder: &Path,
+    files: &[Copied],
+    url: &str,
+) -> Result<Vec<Attachment>, Error> {
+    let failed = |error: std::io::Error| Error::new("store_failed", error.to_string());
+    let lay_out = |file: &Copied| {
+        let folder = folder.join(&file.hash);
+        let path = folder.join(&file.name);
+        let (_, mut copy) = copies.find(&file.hash)?;
+        let laid = File::open(&path).and_then(|mut laid| hash(&mut laid, &mut std::io::sink()));
+        // Whoever was told of it may have changed it.
+        if laid.ok().as_ref() != Some(&file.hash) {
+            std::fs::create_dir_all(&folder).map_err(failed)?;
+            let mut part = tempfile::NamedTempFile::new_in(&folder).map_err(failed)?;
+            std::io::copy(&mut copy, &mut part).map_err(failed)?;
+            part.persist(&path).map_err(|error| failed(error.error))?;
+        }
+        Ok(Attachment {
+            name: file.name.clone(),
+            path: path.display().to_string(),
+            url: format!("{url}/{}", file.hash),
+        })
+    };
+    files.iter().map(lay_out).collect()
+}
+
+impl Media {
+    /// Keeps what comes, at most `most` bytes, and says its hash and size:
+    /// `hash`, if who sends it could tell.
+    async fn keep(
+        &self,
+        hash: Option<String>,
+        body: Body,
+        most: u64,
+        big: &str,
+    ) -> Result<(String, u64), Error> {
+        let (pieces, mut came) = tokio::sync::mpsc::channel::<Bytes>(4);
+        let copies = self.copies.clone();
+        let (whole, is_whole) = tokio::sync::oneshot::channel::<()>();
+        let kept = tokio::spawn(blocking(move || {
+            let mut coming = copies.receive(hash.as_deref())?;
+            while let Some(piece) = came.blocking_recv() {
+                coming.write(&piece)?;
+            }
+            match is_whole.blocking_recv() {
+                Ok(()) => coming.finish(),
+                Err(_) => Err(Error::new("bad_copy", "It did not all come")),
+            }
+        }));
+        let bad = |why: &str| Error::new("bad_copy", why);
+        let (mut body, mut size) = (body.into_data_stream(), 0);
+        loop {
+            let next = tokio::time::timeout(SILENCE, body.next()).await;
+            let Some(piece) = next.map_err(|_| bad("Nothing more came"))? else {
+                break;
+            };
+            let piece = piece.map_err(|error| bad(&format!("It did not all come: {error}")))?;
+            size += piece.len() as u64;
+            if size > most {
+                return Err(bad(big));
+            }
+            // A copy that cannot be written says why itself.
+            if pieces.send(piece).await.is_err() {
+                break;
+            }
+        }
+        let _ = whole.send(());
+        drop(pieces);
+        let kept = kept.await;
+        let hash =
+            kept.unwrap_or_else(|error| Err(Error::new("store_failed", error.to_string())))?;
+        Ok((hash, size))
+    }
 }
 
 /// Which of an ask's pictures: the desk, the ask, its round, the picture.
@@ -238,7 +350,7 @@ async fn first(
         which.0, which.1, which.2, which.3
     );
     let (_, file, copy) = media.find(which, None).await?;
-    if asked.small && bytes::picture_type(&file.name) != "application/octet-stream" {
+    if asked.small && bytes::picture_type(&file.name) != ANY {
         let small = media.small.join(format!("{}.jpg", file.hash));
         let made = small.clone();
         let made = blocking(move || match made.exists() {
@@ -267,7 +379,8 @@ async fn one(
     let (files, file, copy) = media.find((desk, ask, round, id), Some(name)).await?;
     let kind = bytes::served_type(&file.name);
     let is_page = kind.starts_with("text/html");
-    if (is_page || kind.starts_with("text/css")) && files.len() > 1 {
+    let has_fonts = (is_page || kind.starts_with("text/css")) && files.len() > 1;
+    if has_fonts && file.size <= LARGEST_WRITTEN {
         let copies = media.copies.clone();
         let text = blocking(move || with_fonts(copy, &file.name, &files, &copies)).await?;
         return Ok((said(kind, if is_page { PAGE } else { STILL }), text).into_response());
@@ -318,6 +431,10 @@ fn in_address(name: &str) -> String {
     name.bytes().map(one).collect()
 }
 
+/// The most bytes a page or style sheet is written anew in; a font that would
+/// take it past that stays a name.
+const LARGEST_WRITTEN: u64 = 100_000_000;
+
 /// The page or style sheet called `name` with the fonts that came with it
 /// written into it. A browser refuses a sandboxed page a font from a file,
 /// and allowing it would let any other site's page read the desk's files.
@@ -341,7 +458,11 @@ fn with_fonts(copy: File, name: &str, files: &[Copied], copies: &Copies) -> Resu
                     file.name == font || in_path(&file.name) == font
                 })
             })
-            .filter(|file| bytes::served_type(&file.name).starts_with("font/"));
+            .filter(|file| bytes::served_type(&file.name).starts_with("font/"))
+            .filter(|font| {
+                let others = (written.len() + named.len()) as u64;
+                others + font.size.div_ceil(3) * 4 <= LARGEST_WRITTEN
+            });
         if let Some(font) = font {
             let bytes = whole(copies.find(&font.hash)?.1).map_err(failed)?;
             let kind = bytes::served_type(&font.name);

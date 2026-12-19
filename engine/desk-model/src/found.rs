@@ -71,6 +71,7 @@ impl Round {
         all.extend(posted.replies.iter().map(|reply| &*reply.text));
         if let Some(answer) = &self.answer {
             all.push(&answer.comment);
+            all.extend(answer.attachments.iter().map(|file| &*file.name));
             all.extend(answer.answers.values().map(|given| &*given.comment));
         }
         all.extend(self.marks.iter().map(|mark| &*mark.text));

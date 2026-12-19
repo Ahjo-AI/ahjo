@@ -17,6 +17,7 @@ anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["query"] }
 base64 = "0.22"
 futures-util = "0.3"
+jiff = "0.2"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 regex = "1"
 resvg = { version = "0.46", default-features = false, features = ["text"] }
@@ -26,3 +27,7 @@ serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["process", "rt", "sync", "time"] }
+
+# Runs the page's own script in its tests.
+[target.'cfg(unix)'.dev-dependencies]
+rquickjs = "0.15"

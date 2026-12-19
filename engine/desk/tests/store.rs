@@ -66,6 +66,7 @@ fn pick(option: &str) -> DraftAnswer {
         options: vec![option.into()],
         comment: String::new(),
         answers: BTreeMap::new(),
+        attachments: Vec::new(),
     }
 }
 
@@ -119,7 +120,7 @@ fn each_desk_numbers_its_own_asks() {
     store.post("lamps", draft("One"), None).unwrap();
     let boat = store.post("boats", draft("Two"), None).unwrap();
     assert_eq!((boat.id.as_str(), boat.revision), ("B1", 1));
-    let listed = store.list("boats").unwrap();
+    let listed = store.list("boats").unwrap().0;
     assert_eq!(listed, [boat]);
     assert_eq!(store.ask("boats", "L1").unwrap_err().code, "bad_id");
     assert_eq!(store.ask("boats", "B2").unwrap_err().code, "unknown_ask");
@@ -153,7 +154,7 @@ fn a_refused_write_leaves_nothing() {
     );
     wrong.options.clear();
     assert!(store.answer("lamps", "L1", saw(&before), wrong).is_err());
-    assert_eq!(store.list("lamps").unwrap(), [before]);
+    assert_eq!(store.list("lamps").unwrap().0, [before]);
     assert_eq!(store.post("lamps", draft("Next"), None).unwrap().id, "L2");
     store.end("lamps", "L2", ANY, End::Withdraw).unwrap();
     assert!(
@@ -278,13 +279,13 @@ fn asks_are_taken_all_or_none_and_the_next_round_keeps_who_took_them() {
         store.post("lamps", draft(title), None).unwrap();
     }
     let lead = "lamps-lead-2";
-    let before = store.list("lamps").unwrap();
+    let before = store.list("lamps").unwrap().0;
     let wrong = ["L1".to_owned(), "L9".to_owned()];
     assert_eq!(
         store.take("lamps", &wrong, lead, None).unwrap_err().code,
         "unknown_ask"
     );
-    assert_eq!(store.list("lamps").unwrap(), before);
+    assert_eq!(store.list("lamps").unwrap().0, before);
     let taken = store
         .take("lamps", &["L1".into(), "L2".into()], lead, None)
         .unwrap();

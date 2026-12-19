@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 use ahjo_core::{Error, TypedCommand};
 use ahjo_desk_contract::{
     Ask, AskAnswer, AskCheck, AskComment, AskCreate, AskDone, AskDraw, AskEnd, AskLine, AskList,
-    AskSearch, AskShow, AskTake, AskWait, DeliveryDrop, DeliveryRetry, DeskFind, DrawnPicture, End,
-    InboxList, InboxMarkSeen, KINDS, LONGEST_WAIT, PageRewrite, Round, Status, Undelivered,
-    Verdict,
+    AskSearch, AskShow, AskTake, AskWait, Attachment, AttachmentList, AttachmentsListed,
+    DeliveryDrop, DeliveryRetry, DeskFind, DrawnPicture, End, InboxList, InboxMarkSeen, KINDS,
+    LONGEST_WAIT, PageRewrite, Round, Status, Undelivered, Verdict,
 };
 use ahjo_desk_server::LISTING;
 use ahjo_node_kit::product::{Args, BadWords, DESK, Instance, serve};
@@ -255,7 +255,7 @@ impl Server {
     }
 
     /// Prints these rounds of `ask` in words, each with where its marked
-    /// pictures are, or `whole` when asked for JSON.
+    /// pictures and the files that came with its answer are, or `whole` when asked for JSON.
     async fn print(
         &self,
         args: &Args,
@@ -281,6 +281,23 @@ impl Server {
                         }
                     }
                     Err(error) => said += &format!("\nComposite unavailable: {}", error.message),
+                }
+            }
+            let has_files = (round.answer.as_ref()).is_some_and(|it| !it.attachments.is_empty());
+            if has_files && !args.has("--json") {
+                let request = AttachmentList {
+                    desk: self.desk.clone(),
+                    id: ask.id.clone(),
+                    round: Some(round.round),
+                };
+                match self.call(&request).await {
+                    Ok(AttachmentsListed { files }) => {
+                        for Attachment { name, path, url } in files {
+                            let at = if is_here { path } else { url };
+                            said += &format!("\nFile {name}: {at}");
+                        }
+                    }
+                    Err(error) => said += &format!("\nFiles unavailable: {}", error.message),
                 }
             }
             words.push(said);
@@ -491,6 +508,7 @@ async fn answer(args: Args) -> Result<(), Failed> {
             options,
             comment: args.value("--comment").unwrap_or_default().to_owned(),
             answers: std::collections::BTreeMap::new(),
+            attachments: Vec::new(),
             via: Some("the command line".into()),
         })
         .await?;

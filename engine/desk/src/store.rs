@@ -400,10 +400,24 @@ impl Store {
     }
 
     /// Every ask of a desk by number, each at its current round: `history`
-    /// is left empty.
-    pub fn list(&self, desk: &str) -> Result<Vec<Ask>, Error> {
+    /// is left empty. And the number of the last change they hold.
+    pub fn list(&self, desk: &str) -> Result<(Vec<Ask>, i64), Error> {
         let (desk_id, desk) = self.desk(desk)?;
-        listed(&self.db(), *desk_id, desk, Rounds::Current)
+        let asks = listed(&self.db(), *desk_id, desk, Rounds::Current)?;
+        let change = asks.iter().map(|ask| ask.revision).max().unwrap_or(0);
+        Ok((asks, change))
+    }
+
+    /// The number of the last change to a desk's asks.
+    pub fn change(&self, desk: &str) -> Result<i64, Error> {
+        let (desk_id, _) = self.desk(desk)?;
+        self.db()
+            .query_row(
+                "SELECT coalesce(max(change), 0) FROM record WHERE desk = ?1",
+                [desk_id],
+                |row| row.get(0),
+            )
+            .map_err(failed)
     }
 
     /// The asks of a desk that hold every word of `query` in any round, with

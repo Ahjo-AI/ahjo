@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Choice, Mark, MarkKind, Question, Round, one_line};
+use crate::{Choice, Copied, Mark, MarkKind, Question, Round, one_line};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Answer {
@@ -19,6 +19,9 @@ pub struct Answer {
     /// To a grilling round: each answered question's, by its id. One left out was skipped.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub answers: BTreeMap<String, GrillAnswer>,
+    /// Files the user sent with it, which the desk has copies of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Copied>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub at: String,
 }
@@ -76,6 +79,11 @@ impl Round {
     /// The answer in a few words, without its comment: `picked Oak + 2 pins`.
     pub fn answer_words(&self) -> Option<String> {
         let answer = self.answer.as_ref()?;
+        let files = match answer.attachments.len() {
+            0 => String::new(),
+            1 => " + 1 file".into(),
+            count => format!(" + {count} files"),
+        };
         let has_doc = self.posted.doc.is_some();
         let is_job = self.posted.folder.is_some();
         let words = match answer.verdict {
@@ -97,16 +105,20 @@ impl Round {
             }
             Verdict::Elsewhere => "answered elsewhere".into(),
             Verdict::CloseWork => "closed the work".into(),
-            Verdict::Marks if self.marks.is_empty() => "words only".into(),
+            Verdict::Marks if self.marks.is_empty() => match answer.comment.trim() {
+                "" if !files.is_empty() => return Some(files.trim_start_matches(" + ").into()),
+                _ => "words only".into(),
+            },
             Verdict::Marks => {
                 let count = counted(self.media_marks());
-                return Some(match count {
+                let marks = match count {
                     Some(count) => format!("marks only ({count})"),
                     None => "marks only".into(),
-                });
+                };
+                return Some(marks + &files);
             }
         };
-        Some(words + &added(self.media_marks()))
+        Some(words + &added(self.media_marks()) + &files)
     }
 
     /// What was answered to one question, and what was marked on its

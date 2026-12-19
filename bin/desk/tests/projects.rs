@@ -410,9 +410,12 @@ fn a_check_runs_once_at_a_time_and_ends_with_the_desk() {
         std::thread::sleep(Duration::from_millis(5));
     };
     home.desk(&["ask", "--round", "Q1", "--title", "And again"]);
-    // It ends at once, though what it waits for has not come.
-    let is_running =
-        || ran(std::process::Command::new("sh").args(["-c", &format!("kill -0 {pid}")])).2 == 0;
+    // It ends at once, though what it waits for has not come. One that has
+    // ended keeps its number, as a zombie, until the desk collects it.
+    let is_running = || {
+        let state = ran(std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid])).0;
+        !state.is_empty() && !state.trim_start().starts_with('Z')
+    };
     while is_running() {
         assert!(started.elapsed() < PATIENCE, "the old check runs on");
         std::thread::sleep(Duration::from_millis(5));
@@ -465,6 +468,7 @@ fn a_hands_job_is_in_the_work_folder_and_only_done_answers_it() {
         options: Vec::new(),
         comment: "no licence".into(),
         answers: std::collections::BTreeMap::new(),
+        attachments: Vec::new(),
         via: None,
     };
     let refused = home.call(&answer("Q1", Verdict::Accept)).unwrap_err();

@@ -10,6 +10,7 @@ use ahjo_node_kit::Config;
 use ahjo_node_kit::checkout;
 use serde::Deserialize;
 
+use crate::browser::TAKEN;
 use crate::check::Checks;
 use crate::job::JobChecker;
 
@@ -42,6 +43,8 @@ struct DeskSection {
     hands: Option<Hands>,
     world: Option<WorldSection>,
     brain: Option<BrainSection>,
+    slice: Option<String>,
+    theme: Option<PathBuf>,
     unlisted: bool,
 }
 
@@ -115,6 +118,14 @@ impl Settings {
         }
         settings.media = settings.media.as_deref().map(|media| config.path(media));
         for (key, desk) in &mut settings.desks {
+            let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
+            if key.is_empty() || !key.chars().all(is_plain) || TAKEN.contains(&key.as_str()) {
+                return bad(format!(
+                    "{key:?} cannot be a desk's key, which is in its address: use letters, \
+                     digits, - and _, and none of {}",
+                    TAKEN.join(", ")
+                ));
+            }
             if desk.prefix.is_empty() || !desk.prefix.bytes().all(|b| b.is_ascii_uppercase()) {
                 return bad(format!(
                     "desk {key}'s prefix is capital letters, such as L, not {:?}",
@@ -126,6 +137,7 @@ impl Settings {
             }
             desk.repo = desk.repo.as_deref().map(|repo| config.path(repo));
             desk.work = desk.work.as_deref().map(|work| config.path(work));
+            desk.theme = desk.theme.as_deref().map(|theme| config.path(theme));
             for store in desk.stores.values_mut() {
                 *store = config.path(store);
             }
@@ -199,6 +211,18 @@ impl Settings {
         named
             .map(|(_, folder)| folder.clone())
             .or(desk.repo.clone())
+    }
+
+    /// The folder of a desk's theme.
+    pub(crate) fn theme_of(&self, desk: &str) -> Option<&Path> {
+        self.desks.get(desk)?.theme.as_deref()
+    }
+
+    /// The folder whose Beads hold a desk's project, and the epic its work is
+    /// counted under.
+    pub(crate) fn work_of(&self, desk: &str) -> Option<(PathBuf, Option<String>)> {
+        let desk = self.desks.get(desk)?;
+        Some((desk.repo.clone()?, desk.slice.clone()))
     }
 
     /// Where a desk's pages go, and what they say of it.
@@ -386,6 +410,8 @@ mod tests {
             "[desk.desks.lamps]\nprefix = \"L\"\nunlisted = \"no\"\n",
             "[desk.desks.lamps]\nprefix = \"L\"\nhands = { check = [\"check\"] }\n",
             "[desk.desks.lamps]\nprefix = \"L\"\nwork = \"w\"\nhands = { check = [] }\n",
+            "[desk.desks.api]\nprefix = \"L\"\n",
+            "[desk.desks.\"a/b\"]\nprefix = \"L\"\n",
             "[desk]\nuser = \" \"\n",
             "[desk]\nusr = \"Robin\"\n",
         ] {

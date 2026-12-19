@@ -363,7 +363,7 @@ fn label(user: &str) -> String {
     format!("needs-{name}")
 }
 
-async fn bd(folder: PathBuf, args: Vec<String>) -> Result<String, String> {
+pub(crate) async fn bd(folder: PathBuf, args: Vec<String>) -> Result<String, String> {
     if !folder.is_dir() {
         return Err(format!("{} is not there", folder.display()));
     }

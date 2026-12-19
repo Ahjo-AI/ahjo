@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>{{name}} · Desk</title>
+<link rel="icon" href="{{emblem}}" type="image/svg+xml"><link rel="stylesheet" href="/page/{{build}}/style.css">{{theme}}<script src="/page/{{build}}/app.js" defer></script></head>
+<body data-desk="{{desk}}" data-user="{{user}}" data-build="{{build}}">
+<div class="app">
+  <aside id="list-pane">
+    <header class="top"><img class="emblem" src="{{emblem}}" alt=""><span class="brand"><b>{{name}}</b><small>Decision desk</small></span><span id="connection" class="dot" title="Connecting"></span></header>
+    <nav class="tabs"><button id="open-tab" class="on">Waiting<span id="count"></span></button><button id="archive-tab">Answered</button><button id="work-tab">Work</button></nav>
+    <div id="inbox" aria-label="Asks"></div>
+  </aside>
+  <main id="detail"><div class="empty"><p>Loading…</p></div></main>
+</div>
+<div id="viewer" hidden></div>
+<div id="notice" role="status" hidden></div>
+</body></html>

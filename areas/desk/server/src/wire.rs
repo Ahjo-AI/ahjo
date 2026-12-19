@@ -27,10 +27,12 @@ on_desk!(
     AskDone,
     AskMark,
     AskShow,
+    AskRead,
     AskList,
     AskEnd,
     AskComment,
     AskTake,
+    AttachmentList,
     InboxList,
     InboxMarkSeen
 );
@@ -62,6 +64,7 @@ pub(crate) fn answer(asked: wire::AskAnswer, user: &str) -> (Seen, DraftAnswer) 
         options: asked.options,
         comment: asked.comment,
         answers: asked.answers,
+        attachments: asked.attachments,
     };
     (seen(Some(asked.round), asked.revision), given)
 }

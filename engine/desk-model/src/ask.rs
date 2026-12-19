@@ -311,8 +311,20 @@ pub struct AskLine {
     pub bead: String,
     pub status: Status,
     pub round: i64,
+    pub title: String,
     /// The answer in a few words, else the title.
     pub says: String,
+    /// The name of its document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
+    pub questions: usize,
+    pub options: usize,
+    /// The id of the first picture it shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+    /// How the work ended, of a completion notice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending: Option<Ending>,
     /// How many its current round has.
     pub comments: usize,
     pub marks: usize,
@@ -322,18 +334,38 @@ pub struct AskLine {
 
 impl Ask {
     pub fn line(&self) -> AskLine {
+        let posted = &self.now.posted;
         AskLine {
             id: self.id.clone(),
             kind: self.now.posted.kind.clone(),
             bead: self.bead.clone(),
             status: self.now.status,
             round: self.now.round,
+            title: posted.title.clone(),
             says: self.now.says(),
+            doc: posted.doc.as_ref().map(|doc| doc.name.clone()),
+            questions: posted.questions.len(),
+            options: posted.options.len(),
+            picture: (posted.all_media().find(|media| media.is_picture()))
+                .map(|media| media.id.clone()),
+            ending: posted.notice.as_ref().map(|notice| notice.ending),
             comments: self.now.comments.len(),
             marks: self.now.marks.len(),
             revision: self.revision,
             updated_at: self.now.updated_at.clone(),
         }
+    }
+}
+
+impl Media {
+    /// Whether it is a still picture, as against a clip or a page.
+    pub fn is_picture(&self) -> bool {
+        const PICTURES: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "svg"];
+        let end = self
+            .path
+            .rsplit_once('.')
+            .map(|(_, end)| end.to_lowercase());
+        end.is_some_and(|end| PICTURES.contains(&&*end))
     }
 }
 

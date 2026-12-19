@@ -185,6 +185,8 @@ fn answered(round: &Round, lines: &mut Vec<String>) {
         if answer.verdict == crate::Verdict::Marks {
             lines.push("No verdict: the marks, words and comments below are the answer.".into());
         }
+        let files = answer.attachments.iter();
+        lines.extend(files.map(|file| format!("Attached: {}", file.name)));
     }
     if let Some(dropped) = &round.dropped
         && !dropped.comment.is_empty()

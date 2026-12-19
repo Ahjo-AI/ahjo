@@ -176,6 +176,8 @@ fn add_round(ask: &Ask, round: &Round, user: &str, lines: &mut Vec<String>) {
     if given.verdict == Verdict::Marks {
         lines.push("No verdict: the marks, words and comments are the answer.".into());
     }
+    let files = given.attachments.iter();
+    lines.extend(files.map(|file| format!("Attached: {}", one_line(&file.name))));
     lines.push(String::new());
     add_marks(round, lines);
     if !round.comments.is_empty() {

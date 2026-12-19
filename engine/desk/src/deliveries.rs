@@ -263,7 +263,7 @@ impl Store {
         let all: Vec<String>;
         let ids = match ids.is_empty() {
             true => {
-                all = self.list(desk)?.into_iter().map(|ask| ask.id).collect();
+                all = self.list(desk)?.0.into_iter().map(|ask| ask.id).collect();
                 &all
             }
             false => ids,

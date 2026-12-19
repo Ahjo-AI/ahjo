@@ -3,12 +3,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ahjo_core::Error;
-use ahjo_desk_model::{Answer, Ask, Comment, GrillAnswer, Mark, MarkKind, Round, Status, Verdict};
+use ahjo_desk_model::{
+    Answer, Ask, Comment, Copied, GrillAnswer, Mark, MarkKind, Round, Status, Verdict,
+};
 
+use crate::copies::is_hash;
 use crate::draft::{TEXT, bad, check_session, is_id, required, text};
 
 /// How many characters around a marked text it keeps.
 const AROUND: usize = 40;
+
+/// How many files one answer takes.
+const FILES: usize = 20;
 
 /// What whoever writes had in front of them. A write meant for another round
 /// is refused, and one that replaces what is there is refused when anything
@@ -28,6 +34,7 @@ pub struct DraftAnswer {
     pub comment: String,
     /// To a grilling round's questions, by their ids.
     pub answers: BTreeMap<String, GrillAnswer>,
+    pub attachments: Vec<Copied>,
 }
 
 /// Something said under an ask, by the user or an agent.
@@ -82,6 +89,8 @@ impl DraftAnswer {
         text(&self.comment, "Answer comment", TEXT)?;
         text(self.via.as_deref().unwrap_or(""), "via", 200)?;
         let answers = self.grill_answers(round)?;
+        files(&self.attachments)?;
+        let has_files = !self.attachments.is_empty();
         let (has_pick, has_words) = (!self.options.is_empty(), !self.comment.trim().is_empty());
         let has_marks = !round.marks.is_empty();
         let has_reason = has_words
@@ -93,11 +102,14 @@ impl DraftAnswer {
             Verdict::Marks if has_pick => "Marks alone carry no option; pick instead",
             Verdict::Elsewhere if has_pick => "An answer given elsewhere carries no option",
             Verdict::Marks
-                if !has_words && !has_marks && !round.comments.iter().any(|c| c.is_user) =>
+                if !has_words
+                    && !has_marks
+                    && !has_files
+                    && !round.comments.iter().any(|c| c.is_user) =>
             {
                 "Mark something or write a word to send without a verdict"
             }
-            Verdict::Grill if answers.is_empty() && !has_words && !has_marks => {
+            Verdict::Grill if answers.is_empty() && !has_words && !has_marks && !has_files => {
                 "Answer at least one question, mark something or write a word"
             }
             _ => {
@@ -108,6 +120,7 @@ impl DraftAnswer {
                     options: self.options,
                     comment: self.comment,
                     answers,
+                    attachments: self.attachments,
                     at: String::new(),
                 });
             }
@@ -124,6 +137,7 @@ impl DraftAnswer {
             options: Vec::new(),
             comment: self.comment.trim().to_owned(),
             answers: BTreeMap::new(),
+            attachments: self.attachments,
             at: String::new(),
         }
     }
@@ -220,6 +234,39 @@ impl DraftComment {
             at: String::new(),
         })
     }
+}
+
+/// Refuses files that are too many, or whose names would not do as files'.
+fn files(attachments: &[Copied]) -> Result<(), Error> {
+    if attachments.len() > FILES {
+        return Err(bad(format!("An answer takes {FILES} files at most")));
+    }
+    for Copied { name, hash, .. } in attachments {
+        let is_plain = |c: char| !c.is_control() && !r#"/\<>:"|?*"#.contains(c);
+        let is_name = name.len() <= 200 && name.chars().all(is_plain);
+        if !is_name
+            || name.is_empty()
+            || name.ends_with(['.', ' '])
+            || is_device(name)
+            || !is_hash(hash)
+        {
+            return Err(bad(format!("{name:?} is no name for an attached file")));
+        }
+    }
+    Ok(())
+}
+
+/// Whether Windows opens a device by this name, whatever follows its first dot.
+fn is_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let stem = stem.to_ascii_uppercase();
+    let is_port = |port: &str| {
+        let number = stem.strip_prefix(port);
+        number.is_some_and(|n| {
+            matches!(n.chars().next(), Some('0'..='9' | '¹' | '²' | '³')) && n.chars().count() == 1
+        })
+    };
+    matches!(&*stem, "CON" | "PRN" | "AUX" | "NUL") || is_port("COM") || is_port("LPT")
 }
 
 /// The marks, if they are on what `round` shows, those on its document with

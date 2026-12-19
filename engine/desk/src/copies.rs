@@ -127,9 +127,12 @@ impl Copies {
         })
     }
 
-    /// Starts a copy of a file whose content should have this hash.
-    pub fn receive(&self, hash: &str) -> Result<Incoming, Error> {
-        if !is_hash(hash) {
+    /// Starts a copy of a file, whose content should have this hash if who
+    /// sends it could tell.
+    pub fn receive(&self, hash: Option<&str>) -> Result<Incoming, Error> {
+        if let Some(hash) = hash
+            && !is_hash(hash)
+        {
             return Err(Error::new("bad_copy", format!("{hash} is no SHA-256")));
         }
         let part = tempfile::Builder::new()
@@ -138,8 +141,8 @@ impl Copies {
         Ok(Incoming {
             part: part.map_err(failed)?,
             read: Sha256::new(),
-            hash: hash.to_owned(),
-            place: place(&self.near, hash),
+            hash: hash.map(str::to_owned),
+            near: self.near.clone(),
         })
     }
 
@@ -285,8 +288,8 @@ fn state(path: &Path, about: &fs::Metadata) -> State {
 pub struct Incoming {
     part: NamedTempFile,
     read: Sha256,
-    hash: String,
-    place: PathBuf,
+    hash: Option<String>,
+    near: PathBuf,
 }
 
 impl Incoming {
@@ -295,20 +298,24 @@ impl Incoming {
         self.part.write_all(bytes).map_err(failed)
     }
 
-    /// Keeps it, if all of it came.
-    pub fn finish(self) -> Result<(), Error> {
+    /// Keeps it, if all of it came, under the hash it answers.
+    pub fn finish(self) -> Result<String, Error> {
         let came = hex(&self.read.finalize());
-        if came != self.hash {
-            let why = format!("What came is {came}, not {}: send it again", self.hash);
+        if let Some(hash) = &self.hash
+            && came != *hash
+        {
+            let why = format!("What came is {came}, not {hash}: send it again");
             return Err(Error::new("bad_copy", why));
         }
-        let folder = self.place.parent().unwrap_or(Path::new("."));
+        let place = place(&self.near, &came);
+        let folder = place.parent().unwrap_or(Path::new("."));
         fs::create_dir_all(folder).map_err(failed)?;
         self.part.as_file().sync_all().map_err(failed)?;
-        (self.part.persist(&self.place)).map_err(|error| failed(error.error))?;
+        (self.part.persist(&place)).map_err(|error| failed(error.error))?;
         synced(folder)
             .and_then(|()| synced(folder.parent().unwrap_or(folder)))
-            .map_err(failed)
+            .map_err(failed)?;
+        Ok(came)
     }
 }
 
@@ -377,7 +384,7 @@ mod tests {
 
     fn post(copies: &Copies, text: &str) -> String {
         let hash = read(&mut text.as_bytes(), &mut io::sink()).unwrap();
-        let mut coming = copies.receive(&hash).unwrap();
+        let mut coming = copies.receive(Some(&hash)).unwrap();
         coming.write(text.as_bytes()).unwrap();
         coming.finish().unwrap();
         hash
@@ -407,11 +414,11 @@ mod tests {
         assert_eq!(held(&copies, &oak), "oak");
 
         let elm = read(&mut &b"elm"[..], &mut io::sink()).unwrap();
-        let mut cut = copies.receive(&elm).unwrap();
+        let mut cut = copies.receive(Some(&elm)).unwrap();
         cut.write(b"el").unwrap();
         assert_eq!(cut.finish().unwrap_err().code, "bad_copy");
         assert_eq!(copies.missing(&[oak.clone(), elm.clone()]), [elm]);
-        assert!(copies.receive("../../elm").is_err() && copies.find("../elm").is_err());
+        assert!(copies.receive(Some("../../elm")).is_err() && copies.find("../elm").is_err());
         assert_eq!(files(data.path()), 1);
         // What a killed server leaves of one goes at the next start.
         fs::write(data.path().join("media/.part-x"), "el").unwrap();

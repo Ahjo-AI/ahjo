@@ -1,6 +1,8 @@
 //! A fresh folder with one desk server's file in it, as a test's home.
 #![allow(dead_code, reason = "each test file uses its own part of it")]
 
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -88,6 +90,7 @@ impl Home {
     /// one's comments, labels and status in the folder `beads`, fails with
     /// what the file `bd-fails` says, and once ends what started it, when it
     /// has added a comment, if there is a file `bd-kills`.
+    /// Its list is the file `bd-list`, and each read of it adds a line to `bd-reads`.
     /// It adds no comment while there is a file `comments-fail`, and hangs in
     /// a store that holds a file `bd-hangs`.
     #[cfg(unix)]
@@ -107,6 +110,7 @@ case "$1 $2" in
     known "$3"; cat "$5" >> "beads/$3/comments"; echo >> "beads/$3/comments"
     if [ -e bd-kills ]; then rm bd-kills; kill -9 $PPID; fi ;;
 "comments "*) known "$2"; cat "beads/$2/comments" ;;
+"list "*) cat bd-list; echo read >> bd-reads ;;
 "show "*) known "$2" ;;
 "update "*)
     known "$2"; bead="beads/$2"; shift 2
@@ -207,6 +211,41 @@ esac"#,
             std::thread::sleep(Duration::from_millis(10));
         }
         serving
+    }
+}
+
+/// An answer of the server's: its status, its headers and its body.
+pub struct Page {
+    pub status: u16,
+    pub head: String,
+    pub body: Vec<u8>,
+}
+
+/// Asks the server as a browser does, one request to a connection.
+pub fn http(home: &Home, request: &str, body: &[u8]) -> Page {
+    let at = std::fs::read_to_string(home.config().join("data/listen")).unwrap();
+    let at = at
+        .trim()
+        .trim_start_matches("http://")
+        .trim_end_matches('/');
+    let mut stream = TcpStream::connect(at).unwrap();
+    stream.set_read_timeout(Some(PATIENCE)).unwrap();
+    let (first, more) = request.split_once('\n').unwrap_or((request, ""));
+    let more: String = more.lines().map(|line| format!("{line}\r\n")).collect();
+    let head = format!("{first} HTTP/1.1\r\nHost: {at}\r\nConnection: close\r\n{more}\r\n");
+    stream.write_all(head.as_bytes()).unwrap();
+    stream.write_all(body).unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).unwrap();
+    let end = answer
+        .windows(4)
+        .position(|four| four == b"\r\n\r\n")
+        .unwrap();
+    let head = String::from_utf8(answer[..end].to_vec()).unwrap();
+    Page {
+        status: head.split(' ').nth(1).unwrap().parse().unwrap(),
+        head,
+        body: answer[end + 4..].to_vec(),
     }
 }
 

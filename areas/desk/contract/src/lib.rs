@@ -125,6 +125,103 @@ pub const SHOWN_PATH: &str = "/api/desk/shown";
 /// How the names of clips end; any other file is a page or a picture.
 pub const CLIPS: [&str; 7] = ["mp4", "m4v", "webm", "mov", "ogv", "mkv", "avi"];
 
+/// The route a file the user attaches to an answer is sent to (POST, its name in `?name=`). It answers
+/// with the [`Copied`] to name in the [`AskAnswer`]. `/<desk>/<ask>/<round>/<hash>` after it is one that
+/// came with the answer to that round.
+pub const ATTACHED_PATH: &str = "/api/desk/attached";
+
+/// The most one attached file holds.
+pub const LARGEST_ATTACHED: u64 = 25_000_000;
+
+/// Write out the files the user attached to the answer to an ask's round, each under its own name.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AttachmentList {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    pub id: String,
+    /// The current one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AttachmentsListed {
+    pub files: Vec<Attachment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Attachment {
+    pub name: String,
+    /// On the machine the server runs on.
+    pub path: String,
+    /// Where any machine that reaches the desk reads it.
+    pub url: String,
+}
+
+/// Wait until anything happens to a desk's asks, at most `seconds`, and answer the number of the last change: the one given when nothing did.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeskWait {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    /// The last change already seen. Left out, it answers at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<i64>,
+    /// At most 20, and 20 when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DeskChanged {
+    pub change: i64,
+    /// The build of the browser page this server has. An open page of another one loads itself again.
+    pub page: String,
+}
+
+/// Show what the agents of a desk's project are doing, from its issues in Beads.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkShow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    /// Read the issues now. Else what was read in the last five minutes is enough.
+    pub fresh: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Work {
+    /// How far the epic is that the desk's settings name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice: Option<Slice>,
+    /// The issues in progress, the most important first.
+    pub working: Vec<Issue>,
+    /// Those closed in the last seven days, the newest first.
+    pub done: Vec<Issue>,
+}
+
+/// The issues under one epic, counted.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Slice {
+    pub id: String,
+    pub title: String,
+    pub done: usize,
+    pub working: usize,
+    pub waiting: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Issue {
+    pub id: String,
+    pub title: String,
+    /// Who has it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub assignee: String,
+    /// When it was last changed, or closed.
+    pub at: String,
+}
+
 /// Say which files the desk has no copy of, so that they are sent before an ask that shows them.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -247,6 +344,9 @@ pub struct AskAnswer {
     /// To a grilling round: each question's answer, by its id. One left out is skipped.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub answers: BTreeMap<String, GrillAnswer>,
+    /// Files sent to [`ATTACHED_PATH`] first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Copied>,
     /// What the user answers in, such as `the command line`. It is shown with the answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
@@ -274,6 +374,23 @@ pub struct AskShow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desk: Option<String>,
     pub id: String,
+}
+
+/// Read one ask in words, as an agent is told of it: a round, and what the user answered and marked.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AskRead {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    pub id: String,
+    /// The current one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AskText {
+    pub text: String,
 }
 
 /// Wait until an ask is answered or ends, at most `seconds`, and answer it as it then is: still `open` when the time ran out, so ask again.
@@ -312,6 +429,8 @@ pub struct AskList {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct AsksListed {
     pub asks: Vec<AskLine>,
+    /// The desk's last change when they were read: of two lists, the one with the higher number is newer.
+    pub change: i64,
     /// What did not arrive at a Bead or the brain, and is no longer tried.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parked: Vec<Undelivered>,
@@ -469,7 +588,11 @@ ahjo_core::typed_commands! {
     AskDraw => "ask_draw", AskDrawn, timeout Duration::from_secs(120);
     AskMark => "ask_mark", Ask;
     AskShow => "ask_show", Ask;
+    AskRead => "ask_read", AskText;
     MediaCheck => "media_check", MediaMissing, timeout Duration::from_secs(120);
+    AttachmentList => "attachment_list", AttachmentsListed, timeout Duration::from_secs(60);
+    DeskWait => "desk_wait", DeskChanged, timeout LONGEST_WAIT.saturating_add(Duration::from_secs(10));
+    WorkShow => "work_show", Work, timeout Duration::from_secs(60);
     AskWait => "ask_wait", Ask, timeout LONGEST_WAIT.saturating_add(Duration::from_secs(10));
     AskList => "ask_list", AsksListed;
     DeliveryRetry => "delivery_retry", DeliveriesLeft, timeout Duration::from_secs(120);

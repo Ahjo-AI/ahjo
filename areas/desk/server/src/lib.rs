@@ -17,6 +17,10 @@
 //! stores = { oil = "~/oil" }       # projects without a desk that ask on it, by
 //!                                  # the prefix of their issues
 //! sources = ["VISION.md", "docs"]  # in repo: read with [desk.check.sources]
+//! slice = "lamps-4"                # the epic the Work tab counts
+//! theme = "look"                   # a folder: its style.css is read after the browser
+//!                                  # page's own, and may name fonts and pictures beside
+//!                                  # it; its emblem.svg is shown by the desk's name
 //! unlisted = false                 # true: only who names the desk is told of it
 //!
 //! [desk.desks.lamps.hands]         # it takes hands jobs, in folders in work
@@ -58,6 +62,7 @@
 //!
 //! A file that lists no desks has one, `desk`, whose asks are Q1, Q2, ...
 
+mod browser;
 mod check;
 mod deliver;
 mod drawn;
@@ -65,6 +70,7 @@ mod job;
 mod media;
 mod settings;
 mod wire;
+mod work;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -73,12 +79,13 @@ use std::time::Duration;
 
 use ahjo_core::Error;
 use ahjo_desk_contract::{
-    Ask, AskAnswer, AskCheck, AskComment, AskCreate, AskCreated, AskDone, AskDraw, AskDrawn,
-    AskEnd, AskList, AskMark, AskSearch, AskShow, AskTake, AskWait, AsksFound, AsksListed,
-    AsksTaken, DeliveriesDropped, DeliveriesLeft, DeliveryDrop, DeliveryRetry, DeskFind, DeskFound,
-    DeskList, DesksListed, Draft, InboxList, InboxListed, InboxMarkSeen, InboxSeen, LONGEST_WAIT,
-    MediaCheck, MediaMissing, NAMES, PageRewrite, PagesRewritten, Status, Target, Undelivered,
-    Verdict,
+    ATTACHED_PATH, Ask, AskAnswer, AskCheck, AskComment, AskCreate, AskCreated, AskDone, AskDraw,
+    AskDrawn, AskEnd, AskList, AskMark, AskRead, AskSearch, AskShow, AskTake, AskText, AskWait,
+    AsksFound, AsksListed, AsksTaken, AttachmentList, AttachmentsListed, DeliveriesDropped,
+    DeliveriesLeft, DeliveryDrop, DeliveryRetry, DeskChanged, DeskFind, DeskFound, DeskList,
+    DeskWait, DesksListed, Draft, InboxList, InboxListed, InboxMarkSeen, InboxSeen, LONGEST_WAIT,
+    MediaCheck, MediaMissing, NAMES, PageRewrite, PagesRewritten, Round, Status, Target,
+    Undelivered, Verdict, WorkShow,
 };
 pub use ahjo_desk_engine::hash;
 use ahjo_desk_engine::{Copies, DraftAnswer, Store};
@@ -91,6 +98,7 @@ use tokio::task::JoinSet;
 use deliver::Deliveries;
 use media::Media;
 use settings::Settings;
+use work::Works;
 
 /// Its section of the instance's file, and its name.
 pub const SECTION: &str = "desk";
@@ -111,6 +119,10 @@ struct Desk {
     deliveries: Arc<Deliveries>,
     /// Where its marked pictures are kept, which may be emptied.
     drawn: PathBuf,
+    /// Where the files that came with answers are laid out by name, which
+    /// may be emptied too.
+    attached: PathBuf,
+    works: Arc<Works>,
     /// The checks of hands jobs that run, the moving of copies and what is
     /// passed on.
     tasks: Arc<Mutex<JoinSet<()>>>,
@@ -150,6 +162,15 @@ async fn can_post(
         Some(bead) => deliveries.check_bead(desk, &bead).await,
         None => Ok(()),
     }
+}
+
+/// The round of `ask` asked for: the current one when none is named.
+fn round_of(ask: &Ask, number: Option<i64>) -> Result<&Round, Error> {
+    let Some(number) = number else {
+        return Ok(&ask.now);
+    };
+    let none = || Error::new("unknown_ask", format!("{} has no round {number}", ask.id));
+    ask.round(number).ok_or_else(none)
 }
 
 /// How many asks a search gives when it does not say.
@@ -195,6 +216,8 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
         settings,
         url,
         drawn: setup.dir.join("drawn"),
+        attached: setup.dir.join("attached"),
+        works: Arc::default(),
         tasks: Arc::new(Mutex::new(tasks)),
         turns: Arc::default(),
     })
@@ -202,7 +225,7 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
 
 impl Area for Desk {
     fn routes(&self) -> Router {
-        media::routes(self.media.clone())
+        media::routes(self.media.clone()).merge(browser::routes(self.settings.clone()))
     }
 
     fn needs(&self) -> Vec<String> {
@@ -218,6 +241,9 @@ impl Area for Desk {
             self.search(),
             self.done(),
             self.draw(),
+            self.attachments(),
+            self.follow(),
+            self.work(),
             self.media_check(),
             self.check(),
             self.create(),
@@ -225,10 +251,12 @@ impl Area for Desk {
             self.give_up(),
             self.record_again(),
             self.command(Effect::Writes, {
-                let user = self.settings.user.clone();
+                let (user, media) = (self.settings.user.clone(), self.media.clone());
                 move |store, desk, asked: AskAnswer| {
                     let id = asked.id.clone();
                     let (seen, answer) = wire::answer(asked, &user);
+                    let files = answer.attachments.iter();
+                    media::came(&media.copies, files, "attach it again")?;
                     store.answer(desk, &id, seen, answer)
                 }
             }),
@@ -239,6 +267,11 @@ impl Area for Desk {
             self.command(Effect::Reads, |store, desk, asked: AskShow| {
                 store.ask(desk, &asked.id)
             }),
+            self.command(Effect::Reads, |store, desk, asked: AskRead| {
+                let ask = store.ask(desk, &asked.id)?;
+                let text = ask.text(round_of(&ask, asked.round)?);
+                Ok(AskText { text })
+            }),
             self.wait(),
             self.command(Effect::Reads, |store, desk, asked: AskList| {
                 let is_wanted = |ask: &Ask| {
@@ -246,12 +279,13 @@ impl Area for Desk {
                         && asked.bead.as_ref().is_none_or(|bead| *bead == ask.bead)
                         && (asked.kind.as_ref()).is_none_or(|kind| *kind == ask.now.posted.kind)
                 };
-                let asks = store.list(desk)?;
+                let (asks, change) = store.list(desk)?;
                 let asks = asks.iter().filter(|ask| is_wanted(ask)).map(Ask::line);
                 let mut parked = store.undelivered(Some(desk))?;
                 parked.retain(|it| it.parked);
                 Ok(AsksListed {
                     asks: asks.collect(),
+                    change,
                     parked,
                 })
             }),
@@ -365,7 +399,7 @@ impl Desk {
                     media::have_come(&media.copies, &ask)?;
                     media.came.notify_one();
                     let ask = store.post(&desk, ask, round_of.as_deref())?;
-                    let url = format!("{url}#{}", ask.id);
+                    let url = format!("{url}{desk}#{}", ask.id);
                     Ok(AskCreated { ask, url })
                 })
                 .await
@@ -483,16 +517,64 @@ impl Desk {
             let (folder, copies) = (folder.clone(), copies.clone());
             async move {
                 let desk = settings.meant(asked.desk.as_deref())?.to_owned();
-                let (id, number) = (asked.id.clone(), asked.round);
                 let ask = blocking(move || store.ask(&desk, &asked.id)).await?;
-                let round = match number {
-                    Some(number) => ask.round(number).ok_or_else(|| {
-                        Error::new("unknown_ask", format!("{id} has no round {number}"))
-                    })?,
-                    None => &ask.now,
-                };
-                let pictures = drawn::draw(&copies, &folder, &id, round).await?;
+                let round = round_of(&ask, asked.round)?;
+                let pictures = drawn::draw(&copies, &folder, &ask.id, round).await?;
                 Ok(AskDrawn { pictures })
+            }
+        })
+        .with_error_status(status)
+    }
+
+    fn attachments(&self) -> Command {
+        let (media, folder) = (self.media.clone(), self.attached.clone());
+        let url = self.url.clone();
+        self.command(Effect::Reads, move |store, desk, asked: AttachmentList| {
+            let ask = store.ask(desk, &asked.id)?;
+            let round = round_of(&ask, asked.round)?;
+            let files = round.answer.as_ref().map(|answer| &*answer.attachments);
+            let at = ATTACHED_PATH.trim_start_matches('/');
+            let url = format!("{url}{at}/{desk}/{}/{}", ask.id, round.round);
+            let files = media::lay_out(&media.copies, &folder, files.unwrap_or_default(), &url)?;
+            Ok(AttachmentsListed { files })
+        })
+    }
+
+    fn work(&self) -> Command {
+        let (settings, works) = (self.settings.clone(), self.works.clone());
+        Command::for_request(Effect::Reads, move |asked: WorkShow| {
+            let (settings, works) = (settings.clone(), works.clone());
+            async move {
+                let desk = settings.meant(asked.desk.as_deref())?;
+                let (repo, slice) = settings.work_of(desk).ok_or_else(|| {
+                    let why = format!("The desk {desk} has no repo whose issues to read");
+                    Error::new("no_issues", why)
+                })?;
+                works.read(desk, repo, slice, asked.fresh).await
+            }
+        })
+        .with_error_status(status)
+    }
+
+    /// Answers once a desk has changed.
+    fn follow(&self) -> Command {
+        let (store, settings) = (self.store.clone(), self.settings.clone());
+        Command::for_request(Effect::Reads, move |asked: DeskWait| {
+            let (store, settings) = (store.clone(), settings.clone());
+            async move {
+                let desk = settings.meant(asked.desk.as_deref())?.to_owned();
+                let mut wait = Wait::new(&store, asked.seconds);
+                loop {
+                    let (store, desk) = (store.clone(), desk.clone());
+                    let change = blocking(move || store.change(&desk)).await?;
+                    // After a desk was put back from a copy, its changes are
+                    // fewer than whoever asks has seen: that is a change too.
+                    if asked.after != Some(change) || wait.is_over {
+                        let page = browser::BUILD.clone();
+                        return Ok::<_, Error>(DeskChanged { change, page });
+                    }
+                    wait.next().await;
+                }
             }
         })
         .with_error_status(status)
@@ -518,6 +600,7 @@ impl Desk {
                     options: Vec::new(),
                     comment: asked.comment.clone(),
                     answers: std::collections::BTreeMap::new(),
+                    attachments: Vec::new(),
                 };
                 let (tell, started) = tokio::sync::oneshot::channel();
                 // All of it goes on when whoever asked has gone: a check
@@ -571,14 +654,7 @@ impl Desk {
             let (store, settings) = (store.clone(), settings.clone());
             async move {
                 let desk = settings.meant(asked.desk.as_deref())?.to_owned();
-                let within = asked
-                    .seconds
-                    .and_then(|seconds| Duration::try_from_secs_f64(seconds.max(0.)).ok())
-                    .map_or(LONGEST_WAIT, |asked| asked.min(LONGEST_WAIT));
-                let end = tokio::time::Instant::now() + within;
-                // Subscribed before the first read, so no change falls between.
-                let mut changes = store.changes();
-                let mut is_late = false;
+                let mut wait = Wait::new(&store, asked.seconds);
                 loop {
                     let (store, desk, id) = (store.clone(), desk.clone(), asked.id.clone());
                     let ask = blocking(move || store.ask(&desk, &id)).await?;
@@ -586,18 +662,42 @@ impl Desk {
                         true => ask.now.check.as_ref().is_none_or(|check| !check.running),
                         false => ask.now.status != Status::Open || ask.now.answer.is_some(),
                     };
-                    if is_late || is_over {
+                    if wait.is_over || is_over {
                         return Ok(ask);
                     }
-                    // Read once more when the time runs out: an answer may
-                    // have come with it.
-                    is_late = tokio::time::timeout_at(end, changes.changed())
-                        .await
-                        .is_err();
+                    wait.next().await;
                 }
             }
         })
         .with_error_status(status)
+    }
+}
+
+/// Waiting for what changes in the records, for so long. Made before what is
+/// waited for is first read, so that no change falls between.
+struct Wait {
+    changes: tokio::sync::watch::Receiver<()>,
+    end: tokio::time::Instant,
+    is_over: bool,
+}
+
+impl Wait {
+    fn new(store: &Store, seconds: Option<f64>) -> Wait {
+        let within = seconds
+            .and_then(|seconds| Duration::try_from_secs_f64(seconds.max(0.)).ok())
+            .map_or(LONGEST_WAIT, |asked| asked.min(LONGEST_WAIT));
+        Wait {
+            changes: store.changes(),
+            end: tokio::time::Instant::now() + within,
+            is_over: false,
+        }
+    }
+
+    /// Returns when to read again: after a change, and once more when the
+    /// time is over, for what may have come with its end.
+    async fn next(&mut self) {
+        let changed = tokio::time::timeout_at(self.end, self.changes.changed());
+        self.is_over = changed.await.is_err();
     }
 }
 

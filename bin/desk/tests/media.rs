@@ -4,54 +4,17 @@
 
 mod home;
 
-use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ahjo_desk_contract::{Ask, AskCreate, MEDIA_PATH, SHOWN_PATH};
-use home::{Home, PATIENCE, Serving};
+use home::{Home, PATIENCE, Page, Serving, http};
 use serde_json::json;
 
 const ASK: &[&str] = &["ask", "--bead", "oil-1", "--title", "T", "--media"];
 
 fn post(home: &Home, media: &[&str]) -> String {
     home.desk(&[ASK, media].concat())
-}
-
-/// An answer of the server's: its status, its headers and its body.
-struct Page {
-    status: u16,
-    head: String,
-    body: Vec<u8>,
-}
-
-/// Asks the server as a browser does, one request to a connection.
-fn http(home: &Home, request: &str, body: &[u8]) -> Page {
-    let at = std::fs::read_to_string(home.config().join("data/listen")).unwrap();
-    let at = at
-        .trim()
-        .trim_start_matches("http://")
-        .trim_end_matches('/');
-    let mut stream = TcpStream::connect(at).unwrap();
-    stream.set_read_timeout(Some(PATIENCE)).unwrap();
-    let (first, more) = request.split_once('\n').unwrap_or((request, ""));
-    let more: String = more.lines().map(|line| format!("{line}\r\n")).collect();
-    let head = format!("{first} HTTP/1.1\r\nHost: {at}\r\nConnection: close\r\n{more}\r\n");
-    stream.write_all(head.as_bytes()).unwrap();
-    stream.write_all(body).unwrap();
-    let mut answer = Vec::new();
-    stream.read_to_end(&mut answer).unwrap();
-    let end = answer
-        .windows(4)
-        .position(|four| four == b"\r\n\r\n")
-        .unwrap();
-    let head = String::from_utf8(answer[..end].to_vec()).unwrap();
-    Page {
-        status: head.split(' ').nth(1).unwrap().parse().unwrap(),
-        head,
-        body: answer[end + 4..].to_vec(),
-    }
 }
 
 /// What the desk shows for a picture, after being led to it.

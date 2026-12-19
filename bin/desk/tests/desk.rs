@@ -47,7 +47,7 @@ fn an_agent_asks_the_user_answers_and_the_agent_reads_it() {
     );
 
     let _server = home.serve();
-    assert_eq!(home.desk(ASK), "Q1 https://desk.example/#Q1\n");
+    assert_eq!(home.desk(ASK), "Q1 https://desk.example/desk#Q1\n");
     assert_eq!(
         home.desk(&["show", "Q1"]),
         "Q1 round 1 decide lamps-1 open: Which wood?\n\
@@ -761,6 +761,7 @@ fn a_grilling_round_is_answered_question_by_question() {
             options: Vec::new(),
             comment: String::new(),
             answers: serde_json::from_value(answers).unwrap(),
+            attachments: Vec::new(),
             via: None,
         })
     };
