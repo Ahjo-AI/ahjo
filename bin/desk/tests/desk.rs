@@ -546,3 +546,217 @@ fn a_development_desk_runs_beside_the_installed_one() {
     assert_eq!(on_dev(ASK).2, 0);
     assert_eq!(home.desk(&["list"]).lines().count(), 1);
 }
+
+/// A home whose desk checks an ask with an agent the test writes: a shell
+/// script called `claude`, which finds its prompt in the file `prompt`.
+#[cfg(unix)]
+fn checked_home(script: &str, check: &str) -> Home {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new(&format!("[desk]\nuser = \"Robin\"\n{check}"));
+    let at = |name: &str| home.dir.path().join(name);
+    std::fs::create_dir(at("bin")).unwrap();
+    let script = format!(
+        "#!/bin/sh\ncat > '{0}/prompt'\necho \"$*\" > '{0}/flags'\n{script}\n",
+        home.dir.path().display()
+    );
+    std::fs::write(at("bin/claude"), script).unwrap();
+    std::fs::set_permissions(at("bin/claude"), PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::write(
+        home.config().join("rules.md"),
+        "Never ask about a wood by its Latin name.\n",
+    )
+    .unwrap();
+    home
+}
+
+#[cfg(unix)]
+impl Home {
+    /// `desk`, with the agent the test wrote on PATH.
+    fn checked(&self, args: &[&str]) -> Ran {
+        let mut command = self.command(args);
+        let bin = self.dir.path().join("bin");
+        command.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        ran(command)
+    }
+
+    fn told(&self, name: &str) -> String {
+        std::fs::read_to_string(self.dir.path().join(name)).unwrap()
+    }
+}
+
+#[cfg(unix)]
+const WORDING: &str =
+    "[desk.check.wording]\nagent = \"claude\"\nmodel = \"small\"\nfiles = [\"rules.md\"]\n";
+
+#[cfg(unix)]
+#[test]
+fn an_ask_is_checked_by_the_workspaces_own_rules_and_posted_when_nothing_is_wrong() {
+    let says = |findings: &str| {
+        format!("echo '{{\"structured_output\": {{\"findings\": [{findings}]}}}}'")
+    };
+    let home = checked_home(&says(""), WORDING);
+    let _server = home.serve();
+    let (out, err, code) = home.checked(ASK);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.starts_with("Q1 "), "{out}");
+    let prompt = home.told("prompt");
+    for part in [
+        "Never ask about a wood by its Latin name.",
+        "ask Robin the question",
+        "title: Which wood?",
+        "option 1: Oak — it lasts",
+    ] {
+        assert!(prompt.contains(part), "{part}: {prompt}");
+    }
+    assert!(home.told("flags").contains("--model small"));
+
+    // An ask that could not be posted costs no read.
+    std::fs::remove_file(home.dir.path().join("prompt")).unwrap();
+    let (_, err, code) = home.checked(&["ask", "--title", "No Bead?"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("Bead"), "{err}");
+    assert!(!home.dir.path().join("prompt").exists());
+    drop(home);
+
+    let finding = "{\"quote\": \"Which wood?\", \"problem\": \"It does not say for what.\", \"fix\": \"Say it.\"}";
+    let home = checked_home(&says(finding), WORDING);
+    let _server = home.serve();
+    let (out, err, code) = home.checked(ASK);
+    assert_eq!((out.as_str(), code), ("", 1));
+    let told = "\n1. \"Which wood?\": It does not say for what. Fix: Say it.\n";
+    assert!(
+        err.contains("nothing was posted") && err.contains(told),
+        "{err}"
+    );
+    assert_eq!(home.desk(&["list"]), "\n");
+    let (out, _, code) = home.checked(&[ASK, &["--no-review"]].concat());
+    assert_eq!(code, 0);
+    assert!(out.starts_with("Q1 "), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_ask_is_told_what_is_already_written_about_it() {
+    let passage = |document: &str, quote: &str| {
+        format!(
+            "{{\"document\": \"{document}\", \"quote\": \"{quote}\", \"bears\": \"It settles it.\"}}"
+        )
+    };
+    let home = checked_home(
+        ". \"$(dirname \"$0\")/answer\"",
+        "[desk.desks.lamps]\nprefix = \"L\"\nrepo = \"../../../lamps\"\nsources = [\"docs\"]\n\
+         [desk.check.sources]\nagent = \"claude\"\n",
+    );
+    let docs = home.dir.path().join("lamps/docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(docs.join("wood.md"), "# Wood\n\nEvery lamp\nis of ash.\n").unwrap();
+    std::fs::write(docs.join("picture.png"), [0xff, 0xfe]).unwrap();
+    let folder = home.config().join("../../../lamps/docs");
+    let wood = folder.join("wood.md").display().to_string();
+    let made_up = passage(&wood, "Every lamp is of oak.");
+    let answer = format!(
+        "echo '{{\"structured_output\": {{\"passages\": [{}, {made_up}]}}}}'\n",
+        passage(&wood, "Every lamp is of ash.")
+    );
+    std::fs::write(home.dir.path().join("bin/answer"), answer).unwrap();
+
+    let _server = home.serve_on("lamps");
+    let (out, err, code) = home.checked(&[ASK, &["--project", "lamps"]].concat());
+    assert_eq!((out.as_str(), code), ("", 1), "{err}");
+    assert!(err.contains("1 passage(s)"), "{err}");
+    assert!(
+        err.contains("\"Every lamp is of ash.\" (It settles it.)"),
+        "{err}"
+    );
+    assert!(
+        !err.contains("of oak"),
+        "words that no document holds: {err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_ask_that_could_not_be_checked_is_not_lost() {
+    let slow = format!("{WORDING}seconds = 1\n");
+    for (script, check, why) in [
+        (
+            "sleep 60",
+            slow.as_str(),
+            "claude did not answer within 1 s",
+        ),
+        ("echo signed out >&2; exit 3", WORDING, "signed out"),
+        ("echo '{}'", WORDING, "claude gave no answer"),
+    ] {
+        let home = checked_home(script, check);
+        let _server = home.serve();
+        let (out, err, code) = home.checked(ASK);
+        assert_eq!((out.as_str(), code), ("", 1));
+        for part in [why, "Nothing was posted", "--no-review"] {
+            assert!(err.contains(part), "{part}: {err}");
+        }
+    }
+
+    // Rules that do not reach the agent are not rules it found kept.
+    let home = checked_home(
+        "echo '{\"structured_output\": {\"findings\": []}}'",
+        "[desk.check.wording]\nagent = \"claude\"\nfiles = [\"rules\"]\n",
+    );
+    let rules = home.config().join("rules");
+    std::fs::create_dir(&rules).unwrap();
+    let _server = home.serve();
+    for (file, text, why) in [
+        (
+            "rules.txt",
+            "Be brief.".to_owned(),
+            "there is nothing to read in",
+        ),
+        ("rules.md", "\n".to_owned(), "there is nothing to read in"),
+        (
+            "rules.md",
+            "Be brief. ".repeat(60_001),
+            "is too long to read",
+        ),
+    ] {
+        std::fs::write(rules.join(file), text).unwrap();
+        let (out, err, code) = home.checked(ASK);
+        assert_eq!((out.as_str(), code), ("", 1));
+        assert!(err.contains(why) && err.contains("--no-review"), "{err}");
+    }
+    // One too long beside one that is not is named, and the rest are read.
+    std::fs::write(rules.join("short.md"), "Be kind.").unwrap();
+    let (out, err, code) = home.checked(ASK);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.starts_with("Q1 ") && err.contains("rules.md"),
+        "{out}{err}"
+    );
+
+    let home = checked_home("", WORDING);
+    let _server = home.serve();
+    let (_, err, code) = home.run(ASK);
+    assert_eq!(code, 1);
+    assert!(err.contains("claude is not on PATH"), "{err}");
+    std::fs::remove_file(home.config().join("rules.md")).unwrap();
+    let (_, err, code) = home.checked(ASK);
+    assert_eq!(code, 1);
+    assert!(
+        err.contains("rules.md") && err.contains("--no-review"),
+        "{err}"
+    );
+    let (_, err, code) = home.checked(&[ASK, &["--no-review"]].concat());
+    assert_eq!((code, err.as_str()), (0, ""));
+}
+
+#[cfg(unix)]
+#[test]
+fn what_an_agent_leaves_running_ends_with_it() {
+    let home = checked_home(
+        "sleep 600 &\necho '{\"structured_output\": {\"findings\": []}}'",
+        &format!("{WORDING}seconds = 60\n"),
+    );
+    let _server = home.serve();
+    // It holds the agent's output open: left alone, the read would time out.
+    let (out, err, code) = home.checked(ASK);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.starts_with("Q1 "), "{out}");
+}

@@ -5,7 +5,8 @@
 //! needs none named. Its refusals' codes: `bad_ask` (the ask or answer is
 //! not well formed), `not_yet` (a kind this version does not take), `bad_id`,
 //! `unknown_ask`, `unknown_desk`, `which_desk`, `old_round` (the ask has a
-//! newer round, which the message names) and `store_failed`.
+//! newer round, which the message names), `no_check` (what an ask is checked
+//! against does not read) and `store_failed`.
 
 use std::time::Duration;
 
@@ -93,6 +94,55 @@ pub struct AskCreated {
     pub ask: Ask,
     /// Where the user sees it.
     pub url: String,
+}
+
+/// What to check an ask with before it is posted, by whoever posts it. Refuses an ask that could not be posted. Records nothing.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AskCheck {
+    pub ask: AskCreate,
+}
+
+/// Neither, unless the desk's settings ask for it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AskChecks {
+    /// Reads the ask's words against the rules in its texts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wording: Option<Reader>,
+    /// Looks in its texts for what they already say about the ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sources: Option<Reader>,
+}
+
+/// The user's coding agent, and what it reads with the ask. It runs where the ask is posted from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Reader {
+    pub agent: Agent,
+    /// The agent's own choice when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// How long it may take.
+    pub seconds: u64,
+    pub texts: Vec<Text>,
+    /// Documents that were too much to read with the rest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Agent {
+    Claude,
+    Codex,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Text {
+    /// Its file.
+    pub name: String,
+    pub text: String,
 }
 
 /// Record the user's own answer to an ask, sent from what the user answers in. An agent never answers for the user.
@@ -282,6 +332,7 @@ pub struct Answer {
 ahjo_core::typed_commands! {
     names NAMES;
     DeskFind => "desk_find", DeskFound;
+    AskCheck => "ask_check", AskChecks;
     AskCreate => "ask_create", AskCreated;
     AskAnswer => "ask_answer", Ask;
     AskShow => "ask_show", Ask;

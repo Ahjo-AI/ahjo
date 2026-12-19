@@ -2626,6 +2626,7 @@ dependencies = [
  "ahjo-desk-contract",
  "ahjo-desk-server",
  "ahjo-node-kit",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

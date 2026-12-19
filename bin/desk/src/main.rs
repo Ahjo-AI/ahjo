@@ -2,6 +2,7 @@
 //! Its output, errors and exit codes are what agents act on: 0 done, 1 the
 //! command failed, 2 the command line was wrong or `wait` ran out of time.
 
+mod check;
 mod draft;
 mod session;
 mod show;
@@ -12,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use ahjo_core::{Error, TypedCommand};
 use ahjo_desk_contract::{
-    Ask, AskAnswer, AskEnd, AskList, AskShow, AskWait, DeskFind, End, LONGEST_WAIT, Status, Verdict,
+    Ask, AskAnswer, AskCheck, AskCreate, AskEnd, AskList, AskShow, AskWait, DeskFind, End,
+    LONGEST_WAIT, Status, Verdict,
 };
 use ahjo_desk_server::LISTING;
 use ahjo_node_kit::product::{Args, BadWords, DESK, Instance, serve};
@@ -42,6 +44,7 @@ desk ask takes
   --round ID                              a new round of that ask
   --asked-by NAME                         --session NAME: the tmux session to tell
                                           (default: the one this runs in)
+  --no-review                             post without the check, where the desk has one
 
 Every command takes --json for the whole answer, and --project DESK where the folder it runs
 in does not say which desk. AHJO_DESK names the server's instance, or its file, where this
@@ -238,7 +241,20 @@ async fn ask(args: Args) -> Result<(), Failed> {
     }
     let server = Server::of(&args).await?;
     request.desk = server.desk.clone();
-    let posted = server.call(&request).await?;
+    let posting = async {
+        if !args.has("--no-review") {
+            checked(&server, &request).await?;
+        }
+        Ok::<_, Failed>(server.call(&request).await?)
+    };
+    // An agent that checks the ask is in a group of its own: it is not told
+    // to end with this command, so this one ends it.
+    let posted = tokio::select! {
+        posted = posting => posted?,
+        () = stopped() => {
+            return Err(Failed::said("stopped; desk list says whether the ask was posted"));
+        }
+    };
     let mut words = format!("{} {}", posted.ask.id, posted.url);
     if let Some(session) = &posted.ask.now.session {
         let how = match &posted.ask.now.tmux {
@@ -251,6 +267,82 @@ async fn ask(args: Args) -> Result<(), Failed> {
         ));
     }
     print(&args, &posted.ask, words)
+}
+
+/// Stops an ask that the desk's check has something to say about. It never
+/// posts one that could not be checked: the one who asks decides.
+async fn checked(server: &Server, request: &AskCreate) -> Result<(), Failed> {
+    let asked = AskCheck {
+        ask: request.clone(),
+    };
+    let checks = match server.call(&asked).await {
+        Ok(checks) => checks,
+        // A server from before there was a check.
+        Err(error) if error.code == "unknown_command" => return Ok(()),
+        Err(error) if error.code == "no_check" => return Err(unchecked(&error.message)),
+        Err(error) => return Err(error.into()),
+    };
+    let user = &server.user;
+    let wording = async {
+        match &checks.wording {
+            Some(reader) => check::wording(reader, request, user).await,
+            None => Ok(None),
+        }
+    };
+    let sources = async {
+        match &checks.sources {
+            Some(reader) => check::sources(reader, request, user).await,
+            None => Ok(None),
+        }
+    };
+    let (wording, sources) = tokio::join!(wording, sources);
+    let (mut found, mut failed) = (Vec::new(), Vec::new());
+    for read in [wording, sources] {
+        match read {
+            Ok(told) => found.extend(told),
+            // Both fail alike when the agent is signed out.
+            Err(why) if failed.contains(&why) => {}
+            Err(why) => failed.push(why),
+        }
+    }
+    let left_out: Vec<String> = [&checks.wording, &checks.sources]
+        .into_iter()
+        .flatten()
+        .flat_map(|reader| reader.left_out.clone())
+        .collect();
+    if !left_out.is_empty() {
+        eprintln!(
+            "desk: too long to check the ask against with the rest: {}",
+            left_out.join(", ")
+        );
+    }
+    if !failed.is_empty() {
+        found.push(unchecked(&failed.join("; ")).message);
+    } else if !found.is_empty() {
+        found.insert(
+            0,
+            "desk: the check before posting found something; nothing was posted.".into(),
+        );
+        found.push(
+            "Change what holds, then post the same command with --no-review. There is no second \
+             check."
+                .into(),
+        );
+    }
+    match found.is_empty() {
+        true => Ok(()),
+        false => Err(Failed {
+            message: found.join("\n"),
+            code: 1,
+        }),
+    }
+}
+
+fn unchecked(why: &str) -> Failed {
+    Failed::said(format!(
+        "the ask could not be checked: {why}. Nothing was posted; the same command with \
+         --no-review posts it unchecked."
+    ))
 }
 
 async fn answer(args: Args) -> Result<(), Failed> {

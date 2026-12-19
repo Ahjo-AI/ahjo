@@ -11,10 +11,24 @@
 //! prefix = "L"                     # its asks are L1, L2, ...: kept for good
 //! first = 1                        # the first one's number
 //! repo = "~/lamps"                 # a command run in here means this desk
+//! sources = ["VISION.md", "docs"]  # in repo: read with [desk.check.sources]
+//!
+//! [desk.check.wording]             # an agent reads an ask before it is posted
+//! agent = "claude"                 # or "codex": the user's own, where `desk` runs
+//! model = "haiku"                  # and effort = "low": else the agent's own
+//! seconds = 300                    # how long it may take
+//! files = ["rules/asking.md"]      # the rules it judges by
+//!
+//! [desk.check.sources]             # and finds what is already written about it
+//! agent = "claude"
+//! files = ["~/handbook"]           # a folder is the .md files in it
 //! ```
+//!
+//! Nothing is checked unless the file has one of the two.
 //!
 //! A file that lists no desks has one, `desk`, whose asks are Q1, Q2, ...
 
+mod check;
 mod settings;
 mod wire;
 
@@ -24,8 +38,8 @@ use std::time::Duration;
 
 use ahjo_core::Error;
 use ahjo_desk_contract::{
-    AskAnswer, AskCreate, AskCreated, AskEnd, AskList, AskShow, AskWait, AsksListed, DeskFind,
-    DeskFound, LONGEST_WAIT, NAMES,
+    AskAnswer, AskCheck, AskCreate, AskCreated, AskEnd, AskList, AskShow, AskWait, AsksListed,
+    DeskFind, DeskFound, LONGEST_WAIT, NAMES,
 };
 use ahjo_desk_engine::{Ask, Status, Store};
 use ahjo_node_kit::{Area, Built, Command, Effect, Listing, Setup};
@@ -71,6 +85,14 @@ impl Area for Desk {
         let url = self.url.clone();
         vec![
             self.find(),
+            self.command(Effect::Reads, {
+                let settings = self.settings.clone();
+                move |store, desk, asked: AskCheck| {
+                    let round_of = asked.ask.round_of.clone();
+                    store.check(desk, wire::draft(asked.ask), round_of.as_deref())?;
+                    settings.check.of(desk)
+                }
+            }),
             self.command(Effect::Writes, move |store, desk, asked: AskCreate| {
                 let round_of = asked.round_of.clone();
                 let ask = store.post(desk, wire::draft(asked), round_of.as_deref())?;

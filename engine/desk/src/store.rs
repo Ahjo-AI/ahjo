@@ -110,6 +110,16 @@ impl Store {
         self.changed.subscribe()
     }
 
+    /// Refuses what [`Store::post`] would.
+    pub fn check(&self, desk: &str, draft: Draft, round_of: Option<&str>) -> Result<(), Error> {
+        let (desk_id, desk) = self.desk(desk)?;
+        let previous = match round_of {
+            Some(id) => Some(read(&self.db(), *desk_id, desk, id)?.1),
+            None => None,
+        };
+        draft.checked(previous.as_ref(), &desk.name).map(drop)
+    }
+
     /// Posts a new ask, or a new round of the ask `round_of`.
     pub fn post(&self, desk: &str, draft: Draft, round_of: Option<&str>) -> Result<Ask, Error> {
         let (desk_id, desk) = self.desk(desk)?;

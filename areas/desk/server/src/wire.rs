@@ -22,6 +22,12 @@ macro_rules! on_desk {
     )*};
 }
 
+impl OnDesk for wire::AskCheck {
+    fn desk(&self) -> Option<&str> {
+        self.ask.desk.as_deref()
+    }
+}
+
 on_desk!(
     wire::AskCreate,
     wire::AskAnswer,

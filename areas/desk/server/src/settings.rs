@@ -8,22 +8,26 @@ use ahjo_desk_engine::Desk;
 use ahjo_node_kit::Config;
 use serde::Deserialize;
 
+use crate::check::Checks;
+
 /// The area's section of the instance's file.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub user: String,
     pub url: Option<String>,
+    pub check: Checks,
     desks: BTreeMap<String, DeskSection>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 struct DeskSection {
     name: Option<String>,
     prefix: String,
     first: Option<i64>,
     repo: Option<PathBuf>,
+    sources: Vec<PathBuf>,
 }
 
 impl Default for Settings {
@@ -31,6 +35,7 @@ impl Default for Settings {
         Settings {
             user: "User".into(),
             url: None,
+            check: Checks::default(),
             desks: BTreeMap::new(),
         }
     }
@@ -62,7 +67,13 @@ impl Settings {
                 return bad(format!("desk {key}'s first number is 1 or more"));
             }
             desk.repo = desk.repo.as_deref().map(|repo| config.path(repo));
+            let sources = (desk.sources.iter()).map(|file| match &desk.repo {
+                Some(repo) => repo.join(file),
+                None => config.path(file),
+            });
+            settings.check.desks.insert(key.clone(), sources.collect());
         }
+        settings.check.ready(config)?;
         Ok(settings)
     }
 
