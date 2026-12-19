@@ -40,6 +40,26 @@ CREATE TABLE reader (
     PRIMARY KEY (desk, name)
 ) STRICT;
 
+-- What is still to be passed on of an ask: to its Bead ('bead'), with what
+-- that is told, or to the brain ('brain'). Not a record: it goes once it has
+-- arrived. due: when to try it, in milliseconds since 1970; without, it is
+-- parked. asked: how often somebody asked for another try.
+CREATE TABLE delivery (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ask INTEGER NOT NULL REFERENCES ask (id),
+    target TEXT NOT NULL,
+    change INTEGER NOT NULL,
+    text TEXT NOT NULL DEFAULT '',
+    reopen INTEGER NOT NULL DEFAULT 0,
+    tries INTEGER NOT NULL DEFAULT 0,
+    due INTEGER DEFAULT 0,
+    asked INTEGER NOT NULL DEFAULT 0,
+    why TEXT NOT NULL DEFAULT ''
+) STRICT;
+
+CREATE INDEX delivery_by_ask ON delivery (ask);
+CREATE INDEX ask_by_bead ON ask (bead);
+CREATE INDEX answers ON record (at) WHERE kind = 'answered';
 CREATE INDEX record_by_ask ON record (ask, change);
 CREATE UNIQUE INDEX round_posted_once ON record (ask, round) WHERE kind = 'posted';
 

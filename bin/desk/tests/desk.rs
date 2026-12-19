@@ -171,6 +171,9 @@ fn another_machine_asks_and_answers_at_the_home() {
         "[desk]\nuser = \"Robin\"\n[desk.desks.yard]\nprefix = \"Y\"\nrepo = \"yard\"\n\
          [desk.desks.boats]\nprefix = \"B\"\nrepo = \"boats\"\n",
     );
+    for repo in ["yard", "boats"] {
+        std::fs::create_dir(home.config().join(repo)).unwrap();
+    }
     let server = home.serve_on("yard");
     let device = home.device();
     let (_, said, code) = device.run(&["list"]);

@@ -8,16 +8,18 @@
 
 mod answer;
 mod ask;
+mod delivery;
 mod draft;
 mod found;
 mod mark;
 mod text;
 
-pub use answer::{Answer, GrillAnswer, Verdict};
+pub use answer::{Answer, GrillAnswer, Verdict, option_text};
 pub use ask::{
     Ask, AskLine, CheckLine, Choice, Comment, Compare, Copied, Doc, Dropped, Ending, JobCheck,
     KINDS, Links, Media, Notice, Posted, Question, Reply, Round, Status, Tmux,
 };
+pub use delivery::{Target, Undelivered};
 pub use draft::{Draft, DraftChoice, DraftDoc, DraftMedia, DraftQuestion, DraftReply};
 pub use found::AskFound;
 pub use mark::{Mark, MarkKind, Stamp};

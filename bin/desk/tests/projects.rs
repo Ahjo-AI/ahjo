@@ -42,6 +42,7 @@ fn a_command_finds_the_desk_of_the_project_it_runs_in() {
     let git = home.dir.path().join("yard/boats/.git/worktrees/hull");
     let said = format!("gitdir: {}\n", git.display());
     std::fs::write(home.dir.path().join("trees/hull/.git"), said).unwrap();
+    home.beads(&["oil-1"]);
     let _server = home.serve_on("yard");
 
     let mut asked = [0, 0];
@@ -80,6 +81,9 @@ fn a_command_finds_the_desk_of_the_project_it_runs_in() {
 fn an_ask_is_found_by_its_words_on_every_desk() {
     let side = "[desk.desks.side]\nprefix = \"S\"\nunlisted = true\n";
     let home = Home::new(&format!("{YARD}{side}"));
+    folder(&home, "yard/oil");
+    folder(&home, "yard/boats");
+    home.beads(&["oil-1"]);
     let _server = home.serve_on("yard");
     let long = format!(
         "# Ropes\n\n{} the Hemp one creaks {}\n",

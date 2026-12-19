@@ -26,6 +26,16 @@
 //! files = "https://files.example/?path="  # opens a folder, its path added
 //! guide = "https://lamps.example/guide"
 //!
+//! [desk.desks.lamps.brain]         # its answered asks are kept as a brain's pages,
+//! folder = "evidence/desk/lamps"   # in this folder of the Ahjo Brain this desk is
+//!                                  # connected to
+//! facets = ["lamps"]               # and fields = { ... }: more front matter
+//! redact = "~/lamps/hide.txt"      # regular expressions, one a line: what they
+//!                                  # match is left out
+//! root = "~/notes"                 # another program's brain: the page is a file
+//! commit = ["notes", "commit"]     # here, which this commits, given -m, a message
+//!                                  # and the page's path
+//!
 //! [desk.desks.lamps.world]         # what the app wears around its asks
 //! ground = "#101820"               # with raised, line, ink and dim; the rest of
 //! paintings = { stage = "art/stage.jpg" }  # them in the contract's World
@@ -41,11 +51,15 @@
 //! files = ["~/handbook"]           # a folder is the .md files in it
 //! ```
 //!
+//! A desk whose repo has a Beads store (`.beads`), or that names `stores`, takes
+//! only asks on issues those hold, and tells them of their asks with `bd`.
+//!
 //! Nothing is checked unless the file has one of the two.
 //!
 //! A file that lists no desks has one, `desk`, whose asks are Q1, Q2, ...
 
 mod check;
+mod deliver;
 mod drawn;
 mod job;
 mod media;
@@ -61,8 +75,10 @@ use ahjo_core::Error;
 use ahjo_desk_contract::{
     Ask, AskAnswer, AskCheck, AskComment, AskCreate, AskCreated, AskDone, AskDraw, AskDrawn,
     AskEnd, AskList, AskMark, AskSearch, AskShow, AskTake, AskWait, AsksFound, AsksListed,
-    AsksTaken, DeskFind, DeskFound, DeskList, DesksListed, InboxList, InboxListed, InboxMarkSeen,
-    InboxSeen, LONGEST_WAIT, MediaCheck, MediaMissing, NAMES, Status, Verdict,
+    AsksTaken, DeliveriesDropped, DeliveriesLeft, DeliveryDrop, DeliveryRetry, DeskFind, DeskFound,
+    DeskList, DesksListed, Draft, InboxList, InboxListed, InboxMarkSeen, InboxSeen, LONGEST_WAIT,
+    MediaCheck, MediaMissing, NAMES, PageRewrite, PagesRewritten, Status, Target, Undelivered,
+    Verdict,
 };
 pub use ahjo_desk_engine::hash;
 use ahjo_desk_engine::{Copies, DraftAnswer, Store};
@@ -72,6 +88,7 @@ use axum::http::StatusCode;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
+use deliver::Deliveries;
 use media::Media;
 use settings::Settings;
 
@@ -91,9 +108,11 @@ struct Desk {
     /// Ends in `/`.
     url: String,
     media: Arc<Media>,
+    deliveries: Arc<Deliveries>,
     /// Where its marked pictures are kept, which may be emptied.
     drawn: PathBuf,
-    /// The checks of hands jobs that run, and the moving of copies.
+    /// The checks of hands jobs that run, the moving of copies and what is
+    /// passed on.
     tasks: Arc<Mutex<JoinSet<()>>>,
     /// Held by the one check that may run in a folder.
     turns: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
@@ -111,6 +130,25 @@ async fn replaced(store: &Arc<Store>, desk: &str, id: &str, round: i64) {
         if changes.changed().await.is_err() {
             std::future::pending::<()>().await;
         }
+    }
+}
+
+/// Refuses an ask that cannot be posted, or whose Bead would not hear of its
+/// answer. A new round is on the Bead its ask was posted on.
+async fn can_post(
+    store: &Arc<Store>,
+    deliveries: &Deliveries,
+    desk: &str,
+    ask: &Draft,
+    round_of: Option<&str>,
+) -> Result<(), Error> {
+    let bead = ask.bead.clone().filter(|_| round_of.is_none());
+    let (store, on) = (store.clone(), desk.to_owned());
+    let (ask, round_of) = (ask.clone(), round_of.map(str::to_owned));
+    blocking(move || store.check(&on, ask, round_of.as_deref())).await?;
+    match bead {
+        Some(bead) => deliveries.check_bead(desk, &bead).await,
+        None => Ok(()),
     }
 }
 
@@ -138,10 +176,23 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
     if settings.media.is_some() {
         tasks.spawn(media.clone().keep_moving());
     }
+    let settings = Arc::new(settings);
+    let deliveries = Deliveries::new(store.clone(), settings.clone(), setup.dir.clone());
+    let deliveries = Arc::new(deliveries);
+    let look = deliveries.clone();
+    tasks.spawn(async move {
+        if let Err(error) = look.see_parked().await {
+            eprintln!("desk: deliveries: {}", error.message);
+        }
+    });
+    tasks.spawn(deliveries.clone().keep_delivering(Target::Bead));
+    tasks.spawn(deliveries.clone().keep_delivering(Target::Brain));
+    tasks.spawn(deliveries.clone().keep_saying_answered());
     Built::now(Desk {
         store,
         media,
-        settings: Arc::new(settings),
+        deliveries,
+        settings,
         url,
         drawn: setup.dir.join("drawn"),
         tasks: Arc::new(Mutex::new(tasks)),
@@ -155,12 +206,12 @@ impl Area for Desk {
     }
 
     fn needs(&self) -> Vec<String> {
-        self.media.needs()
+        let mut needs = self.media.needs();
+        needs.extend(self.deliveries.needs());
+        needs
     }
 
     fn commands(&self) -> Vec<Command> {
-        let url = self.url.clone();
-        let media = self.media.clone();
         vec![
             self.find(),
             self.desk_list(),
@@ -168,20 +219,11 @@ impl Area for Desk {
             self.done(),
             self.draw(),
             self.media_check(),
-            self.command(Effect::Reads, {
-                let settings = self.settings.clone();
-                move |store, desk, asked: AskCheck| {
-                    store.check(desk, asked.ask, asked.round_of.as_deref())?;
-                    settings.check.of(desk)
-                }
-            }),
-            self.command(Effect::Writes, move |store, desk, asked: AskCreate| {
-                media::have_come(&media.copies, &asked.ask)?;
-                media.came.notify_one();
-                let ask = store.post(desk, asked.ask, asked.round_of.as_deref())?;
-                let url = format!("{url}#{}", ask.id);
-                Ok(AskCreated { ask, url })
-            }),
+            self.check(),
+            self.create(),
+            self.retry(),
+            self.give_up(),
+            self.record_again(),
             self.command(Effect::Writes, {
                 let user = self.settings.user.clone();
                 move |store, desk, asked: AskAnswer| {
@@ -206,8 +248,11 @@ impl Area for Desk {
                 };
                 let asks = store.list(desk)?;
                 let asks = asks.iter().filter(|ask| is_wanted(ask)).map(Ask::line);
+                let mut parked = store.undelivered(Some(desk))?;
+                parked.retain(|it| it.parked);
                 Ok(AsksListed {
                     asks: asks.collect(),
+                    parked,
                 })
             }),
             self.command(Effect::Writes, |store, desk, asked: AskEnd| {
@@ -284,6 +329,102 @@ impl Desk {
                     user: settings.user.clone(),
                 })
             })
+        })
+        .with_error_status(status)
+    }
+
+    fn check(&self) -> Command {
+        let (store, settings) = (self.store.clone(), self.settings.clone());
+        let deliveries = self.deliveries.clone();
+        Command::for_request(Effect::Reads, move |asked: AskCheck| {
+            let (store, settings) = (store.clone(), settings.clone());
+            let deliveries = deliveries.clone();
+            async move {
+                let desk = settings.meant(asked.desk.as_deref())?.to_owned();
+                let (ask, round_of) = (asked.ask, asked.round_of);
+                can_post(&store, &deliveries, &desk, &ask, round_of.as_deref()).await?;
+                blocking(move || settings.check.of(&desk)).await
+            }
+        })
+        .with_error_status(status)
+    }
+
+    fn create(&self) -> Command {
+        let (store, settings) = (self.store.clone(), self.settings.clone());
+        let (deliveries, media) = (self.deliveries.clone(), self.media.clone());
+        let url = self.url.clone();
+        Command::for_request(Effect::Writes, move |asked: AskCreate| {
+            let (store, settings) = (store.clone(), settings.clone());
+            let (deliveries, media) = (deliveries.clone(), media.clone());
+            let url = url.clone();
+            async move {
+                let desk = settings.meant(asked.desk.as_deref())?.to_owned();
+                let (ask, round_of) = (asked.ask, asked.round_of);
+                can_post(&store, &deliveries, &desk, &ask, round_of.as_deref()).await?;
+                blocking(move || {
+                    media::have_come(&media.copies, &ask)?;
+                    media.came.notify_one();
+                    let ask = store.post(&desk, ask, round_of.as_deref())?;
+                    let url = format!("{url}#{}", ask.id);
+                    Ok(AskCreated { ask, url })
+                })
+                .await
+            }
+        })
+        .with_error_status(status)
+    }
+
+    fn retry(&self) -> Command {
+        let deliveries = self.deliveries.clone();
+        Command::for_request(Effect::Writes, move |asked: DeliveryRetry| {
+            let deliveries = deliveries.clone();
+            async move {
+                let desk = deliveries.settings.meant(asked.desk.as_deref())?.to_owned();
+                let (store, on, ids) = (deliveries.store.clone(), desk.clone(), asked.ids.clone());
+                blocking(move || store.retry(&on, &ids)).await?;
+                let is_meant =
+                    |it: &Undelivered| asked.ids.is_empty() || asked.ids.contains(&it.id);
+                let left = deliveries.left(desk, is_meant).await?;
+                Ok::<_, Error>(DeliveriesLeft { left })
+            }
+        })
+        .with_error_status(status)
+    }
+
+    fn give_up(&self) -> Command {
+        let deliveries = self.deliveries.clone();
+        Command::for_request(Effect::Writes, move |asked: DeliveryDrop| {
+            let deliveries = deliveries.clone();
+            async move {
+                let desk = deliveries.settings.meant(asked.desk.as_deref())?.to_owned();
+                let store = deliveries.store.clone();
+                let dropped = blocking(move || store.give_up(&desk, &asked.ids)).await?;
+                deliveries.see_parked().await?;
+                Ok::<_, Error>(DeliveriesDropped { dropped })
+            }
+        })
+        .with_error_status(status)
+    }
+
+    fn record_again(&self) -> Command {
+        let deliveries = self.deliveries.clone();
+        Command::for_request(Effect::Writes, move |asked: PageRewrite| {
+            let deliveries = deliveries.clone();
+            async move {
+                let desk = deliveries.settings.meant(asked.desk.as_deref())?.to_owned();
+                if deliveries.settings.brain_of(&desk).is_none() {
+                    let why = format!(
+                        "The desk {desk} keeps no pages in a brain: its settings name no folder \
+                         there"
+                    );
+                    return Err(Error::new("no_brain", why));
+                }
+                let (store, on) = (deliveries.store.clone(), desk.clone());
+                let ids = blocking(move || store.record_again(&on, &asked.ids)).await?;
+                let is_meant = |it: &Undelivered| it.to == Target::Brain && ids.contains(&it.id);
+                let left = deliveries.left(desk, is_meant).await?;
+                Ok(PagesRewritten { ids, left })
+            }
         })
         .with_error_status(status)
     }

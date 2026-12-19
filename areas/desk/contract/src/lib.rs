@@ -312,6 +312,57 @@ pub struct AskList {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct AsksListed {
     pub asks: Vec<AskLine>,
+    /// What did not arrive at a Bead or the brain, and is no longer tried.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parked: Vec<Undelivered>,
+}
+
+/// Try again now what has not arrived at a Bead or the brain, also what is no longer tried.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeliveryRetry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    /// Of these asks; of all when empty.
+    pub ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct DeliveriesLeft {
+    /// What has still not arrived, with why.
+    pub left: Vec<Undelivered>,
+}
+
+/// Give up passing on what these asks have not yet told a Bead or the brain. Their records stay as they are.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeliveryDrop {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    pub ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct DeliveriesDropped {
+    pub dropped: usize,
+}
+
+/// Write the brain pages of answered asks anew. The desk does so itself after each answer.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct PageRewrite {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    /// Of these asks; of all when empty.
+    pub ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct PagesRewritten {
+    /// The asks that have a page.
+    pub ids: Vec<String>,
+    /// The pages that are not written yet, with why.
+    pub left: Vec<Undelivered>,
 }
 
 /// Say something under an ask's current round. Its status stays as it was.
@@ -411,8 +462,8 @@ ahjo_core::typed_commands! {
     names NAMES;
     DeskFind => "desk_find", DeskFound;
     DeskList => "desk_list", DesksListed;
-    AskCheck => "ask_check", AskChecks;
-    AskCreate => "ask_create", AskCreated;
+    AskCheck => "ask_check", AskChecks, timeout Duration::from_secs(60);
+    AskCreate => "ask_create", AskCreated, timeout Duration::from_secs(60);
     AskAnswer => "ask_answer", Ask;
     AskDone => "ask_done", Ask;
     AskDraw => "ask_draw", AskDrawn, timeout Duration::from_secs(120);
@@ -421,6 +472,9 @@ ahjo_core::typed_commands! {
     MediaCheck => "media_check", MediaMissing, timeout Duration::from_secs(120);
     AskWait => "ask_wait", Ask, timeout LONGEST_WAIT.saturating_add(Duration::from_secs(10));
     AskList => "ask_list", AsksListed;
+    DeliveryRetry => "delivery_retry", DeliveriesLeft, timeout Duration::from_secs(120);
+    DeliveryDrop => "delivery_drop", DeliveriesDropped;
+    PageRewrite => "page_rewrite", PagesRewritten, timeout Duration::from_secs(120);
     AskSearch => "ask_search", AsksFound;
     AskComment => "ask_comment", Ask;
     AskTake => "ask_take", AsksTaken;

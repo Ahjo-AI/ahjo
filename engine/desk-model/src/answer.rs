@@ -141,7 +141,7 @@ impl Round {
 
 /// `B. Oak` for the second option, or its name alone when that brings its
 /// own letter or number: never both.
-pub(crate) fn option_text(options: &[Choice], at: usize) -> String {
+pub fn option_text(options: &[Choice], at: usize) -> String {
     let name = &options[at].name;
     if has_own_label(name) {
         return name.clone();

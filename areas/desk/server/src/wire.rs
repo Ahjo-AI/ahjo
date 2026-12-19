@@ -23,8 +23,6 @@ macro_rules! on_desk {
 }
 
 on_desk!(
-    AskCheck,
-    AskCreate,
     AskAnswer,
     AskDone,
     AskMark,

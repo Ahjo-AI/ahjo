@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use ahjo_desk_engine::{Desk, DraftAnswer, DraftComment, End, Seen, Store};
-use ahjo_desk_model::{Ask, Draft, DraftChoice, Status, Verdict};
+use ahjo_desk_model::{Ask, Draft, DraftChoice, Status, Target, Verdict};
 
 fn desk(key: &str, prefix: &str) -> Desk {
     Desk {
@@ -13,6 +13,8 @@ fn desk(key: &str, prefix: &str) -> Desk {
         prefix: prefix.into(),
         first: 1,
         jobs: None,
+        tells_beads: true,
+        tells_brain: true,
     }
 }
 
@@ -44,6 +46,11 @@ fn round(round: i64) -> Seen {
         round: Some(round),
         revision: None,
     }
+}
+
+/// Nothing is being delivered anywhere.
+fn all(_desk: &str, _bead: &str) -> bool {
+    true
 }
 
 const ANY: Seen = Seen {
@@ -339,4 +346,99 @@ fn rounds_posted_at_once_to_one_ask_are_all_kept() {
     assert_eq!(titles, ["0", "1", "2", "3", "4", "5", "6", "7", "8"]);
     let numbers: Vec<i64> = ask.rounds().map(|r| r.round).collect();
     assert_eq!(numbers, [9, 8, 7, 6, 5, 4, 3, 2, 1]);
+}
+
+#[test]
+fn what_cannot_be_delivered_waits_longer_each_time_and_is_then_parked() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    store.post("lamps", draft("One"), None).unwrap();
+    store.post("boats", draft("Two"), None).unwrap();
+    let mut now = 1_000;
+    let mut waits = Vec::new();
+    while let Some(it) = store.due(Target::Bead, now, all).unwrap() {
+        match it.desk.as_str() {
+            "boats" => store.delivered(&it).unwrap(),
+            _ => {
+                store.put_off(&it, now, "bd is away").unwrap();
+                assert!(store.due(Target::Brain, i64::MAX, all).unwrap().is_none());
+                // The other desk's is not held up by it.
+                if let Some(other) = store.due(Target::Bead, now, all).unwrap() {
+                    assert_eq!(other.desk, "boats");
+                    store.delivered(&other).unwrap();
+                }
+                let Some(due) = store.next_due(Target::Bead, now).unwrap() else {
+                    break;
+                };
+                assert!(store.due(Target::Bead, due - 1, all).unwrap().is_none());
+                waits.push((due - now) / 1_000);
+                now = due;
+            }
+        }
+    }
+    assert_eq!(waits, [10, 60, 300, 1_800, 7_200, 21_600]);
+    drop(store);
+
+    let store = open(dir.path());
+    assert!(store.due(Target::Bead, i64::MAX, all).unwrap().is_none());
+    let left = store.undelivered(Some("lamps")).unwrap();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].parked && left[0].tries == 7, "{left:?}");
+    assert_eq!(left[0].to_string(), "L1 to its Bead lamps-1: bd is away");
+    assert!(store.undelivered(Some("boats")).unwrap().is_empty());
+    store.retry("boats", &[]).unwrap();
+    assert!(store.due(Target::Bead, now, all).unwrap().is_none());
+    store.retry("lamps", &["L1".into()]).unwrap();
+    assert!(store.due(Target::Bead, now, all).unwrap().is_some());
+    assert_eq!(store.give_up("lamps", &["L1".into()]).unwrap(), 1);
+    assert!(store.undelivered(None).unwrap().is_empty());
+}
+
+#[test]
+fn an_ask_waits_for_the_user_on_its_bead_until_every_one_there_is_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    store.post("lamps", draft("One"), None).unwrap();
+    store.post("boats", draft("Two"), None).unwrap();
+    let is_waited_for = || store.is_waited_for("lamps-1").unwrap();
+    store.answer("lamps", "L1", ANY, pick("Oak")).unwrap();
+    assert!(is_waited_for());
+    let last = store.last_answer().unwrap();
+    store.end("boats", "B1", ANY, End::Withdraw).unwrap();
+    assert!(!is_waited_for());
+    assert_eq!(store.last_answer().unwrap(), last);
+    // Of a desk that is no longer configured nothing is due, nor waited for.
+    drop(store);
+    let store = Store::open(dir.path(), vec![desk("boats", "B")]).unwrap();
+    while let Some(it) = store.due(Target::Bead, i64::MAX, all).unwrap() {
+        assert_eq!(it.desk, "boats");
+        store.delivered(&it).unwrap();
+    }
+    // What that desk still had to tell is said, not lost.
+    let left = store.undelivered(None).unwrap();
+    assert!(left.iter().all(|it| it.parked && it.id == "L1"), "{left:?}");
+    assert!(left[0].why.contains("lamps is not in the settings"));
+    assert_eq!(left.len(), 3);
+}
+
+#[test]
+fn a_page_asked_for_again_while_one_is_written_is_still_to_be_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    store.post("lamps", draft("One"), None).unwrap();
+    store.answer("lamps", "L1", ANY, pick("Oak")).unwrap();
+    let going = store.due(Target::Brain, 1, all).unwrap().unwrap();
+    assert_eq!(store.record_again("lamps", &[]).unwrap(), ["L1"]);
+    store.delivered(&going).unwrap();
+    // Nor does a try that began before one was asked for count as that one.
+    let going = store.due(Target::Brain, 1, all).unwrap().unwrap();
+    store.retry("lamps", &[]).unwrap();
+    store.put_off(&going, 1, "away").unwrap();
+    assert!(store.due(Target::Brain, 1, all).unwrap().is_some());
+    assert!(
+        store
+            .due(Target::Brain, 1, |desk, _| desk != "lamps")
+            .unwrap()
+            .is_none()
+    );
 }

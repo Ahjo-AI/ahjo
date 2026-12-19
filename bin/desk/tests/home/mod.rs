@@ -57,6 +57,10 @@ impl Home {
             .env("XDG_CONFIG_HOME", self.dir.path().join(".config"))
             .env("APPDATA", self.dir.path().join(".config"))
             .env("USER", "robin");
+        let own = self.dir.path().join("bin");
+        if own.join("bd").is_file() {
+            command.env("PATH", format!("{}:/usr/bin:/bin", own.display()));
+        }
         // Windows opens no socket without it.
         if let Some(root) = std::env::var_os("SystemRoot") {
             command.env("SystemRoot", root);
@@ -78,6 +82,54 @@ impl Home {
         use std::os::unix::fs::PermissionsExt;
         let path = self.file(&format!("bin/{name}"), format!("#!/bin/sh\n{script}\n"));
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A `bd` whose store, wherever it runs, holds `beads`. It keeps each
+    /// one's comments, labels and status in the folder `beads`, fails with
+    /// what the file `bd-fails` says, and once ends what started it, when it
+    /// has added a comment, if there is a file `bd-kills`.
+    /// It adds no comment while there is a file `comments-fail`, and hangs in
+    /// a store that holds a file `bd-hangs`.
+    #[cfg(unix)]
+    pub fn beads(&self, beads: &[&str]) {
+        for bead in beads {
+            self.file(&format!("beads/{bead}/comments"), "");
+        }
+        self.program(
+            "bd",
+            r#"if [ -e bd-hangs ]; then : > bd-hung; sleep 600; fi
+cd "$HOME"
+if [ -e bd-fails ]; then cat bd-fails >&2; exit 1; fi
+known() { [ -d "beads/$1" ] || { echo "no issue found matching "$1"" >&2; exit 1; }; }
+case "$1 $2" in
+"comments add")
+    [ -e comments-fail ] && exit 1
+    known "$3"; cat "$5" >> "beads/$3/comments"; echo >> "beads/$3/comments"
+    if [ -e bd-kills ]; then rm bd-kills; kill -9 $PPID; fi ;;
+"comments "*) known "$2"; cat "beads/$2/comments" ;;
+"show "*) known "$2" ;;
+"update "*)
+    known "$2"; bead="beads/$2"; shift 2
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --add-label) : > "$bead/$2" ;;
+        --remove-label) rm -f "$bead/$2" ;;
+        --status) echo "$2" >> "$bead/status" ;;
+        esac
+        shift 2
+    done ;;
+*) echo "what is $1" >&2; exit 2 ;;
+esac"#,
+        );
+    }
+
+    /// Waits until `is_so`.
+    pub fn until(&self, what: &str, is_so: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !is_so() {
+            assert!(started.elapsed() < PATIENCE, "not yet: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Runs `desk` with only this home's own programs, so that what the

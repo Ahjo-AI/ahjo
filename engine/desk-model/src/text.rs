@@ -57,7 +57,7 @@ impl Ask {
             lines.push(format!("Recommend: {}", one_line(&posted.recommend)));
         }
         job(round, &mut lines);
-        let marked = media_mark_lines(round);
+        let marked = round.media_mark_lines();
         for (at, question) in (1..).zip(&posted.questions) {
             self.question(round, at, question, &marked, &mut lines);
         }
@@ -263,32 +263,35 @@ fn media(round: &Round, marked: &[(&Mark, String)], lines: &mut Vec<String>) {
     lines.extend(rest.map(|(_, line)| line.clone()));
 }
 
-/// Each mark on a picture or clip in a line: which, where on it, when, and
-/// what the user wrote. Each has its number on its picture.
-fn media_mark_lines(round: &Round) -> Vec<(&Mark, String)> {
-    let mut numbers: BTreeMap<&str, usize> = BTreeMap::new();
-    let lines = round.media_marks().map(|mark| {
-        let id = mark.media.as_deref().unwrap_or_default();
-        let number = numbers.entry(id).or_default();
-        *number += 1;
-        let item = round.posted.all_media().find(|item| item.id == id);
-        let name = file_name(item.map_or(id, |item| &item.path));
-        let when = mark.time.map(|time| {
-            let minutes = (time / 60.).floor();
-            format!(" at {minutes}:{:04.1}", time % 60.)
+impl Round {
+    /// Each mark on a picture or clip in a line: which, where on it, when, and
+    /// what the user wrote. Each has its number on its picture.
+    pub fn media_mark_lines(&self) -> Vec<(&Mark, String)> {
+        let mut numbers: BTreeMap<&str, usize> = BTreeMap::new();
+        let lines = self.media_marks().map(|mark| {
+            let id = mark.media.as_deref().unwrap_or_default();
+            let number = numbers.entry(id).or_default();
+            *number += 1;
+            let item = self.posted.all_media().find(|item| item.id == id);
+            let name = file_name(item.map_or(id, |item| &item.path));
+            let when = mark.time.map(|time| {
+                let minutes = (time / 60.).floor();
+                format!(" at {minutes}:{:04.1}", time % 60.)
+            });
+            let frame = mark.frame.map(|frame| format!(" (frame {frame})"));
+            let (when, frame) = (when.unwrap_or_default(), frame.unwrap_or_default());
+            let place = place(mark);
+            let kind = match mark.stamp {
+                Some(stamp) => format!("stamp {}", stamp.word()),
+                None => mark.kind.word().into(),
+            };
+            let text = one_line(&mark.text);
+            let line =
+                format!("{id} #{number} ({name}){when}{frame} at {place} {kind}: \"{text}\"");
+            (mark, line)
         });
-        let frame = mark.frame.map(|frame| format!(" (frame {frame})"));
-        let (when, frame) = (when.unwrap_or_default(), frame.unwrap_or_default());
-        let place = place(mark);
-        let kind = match mark.stamp {
-            Some(stamp) => format!("stamp {}", stamp.word()),
-            None => mark.kind.word().into(),
-        };
-        let text = one_line(&mark.text);
-        let line = format!("{id} #{number} ({name}){when}{frame} at {place} {kind}: \"{text}\"");
-        (mark, line)
-    });
-    lines.collect()
+        lines.collect()
+    }
 }
 
 /// Where on its picture a mark is, in percent of its width and height.

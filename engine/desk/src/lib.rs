@@ -9,10 +9,14 @@
 //! the rest (`schema.sql`).
 
 mod copies;
+mod deliveries;
 mod draft;
 mod feedback;
+mod page;
 mod store;
 
 pub use copies::{Copies, Incoming, Waiting, read as hash};
+pub use deliveries::Delivery;
 pub use feedback::{DraftAnswer, DraftComment, Seen};
+pub use page::{About, page};
 pub use store::{Desk, End, Jobs, Store};

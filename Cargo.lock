@@ -455,6 +455,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "image",
+ "regex",
  "resvg",
  "schemars",
  "serde",
@@ -2643,6 +2644,7 @@ version = "0.1.0"
 dependencies = [
  "ahjo-core",
  "ahjo-desk-contract",
+ "ahjo-desk-engine",
  "ahjo-desk-server",
  "ahjo-node-kit",
  "image",

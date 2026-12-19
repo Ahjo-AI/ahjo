@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 use ahjo_core::{Error, TypedCommand};
 use ahjo_desk_contract::{
     Ask, AskAnswer, AskCheck, AskComment, AskCreate, AskDone, AskDraw, AskEnd, AskLine, AskList,
-    AskSearch, AskShow, AskTake, AskWait, DeskFind, DrawnPicture, End, InboxList, InboxMarkSeen,
-    KINDS, LONGEST_WAIT, Round, Status, Verdict,
+    AskSearch, AskShow, AskTake, AskWait, DeliveryDrop, DeliveryRetry, DeskFind, DrawnPicture, End,
+    InboxList, InboxMarkSeen, KINDS, LONGEST_WAIT, PageRewrite, Round, Status, Undelivered,
+    Verdict,
 };
 use ahjo_desk_server::LISTING;
 use ahjo_node_kit::product::{Args, BadWords, DESK, Instance, serve};
@@ -43,6 +44,10 @@ usage:
   desk withdraw ID                        end an ask that no longer stands
   desk done ID                            say a hands job is done: runs its project's check,
                                           and answers the ask when that passes
+  desk sync [ID]...                       try again now what did not reach a Bead or the brain;
+                                          --drop: give up on what these asks still have to tell
+  desk record ID...|--answered            write answered asks' brain pages anew; the desk does
+                                          so itself after each answer
   desk answer ID [--pick NAME]...|[--verdict VERDICT] [--comment TEXT] [--round N]
                                           the user's own answer, typed here; an agent never runs it
   desk serve [NAME|FILE]                  run a desk server here, in the foreground
@@ -201,9 +206,14 @@ async fn run(command: &str, words: &[String]) -> Result<(), Failed> {
             let flags = &["--open", "--since="];
             export(Args::read(words, &[flags, COMMON], 0..=usize::MAX, "")?).await
         }
-        "sync" | "record" => Err(Failed::said(format!(
-            "this desk does not have {command} yet"
-        ))),
+        "sync" => {
+            let flags = &["--drop"];
+            sync(Args::read(words, &[flags, COMMON], 0..=usize::MAX, "")?).await
+        }
+        "record" => {
+            let flags = &["--answered"];
+            record(Args::read(words, &[flags, COMMON], 0..=usize::MAX, "")?).await
+        }
         _ => Err(Failed::usage(format!(
             "there is no {command}; desk --help lists the commands"
         ))),
@@ -705,7 +715,75 @@ async fn list(args: Args) -> Result<(), Failed> {
             kind: args.value("--kind").map(str::to_owned),
         })
         .await?;
+    for it in &listed.parked {
+        eprintln!("desk: not delivered, and no longer tried: {it}");
+    }
+    if !listed.parked.is_empty() {
+        eprintln!("desk: desk sync tries again; desk sync --drop ID gives one up");
+    }
     print(&args, &listed.asks, lines(&listed.asks))
+}
+
+async fn sync(args: Args) -> Result<(), Failed> {
+    let ids = args.named().to_vec();
+    if args.has("--drop") && ids.is_empty() {
+        return Err(Failed::usage("name the asks to give up, such as Q1"));
+    }
+    let server = Server::of(&args).await?;
+    let desk = server.desk.clone();
+    if args.has("--drop") {
+        let given_up = server.call(&DeliveryDrop { desk, ids }).await?;
+        let words = format!("{} given up.", deliveries(given_up.dropped));
+        return print(&args, &given_up, words);
+    }
+    let tried = server.call(&DeliveryRetry { desk, ids }).await?;
+    arrived(
+        &args,
+        &tried,
+        "Everything is delivered.".into(),
+        &tried.left,
+    )
+}
+
+async fn record(args: Args) -> Result<(), Failed> {
+    let ids = args.named().to_vec();
+    if ids.is_empty() != args.has("--answered") {
+        return Err(Failed::usage("name asks, or --answered for all of them"));
+    }
+    let server = Server::of(&args).await?;
+    let desk = server.desk.clone();
+    let written = server.call(&PageRewrite { desk, ids }).await?;
+    let pages = match written.ids.len() {
+        1 => "1 brain page is".to_owned(),
+        count => format!("{count} brain pages are"),
+    };
+    let words = format!("{pages} written or unchanged.");
+    arrived(&args, &written, words, &written.left)
+}
+
+fn deliveries(count: usize) -> String {
+    match count {
+        1 => "1 delivery".into(),
+        _ => format!("{count} deliveries"),
+    }
+}
+
+/// Prints `words` when nothing is `left`, else what is, as a failure.
+fn arrived(
+    args: &Args,
+    answer: &impl Serialize,
+    words: String,
+    left: &[Undelivered],
+) -> Result<(), Failed> {
+    if args.has("--json") || left.is_empty() {
+        print(args, answer, words)?;
+    }
+    if left.is_empty() {
+        return Ok(());
+    }
+    let lines: Vec<String> = left.iter().map(Undelivered::to_string).collect();
+    let (count, lines) = (deliveries(left.len()), lines.join("\n"));
+    Err(Failed::said(format!("{count} not made:\n{lines}")))
 }
 
 /// One line for each ask.

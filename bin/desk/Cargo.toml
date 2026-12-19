@@ -21,4 +21,5 @@ tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 
 [dev-dependencies]
+ahjo-desk-engine = { path = "../../engine/desk" }
 image = { version = "0.25", default-features = false, features = ["png"] }

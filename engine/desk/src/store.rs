@@ -16,6 +16,7 @@ use ahjo_desk_model::{
     Tmux, Verdict,
 };
 
+use crate::deliveries::queue;
 use crate::draft::{Around, TEXT, bad, check_session, text};
 use crate::feedback::{self, DraftAnswer, DraftComment, Seen, check_is_not_over};
 
@@ -37,6 +38,9 @@ pub struct Desk {
     pub first: i64,
     /// Where its hands jobs are; a desk without takes none.
     pub jobs: Option<Jobs>,
+    /// Its asks' Beads are told of them, and a brain of their answers.
+    pub tells_beads: bool,
+    pub tells_brain: bool,
 }
 
 /// The hands jobs of one desk.
@@ -189,7 +193,9 @@ impl Store {
                 }
             };
             record(tx, *desk_id, ask, round, "posted", &json(&posted)?)?;
-            Ok(read(tx, *desk_id, desk, &id)?.1)
+            let (key, ask) = read(tx, *desk_id, desk, &id)?;
+            queue(tx, desk, key, &ask, "posted")?;
+            Ok(ask)
         })
     }
 
@@ -297,6 +303,8 @@ impl Store {
             if found.ok && ask.now.status == Status::Open {
                 let answer = done.of_a_job();
                 record(tx, *desk_id, key, round, "answered", &json(&answer)?)?;
+                let (_, ask) = read(tx, *desk_id, desk, id)?;
+                queue(tx, desk, key, &ask, "answered")?;
             }
             Ok(read(tx, *desk_id, desk, id)?.1)
         })
@@ -343,7 +351,9 @@ impl Store {
             let (key, ask) = read(tx, *desk_id, desk, id)?;
             seen.check(&ask)?;
             record(tx, *desk_id, key, ask.now.round, kind, &content(&ask)?)?;
-            Ok(read(tx, *desk_id, desk, id)?.1)
+            let (_, ask) = read(tx, *desk_id, desk, id)?;
+            queue(tx, desk, key, &ask, kind)?;
+            Ok(ask)
         })
     }
 
@@ -411,7 +421,14 @@ impl Store {
         Ok(found.collect())
     }
 
-    fn desk(&self, key: &str) -> Result<&(i64, Desk), Error> {
+    /// The configured desk whose row is `id`.
+    pub(crate) fn desk_of(&self, id: i64) -> Option<(i64, &Desk)> {
+        (self.desks.values())
+            .find(|(desk, _)| *desk == id)
+            .map(|(desk, about)| (*desk, about))
+    }
+
+    pub(crate) fn desk(&self, key: &str) -> Result<&(i64, Desk), Error> {
         self.desks.get(key).ok_or_else(|| {
             let known: Vec<&str> = self.desks.keys().map(String::as_str).collect();
             Error::new(
@@ -421,14 +438,17 @@ impl Store {
         })
     }
 
-    fn db(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         // A panic while it was held rolled its transaction back.
         self.db.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Runs `change` whole or not at all, and tells of it once it is on the
     /// disk.
-    fn write<T>(&self, change: impl FnOnce(&Transaction) -> Result<T, Error>) -> Result<T, Error> {
+    pub(crate) fn write<T>(
+        &self,
+        change: impl FnOnce(&Transaction) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let mut db = self.db();
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -616,7 +636,12 @@ fn listed(db: &Connection, desk_id: i64, desk: &Desk, rounds: Rounds) -> Result<
 }
 
 /// The ask `id` names, with its row's key.
-fn read(db: &Connection, desk_id: i64, desk: &Desk, id: &str) -> Result<(i64, Ask), Error> {
+pub(crate) fn read(
+    db: &Connection,
+    desk_id: i64,
+    desk: &Desk,
+    id: &str,
+) -> Result<(i64, Ask), Error> {
     let number = number(desk, id)?;
     let (key, bead): (i64, String) = db
         .query_row(
@@ -830,6 +855,6 @@ fn json(content: &impl serde::Serialize) -> Result<String, Error> {
     serde_json::to_string(content).map_err(failed)
 }
 
-fn failed(error: impl std::fmt::Display) -> Error {
+pub(crate) fn failed(error: impl std::fmt::Display) -> Error {
     Error::new("store_failed", format!("The desk's records: {error}"))
 }

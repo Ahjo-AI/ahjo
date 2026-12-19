@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ahjo_core::Error;
 use ahjo_desk_contract::DeskLine;
-use ahjo_desk_engine::Desk;
-use ahjo_desk_engine::Jobs;
+use ahjo_desk_engine::{About, Desk, Jobs};
 use ahjo_node_kit::Config;
 use ahjo_node_kit::checkout;
 use serde::Deserialize;
@@ -42,7 +41,31 @@ struct DeskSection {
     stores: BTreeMap<String, PathBuf>,
     hands: Option<Hands>,
     world: Option<WorldSection>,
+    brain: Option<BrainSection>,
     unlisted: bool,
+}
+
+/// Where a desk's answered asks are kept as a brain's pages.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrainSection {
+    /// In the brain.
+    pub folder: String,
+    #[serde(default)]
+    facets: Vec<String>,
+    #[serde(default)]
+    fields: BTreeMap<String, serde_json::Value>,
+    /// A file of regular expressions: what they match is left out.
+    pub redact: Option<PathBuf>,
+    /// The folder of a brain that is not an Ahjo Brain, and what commits
+    /// there; else the Ahjo Brain this desk is connected to.
+    pub root: Option<PathBuf>,
+    #[serde(default = "brain_commit")]
+    pub commit: Vec<String>,
+}
+
+fn brain_commit() -> Vec<String> {
+    ["brain", "commit"].map(str::to_owned).into()
 }
 
 /// How a desk takes hands jobs.
@@ -52,6 +75,15 @@ struct Hands {
     check: Vec<String>,
     files: Option<String>,
     guide: Option<String>,
+}
+
+impl DeskSection {
+    /// Whether its project has issues in Beads. A repo that is not there,
+    /// as on a drive that is not, is taken to: that is then said.
+    fn tells_beads(&self) -> bool {
+        let has_store = |repo: &PathBuf| !repo.is_dir() || repo.join(".beads").exists();
+        !self.stores.is_empty() || self.repo.as_ref().is_some_and(has_store)
+    }
 }
 
 impl Default for Settings {
@@ -111,6 +143,12 @@ impl Settings {
                     ));
                 }
             }
+            if let Some(brain) = &mut desk.brain {
+                brain.redact = brain.redact.as_deref().map(|file| config.path(file));
+                brain.root = brain.root.as_deref().map(|root| config.path(root));
+                crate::deliver::check(brain)
+                    .map_err(|why| Error::new("bad_config", format!("desk {key}'s {why}")))?;
+            }
             if let Some(world) = &desk.world {
                 let world = world.world();
                 world.map_err(|why| {
@@ -139,8 +177,41 @@ impl Settings {
                     files: hands.files.clone(),
                     guide: hands.guide.clone(),
                 }),
+                tells_beads: desk.tells_beads(),
+                tells_brain: desk.brain.is_some(),
             })
             .collect()
+    }
+
+    pub(crate) fn tells_beads(&self, desk: &str) -> bool {
+        self.desks.get(desk).is_some_and(DeskSection::tells_beads)
+    }
+
+    /// The folder whose Beads store holds `bead`: the one named for its
+    /// prefix, else the desk's repo.
+    pub(crate) fn store_of(&self, desk: &str, bead: &str) -> Option<PathBuf> {
+        let desk = self.desks.get(desk)?;
+        let is_its =
+            |prefix: &str| (bead.strip_prefix(prefix)).is_some_and(|rest| rest.starts_with('-'));
+        let named = (desk.stores.iter())
+            .filter(|(prefix, _)| is_its(prefix))
+            .max_by_key(|(prefix, _)| prefix.len());
+        named
+            .map(|(_, folder)| folder.clone())
+            .or(desk.repo.clone())
+    }
+
+    /// Where a desk's pages go, and what they say of it.
+    pub(crate) fn brain_of(&self, desk: &str) -> Option<(&BrainSection, About)> {
+        let (key, desk) = self.desks.get_key_value(desk)?;
+        let brain = desk.brain.as_ref()?;
+        let about = About {
+            project: desk.name.clone().unwrap_or_else(|| key.clone()),
+            user: self.user.clone(),
+            facets: brain.facets.clone(),
+            fields: brain.fields.clone(),
+        };
+        Some((brain, about))
     }
 
     /// The check of a desk's hands jobs, which runs in its repo.
