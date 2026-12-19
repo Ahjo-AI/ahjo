@@ -21,8 +21,11 @@ usage:
                                                        list: each version and what moved
   ahjo serve [--config file] [--listen addr:port]      run the node here, in the foreground
   ahjo install [--app file] [--root dir] ...           this build as a systemd user unit
+  ahjo install desk|brain [NAME] ...                   an instance of Ahjo Desk or Ahjo Brain here
   ahjo upgrade [--release latest] ...                  replace the installed build; sessions stay
   ahjo uninstall [--unit name]                         take the unit and its build away
+  ahjo uninstall desk|brain [NAME]                     take one instance's unit away
+  ahjo installed [--json]                              what is installed here, and its health
   ahjo mcp [--area name]... [--node addr:port]         the node's commands as MCP tools on stdio
   ahjo kinds                                           who owns which frame kinds
   ahjo hook <url> [--then command...] [payload]        (run by a program's own hook)
@@ -99,9 +102,20 @@ node. Run by a harness's own hook, which ahjo sets up; it always exits 0 so
 a hook never stalls the program that ran it. After --then comes another
 command to run with the same payload."
             .into(),
-        "install" => install::INSTALL_HELP.into(),
+        "install" => format!(
+            "{}\n\n{}\n{}",
+            install::INSTALL_HELP,
+            install::PRODUCT_INSTALL_USAGE,
+            install::PRODUCT_INSTALL_HELP
+        ),
         "upgrade" => install::UPGRADE_HELP.into(),
-        "uninstall" => install::UNINSTALL_HELP.into(),
+        "uninstall" => format!(
+            "{}\n\n{}\n{}",
+            install::UNINSTALL_HELP,
+            install::PRODUCT_UNINSTALL_USAGE,
+            install::PRODUCT_UNINSTALL_HELP
+        ),
+        "installed" => install::INSTALLED_HELP.into(),
         _ => return None,
     })
 }
@@ -183,7 +197,7 @@ async fn run(command: &str, args: &[String]) -> Result<i32> {
     match command {
         "" | "-h" | "--help" | "help" => help(args).await,
         "serve" => serve(args).await.map(|()| 0),
-        "install" | "upgrade" | "uninstall" if cfg!(windows) => Err(Error::new(
+        "install" | "upgrade" | "uninstall" | "installed" if cfg!(windows) => Err(Error::new(
             "not_here",
             format!(
                 "ahjo {command} puts a node in place as a systemd unit, which Windows has not. \
@@ -192,7 +206,7 @@ async fn run(command: &str, args: &[String]) -> Result<i32> {
             ),
         )
         .into()),
-        "install" | "upgrade" | "uninstall" => Ok(install::run(command, args).await),
+        "install" | "upgrade" | "uninstall" | "installed" => Ok(install::run(command, args).await),
         "--version" | "-V" => {
             println!("ahjo {}", ahjo_node_kit::VERSION);
             Ok(0)

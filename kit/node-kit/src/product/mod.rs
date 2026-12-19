@@ -55,3 +55,24 @@ impl Release {
         serves: "0.0.1",
     };
 }
+
+/// Ahjo Desk: the `desk` command and its server.
+pub const DESK: Product = Product {
+    name: "desk",
+    title: "Ahjo Desk",
+    port: 7320,
+    release: Release::THIS,
+};
+
+/// Ahjo Brain: the `brain` command and its server.
+pub const BRAIN: Product = Product {
+    name: "brain",
+    title: "Ahjo Brain",
+    port: 7330,
+    release: Release::THIS,
+};
+
+/// The products with a server of their own, which `ahjo install` sets up.
+/// Each one's program is called by its name, serves an instance with
+/// `<name> serve <file>` and says its build with `<name> --version`.
+pub const PRODUCTS: &[Product] = &[DESK, BRAIN];

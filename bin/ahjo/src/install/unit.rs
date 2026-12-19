@@ -1,6 +1,6 @@
-//! The systemd user unit that runs the node: its text, written by `ahjo
-//! install`, and what `ahjo upgrade` reads back from it (which binary and
-//! which address).
+//! The systemd user units `ahjo install` writes: the node's, and what
+//! `ahjo upgrade` reads back from it (which binary and which address); and
+//! a product server instance's ([`ServerUnit`]).
 
 use std::path::{Path, PathBuf};
 
@@ -130,6 +130,59 @@ WantedBy=default.target
             config: value("--config").map(PathBuf::from),
             environment,
         })
+    }
+}
+
+/// The systemd user unit that runs one instance of a product's server
+/// (`ahjo install desk`): `<binary> serve <instance file>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerUnit {
+    /// What the user calls the instance, such as `Ahjo Desk "grove"`.
+    pub description: String,
+    /// The installed program, such as `~/.local/bin/desk`.
+    pub binary: PathBuf,
+    /// The instance's file, which says everything else.
+    pub instance: PathBuf,
+    /// `NAME=value` pairs the server starts with (PATH, AHJO_TMUX).
+    pub environment: Vec<(String, String)>,
+}
+
+impl ServerUnit {
+    /// The unit file's text.
+    pub fn render(&self) -> String {
+        let exec = [
+            quote(&self.binary.to_string_lossy(), Line::Exec),
+            "serve".into(),
+            quote(&self.instance.to_string_lossy(), Line::Exec),
+        ];
+        let environment: String = (self.environment.iter())
+            .map(|(name, value)| {
+                format!(
+                    "Environment={}\n",
+                    quote(&format!("{name}={value}"), Line::Env)
+                )
+            })
+            .collect();
+        format!(
+            "# Written by ahjo install; the instance's file says where it listens and keeps its data.
+[Unit]
+Description={description}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+{environment}ExecStart={exec}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+",
+            description = self.description.replace('%', "%%"),
+            exec = exec.join(" "),
+        )
     }
 }
 

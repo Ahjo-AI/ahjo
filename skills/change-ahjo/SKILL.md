@@ -29,7 +29,7 @@ rules your change touches before you build, not after the review:
 | What every area plugs into | `kit/`; tell the other owners when you change its interface or a `contract` they use |
 | Terminal engine, session holder, relay model and engine | `engine/` |
 | A new area | its directory, plus one line in `bin/ahjo`'s `AREAS`, one in `bin/ahjo-swarm`'s `PAGES` and a dependency line in each `Cargo.toml` |
-| `ahjo install`, `ahjo upgrade` and `ahjo uninstall` | `bin/ahjo/src/install` |
+| `ahjo install`, `ahjo upgrade`, `ahjo uninstall` and `ahjo installed`, for Swarm and for each Desk and Brain instance | `bin/ahjo/src/install` |
 | The binary's own words (`serve`, `help`, `version`), their help and the exit codes | `bin/ahjo/src/main.rs` |
 | How every `ahjo <noun> <verb>` reads its arguments and prints its answer | `kit/node-kit/src/cli.rs` |
 | What an agent is taught: every command is named in `skills/ahjo` (a test in `bin/ahjo` holds this) | `skills/ahjo` |

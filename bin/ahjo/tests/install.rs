@@ -86,7 +86,7 @@ impl Machine {
 
     /// Runs `ahjo <verb> --json` from `build` with the scratch flags.
     fn ahjo(&self, build: &Path, verb: &str, extra: &[&str]) -> Output {
-        let mut command = Command::new(build);
+        let mut command = self.command(build);
         command.arg(verb).arg("--json");
         command.args(["--unit", UNIT, "--unit-dir"]);
         command.arg(self.dir.join("units"));
@@ -94,6 +94,13 @@ impl Machine {
             command.args(["--timeout", HEALTHY_WITHIN]);
         }
         command.args(extra);
+        command.output().unwrap()
+    }
+
+    /// `program` in this machine's scratch: its HOME, config folder and
+    /// systemd.
+    fn command(&self, program: &Path) -> Command {
+        let mut command = Command::new(program);
         let path = format!(
             "{}:{}",
             self.dir.join("fakebin").display(),
@@ -103,10 +110,14 @@ impl Machine {
             .env("PATH", path)
             .env("HOME", self.dir.join("home"))
             .env("XDG_CONFIG_HOME", self.dir.join("xdg"))
+            .env("XDG_DATA_HOME", self.dir.join("home/.local/share"))
+            .env_remove("AHJO_DESK")
+            .env_remove("AHJO_BRAIN")
+            .env_remove("DESK_PROJECT")
             .env("FAKE_SYSTEMD", self.dir.join("systemd"))
             .env("FAKE_SYSTEMD_UNITS", self.dir.join("units"))
             .env("FAKE_RELEASES", self.dir.join("releases"));
-        command.output().unwrap()
+        command
     }
 
     fn install(&self, build: &Path) -> Output {
@@ -157,10 +168,16 @@ impl Machine {
 
 impl Drop for Machine {
     fn drop(&mut self) {
-        if let Some(pid) = self.node_pid() {
-            let _ = Command::new("kill")
-                .args(["-KILL", &pid.to_string()])
-                .status();
+        // The node, and each product server the fake systemd started.
+        let started = std::fs::read_dir(self.dir.join("systemd"))
+            .into_iter()
+            .flatten();
+        for entry in started.flatten() {
+            if entry.path().extension().is_some_and(|e| e == "pid")
+                && let Ok(pid) = std::fs::read_to_string(entry.path())
+            {
+                let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
+            }
         }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -1235,4 +1252,302 @@ async fn a_new_key_is_trusted_through_a_release_signed_with_the_old_one() {
     let said = machine.refused(&machine.upgrade_to("latest"), "release_signature_bad");
     assert!(said.contains("a key this build does not trust"), "{said}");
     assert_eq!(machine.state(), before);
+}
+
+/// The `desk` program of this build, beside `ahjo`: built when this crate's
+/// tests ran alone.
+fn desk_program() -> PathBuf {
+    let desk = Path::new(AHJO).with_file_name("desk");
+    if !desk.exists() {
+        let target = desk.parent().and_then(Path::parent).unwrap();
+        let built = Command::new(env!("CARGO"))
+            .args(["build", "-p", "desk", "--bin", "desk", "--target-dir"])
+            .arg(target)
+            .status()
+            .unwrap();
+        assert!(built.success(), "building desk");
+    }
+    desk
+}
+
+impl Machine {
+    /// `ahjo <args> --json` from `build`, with the scratch unit folder.
+    fn product(&self, build: &Path, args: &[&str]) -> Output {
+        let mut command = self.command(build);
+        command.args(args).arg("--json");
+        command.arg("--unit-dir").arg(self.dir.join("units"));
+        command.output().unwrap()
+    }
+
+    fn install_desk(&self, build: &Path, name: &str, extra: &[&str]) -> Output {
+        let root = self.dir.join("root");
+        // No name: install's own.
+        let mut args = vec!["install", "desk"];
+        args.extend(Some(name).filter(|name| !name.is_empty()));
+        args.extend(["--root", root.to_str().unwrap()]);
+        args.extend(["--timeout", HEALTHY_WITHIN]);
+        args.extend(extra);
+        let desk = desk_program();
+        args.extend(["--from", desk.to_str().unwrap()]);
+        self.product(build, &args)
+    }
+
+    fn installed_list(&self, build: &Path) -> Vec<Value> {
+        let listed = self.product(build, &["installed", "--unit", UNIT]);
+        let listed = self.succeeded(&listed);
+        listed["installed"].as_array().unwrap().clone()
+    }
+
+    fn desk_file(&self, name: &str) -> PathBuf {
+        self.dir.join(format!("xdg/ahjo/desk/{name}.toml"))
+    }
+
+    fn pid_of(&self, service: &str) -> Option<u32> {
+        let text = std::fs::read_to_string(self.dir.join(format!("systemd/{service}.pid")));
+        text.ok()?.trim().parse().ok()
+    }
+}
+
+/// An address on this test process's own loopback address that nothing
+/// listens on.
+fn another_address() -> String {
+    own_address().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn swarm_and_two_desks_install_list_and_one_desk_goes_alone() {
+    let Some(tmux) = Server::start_in("ahjo-products") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let build = machine.build("first");
+    machine.succeeded(&machine.install(&build));
+    let (main_at, grove_at) = (another_address(), another_address());
+    let main = machine.succeeded(&machine.install_desk(&build, "main", &["--listen", &main_at]));
+    assert_eq!(main["unit"], "ahjo-desk-main.service", "{main}");
+    let grove = machine.install_desk(&build, "grove", &["--listen", &grove_at]);
+    let grove = machine.succeeded(&grove);
+    assert_eq!(grove["version"], ahjo_node_kit::VERSION);
+
+    // Each has its own file, data folder, unit and address.
+    let program = machine.dir.join("root/bin/desk");
+    assert!(std::fs::read(&program).unwrap() == std::fs::read(desk_program()).unwrap());
+    for (name, at) in [("main", &main_at), ("grove", &grove_at)] {
+        let text = std::fs::read_to_string(machine.desk_file(name)).unwrap();
+        assert!(text.contains(&format!("listen = \"{at}\"")), "{text}");
+        let data = machine
+            .dir
+            .join(format!("home/.local/share/ahjo/desk/{name}"));
+        assert!(
+            text.contains(&format!("data = \"{}\"", data.display())),
+            "{text}"
+        );
+        assert!(
+            data.join("lock").exists(),
+            "{name}'s server holds no data folder"
+        );
+        let unit = machine.dir.join(format!("units/ahjo-desk-{name}.service"));
+        let unit = std::fs::read_to_string(unit).unwrap();
+        let file = machine.desk_file(name);
+        let exec = format!("ExecStart={} serve {}\n", program.display(), file.display());
+        assert!(unit.contains(&exec), "{unit}");
+        let health = health(at).await;
+        assert_eq!(
+            (health["product"].as_str(), health["instance"].as_str()),
+            (Some("desk"), Some(name))
+        );
+    }
+
+    // Run again it changes nothing; another section of the file stays.
+    let main_file = machine.desk_file("main");
+    let mut text = std::fs::read_to_string(&main_file).unwrap();
+    text.push_str("\n[desk]\nuser = \"Robin\"\n");
+    std::fs::write(&main_file, &text).unwrap();
+    let again = machine.succeeded(&machine.install_desk(&build, "main", &[]));
+    assert_eq!(again["changed"], false, "{again}");
+    assert_eq!(std::fs::read_to_string(&main_file).unwrap(), text);
+
+    // One command lists all three, with address, version and health.
+    let listed = machine.installed_list(&build);
+    let rows: Vec<(&str, &str, &str, &str, &str)> = listed
+        .iter()
+        .map(|row| {
+            (
+                row["product"].as_str().unwrap(),
+                row["instance"].as_str().unwrap_or("-"),
+                row["address"].as_str().unwrap(),
+                row["version"].as_str().unwrap_or("-"),
+                row["health"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let version = ahjo_node_kit::VERSION;
+    let swarm_at = machine.listen();
+    assert_eq!(
+        rows,
+        [
+            ("swarm", "-", swarm_at.as_str(), version, "ok"),
+            ("desk", "grove", grove_at.as_str(), version, "ok"),
+            ("desk", "main", main_at.as_str(), version, "ok"),
+        ]
+    );
+    let mut table = machine.command(&build);
+    table.args(["installed", "--unit", UNIT, "--unit-dir"]);
+    let table = table.arg(machine.dir.join("units")).output().unwrap();
+    let table = String::from_utf8(table.stdout).unwrap();
+    assert!(table.starts_with("PRODUCT"), "{table}");
+    assert_eq!(table.lines().count(), 4, "{table}");
+
+    // Removing grove leaves Swarm and main as they were.
+    let node = machine.node_pid().unwrap();
+    let main_pid = machine.pid_of("ahjo-desk-main.service").unwrap();
+    let main_data = machine.dir.join("home/.local/share/ahjo/desk/main");
+    let gone = machine.succeeded(&machine.product(&build, &["uninstall", "desk", "grove"]));
+    assert_eq!(
+        gone["removed"],
+        Value::Null,
+        "the program went with main still there"
+    );
+    assert!(program.exists());
+    assert!(!machine.dir.join("units/ahjo-desk-grove.service").exists());
+    assert!(!machine.desk_file("grove").exists());
+    assert!(
+        machine
+            .dir
+            .join("xdg/ahjo/desk/grove.toml.removed")
+            .exists()
+    );
+    assert!(
+        machine
+            .dir
+            .join("home/.local/share/ahjo/desk/grove")
+            .is_dir()
+    );
+    assert_eq!(machine.pid_of("ahjo-desk-grove.service"), None);
+    assert_eq!(std::fs::read_to_string(&main_file).unwrap(), text);
+    assert!(main_data.join("lock").exists());
+    assert_eq!(machine.node_pid(), Some(node));
+    assert_eq!(machine.pid_of("ahjo-desk-main.service"), Some(main_pid));
+    let rows: Vec<String> = (machine.installed_list(&build).iter())
+        .map(|row| format!("{} {} {}", row["product"], row["instance"], row["health"]))
+        .collect();
+    assert_eq!(rows, ["\"swarm\" null \"ok\"", "\"desk\" \"main\" \"ok\""]);
+
+    // The desk command finds main from its file and reaches its server.
+    let listed = machine
+        .command(&program)
+        .args(["list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+
+    // Installing grove again takes back its file and its data.
+    let back = machine.succeeded(&machine.install_desk(&build, "grove", &[]));
+    assert_eq!(back["listen"], grove_at.as_str(), "{back}");
+
+    // The last instance takes the program with it; Swarm's install stays.
+    for name in ["grove", "main"] {
+        machine.succeeded(&machine.product(&build, &["uninstall", "desk", name]));
+    }
+    assert!(!program.exists());
+    assert!(machine.installed().exists());
+    assert_eq!(machine.node_pid(), Some(node));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_desk_command_the_user_already_has_is_never_replaced() {
+    let Some(tmux) = Server::start_in("ahjo-not-ours") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let build = machine.build("first");
+    let theirs = machine.dir.join("root/bin/desk");
+    std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    write_script(&theirs, "#!/bin/sh\necho their desk\n");
+    let refused = machine.install_desk(&build, "main", &["--listen", &another_address()]);
+    assert_eq!(refused.status.code(), Some(1));
+    let error: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "not_ours", "{error}");
+    assert_eq!(
+        std::fs::read_to_string(&theirs).unwrap(),
+        "#!/bin/sh\necho their desk\n"
+    );
+    assert!(!machine.desk_file("main").exists());
+    assert!(!machine.dir.join("units/ahjo-desk-main.service").exists());
+
+    // One put there by install and then replaced is theirs again: kept.
+    std::fs::remove_file(&theirs).unwrap();
+    let at = another_address();
+    machine.succeeded(&machine.install_desk(&build, "main", &["--listen", &at]));
+    std::fs::remove_file(&theirs).unwrap();
+    write_script(&theirs, "#!/bin/sh\necho their desk\n");
+    machine.succeeded(&machine.product(&build, &["uninstall", "desk", "main"]));
+    assert_eq!(
+        std::fs::read_to_string(&theirs).unwrap(),
+        "#!/bin/sh\necho their desk\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_that_uses_anothers_desk_runs_none_and_its_command_reaches_it() {
+    let Some(tmux) = Server::start_in("ahjo-client") else {
+        return;
+    };
+    let home = Machine::new(&tmux);
+    let build = home.build("first");
+    let at = another_address();
+    home.succeeded(&home.install_desk(&build, "grove", &["--listen", &at]));
+
+    let device = Machine::new(&tmux);
+    let build = device.build("first");
+    // Named after the instance its home serves.
+    let installed = device.succeeded(&device.install_desk(&build, "", &["--home", &at]));
+    assert_eq!(installed["instance"], "grove", "{installed}");
+    let file = device.desk_file("grove");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("[server]\nhome = \"{at}\"\n")
+    );
+    assert_eq!(
+        std::fs::read_dir(device.dir.join("units")).unwrap().count(),
+        0
+    );
+    assert!(
+        !device.dir.join("systemd/calls").exists(),
+        "systemd was asked"
+    );
+    assert!(!device.dir.join("home/.local/share/ahjo").exists());
+
+    // Its command reaches the home's server from the file install wrote.
+    let program = device.dir.join("root/bin/desk");
+    let listed = device
+        .command(&program)
+        .args(["list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let rows = device.installed_list(&build);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["address"], at.as_str());
+    assert_eq!(rows[0]["health"], "ok");
+    assert_eq!(rows[0]["home"], true);
+
+    // Another name than the home's is refused, and so is serving it here too.
+    let wrong = device.install_desk(&build, "main", &["--home", &at]);
+    let error: Value = serde_json::from_slice(&wrong.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "wrong_instance", "{error}");
+    assert!(!device.desk_file("main").exists());
+
+    // Removing it takes the command away and touches nothing at the home.
+    device.succeeded(&device.product(&build, &["uninstall", "desk", "grove"]));
+    assert!(!program.exists());
+    assert_eq!(health(&at).await["instance"], "grove");
 }

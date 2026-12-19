@@ -16,17 +16,10 @@ use ahjo_desk_contract::{
     Ask, AskAnswer, AskEnd, AskList, AskShow, AskWait, DeskFind, End, LONGEST_WAIT, Status, Verdict,
 };
 use ahjo_desk_server::LISTING;
-use ahjo_node_kit::product::{Instance, Product, Release, serve};
+use ahjo_node_kit::product::{DESK, Instance, serve};
 use ahjo_node_kit::serve::stopped;
 use args::Args;
 use serde::Serialize;
-
-const DESK: Product = Product {
-    name: "desk",
-    title: "Ahjo Desk",
-    port: 7320,
-    release: Release::THIS,
-};
 
 const USAGE: &str = "desk: put an ask to the user, and read the answer.
 
@@ -43,6 +36,7 @@ usage:
                                           the user's own answer, typed here; an agent never runs it
   desk serve [NAME|FILE]                  run a desk server here, in the foreground
   desk serve --dev [FOLDER]               run one of its own for development (default ./.desk-dev)
+  desk --version                          this build's version
 
 desk ask takes
   --bead ID  --kind look|decide|do  --title TEXT  --question TEXT  --recommend TEXT
@@ -64,6 +58,10 @@ async fn main() -> ExitCode {
     let words: Vec<String> = std::env::args().skip(1).collect();
     let run = match words.split_first() {
         None => Err(Failed::usage("name a command; desk --help lists them")),
+        Some((command, _)) if ["--version", "-V"].contains(&command.as_str()) => {
+            println!("desk {}", ahjo_node_kit::VERSION);
+            return ExitCode::SUCCESS;
+        }
         Some((command, _)) if ["help", "--help", "-h"].contains(&command.as_str()) => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;

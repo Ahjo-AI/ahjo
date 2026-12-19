@@ -1,5 +1,7 @@
 //! `ahjo install`, `ahjo upgrade` and `ahjo uninstall`: this machine's node
-//! as a systemd user unit (Linux and WSL).
+//! as a systemd user unit (Linux and WSL). With a product's name, install
+//! and uninstall set up one instance of Ahjo Desk or Ahjo Brain instead
+//! ([`product`]), and `ahjo installed` lists all of them ([`installed`]).
 //!
 //! They live in the binary, not in an area: they put the binary itself in
 //! place and run it, before any node exists or while the node they replace
@@ -11,6 +13,8 @@
 //! `KillMode=process` lets a restart signal only the node.
 
 mod apps;
+mod installed;
+mod product;
 mod release;
 mod unit;
 
@@ -24,6 +28,11 @@ use ahjo_node_kit::{Config, NodeClient, config};
 use axum::http::Method;
 use serde_json::{Value, json};
 
+pub use installed::HELP as INSTALLED_HELP;
+pub use product::{
+    INSTALL_HELP as PRODUCT_INSTALL_HELP, INSTALL_USAGE as PRODUCT_INSTALL_USAGE,
+    UNINSTALL_HELP as PRODUCT_UNINSTALL_HELP, UNINSTALL_USAGE as PRODUCT_UNINSTALL_USAGE,
+};
 pub use unit::Unit;
 
 pub const INSTALL_USAGE: &str = "usage: ahjo install [--from file] [--app file] [--root dir] \
@@ -110,7 +119,10 @@ struct Flags {
 /// what it did, or its error as `{code, message}`. Answers the exit code.
 pub async fn run(verb: &str, args: &[String]) -> i32 {
     let json = args.iter().any(|a| a == "--json");
+    let names_product = args.first().is_some_and(|word| !word.starts_with("--"));
     let done = match parse(verb, args) {
+        _ if verb == "installed" => installed::list(args).await,
+        _ if names_product && verb != "upgrade" => product::run(verb, args).await,
         Ok(flags) if verb == "install" => install(&flags).await,
         Ok(flags) if verb == "uninstall" => uninstall(&flags),
         Ok(flags) => upgrade(&flags).await,
@@ -245,14 +257,19 @@ fn home() -> Result<PathBuf, Error> {
 /// The unit file: `<unit-dir>/<unit>.service`, the unit dir being
 /// `$XDG_CONFIG_HOME/systemd/user` or `~/.config/systemd/user`.
 fn unit_file(flags: &Flags) -> Result<PathBuf, Error> {
-    let dir = match &flags.unit_dir {
-        Some(dir) => dir.clone(),
+    Ok(unit_dir(flags.unit_dir.as_deref())?.join(format!("{}.service", flags.unit)))
+}
+
+/// Where units live: `given`, or else `$XDG_CONFIG_HOME/systemd/user` or
+/// `~/.config/systemd/user`.
+fn unit_dir(given: Option<&Path>) -> Result<PathBuf, Error> {
+    Ok(match given {
+        Some(dir) => dir.to_owned(),
         None => match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
             Some(config) => PathBuf::from(config).join("systemd/user"),
             None => home()?.join(".config/systemd/user"),
         },
-    };
-    Ok(dir.join(format!("{}.service", flags.unit)))
+    })
 }
 
 /// The build to install: `--from`, or the `ahjo` running this command.
@@ -268,6 +285,11 @@ fn source(flags: &Flags) -> Result<PathBuf, Error> {
 
 /// What `binary --version` says it is. Also proves the file runs.
 fn version_of(binary: &Path) -> Result<String, Error> {
+    version_of_program(binary, "ahjo")
+}
+
+/// What `binary --version` says it is, as `<program> <version>`.
+fn version_of_program(binary: &Path, program: &str) -> Result<String, Error> {
     let unrunnable = |why: String| {
         Error::new(
             "binary_unrunnable",
@@ -279,7 +301,11 @@ fn version_of(binary: &Path) -> Result<String, Error> {
         .output()
         .map_err(|e| unrunnable(e.to_string()))?;
     let text = String::from_utf8_lossy(&output.stdout);
-    match text.trim().strip_prefix("ahjo ") {
+    match text
+        .trim()
+        .strip_prefix(program)
+        .and_then(|rest| rest.strip_prefix(' '))
+    {
         Some(version) if output.status.success() => Ok(version.to_owned()),
         _ => Err(unrunnable(format!(
             "answered {:?} ({})",
@@ -405,6 +431,20 @@ async fn healthy(
     service: &str,
     timeout: Duration,
 ) -> Result<Answered, String> {
+    answers(listen, None, version, version_alone, service, timeout).await
+}
+
+/// [`healthy`] for the server of a product's instance: it answers as that
+/// `(product, instance)` too.
+async fn answers(
+    listen: &str,
+    server: Option<(&str, &str)>,
+    version: Option<&str>,
+    version_alone: bool,
+    service: &str,
+    timeout: Duration,
+) -> Result<Answered, String> {
+    let what = if server.is_some() { "server" } else { "node" };
     let client = NodeClient::new(Some(&health_url(listen))).map_err(|e| format!("{e:#}"))?;
     let deadline = Instant::now() + timeout;
     // What a node last answered. A busy machine's later silence must not
@@ -415,27 +455,31 @@ async fn healthy(
         let heard = match tokio::time::timeout(Duration::from_secs(2), asked).await {
             Ok(Ok((health, _))) => {
                 let answered = health["version"].as_str().unwrap_or("none");
-                Ok(
-                    if health["status"] == "ok" && version.is_none_or(|v| v == answered) {
-                        match (health["pid"].as_u64(), main_pid(service)) {
-                            (None, _) if version_alone => return Ok(Answered::VersionAlone),
-                            (None, _) => format!(
-                                "a node answers as version {answered} without its process, \
+                let named = (health["product"].as_str()).zip(health["instance"].as_str());
+                Ok(if server.is_some() && named != server {
+                    format!(
+                        "another server answers on it: {}",
+                        named.map_or("not a product's".into(), |(p, i)| format!("{p}/{i}"))
+                    )
+                } else if health["status"] == "ok" && version.is_none_or(|v| v == answered) {
+                    match (health["pid"].as_u64(), main_pid(service)) {
+                        (None, _) if version_alone => return Ok(Answered::VersionAlone),
+                        (None, _) => format!(
+                            "a node answers as version {answered} without its process, \
                              so it cannot be told from another node"
-                            ),
-                            (Some(_), Err(why)) => why,
-                            (Some(pid), Ok(unit)) if pid == unit => return Ok(Answered::Unit),
-                            (Some(pid), Ok(unit)) => format!(
-                                "another node answers on it, process {pid}, not {service}'s ({unit})"
-                            ),
-                        }
-                    } else {
-                        format!(
-                            "it answers as version {answered}, status {}",
-                            health["status"]
-                        )
-                    },
-                )
+                        ),
+                        (Some(_), Err(why)) => why,
+                        (Some(pid), Ok(unit)) if pid == unit => return Ok(Answered::Unit),
+                        (Some(pid), Ok(unit)) => format!(
+                            "another node answers on it, process {pid}, not {service}'s ({unit})"
+                        ),
+                    }
+                } else {
+                    format!(
+                        "it answers as version {answered}, status {}",
+                        health["status"]
+                    )
+                })
             }
             Ok(Err(error)) => Err(format!("{error:#}")),
             Err(_) => Err("/api/health did not answer within 2 s".to_owned()),
@@ -449,7 +493,7 @@ async fn healthy(
         };
         if Instant::now() >= deadline {
             return Err(format!(
-                "no healthy node on {listen} within {:.0?}: {last}; {service} is {}",
+                "no healthy {what} on {listen} within {:.0?}: {last}; {service} is {}",
                 timeout,
                 state(service)
             ));

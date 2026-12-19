@@ -228,9 +228,11 @@ line's exit codes are in `ahjo --help`.
 
 ## Install and upgrade
 
-`ahjo install`, `ahjo upgrade` and `ahjo uninstall` are the binary's own
-verbs, not commands of an area, and have no MCP tool
-(`bin/ahjo/src/install/mod.rs` says why). The steps are in
+`ahjo install`, `ahjo upgrade`, `ahjo uninstall` and `ahjo installed` are
+the binary's own verbs, not commands of an area, and have no MCP tool
+(`bin/ahjo/src/install/mod.rs` says why). They set up Swarm's node and each
+instance of Ahjo Desk and Ahjo Brain, and `ahjo install` is the only writer
+of an instance's file (`bin/ahjo/src/install/product.rs`). The steps are in
 `skills/change-ahjo/lead-and-deploy.md`.
 
 A node serves the Windows builds of Swarm, Brain, Desk and `ahjo` made from
