@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Builds the binaries a release ships and fails if one still names the
+# machine it was built on, or Perttu's machines (ahjo-lo6p.3). The release
+# workflow and CI on main run it; anyone may, from the repository's root:
+#
+#   scripts/release-build            build, then check
+#   scripts/release-build --check    check what target/release holds
+#
+# The build takes its folders out of the binaries: panic messages and debug
+# paths name a source file by where it was compiled, so a crate from the
+# registry would otherwise carry the builder's home.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+
+# The binaries a release ships. ahjo-desk's and ahjo-brain's servers join
+# with ahjo-ssz1.3.4 and ahjo-ssz1.5.6.
+packages=(ahjo ahjo-app-swarm)
+binaries=(ahjo ahjo-swarm)
+
+# What no shipped binary may say, case aside.
+names='perttu|landmass|/srv|ts\.net|wisqi|korpi'
+allowed="$root/scripts/release-names-allowed"
+
+if [[ ${1:-} != --check ]]; then
+  cargo_home=${CARGO_HOME:-$HOME/.cargo}
+  rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
+  target=${CARGO_TARGET_DIR:-$root/target}
+  # The last match wins, so the wider home comes first.
+  remap=()
+  for pair in "$HOME=/home" "$cargo_home=/cargo" "$rustup_home=/rustup" \
+    "$root=/ahjo" "$target=/target"; do
+    case $pair in *[[:space:]]*)
+      echo "release-build: a folder with a space cannot be remapped: $pair" >&2
+      exit 2 ;;
+    esac
+    remap+=("--remap-path-prefix=$pair")
+  done
+  args=()
+  for package in "${packages[@]}"; do args+=(-p "$package"); done
+  RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }${remap[*]}" \
+    cargo build --release --locked "${args[@]}"
+fi
+
+target=${CARGO_TARGET_DIR:-$root/target}/release
+
+# The allowed strings as one expression. Only they are taken out of a
+# string, so a name beside one in the same string still counts.
+allow=$(grep -v '^#' "$allowed" | grep . | paste -sd '|')
+sep=$'\x01'
+
+# Names found in a file, less the allowed ones.
+found() {
+  if [[ ! -r $1 ]]; then
+    echo "release-build: no binary at $1" >&2
+    return 2
+  fi
+  local text
+  text=$(strings -n 5 "$1") || return 2
+  if [[ -n $allow ]]; then
+    text=$(sed -E "s${sep}(${allow})${sep}${sep}g" <<<"$text")
+  fi
+  grep -iE "$names" <<<"$text" || true
+}
+
+# The check must catch a planted folder, or it proves nothing.
+planted=$(mktemp)
+trap 'rm -f "$planted"' EXIT
+printf 'xx\0/srv/planted/src/lib.rs\0xx' >"$planted"
+if [[ -z $(found "$planted") ]]; then
+  echo "release-build: the check misses a planted /srv path" >&2
+  exit 1
+fi
+
+status=0
+for binary in "${binaries[@]}"; do
+  hits=$(found "$target/$binary")
+  if [[ -n $hits ]]; then
+    echo "$binary names a machine ($(wc -l <<<"$hits") strings):" >&2
+    sort <<<"$hits" | uniq -c | sort -rn | head -40 >&2
+    status=1
+  fi
+done
+exit $status

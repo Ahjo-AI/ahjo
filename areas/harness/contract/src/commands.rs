@@ -44,7 +44,7 @@ pub struct ReadFile {
 
 /// Find the skills an agent in a folder can use, by words in their name or description.
 ///
-/// Example: ahjo skill search /srv/ahjo --query review
+/// Example: ahjo skill search ~/code/ahjo --query review
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchSkills {
@@ -58,7 +58,7 @@ pub struct SearchSkills {
 
 /// Use a skill by name: read its instructions as an agent in the folder gets them, with the names of its other files.
 ///
-/// Example: ahjo skill read /srv/ahjo grilling
+/// Example: ahjo skill read ~/code/ahjo grilling
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReadSkill {

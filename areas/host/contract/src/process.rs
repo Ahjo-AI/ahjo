@@ -156,7 +156,7 @@ pub struct Process {
     /// or watching job, the task's name on the Windows side.
     pub unit: String,
     /// What it is called on the page: its unit without the suffix, an
-    /// instance before its template (`korpi desk` for `desk@korpi`).
+    /// instance before its template (`laptop desk` for `desk@laptop`).
     pub name: String,
     pub kind: ProcessKind,
     /// The project whose folder holds its unit file; [`DISTRIBUTION`] for
@@ -187,7 +187,7 @@ pub struct Process {
     pub starts: Option<String>,
     /// When a timer starts it, or what a path watches, or when a task
     /// runs, in their files' words: `OnCalendar=*-*-* 05:30:00`,
-    /// `PathChanged=/srv/inbox`, `at boot`.
+    /// `PathChanged=%h/inbox`, `at boot`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<String>,
     /// Set up but off: stopped, its last run ended well, and nothing

@@ -399,7 +399,7 @@ pub const LISTED_A_DAY: usize = 12;
 /// command or a path.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 pub struct HostTimer {
-    /// The timer's unit: `landmass-backup.timer`.
+    /// The timer's unit: `backup.timer`.
     pub unit: String,
     pub scope: HostTimerScope,
     /// Where it stands, as `process list` says it: its service's state
@@ -416,7 +416,7 @@ pub struct HostTimer {
     /// not told, not that the timer is known not to be private.
     #[serde(default)]
     pub is_private: bool,
-    /// The unit it starts: `landmass-backup.service`.
+    /// The unit it starts: `backup.service`.
     pub service: String,
     /// The timer's description.
     pub description: String,

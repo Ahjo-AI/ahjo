@@ -15,7 +15,7 @@ pub struct ListIssues {
     #[serde(default)]
     pub all: bool,
     /// Only this project: its name as the list shows it, or the last part of
-    /// that name (ahjo for /srv/ahjo).
+    /// that name (ahjo for ~/code/ahjo).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     /// Only items with this status (open, in_progress, blocked, deferred,
@@ -131,7 +131,7 @@ pub struct IssueComment {
 #[serde(deny_unknown_fields)]
 pub struct CreateIssue {
     /// The project: its name as the list shows it, or the last part of that
-    /// name (ahjo for /srv/ahjo).
+    /// name (ahjo for ~/code/ahjo).
     pub project: String,
     pub title: String,
     pub description: String,
@@ -174,7 +174,7 @@ pub struct FileReport {
     #[serde(default)]
     pub text: String,
     /// What each pin marks, one line each ("Pin 1: the spot at 120,200, on
-    /// Korpi - Google Chrome (chrome.exe)").
+    /// Work - Google Chrome (chrome.exe)").
     #[serde(default)]
     pub pins: Vec<String>,
     /// What the app knew when the report was made: page, panel, builds,
