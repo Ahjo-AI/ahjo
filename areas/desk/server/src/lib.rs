@@ -73,6 +73,7 @@ mod deliver;
 mod drawn;
 mod job;
 mod media;
+mod records;
 mod settings;
 mod wire;
 mod work;
@@ -92,8 +93,8 @@ use ahjo_desk_contract::{
     LONGEST_WAIT, MediaCheck, MediaMissing, NAMES, PageRewrite, PagesRewritten, Round, Status,
     Target, Undelivered, Verdict, WorkShow,
 };
-pub use ahjo_desk_engine::{Backed, Lack, hash};
-use ahjo_desk_engine::{Copies, DraftAnswer, Store};
+pub use ahjo_desk_engine::{Backed, Copies, Imported, Lack, Old, hash};
+use ahjo_desk_engine::{DraftAnswer, Store};
 use ahjo_node_kit::{Area, BoxFuture, Built, Command, Effect, Listing, Setup};
 use axum::Router;
 use axum::http::StatusCode;
@@ -103,6 +104,7 @@ use tokio::task::JoinSet;
 use backup::Backups;
 use deliver::Deliveries;
 use media::Media;
+pub use records::Records;
 use settings::Settings;
 use work::Works;
 

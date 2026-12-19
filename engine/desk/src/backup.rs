@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use crate::copies::{NEAR, PART, is_hash, place, put, read, synced, written};
+use crate::old::Came;
 use crate::store::{FILE, SCHEMA, Store, failed};
 use crate::{Copies, store};
 
@@ -304,7 +305,7 @@ fn named(db: &Connection) -> Result<Vec<(String, Copied)>, Error> {
         .prepare(
             "SELECT desk.prefix || ask.number, kind, content FROM record \
              JOIN ask ON ask.id = record.ask JOIN desk ON desk.id = record.desk \
-             WHERE kind IN ('posted', 'answered') ORDER BY record.desk, change",
+             WHERE kind IN ('posted', 'answered', 'imported') ORDER BY record.desk, change",
         )
         .map_err(failed)?;
     let mut rows = found.query([]).map_err(failed)?;
@@ -313,12 +314,19 @@ fn named(db: &Connection) -> Result<Vec<(String, Copied)>, Error> {
         let ask: String = row.get(0).map_err(failed)?;
         let content: String = row.get(2).map_err(failed)?;
         let unread = |error| Error::new("store_failed", format!("{ask} does not read: {error}"));
+        let shown = |posted: &Posted| -> Vec<Copied> {
+            (posted.all_media())
+                .flat_map(|media| media.files.clone())
+                .collect()
+        };
         let own: Vec<Copied> = match row.get::<_, String>(1).map_err(failed)?.as_str() {
-            "posted" => {
-                let posted: Posted = serde_json::from_str(&content).map_err(unread)?;
-                (posted.all_media())
-                    .flat_map(|media| media.files.clone())
-                    .collect()
+            "posted" => shown(&serde_json::from_str(&content).map_err(unread)?),
+            "imported" => {
+                let came: Came = serde_json::from_str(&content).map_err(unread)?;
+                let answers = came.rounds.iter().filter_map(|round| round.answer.as_ref());
+                let answered = answers.flat_map(|answer| answer.attachments.clone());
+                let shown = came.rounds.iter().flat_map(|round| shown(&round.posted));
+                shown.chain(answered).collect()
             }
             _ => {
                 let answer: Answer = serde_json::from_str(&content).map_err(unread)?;

@@ -13,12 +13,13 @@ use tokio::sync::watch;
 
 use ahjo_desk_model::{
     Answer, Ask, AskFound, Comment, Draft, Dropped, JobCheck, Links, Mark, Posted, Round, Status,
-    Tmux, Verdict,
+    Tmux,
 };
 
 use crate::deliveries::queue;
 use crate::draft::{Around, TEXT, bad, check_session, text};
 use crate::feedback::{self, DraftAnswer, DraftComment, Seen, check_is_not_over};
+use crate::old::Came;
 
 /// The file in the data folder that holds the records.
 pub(crate) const FILE: &str = "desk.sqlite";
@@ -177,22 +178,20 @@ impl Store {
             let (ask, id, round) = match previous {
                 Some((key, ask)) => (key, ask.id, ask.now.round + 1),
                 None => {
-                    let number: i64 = tx
-                        .query_row(
-                            "SELECT max(coalesce(max(number) + 1, ?2), ?2) FROM ask WHERE desk = ?1",
-                            params![desk_id, desk.first],
-                            |row| row.get(0),
-                        )
-                        .map_err(failed)?;
+                    let number = next_number(tx, *desk_id, desk)?;
                     tx.execute(
                         "INSERT INTO ask (desk, number, bead) VALUES (?1, ?2, ?3)",
                         params![desk_id, number, bead],
                     )
                     .map_err(failed)?;
-                    (tx.last_insert_rowid(), format!("{}{number}", desk.prefix), 1)
+                    (
+                        tx.last_insert_rowid(),
+                        format!("{}{number}", desk.prefix),
+                        1,
+                    )
                 }
             };
-            record(tx, *desk_id, ask, round, "posted", &json(&posted)?)?;
+            record(tx, *desk_id, ask, round, "posted", &content(&posted)?)?;
             let (key, ask) = read(tx, *desk_id, desk, &id)?;
             queue(tx, desk, key, &ask, "posted")?;
             Ok(ask)
@@ -208,14 +207,16 @@ impl Store {
         seen: Seen,
         draft: DraftAnswer,
     ) -> Result<Ask, Error> {
-        self.add(desk, id, seen, "answered", |ask| json(&draft.checked(ask)?))
+        self.add(desk, id, seen, "answered", |ask| {
+            content(&draft.checked(ask)?)
+        })
     }
 
     /// Records the marks on an ask's current round, in place of those there.
     pub fn mark(&self, desk: &str, id: &str, seen: Seen, marks: Vec<Mark>) -> Result<Ask, Error> {
         self.add(desk, id, seen, "marked", |ask| {
             check_is_not_over(ask)?;
-            json(&feedback::marks(marks, &ask.now)?)
+            content(&feedback::marks(marks, &ask.now)?)
         })
     }
 
@@ -227,7 +228,7 @@ impl Store {
         seen: Seen,
         draft: DraftComment,
     ) -> Result<Ask, Error> {
-        self.add(desk, id, seen, "commented", |_| json(&draft.checked()?))
+        self.add(desk, id, seen, "commented", |_| content(&draft.checked()?))
     }
 
     /// Ends an ask.
@@ -250,7 +251,7 @@ impl Store {
                 )));
             }
             text(reason, "Drop comment", TEXT)?;
-            json(&Dropped {
+            content(&Dropped {
                 at: String::new(),
                 comment: reason.trim().to_owned(),
             })
@@ -299,10 +300,10 @@ impl Store {
             if ask.now.round != round {
                 return Ok(ask);
             }
-            record(tx, *desk_id, key, round, "checked", &json(&found)?)?;
+            record(tx, *desk_id, key, round, "checked", &content(&found)?)?;
             if found.ok && ask.now.status == Status::Open {
                 let answer = done.of_a_job();
-                record(tx, *desk_id, key, round, "answered", &json(&answer)?)?;
+                record(tx, *desk_id, key, round, "answered", &content(&answer)?)?;
                 let (_, ask) = read(tx, *desk_id, desk, id)?;
                 queue(tx, desk, key, &ask, "answered")?;
             }
@@ -321,7 +322,7 @@ impl Store {
     ) -> Result<Vec<Ask>, Error> {
         let (desk_id, desk) = self.desk(desk)?;
         check_session(Some(session), tmux.as_ref())?;
-        let taken = json(&Taken {
+        let taken = content(&Taken {
             session: session.to_owned(),
             tmux,
         })?;
@@ -583,14 +584,30 @@ fn end_checks(tx: &Transaction) -> Result<(), Error> {
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .and_then(Iterator::collect)
         .map_err(failed)?;
-    let ended = json(&JobCheck {
-        summary: "The check did not finish: the desk stopped while it ran. Say Done again.".into(),
-        ..JobCheck::default()
-    })?;
+    let ended = content(&stopped_check())?;
     for (desk, ask, round) in running {
         record(tx, desk, ask, round, "checked", &ended)?;
     }
     Ok(())
+}
+
+/// What is said of a check that ran when the desk stopped.
+pub(crate) fn stopped_check() -> JobCheck {
+    JobCheck {
+        summary: "The check did not finish: the desk stopped while it ran. Say Done again.".into(),
+        ..JobCheck::default()
+    }
+}
+
+/// The number of a desk's next ask.
+pub(crate) fn next_number(db: &Connection, desk_id: i64, desk: &Desk) -> Result<i64, Error> {
+    db.query_row(
+        "SELECT max(coalesce(max(number) + 1, ?2), ?2, \
+             coalesce((SELECT next FROM imported WHERE desk = ?1), ?2)) FROM ask WHERE desk = ?1",
+        params![desk_id, desk.first],
+        |row| row.get(0),
+    )
+    .map_err(failed)
 }
 
 /// Adds one record, under the desk's next change number.
@@ -605,7 +622,9 @@ fn record(
     let at = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.3f+00:00");
     tx.execute(
         "INSERT INTO record (desk, change, ask, round, kind, at, content) VALUES \
-         (?1, (SELECT coalesce(max(change), 0) + 1 FROM record WHERE desk = ?1), ?2, ?3, ?4, ?5, ?6)",
+         (?1, (SELECT max(coalesce(max(change), 0), \
+             coalesce((SELECT change FROM imported WHERE desk = ?1), 0)) + 1 \
+             FROM record WHERE desk = ?1), ?2, ?3, ?4, ?5, ?6)",
         params![desk, ask, round, kind, at.to_string(), content],
     )
     .map_err(failed)?;
@@ -646,6 +665,10 @@ fn listed(db: &Connection, desk_id: i64, desk: &Desk, rounds: Rounds) -> Result<
         }
     }
     asks.extend(finished(reading)?);
+    if matches!(rounds, Rounds::Current) {
+        // An ask brought in came with its history.
+        asks.iter_mut().for_each(|ask| ask.history.clear());
+    }
     Ok(asks)
 }
 
@@ -681,24 +704,24 @@ pub(crate) fn read(
 
 /// The number in `id` when it is one of the desk's: its prefix, then a
 /// number that does not start with 0.
-fn number(desk: &Desk, id: &str) -> Result<i64, Error> {
+pub(crate) fn number(desk: &Desk, id: &str) -> Result<i64, Error> {
     id.strip_prefix(&desk.prefix)
         .filter(|digits| !digits.starts_with('0') && digits.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|digits| digits.parse().ok())
         .ok_or_else(|| Error::new("bad_id", "Invalid Q number"))
 }
 
-struct Record {
-    change: i64,
-    round: i64,
-    kind: String,
-    at: String,
+pub(crate) struct Record {
+    pub change: i64,
+    pub round: i64,
+    pub kind: String,
+    pub at: String,
     content: String,
 }
 
 impl Record {
     /// The record in `row`, from its column `first` on.
-    fn read(row: &rusqlite::Row, first: usize) -> Result<Record, Error> {
+    pub fn read(row: &rusqlite::Row, first: usize) -> Result<Record, Error> {
         let read = || -> rusqlite::Result<Record> {
             Ok(Record {
                 change: row.get(first)?,
@@ -710,14 +733,26 @@ impl Record {
         };
         read().map_err(failed)
     }
+
+    /// What it holds, as a record of the ask `id`.
+    pub fn content<T: DeserializeOwned>(&self, id: &str) -> Result<T, Error> {
+        serde_json::from_str(&self.content).map_err(|error| self.unreadable(id, &error.to_string()))
+    }
+
+    fn unreadable(&self, id: &str, why: &str) -> Error {
+        failed(format!(
+            "change {} of {id} does not read: {why}",
+            self.change
+        ))
+    }
 }
 
 /// What a record of another session taking an ask holds.
 #[derive(Serialize, Deserialize)]
-struct Taken {
-    session: String,
+pub(crate) struct Taken {
+    pub session: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    tmux: Option<Tmux>,
+    pub tmux: Option<Tmux>,
 }
 
 /// An ask as its records are read, in order.
@@ -743,8 +778,13 @@ impl Reading {
     fn add(&mut self, record: Record) -> Result<(), Error> {
         self.revision = record.change;
         let at = record.at.clone();
+        if record.kind == "imported" {
+            let came: Came = record.content(&self.id)?;
+            self.rounds = came.rounds;
+            return Ok(());
+        }
         if record.kind == "posted" {
-            let posted: Posted = self.content(&record)?;
+            let posted: Posted = record.content(&self.id)?;
             // What its check would have said is no longer waited for.
             if let Some(before) = self.rounds.last_mut() {
                 before.check = before.check.take().filter(|check| !check.running);
@@ -765,17 +805,17 @@ impl Reading {
         }
         let status = match record.kind.as_str() {
             "commented" => {
-                let said: Comment = self.content(&record)?;
+                let said: Comment = record.content(&self.id)?;
                 let at = at.clone();
                 self.round(&record)?.comments.push(Comment { at, ..said });
                 None
             }
             "marked" => {
-                self.round(&record)?.marks = self.content(&record)?;
+                self.round(&record)?.marks = record.content(&self.id)?;
                 None
             }
             "taken" => {
-                let Taken { session, tmux } = self.content(&record)?;
+                let Taken { session, tmux } = record.content(&self.id)?;
                 let posted = &mut self.round(&record)?.posted;
                 (posted.session, posted.tmux) = (Some(session), tmux);
                 None
@@ -790,30 +830,27 @@ impl Reading {
                 None
             }
             "checked" => {
-                let found: JobCheck = self.content(&record)?;
+                let found: JobCheck = record.content(&self.id)?;
                 let at = at.clone();
                 self.round(&record)?.check = Some(JobCheck { at, ..found });
                 None
             }
             "answered" => {
-                let given: Answer = self.content(&record)?;
-                let status = match given.verdict {
-                    Verdict::CloseWork => Status::Closed,
-                    _ => Status::Answered,
-                };
+                let given: Answer = record.content(&self.id)?;
+                let status = given.status();
                 let at = at.clone();
                 self.round(&record)?.answer = Some(Answer { at, ..given });
                 Some(status)
             }
             "dropped" => {
-                let given: Dropped = self.content(&record)?;
+                let given: Dropped = record.content(&self.id)?;
                 let at = at.clone();
                 self.round(&record)?.dropped = Some(Dropped { at, ..given });
                 Some(Status::Dropped)
             }
             "closed" => Some(Status::Closed),
             "withdrawn" => Some(Status::Withdrawn),
-            kind => return Err(self.unreadable(&record, &format!("no record is a {kind}"))),
+            kind => return Err(record.unreadable(&self.id, &format!("no record is a {kind}"))),
         };
         let round = self.round(&record)?;
         round.status = status.unwrap_or(round.status);
@@ -825,21 +862,9 @@ impl Reading {
     fn round(&mut self, record: &Record) -> Result<&mut Round, Error> {
         let is_there = (self.rounds.last()).is_some_and(|round| round.round == record.round);
         if !is_there {
-            return Err(self.unreadable(record, "its round is not there"));
+            return Err(record.unreadable(&self.id, "its round is not there"));
         }
         Ok(self.rounds.last_mut().expect("it is there"))
-    }
-
-    fn content<T: DeserializeOwned>(&self, record: &Record) -> Result<T, Error> {
-        serde_json::from_str(&record.content)
-            .map_err(|error| self.unreadable(record, &error.to_string()))
-    }
-
-    fn unreadable(&self, record: &Record, why: &str) -> Error {
-        failed(format!(
-            "change {} of {} does not read: {why}",
-            record.change, self.id
-        ))
     }
 
     fn finish(mut self) -> Result<Ask, Error> {
@@ -865,7 +890,7 @@ fn finished(reading: Option<(i64, Reading)>) -> Result<Option<Ask>, Error> {
     reading.map(|(_, reading)| reading.finish()).transpose()
 }
 
-fn json(content: &impl serde::Serialize) -> Result<String, Error> {
+pub(crate) fn content(content: &impl serde::Serialize) -> Result<String, Error> {
     serde_json::to_string(content).map_err(failed)
 }
 

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Choice, Copied, Mark, MarkKind, Question, Round, one_line};
+use crate::{Choice, Copied, Mark, MarkKind, Question, Round, Status, one_line};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Answer {
@@ -65,6 +65,16 @@ pub enum Verdict {
     /// Of a completion notice: the work is over.
     #[serde(rename = "close work")]
     CloseWork,
+}
+
+impl Answer {
+    /// What it makes of the ask.
+    pub fn status(&self) -> Status {
+        match self.verdict {
+            Verdict::CloseWork => Status::Closed,
+            _ => Status::Answered,
+        }
+    }
 }
 
 impl Round {

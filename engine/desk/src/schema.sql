@@ -19,7 +19,8 @@ CREATE TABLE ask (
 -- kind: posted (a round, whose content it holds), answered, marked (all
 -- the marks there then are), commented, taken (by another session),
 -- checking (a hands job, which the user says is done), checked (what that
--- found), closed, withdrawn or dropped.
+-- found), closed, withdrawn, dropped, or imported (an ask of the program
+-- before Ahjo Desk, with all its rounds, at the last change it had there).
 CREATE TABLE record (
     desk INTEGER NOT NULL REFERENCES desk (id),
     change INTEGER NOT NULL,
@@ -29,6 +30,17 @@ CREATE TABLE record (
     at TEXT NOT NULL,
     content TEXT NOT NULL,
     PRIMARY KEY (desk, change)
+) STRICT;
+
+-- A desk brought from the program before Ahjo Desk: the SHA-256 of its file,
+-- what its next ask was to be numbered and what its last change was, and
+-- what the file holds besides asks.
+CREATE TABLE imported (
+    desk INTEGER PRIMARY KEY REFERENCES desk (id),
+    source TEXT NOT NULL,
+    next INTEGER NOT NULL,
+    change INTEGER NOT NULL,
+    rest TEXT NOT NULL
 ) STRICT;
 
 -- How far each reader has read a desk's changes. Not a record: a reader who

@@ -7,6 +7,7 @@ mod draft;
 mod media;
 mod session;
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -15,11 +16,12 @@ use ahjo_core::{Error, TypedCommand};
 use ahjo_desk_contract::{
     Ask, AskAnswer, AskCheck, AskComment, AskCreate, AskDone, AskDraw, AskEnd, AskLine, AskList,
     AskSearch, AskShow, AskTake, AskWait, Attachment, AttachmentList, AttachmentsListed,
-    DeliveryDrop, DeliveryRetry, DeskBackup, DeskFind, DrawnPicture, End, InboxList, InboxMarkSeen,
-    KINDS, LONGEST_WAIT, NotBackedUp, PageRewrite, Round, Status, Undelivered, Verdict,
+    DeliveryDrop, DeliveryRetry, DeskBackup, DeskFind, DraftMedia, DrawnPicture, End, InboxList,
+    InboxMarkSeen, KINDS, LONGEST_WAIT, NotBackedUp, PageRewrite, Round, Status, Undelivered,
+    Verdict,
 };
-use ahjo_desk_server::{Backed, LISTING};
-use ahjo_node_kit::product::{Args, BadWords, DESK, Instance, serve};
+use ahjo_desk_server::{Backed, LISTING, Records};
+use ahjo_node_kit::product::{Args, BadWords, DESK, Held, Instance, serve};
 use ahjo_node_kit::serve::stopped;
 use jiff::Timestamp;
 use serde::Serialize;
@@ -54,6 +56,10 @@ usage:
                                           on its machine (default: the one in its settings)
   desk restore FOLDER [NAME|FILE]         fill a desk on this machine from a backup, while its
                                           server is stopped and nothing is on it yet
+  desk import FOLDER                      bring in a desk of the program before Ahjo Desk, whose
+                                          state.json is in FOLDER: both servers are stopped, and
+                                          FOLDER is left as it is
+  desk export --state FOLDER              write a desk back for that program, in a new folder
   desk serve [NAME|FILE]                  run a desk server here, in the foreground
   desk serve --dev [FOLDER]               run one of its own for development (default ./.desk-dev)
   desk --version                          this build's version
@@ -122,6 +128,11 @@ struct Failed {
 }
 
 impl Failed {
+    /// The message without whose it is.
+    fn why(&self) -> &str {
+        self.message.strip_prefix("desk: ").unwrap_or(&self.message)
+    }
+
     fn usage(message: impl std::fmt::Display) -> Failed {
         Failed {
             message: format!("desk: {message}"),
@@ -172,6 +183,10 @@ async fn run(command: &str, words: &[String]) -> Result<(), Failed> {
             let missing = "name the folder of a backup";
             restore(&Args::read(words, &[], 1..=2, missing)?)
         }
+        "import" => {
+            let missing = "name the folder that holds the desk's state.json";
+            import(&Args::read(words, &[&["--project="]], 1..=1, missing)?).await
+        }
         "ask" => ask(read(words, draft::FLAGS, 0)?).await,
         "answer" => {
             let flags = &["--pick=", "--verdict=", "--comment=", "--round="];
@@ -211,6 +226,10 @@ async fn run(command: &str, words: &[String]) -> Result<(), Failed> {
             let missing = "name the words to find";
             search(Args::read(words, &[COMMON], 1..=usize::MAX, missing)?).await
         }
+        "export" if words.iter().any(|word| word.starts_with("--state")) => {
+            let flags = &["--state=", "--project="];
+            export_state(&Args::read(words, &[flags], 0..=0, "")?)
+        }
         "export" => {
             let flags = &["--open", "--since="];
             export(Args::read(words, &[flags, COMMON], 0..=usize::MAX, "")?).await
@@ -229,6 +248,13 @@ async fn run(command: &str, words: &[String]) -> Result<(), Failed> {
     }
 }
 
+/// The desk a command names, itself or through its surroundings.
+fn named(args: &Args) -> Option<String> {
+    let set = std::env::var("DESK_PROJECT").ok();
+    let named = args.value("--project").map(str::to_owned).or(set);
+    named.filter(|named| !named.is_empty())
+}
+
 /// The server a command talks to, and the desk it means there.
 struct Server {
     instance: Instance,
@@ -239,8 +265,7 @@ struct Server {
 impl Server {
     async fn of(args: &Args) -> Result<Server, Failed> {
         let instance = Instance::find(DESK, None)?;
-        let set = std::env::var("DESK_PROJECT").ok();
-        let named = (args.value("--project").or(set.as_deref())).filter(|named| !named.is_empty());
+        let named = named(args);
         // The home knows the folders of its own projects, not another
         // machine's.
         let folder = match instance.here() {
@@ -248,7 +273,7 @@ impl Server {
             Err(_) => None,
         };
         let request = DeskFind {
-            desk: named.map(str::to_owned),
+            desk: named,
             folder: folder.map(|folder| folder.to_string_lossy().into_owned()),
         };
         let found = instance.call(&request).await?;
@@ -420,6 +445,97 @@ fn restore(args: &Args) -> Result<(), Failed> {
         })
         .collect();
     all_there(&lacks)
+}
+
+/// The records on this machine that `args` mean, while no server has them.
+fn records(args: &Args) -> Result<(Held, Records), Failed> {
+    let instance = Instance::find(DESK, None)?;
+    let data = &instance.here()?.data;
+    let held = instance.hold()?;
+    let records = Records::open(&instance.config, data, named(args).as_deref())?;
+    Ok((held, records))
+}
+
+async fn import(args: &Args) -> Result<(), Failed> {
+    let folder = Path::new(&args.named()[0]);
+    let (_held, records) = records(args)?;
+    let desk = records.desk().to_owned();
+    let Some(mut old) = records.read_old(folder)? else {
+        println!(
+            "The desk {desk} holds all of {} already: nothing was added.",
+            folder.display()
+        );
+        return Ok(());
+    };
+    let (mut files, mut lacks) = (media::Files::default(), Vec::new());
+    // Many rounds show the same file.
+    let mut known: HashMap<(String, Option<String>), Result<DraftMedia, String>> = HashMap::new();
+    for (ask, media) in old.media_mut() {
+        let which = (media.path.clone(), media.root.clone());
+        if !known.contains_key(&which) {
+            let mut draft = DraftMedia {
+                path: Some(media.path.clone()),
+                root: media.root.clone(),
+                ..DraftMedia::default()
+            };
+            let added = files.add(&mut draft).await;
+            let added = added
+                .map(|()| draft)
+                .map_err(|error| error.why().to_owned());
+            known.insert(which.clone(), added);
+        }
+        match &known[&which] {
+            Ok(draft) => {
+                media.files.clone_from(&draft.files);
+                media.unconverted.clone_from(&draft.unconverted);
+            }
+            Err(why) => lacks.push(format!("{ask} {}: {why}", media.id)),
+        }
+    }
+    files.keep(&records.copies)?;
+    let came = records.import(old)?;
+    println!(
+        "The desk {desk} holds the {} asks of {}, in {} rounds. {} updates that waited for a Bead \
+         or the brain are made when its server runs: do not start the other one again.",
+        came.asks,
+        folder.display(),
+        came.rounds,
+        came.waiting
+    );
+    if !came.unknown.is_empty() {
+        let fields = came.unknown.iter();
+        let fields: Vec<String> = fields
+            .map(|(name, count)| format!("{name} ({count})"))
+            .collect();
+        println!(
+            "Kept for desk export --state, and shown nowhere: {}",
+            fields.join(", ")
+        );
+    }
+    let answered = came.lacks.iter();
+    lacks.extend(answered.map(|it| format!("{} {}: {}", it.ask, it.name, it.why)));
+    say("Not there, so the asks say they are missing:", &lacks);
+    Ok(())
+}
+
+fn export_state(args: &Args) -> Result<(), Failed> {
+    let folder = args.value("--state").unwrap_or_default();
+    let (_held, records) = records(args)?;
+    let left_out = records.export(Path::new(folder))?;
+    println!(
+        "The desk {} is in {folder} as the program before keeps one, with the updates that still \
+         wait: do not start this server again while that one runs.",
+        records.desk()
+    );
+    say("Left out, and still in this desk:", &left_out);
+    Ok(())
+}
+
+/// Prints `lines` under what they are, if there are any.
+fn say(what: &str, lines: &[String]) {
+    if !lines.is_empty() {
+        println!("{what}\n{}", lines.join("\n"));
+    }
 }
 
 /// Fails naming the files a backup lacks, if any.

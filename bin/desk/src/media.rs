@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ahjo_desk_contract::{CLIPS, Copied, Draft, DraftMedia, MEDIA_PATH, MediaCheck};
+use ahjo_desk_server::Copies;
 use ahjo_node_kit::program;
 use tokio::process::Command;
 
@@ -33,23 +34,42 @@ impl Files {
     pub async fn of(ask: &mut Draft) -> Result<Files, Failed> {
         let mut files = Files::default();
         for media in ask.all_media_mut() {
-            // Refused by the server, in its words.
-            let is_path = |path: &String| !path.is_empty() && !path.contains(char::is_control);
-            let Some(path) = media.path.clone().filter(is_path) else {
-                continue;
-            };
-            let path = Path::new(&path);
-            let end = path.extension().unwrap_or_default().to_ascii_lowercase();
-            if end == "html" || end == "htm" {
-                files.page(path, media)?;
-            } else if CLIPS.iter().any(|clip| end == *clip) {
-                files.clip(path, media).await?;
-            } else {
-                let file = files.read(path, &name(path)?)?;
-                media.files = vec![file];
-            }
+            files.add(media).await?;
         }
         Ok(files)
+    }
+
+    /// Reads the files of one picture, clip or page and says in it what they
+    /// are.
+    pub async fn add(&mut self, media: &mut DraftMedia) -> Result<(), Failed> {
+        // Refused by the server, in its words.
+        let is_path = |path: &String| !path.is_empty() && !path.contains(char::is_control);
+        let Some(path) = media.path.clone().filter(is_path) else {
+            return Ok(());
+        };
+        let path = Path::new(&path);
+        let end = path.extension().unwrap_or_default().to_ascii_lowercase();
+        if end == "html" || end == "htm" {
+            self.page(path, media)
+        } else if CLIPS.iter().any(|clip| end == *clip) {
+            self.clip(path, media).await
+        } else {
+            media.files = vec![self.read(path, &name(path)?)?];
+            Ok(())
+        }
+    }
+
+    /// Keeps what `copies` does not have, on the desk's own machine.
+    pub fn keep(&self, copies: &Copies) -> Result<(), Failed> {
+        let hashes: Vec<String> = self.by_hash.keys().cloned().collect();
+        for hash in copies.missing(&hashes) {
+            let path = &self.by_hash[&hash];
+            let mut from = std::fs::File::open(path).map_err(|error| unread(path, &error))?;
+            let mut coming = copies.receive(Some(&hash))?;
+            std::io::copy(&mut from, &mut coming).map_err(|error| unread(path, &error))?;
+            coming.finish()?;
+        }
+        Ok(())
     }
 
     /// Sends what the desk does not have.

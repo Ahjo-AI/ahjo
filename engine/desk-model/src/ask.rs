@@ -380,6 +380,16 @@ impl Posted {
             .chain(self.options.iter().flat_map(|option| &option.media))
             .chain(self.questions.iter().flat_map(Question::all_media))
     }
+
+    /// The same, to say which files they are.
+    pub fn all_media_mut(&mut self) -> impl Iterator<Item = &mut Media> {
+        let asked = self.questions.iter_mut().flat_map(|asked| {
+            (asked.media.iter_mut()).chain(asked.options.iter_mut().flat_map(|it| &mut it.media))
+        });
+        (self.media.iter_mut())
+            .chain(self.options.iter_mut().flat_map(|option| &mut option.media))
+            .chain(asked)
+    }
 }
 
 impl Question {
