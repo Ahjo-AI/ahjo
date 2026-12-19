@@ -341,8 +341,9 @@ fn announce(app: App, name: &str) -> String {
         name => (format!("{} \"{name}\"", app.title()), format!(" {name}")),
     };
     format!(
-        "{title} found and connected. Undo: ahjo connect {}{named} off, or turn it off in \
-         settings.",
+        // The apps' settings gain the switch with ahjo-ssz1.3.8 and .5.10;
+        // until then the line names only the command that exists.
+        "{title} found and connected. Undo: ahjo connect {}{named} off.",
         app.name()
     )
 }

@@ -2010,9 +2010,7 @@ async fn a_second_app_is_connected_once_and_an_undo_holds() {
         .collect();
     assert_eq!(said.len(), 2, "{summary}");
     assert_eq!(
-        said[0],
-        "Ahjo Brain found and connected. Undo: ahjo connect brain off, or turn it off \
-         in settings.",
+        said[0], "Ahjo Brain found and connected. Undo: ahjo connect brain off.",
         "{summary}"
     );
     assert!(
@@ -2032,10 +2030,7 @@ async fn a_second_app_is_connected_once_and_an_undo_holds() {
     let swarm = machine.succeeded(&machine.install(&build));
     let summary = swarm["summary"].as_str().unwrap();
     assert!(
-        summary.ends_with(
-            "\nAhjo Swarm found and connected. Undo: ahjo connect swarm off, or turn it \
-             off in settings."
-        ),
+        summary.ends_with("\nAhjo Swarm found and connected. Undo: ahjo connect swarm off."),
         "{summary}"
     );
     assert_eq!(users(&swarm, "connected"), ["swarm"], "{swarm}");
@@ -2306,10 +2301,7 @@ async fn one_upgrade_replaces_swarm_desk_and_brain_and_one_can_go_alone() {
     // The upgrade connects only what had no connection, and says it.
     let summary = upgraded["summary"].as_str().unwrap();
     assert!(
-        summary.ends_with(
-            "\nAhjo Brain found and connected. Undo: ahjo connect brain off, or turn it off \
-             in settings."
-        ),
+        summary.ends_with("\nAhjo Brain found and connected. Undo: ahjo connect brain off."),
         "{summary}"
     );
     assert_eq!(upgraded["connected"][0]["user"], "swarm", "{upgraded}");
