@@ -920,6 +920,14 @@ async fn a_node_that_answered_and_then_went_quiet_is_named_in_the_failure() {
     // then takes every later one and never answers, as a node on a busy
     // machine may. The failure must still say what it answered.
     let port = TcpListener::bind(machine.listen).unwrap();
+    // The unit's own node cannot listen and exits; systemd starts it again
+    // (Restart=on-failure), so install waits on and hears the silence,
+    // however soon the first one exits.
+    std::fs::write(
+        machine.dir.join(format!("systemd/{UNIT}.service.restarts")),
+        "",
+    )
+    .unwrap();
     std::thread::spawn(move || {
         use std::io::{Read, Write};
         let mut held = Vec::new();
