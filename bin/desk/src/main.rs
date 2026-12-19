@@ -1,0 +1,376 @@
+//! `desk`: Ahjo Desk's server, and the command line an agent asks through.
+//! Its output, errors and exit codes are what agents act on: 0 done, 1 the
+//! command failed, 2 the command line was wrong or `wait` ran out of time.
+
+mod args;
+mod draft;
+mod session;
+mod show;
+
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use ahjo_core::{Error, TypedCommand};
+use ahjo_desk_contract::{
+    Ask, AskAnswer, AskEnd, AskList, AskShow, AskWait, End, LONGEST_WAIT, Status, Verdict,
+};
+use ahjo_desk_server::{LISTING, Settings};
+use ahjo_node_kit::product::{Instance, Product, serve};
+use ahjo_node_kit::serve::stopped;
+use args::Args;
+use serde::Serialize;
+
+const DESK: Product = Product {
+    name: "desk",
+    title: "Ahjo Desk",
+    port: 7320,
+};
+
+const USAGE: &str = "desk: put an ask to the user, and read the answer.
+
+usage:
+  desk ask --bead ID --title TEXT [...]   post an ask; prints its number and address
+  desk ask --file ask.json [...]          the same, from a JSON object
+  desk show ID [--round N|--all-rounds]   an ask with its answer
+  desk wait ID [--timeout SECONDS]        wait for the answer, then show it
+  desk list [--open|--dropped] [--bead ID] [--kind KIND]
+                                          one line per ask
+  desk close ID                           end an ask whose answer is acted on
+  desk withdraw ID                        end an ask that no longer stands
+  desk answer ID [--pick NAME]...|[--verdict VERDICT] [--comment TEXT] [--round N]
+                                          the user's own answer, typed here; an agent never runs it
+  desk serve [NAME|FILE]                  run a desk server here, in the foreground
+  desk serve --dev [FOLDER]               run one of its own for development (default ./.desk-dev)
+
+desk ask takes
+  --bead ID  --kind look|decide|do  --title TEXT  --question TEXT  --recommend TEXT
+  --option \"NAME — WHY\"                   once for each option
+  --round ID                              a new round of that ask
+  --asked-by NAME                         --session NAME: the tmux session to tell
+                                          (default: the one this runs in)
+
+Every command takes --json for the whole answer, and --project DESK where the folder it runs
+in does not say which desk. AHJO_DESK names the server's instance, or its file, where this
+machine has several.";
+
+/// How long `wait` goes on asking a server that stopped answering, as while
+/// it is updated.
+const AWAY: Duration = Duration::from_secs(60);
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let run = match words.split_first() {
+        None => Err(Failed::usage("name a command; desk --help lists them")),
+        Some((command, _)) if ["help", "--help", "-h"].contains(&command.as_str()) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Some((_, rest)) if rest.iter().any(|word| word == "--help" || word == "-h") => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Some((command, rest)) => run(command, rest).await,
+    };
+    match run {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failed) => {
+            eprintln!("{}", failed.message);
+            ExitCode::from(failed.code)
+        }
+    }
+}
+
+/// What goes to error output, and the exit code.
+struct Failed {
+    message: String,
+    code: u8,
+}
+
+impl Failed {
+    fn usage(message: impl std::fmt::Display) -> Failed {
+        Failed {
+            message: format!("desk: {message}"),
+            code: 2,
+        }
+    }
+
+    fn said(message: impl std::fmt::Display) -> Failed {
+        Failed {
+            message: format!("desk: {message}"),
+            code: 1,
+        }
+    }
+}
+
+impl From<Error> for Failed {
+    fn from(error: Error) -> Failed {
+        Failed::said(error.message)
+    }
+}
+
+async fn run(command: &str, words: &[String]) -> Result<(), Failed> {
+    match command {
+        "serve" => serve_here(words).await,
+        "ask" => ask(Args::read(words, draft::FLAGS, 0)?).await,
+        "answer" => {
+            let flags = &["--pick=", "--verdict=", "--comment=", "--round="];
+            answer(Args::read(words, flags, 1)?).await
+        }
+        "show" => show(Args::read(words, &["--round=", "--all-rounds"], 1)?).await,
+        "wait" => wait(Args::read(words, &["--timeout="], 1)?).await,
+        "list" => {
+            let flags = &["--open", "--dropped", "--bead=", "--kind="];
+            list(Args::read(words, flags, 0)?).await
+        }
+        "close" => end(Args::read(words, &[], 1)?, End::Close).await,
+        "withdraw" => end(Args::read(words, &[], 1)?, End::Withdraw).await,
+        "inbox" | "reply" | "take" | "done" | "export" | "sync" | "record" => Err(Failed::said(
+            format!("this desk does not have {command} yet"),
+        )),
+        _ => Err(Failed::usage(format!(
+            "there is no {command}; desk --help lists the commands"
+        ))),
+    }
+}
+
+/// The server a command talks to, and the desk it means there.
+struct Server {
+    instance: Instance,
+    user: String,
+    desk: Option<String>,
+}
+
+impl Server {
+    fn of(args: &Args) -> Result<Server, Failed> {
+        let instance = Instance::find(DESK, None)?;
+        let settings = Settings::read(&instance.config)?;
+        let set = std::env::var("DESK_PROJECT").ok();
+        let named = (args.value("--project").or(set.as_deref())).filter(|named| !named.is_empty());
+        let here = std::env::current_dir().map_err(Failed::said)?;
+        let desk = settings.meant_in(named, &here)?.to_owned();
+        Ok(Server {
+            instance,
+            user: settings.user,
+            desk: Some(desk),
+        })
+    }
+
+    async fn call<C: TypedCommand>(&self, request: &C) -> Result<C::Output, Error> {
+        self.instance.call(request).await
+    }
+
+    async fn show(&self, id: &str) -> Result<Ask, Error> {
+        self.call(&AskShow {
+            desk: self.desk.clone(),
+            id: id.to_owned(),
+        })
+        .await
+    }
+}
+
+/// Prints `words`, or the whole `answer` when asked for JSON.
+fn print(args: &Args, answer: &impl Serialize, words: String) -> Result<(), Failed> {
+    use std::io::Write;
+    let text = match args.has("--json") {
+        true => serde_json::to_string(answer).map_err(Failed::said)?,
+        false => words,
+    };
+    writeln!(std::io::stdout(), "{text}").map_err(Failed::said)
+}
+
+async fn serve_here(words: &[String]) -> Result<(), Failed> {
+    let instance = match words {
+        [] => Instance::find(DESK, None)?,
+        [dev] if dev == "--dev" => Instance::dev(DESK, Path::new(".desk-dev"))?,
+        [dev, folder] if dev == "--dev" => Instance::dev(DESK, Path::new(folder))?,
+        [named] if !named.starts_with('-') => Instance::find(DESK, Some(named))?,
+        _ => {
+            return Err(Failed::usage(
+                "usage: desk serve [NAME|FILE|--dev [FOLDER]]",
+            ));
+        }
+    };
+    let server =
+        (serve(&instance, &[LISTING]).await).map_err(|error| Failed::said(format!("{error:#}")))?;
+    if words.first().is_some_and(|word| word == "--dev") {
+        println!(
+            "A development desk. In the shell where you use it, run:\n{}",
+            instance.pointer()
+        );
+    }
+    stopped().await;
+    (server.stop().await).map_err(|error| Failed::said(format!("{error:#}")))
+}
+
+async fn ask(args: Args) -> Result<(), Failed> {
+    let mut request = draft::read(&args)?;
+    if request.session.is_none() {
+        (request.session, request.tmux) = session::here();
+    }
+    let server = Server::of(&args)?;
+    request.desk = server.desk.clone();
+    let posted = server.call(&request).await?;
+    let mut words = format!("{} {}", posted.ask.id, posted.url);
+    if let Some(session) = &posted.ask.now.session {
+        let how = match &posted.ask.now.tmux {
+            Some(tmux) => format!("{}, followed if renamed", tmux.id),
+            None => "by name only".into(),
+        };
+        words.push_str(&format!(
+            "\nTied to tmux session {session} ({how}): the Desk app tells it when {} answers.",
+            server.user
+        ));
+    }
+    print(&args, &posted.ask, words)
+}
+
+async fn answer(args: Args) -> Result<(), Failed> {
+    let options: Vec<String> = args.values("--pick").map(str::to_owned).collect();
+    let verdict = match args.value("--verdict") {
+        Some(_) if !options.is_empty() => {
+            return Err(Failed::usage("--pick is the verdict: leave --verdict out"));
+        }
+        None if !options.is_empty() => Verdict::Pick,
+        Some("accept") => Verdict::Accept,
+        Some("send back") => Verdict::SendBack,
+        Some("acknowledge") => Verdict::Acknowledge,
+        Some("reject") => Verdict::Reject,
+        Some("elsewhere") => Verdict::Elsewhere,
+        None if args.value("--comment").is_some() => Verdict::Marks,
+        _ => {
+            return Err(Failed::usage(
+                "--verdict is accept, send back, acknowledge, reject or elsewhere; \
+                 else --pick an option, or --comment alone",
+            ));
+        }
+    };
+    let server = Server::of(&args)?;
+    let id = args.id().to_owned();
+    let round = match args.number("--round")? {
+        Some(round) => round,
+        None => server.show(&id).await?.now.round,
+    };
+    let answered = server
+        .call(&AskAnswer {
+            desk: server.desk.clone(),
+            id,
+            round,
+            verdict,
+            options,
+            comment: args.value("--comment").unwrap_or_default().to_owned(),
+        })
+        .await?;
+    let words = show::summary(&answered);
+    print(&args, &answered, words)
+}
+
+async fn show(args: Args) -> Result<(), Failed> {
+    if args.has("--all-rounds") && args.value("--round").is_some() {
+        return Err(Failed::usage(
+            "--round names one round, --all-rounds is all",
+        ));
+    }
+    let ask = Server::of(&args)?.show(args.id()).await?;
+    match args.number("--round")? {
+        Some(number) => {
+            let round = std::iter::once(&ask.now)
+                .chain(&ask.history)
+                .find(|round| round.round == number)
+                .ok_or_else(|| Failed::said(format!("{} has no round {number}", ask.id)))?;
+            print(&args, round, show::round(&ask, round))
+        }
+        None if args.has("--all-rounds") => print(&args, &ask, show::all_rounds(&ask)),
+        None => print(&args, &ask, show::round(&ask, &ask.now)),
+    }
+}
+
+async fn wait(args: Args) -> Result<(), Failed> {
+    let timeout = match args.value("--timeout") {
+        None => None,
+        Some(given) => Some(
+            (given.parse().ok())
+                .and_then(|seconds: f64| Duration::try_from_secs_f64(seconds.max(0.)).ok())
+                .ok_or_else(|| Failed::usage(format!("--timeout is seconds, not {given}")))?,
+        ),
+    };
+    let (server, id, started) = (Server::of(&args)?, args.id(), Instant::now());
+    // A server that is not there at the start, or an ask that is not, is
+    // told at once; one that goes away later is waited for.
+    server.show(id).await?;
+    let mut away: Option<Instant> = None;
+    loop {
+        let left = timeout.map(|timeout| timeout.saturating_sub(started.elapsed()));
+        let request = AskWait {
+            desk: server.desk.clone(),
+            id: id.to_owned(),
+            seconds: left.map(|left| left.min(LONGEST_WAIT).as_secs_f64()),
+        };
+        match server.call(&request).await {
+            Ok(ask) if ask.now.answer.is_some() => {
+                return print(&args, &ask, show::round(&ask, &ask.now));
+            }
+            Ok(ask) => match ask.now.status {
+                Status::Dropped => {
+                    return Err(Failed::said(format!(
+                        "{id} was dropped by {} without an answer; tidy it up and end it with \
+                         close or withdraw",
+                        server.user
+                    )));
+                }
+                Status::Closed | Status::Withdrawn => {
+                    let how = show::word(ask.now.status);
+                    return Err(Failed::said(format!("{id} was {how} without an answer")));
+                }
+                Status::Open | Status::Answered => away = None,
+            },
+            Err(error) => {
+                let is_away = ["no_server", "timeout"].contains(&error.code.as_str())
+                    && away.get_or_insert_with(Instant::now).elapsed() < AWAY;
+                if !is_away {
+                    return Err(error.into());
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+        if timeout.is_some_and(|timeout| started.elapsed() >= timeout) {
+            return Err(Failed {
+                message: format!("{id}: timed out waiting for an answer"),
+                code: 2,
+            });
+        }
+    }
+}
+
+async fn list(args: Args) -> Result<(), Failed> {
+    let server = Server::of(&args)?;
+    let listed = server
+        .call(&AskList {
+            desk: server.desk.clone(),
+            status: match (args.has("--open"), args.has("--dropped")) {
+                (true, true) => return Err(Failed::usage("--open or --dropped, not both")),
+                (true, false) => Some(Status::Open),
+                (false, true) => Some(Status::Dropped),
+                (false, false) => None,
+            },
+            bead: args.value("--bead").map(str::to_owned),
+            kind: args.value("--kind").map(str::to_owned),
+        })
+        .await?;
+    let lines: Vec<String> = listed.asks.iter().map(show::line).collect();
+    print(&args, &listed.asks, lines.join("\n"))
+}
+
+async fn end(args: Args, how: End) -> Result<(), Failed> {
+    let server = Server::of(&args)?;
+    let ended = server
+        .call(&AskEnd {
+            desk: server.desk.clone(),
+            id: args.id().to_owned(),
+            how,
+        })
+        .await?;
+    let words = show::summary(&ended);
+    print(&args, &ended, words)
+}

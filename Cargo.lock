@@ -365,6 +365,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahjo-desk-contract"
+version = "0.0.1"
+dependencies = [
+ "ahjo-core",
+ "schemars",
+ "serde",
+]
+
+[[package]]
 name = "ahjo-desk-engine"
 version = "0.0.1"
 dependencies = [
@@ -373,6 +382,22 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "ahjo-desk-server"
+version = "0.0.1"
+dependencies = [
+ "ahjo-core",
+ "ahjo-desk-contract",
+ "ahjo-desk-engine",
+ "ahjo-node-kit",
+ "anyhow",
+ "axum",
+ "schemars",
+ "serde",
  "tempfile",
  "tokio",
 ]
@@ -2399,6 +2424,20 @@ dependencies = [
  "quote",
  "rustc_version",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "desk"
+version = "0.0.1"
+dependencies = [
+ "ahjo-core",
+ "ahjo-desk-contract",
+ "ahjo-desk-server",
+ "ahjo-node-kit",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

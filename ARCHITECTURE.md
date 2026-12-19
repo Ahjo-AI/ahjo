@@ -73,7 +73,9 @@ bin/
     ahjo-swarm/  Swarm's native app: the shell and its list of pages
     ahjo-brain/  Ahjo Brain
     ahjo-desk/   Ahjo Desk
-engine/         terminal engine, session holder, issue references, relay model and engine
+    desk/        Ahjo Desk's server and the `desk` command
+engine/         terminal engine, session holder, issue references, relay model and engine,
+                the desk's records
 vendor/         patched upstream crates (`Cargo.toml`, `[patch.crates-io]`)
 ```
 
@@ -197,6 +199,12 @@ Host's records, the machine measurements its meter
 defined in `areas/host/contract/src/record.rs`, with their version and file
 layout. `/srv`'s heavy and gpu-lock append what they were asked and answered
 to the same folder, as `areas/host/contract/src/claims.rs` defines it.
+
+**What was said is added, never rewritten.** The desk keeps its records in
+one database file that only its server opens. Rounds, answers, marks and
+comments are insert-only, and the database refuses to change them. What is
+worked out from them, such as whether an ask is open, is never stored as a
+second truth.
 
 ## Errors
 

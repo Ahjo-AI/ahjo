@@ -1,0 +1,23 @@
+[package]
+name = "ahjo-desk-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ahjo-core = { path = "../../../kit/core" }
+ahjo-node-kit = { path = "../../../kit/node-kit" }
+ahjo-desk-contract = { path = "../contract" }
+ahjo-desk-engine = { path = "../../../engine/desk" }
+anyhow = "1"
+axum = { version = "0.8", default-features = false }
+schemars.workspace = true
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3"

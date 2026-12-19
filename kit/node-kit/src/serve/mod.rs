@@ -491,3 +491,18 @@ impl IntoResponse for Failure {
         (self.0, axum::Json(body)).into_response()
     }
 }
+
+/// Waits until this process is asked to stop: Ctrl-C or SIGTERM.
+pub async fn stopped() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+}

@@ -138,7 +138,7 @@ impl Answer {
             Verdict::Pick => format!("picked {}", self.options.join(", ")),
             Verdict::Acknowledge => "acknowledge".into(),
             Verdict::Reject => "reject".into(),
-            Verdict::Marks => "his words only".into(),
+            Verdict::Marks => "words only".into(),
             Verdict::Elsewhere => "answered elsewhere".into(),
         }
     }

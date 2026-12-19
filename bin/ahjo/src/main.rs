@@ -496,20 +496,6 @@ async fn serve(args: &[String]) -> Result<()> {
         || rename.map_or(Ok(()), config_migrate::ConfigRename::save),
     )
     .await?;
-    stopped().await;
+    ahjo_node_kit::serve::stopped().await;
     running.stop().await
-}
-
-async fn stopped() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = tokio::signal::ctrl_c().await;
 }
