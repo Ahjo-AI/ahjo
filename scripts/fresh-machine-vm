@@ -133,11 +133,16 @@ vm_boot() {
 	vm_port[$name]=$port
 	# Without KVM the CPU is emulated without AVX: Mesa's software renderer,
 	# which draws the app here, compiles AVX code that QEMU's emulation runs
-	# wrongly (the app crashed in an llvmpipe thread with it on).
+	# wrongly (the app crashed in an llvmpipe thread with it on). It also
+	# names itself as an Intel Westmere (family 6, model 44): the emulated
+	# CPU's own name, AMD family 6 model 6, is a 32-bit Athlon to LLVM 15,
+	# which Ubuntu 22.04's Mesa uses, and llvmpipe stops with "64-bit code
+	# requested on a subtarget that doesn't support it".
 	if [[ -r /dev/kvm && -w /dev/kvm ]]; then
 		accel=kvm cpu=host
 	else
-		accel=tcg,thread=multi cpu=max,avx=off,avx2=off,fma=off,f16c=off
+		accel=tcg,thread=multi
+		cpu=max,avx=off,avx2=off,fma=off,f16c=off,vendor=GenuineIntel,family=6,model=44
 	fi
 	step "boot $name: QEMU ($accel), ${memory} MiB, ssh on 127.0.0.1:$port"
 	qemu-system-x86_64 -name "${0##*/}-$name" -machine q35 -accel "$accel" -cpu "$cpu" \

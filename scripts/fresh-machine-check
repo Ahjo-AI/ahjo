@@ -29,7 +29,9 @@
 #   --dir DIR    a new or empty folder for the image, the VM's disk, the log
 #                and the screenshot (never in the repository); required
 #   --image FILE an Ubuntu 24.04 cloud image (default: DIR/noble-server-
-#                cloudimg-amd64.img, downloaded and checked if missing)
+#                cloudimg-amd64.img, downloaded and checked if missing), or
+#                a 22.04 one (jammy-server-cloudimg-amd64.img), which the
+#                release also claims
 #   --dist DIR   a release folder already made (the archive, install.sh,
 #                SHA256SUMS), instead of building one
 #   --keep       leave the VM running at the end (its ssh port is logged)

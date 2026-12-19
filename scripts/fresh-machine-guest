@@ -185,6 +185,7 @@ checks() {
 		[config]="config show"
 		[view]="view show"
 		[version]="version list"
+		[connection]="connection list"
 	)
 	local help nouns noun
 	if help=$(ahjo help --node "$node" 2>&1); then
@@ -221,14 +222,23 @@ checks() {
 	names_check
 
 	# Swarm alone carries no brain server, so nothing should fetch a model:
-	# no model file and nothing large anywhere the user can write.
-	local models big
+	# no model file and nothing large anywhere the user can write. Ahjo's
+	# own binaries are allowed: those in ~/.local/bin, and the node's copy
+	# of the same build that it hands out to followers, in
+	# ~/.local/apps/linux/<version>/ (ahjo-p1nq), but only while each copy
+	# is the same bytes as the one installed.
+	local models big own=$answers/own-binaries.txt name copy
+	printf '%s\n' "$HOME/.local/bin/ahjo" "$HOME/.local/bin/ahjo-swarm" >"$own"
+	for name in ahjo ahjo-swarm; do
+		for copy in "$HOME"/.local/apps/linux/*/"$name"; do
+			[[ -f $copy ]] && cmp -s "$copy" "$HOME/.local/bin/$name" && echo "$copy" >>"$own"
+		done
+	done
 	models=$(find "$HOME" /tmp /var/tmp -xdev \( -iname '*huggingface*' -o -iname '*fastembed*' \
 		-o -iname '*.onnx' -o -iname '*.gguf' -o -iname '*.safetensors' -o -iname '*.bin' \) \
 		-not -path "$releases/*" 2>/dev/null)
-	big=$(find "$HOME" /tmp /var/tmp -xdev -type f -size +20M -not -path "$releases/*" \
-		-not -path "$HOME/.local/bin/ahjo" -not -path "$HOME/.local/bin/ahjo-swarm" 2>/dev/null |
-		grep -vxFf "$answers/home-before.txt")
+	big=$(find "$HOME" /tmp /var/tmp -xdev -type f -size +20M -not -path "$releases/*" 2>/dev/null |
+		grep -vxFf "$own" | grep -vxFf "$answers/home-before.txt")
 	if [[ -z $models$big ]]; then
 		pass no-brain-model "no model file and no file over 20 MB beside ahjo's own binaries; ahjo-brain not installed: $(command -v ahjo-brain || echo yes)"
 	else
@@ -257,7 +267,11 @@ app() {
 	mkdir -p "$HOME/app" "$answers"
 	Xvfb "$display" -screen 0 1600x1000x24 -nolisten tcp >"$HOME/app/xvfb.log" 2>&1 &
 	sleep 3
-	env DISPLAY="$display" VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
+	# Mesa's software Vulkan, lavapipe, whose file is lvp_icd.json on
+	# Ubuntu 24.04 and lvp_icd.x86_64.json on 22.04. Named, as no other
+	# driver here draws.
+	local icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+	env DISPLAY="$display" VK_ICD_FILENAMES="${icd[0]}" \
 		AHJO_SWARM_BOUNDS=0,0,1600,1000 \
 		ahjo-swarm --node "$node" >"$answers/app.log" 2>&1 &
 	local app_pid=$! began took
