@@ -36,6 +36,7 @@ pub struct DraftAnswer {
     /// The round the user was looking at: an older one is refused.
     pub round: i64,
     pub by: String,
+    pub via: Option<String>,
     pub verdict: Verdict,
     pub options: Vec<String>,
     pub comment: String,
@@ -162,6 +163,7 @@ impl DraftAnswer {
             return Err(bad("Unknown selected option"));
         }
         text(&self.comment, "Answer comment", TEXT)?;
+        text(self.via.as_deref().unwrap_or(""), "via", 200)?;
         let (has_pick, has_words) = (!self.options.is_empty(), !self.comment.trim().is_empty());
         let refused = match self.verdict {
             Verdict::Pick if !has_pick => "Choose at least one option",

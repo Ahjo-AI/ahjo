@@ -146,17 +146,18 @@ impl Desk {
                 let end = tokio::time::Instant::now() + within;
                 // Subscribed before the first read, so no change falls between.
                 let mut changes = store.changes();
+                let mut is_late = false;
                 loop {
                     let (store, desk, id) = (store.clone(), desk.clone(), asked.id.clone());
                     let ask = blocking(move || store.ask(&desk, &id)).await?;
-                    let is_over = ask.now.status != Status::Open || ask.now.answer.is_some();
-                    if is_over
-                        || tokio::time::timeout_at(end, changes.changed())
-                            .await
-                            .is_err()
-                    {
+                    if is_late || ask.now.status != Status::Open || ask.now.answer.is_some() {
                         return Ok(wire::ask(ask));
                     }
+                    // Read once more when the time runs out: an answer may
+                    // have come with it.
+                    is_late = tokio::time::timeout_at(end, changes.changed())
+                        .await
+                        .is_err();
                 }
             }
         })

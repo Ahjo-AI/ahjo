@@ -57,7 +57,11 @@ pub fn round(ask: &Ask, round: &Round) -> String {
         lines.push(format!("Recommend: {}", one_line(&round.recommend)));
     }
     if let Some(answer) = &round.answer {
-        lines.push(format!("{}: {}", answer.by, one_line(&answer.words)));
+        let via = match &answer.via {
+            Some(via) => format!(" (on {})", one_line(via)),
+            None => String::new(),
+        };
+        lines.push(format!("{}{via}: {}", answer.by, one_line(&answer.words)));
         if answer.verdict == Verdict::Marks {
             lines.push("No verdict: the words are the answer.".into());
         }

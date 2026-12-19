@@ -143,7 +143,7 @@ fn an_agent_asks_the_user_answers_and_the_agent_reads_it() {
     home.desk(&["answer", "Q1", "--pick", "Ash", "--comment", "lighter"]);
     let heard = String::from_utf8(waiting.wait_with_output().unwrap().stdout).unwrap();
     assert!(
-        heard.ends_with("\nRobin: picked Ash — \"lighter\"\n"),
+        heard.ends_with("\nRobin (on the command line): picked Ash — \"lighter\"\n"),
         "{heard}"
     );
 
@@ -192,7 +192,7 @@ fn a_waiting_agent_hears_an_answer_given_after_the_server_was_replaced() {
     assert!(
         String::from_utf8(heard.stdout)
             .unwrap()
-            .ends_with("User: accept\n")
+            .ends_with("User (on the command line): accept\n")
     );
     // Told by the change, not at the end of one long wait.
     assert!(answered.elapsed() < Duration::from_secs(10));
@@ -229,22 +229,25 @@ fn ten_agents_at_once_lose_nothing_and_share_no_number() {
         let shown = home.desk(&["show", &id]);
         let title = shown.lines().next().unwrap().split(": ").nth(1).unwrap();
         assert!(
-            shown.contains(&format!("User: words only — \"{title}\"")),
+            shown.contains(&format!(
+                "User (on the command line): words only — \"{title}\""
+            )),
             "{shown}"
         );
     }
 }
 
-/// Killed at any moment, the server keeps every write it answered, and no
-/// part of another.
+/// Killed at any moment, the server keeps every ask and answer it took, and
+/// no part of another.
 #[test]
 fn a_killed_server_keeps_every_write_it_answered() {
     let home = Home::new("");
-    let mut kept: Vec<(String, String)> = Vec::new();
+    // Each ask the command said was posted, and whether its answer was too.
+    let mut kept: Vec<(String, String, bool)> = Vec::new();
     for kill in 0..6_u64 {
         let server = home.serve();
         let is_over = AtomicBool::new(false);
-        let posted: Vec<(String, String)> = std::thread::scope(|scope| {
+        std::thread::scope(|scope| {
             let writers: Vec<_> = (0..4)
                 .map(|writer| {
                     let (home, is_over) = (&home, &is_over);
@@ -255,7 +258,10 @@ fn a_killed_server_keeps_every_write_it_answered() {
                             let (out, _, code) =
                                 home.run(&["ask", "--bead", "lamps-1", "--title", &title]);
                             if code == 0 {
-                                posted.push((out.split(' ').next().unwrap().to_owned(), title));
+                                let id = out.split(' ').next().unwrap().to_owned();
+                                let answer = ["answer", &id, "--round", "1", "--comment", &title];
+                                let is_answered = home.run(&answer).2 == 0;
+                                posted.push((id, title, is_answered));
                             }
                             if is_over.load(Ordering::Acquire) {
                                 break;
@@ -268,22 +274,31 @@ fn a_killed_server_keeps_every_write_it_answered() {
             std::thread::sleep(Duration::from_millis(60 + 17 * kill));
             drop(server);
             is_over.store(true, Ordering::Release);
-            (writers.into_iter())
-                .flat_map(|writer| writer.join().unwrap())
-                .collect()
+            for writer in writers {
+                kept.extend(writer.join().unwrap());
+            }
         });
-        kept.extend(posted);
     }
-    assert!(!kept.is_empty(), "no write was answered before a kill");
+    let answers = kept.iter().filter(|(_, _, is_answered)| *is_answered);
+    assert!(answers.count() > 0, "no answer was taken before a kill");
     let _server = home.serve();
     let listed = home.desk(&["list"]);
     let ids: BTreeSet<&str> = (listed.lines())
         .map(|line| line.split(' ').next().unwrap())
         .collect();
     assert_eq!(ids.len(), listed.lines().count());
-    for (id, title) in &kept {
-        let line = format!("{id} look lamps-1 open: {title} · 0 comments · 0 marks");
-        assert!(listed.lines().any(|listed| listed == line), "lost: {line}");
+    for (id, title, is_answered) in &kept {
+        let shown = home.desk(&["show", id]);
+        assert!(
+            shown
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with(&format!(": {title}")),
+            "{shown}"
+        );
+        let answer = format!("words only — \"{title}\"");
+        assert!(!is_answered || shown.contains(&answer), "lost: {shown}");
     }
     // A write nobody heard of is whole too.
     for id in ids {
@@ -380,6 +395,10 @@ fn a_bad_ask_is_refused_as_the_desk_before_refused_it() {
             "Only a completion notice has ending, retro",
         ),
         (
+            r#"{"bead": "lamps-1", "title": "T", "session": "a", "tmux": {"id": "$1"}}"#,
+            "tmux is the session's socket, id, created and pane, beside its name",
+        ),
+        (
             r#"{"bead": "lamps-1", "title": "T", "replies": []}"#,
             "Replies answer the marks of the round before: post them with --round",
         ),
@@ -395,6 +414,21 @@ fn refused(home: &Home, flags: &[&str], said: &str) {
     let args = [&["ask", "--no-review"], flags].concat();
     let expected = (String::new(), format!("desk: {said}\n"), 1);
     assert_eq!(home.run(&args), expected, "{flags:?}");
+}
+
+/// A file made elsewhere says how its session is found once renamed.
+#[test]
+fn a_file_keeps_the_session_it_names() {
+    let home = Home::new("");
+    let _server = home.serve();
+    let tmux = r#"{"socket": "/tmp/t", "id": "$4", "created": 5, "pane": "%6"}"#;
+    let text = format!(r#"{{"bead": "lamps-1", "title": "T", "session": "yard", "tmux": {tmux}}}"#);
+    std::fs::write(home.dir.path().join("ask.json"), text).unwrap();
+    let said = home.desk(&["ask", "--file", "ask.json"]);
+    assert!(
+        said.contains("tmux session yard ($4, followed if renamed)"),
+        "{said}"
+    );
 }
 
 /// What this desk cannot show yet is refused, never left out unsaid.

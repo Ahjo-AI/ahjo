@@ -151,6 +151,7 @@ impl Store {
             draft.check(&ask)?;
             let answer = Answer {
                 by: draft.by,
+                via: draft.via,
                 verdict: draft.verdict,
                 options: draft.options,
                 comment: draft.comment,

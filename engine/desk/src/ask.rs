@@ -91,6 +91,9 @@ impl Status {
 pub struct Answer {
     /// The user's name, as the server's config gives it.
     pub by: String,
+    /// What it was given in, as that said of itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
     pub verdict: Verdict,
     /// The names of the options picked.
     pub options: Vec<String>,

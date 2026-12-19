@@ -260,6 +260,7 @@ async fn answer(args: Args) -> Result<(), Failed> {
             verdict,
             options,
             comment: args.value("--comment").unwrap_or_default().to_owned(),
+            via: Some("the command line".into()),
         })
         .await?;
     let words = show::summary(&answered);

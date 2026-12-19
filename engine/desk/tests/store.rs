@@ -35,6 +35,7 @@ fn pick(ask: &Ask, option: &str) -> DraftAnswer {
     DraftAnswer {
         round: ask.now.number,
         by: "Robin".into(),
+        via: None,
         verdict: Verdict::Pick,
         options: vec![option.into()],
         comment: String::new(),

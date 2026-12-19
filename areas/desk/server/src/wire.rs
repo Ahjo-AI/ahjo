@@ -62,6 +62,7 @@ pub(crate) fn answer(asked: wire::AskAnswer, user: &str) -> desk::DraftAnswer {
     desk::DraftAnswer {
         round: asked.round,
         by: user.to_owned(),
+        via: asked.via,
         verdict: match asked.verdict {
             wire::Verdict::Accept => desk::Verdict::Accept,
             wire::Verdict::SendBack => desk::Verdict::SendBack,
@@ -149,6 +150,7 @@ fn round(round: desk::Round) -> wire::Round {
         answer: round.answer.map(|answer| wire::Answer {
             words: answer.words(),
             by: answer.by,
+            via: answer.via,
             verdict: match answer.verdict {
                 desk::Verdict::Accept => wire::Verdict::Accept,
                 desk::Verdict::SendBack => wire::Verdict::SendBack,

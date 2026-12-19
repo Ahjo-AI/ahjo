@@ -2,7 +2,7 @@
 //! holds that is no ask at all is refused here; what makes a good one, the
 //! server knows.
 
-use ahjo_desk_contract::{AskCreate, OptionDraft};
+use ahjo_desk_contract::{AskCreate, OptionDraft, Tmux};
 use serde_json::{Map, Value, json};
 
 use crate::Failed;
@@ -98,6 +98,17 @@ fn request(fields: &Map<String, Value>, round_of: Option<&str>) -> Result<AskCre
         None | Some(Value::Null) => None,
         _ => text(fields, "session", "Session", 200)?.filter(|session| !session.is_empty()),
     };
+    let tmux = match fields.get("tmux") {
+        None => None,
+        Some(given) => match (&session, read_tmux(given)) {
+            (Some(_), Some(tmux)) => Some(tmux),
+            _ => {
+                return Err(Failed::said(
+                    "tmux is the session's socket, id, created and pane, beside its name",
+                ));
+            }
+        },
+    };
     let kind = match fields.get("kind") {
         None => None,
         Some(Value::String(kind)) => Some(kind.clone()),
@@ -138,8 +149,20 @@ fn request(fields: &Map<String, Value>, round_of: Option<&str>) -> Result<AskCre
             None => std::env::var("USER").ok(),
         }),
         session,
-        tmux: None,
+        tmux,
         options,
+    })
+}
+
+/// What finds a session, when it is all there and nothing else is.
+fn read_tmux(given: &Value) -> Option<Tmux> {
+    let given = given.as_object().filter(|given| given.len() == 4)?;
+    let text = |field| Some(given.get(field)?.as_str()?.to_owned());
+    Some(Tmux {
+        socket: text("socket")?,
+        id: text("id")?,
+        created: given.get("created")?.as_i64()?,
+        pane: text("pane")?,
     })
 }
 

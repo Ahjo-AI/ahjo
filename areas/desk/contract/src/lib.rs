@@ -91,6 +91,9 @@ pub struct AskAnswer {
     pub options: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub comment: String,
+    /// What the user answers in, such as `the command line`. It is shown with the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -246,6 +249,9 @@ pub struct Choice {
 pub struct Answer {
     /// Who gave it.
     pub by: String,
+    /// What it was given in, as that said of itself: no proof of who typed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
     pub verdict: Verdict,
     pub options: Vec<String>,
     pub comment: String,
