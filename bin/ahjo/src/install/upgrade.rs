@@ -41,7 +41,7 @@ use serde_json::{Value, json};
 
 use super::product::{files, folder, is_ours, record, recorded, service};
 use super::{
-    Answered, Flags, Identity, Unit, answers, app_path, apps, follow, io, linux_only, place,
+    Answered, Flags, Identity, Unit, WAIT, answers, app_path, apps, follow, io, linux_only, place,
     previous, release, served, source, state, systemctl, unit_dir, version_of, version_of_program,
 };
 
@@ -931,7 +931,7 @@ async fn roll_back(mut parts: Vec<Part>, failure: String, flags: &Flags) -> Erro
                     expected,
                     is_swarm,
                     &server.service,
-                    flags.timeout,
+                    flags.timeout.max(WAIT),
                 )
                 .await
                 {

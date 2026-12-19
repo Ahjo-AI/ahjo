@@ -13,7 +13,10 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 /// manager does not answer. With a file `<unit>.restart-fails`, restarting
 /// that unit fails and leaves it as it was, and with `<unit>.stop-fails` so
 /// does stopping it; a script `<unit>.on-stop` runs after that unit's
-/// process has stopped.
+/// process has stopped. With a file `<unit>.restarts`, a process of that
+/// unit that ended without being stopped is started again, as
+/// `Restart=on-failure` does: `is-active` says `activating` meanwhile,
+/// as systemd does through `RestartSec`, and starts it.
 pub const FAKE_SYSTEMCTL: &str = r#"#!/bin/sh
 echo "$*" >> "$FAKE_SYSTEMD/calls"
 # With a file `watch` naming a path, each call notes what that path holds.
@@ -59,7 +62,10 @@ case $command in
     if [ -e "$FAKE_SYSTEMD/$service.stop-fails" ]; then echo "Failed to stop $service." >&2; exit 1; fi
     stop
     if [ -f "$FAKE_SYSTEMD/$service.on-stop" ]; then sh "$FAKE_SYSTEMD/$service.on-stop"; fi ;;
-  is-active) if running; then echo active; else echo inactive; exit 3; fi ;;
+  is-active)
+    if running; then echo active
+    elif [ -f "$pidfile" ] && [ -e "$FAKE_SYSTEMD/$service.restarts" ]; then start; echo activating; exit 3
+    else echo inactive; exit 3; fi ;;
   show)
     [ -e "$FAKE_SYSTEMD/show-fails" ] && { echo "Failed to connect to bus" >&2; exit 1; }
     if running; then cat "$pidfile"; else echo 0; fi ;;

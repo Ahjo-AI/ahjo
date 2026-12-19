@@ -298,7 +298,32 @@ async fn a_build_that_fails_its_health_check_is_rolled_back() {
     let machine = Machine::new(&tmux);
     let first = machine.build("first");
     machine.succeeded(&machine.install(&machine.build("installed")));
-    machine.succeeded(&machine.ahjo(&first, "upgrade", &[]));
+    // The build in place starts slowly the next time, as on a loaded
+    // machine: slower than the --timeout the upgrade below is given
+    // (ahjo-nryz). Its process stays the unit's, and runs from beside the
+    // installed one, so it hands out the Linux build from there.
+    let slow = machine.dir.join("builds/slow");
+    std::fs::create_dir(&slow).unwrap();
+    let slow = slow.join("ahjo");
+    let real = machine.installed().with_file_name("slow-ahjo");
+    assert!(
+        Command::new("cp")
+            .arg(AHJO)
+            .arg(&real)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let started = machine.dir.join("slow-started");
+    write_script(
+        &slow,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in serve) [ -e '{s}' ] && sleep 5; touch '{s}' ;; esac\nexec '{r}' \"$@\"\n",
+            s = started.display(),
+            r = real.display()
+        ),
+    );
+    machine.succeeded(&machine.ahjo(&first, "upgrade", &["--from", slow.to_str().unwrap()]));
     send(&machine, "alpha", "echo kept-$((6*7))").await;
     shows(&machine, "alpha", "kept-42").await;
     let handed_out = get(&machine.listen(), "/apps/linux");
@@ -323,16 +348,68 @@ async fn a_build_that_fails_its_health_check_is_rolled_back() {
     let error: Value = serde_json::from_slice(&out.stderr).unwrap();
     assert_eq!(error["error"]["code"], "upgrade_failed", "{error}");
     let message = error["error"]["message"].as_str().unwrap();
-    assert!(message.contains("no healthy node"), "{message}");
-    assert!(message.contains("inactive"), "{message}");
+    // The broken build is given up on once systemd has it stopped, not
+    // after the timeout; the slow one put back is waited for longer.
+    assert!(
+        message.contains("no healthy node")
+            && message.contains("is inactive and not starting again"),
+        "{message}"
+    );
 
     // The previous build is back, serving, with the session.
-    assert!(std::fs::read(machine.installed()).unwrap() == std::fs::read(&first).unwrap());
+    assert!(std::fs::read(machine.installed()).unwrap() == std::fs::read(&slow).unwrap());
     let health = health(&machine.listen()).await;
     assert_eq!(health["status"], "ok");
     shows(&machine, "alpha", "kept-42").await;
     // The machines that follow it were never offered the broken build.
     assert_eq!(get(&machine.listen(), "/apps/linux"), handed_out);
+}
+
+/// A node that crashes as it starts is restarted by systemd, which says
+/// `activating` until then: that is waited for, not taken for a node that
+/// has stopped (ahjo-nryz).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_systemd_restarts_after_a_crash_is_waited_for() {
+    let Some(tmux) = Server::start_in("ahjo-crash-once") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.build("first");
+    machine.succeeded(&machine.install(&machine.build("installed")));
+    let service = format!("{UNIT}.service");
+    std::fs::write(machine.dir.join(format!("systemd/{service}.restarts")), "").unwrap();
+    // Its first serve crashes; the restart runs the real build, from
+    // beside the installed one so it hands out the Linux build from there.
+    let once = machine.dir.join("builds/once");
+    std::fs::create_dir(&once).unwrap();
+    let once = once.join("ahjo");
+    let real = machine.installed().with_file_name("real-ahjo");
+    assert!(
+        Command::new("cp")
+            .arg(AHJO)
+            .arg(&real)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let crashed = machine.dir.join("crashed");
+    write_script(
+        &once,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in serve) [ -e '{c}' ] || {{ touch '{c}'; exit 3; }} ;; esac\nexec '{r}' \"$@\"\n",
+            c = crashed.display(),
+            r = real.display()
+        ),
+    );
+    let upgraded = machine.succeeded(&machine.ahjo(
+        &first,
+        "upgrade",
+        &["--from", once.to_str().unwrap(), "--timeout", "20"],
+    ));
+    assert_eq!(upgraded["changed"], true, "{upgraded}");
+    assert!(crashed.exists(), "the new build never crashed");
+    assert!(std::fs::read(machine.installed()).unwrap() == std::fs::read(&once).unwrap());
+    assert_eq!(health(&machine.listen()).await["status"], "ok");
 }
 
 /// A build that upgraded a stored relay file and then failed its health
@@ -503,16 +580,22 @@ async fn install_is_idempotent_and_writes_the_expected_unit() {
     };
     assert_eq!(unit, expected.render());
     let service = format!("{UNIT}.service");
+    // Then, while the node comes up, install only asks systemd how it is.
+    let calls = machine.calls();
     assert_eq!(
-        machine.calls(),
+        calls[..4],
         [
             format!("--user is-active {service}"),
             "--user daemon-reload".into(),
             format!("--user enable --quiet {service}"),
             format!("--user start {service}"),
-            format!("--user show --property=MainPID --value {service}"),
         ]
     );
+    let asks = |call: &String| {
+        *call == format!("--user is-active {service}")
+            || *call == format!("--user show --property=MainPID --value {service}")
+    };
+    assert!(calls[4..].iter().all(asks), "{calls:?}");
     let pid = machine.node_pid().unwrap();
 
     let again = machine.succeeded(&machine.install(&first));
@@ -529,14 +612,15 @@ async fn install_is_idempotent_and_writes_the_expected_unit() {
         Some(pid),
         "a second install restarted it"
     );
+    let second = &machine.calls()[calls.len()..];
     assert_eq!(
-        machine.calls()[5..],
+        second[..2],
         [
             format!("--user is-active {service}"),
             format!("--user enable --quiet {service}"),
-            format!("--user show --property=MainPID --value {service}"),
         ]
     );
+    assert!(second[2..].iter().all(asks), "{second:?}");
 
     // A different build is an upgrade's job, not install's.
     let other = machine.build("other");

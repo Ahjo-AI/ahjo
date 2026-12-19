@@ -30,6 +30,12 @@ use ahjo_node_kit::{Config, NodeClient, config};
 use axum::http::Method;
 use serde_json::{Value, json};
 
+/// How long install and upgrade wait for a server to answer when
+/// `--timeout` does not say, and the least an upgrade waits for a server it
+/// puts back: that build ran here before, so only a slow machine keeps it
+/// from answering, and giving up on it leaves the machine without a server.
+const WAIT: Duration = Duration::from_secs(30);
+
 pub use installed::HELP as INSTALLED_HELP;
 pub use product::{
     INSTALL_HELP as PRODUCT_INSTALL_HELP, INSTALL_USAGE as PRODUCT_INSTALL_USAGE,
@@ -123,7 +129,8 @@ build, it puts them beside that build and restarts nothing.
               ahjo.exe built from this build's commit
   --unit      name: Swarm's unit is <name>.service (default ahjo)
   --unit-dir  dir: where units live (default ~/.config/systemd/user)
-  --timeout   seconds to wait for each server to answer (default 30)
+  --timeout   seconds to wait for each server to answer (default 30); one
+              put back after a failure is waited for at least 30
   --json      the answer as JSON";
 
 pub const UNINSTALL_HELP: &str = "usage: ahjo uninstall [--unit name] [--unit-dir dir] [--json]
@@ -210,7 +217,7 @@ fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
         unit_dir: None,
         listen: None,
         config: None,
-        timeout: Duration::from_secs(30),
+        timeout: WAIT,
         json: false,
     };
     let mut args = args.iter();
@@ -559,8 +566,8 @@ enum Answered {
 /// (any version when `None`) from the unit's own process, so another node
 /// holding the port is not taken for it. Only a rollback to a build from
 /// before `/api/health` said its process takes it on its version alone
-/// (`version_alone`). On timeout, says what it saw last and the unit's
-/// state.
+/// (`version_alone`). On timeout, or once the unit has stopped for good,
+/// says what it saw last and the unit's state.
 async fn healthy(
     listen: &str,
     version: Option<&str>,
@@ -571,8 +578,17 @@ async fn healthy(
     answers(listen, None, version, version_alone, service, timeout).await
 }
 
+/// Whether a unit in systemd's `state` has stopped and stays stopped.
+/// systemd reports a unit it will restart after a crash (`Restart=`) as
+/// `activating` for the whole of `RestartSec`, never as `inactive` or
+/// `failed`; `unknown` (systemd did not say) is not taken as stopped.
+fn stopped_for_good(state: &str) -> bool {
+    matches!(state, "inactive" | "failed")
+}
+
 /// [`healthy`] for the server of a product's instance: it answers as that
-/// `(product, instance)` too.
+/// `(product, instance)` too. Ends early, as failed, once its unit has
+/// stopped for good (`stopped_for_good`).
 async fn answers(
     listen: &str,
     server: Option<(&str, &str)>,
@@ -589,6 +605,9 @@ async fn answers(
     let mut said_last: Option<String> = None;
     loop {
         let asked = client.request(Method::GET, "/api/health", None, None);
+        // Something took the request and did not answer in time: another
+        // node on the port, say, which the error names once it answers.
+        let mut is_unanswered = false;
         let heard = match tokio::time::timeout(Duration::from_secs(2), asked).await {
             Ok(Ok((health, _))) => {
                 let answered = health["version"].as_str().unwrap_or("none");
@@ -619,7 +638,10 @@ async fn answers(
                 })
             }
             Ok(Err(error)) => Err(format!("{error:#}")),
-            Err(_) => Err("/api/health did not answer within 2 s".to_owned()),
+            Err(_) => {
+                is_unanswered = true;
+                Err("/api/health did not answer within 2 s".to_owned())
+            }
         };
         let last = match heard {
             Ok(said) => said_last.insert(said).clone(),
@@ -628,11 +650,20 @@ async fn answers(
                 None => silence,
             },
         };
+        // A unit systemd has left stopped or failed will not answer: its
+        // process is gone and systemd does not start it again. One it is
+        // still starting, or restarting after a crash (`activating`), may.
+        // What holds the port without answering yet is waited for, so the
+        // error can say what it is.
+        let now = state(service);
+        if stopped_for_good(&now) && !is_unanswered {
+            return Err(format!(
+                "no healthy {what} on {listen}: {last}; {service} is {now} and not starting again"
+            ));
+        }
         if Instant::now() >= deadline {
             return Err(format!(
-                "no healthy {what} on {listen} within {:.0?}: {last}; {service} is {}",
-                timeout,
-                state(service)
+                "no healthy {what} on {listen} within {timeout:.0?}: {last}; {service} is {now}"
             ));
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
