@@ -359,6 +359,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahjo-brain-engine"
+version = "0.0.1"
+dependencies = [
+ "ahjo-core",
+ "jiff",
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 1.2.1+spec-1.1.0",
+]
+
+[[package]]
+name = "ahjo-brain-server"
+version = "0.0.1"
+dependencies = [
+ "ahjo-brain-contract",
+ "ahjo-brain-engine",
+ "ahjo-core",
+ "ahjo-node-kit",
+ "anyhow",
+ "axum",
+ "schemars",
+ "serde",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "ahjo-core"
 version = "0.0.1"
 dependencies = [
@@ -1677,6 +1707,20 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "brain"
+version = "0.0.1"
+dependencies = [
+ "ahjo-brain-contract",
+ "ahjo-brain-server",
+ "ahjo-core",
+ "ahjo-node-kit",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

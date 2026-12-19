@@ -295,7 +295,7 @@ fn a_server_uses_its_own_contract_the_node_kit_and_engine_crates() {
 
 /// Types with a serde form that hides the fields it does not know, which a
 /// product's server only answers with and never takes.
-const ANSWERS: &[&str] = &["Ask"];
+const ANSWERS: &[&str] = &["Ask", "BrainChange", "BrainPage", "Change", "Listed"];
 
 /// A product's server refuses a request with a field it does not know, so a
 /// newer command loses nothing to it (`kit/node-kit/src/product/call.rs`).

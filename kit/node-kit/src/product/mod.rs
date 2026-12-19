@@ -3,15 +3,18 @@
 //! binary names itself ([`Product`]) and lists its areas; one config file
 //! says everything that tells one of its servers from another
 //! ([`Instance`]). [`serve`] serves an instance, and [`Instance::call`] runs
-//! its commands from the command line, on this machine or another.
+//! its commands from the command line, on this machine or another, as
+//! [`Args`] reads it.
 //!
 //! What is Swarm's alone stays out: the node's own commands and view
 //! control, the apps it hands out, the connectors' door and naming a node.
 
+mod args;
 mod call;
 mod instance;
 mod server;
 
+pub use args::{Args, BadWords};
 pub use call::OLDER_SERVER;
 pub use instance::{Here, Instance, Place, SECTION};
 pub(crate) use server::meant;

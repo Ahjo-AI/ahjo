@@ -1,0 +1,23 @@
+[package]
+name = "brain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ahjo Brain's server and its command line."
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ahjo-core = { path = "../../kit/core" }
+ahjo-node-kit = { path = "../../kit/node-kit" }
+ahjo-brain-contract = { path = "../../areas/brain/contract" }
+ahjo-brain-server = { path = "../../areas/brain/server" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"

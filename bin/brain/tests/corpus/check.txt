@@ -1,0 +1,46 @@
+evidence/notes/claims.md: a record (in evidence/) never declares an Entity; declare it on the maintained page about it
+evidence/notes/quiet.md: missing summary
+evidence/sources/crew/r-record.md: contradicts [[log]]: contradicts names a maintained page, not a Record
+knowledge/boats/baddate.md: expires: expected a valid YYYY-MM-DD date; body line 3: expiry marker needs a valid YYYY-MM-DD date
+broken link [[other]] in knowledge/boats/colon.md
+knowledge/boats/colon.md: facet 'nope' is not in FACETS.md
+knowledge/boats/colon.md: summary: unquoted value contains ": " or " #"; quote it
+knowledge/boats/desk-q1.md: an original record (origin desk) belongs in evidence/
+duplicate slug hull: knowledge/boats/hull.md, knowledge/twins/hull.md
+knowledge/boats/nokind.md: kind '' is not one of note, research, source, topic, user-note
+knowledge/boats/open.md: frontmatter is not closed
+knowledge/boats/open.md: kind '' is not one of note, research, source, topic, user-note
+knowledge/boats/open.md: missing summary
+knowledge/boats/stray-source.md: an original record (kind source) belongs in evidence/
+knowledge/boats/todo.md: missing summary
+knowledge/boats/unread.md: summary: unterminated or invalid double-quoted value; unreadable frontmatter line: odd line
+knowledge/crew/empty.md: entity: one type, such as `entity: person`; one of person, organization, project, product, system, place, concept
+knowledge/crew/listed.md: entity: one type, such as `entity: person`; one of person, organization, project, product, system, place, concept
+knowledge/crew/r-about.md: about [[crew]]: the target must declare an Entity (entity: <type>)
+knowledge/crew/r-ambiguous.md: derived_from [[shared name]] is an alias of 2 pages (alias-a, alias-b); name one by slug
+knowledge/crew/r-bare.md: derived_from: a quoted list of wikilinks, such as derived_from: ["[[slug]]"]
+knowledge/crew/r-repeated.md: derived_from: field is repeated
+knowledge/crew/r-same.md: same_as [[ada]]: only a page that declares an Entity holds same_as
+knowledge/crew/r-sametype.md: same_as [[ada]]: the target must declare an Entity of the same type (place)
+knowledge/crew/r-self.md: derived_from [[r-self]] names the page itself
+knowledge/crew/r-shape.md: derived_from: a quoted list of wikilinks, such as derived_from: ["[[slug]]"]
+knowledge/crew/r-supersedes.md: supersedes [[log]]: a Record supersedes a Record and a maintained page a maintained page
+knowledge/crew/r-supports.md: supports [[crew]]: only a Record (in evidence/, kind research, kind source, kind user-note) holds supports
+knowledge/crew/r-target.md: derived_from [[no-such-page]] names no page
+knowledge/crew/r-twice.md: derived_from [[old-way]] is named twice in derived_from
+knowledge/crew/r-type.md: superseeds: not a relationship type; one of about, part_of, supports, contradicts, supersedes, derived_from, same_as, or link it in the text
+knowledge/crew/report.md: a record (kind research) never declares an Entity; declare it on the maintained page about it
+knowledge/crew/typo.md: entity 'persn' is not one of person, organization, project, product, system, place, concept
+knowledge/odd/odd.md: a folder's own page must be kind topic
+knowledge/twins/ has no topic page twins.md
+projects/skiff/project-skiff.md: a page of projects/ must be kind topic
+self/grilling/one.md: self/grilling/ is retired; original records go in evidence/
+self/habits/unreadable.md: summary: unquoted value contains ": " or " #"; quote it
+warning: knowledge/boats/hosted.md: links /home/no-such-place/a b.md, which does not exist
+warning: knowledge/boats/hosted.md: links /srv/no-such-place/C.md, which does not exist
+warning: knowledge/boats/overdue.md: body line 3 expired 2024-02-28; renew it or move it to expired/
+warning: knowledge/boats/overdue.md: expired 2024-02-29; renew it or move it to expired/
+warning: knowledge/crew/ada-two.md: declares a person named "ada lark", as does knowledge/crew/ada.md
+warning: knowledge/crew/ada.md: declares a person named "ada lark", as does knowledge/crew/ada-two.md
+warning: projects/skiff/plans.md: no reader finds it: the one page of projects/skiff/ is project-skiff.md; fold it into that page or move it to another collection
+38 problem(s), 7 warning(s)

@@ -3,6 +3,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub mod commands;
+pub mod pages;
 
 /// Stable error codes returned by Brain.
 pub const BAD_REQUEST: &str = "bad_request";

@@ -39,6 +39,15 @@ These boundaries hold across them:
   that keeps this true is in `kit/node-kit/src/product/call.rs`. So far it
   covers a product's command and its server; an app still needs a server of
   its own protocol version.
+- **Three servers, built alike.** Swarm's node, Ahjo Desk's server and Ahjo
+  Brain's server are separate programs on one node kit, so a command, an error
+  and a tool behave the same in each. None needs another to run, and stopping
+  one stops nothing in the others. One server serves one workspace, on one
+  machine, its home; a private workspace runs its own, with its own data and
+  address.
+- **A brain's index is never the truth.** The pages are the user's files and
+  Git history. The index and the vectors are worked out from them and can be
+  deleted at any time.
 - **The app reaches a node only over the node's WebSocket and HTTP
   interface.** No app crate depends on a node crate outside its tests.
 - **The brain belongs to Context Citadel** (`/srv/context-citadel`). That
@@ -85,8 +94,9 @@ bin/
     ahjo-brain/  Ahjo Brain
     ahjo-desk/   Ahjo Desk
     desk/        Ahjo Desk's server and the `desk` command
+    brain/       Ahjo Brain's server and the `brain` command
 engine/         terminal engine, session holder, issue references, relay model and engine,
-                the desk's records
+                the desk's records, the brain's pages
 vendor/         patched upstream crates (`Cargo.toml`, `[patch.crates-io]`)
 ```
 

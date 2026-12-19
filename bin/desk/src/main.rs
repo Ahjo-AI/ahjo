@@ -2,7 +2,6 @@
 //! Its output, errors and exit codes are what agents act on: 0 done, 1 the
 //! command failed, 2 the command line was wrong or `wait` ran out of time.
 
-mod args;
 mod draft;
 mod session;
 mod show;
@@ -16,9 +15,8 @@ use ahjo_desk_contract::{
     Ask, AskAnswer, AskEnd, AskList, AskShow, AskWait, DeskFind, End, LONGEST_WAIT, Status, Verdict,
 };
 use ahjo_desk_server::LISTING;
-use ahjo_node_kit::product::{DESK, Instance, serve};
+use ahjo_node_kit::product::{Args, BadWords, DESK, Instance, serve};
 use ahjo_node_kit::serve::stopped;
-use args::Args;
 use serde::Serialize;
 
 const USAGE: &str = "desk: put an ask to the user, and read the answer.
@@ -104,28 +102,49 @@ impl Failed {
     }
 }
 
+impl From<BadWords> for Failed {
+    fn from(BadWords(why): BadWords) -> Failed {
+        Failed::usage(why)
+    }
+}
+
 impl From<Error> for Failed {
     fn from(error: Error) -> Failed {
         Failed::said(error.message)
     }
 }
 
+/// What every command takes.
+const COMMON: &[&str] = &["--json", "--project="];
+
+/// Reads `words` for a command that takes these `flags` and `count` words of
+/// its own.
+fn read(words: &[String], flags: &'static [&'static str], count: usize) -> Result<Args, BadWords> {
+    let missing = "name an ask, such as Q1";
+    Args::read(words, &[flags, COMMON], count..=count, missing)
+}
+
+/// The ask a command names. Only of one that takes a word.
+fn id(args: &Args) -> &str {
+    &args.named()[0]
+}
+
 async fn run(command: &str, words: &[String]) -> Result<(), Failed> {
     match command {
         "serve" => serve_here(words).await,
-        "ask" => ask(Args::read(words, draft::FLAGS, 0)?).await,
+        "ask" => ask(read(words, draft::FLAGS, 0)?).await,
         "answer" => {
             let flags = &["--pick=", "--verdict=", "--comment=", "--round="];
-            answer(Args::read(words, flags, 1)?).await
+            answer(read(words, flags, 1)?).await
         }
-        "show" => show(Args::read(words, &["--round=", "--all-rounds"], 1)?).await,
-        "wait" => wait(Args::read(words, &["--timeout="], 1)?).await,
+        "show" => show(read(words, &["--round=", "--all-rounds"], 1)?).await,
+        "wait" => wait(read(words, &["--timeout="], 1)?).await,
         "list" => {
             let flags = &["--open", "--dropped", "--bead=", "--kind="];
-            list(Args::read(words, flags, 0)?).await
+            list(read(words, flags, 0)?).await
         }
-        "close" => end(Args::read(words, &[], 1)?, End::Close).await,
-        "withdraw" => end(Args::read(words, &[], 1)?, End::Withdraw).await,
+        "close" => end(read(words, &[], 1)?, End::Close).await,
+        "withdraw" => end(read(words, &[], 1)?, End::Withdraw).await,
         "inbox" | "reply" | "take" | "done" | "export" | "sync" | "record" => Err(Failed::said(
             format!("this desk does not have {command} yet"),
         )),
@@ -255,7 +274,7 @@ async fn answer(args: Args) -> Result<(), Failed> {
         }
     };
     let server = Server::of(&args).await?;
-    let id = args.id().to_owned();
+    let id = id(&args).to_owned();
     let round = match args.number("--round")? {
         Some(round) => round,
         None => server.show(&id).await?.now.round,
@@ -281,7 +300,7 @@ async fn show(args: Args) -> Result<(), Failed> {
             "--round names one round, --all-rounds is all",
         ));
     }
-    let ask = Server::of(&args).await?.show(args.id()).await?;
+    let ask = Server::of(&args).await?.show(id(&args)).await?;
     match args.number("--round")? {
         Some(number) => {
             let round = std::iter::once(&ask.now)
@@ -304,7 +323,7 @@ async fn wait(args: Args) -> Result<(), Failed> {
                 .ok_or_else(|| Failed::usage(format!("--timeout is seconds, not {given}")))?,
         ),
     };
-    let (server, id, started) = (Server::of(&args).await?, args.id(), Instant::now());
+    let (server, id, started) = (Server::of(&args).await?, id(&args), Instant::now());
     // A server that is not there at the start, or an ask that is not, is
     // told at once; one that goes away later is waited for.
     server.show(id).await?;
@@ -376,7 +395,7 @@ async fn end(args: Args, how: End) -> Result<(), Failed> {
     let ended = server
         .call(&AskEnd {
             desk: server.desk.clone(),
-            id: args.id().to_owned(),
+            id: id(&args).to_owned(),
             how,
         })
         .await?;

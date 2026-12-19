@@ -5,8 +5,9 @@
 use ahjo_desk_contract::{AskCreate, OptionDraft, Tmux};
 use serde_json::{Map, Value, json};
 
+use ahjo_node_kit::product::Args;
+
 use crate::Failed;
-use crate::args::Args;
 
 pub const FLAGS: &[&str] = &[
     "--file=",

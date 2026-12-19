@@ -1,0 +1,90 @@
+//! The engine's answers as the contract says them.
+
+use std::sync::Arc;
+
+use ahjo_brain_contract::pages as wire;
+use ahjo_brain_engine::{Direction, Entity, Finding, Link, Page, Shown, Step};
+
+pub fn line(page: &Page) -> wire::PageLine {
+    wire::PageLine {
+        slug: page.slug.clone(),
+        path: page.path.clone(),
+        collection: page.collection.clone(),
+        kind: page.kind.clone(),
+        title: page.title.clone(),
+        summary: page.summary.clone(),
+        entity: page.entity.clone(),
+        expires: page.expires.clone(),
+        is_expired: page.is_archived,
+        expired_on: page.expired_on.clone(),
+    }
+}
+
+pub fn lines(pages: &[Arc<Page>]) -> Vec<wire::PageLine> {
+    pages.iter().map(|page| line(page)).collect()
+}
+
+pub fn shown(shown: Shown) -> wire::PageShown {
+    let page = |link: &Link| link.page.as_deref().map(line);
+    wire::PageShown {
+        page: line(&shown.page),
+        file: shown.file.display().to_string(),
+        text: shown.text,
+        dated: (shown.page.parts.iter())
+            .map(|part| wire::DatedPart {
+                line: part.line,
+                until: part.until.clone(),
+            })
+            .collect(),
+        expired_from: shown.page.expired_from.clone(),
+        others: shown.others,
+        superseded_by: lines(&shown.superseded_by),
+        relations: (shown.relations.iter())
+            .map(|(relation, link)| wire::RelatedPage {
+                relation: (*relation).to_owned(),
+                page: page(link),
+                target: link.target.clone(),
+            })
+            .collect(),
+        links: (shown.links.iter())
+            .map(|link| wire::LinkedPage {
+                page: page(link),
+                target: link.target.clone(),
+            })
+            .collect(),
+        linked_from: lines(&shown.linked_from),
+    }
+}
+
+pub fn direction(asked: Option<wire::Direction>) -> Direction {
+    match asked {
+        Some(wire::Direction::Out) => Direction::Out,
+        Some(wire::Direction::In) => Direction::In,
+        None => Direction::Both,
+    }
+}
+
+pub fn step(step: Step) -> wire::Relationship {
+    wire::Relationship {
+        from: step.from,
+        relation: step.relation.name().to_owned(),
+        to: step.to,
+        path: step.path,
+        depth: step.depth,
+    }
+}
+
+pub fn entity(entity: Entity) -> wire::EntityShown {
+    wire::EntityShown {
+        page: line(&entity.page),
+        file: entity.file.display().to_string(),
+        names: entity.names,
+        linked_from: lines(&entity.linked_from),
+    }
+}
+
+pub fn findings(found: Vec<Finding>) -> Vec<wire::Finding> {
+    (found.into_iter())
+        .map(|Finding { paths, text }| wire::Finding { paths, text })
+        .collect()
+}

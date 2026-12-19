@@ -1,0 +1,597 @@
+//! What is wrong in a brain. A problem is for whoever wrote the page to fix;
+//! a warning never refuses a page.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use regex::Regex;
+
+use crate::expiry::today;
+use crate::front::split;
+use crate::links::{decoded, links, without_code};
+use crate::page::{self, Page};
+use crate::pages::{self, Edge, Files, Pages};
+use crate::policy::{self, Policy, is_inside, retired_words, top};
+use crate::relation::Relation;
+
+/// One thing found wrong.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Finding {
+    /// The pages it is about.
+    pub paths: Vec<String>,
+    /// All of it in a line, the page's path included.
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Checked {
+    pub problems: Vec<Finding>,
+    pub warnings: Vec<Finding>,
+}
+
+pub struct Check<'a> {
+    pub root: &'a Path,
+    pub policy: &'a Policy,
+    pub policy_fault: Option<&'a str>,
+    pub files: &'a Files,
+    pub pages: &'a Pages,
+}
+
+/// Found problems, each with what it is about.
+#[derive(Default)]
+struct Found {
+    all: Vec<(Finding, Vec<String>)>,
+}
+
+impl Found {
+    fn at(&mut self, path: &str, text: impl std::fmt::Display) {
+        self.add(vec![path.to_owned()], Vec::new(), format!("{path}: {text}"));
+    }
+
+    /// `names` are the links it is about: deleting such a page counts as
+    /// changing this.
+    fn add(&mut self, paths: Vec<String>, names: Vec<String>, text: String) {
+        self.all.push((Finding { paths, text }, names));
+    }
+}
+
+impl Check<'_> {
+    /// Everything, or with `scope` what involves the pages at those paths,
+    /// deleted ones included.
+    pub fn run(&self, scope: Option<&[String]>) -> Checked {
+        let scope = scope.map(|paths| Scope::of(self, paths));
+        let mut found = Found::default();
+        self.files_and_pages(&mut found);
+        self.entries(&mut found);
+        self.links(&mut found);
+        self.relations(&mut found);
+        found.all.sort();
+        let mut problems: Vec<Finding> = (found.all.into_iter())
+            .filter(|(finding, names)| {
+                (scope.as_ref()).is_none_or(|scope| scope.holds(&finding.paths, names))
+            })
+            .map(|(finding, _)| finding)
+            .collect();
+        // Every other finding rests on these two, so they are never left out.
+        let first = |text| Finding {
+            paths: vec![policy::FILE.to_owned()],
+            text,
+        };
+        if let Err(error) = retired_words(self.root, &self.policy.glossaries) {
+            problems.insert(0, first(error));
+        }
+        if let Some(fault) = self.policy_fault {
+            problems.insert(0, first(format!("{}: {fault}", policy::FILE)));
+        }
+        Checked {
+            problems,
+            warnings: self.warnings(scope.as_ref()),
+        }
+    }
+
+    fn files_and_pages(&self, found: &mut Found) {
+        for (path, fault) in self.files.faults() {
+            found.at(path, fault);
+        }
+        for (slug, places) in self.pages.slugs().filter(|(_, places)| places.len() > 1) {
+            let mut paths: Vec<String> = (places.iter())
+                .map(|at| self.pages.place(*at).path.clone())
+                .collect();
+            paths.sort();
+            let text = format!("duplicate slug {slug}: {}", paths.join(", "));
+            found.add(paths, Vec::new(), text);
+        }
+        let facets: HashSet<String> = self.facets().into_iter().collect();
+        for page in self.pages.iter() {
+            if let Some(fault) = &page.fault {
+                found.at(&page.path, fault);
+                continue;
+            }
+            if !page.expiry_errors.is_empty() {
+                found.at(&page.path, page.expiry_errors.join("; "));
+            }
+            if !page.is_archived && !self.policy.is_inbox(&page.path) {
+                self.page(page, &facets, found);
+            }
+        }
+    }
+
+    /// The facets the brain's list names; none where it has no list.
+    pub fn facets(&self) -> Vec<String> {
+        (self.policy.facets.as_ref())
+            .and_then(|file| fs::read_to_string(self.root.join(file)).ok())
+            .map_or_else(Vec::new, |text| policy::facets(&text))
+    }
+
+    fn page(&self, page: &Page, facets: &HashSet<String>, found: &mut Found) {
+        let policy = self.policy;
+        let mut wrong = |text: String| found.at(&page.path, text);
+        let how_record = || match policy.collection(&page.collection) {
+            Some(collection) if collection.records => format!("in {}/", page.collection),
+            _ => format!("kind {}", page.kind),
+        };
+        if !page.entity.is_empty() {
+            if let Some(known) = &policy.entities
+                && !known.contains(&page.entity)
+            {
+                let known = known.join(", ");
+                wrong(format!("entity '{}' is not one of {known}", page.entity));
+            }
+            if page.is_record(policy) {
+                wrong(format!(
+                    "a record ({}) never declares an Entity; declare it on the maintained page \
+                     about it",
+                    how_record()
+                ));
+            }
+        }
+        let retired = (policy.retired.iter()).find(|(folder, _)| is_inside(&page.path, folder));
+        if let Some((folder, instead)) = retired {
+            wrong(format!("{folder}/ is retired; {instead}"));
+        }
+        let kind = policy
+            .kinds
+            .as_ref()
+            .and_then(|kinds| kinds.get(&page.kind));
+        let home = match kind.and_then(|kind| kind.home.as_ref()) {
+            Some(home) => Some((home, format!("kind {}", page.kind))),
+            None => (policy.origins.get(&page.origin))
+                .map(|home| (home, format!("origin {}", page.origin))),
+        };
+        if let Some((home, why)) = home
+            && *home != page.collection
+        {
+            wrong(format!("an original record ({why}) belongs in {home}/"));
+        }
+        if !page.errors.is_empty() {
+            wrong(page.errors.join("; "));
+        }
+        let collection = policy.collection(&page.collection);
+        if collection.is_some_and(|known| known.loose) {
+            return;
+        }
+        if let Some(kinds) = &policy.kinds
+            && kind.is_none()
+        {
+            let known = kinds.keys().cloned().collect::<Vec<_>>().join(", ");
+            wrong(format!("kind '{}' is not one of {known}", page.kind));
+        }
+        if let Some(only) = collection.and_then(|known| known.kind.as_ref())
+            && *only != page.kind
+        {
+            wrong(format!(
+                "a page of {}/ must be kind {only}",
+                page.collection
+            ));
+        }
+        let is_todo = (page.summary.strip_prefix("TODO")).is_some_and(|rest| {
+            !rest.starts_with(|next: char| next.is_alphanumeric() || next == '_')
+        });
+        if policy.summaries && (page.summary.is_empty() || is_todo) {
+            wrong("missing summary".into());
+        }
+        if let Some(file) = &policy.facets
+            && !facets.is_empty()
+        {
+            let file = file.rsplit('/').next().unwrap_or(file);
+            for facet in page.facets.iter().filter(|facet| !facets.contains(*facet)) {
+                wrong(format!("facet '{facet}' is not in {file}"));
+            }
+        }
+    }
+
+    /// In a collection that asks for it, every folder is entered through the
+    /// page of its name.
+    fn entries(&self, found: &mut Found) {
+        let collections = self.policy.collections.iter().flatten();
+        for (name, kind) in
+            collections.filter_map(|(name, known)| Some((name, known.entry.as_ref()?)))
+        {
+            let mut folders: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+            for page in self.pages.iter().filter(|page| page.collection == *name) {
+                let inside = page.path[name.len() + 1..].split_once('/');
+                if let Some((folder, _)) = inside
+                    && !self.policy.is_inbox(&page.path)
+                {
+                    folders.entry(folder).or_default().push(page.path.clone());
+                }
+            }
+            for (folder, paths) in folders {
+                let entry = format!("{name}/{folder}/{folder}.md");
+                // Its other pages may hold after the entry itself expired.
+                let archived = || {
+                    let path = format!("{}/{entry}", self.policy.archive);
+                    self.pages.at(&path).filter(|page| {
+                        page.expired_on.is_some()
+                            && page
+                                .expired_from
+                                .as_ref()
+                                .is_some_and(|from| *from == entry)
+                    })
+                };
+                match self.pages.at(&entry).or_else(archived) {
+                    None => {
+                        let text = format!("{name}/{folder}/ has no {kind} page {folder}.md");
+                        found.add(paths, Vec::new(), text);
+                    }
+                    Some(page) if page.kind != *kind && page.fault.is_none() => found.at(
+                        &page.path,
+                        format!("a folder's own page must be kind {kind}"),
+                    ),
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+
+    fn links(&self, found: &mut Found) {
+        // An archived page may link what is gone, and one nobody has placed
+        // what does not exist yet.
+        let pages = (self.pages.iter())
+            .filter(|page| !page.is_archived && !self.policy.is_inbox(&page.path));
+        for page in pages {
+            for link in &page.links {
+                let Err(slugs) = self.pages.named(link) else {
+                    continue;
+                };
+                let mut text = format!("broken link [[{link}]] in {}", page.path);
+                if !slugs.is_empty() {
+                    text.push_str(&format!(": {}", ambiguous(&slugs)));
+                }
+                found.add(vec![page.path.clone()], vec![link.clone()], text);
+            }
+        }
+    }
+
+    fn relations(&self, found: &mut Found) {
+        let mut seen = HashSet::new();
+        for edge in self.pages.edges() {
+            let (holder, name) = (&edge.from, edge.relation.name());
+            let field = format!("{}: {name} [[{}]]", holder.path, edge.target);
+            let mut wrong = |text: String| {
+                let names = std::iter::once(&edge.target).chain(&edge.to);
+                let names = names.cloned().collect();
+                found.add(vec![holder.path.clone()], names, format!("{field}{text}"));
+            };
+            let target = (edge.to.clone()).unwrap_or_else(|| edge.target.to_lowercase());
+            if !seen.insert((&holder.path, edge.relation, target)) {
+                wrong(format!(" is named twice in {name}"));
+            }
+            let Some(target) = edge.to.as_ref().and_then(|to| self.pages.slug(to)) else {
+                match edge.candidates.as_slice() {
+                    [] => wrong(" names no page".into()),
+                    slugs => wrong(format!(" is {}", ambiguous(slugs))),
+                }
+                continue;
+            };
+            if target.slug == holder.slug {
+                wrong(" names the page itself".into());
+            } else if target.fault.is_none()
+                && let Some(fault) = self.misfit(edge, target)
+            {
+                wrong(format!(": {fault}"));
+            }
+        }
+    }
+
+    /// Why this relationship cannot hold between these two pages.
+    fn misfit(&self, edge: &Edge, target: &Page) -> Option<String> {
+        let holder = &edge.from;
+        let is_record = |page: &Page| page.is_record(self.policy);
+        let records = self.policy.knows_records();
+        match edge.relation {
+            Relation::About | Relation::PartOf if target.entity.is_empty() => {
+                Some("the target must declare an Entity (entity: <type>)".into())
+            }
+            Relation::Supports | Relation::Contradicts if records && !is_record(holder) => {
+                Some(format!(
+                    "only a Record ({}) holds {}",
+                    self.what_records_are(),
+                    edge.relation.name()
+                ))
+            }
+            Relation::Supports | Relation::Contradicts if records && is_record(target) => {
+                Some(format!(
+                    "{} names a maintained page, not a Record",
+                    edge.relation.name()
+                ))
+            }
+            Relation::Supersedes if is_record(holder) != is_record(target) => {
+                Some("a Record supersedes a Record and a maintained page a maintained page".into())
+            }
+            Relation::SameAs if holder.entity.is_empty() => {
+                Some("only a page that declares an Entity holds same_as".into())
+            }
+            Relation::SameAs if target.entity != holder.entity => Some(format!(
+                "the target must declare an Entity of the same type ({})",
+                holder.entity
+            )),
+            _ => None,
+        }
+    }
+
+    fn what_records_are(&self) -> String {
+        let collections = (self.policy.collections.iter().flatten())
+            .filter(|(_, known)| known.records)
+            .map(|(name, _)| format!("in {name}/"));
+        let kinds = (self.policy.kinds.iter().flatten())
+            .filter(|(_, known)| known.record)
+            .map(|(name, _)| format!("kind {name}"));
+        collections.chain(kinds).collect::<Vec<_>>().join(", ")
+    }
+
+    fn warnings(&self, scope: Option<&Scope>) -> Vec<Finding> {
+        let is_asked = |path: &str| scope.is_none_or(|scope| scope.paths.contains(path));
+        let mut found = Found::default();
+        self.shared_names(&is_asked, &mut found);
+        for path in self.files.strays().iter().filter(|path| is_asked(path)) {
+            let mut parts = path.split('/');
+            let (name, folder) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            let only = (self
+                .policy
+                .collection(name)
+                .and_then(|known| known.only.as_ref()))
+            .map_or_else(String::new, |only| only.replace("{folder}", folder));
+            found.at(
+                path,
+                format!(
+                    "no reader finds it: the one page of {name}/{folder}/ is {only}; fold it into \
+                     that page or move it to another collection"
+                ),
+            );
+        }
+        let (day, sources) = (today(), self.source_slugs());
+        for page in self.pages.iter() {
+            if page.is_archived || page.fault.is_some() || !is_asked(&page.path) {
+                continue;
+            }
+            let archive = &self.policy.archive;
+            if let Some(until) = page.expires.as_ref().filter(|until| **until < day) {
+                let text = format!("expired {until}; renew it or move it to {archive}/");
+                found.at(&page.path, text);
+            }
+            for part in page.parts.iter().filter(|part| part.until < day) {
+                let line = part.line - page.front_lines + 1;
+                let text = format!(
+                    "body line {line} expired {}; renew it or move it to {archive}/",
+                    part.until
+                );
+                found.at(&page.path, text);
+            }
+            self.citations(page, scope.is_some(), &sources, &mut found);
+        }
+        found.all.sort();
+        found.all.into_iter().map(|(finding, _)| finding).collect()
+    }
+
+    /// Two Entities of one type under one name are to be merged, or joined
+    /// with same_as. Different types may share a name.
+    fn shared_names(&self, is_asked: &dyn Fn(&str) -> bool, found: &mut Found) {
+        let mut by_name: BTreeMap<(String, String), Vec<&Page>> = BTreeMap::new();
+        for page in self.pages.entities(self.policy) {
+            for name in page.names() {
+                let named = by_name.entry((page.entity.clone(), name)).or_default();
+                named.push(page);
+            }
+        }
+        let same: HashSet<(&str, &str)> = (self.pages.edges().iter())
+            .filter(|edge| edge.relation == Relation::SameAs)
+            .filter_map(|edge| Some((edge.from.slug.as_str(), edge.to.as_deref()?)))
+            .flat_map(|(a, b)| [(a, b), (b, a)])
+            .collect();
+        for ((entity, name), pages) in &by_name {
+            for page in pages.iter().filter(|page| is_asked(&page.path)) {
+                let others: Vec<&str> = (pages.iter())
+                    .filter(|other| {
+                        other.path != page.path && !same.contains(&(&page.slug, &other.slug))
+                    })
+                    .map(|other| other.path.as_str())
+                    .collect();
+                if !others.is_empty() {
+                    let others = others.join(", ");
+                    let text = format!("declares a {entity} named \"{name}\", as does {others}");
+                    found.at(&page.path, text);
+                }
+            }
+        }
+    }
+
+    /// The pages that hold what others cite.
+    fn source_slugs(&self) -> HashSet<&str> {
+        let kinds = self.policy.kinds.as_ref();
+        (self.pages.iter())
+            .filter(|page| {
+                kinds
+                    .and_then(|kinds| kinds.get(&page.kind))
+                    .is_some_and(|kind| kind.source)
+            })
+            .map(|page| page.slug.as_str())
+            .collect()
+    }
+
+    /// Links to files of this machine that are not there, and, for pages
+    /// being changed, new references to files that get deleted. A Record
+    /// keeps the paths it was written with.
+    fn citations(&self, page: &Page, is_change: bool, sources: &HashSet<&str>, found: &mut Found) {
+        let policy = self.policy;
+        let is_kept = (policy.collection(&page.collection)).is_some_and(|known| known.records);
+        let volatile = policy.is_volatile.as_ref().filter(|_| is_change);
+        if is_kept
+            || policy.is_inbox(&page.path)
+            || volatile.is_none() && policy.host_links.is_empty()
+        {
+            return;
+        }
+        // One that is gone by now is the next check's to tell of.
+        let Ok((_, bytes)) = pages::read(&self.root.join(&page.path)) else {
+            return;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let body = split(&text).body;
+        if let Some(volatile) = volatile {
+            for reference in self.unquoted(&page.path, body, volatile, sources) {
+                found.at(
+                    &page.path,
+                    format!(
+                        "cites {reference} with nothing quoted; quote the lines the claim rests \
+                         on, or keep the file as a source"
+                    ),
+                );
+            }
+        }
+        for file in missing(body, &policy.host_links) {
+            found.at(&page.path, format!("links {file}, which does not exist"));
+        }
+    }
+
+    /// References `body` adds to files that get deleted, in paragraphs that
+    /// neither quote nor link a source.
+    fn unquoted(
+        &self,
+        path: &str,
+        body: &str,
+        volatile: &Regex,
+        sources: &HashSet<&str>,
+    ) -> Vec<String> {
+        let quoted = Regex::new(r#"(?:^|\n)\s*>|"[^"]{15,400}"|“[^”]{15,400}”"#).unwrap();
+        let list = Regex::new(r"^\s*(?:>|[-*]\s|\d+\.\s)").unwrap();
+        let gap = Regex::new(r"\n\s*\n").unwrap();
+        let paragraphs: Vec<&str> = gap.split(body).collect();
+        // Looked up only when a page cites such a file at all.
+        let mut committed: Option<String> = None;
+        let mut found: Vec<String> = Vec::new();
+        for (at, paragraph) in paragraphs.iter().enumerate() {
+            for reference in volatile.find_iter(paragraph) {
+                let reference = reference.as_str();
+                let before = committed.get_or_insert_with(|| committed_text(self.root, path));
+                // A pattern may match between two letters, which is no file.
+                if reference.is_empty()
+                    || found.iter().any(|known| known == reference)
+                    || (volatile.find_iter(before)).any(|known| known.as_str() == reference)
+                {
+                    continue;
+                }
+                // The quote may follow: as a block quote, or per list item.
+                let near = match paragraphs.get(at + 1).filter(|next| list.is_match(next)) {
+                    Some(next) => format!("{paragraph}\n\n{next}"),
+                    None => (*paragraph).to_owned(),
+                };
+                let is_backed = quoted.is_match(&without_code(&near))
+                    || (links(&near, path).iter()).any(|link| {
+                        (self.pages.linked(link))
+                            .is_some_and(|page| sources.contains(page.slug.as_str()))
+                    });
+                if !is_backed {
+                    found.push(reference.to_owned());
+                }
+            }
+        }
+        found
+    }
+}
+
+fn ambiguous(slugs: &[String]) -> String {
+    format!(
+        "an alias of {} pages ({}); name one by slug",
+        slugs.len(),
+        slugs.join(", ")
+    )
+}
+
+/// The files under `folders` that `body` links to and that are not there.
+fn missing(body: &str, folders: &[String]) -> Vec<String> {
+    let mut gone: Vec<String> = Vec::new();
+    if folders.is_empty() {
+        return gone;
+    }
+    let folders: Vec<String> = folders.iter().map(|folder| regex::escape(folder)).collect();
+    let folders = folders.join("|");
+    let link = format!(r"\]\((?:<((?:{folders})/[^>\n]*)>|((?:{folders})/[^)\s]*))\)");
+    let link = Regex::new(&link).expect("escaped folders make a pattern");
+    let line = Regex::new(r":\d+(?:[-:]\d+)?$").unwrap();
+    for found in link.captures_iter(&without_code(body)) {
+        let Some(target) = found.get(1).or(found.get(2)) else {
+            continue;
+        };
+        let target = target.as_str().split('#').next().unwrap_or_default();
+        let target = decoded(target);
+        // `file:12` names a line of the file.
+        let file = match Path::new(target.as_ref()).exists() {
+            true => continue,
+            false => line.replace(&target, "").into_owned(),
+        };
+        if !gone.contains(&file) && !Path::new(&file).exists() {
+            gone.push(file);
+        }
+    }
+    gone
+}
+
+/// The page at `path` as last committed; empty where it never was.
+fn committed_text(root: &Path, path: &str) -> String {
+    let shown = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["show", &format!("HEAD:./{path}")])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match shown {
+        Ok(shown) if shown.status.success() => String::from_utf8_lossy(&shown.stdout).into_owned(),
+        _ => String::new(),
+    }
+}
+
+/// The pages a change touches, and the names only its deleted pages had.
+struct Scope {
+    paths: BTreeSet<String>,
+    names: HashSet<String>,
+}
+
+impl Scope {
+    fn of(check: &Check, paths: &[String]) -> Scope {
+        let mut names = HashSet::new();
+        for path in paths.iter().filter(|path| check.pages.at(path).is_none()) {
+            names.insert(page::slug(path, check.policy).to_lowercase());
+            if path.ends_with(".md") && !top(path).is_empty() {
+                let text = committed_text(check.root, path);
+                let was = Page::read(path, &text, check.policy);
+                names.extend(was.aliases.iter().map(|alias| alias.trim().to_lowercase()));
+            }
+        }
+        Scope {
+            paths: paths.iter().cloned().collect(),
+            names,
+        }
+    }
+
+    fn holds(&self, paths: &[String], names: &[String]) -> bool {
+        paths.iter().any(|path| self.paths.contains(path))
+            || (names.iter()).any(|name| self.names.contains(&name.to_lowercase()))
+    }
+}

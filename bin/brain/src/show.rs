@@ -1,0 +1,208 @@
+//! The server's answers in words.
+
+use ahjo_brain_contract::pages::{
+    Direction, EntityShown, PageLine, PageShown, PagesChecked, RelationsListed,
+};
+
+/// How long a page holds, or that it no longer does.
+fn until(page: &PageLine) -> String {
+    match (&page.expired_on, &page.expires) {
+        (Some(day), _) if page.is_expired => format!(" (expired {day})"),
+        (None, _) if page.is_expired => " (expired)".into(),
+        (_, Some(day)) => format!(" (until {day})"),
+        (_, None) => String::new(),
+    }
+}
+
+fn said(page: &PageLine) -> &str {
+    match page.summary.as_str() {
+        "" => &page.title,
+        summary => summary,
+    }
+}
+
+/// A page another names, by the link it uses.
+fn linked(target: &str, page: Option<&PageLine>) -> String {
+    let Some(page) = page else {
+        return format!("[[{target}]]  (missing page)");
+    };
+    let kind = match page.kind.as_str() {
+        "" => String::new(),
+        kind => format!("({kind}) "),
+    };
+    format!("[[{target}]]  {kind}{}{}", said(page), until(page))
+}
+
+/// A relationship in words: superseded by.
+fn words(relation: &str) -> String {
+    relation.replace('_', " ")
+}
+
+fn section(title: &str, lines: Vec<String>) -> String {
+    match lines.is_empty() {
+        true => String::new(),
+        false => format!("\n\n--- {title}\n  {}", lines.join("\n  ")),
+    }
+}
+
+pub fn page(asked: &str, shown: &PageShown) -> String {
+    let (page, mut text) = (&shown.page, String::new());
+    if !shown.others.is_empty() {
+        let (count, paths) = (shown.others.len(), shown.others.join(", "));
+        text.push_str(&format!("\"{asked}\" matches {count} pages: {paths}\n\n"));
+    }
+    if page.is_expired {
+        let on = (page.expired_on.as_ref()).map_or_else(String::new, |day| format!(" {day}"));
+        let from = (shown.expired_from.as_ref())
+            .map_or_else(String::new, |from| format!(", moved from {from}"));
+        text.push_str(&format!("Expired{on}{from}\n"));
+    }
+    // Whoever lands on a replaced page learns it first.
+    for by in &shown.superseded_by {
+        text.push_str(&format!("Superseded by {}\n", linked(&by.slug, Some(by))));
+    }
+    let holds = if page.is_expired {
+        String::new()
+    } else {
+        until(page)
+    };
+    text.push_str(&format!("{}{holds}\n\n", shown.file));
+    text.push_str(
+        match page.is_expired {
+            true => shown.text.trim_end().to_owned(),
+            false => dated(shown).trim_end().to_owned(),
+        }
+        .as_str(),
+    );
+    let relations = (shown.relations.iter())
+        .map(|related| {
+            // By its slug, whichever of its names the page uses.
+            let page = related.page.as_ref();
+            let target = linked(page.map_or(&related.target, |page| &page.slug), page);
+            format!("{} {target}", words(&related.relation))
+        })
+        .collect();
+    let links = (shown.links.iter())
+        .map(|link| linked(&link.target, link.page.as_ref()))
+        .collect();
+    let linked_from = (shown.linked_from.iter())
+        .map(|page| linked(&page.slug, Some(page)))
+        .collect();
+    text.push_str(&section("relationships", relations));
+    text.push_str(&section("links to", links));
+    text.push_str(&section("linked from", linked_from));
+    text
+}
+
+/// The text with each marker as the day its part holds until.
+fn dated(shown: &PageShown) -> String {
+    let mut dated = shown.dated.iter().peekable();
+    (shown.text.split_inclusive('\n').enumerate())
+        .map(|(at, line)| match dated.next_if(|part| part.line == at) {
+            None => line.to_owned(),
+            Some(part) => {
+                let indent = &line[..line.len() - line.trim_start_matches(' ').len()];
+                let end = &line[line.trim_end_matches(['\r', '\n']).len()..];
+                format!("{indent}[until {}]{end}", part.until)
+            }
+        })
+        .collect()
+}
+
+pub fn relations(listed: &RelationsListed, direction: Option<Direction>) -> String {
+    if listed.relations.is_empty() {
+        let which = match direction {
+            Some(Direction::Out) => " of its own",
+            Some(Direction::In) => " naming it",
+            None => "",
+        };
+        return format!("[[{}]] has no typed relationships{which}.", listed.slug);
+    }
+    (listed.relations.iter())
+        .map(|one| {
+            let indent = "  ".repeat(usize::from(one.depth.saturating_sub(1)));
+            let relation = words(&one.relation);
+            format!(
+                "{indent}[[{}]] {relation} [[{}]]  ({})",
+                one.from, one.to, one.path
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn entity_line(page: &PageLine) -> String {
+    let kind = match page.kind.as_str() {
+        "" => &page.collection,
+        kind => kind,
+    };
+    format!(
+        "{:<12} {}  [{kind}]  {}{}",
+        page.entity,
+        page.slug,
+        said(page),
+        until(page)
+    )
+}
+
+pub fn entities(listed: &[PageLine], entity: Option<&str>) -> String {
+    if listed.is_empty() {
+        let of = entity.map_or_else(String::new, |entity| format!(" of type {entity}"));
+        return format!(
+            "No page declares an Entity{of}. A maintained page declares one with `entity: <type>`."
+        );
+    }
+    listed
+        .iter()
+        .map(entity_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn entity(name: &str, found: &[EntityShown]) -> String {
+    match found {
+        [] => format!(
+            "No Entity named \"{name}\". Try `brain entity` for the list, or `brain search {name}`."
+        ),
+        [one] => {
+            let page = &one.page;
+            let mut text = format!(
+                "{}  ({})\n{}\n{}",
+                page.title, page.entity, one.file, page.summary
+            );
+            if !one.names.is_empty() {
+                text.push_str(&format!("\nAlso called: {}", one.names.join(", ")));
+            }
+            let linked_from = (one.linked_from.iter())
+                .map(|page| linked(&page.slug, Some(page)))
+                .collect();
+            text.push_str(&section("pages that link to it", linked_from));
+            text
+        }
+        several => {
+            let lines: Vec<String> = (several.iter())
+                .map(|one| format!("  {}", entity_line(&one.page)))
+                .collect();
+            let count = several.len();
+            let lines = lines.join("\n");
+            format!("\"{name}\" names {count} Entities; ask by slug:\n{lines}")
+        }
+    }
+}
+
+pub fn checked(checked: &PagesChecked) -> String {
+    let problems = checked.problems.iter().map(|found| found.text.clone());
+    let warnings = (checked.warnings.iter()).map(|found| format!("warning: {}", found.text));
+    let count = match checked.problems.len() {
+        0 => "ok".to_owned(),
+        count => format!("{count} problem(s)"),
+    };
+    let warned = match checked.warnings.len() {
+        0 => String::new(),
+        count => format!(", {count} warning(s)"),
+    };
+    (problems.chain(warnings))
+        .chain([format!("{count}{warned}")])
+        .collect::<Vec<_>>()
+        .join("\n")
+}
