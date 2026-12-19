@@ -633,9 +633,7 @@ pub async fn update(flags: &Flags, scope: Scope, record: &Record) -> Result<Valu
 /// now and whenever it offers another build, until stopped. After an update
 /// it carries on as the new build.
 pub async fn watch(flags: &Flags) -> Result<Value, Error> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut stop = signal(SignalKind::terminate())
-        .map_err(|e| Error::new("io", format!("watching for a stop: {e}")))?;
+    let mut stop = Stop::new()?;
     let stopped = || Ok(json!({ "summary": "Stopped." }));
     // The manifest last seen, and one that failed here and when.
     let mut seen: Option<String> = None;
@@ -747,8 +745,42 @@ pub async fn watch(flags: &Flags) -> Result<Value, Error> {
     }
 }
 
+/// The stop systemd sends the watch: SIGTERM, taken rather than left to end
+/// the process. Elsewhere, where no unit runs it, Ctrl+C.
+struct Stop(#[cfg(unix)] tokio::signal::unix::Signal);
+
+impl Stop {
+    fn new() -> Result<Stop, Error> {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            signal(SignalKind::terminate())
+                .map(Stop)
+                .map_err(|e| Error::new("io", format!("watching for a stop: {e}")))
+        }
+        #[cfg(not(unix))]
+        Ok(Stop())
+    }
+
+    async fn recv(&mut self) {
+        #[cfg(unix)]
+        self.0.recv().await;
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(not(unix))]
+fn carry_on(_flags: &Flags) -> Result<Value, Error> {
+    Err(Error::new(
+        "unsupported",
+        "ahjo upgrade --watch runs as a systemd user unit, on Linux and WSL",
+    ))
+}
+
 /// Runs the installed `ahjo upgrade --watch` in this process's place, so the
 /// watch goes on as the build it just put in.
+#[cfg(unix)]
 fn carry_on(flags: &Flags) -> Result<Value, Error> {
     use std::os::unix::process::CommandExt;
     let binary = node_unit(flags)?.binary;
