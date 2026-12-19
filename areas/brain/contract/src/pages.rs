@@ -1,4 +1,4 @@
-//! Ahjo Brain's own commands: what its server answers about the pages. The
+//! Ahjo Brain's own commands: what its server does with the pages. The
 //! server may be on another machine, so an answer holds all a reader shows.
 
 use std::time::Duration;
@@ -10,6 +10,13 @@ use serde::{Deserialize, Serialize};
 pub const UNKNOWN_PAGE: &str = "unknown_page";
 /// The page is there and its file does not read.
 pub const UNREADABLE_PAGE: &str = "unreadable_page";
+
+/// A named file is staged in Git in another version than it is.
+pub const STAGED_OTHERWISE: &str = "staged_otherwise";
+/// Another program, or a merge under way, kept the repository too long.
+pub const GIT_BUSY: &str = "git_busy";
+/// An earlier commit was interrupted, and only a person can settle it.
+pub const COMMIT_UNCLEAR: &str = "commit_unclear";
 
 /// Show a page: its text, and what it names and what names it.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
@@ -88,6 +95,21 @@ pub struct PageCheck {
     /// ones included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paths: Option<Vec<String>>,
+}
+
+/// Commit changed files of the brain to Git, once the check finds no problem
+/// in them. Other files, and what is staged of them, stay as they are.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct PageCommit {
+    /// What the change is.
+    pub message: String,
+    /// The changed files' paths in the brain, deleted ones included. Name only
+    /// your own: others may be at work on the rest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// Commit all that changed in the brain, in place of paths.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -283,9 +305,26 @@ pub struct Finding {
     pub text: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct PagesCommitted {
+    /// The commit's hash. None when nothing was committed: the files are as
+    /// in the last commit, or there are problems.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// The paths of the files it changed.
+    pub files: Vec<String>,
+    /// What is wrong in these files, which refused the commit.
+    pub problems: Vec<Finding>,
+    /// What to look at. It refused nothing.
+    pub warnings: Vec<Finding>,
+}
+
 /// A check reads every page that changed, so it may take longer than an
 /// answer about one.
 const CHECKING: Duration = Duration::from_secs(60);
+/// A commit also waits for other programs to let go of the repository, which
+/// the server gives half a minute.
+const COMMITTING: Duration = Duration::from_secs(120);
 
 ahjo_core::typed_commands! {
     names NAMES;
@@ -296,4 +335,5 @@ ahjo_core::typed_commands! {
     EntityShow => "entity_show", EntitiesShown;
     MapShow => "map_show", MapShown;
     PageCheck => "page_check", PagesChecked, timeout CHECKING;
+    PageCommit => "page_commit", PagesCommitted, timeout COMMITTING;
 }

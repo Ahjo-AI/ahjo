@@ -155,6 +155,26 @@ impl Server {
     }
 }
 
+/// The instance's data folder, held with no server on it.
+pub struct Held {
+    _lock: File,
+}
+
+impl Instance {
+    /// Holds the data folder for work that no server may be beside. Refused
+    /// as `data_in_use` while one runs, which cannot start until this is
+    /// dropped.
+    pub fn hold(&self) -> Result<Held, Error> {
+        let here = self.here()?;
+        match take(self.product, &here.data) {
+            Ok(_lock) => Ok(Held { _lock }),
+            Err(error) => Err(error
+                .downcast::<Error>()
+                .unwrap_or_else(|error| Error::new("internal", format!("{error:#}")))),
+        }
+    }
+}
+
 /// Takes the instance's data folder, until the file is dropped or the
 /// process ends, however it ends.
 fn take(product: Product, data: &Path) -> Result<File> {

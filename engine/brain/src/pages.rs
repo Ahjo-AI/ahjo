@@ -1,7 +1,7 @@
 //! Every page of a brain as its files stand, and what names what.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs::{self, Metadata};
+use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Read};
 use std::path::Path;
 use std::sync::Arc;
@@ -49,9 +49,17 @@ impl Stamp {
     }
 }
 
-/// The bytes of a page's file, with what it was just before. A link put in
-/// its place is not followed: it may lead out of the brain.
+/// The bytes of a page's file, with what it was just before.
 pub fn read(file: &Path) -> io::Result<(Metadata, Vec<u8>)> {
+    let (mut opened, found) = open(file)?;
+    let mut bytes = Vec::new();
+    opened.read_to_end(&mut bytes)?;
+    Ok((found, bytes))
+}
+
+/// A file of the brain, open, with what it is. A link put in its place is
+/// not followed: it may lead out of the brain.
+pub fn open(file: &Path) -> io::Result<(File, Metadata)> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -64,14 +72,73 @@ pub fn read(file: &Path) -> io::Result<(Metadata, Vec<u8>)> {
             FILE_FLAG_OPEN_REPARSE_POINT,
         );
     }
-    let mut opened = options.open(file)?;
+    let opened = options.open(file)?;
     let found = opened.metadata()?;
     if !found.is_file() {
         return Err(ErrorKind::NotFound.into());
     }
-    let mut bytes = Vec::new();
-    opened.read_to_end(&mut bytes)?;
-    Ok((found, bytes))
+    Ok((opened, found))
+}
+
+/// The page that a file's bytes are.
+fn parsed(path: &str, bytes: &[u8], policy: &Policy) -> Page {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Page::read(path, text, policy),
+        Err(error) => {
+            let line = bytes[..error.valid_up_to()]
+                .iter()
+                .filter(|byte| **byte == b'\n')
+                .count()
+                + 1;
+            Page::unread(path, format!("is not UTF-8 text (line {line})"), policy)
+        }
+    }
+}
+
+/// What a Markdown file is by its place.
+enum Role {
+    Page,
+    /// Beside a collection's one page, where no reader finds it.
+    Stray,
+    Other,
+}
+
+/// What the file at `path` is, in a folder that holds pages: one at the top
+/// in `collection`, if the policy says anything of it.
+fn role(path: &str, collection: Option<&Collection>, policy: &Policy) -> Role {
+    let parts: Vec<&str> = path.split('/').collect();
+    let name = parts[parts.len() - 1];
+    if let Some(only) = collection.and_then(|known| known.only.as_deref()) {
+        return match parts.as_slice() {
+            [_, folder, name] if only.replace("{folder}", folder) == *name => Role::Page,
+            [_, _, name] if *name != "README.md" => Role::Stray,
+            _ => Role::Other,
+        };
+    }
+    let is_loose_file = match parts.len() {
+        1 => policy.collections.is_some(),
+        2 => collection.is_some_and(|known| known.entry.is_some()),
+        _ => false,
+    };
+    match name.ends_with(".md") && !is_loose_file {
+        true => Role::Page,
+        false => Role::Other,
+    }
+}
+
+/// Whether a file at `path` is a page.
+fn is_page(path: &str, policy: &Policy) -> bool {
+    let top = path.split_once('/').map(|(top, _)| top);
+    let is_hidden = path.split('/').any(|name| name.starts_with('.'));
+    let is_ignored = (path.match_indices('/').map(|(at, _)| &path[..at]))
+        .chain([path])
+        .any(|part| policy.ignore.iter().any(|known| known == part));
+    let collection = top.and_then(|top| policy.collection(top).filter(|_| top != policy.archive));
+    path.ends_with(".md")
+        && !is_hidden
+        && !is_ignored
+        && top.is_none_or(|top| policy.holds(top))
+        && matches!(role(path, collection, policy), Role::Page)
 }
 
 /// The files as last read.
@@ -173,22 +240,15 @@ impl Files {
             if !name.ends_with(".md") {
                 continue;
             }
-            if let Some(only) = collection.and_then(|known| known.only.as_deref()) {
-                let folder = folder.rsplit('/').next().unwrap_or(folder);
-                if depth != 2 || only.replace("{folder}", folder) != name || !kind.is_file() {
-                    if depth == 2 && name != "README.md" {
-                        self.strays.insert(path);
-                    }
+            match role(&path, collection, policy) {
+                Role::Page if kind.is_file() => {}
+                // A link in the place of the one page is no page either.
+                Role::Page if collection.is_none_or(|known| known.only.is_none()) => continue,
+                Role::Page | Role::Stray => {
+                    self.strays.insert(path);
                     continue;
                 }
-            }
-            let is_loose_file = match depth {
-                0 => policy.collections.is_some(),
-                1 => collection.is_some_and(|known| known.entry.is_some()),
-                _ => false,
-            };
-            if !kind.is_file() || is_loose_file {
-                continue;
+                Role::Other => continue,
             }
             self.page(root, path, policy, before);
         }
@@ -212,23 +272,38 @@ impl Files {
             Ok((found, bytes)) => {
                 // As it was before it was read: a later write is read again.
                 stamp = Stamp::of(&found);
-                match std::str::from_utf8(&bytes) {
-                    Ok(text) => Page::read(&path, text, policy),
-                    Err(error) => {
-                        let line = bytes[..error.valid_up_to()]
-                            .iter()
-                            .filter(|byte| **byte == b'\n')
-                            .count()
-                            + 1;
-                        Page::unread(&path, format!("is not UTF-8 text (line {line})"), policy)
-                    }
-                }
+                parsed(&path, &bytes, policy)
             }
             Err(_) if is_there().is_none() => return,
             Err(error) => Page::unread(&path, format!("cannot be read: {error}"), policy),
         };
         let stamp = (page.fault.is_none() && stamp.is_settled(now)).then_some(stamp);
         self.read.insert(path, (stamp, Arc::new(page)));
+    }
+
+    /// These, with each file of `paths` as its copy in `copies` is; none when
+    /// one has come or gone between the copying and this.
+    pub fn copied(&self, copies: &Path, paths: &[String], policy: &Policy) -> Option<Files> {
+        let mut files = Files {
+            read: self.read.clone(),
+            strays: self.strays.clone(),
+            faults: self.faults.clone(),
+        };
+        for path in paths {
+            let Some((_, page)) = files.read.get(path) else {
+                let copy = fs::symlink_metadata(copies.join(path));
+                match copy.is_ok_and(|copy| copy.is_file()) && is_page(path, policy) {
+                    true => return None,
+                    false => continue,
+                }
+            };
+            let (_, bytes) = read(&copies.join(path)).ok()?;
+            let copied = parsed(path, &bytes, policy);
+            if copied != **page {
+                files.read.insert(path.clone(), (None, Arc::new(copied)));
+            }
+        }
+        Some(files)
     }
 
     /// Every page that was read, with what tells its file from a later one:
@@ -417,6 +492,53 @@ impl Pages {
 
 #[cfg(test)]
 mod tests {
+    use crate::policy::Policy;
+
+    #[test]
+    fn a_path_alone_says_what_the_folder_says_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = "ignore = [\"notes/maps\", \"notes/LIST.md\"]\n\
+                      [collections.notes]\n[collections.topics]\nentry = \"topic\"\n\
+                      [collections.projects]\nonly = \"project-{folder}.md\"\n";
+        let paths = [
+            ("notes/a.md", true),
+            ("notes/deep/er/a.md", true),
+            ("notes/a.txt", false),
+            ("notes/maps/a.md", false),
+            ("notes/LIST.md", false),
+            ("notes/.hidden/a.md", false),
+            ("notes/.a.md", false),
+            ("topics/a.md", false),
+            ("topics/boats/a.md", true),
+            ("projects/raft/project-raft.md", true),
+            ("projects/raft/other.md", false),
+            ("projects/raft/README.md", false),
+            ("projects/raft/docs/project-docs.md", false),
+            ("expired/projects/raft/other.md", true),
+            ("elsewhere/a.md", false),
+            ("top.md", false),
+        ];
+        for (policy, known) in [(policy, true), ("", false)] {
+            let policy = Policy::read(policy).unwrap();
+            for (path, _) in paths {
+                let file = dir.path().join(path);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "# A page\n").unwrap();
+            }
+            let (files, _) = super::Files::default().follow(dir.path(), &policy).unwrap();
+            for (path, is_page) in paths {
+                assert_eq!(
+                    super::is_page(path, &policy),
+                    files.read.contains_key(path),
+                    "{path}"
+                );
+                if known {
+                    assert_eq!(super::is_page(path, &policy), is_page, "{path}");
+                }
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_link_in_the_place_of_a_page_is_not_followed() {

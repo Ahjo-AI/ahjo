@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ahjo_core::Error;
 
-use crate::check::Check;
+use crate::check::{Check, Checked};
 use crate::pages::{Files, Pages};
 use crate::policy::{self, Policy};
 
@@ -79,9 +79,32 @@ impl Folder {
 }
 
 impl Moment {
+    /// What is wrong with the copies in `copies` of the files at `paths`,
+    /// among the other files as they are; none when those have changed in a
+    /// way that the copies must be made again.
+    pub fn check_copies(&self, root: &Path, copies: &Path, paths: &[String]) -> Option<Checked> {
+        let policy = std::fs::read_to_string(copies.join(policy::FILE)).unwrap_or_default();
+        if paths.iter().any(|path| path == policy::FILE)
+            && self.policy_fault.is_none()
+            && policy != self.policy_text
+        {
+            return None;
+        }
+        let files = self.files.copied(copies, paths, &self.policy)?;
+        let pages = Pages::of(&files, &self.policy);
+        let check = Check {
+            copies: Some(copies),
+            files: &files,
+            pages: &pages,
+            ..self.check(root)
+        };
+        Some(check.run(Some(paths)))
+    }
+
     pub fn check<'a>(&'a self, root: &'a Path) -> Check<'a> {
         Check {
             root,
+            copies: None,
             policy: &self.policy,
             policy_fault: self.policy_fault.as_deref(),
             files: &self.files,

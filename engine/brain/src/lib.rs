@@ -5,10 +5,12 @@
 //!
 //! The files are the truth and anyone may edit them at any time, so every
 //! answer first follows what changed; a search alone answers from an index,
-//! which a thread keeps as the files are. What a brain asks of its pages is its
+//! which a thread keeps as the files are. A commit is made of copies, beside
+//! whoever else writes there ([`commits`]). What a brain asks of its pages is its
 //! own ([`policy`]), never this program's.
 
 mod check;
+mod commits;
 mod expiry;
 mod folder;
 mod follow;
@@ -23,12 +25,14 @@ mod search;
 mod sources;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ahjo_core::Error;
 
 pub use check::{Checked, Finding};
+use commits::Turn;
 pub use expiry::Part;
 use folder::{Folder, Moment};
 use follow::Follower;
@@ -110,8 +114,36 @@ pub struct Entity {
     pub linked_from: Vec<Arc<Page>>,
 }
 
+/// What became of files that were to be committed.
+#[derive(Debug, Default)]
+pub struct Committed {
+    /// None when there was nothing to commit, or a problem refused it.
+    pub commit: Option<String>,
+    pub files: Vec<String>,
+    pub checked: Checked,
+}
+
+/// How long a commit waits for other programs to let go of the repository,
+/// and how long a start does.
+const WAIT: Duration = Duration::from_secs(30);
+const WAIT_AT_START: Duration = Duration::from_secs(2);
+/// How much is said of what commits made past the brain brought.
+const TOLD: usize = 20;
+
+/// Settles what a commit that was interrupted left in the repository of the
+/// brain at `pages`, and says what that was; none when there was nothing. A
+/// server does the same when it starts and before each commit.
+pub fn repair(pages: &Path) -> Result<Option<String>, Error> {
+    commits::settle(pages, Instant::now() + WAIT)
+}
+
 impl Brain {
     pub fn open(places: &Places) -> Result<Brain, Error> {
+        match commits::settle(&places.pages, Instant::now() + WAIT_AT_START) {
+            Ok(None) => {}
+            Ok(Some(settled)) => eprintln!("ahjo: {settled}"),
+            Err(error) => eprintln!("ahjo: {}", error.message),
+        }
         let folder = Arc::new(Folder::new(&places.pages));
         let now = folder.now()?;
         let (index, writer) = Index::open(places, &now);
@@ -126,6 +158,100 @@ impl Brain {
     /// Returns once a search finds the files as they stood when it was called.
     pub fn caught_up(&self) {
         self.follower.catch_up();
+    }
+
+    /// Commits what changed in the files at `paths`, deleted ones included,
+    /// or in the whole brain, when the check finds no problem in it. What
+    /// is committed is what was checked, also when a file changes meanwhile.
+    /// Others' work in the files and in Git's index stays as it is.
+    pub fn commit(&self, message: &str, paths: Option<&[String]>) -> Result<Committed, Error> {
+        let bad = |message: &str| Err(Error::new("bad_request", message));
+        if message.trim().is_empty() {
+            return bad("a commit needs a message");
+        }
+        if paths.is_some_and(<[String]>::is_empty) {
+            return bad("name the files to commit, or say all");
+        }
+        let root = &self.folder.root;
+        let mut turn = Turn::take(root, Instant::now() + WAIT)?;
+        let settled = turn.settled.take();
+        let mut tries = 0;
+        let (changed, mut checked) = loop {
+            let changed = turn.changed(root, paths)?;
+            turn.copy(&changed.files)?;
+            commits::at("copied");
+            let now = self.folder.now()?;
+            if let Some(checked) = now.check_copies(root, &turn.copies(), &changed.files) {
+                break (changed, checked);
+            }
+            tries += 1;
+            if tries == 5 {
+                let message = "files keep coming and going while they are checked; try again";
+                return Err(Error::new("git_busy", message));
+            }
+        };
+        commits::at("checked");
+        if !checked.problems.is_empty() {
+            return Ok(Committed {
+                checked,
+                ..Committed::default()
+            });
+        }
+        let made = match changed.files.is_empty() {
+            true => None,
+            false => turn.commit(message, &changed.files)?,
+        };
+        // The commit stands whatever becomes of this.
+        let outside = turn.outside(made.as_ref());
+        drop(turn);
+
+        let mut told = |text: String, paths: Vec<String>| {
+            checked.warnings.push(Finding { paths, text });
+        };
+        if let Some(settled) = settled {
+            told(settled, Vec::new());
+        }
+        for path in changed.repositories {
+            let text = format!("{path} is a Git repository of its own, and was not committed");
+            told(text, vec![path]);
+        }
+        let outside = outside.and_then(|files| match files.is_empty() {
+            true => Ok(Vec::new()),
+            false => Ok(self.check(Some(&files))?.problems),
+        });
+        match outside {
+            Ok(mut found) => {
+                let more = found.len().saturating_sub(TOLD);
+                found.truncate(TOLD);
+                for Finding { paths, text } in found {
+                    told(format!("committed with Git, unchecked: {text}"), paths);
+                }
+                if more > 0 {
+                    let text = format!("and {more} more like it, which brain check lists");
+                    told(text, Vec::new());
+                }
+            }
+            Err(error) => {
+                let why = error.message;
+                let text = format!("what was committed with Git could not be checked: {why}");
+                told(text, Vec::new());
+            }
+        }
+        let (commit, files) = match made {
+            Some(made) => (Some(made.commit), made.files),
+            None => (None, Vec::new()),
+        };
+        self.caught_up();
+        Ok(Committed {
+            commit,
+            files,
+            checked,
+        })
+    }
+
+    /// What differs from the last commit, as paths in the brain.
+    pub fn uncommitted(&self) -> Result<Vec<String>, Error> {
+        commits::uncommitted(&self.folder.root)
     }
 
     /// The pages that `asked` finds, the best first. It answers from the

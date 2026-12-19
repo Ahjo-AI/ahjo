@@ -18,7 +18,7 @@ pub use args::{Args, BadWords};
 pub use call::OLDER_SERVER;
 pub use instance::{Here, Instance, Place, SECTION};
 pub(crate) use server::meant;
-pub use server::{Server, serve};
+pub use server::{Held, Server, serve};
 
 /// The header naming the server a request is for, `<product>/<instance>`: a
 /// server it does not name refuses it, so a command never acts on another

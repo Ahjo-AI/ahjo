@@ -33,6 +33,8 @@ pub struct Checked {
 
 pub struct Check<'a> {
     pub root: &'a Path,
+    /// Where copies of the checked pages are, when those are what is checked.
+    pub copies: Option<&'a Path>,
     pub policy: &'a Policy,
     pub policy_fault: Option<&'a str>,
     pub files: &'a Files,
@@ -445,7 +447,7 @@ impl Check<'_> {
             return;
         }
         // One that is gone by now is the next check's to tell of.
-        let Ok((_, bytes)) = pages::read(&self.root.join(&page.path)) else {
+        let Ok((_, bytes)) = pages::read(&self.copies.unwrap_or(self.root).join(&page.path)) else {
             return;
         };
         let text = String::from_utf8_lossy(&bytes);

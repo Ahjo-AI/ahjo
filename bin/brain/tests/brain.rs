@@ -68,6 +68,7 @@ impl Home {
             };
             command.env(name, at);
         }
+        command.env("GIT_CONFIG_NOSYSTEM", "1");
         // Git is found by it, and Windows opens no socket without the other.
         for name in ["PATH", "SystemRoot"] {
             if let Some(value) = std::env::var_os(name) {
@@ -114,7 +115,7 @@ impl Home {
         serving
     }
 
-    fn git(&self, args: &[&str]) {
+    fn git(&self, args: &[&str]) -> String {
         let done = Command::new("git")
             .arg("-C")
             .arg(self.pages())
@@ -131,6 +132,7 @@ impl Home {
             .unwrap();
         let said = String::from_utf8_lossy(&done.stderr).into_owned();
         assert!(done.status.success(), "git {args:?}: {said}");
+        String::from_utf8_lossy(&done.stdout).into_owned()
     }
 }
 
@@ -142,6 +144,21 @@ fn ran(mut command: Command) -> Ran {
         done.status.code().unwrap(),
     )
 }
+
+/// A brain of made-up pages, in a repository with all of them committed.
+fn in_git(pages: &[(&str, &str)]) -> Home {
+    let home = Home::new();
+    corpus::write(&home.pages(), pages);
+    home.write("brain.toml", POLICY);
+    home.git(&["init", "-q", "-b", "main"]);
+    home.git(&["config", "user.name", "Robin"]);
+    home.git(&["config", "user.email", "robin@example.invalid"]);
+    home.git(&["add", "-A"]);
+    home.git(&["commit", "-q", "-m", "first"]);
+    home
+}
+
+const NOTE: &str = "---\nkind: note\nsummary: \"A note\"\n---\n# A note\n";
 
 /// A server process, killed outright when dropped.
 struct Serving(Child);
@@ -636,7 +653,7 @@ fn read_only_reads_and_refuses_every_write() {
 #[test]
 fn what_is_not_there_yet_says_so_and_a_wrong_line_is_told_apart() {
     let home = Home::new();
-    for later in ["ask", "commit", "new"] {
+    for later in ["ask", "pull", "new"] {
         let (_, err, code) = home.run(&[later, "x"]);
         let said = format!("brain: this brain does not have {later} yet\n");
         assert_eq!((err, code), (said, 1));
@@ -785,4 +802,175 @@ fn a_development_brain_runs_beside_the_installed_one() {
     }
     assert!(!map().0.contains("[[boats]]"));
     holds(&home.brain(&["map"]), &["[[boats]]"]);
+}
+
+#[test]
+fn many_commit_at_once_and_each_is_found_when_it_returns() {
+    let home = in_git(GOOD);
+    let _serving = home.serve();
+    let commit = |at: usize| {
+        let path = format!("knowledge/crew/hand{at}.md");
+        home.write(&path, &format!("{NOTE}\nThe word is quarterdeck{at}.\n"));
+        home.command(&["commit", "-m", &format!("hand {at}"), &path])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let running: Vec<Child> = (0..20).map(commit).collect();
+    // Beside them, a person stages and commits with Git.
+    let mut own = 0;
+    for at in 0..20 {
+        let path = format!("knowledge/crew/own{at}.md");
+        home.write(&path, NOTE);
+        let started = Instant::now();
+        let try_git = |args: &[&str]| {
+            (Command::new("git").arg("-C").arg(home.pages()).args(args))
+                .env("GIT_CONFIG_GLOBAL", home.dir.path().join("none"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        while !try_git(&["add", &path]) || !try_git(&["commit", "-q", "-m", "own", "--", &path]) {
+            assert!(started.elapsed() < PATIENCE, "Git was kept out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        own += 1;
+    }
+    for child in running {
+        let done = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&done.stdout).into_owned();
+        let is_done = done.status.success() && said.starts_with("committed 1 file(s)\n");
+        assert!(is_done, "{said}{done:?}");
+    }
+    let log = home.git(&["log", "--format=%s"]);
+    let count = |subject: &str| log.lines().filter(|line| *line == subject).count();
+    assert!((0..20).all(|at| count(&format!("hand {at}")) == 1), "{log}");
+    assert_eq!((count("own"), log.lines().count()), (own, 41));
+    assert_eq!(home.git(&["status", "--porcelain"]), "");
+    assert!(!home.pages().join(".git/index.lock").exists());
+    home.git(&["fsck", "--strict", "--no-dangling"]);
+
+    let path = "knowledge/crew/last.md";
+    home.write(path, &format!("{NOTE}\nThe word is forecastle.\n"));
+    home.brain(&["commit", "-m", "last", path]);
+    holds(&home.run(&["search", "forecastle"]).0, &[path]);
+}
+
+#[test]
+fn a_commit_says_what_became_of_it() {
+    let home = in_git(GOOD);
+    home.write("knowledge/crew/new.md", NOTE);
+    home.write("knowledge/crew/wrong.md", &format!("{NOTE}[[nowhere]]\n"));
+    let commit = |args: &[&str]| home.run(&[&["commit", "-m", "a change"], args].concat());
+    let down = "brain: Ahjo Brain \"main\" is not running\n";
+    assert_eq!(commit(&["--all"]), (String::new(), down.into(), 1));
+    let _serving = home.serve();
+
+    let (_, err, code) = commit(&[]);
+    assert_eq!(code, 2);
+    holds(
+        &err,
+        &[
+            "brain: name the paths you changed: brain commit -m <message> <paths>\n",
+            "other agents' work):\nknowledge/crew/new.md\nknowledge/crew/wrong.md\n",
+        ],
+    );
+    assert_eq!(home.run(&["commit", "--all"]).2, 2);
+    assert_eq!(commit(&["--all", "brain.toml"]).2, 2);
+    assert_eq!(commit(&["knowledge/nowhere.md"]).2, 2);
+
+    let (out, err, code) = commit(&["--all"]);
+    assert_eq!((out.as_str(), code), ("", 1));
+    holds(
+        &err,
+        &[
+            "(nothing was committed):\n",
+            "broken link [[nowhere]] in knowledge/crew/wrong.md\n",
+        ],
+    );
+    let new = "knowledge/crew/new.md";
+    let done = home.json(&["commit", "-m", "a change", new]);
+    let head = home.git(&["rev-parse", "HEAD"]);
+    assert_eq!(done["commit"], head.trim());
+    assert_eq!(done["files"], serde_json::json!([new]));
+    assert_eq!(
+        commit(&[new]),
+        ("nothing to commit\n".into(), String::new(), 0)
+    );
+
+    // Deleted, with a page that links to it still there.
+    let hull = GOOD.iter().find(|(path, _)| path.ends_with("/hull.md"));
+    let (hull, _) = hull.unwrap();
+    home.remove(hull);
+    let (_, err, code) = commit(&[hull]);
+    assert_eq!(code, 1);
+    holds(&err, &["broken link [[hull]] in knowledge/boats/boats.md"]);
+
+    let refused = (home.command(&["commit", "-m", "x", new]))
+        .env("BRAIN_READ_ONLY", "1")
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+}
+
+/// A `git` that kills the server it runs under, once HEAD has moved.
+#[cfg(unix)]
+#[test]
+fn a_server_killed_while_it_commits_is_settled_by_the_next_or_by_repair() {
+    use std::os::unix::fs::PermissionsExt;
+    for by_repair in [true, false] {
+        let home = in_git(GOOD);
+        assert_eq!(home.brain(&["repair"]), "nothing to repair\n");
+        let path = "knowledge/crew/new.md";
+        home.write(path, NOTE);
+        let programs = home.dir.path().join("programs");
+        std::fs::create_dir(&programs).unwrap();
+        let real = std::env::var("PATH").unwrap();
+        let script = format!(
+            "#!/bin/sh\nPATH='{real}'\ngit \"$@\"; code=$?\n\
+             case \" $* \" in *\" update-ref \"*) kill -9 $PPID; sleep 0.3;; esac\nexit $code\n"
+        );
+        let git = programs.join("git");
+        std::fs::write(&git, script).unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut serving = Serving(
+            (home.command(&["serve"]))
+                .env("PATH", format!("{}:{real}", programs.display()))
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let started = Instant::now();
+        while home.run(&["map"]).2 != 0 {
+            assert!(started.elapsed() < PATIENCE, "the server never answered");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (_, err, code) = home.run(&["repair"]);
+        assert_eq!(code, 1);
+        holds(&err, &["is in use by the Ahjo Brain server"]);
+
+        let (_, err, code) = home.run(&["commit", "-m", "a change", path]);
+        assert_eq!(code, 1);
+        holds(&err, &["it may still do page_commit"]);
+        serving.0.wait().unwrap();
+        assert!(home.pages().join(".git/index.lock").exists());
+        assert_ne!(home.git(&["diff", "--cached", "--name-only"]), "");
+        if by_repair {
+            // Its Git may be at work yet, and is waited for.
+            let said = home.brain(&["repair"]);
+            holds(&said, &["was interrupted once it was made"]);
+            assert_eq!(home.brain(&["repair"]), "nothing to repair\n");
+        } else {
+            let _serving = home.serve();
+            let path = "knowledge/crew/second.md";
+            home.write(path, NOTE);
+            home.brain(&["commit", "-m", "another", path]);
+        }
+        assert!(!home.pages().join(".git/index.lock").exists());
+        assert_eq!(home.git(&["status", "--porcelain"]), "");
+        holds(&home.git(&["log", "--format=%s"]), &["a change\nfirst\n"]);
+    }
 }

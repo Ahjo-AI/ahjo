@@ -1,5 +1,5 @@
 //! `brain`: Ahjo Brain's server, and the command line an agent reads the
-//! brain through. Its output and exit codes are what agents and scripts act
+//! brain through and commits its work to it with. Its output and exit codes are what agents and scripts act
 //! on: 0 done; 1 no such page, a check that found problems, or a command
 //! that failed; 2 the command line was wrong.
 
@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use ahjo_brain_contract::pages::{
-    Direction, EntityList, EntityShow, MapShow, PageCheck, PageSearch, PageShow, RelationList,
-    UNKNOWN_PAGE,
+    Direction, EntityList, EntityShow, MapShow, PageCheck, PageCommit, PageSearch, PageShow,
+    RelationList, UNKNOWN_PAGE,
 };
-use ahjo_brain_server::{LISTING, Places};
+use ahjo_brain_server::{LISTING, Places, repair};
 use ahjo_core::Error;
 use ahjo_node_kit::product::{Args, BRAIN, BadWords, Instance, serve};
 use ahjo_node_kit::serve::stopped;
@@ -34,6 +34,11 @@ usage:
   brain check [--staged]                  broken links, unreadable front matter, dates, and what
                                           this brain asks of its pages; --staged: only what
                                           involves the pages staged in Git
+  brain commit -m MESSAGE PATHS|--all     check these changed files, deleted ones included, and
+                                          commit them to Git; what others have changed or staged
+                                          stays as it is. PATHS are from the top of the brain
+  brain repair                            with the server stopped, settle what a commit that was
+                                          interrupted left; the server does so too when it starts
   brain where [--pages|--sources|--index] where its folders are; with a flag, that one bare path
   brain serve [NAME|FILE]                 run a brain server here, in the foreground
   brain serve --dev [FOLDER]              run one of its own for development (default ./.brain-dev)
@@ -166,8 +171,10 @@ async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
         _ if is_map_write => Err(not_yet("map --write")),
         "map" => map(Args::read(words, &[COMMON], 0..=1, "")?).await,
         "check" => check(Args::read(words, &[&["--staged"], COMMON], 0..=0, "")?).await,
-        "ask" | "commit" | "write" | "edit" | "new" | "delete" | "move" | "add-source"
-        | "history" | "pull" | "repair" => Err(not_yet(command)),
+        "commit" => commit(words).await,
+        "repair" => mend(Args::read(words, &[COMMON], 0..=0, "")?),
+        "ask" | "write" | "edit" | "new" | "delete" | "move" | "add-source" | "history"
+        | "pull" => Err(not_yet(command)),
         "reads" | "sessions" | "transcripts" => Err(Failed::said(format!(
             "{command} reads agents' session transcripts, which is not part of Ahjo Brain"
         ))),
@@ -435,6 +442,51 @@ async fn check(args: Args) -> Result<ExitCode, Failed> {
         true => ExitCode::SUCCESS,
         false => ExitCode::from(NOT_SO),
     })
+}
+
+async fn commit(words: &[String]) -> Result<ExitCode, Failed> {
+    let words: Vec<String> = (words.iter())
+        .map(|word| match word.as_str() {
+            "-m" => "--message".to_owned(),
+            _ => word.clone(),
+        })
+        .collect();
+    let flags = &["--message=", "--all"];
+    let args = Args::read(&words, &[flags, COMMON], 0..=usize::MAX, "")?;
+    let message = (args.value("--message"))
+        .ok_or_else(|| Failed::usage("brain commit -m <message> <paths>"))?;
+    let request = PageCommit {
+        message: message.to_owned(),
+        paths: args.named().to_vec(),
+        all: args.has("--all"),
+    };
+    let done = meant(None)?.call(&request).await?;
+    if !done.problems.is_empty() && !args.has("--json") {
+        let problems: Vec<&str> = (done.problems.iter())
+            .map(|problem| problem.text.as_str())
+            .collect();
+        return Err(Failed::said(format!(
+            "brain check refuses this commit; fix and commit again (nothing was committed):\n{}",
+            problems.join("\n")
+        )));
+    }
+    print(&args, &done, show::committed(&done))?;
+    Ok(match done.problems.is_empty() {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::from(NOT_SO),
+    })
+}
+
+fn mend(args: Args) -> Result<ExitCode, Failed> {
+    let instance = meant(None)?;
+    let _held = instance.hold()?;
+    let settled = repair(&places(&instance)?)?;
+    let words = settled
+        .clone()
+        .unwrap_or_else(|| "nothing to repair".into());
+    let answer = std::collections::BTreeMap::from([("settled", settled)]);
+    print(&args, &answer, words)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// The files staged in Git under `pages`. Asked here and not by the server:

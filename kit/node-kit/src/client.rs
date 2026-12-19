@@ -298,6 +298,14 @@ impl NodeClient {
                 ))
                 .into());
             }
+            // Claude Code's has a network of its own, where nothing runs.
+            Ok(Err(error)) if std::env::var_os("SANDBOX_RUNTIME").is_some() => {
+                return Err(unreachable(format!(
+                    "{error}: this program is in a sandbox, which may hide the server; in Claude \
+                     Code's, naming this command under sandbox.excludedCommands lets it out"
+                ))
+                .into());
+            }
             Ok(Err(error)) => return Err(unreachable(error.to_string()).into()),
             Err(_) => {
                 return Err(unreachable(format!(

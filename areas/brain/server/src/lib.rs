@@ -13,9 +13,9 @@ mod wire;
 use std::sync::Arc;
 
 use ahjo_brain_contract::pages::{
-    EntitiesListed, EntitiesShown, EntityList, EntityShow, MapShow, MapShown, NAMES, PageCheck,
-    PageSearch, PageShow, PagesChecked, RelationList, RelationsListed, UNKNOWN_PAGE,
-    UNREADABLE_PAGE,
+    COMMIT_UNCLEAR, EntitiesListed, EntitiesShown, EntityList, EntityShow, GIT_BUSY, MapShow,
+    MapShown, NAMES, PageCheck, PageCommit, PageSearch, PageShow, PagesChecked, PagesCommitted,
+    RelationList, RelationsListed, STAGED_OTHERWISE, UNKNOWN_PAGE, UNREADABLE_PAGE,
 };
 use ahjo_brain_engine::Brain;
 use ahjo_core::{Error, TypedCommand};
@@ -97,21 +97,48 @@ impl Area for Server {
                     warnings: wire::findings(checked.warnings),
                 })
             }),
+            self.runs(Effect::Writes, |brain, asked: PageCommit| {
+                let paths = match (asked.all, asked.paths.is_empty()) {
+                    (true, true) => None,
+                    (false, false) => Some(asked.paths.as_slice()),
+                    (true, false) => {
+                        return Err(Error::new("bad_request", "name files or say all, not both"));
+                    }
+                    (false, true) => return Err(unnamed(brain)),
+                };
+                let done = brain.commit(&asked.message, paths)?;
+                Ok(PagesCommitted {
+                    commit: done.commit,
+                    files: done.files,
+                    problems: wire::findings(done.checked.problems),
+                    warnings: wire::findings(done.checked.warnings),
+                })
+            }),
         ]
     }
 }
 
 impl Server {
-    /// The command whose answer `run` reads from the pages, off the
-    /// server's own threads.
+    /// The command whose answer `run` reads from the pages.
     fn reads<C, F>(&self, run: F) -> Command
     where
         C: TypedCommand + JsonSchema + Send,
         C::Output: JsonSchema,
         F: Fn(&Brain, C) -> Result<C::Output, Error> + Send + Sync + 'static,
     {
+        self.runs(Effect::Reads, run)
+    }
+
+    /// The command that `run` does, off the server's own threads. One that
+    /// began is done to its end, also when nobody waits for the answer.
+    fn runs<C, F>(&self, effect: Effect, run: F) -> Command
+    where
+        C: TypedCommand + JsonSchema + Send,
+        C::Output: JsonSchema,
+        F: Fn(&Brain, C) -> Result<C::Output, Error> + Send + Sync + 'static,
+    {
         let (brain, run) = (self.brain.clone(), Arc::new(run));
-        Command::for_request(Effect::Reads, move |asked: C| {
+        Command::for_request(effect, move |asked: C| {
             let (brain, run) = (brain.clone(), run.clone());
             async move {
                 tokio::task::spawn_blocking(move || run(&brain, asked))
@@ -123,12 +150,37 @@ impl Server {
     }
 }
 
+/// A commit that names nothing hears what there is to name.
+fn unnamed(brain: &Brain) -> Error {
+    let changed = brain.uncommitted().unwrap_or_default();
+    let mut message = "name the paths you changed: brain commit -m <message> <paths>".to_owned();
+    if !changed.is_empty() {
+        message.push_str("\nchanged in the brain now (may include other agents' work):");
+        for path in changed.iter().take(LISTED) {
+            message.push_str(&format!("\n{path}"));
+        }
+        if changed.len() > LISTED {
+            message.push_str(&format!("\nand {} more", changed.len() - LISTED));
+        }
+    }
+    Error::new("bad_request", message)
+}
+
+/// How many changed files a refusal names.
+const LISTED: usize = 50;
+
+/// Settles what an interrupted commit left in the brain at `places`, with no
+/// server running, and says what that was.
+pub fn repair(places: &Places) -> Result<Option<String>, Error> {
+    ahjo_brain_engine::repair(&places.pages)
+}
+
 fn status(error: &Error) -> Option<StatusCode> {
     Some(match error.code.as_str() {
         UNKNOWN_PAGE => StatusCode::NOT_FOUND,
-        UNREADABLE_PAGE | "no_pages_folder" | "index_failed" | "brain_failed" => {
-            StatusCode::INTERNAL_SERVER_ERROR
-        }
+        STAGED_OTHERWISE | GIT_BUSY | COMMIT_UNCLEAR | "no_repository" => StatusCode::CONFLICT,
+        UNREADABLE_PAGE | "no_pages_folder" | "index_failed" | "brain_failed" | "git_failed"
+        | "commit_unfinished" => StatusCode::INTERNAL_SERVER_ERROR,
         _ => return None,
     })
 }

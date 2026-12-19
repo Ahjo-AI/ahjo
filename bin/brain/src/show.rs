@@ -1,8 +1,8 @@
 //! The server's answers in words.
 
 use ahjo_brain_contract::pages::{
-    Direction, EntityShown, FoundPage, PageLine, PageShown, PagesChecked, PagesFound,
-    RelationsListed,
+    Direction, EntityShown, FoundPage, PageLine, PageShown, PagesChecked, PagesCommitted,
+    PagesFound, RelationsListed,
 };
 
 /// How long a page holds, or that it no longer does.
@@ -248,6 +248,17 @@ pub fn entity(name: &str, found: &[EntityShown]) -> String {
             format!("\"{name}\" names {count} Entities; ask by slug:\n{lines}")
         }
     }
+}
+
+pub fn committed(done: &PagesCommitted) -> String {
+    let count = match &done.commit {
+        Some(_) => format!("committed {} file(s)", done.files.len()),
+        None => "nothing to commit".to_owned(),
+    };
+    let warnings = (done.warnings.iter()).map(|found| format!("warning: {}", found.text));
+    (std::iter::once(count).chain(warnings))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn checked(checked: &PagesChecked) -> String {
