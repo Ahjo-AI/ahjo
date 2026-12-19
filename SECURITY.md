@@ -176,9 +176,13 @@ tests are in `kit/node-kit/tests/areas.rs`.
   trusts HTTPS and GitHub instead of the old key. Until a machine does,
   it refuses every release signed with the new key and still accepts one
   signed with the leaked key (`bin/ahjo/src/install/release.rs`).
-- **Apps come from the user's own node.** A machine installs and updates the
-  Windows apps from a node on the tailnet, and each file is checked against
-  that node's manifest before it is put in place. Nothing is published. A
+- **Linux releases are signed; Windows apps come from the user's own node.**
+  Installing checks the download against the release's checksums; upgrading
+  from a release refuses a file whose signature does not match. The
+  signature proves a download is the file the release made; it does not
+  defend against a release built from bad code. A machine installs and
+  updates the Windows apps from a node on the tailnet, and each file is
+  checked against that node's manifest before it is put in place. A
   Linux machine that follows a node (`ahjo install --follow`) trusts
   whatever answers at the node's address when it enrolls, as the Windows
   install line does, and records that peer's tailnet name; from then on it
