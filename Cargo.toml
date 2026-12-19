@@ -39,3 +39,17 @@ panic = "unwind"
 [profile.dev]
 debug = "line-tables-only"
 incremental = false
+
+# What checks and unpacks a release runs optimized even in a debug build:
+# unoptimized, publishing or upgrading to a release of the 200 MB debug
+# build of ahjo, mostly SHA-256 and gzip, took 6-11 s a step, so the install
+# tests that check releases spent most of their time there, and on a busy
+# machine ran into nextest's stop (ahjo-zr35).
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3

@@ -1,7 +1,10 @@
 //! What `ahjo install` meets on a machine, faked for the tests that run it
-//! (`install.rs`, `install_script.rs`): `systemctl` and the node's address.
+//! (`install.rs`, `install_script.rs`): `systemctl` and the node's address,
+//! and the warden that ends whatever a test's scratch machine runs.
 
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
 
 /// `systemctl --user` for one scratch folder: calls go to `calls`, a
 /// started unit's process id to `<unit>.pid`, its output to `<unit>.log`.
@@ -93,5 +96,75 @@ pub fn own_address() -> SocketAddr {
             given.push(address.port());
             return address;
         }
+    }
+}
+
+/// Ends the processes of one scratch machine, and then removes its folder,
+/// when the test is done with it however it ends (ahjo-j33e, ahjo-zr35).
+///
+/// The fake systemd starts a unit's process with `setsid`, as systemd runs
+/// it apart from whoever asked, so nextest's signal to a test's process
+/// group does not reach it, and a test that nextest stops on its timeout,
+/// or that a cancelled run kills, drops nothing. Those nodes, follower
+/// watches and product servers, and whatever they start in turn, would
+/// live on and hold the run's heavy reservation. What they all share is
+/// the machine's folder in their environment (its `HOME`, `PATH` and
+/// `FAKE_SYSTEMD`), which no other process names, since the folder is
+/// fresh. So a shell in a process group of its own waits on a pipe only
+/// the test writes to; once the pipe closes, when the warden drops or the
+/// test process dies, it kills each process whose environment names the
+/// folder until it finds none, and removes the folder. A process that
+/// cleared its environment is not found; none the tests start does.
+pub struct Warden(Child);
+
+/// The warden's script: `$1` is the machine's folder. One sweep can miss a
+/// process just being started, so it sweeps until three in a row find
+/// nothing, and once more after the folder is gone. Each process is read
+/// again just before it is killed, so one whose number was given to another
+/// process meanwhile is left alone.
+const WARDEN: &str = r#"read _
+sweep() {
+  found=
+  for environ in $(grep -lzF -- "=$1/" /proc/[0-9]*/environ 2>/dev/null); do
+    pid=${environ#/proc/}; pid=${pid%/environ}
+    [ "$pid" = $$ ] && continue
+    grep -qzF -- "=$1/" "$environ" 2>/dev/null && kill -KILL "$pid" 2>/dev/null && found=1
+  done
+  [ -n "$found" ]
+}
+for pass in 1 2; do
+  quiet=0 rounds=0
+  while [ $quiet -lt 3 ] && [ $rounds -lt 100 ]; do
+    if sweep "$1"; then quiet=0; else quiet=$((quiet + 1)); fi
+    rounds=$((rounds + 1))
+    sleep 0.1
+  done
+  rm -rf -- "$1"
+done"#;
+
+impl Warden {
+    /// Watches `dir`, a folder this test made and no other process names
+    /// unless this test started it.
+    pub fn new(dir: &Path) -> Warden {
+        use std::os::unix::process::CommandExt;
+        let child = Command::new("sh")
+            .args(["-c", WARDEN, "warden"])
+            .arg(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("start the scratch machine's warden");
+        Warden(child)
+    }
+}
+
+impl Drop for Warden {
+    /// Ends the machine's processes and removes its folder, and returns
+    /// once both are done.
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
     }
 }

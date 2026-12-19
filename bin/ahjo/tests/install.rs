@@ -16,7 +16,7 @@ use ahjo_testkit::tmux::{Server, eventually, write_script};
 use serde_json::Value;
 
 mod fake_systemd;
-use fake_systemd::{FAKE_SYSTEMCTL, own_address};
+use fake_systemd::{FAKE_SYSTEMCTL, Warden, own_address};
 
 /// `journalctl --user --unit <unit> ...`: the output the fake systemd kept
 /// of that unit's processes.
@@ -38,15 +38,24 @@ const UNIT: &str = "ahjo-install-test";
 /// the health check to fail pass a short `--timeout` of their own.
 const HEALTHY_WITHIN: &str = "60";
 
+/// When the test made its first machine.
+fn begun() -> std::time::Instant {
+    static BEGUN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *BEGUN.get_or_init(std::time::Instant::now)
+}
+
 /// One machine's worth of scratch: the fake systemd, the unit folder, the
-/// install root, HOME and the config. Its node is stopped when it drops.
+/// install root, HOME and the config. Every process it runs is stopped,
+/// and its folder removed, when it drops or its test dies ([`Warden`]).
 struct Machine {
     dir: PathBuf,
     listen: SocketAddr,
+    _warden: Warden,
 }
 
 impl Machine {
     fn new(tmux: &Server) -> Machine {
+        begun();
         let dir = fresh_dir("ahjo-install");
         for sub in [
             "fakebin", "systemd", "units", "home", "xdg", "builds", "releases",
@@ -66,6 +75,7 @@ impl Machine {
         )
         .unwrap();
         Machine {
+            _warden: Warden::new(&dir),
             dir,
             listen: own_address(),
         }
@@ -95,8 +105,16 @@ impl Machine {
         self.dir.join(format!("units/{UNIT}.service"))
     }
 
-    /// Runs `ahjo <verb> --json` from `build` with the scratch flags.
+    /// Runs `ahjo <verb> --json` from `build` with the scratch flags. Each
+    /// run is said on stderr with when it began, so a test nextest stops
+    /// says what it waited for.
     fn ahjo(&self, build: &Path, verb: &str, extra: &[&str]) -> Output {
+        eprintln!(
+            "{:.1?} into the test: {} {verb} {}",
+            begun().elapsed(),
+            build.display(),
+            extra.join(" ")
+        );
         let mut command = self.command(build);
         command.arg(verb).arg("--json");
         command.args(["--unit", UNIT, "--unit-dir"]);
@@ -178,23 +196,6 @@ impl Machine {
     }
 }
 
-impl Drop for Machine {
-    fn drop(&mut self) {
-        // The node, and each product server the fake systemd started.
-        let started = std::fs::read_dir(self.dir.join("systemd"))
-            .into_iter()
-            .flatten();
-        for entry in started.flatten() {
-            if entry.path().extension().is_some_and(|e| e == "pid")
-                && let Ok(pid) = std::fs::read_to_string(entry.path())
-            {
-                let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
-            }
-        }
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
 /// A process the test started, stopped when the test ends however it ends.
 struct Stopped(std::process::Child);
 
@@ -254,6 +255,133 @@ async fn shows(machine: &Machine, session: &str, line: &str) {
     .await;
 }
 
+/// Where `a_test_killed_outright_leaves_nothing_of_its_machine_running`
+/// has its stand-in say which machine it made.
+const ABANDON: &str = "AHJO_INSTALL_TEST_ABANDON";
+
+/// The processes whose environment names `dir`: what a scratch machine
+/// runs, and only that.
+fn running_in(dir: &Path) -> Vec<u32> {
+    let needle = format!("={}/", dir.display());
+    let needle = needle.as_bytes();
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
+            continue;
+        };
+        let environ = std::fs::read(entry.path().join("environ")).unwrap_or_default();
+        if environ
+            .split(|b| *b == 0)
+            .any(|var| var.windows(needle.len()).any(|at| at == needle))
+        {
+            found.push(pid);
+        }
+    }
+    found
+}
+
+/// A test nextest stops on its timeout, or a cancelled run kills, drops
+/// nothing: its process group gets SIGTERM, then SIGKILL. The node the
+/// fake systemd started apart from it, another unit and that unit's own
+/// child still stop, and the machine's folder goes, so nothing holds the
+/// run's heavy reservation (ahjo-j33e, ahjo-zr35).
+#[test]
+fn a_test_killed_outright_leaves_nothing_of_its_machine_running() {
+    use std::os::unix::process::CommandExt;
+    if Server::start().is_none() {
+        return;
+    }
+    let said = fresh_dir("ahjo-abandon").join("said");
+    let mut test = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "a_machine_whose_test_is_killed",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(ABANDON, &said)
+        .stdout(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let deadline =
+        std::time::Instant::now() + ahjo_testkit::timeout(std::time::Duration::from_secs(60));
+    let dir = loop {
+        if let Some(dir) = std::fs::read_to_string(&said)
+            .ok()
+            .and_then(|t| t.strip_suffix('\n').map(PathBuf::from))
+        {
+            break dir;
+        }
+        assert!(
+            std::time::Instant::now() < deadline && test.try_wait().unwrap().is_none(),
+            "the stand-in never installed its machine"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    // The node, the shell of the other unit and that shell's child.
+    let running = running_in(&dir);
+    assert!(running.len() >= 3, "{running:?}");
+    let killed = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{}", test.id())])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    test.wait().unwrap();
+    loop {
+        let left = running_in(&dir);
+        if left.is_empty() && !dir.exists() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{left:?} or {} outlived their killed test",
+            dir.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    std::fs::remove_dir_all(said.parent().unwrap()).unwrap();
+}
+
+/// The stand-in for a killed test: run only by the test above. It installs
+/// a node, starts a unit whose process starts a child of its own, says
+/// where its machine is and waits to be killed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by a_test_killed_outright_leaves_nothing_of_its_machine_running"]
+async fn a_machine_whose_test_is_killed() {
+    let Some(said) = std::env::var_os(ABANDON) else {
+        return;
+    };
+    let tmux = Server::start_in("ahjo-abandoned").unwrap();
+    let machine = Machine::new(&tmux);
+    machine.succeeded(&machine.install(&machine.build("first")));
+    std::fs::write(
+        machine.dir.join("units/ahjo-abandoned.service"),
+        "[Service]\nExecStart=/bin/sh -c 'sleep 600 & wait'\n",
+    )
+    .unwrap();
+    let started = machine
+        .command(&machine.dir.join("fakebin/systemctl"))
+        .args(["--user", "start", "ahjo-abandoned.service"])
+        .status()
+        .unwrap();
+    assert!(started.success());
+    eventually("the unit's child runs", || {
+        (running_in(&machine.dir).len() >= 3).then_some(())
+    })
+    .await;
+    let said = PathBuf::from(said);
+    std::fs::write(
+        said.with_extension("part"),
+        format!("{}\n", machine.dir.display()),
+    )
+    .unwrap();
+    std::fs::rename(said.with_extension("part"), &said).unwrap();
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_upgrade_keeps_every_session_and_the_new_node_serves_it() {
     let Some(tmux) = Server::start_in("ahjo-upgrade") else {
@@ -275,7 +403,7 @@ async fn an_upgrade_keeps_every_session_and_the_new_node_serves_it() {
 
     let new_node = machine.node_pid().unwrap();
     assert_ne!(old_node, new_node, "the node did not restart");
-    assert!(std::fs::read(machine.installed()).unwrap() == std::fs::read(&second).unwrap());
+    assert!(same_bytes(&machine.installed(), &second));
     let old_build = machine.installed().with_file_name("ahjo.previous");
     assert!(!old_build.exists(), "the replaced build was left behind");
     // The same session, its same process and its screen, through the new node.
@@ -357,7 +485,7 @@ async fn a_build_that_fails_its_health_check_is_rolled_back() {
     );
 
     // The previous build is back, serving, with the session.
-    assert!(std::fs::read(machine.installed()).unwrap() == std::fs::read(&slow).unwrap());
+    assert!(same_bytes(&machine.installed(), &slow));
     let health = health(&machine.listen()).await;
     assert_eq!(health["status"], "ok");
     shows(&machine, "alpha", "kept-42").await;
@@ -408,7 +536,7 @@ async fn a_node_systemd_restarts_after_a_crash_is_waited_for() {
     ));
     assert_eq!(upgraded["changed"], true, "{upgraded}");
     assert!(crashed.exists(), "the new build never crashed");
-    assert!(std::fs::read(machine.installed()).unwrap() == std::fs::read(&once).unwrap());
+    assert!(same_bytes(&machine.installed(), &once));
     assert_eq!(health(&machine.listen()).await["status"], "ok");
 }
 
@@ -840,7 +968,7 @@ async fn an_upgrade_puts_the_windows_apps_beside_the_node_which_hands_them_out()
         pid,
         "a refused upgrade restarted the node"
     );
-    assert!(std::fs::read(machine.installed()).unwrap() == std::fs::read(&first).unwrap());
+    assert!(same_bytes(&machine.installed(), &first));
 
     let version = ahjo_node_kit::VERSION;
     let windows = windows_build(&machine.dir.join("win"), version);
@@ -1037,6 +1165,76 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// The SHA-256 of the file at `path`, read a piece at a time: a build is
+/// some 200 MB, and a test holds no copy of one.
+fn digest(path: &Path) -> String {
+    use sha2::Digest;
+    let mut file =
+        std::fs::File::open(path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+    let mut hasher = sha2::Sha256::new();
+    std::io::copy(&mut file, &mut hasher).unwrap();
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Whether the files at `a` and `b` hold the same bytes, read a piece at a
+/// time; false when either cannot be read.
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+    let (Ok(mut a), Ok(mut b)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
+    let lengths = (a.metadata().map(|m| m.len()), b.metadata().map(|m| m.len()));
+    if !matches!(lengths, (Ok(x), Ok(y)) if x == y) {
+        return false;
+    }
+    let (mut left, mut right) = (vec![0; 1 << 20], vec![0; 1 << 20]);
+    loop {
+        let Ok(read) = a.read(&mut left) else {
+            return false;
+        };
+        if read == 0 {
+            return b.read(&mut right).is_ok_and(|n| n == 0);
+        }
+        if b.read_exact(&mut right[..read]).is_err() || left[..read] != right[..read] {
+            return false;
+        }
+    }
+}
+
+/// Where the build at `path` holds the compiled-in key line, read a piece
+/// at a time: each piece goes on from the last one's end less a key's
+/// length but one, so a key across two pieces is found.
+fn key_slots(path: &Path) -> Vec<u64> {
+    use std::io::Read;
+    let slot = compiled_key().as_bytes();
+    let mut file = std::fs::File::open(path).unwrap();
+    let (mut piece, mut kept, mut start) = (vec![0; 1 << 20], 0, 0u64);
+    let mut found = Vec::new();
+    loop {
+        let read = file.read(&mut piece[kept..]).unwrap();
+        if read == 0 {
+            break;
+        }
+        let held = kept + read;
+        for at in memchr::memmem::find_iter(&piece[..held], slot) {
+            found.push(start + at as u64);
+        }
+        kept = held.min(slot.len() - 1);
+        piece.copy_within(held - kept..held, 0);
+        start += (held - kept) as u64;
+    }
+    assert!(
+        !found.is_empty(),
+        "the compiled-in key is not in {}",
+        path.display()
+    );
+    found
+}
+
 impl Machine {
     /// A build of ahjo at `builds/<name>/ahjo` that carries `key`.
     fn carrying(&self, name: &str, key: &minisign::PublicKey) -> PathBuf {
@@ -1050,33 +1248,34 @@ impl Machine {
         self.carrying_line("keyless", &line)
     }
 
-    /// This build with `key` written over its compiled-in key line.
+    /// This build with `key` written over its compiled-in key line. The
+    /// build is copied and the key written in by children, so no fork of
+    /// this process holds the executable open for writing, and this
+    /// process never holds the build whole: a copy held in memory by each
+    /// test at once is what stalled them on a busy machine (ahjo-zr35).
     fn carrying_line(&self, name: &str, key: &str) -> PathBuf {
         let slot = compiled_key();
         assert_eq!(slot.len(), key.len(), "release-key.pub holds a key line");
-        let mut bytes = std::fs::read(AHJO).unwrap();
-        let found: Vec<usize> = memchr::memmem::find_iter(&bytes, slot.as_bytes()).collect();
-        assert!(!found.is_empty(), "the compiled-in key is not in {AHJO}");
-        for at in found {
-            bytes[at..at + slot.len()].copy_from_slice(key.as_bytes());
-        }
         let dir = self.dir.join("builds").join(name);
         std::fs::create_dir(&dir).unwrap();
-        // Written as plain bytes, then copied into place by a child, so no
-        // fork of this process holds the executable open for writing.
-        let bytes_file = dir.join("ahjo.bytes");
-        std::fs::write(&bytes_file, &bytes).unwrap();
         let path = dir.join("ahjo");
-        assert!(
-            Command::new("cp")
-                .arg(&bytes_file)
-                .arg(&path)
-                .status()
-                .unwrap()
-                .success()
-        );
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let copied = Command::new("cp").arg(AHJO).arg(&path).status().unwrap();
+        assert!(copied.success(), "copying {}", path.display());
+        for at in key_slots(&path) {
+            let mut dd = Command::new("dd")
+                .arg(format!("of={}", path.display()))
+                .args(["bs=1", &format!("seek={at}"), "conv=notrunc", "status=none"])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            use std::io::Write;
+            dd.stdin.take().unwrap().write_all(key.as_bytes()).unwrap();
+            assert!(
+                dd.wait().unwrap().success(),
+                "writing the key into {}",
+                path.display()
+            );
+        }
         path
     }
 
@@ -1105,8 +1304,10 @@ impl Machine {
         std::fs::create_dir_all(&dir).unwrap();
         let top = format!("ahjo-{version}-{}-linux", std::env::consts::ARCH);
         let archive = format!("{top}.tar.gz");
+        // Written to its file as it is made, and hashed from there: a
+        // test holds no copy of a build.
         let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
-            Vec::new(),
+            std::fs::File::create(dir.join(&archive)).unwrap(),
             // Stored, not squeezed: a debug build is large and the test
             // is about the checks, not the size.
             flate2::Compression::none(),
@@ -1123,12 +1324,11 @@ impl Machine {
             tar.append_path_with_name(program, format!("{top}/{name}"))
                 .unwrap();
         }
-        let bytes = tar.into_inner().unwrap().finish().unwrap();
-        std::fs::write(dir.join(&archive), &bytes).unwrap();
+        tar.into_inner().unwrap().finish().unwrap();
         std::fs::write(dir.join("install.sh"), "#!/bin/sh\n").unwrap();
         let sums = format!(
             "{}  {archive}\n{}  install.sh\n",
-            sha256_hex(&bytes),
+            digest(&dir.join(&archive)),
             sha256_hex(b"#!/bin/sh\n")
         );
         std::fs::write(dir.join("SHA256SUMS"), &sums).unwrap();
@@ -1183,14 +1383,27 @@ impl Machine {
 
     /// What is installed, and the node running it: a refused release
     /// leaves all of it as it was.
-    fn state(&self) -> (Vec<u8>, Option<u32>, Vec<String>, Vec<String>) {
+    ///
+    /// The installed build is told by its file, not read whole: an upgrade
+    /// puts a build in place by renaming a new file over it (`place`), so
+    /// one that was replaced is another file, and one written in place has
+    /// another length or time.
+    fn state(&self) -> (Vec<u64>, Option<u32>, Vec<String>, Vec<String>) {
+        use std::os::unix::fs::MetadataExt;
         let mut files: Vec<String> = std::fs::read_dir(self.installed().parent().unwrap())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         files.sort();
+        let build = std::fs::metadata(self.installed()).unwrap();
         (
-            std::fs::read(self.installed()).unwrap(),
+            vec![
+                build.dev(),
+                build.ino(),
+                build.len(),
+                build.mtime() as u64,
+                build.mtime_nsec() as u64,
+            ],
             self.node_pid(),
             self.calls(),
             files,
@@ -1222,7 +1435,7 @@ async fn a_signed_release_replaces_ahjo_and_ahjo_swarm_and_latest_never_goes_bac
     let summary = upgraded["summary"].as_str().unwrap();
     assert!(summary.contains("matched its signature"), "{summary}");
 
-    assert!(std::fs::read(machine.installed()).unwrap() == std::fs::read(&shipped).unwrap());
+    assert!(same_bytes(&machine.installed(), &shipped));
     let app = machine.installed().with_file_name("ahjo-swarm");
     assert_eq!(std::fs::read(&app).unwrap(), b"the app");
     assert_ne!(
@@ -1309,7 +1522,7 @@ async fn a_release_that_fails_a_check_changes_nothing() {
     // Named, an older release is put in.
     let went_back = machine.succeeded(&machine.upgrade_to(OLDER));
     assert_eq!(went_back["release"], OLDER);
-    assert!(std::fs::read(machine.installed()).unwrap() == std::fs::read(&shipped).unwrap());
+    assert!(same_bytes(&machine.installed(), &shipped));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1345,7 +1558,7 @@ async fn a_release_whose_build_does_not_start_is_rolled_back() {
     let said = machine.refused(&out, "upgrade_failed");
     assert!(said.contains("no healthy node"), "{said}");
 
-    assert!(std::fs::read(machine.installed()).unwrap() == std::fs::read(&client).unwrap());
+    assert!(same_bytes(&machine.installed(), &client));
     assert!(
         !machine.installed().with_file_name("ahjo-swarm").exists(),
         "the release's app stayed after its build was taken out"
@@ -1371,7 +1584,7 @@ async fn a_new_key_is_trusted_through_a_release_signed_with_the_old_one() {
     machine.publish(&rotating, &old_key, &with_new_key, b"app");
     machine.make_latest(&rotating);
     machine.succeeded(&machine.upgrade_to("latest"));
-    assert!(std::fs::read(machine.installed()).unwrap() == std::fs::read(&with_new_key).unwrap());
+    assert!(same_bytes(&machine.installed(), &with_new_key));
 
     let signed_new = later(2);
     machine.publish(&signed_new, &new_key, &with_new_key, b"app");
@@ -1466,7 +1679,7 @@ async fn swarm_and_two_desks_install_list_and_one_desk_goes_alone() {
 
     // Each has its own file, data folder, unit and address.
     let program = machine.dir.join("root/bin/desk");
-    assert!(std::fs::read(&program).unwrap() == std::fs::read(desk_program()).unwrap());
+    assert!(same_bytes(&program, &desk_program()));
     for (name, at) in [("main", &main_at), ("grove", &grove_at)] {
         let text = std::fs::read_to_string(machine.desk_file(name)).unwrap();
         assert!(text.contains(&format!("listen = \"{at}\"")), "{text}");
@@ -1810,9 +2023,8 @@ impl Machine {
 
     /// The bytes of each program in the install root, and the process of
     /// the node, the Desk and the Brain.
-    fn programs(&self) -> [Vec<u8>; 3] {
-        ["ahjo", "desk", "brain"]
-            .map(|name| std::fs::read(self.dir.join("root/bin").join(name)).unwrap())
+    fn programs(&self) -> [String; 3] {
+        ["ahjo", "desk", "brain"].map(|name| digest(&self.dir.join("root/bin").join(name)))
     }
 
     fn pids(&self) -> [Option<u32>; 3] {
@@ -1836,8 +2048,8 @@ impl Machine {
     }
 }
 
-fn read_all(builds: &Builds) -> [Vec<u8>; 3] {
-    [&builds.ahjo, &builds.desk, &builds.brain].map(|path| std::fs::read(path).unwrap())
+fn read_all(builds: &Builds) -> [String; 3] {
+    [&builds.ahjo, &builds.desk, &builds.brain].map(|path| digest(path))
 }
 
 /// One upgrade replaces Swarm, Desk and Brain and restarts each; the
@@ -2132,7 +2344,7 @@ async fn a_machine_two_releases_behind_catches_up_in_one_run() {
     machine.make_latest(&newest);
     let upgraded = machine.succeeded(&machine.upgrade_to("latest"));
     assert_eq!(upgraded["release"], newest.as_str());
-    assert!(std::fs::read(machine.installed()).unwrap() == std::fs::read(&shipped).unwrap());
+    assert!(same_bytes(&machine.installed(), &shipped));
     assert_ne!(machine.pid_of("ahjo-desk-main.service"), desk_pid);
     assert_eq!(health(&at).await["product"], "desk");
 }
@@ -2252,7 +2464,7 @@ impl Machine {
     }
 
     fn runs(&self, build: &Path) -> bool {
-        std::fs::read(self.installed()).ok() == std::fs::read(build).ok()
+        same_bytes(&self.installed(), build)
     }
 
     /// The machines that install from this one, as its `ahjo installed`
@@ -2485,8 +2697,8 @@ async fn a_follower_that_was_off_catches_up_when_it_starts() {
         (follower.runs(&two) && follower.follows()["last"]["outcome"] == "updated").then_some(())
     })
     .await;
-    // By hand, nothing is left to do, once the watch, carrying on as the
-    // new build, has looked again: till then one by hand is refused as busy.
+    // By hand, nothing is left to do, once the watch has let go of the
+    // update: till then one by hand is refused as busy.
     let current = within(60, "the watch to let go", || {
         let out = follower.ahjo(&follower.installed(), "upgrade", &[]);
         let busy = String::from_utf8_lossy(&out.stderr).contains("upgrade_busy");

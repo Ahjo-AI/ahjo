@@ -21,7 +21,7 @@ use ahjo_testkit::tmux::{Server, write_script};
 use sha2::{Digest, Sha256};
 
 mod fake_systemd;
-use fake_systemd::{FAKE_SYSTEMCTL, own_address};
+use fake_systemd::{FAKE_SYSTEMCTL, Warden, own_address};
 
 const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/install.sh");
 const AHJO: &str = env!("CARGO_BIN_EXE_ahjo");
@@ -202,6 +202,8 @@ impl Ran {
 /// `fakes`), HOME, the fake systemd, and `releases`.
 struct Trial {
     dir: PathBuf,
+    /// Ends what the trial's install started, and removes `dir`.
+    _warden: Warden,
 }
 
 impl Trial {
@@ -214,7 +216,10 @@ impl Trial {
             std::os::unix::fs::symlink(real(tool), dir.join("tools").join(tool)).unwrap();
         }
         let github = format!("https://github.com/{}/releases", repo());
-        let trial = Trial { dir };
+        let trial = Trial {
+            _warden: Warden::new(&dir),
+            dir,
+        };
         trial.fake("curl", &fake_curl(&github));
         trial.fake("uname", FAKE_UNAME);
         trial.fake("systemctl", FAKE_SYSTEMCTL);
@@ -351,16 +356,6 @@ impl Trial {
         self.release("0.1.0", None, false);
         self.release("0.2.0", None, true);
         self
-    }
-}
-
-impl Drop for Trial {
-    fn drop(&mut self) {
-        let pid = std::fs::read_to_string(self.dir.join("systemd/ahjo.service.pid"));
-        if let Ok(pid) = pid {
-            let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
-        }
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

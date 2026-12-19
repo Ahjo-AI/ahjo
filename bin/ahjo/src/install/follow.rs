@@ -596,6 +596,18 @@ pub fn lock() -> Result<Lock, Error> {
 /// `ahjo upgrade` on a machine that follows a node, with no build named:
 /// the node's build, now. Its outcome is kept in the record.
 pub async fn update(flags: &Flags, scope: Scope, record: &Record) -> Result<Value, Error> {
+    update_keeping(flags, scope, record, true).await
+}
+
+/// [`update`], keeping a finding that the machine runs the node's build
+/// only when `keep_current`: a watch that has just carried on as the build
+/// it put in finds that, and keeps the update it made as the last one.
+async fn update_keeping(
+    flags: &Flags,
+    scope: Scope,
+    record: &Record,
+    keep_current: bool,
+) -> Result<Value, Error> {
     let done = match lock() {
         Ok(_held) => {
             let done = upgrade::upgrade(flags, scope, Some(record)).await;
@@ -624,6 +636,9 @@ pub async fn update(flags: &Flags, scope: Scope, record: &Record) -> Result<Valu
             error: Some(error.clone()),
         },
     };
+    if !keep_current && attempt.outcome == "current" {
+        return done;
+    }
     // The record as it is now: `--automatic` may have changed it meanwhile.
     match change(|now| now.last = Some(attempt)) {
         Ok(now) => report(flags, &now).await,
@@ -722,6 +737,9 @@ pub async fn watch(flags: &Flags) -> Result<Value, Error> {
     let stopped = || Ok(json!({ "summary": "Stopped." }));
     // The manifest last seen, and one that failed here and when.
     let mut seen: Option<String> = None;
+    // Whether this watch carried on as the build it had just put in, until
+    // it has checked once.
+    let mut carried = std::env::var_os(CARRIED).is_some();
     let mut failed: Option<(String, Instant)> = None;
     // A node restarting answers again within seconds: asked again after
     // one, then after twice as long each time it does not.
@@ -788,7 +806,8 @@ pub async fn watch(flags: &Flags) -> Result<Value, Error> {
         // or roll back. The signal is taken here, not by the default that
         // would end the process.
         let mut asked_to_stop = false;
-        let running = update(flags, Scope::All, &record);
+        let running = update_keeping(flags, Scope::All, &record, !carried);
+        carried = false;
         tokio::pin!(running);
         let done = loop {
             tokio::select! {
@@ -870,6 +889,12 @@ fn carry_on(_flags: &Flags) -> Result<Value, Error> {
     ))
 }
 
+/// Set for the build a watch carries on as. Its first check finds the
+/// build the watch has just put in; kept, that finding would take the place
+/// of the update in the record and in the report to the node within a
+/// moment, so the node would never list the machine as updated.
+const CARRIED: &str = "AHJO_WATCH_CARRIED_ON";
+
 /// Runs the installed `ahjo upgrade --watch` in this process's place, so the
 /// watch goes on as the build it just put in.
 #[cfg(unix)]
@@ -878,6 +903,7 @@ fn carry_on(flags: &Flags) -> Result<Value, Error> {
     let binary = node_unit(flags)?.binary;
     let error = Command::new(&binary)
         .args(std::env::args_os().skip(1))
+        .env(CARRIED, "1")
         .exec();
     Err(Error::new(
         "io",
