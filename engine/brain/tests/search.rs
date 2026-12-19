@@ -480,3 +480,20 @@ fn questions_find_the_page_that_answers_them() {
     // Raise these when the ranking gets better; never lower them to pass.
     assert_eq!((first, five), (24, 26), "{missed:?}");
 }
+
+/// One that went on would meet the files of an index made since.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_closed_brain_holds_its_index_open_no_more() {
+    let words: Vec<String> = (0..20_000).map(|number| format!("plank{number}")).collect();
+    let home = Home::new(&[("oak.md", &format!("# Oak\n\n{}\n", words.join(" ")))]);
+    let index = home.places().index;
+    for turn in 0..20 {
+        drop(home.open());
+        let open: Vec<_> = (std::fs::read_dir("/proc/self/fd").unwrap())
+            .filter_map(|fd| std::fs::read_link(fd.ok()?.path()).ok())
+            .filter(|file| file.starts_with(&index))
+            .collect();
+        assert!(open.is_empty(), "{open:?} after {turn}");
+    }
+}

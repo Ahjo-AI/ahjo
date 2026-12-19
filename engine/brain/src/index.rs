@@ -34,6 +34,9 @@ const FORMAT: i64 = 3;
 const BATCH: usize = 500;
 /// A section's row is its page's number, then its place in the page.
 const SECTION_BITS: u32 = 20;
+/// Up to how many words a list is read again after every write, however slow
+/// the machine is at that moment.
+const FEW_WORDS: usize = 20_000;
 /// How old the list of words may be where reading it takes long. It serves
 /// misspelt words alone.
 const OLD_WORDS: Duration = Duration::from_secs(600);
@@ -82,6 +85,8 @@ pub struct Db {
     /// Set once the file is to be made again: its pages get other numbers,
     /// so what was made of the old one must not read the new.
     is_over: RwLock<bool>,
+    /// Set before that: whoever reads the words stops.
+    is_ending: AtomicBool,
     /// Once they were read. Held while they are, so whoever needs them waits.
     words: Mutex<Option<Words>>,
     /// How many pages were written to the index, and at least one for each
@@ -127,27 +132,32 @@ struct Words {
     writes: u64,
     /// When they were read; none for those an earlier run left.
     read: Option<Instant>,
-    /// Whether that was quick enough to do whenever they are asked for.
+    /// Whether that is quick enough to do whenever they are asked for.
     is_quick: bool,
 }
 
 impl Words {
-    fn read(db: &Connection, writes: u64) -> rusqlite::Result<Words> {
+    fn read(db: &Connection, writes: u64, is_ending: &AtomicBool) -> rusqlite::Result<Words> {
         let read = Instant::now();
         let of = |tables: Tables| -> rusqlite::Result<_> {
             let mut list = WordList::default();
             let mut found = db.prepare(&format!("SELECT term, doc FROM {}", tables.words))?;
             let mut rows = found.query([])?;
             while let Some(row) = rows.next()? {
+                if is_ending.load(Ordering::Relaxed) {
+                    return Err(made_again());
+                }
                 list.add(row.get_ref(0)?.as_str()?, row.get(1)?);
             }
             Ok(Arc::new(list))
         };
+        let all = [of(CURRENT)?, of(ARCHIVE)?];
+        let many: usize = all.iter().map(|list| list.ends.len()).sum();
         Ok(Words {
-            all: [of(CURRENT)?, of(ARCHIVE)?],
+            all,
             writes,
             read: Some(read),
-            is_quick: read.elapsed() <= Duration::from_millis(50),
+            is_quick: many <= FEW_WORDS || read.elapsed() <= Duration::from_millis(50),
         })
     }
 
@@ -199,6 +209,13 @@ impl Words {
     }
 }
 
+fn made_again() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        ffi::Error::new(ffi::SQLITE_BUSY),
+        Some("the index is being made again; search again".into()),
+    )
+}
+
 impl Db {
     pub fn read<T>(
         &self,
@@ -206,10 +223,7 @@ impl Db {
     ) -> rusqlite::Result<T> {
         let is_over = self.is_over.read().unwrap_or_else(PoisonError::into_inner);
         if *is_over {
-            return Err(rusqlite::Error::SqliteFailure(
-                ffi::Error::new(ffi::SQLITE_BUSY),
-                Some("the index is being made again; search again".into()),
-            ));
+            return Err(made_again());
         }
         let free = || self.free.lock().unwrap_or_else(PoisonError::into_inner);
         let held = free().pop();
@@ -237,7 +251,7 @@ impl Db {
         let writes = self.writes.load(Ordering::SeqCst);
         let words = match &mut *words {
             Some(words) if !words.is_quick || words.writes == writes => words,
-            old => old.insert(Words::read(db, writes)?),
+            old => old.insert(Words::read(db, writes, &self.is_ending)?),
         };
         Ok(words.all[usize::from(is_archive)].clone())
     }
@@ -262,7 +276,7 @@ impl Db {
         thread::spawn(move || {
             // What is wrong with the index, the next write tells.
             let _ = all.read(|db| {
-                let words = Words::read(db, writes)?;
+                let words = Words::read(db, writes, &all.is_ending)?;
                 let left = all.leave(&words);
                 let mut held = all.words.lock().unwrap_or_else(PoisonError::into_inner);
                 // A search may have read newer ones meanwhile.
@@ -292,7 +306,10 @@ impl Db {
     }
 
     /// Waits for the searches that are reading, and lets no other begin.
+    /// A thread that went on with its connection after the brain was closed
+    /// would meet the files of the index made next.
     fn end(&self) {
+        self.is_ending.store(true, Ordering::Relaxed);
         *self.is_over.write().unwrap_or_else(PoisonError::into_inner) = true;
         (self.free.lock().unwrap_or_else(PoisonError::into_inner)).clear();
     }
@@ -547,6 +564,12 @@ impl Writer {
     }
 }
 
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 impl Open {
     fn at(folder: &Path) -> rusqlite::Result<(Open, Known)> {
         std::fs::create_dir_all(folder)
@@ -581,6 +604,7 @@ impl Open {
             file,
             free: Mutex::default(),
             is_over: RwLock::default(),
+            is_ending: AtomicBool::new(false),
             words: Mutex::new(words),
             // Others may have come since those that were left.
             writes: AtomicU64::new(1),
