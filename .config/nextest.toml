@@ -6,10 +6,19 @@
 # together they would share the processors until none ends in time.
 [test-groups]
 brain-kills = { max-threads = 1 }
+# Each sets up scratch machines by copying debug builds of about 200 MB, many
+# times over. All of them at once wrote 2 GB/s and waited on the disk: beside
+# the workspace their slowest took 42-57 s, and 17 s eight at a time
+# (ahjo-yjvp, ahjo-kulj).
+install-machines = { max-threads = 8 }
 
 [[profile.default.overrides]]
 filter = "package(ahjo-brain-engine) and test(/killed_at_any_step|killed_too|killed_again|edit_after_a_kill|edit_at_any_step|second_recovery/)"
 test-group = "brain-kills"
+
+[[profile.default.overrides]]
+filter = "package(ahjo) and binary(install)"
+test-group = "install-machines"
 
 [profile.default]
 # A flake is fixed where it lives, never retried into a pass.
