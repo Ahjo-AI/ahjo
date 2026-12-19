@@ -1,0 +1,212 @@
+# A public release of Ahjo Swarm for x86_64 Linux (ahjo-ssz1.2.1). A tag
+# vX.Y.Z equal to the workspace version starts it; the repository's tag
+# ruleset lets only admins push such a tag, and deploy's single-number tags
+# (v13, v14, ...) match neither that ruleset nor this trigger
+# (docs/releases.md). The jobs:
+#
+#   version  the tag is v<workspace version>, on main
+#   checks   the whole of CI, on the tagged commit
+#   build    on ubuntu-22.04 (glibc 2.35, so Ubuntu 22.04+ and Debian 12 run
+#            it), through scripts/release-build and its machine-name guard;
+#            the archive, install.sh and SHA256SUMS. No secret and no write
+#            access here: the build runs every dependency's build script.
+#   release  in the 'release' environment, which alone holds the Minisign
+#            key and admits only vX.Y.Z tags: signs SHA256SUMS, checks the
+#            signature against the key compiled into ahjo, attests the
+#            files, makes a draft release with every asset, then publishes
+#            it (immutable once published). The repository variable
+#            AHJO_RELEASE_DRAFT=true leaves it a draft for a person to
+#            publish.
+#
+# The asset names are what install.sh and ahjo upgrade --release read:
+# ahjo-X.Y.Z-x86_64-linux.tar.gz (one folder of that stem holding ahjo and
+# ahjo-swarm), install.sh, SHA256SUMS (sha256sum's format) and
+# SHA256SUMS.minisig.
+name: Release
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions: {}
+
+# One run per tag; a second push of the same tag waits rather than racing.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # The tag names the version the binaries say, and a release is cut from
+  # main. First, so a wrong tag fails before the long jobs start.
+  version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG is not the workspace version v$version (Cargo.toml)"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::tag $TAG is not on main"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: version
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: [version, checks]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1
+      # No build cache: a cache another ref saved must not reach a release.
+      - run: >
+          sudo apt-get update && sudo apt-get install -y pkg-config
+          libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev
+          libwayland-dev libfontconfig1-dev libfreetype-dev
+      - run: scripts/release-build
+      # Nothing may need a glibc newer than this runner's 2.35.
+      - run: |
+          for binary in ahjo ahjo-swarm; do
+            newest=$(objdump -T "target/release/$binary" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+            echo "$binary needs $newest"
+            if [ "$(printf '%s\n' GLIBC_2.35 "$newest" | sort -V | tail -1)" != GLIBC_2.35 ]; then
+              echo "::error::$binary needs $newest, newer than GLIBC_2.35"
+              exit 1
+            fi
+          done
+      - env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          stem="ahjo-$VERSION-x86_64-linux"
+          mkdir -p "dist/$stem"
+          cp target/release/ahjo target/release/ahjo-swarm "dist/$stem/"
+          cp bin/ahjo/install.sh dist/
+          cd dist
+          tar --owner=0 --group=0 --numeric-owner -czf "$stem.tar.gz" "$stem"
+          rm -r "$stem"
+          sha256sum "$stem.tar.gz" install.sh > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: [version, build]
+    runs-on: ubuntu-22.04
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: bin/ahjo/src/install/release-key.pub
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      # minisign 0.12's own release, pinned by digest.
+      - run: |
+          curl -fsSLo "$RUNNER_TEMP/minisign.tar.gz" https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
+          echo "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP" minisign-linux/x86_64/minisign
+          echo "$RUNNER_TEMP/minisign-linux/x86_64" >> "$GITHUB_PATH"
+      # The key lives only in this step's file and is gone when it ends.
+      # Prehashed (minisign's default, not -l), and named .minisig as ahjo
+      # upgrade reads it.
+      - env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          key="$RUNNER_TEMP/minisign.key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key")
+          minisign -S -s "$key" -m dist/SHA256SUMS -x dist/SHA256SUMS.minisig \
+            -t "ahjo $VERSION SHA256SUMS"
+      # An upgrade checks this signature with the key of the build it runs:
+      # this release's key, or, when this release brings a new key, the
+      # latest published release's (docs/releases.md, Rotate the key). A
+      # signature neither verifies would make upgrades refuse this release.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          verify() { minisign -Vq -p "$1" -m dist/SHA256SUMS -x dist/SHA256SUMS.minisig; }
+          if verify bin/ahjo/src/install/release-key.pub; then
+            echo "signed with the key this release carries"
+            exit 0
+          fi
+          latest=$(gh release view --json tagName --jq .tagName) || {
+            echo "::error::the signing key is not the one in bin/ahjo/src/install/release-key.pub, and there is no published release to sign for"
+            exit 1
+          }
+          gh api "repos/$GH_REPO/contents/bin/ahjo/src/install/release-key.pub?ref=$latest" \
+            --jq .content | base64 -d > "$RUNNER_TEMP/latest.pub"
+          if verify "$RUNNER_TEMP/latest.pub"; then
+            echo "signed with the key of $latest, which this release replaces"
+            exit 0
+          fi
+          echo "::error::the signing key is neither this release's nor $latest's"
+          exit 1
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/ahjo-${{ env.VERSION }}-x86_64-linux.tar.gz
+            dist/install.sh
+            dist/SHA256SUMS
+      # The tag must still name the commit this run built, before the draft
+      # and again before publishing: a published release cannot change.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA" ||
+            { echo "::error::$TAG was moved after this run started"; exit 1; }
+          gh release create "$TAG" --draft --verify-tag --notes-from-tag \
+            --title "Ahjo $VERSION" \
+            "dist/ahjo-$VERSION-x86_64-linux.tar.gz" dist/install.sh \
+            dist/SHA256SUMS dist/SHA256SUMS.minisig
+      # Latest only when newer than the latest published: an older version
+      # released later must not turn upgrades back.
+      - if: vars.AHJO_RELEASE_DRAFT != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA" ||
+            { echo "::error::$TAG was moved after this run started"; exit 1; }
+          latest=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          newest=$(printf '%s\n' "${latest#v}" "$VERSION" | sort -V | tail -1)
+          if [ -z "$latest" ] || [ "$newest" = "$VERSION" ]; then
+            gh release edit "$TAG" --draft=false --latest
+          else
+            echo "$latest is newer than $VERSION, so it stays the latest"
+            gh release edit "$TAG" --draft=false --latest=false
+          fi

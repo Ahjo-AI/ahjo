@@ -1,7 +1,11 @@
 name: CI
+# Branches only: a release tag runs this through release.yml, and deploy's
+# vN tags name commits main already checked.
 on:
   push:
+    branches: ["**"]
   pull_request:
+  workflow_call:
 
 jobs:
   rust:
