@@ -15,6 +15,8 @@ jobs:
       - uses: taiki-e/install-action@nextest
       - run: sudo apt-get update && sudo apt-get install -y tmux
       - run: cargo fmt --check
+      # The one install command (ahjo-ssz1.2.3); shellcheck is on the runner image.
+      - run: shellcheck -s sh bin/ahjo/install.sh
       # The app crates (the kit's ahjo-app-kit and ahjo-app-shell, the apps
       # ahjo-app-swarm, ahjo-app-brain and ahjo-app-desk, and every area's
       # ahjo-<area>-app) have their own job, with the GUI toolkit's
