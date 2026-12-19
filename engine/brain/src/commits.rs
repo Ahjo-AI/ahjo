@@ -28,7 +28,7 @@
 //!
 //! Git's hooks for commits do not run, as the brain checks its pages itself.
 
-mod git;
+pub mod git;
 mod placing;
 #[cfg(test)]
 mod tests;
@@ -45,7 +45,7 @@ use std::time::{Duration, Instant};
 use ahjo_core::Error;
 use serde::{Deserialize, Serialize};
 
-use crate::pages;
+use crate::{pages, remote};
 use git::{Blob, Entries, Repo, failed, fed, line, out, parts, sync_folder};
 use placing::Operation;
 pub use placing::{Cleared, Kept, Settle, Stopped, Write, hash};
@@ -72,6 +72,8 @@ pub struct Turn {
     scratch: PathBuf,
     /// When to give up waiting for other programs.
     deadline: Instant,
+    /// Whether its commit waits for another to be pushed with.
+    pub is_local: bool,
     /// What settling an earlier commit did.
     pub settled: Option<String>,
 }
@@ -83,6 +85,12 @@ struct Journal {
     state: State,
     /// HEAD when commits made past the brain were last told of.
     seen: Option<String>,
+    /// The last commit that is to be pushed.
+    #[serde(default)]
+    due: Option<String>,
+    /// Since then one was made that is not to be pushed for its own sake.
+    #[serde(default)]
+    is_local_since: bool,
     /// What is being written to the brain's files.
     #[serde(default)]
     operation: Option<Operation>,
@@ -103,6 +111,9 @@ struct Built {
     commit: String,
     parent: Option<String>,
     files: Vec<Change>,
+    /// Not to be pushed for its own sake.
+    #[serde(default)]
+    is_local: bool,
 }
 
 /// A file of the commit, by its path in the repository: what Git's index
@@ -279,6 +290,75 @@ fn changed(repo: &Repo, pages: &Path, asked: Option<&[String]>) -> Result<Change
     })
 }
 
+/// The last commit of the brain in `repo` that is to be pushed.
+pub fn due(repo: &Repo) -> Result<Option<Due>, Error> {
+    let file = journal(&folder(repo));
+    let journal: Journal = match fs::read(&file) {
+        Ok(text) => serde_json::from_slice(&text)
+            .map_err(|error| failed(format!("{}: {error}", file.display())))?,
+        Err(error) if is_gone(&error) => return Ok(None),
+        Err(error) => return Err(failed(format!("{}: {error}", file.display()))),
+    };
+    // One whose HEAD has moved may not be noted yet.
+    let is_local_now = matches!(&journal.state, State::Built(built) if built.is_local);
+    Ok(journal.due.map(|commit| Due {
+        commit,
+        is_local_since: journal.is_local_since || is_local_now,
+    }))
+}
+
+/// The last commit that is to be pushed.
+pub struct Due {
+    pub commit: String,
+    /// Since then one was made that is not to be pushed for its own sake.
+    pub is_local_since: bool,
+}
+
+/// The committer's folder for the brain at `pages`, once it has one.
+pub fn home(pages: &Path) -> Option<PathBuf> {
+    let dir = folder(&Repo::of(pages).ok()??);
+    dir.exists().then_some(dir)
+}
+
+/// The branch of a remote that HEAD's own is pushed to.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Branch {
+    pub remote: String,
+    /// Its whole name there.
+    pub theirs: String,
+    /// The name of where it was last seen, here.
+    pub tracking: Option<String>,
+}
+
+impl Branch {
+    /// None when HEAD is on no branch, or on one that goes nowhere.
+    pub fn of(repo: &Repo) -> Result<Option<Branch>, Error> {
+        let Ok(own) = line(repo.git().args(["symbolic-ref", "--quiet", "HEAD"])) else {
+            return Ok(None);
+        };
+        let format = "%(push:remotename)%00%(push:remoteref)%00%(push)%00\
+                      %(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)";
+        let said = line((repo.git()).args(["for-each-ref", &format!("--format={format}"), &own]))?;
+        let mut parts = said.split('\0').map(str::to_owned);
+        let mut next = || parts.next().filter(|part| !part.is_empty());
+        let (remote, named, tracking) = (next(), next(), next());
+        let (from, upstream, followed) = (next(), next(), next());
+        // Git names the branch there only where a push refspec does.
+        let (theirs, tracking) = match (named, upstream) {
+            (Some(named), _) => (named, tracking),
+            (None, Some(upstream)) if remote == from => (upstream, followed),
+            // Pushed to another remote than it follows: by its own name.
+            (None, Some(_)) => (own, tracking),
+            (None, None) => return Ok(None),
+        };
+        Ok(remote.map(|remote| Branch {
+            remote,
+            theirs,
+            tracking,
+        }))
+    }
+}
+
 fn folder(repo: &Repo) -> PathBuf {
     repo.index.with_file_name(FOLDER)
 }
@@ -337,6 +417,7 @@ impl Turn {
             turn,
             journal,
             deadline,
+            is_local: false,
             settled: None,
         };
         turn.clear_scratch();
@@ -607,6 +688,7 @@ impl Turn {
                 commit: String::from_utf8_lossy(&made).trim().to_owned(),
                 parent,
                 files,
+                is_local: self.is_local,
             };
             at("built");
             self.place()?;
@@ -635,6 +717,7 @@ impl Turn {
         let moved = out(self
             .repo
             .git()
+            .env("LC_ALL", "C")
             .args(["update-ref", "-m", &format!("commit: {subject}"), "HEAD"])
             .args([&built.commit, parent])
             .stdin(turn));
@@ -644,6 +727,14 @@ impl Turn {
             // others may have built on it since.
             Err(error) => match self.repo.commit("HEAD")? {
                 Some(head) if self.repo.is_in(&built.commit, &head)? => Ok(None),
+                _ if error.message.contains(".lock': File exists") => Ok(Some(Error::new(
+                    "git_busy",
+                    format!(
+                        "nothing was committed: another Git command holds the branch, or an \
+                         interrupted one left its lock, which may then be deleted. {}",
+                        error.message
+                    ),
+                ))),
                 _ => Ok(Some(error)),
             },
         }
@@ -726,6 +817,7 @@ impl Turn {
             self.sync()?;
         }
         at("indexed");
+        self.is_due(built);
         self.release()
     }
 
@@ -754,6 +846,15 @@ impl Turn {
                         .is_none_or(|head| head.held.get(&file.path) == file.new.as_ref())
             })
             .collect())
+    }
+
+    /// What [`release`](Self::release) journals says then that it is to be
+    /// pushed, so no kill after that forgets it.
+    fn is_due(&mut self, built: &Built) {
+        self.journal.is_local_since = built.is_local;
+        if !built.is_local {
+            self.journal.due = Some(built.commit.clone());
+        }
     }
 
     /// Gives Git's lock back, if it is held, and journals that all is done.
@@ -851,6 +952,11 @@ impl Turn {
                 "commit {commit} was interrupted once it was made; Git's index has it now"
             )));
         }
+        if !is_made && built.is_local {
+            // HEAD went on from before it. It may be in there under another
+            // hash, as after a rebase.
+            self.journal.is_local_since = true;
+        }
         let top = quoted(&self.repo.top.display().to_string());
         let lock = self.index_lock();
         let behind = match &head {
@@ -884,6 +990,9 @@ impl Turn {
         if is_writing && !is_made {
             return self.resume();
         }
+        if is_made {
+            self.is_due(&built);
+        }
         self.release()?;
         Ok(Some(match is_made {
             true => format!(
@@ -901,6 +1010,132 @@ impl Turn {
         let index = self.repo.entries(&self.repo.index, &paths)?;
         Ok(index.unmerged.is_empty()
             && (built.files.iter()).all(|file| index.held.get(&file.path) == file.old.as_ref()))
+    }
+
+    /// Merges what the remote's branch has, whatever the user's settings
+    /// would have Git do, and says how many commits that brought. Where an
+    /// edited or staged file would be lost it is refused. A conflict stays as
+    /// Git left it, for a person to finish.
+    pub fn pull(&mut self) -> Result<usize, Error> {
+        if let Some(busy) = self.under_way()? {
+            return Err(Error::new(
+                "git_busy",
+                format!("nothing was pulled: {busy}"),
+            ));
+        }
+        let of_branch = |format: &str| -> Result<String, Error> {
+            let own = line(self.repo.git().args(["symbolic-ref", "--quiet", "HEAD"]))
+                .map_err(|_| Error::new("no_remote", "HEAD is on no branch; nothing was pulled"))?;
+            line((self.repo.git()).args(["for-each-ref", &format!("--format={format}"), &own]))
+        };
+        let (remote, theirs) = (
+            of_branch("%(upstream:remotename)")?,
+            of_branch("%(upstream)")?,
+        );
+        if remote.is_empty() || theirs.is_empty() {
+            let message = "the branch follows no branch on a remote; git push -u or git branch \
+                           --set-upstream-to names one";
+            return Err(Error::new("no_remote", message));
+        }
+        at("to fetch");
+        let said = remote::run(remote::fetch(&self.repo, &remote), || false)?;
+        if let Some(why) = said.failure() {
+            let message = format!("nothing was pulled, as {remote} could not be read: {why}");
+            return Err(Error::new("no_remote", message));
+        }
+        at("fetched");
+        let before = self.repo.commit("HEAD")?;
+        if let Some(before) = &before {
+            self.refuse_merge(before, &theirs)?;
+        }
+        // The turn goes with it, as with HEAD's other moves.
+        let turn = (self.turn.try_clone()).map_err(|error| failed(error.to_string()))?;
+        let merged = (self.repo.git())
+            .env("LC_ALL", "C")
+            .args(["-c", "merge.autoStash=false", "merge", "--no-edit", "--ff"])
+            .args(["--commit", "--no-squash", "--quiet", &theirs])
+            .stdin(turn)
+            .output()
+            .map_err(|error| failed(format!("git did not run: {error}")))?;
+        at("merged");
+        let head = self.repo.commit("HEAD")?;
+        if !merged.status.success() {
+            let said = [merged.stdout, merged.stderr].concat();
+            let said = String::from_utf8_lossy(&said).trim().to_owned();
+            return Err(match self.under_way()? {
+                Some(_) => Error::new(
+                    "merge_conflict",
+                    format!(
+                        "the pull met a conflict, which is yours to finish in {}: mend the files, \
+                         then git add them and git commit, or git merge --abort. Commits to the \
+                         brain wait until then.\n{said}",
+                        self.repo.top.display()
+                    ),
+                ),
+                None => Error::new("pull_refused", format!("nothing was merged: {said}")),
+            });
+        }
+        let brought = match (&before, &head) {
+            (Some(before), Some(head)) => {
+                let range = format!("{before}..{head}");
+                line((self.repo.git()).args(["rev-list", "--count", &range]))?
+                    .parse()
+                    .unwrap_or_default()
+            }
+            _ => 0,
+        };
+        // A pull is the user's word to share what they have.
+        self.journal.due = head;
+        self.journal.is_local_since = false;
+        self.note(State::Done)?;
+        Ok(brought)
+    }
+
+    /// Refuses a merge of `theirs` that Git would: where staged or edited
+    /// files are in its way, Git takes them out of the folder and puts them
+    /// back, and killed between the two it would leave them out.
+    fn refuse_merge(&self, head: &str, theirs: &str) -> Result<(), Error> {
+        let names = |args: &[&str]| -> Result<BTreeSet<String>, Error> {
+            let said = out((self.repo.git()).args(args))?;
+            Ok(parts(&said)?.into_iter().map(str::to_owned).collect())
+        };
+        let refused = |why: &str, files: Vec<&String>| {
+            let files: Vec<&str> = files.into_iter().map(String::as_str).collect();
+            let message = format!("nothing was merged: {why}: {}", files.join(", "));
+            Err(Error::new("pull_refused", message))
+        };
+        if self.repo.is_in(theirs, head)? {
+            return Ok(());
+        }
+        let staged = names(&[
+            "diff",
+            "--cached",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            head,
+        ])?;
+        if !staged.is_empty() && !self.repo.is_in(head, theirs)? {
+            let why = "Git merges only with nothing staged; commit or unstage";
+            return refused(why, staged.iter().collect());
+        }
+        let range = format!("{head}...{theirs}");
+        let coming = names(&["diff", "--name-only", "--no-renames", "-z", &range])?;
+        let mut changed = names(&["diff", "--name-only", "--no-renames", "-z"])?;
+        changed.extend(names(&[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ])?);
+        changed.extend(staged);
+        match changed.intersection(&coming).collect::<Vec<_>>() {
+            lost if lost.is_empty() => Ok(()),
+            lost => refused(
+                "it would overwrite what is changed here; commit first",
+                lost,
+            ),
+        }
     }
 
     /// The files in the brain that commits made past it have changed since
@@ -941,12 +1176,8 @@ impl Turn {
 
     fn note(&mut self, state: State) -> Result<(), Error> {
         self.journal.state = state;
-        let (file, next) = (journal(&self.dir), self.dir.join("journal.next"));
-        serde_json::to_vec(&self.journal)
-            .map_err(io::Error::from)
-            .and_then(|text| write(&next, &text))
-            .and_then(|()| fs::rename(&next, &file))
-            .and_then(|()| sync_folder(&self.dir))
+        let file = journal(&self.dir);
+        replace(&file, &self.journal)
             .map_err(|error| failed(format!("{}: {error}", file.display())))
     }
 
@@ -1049,7 +1280,15 @@ fn is_gone(error: &io::Error) -> bool {
     matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
-fn remove(file: &Path) -> io::Result<()> {
+/// Puts `what` in `file` whole, on the disk, in place of what it held.
+pub fn replace(file: &Path, what: &impl Serialize) -> io::Result<()> {
+    let next = file.with_extension("next");
+    write(&next, &serde_json::to_vec(what)?)?;
+    fs::rename(&next, file)?;
+    sync_folder(file.parent().unwrap_or(file))
+}
+
+pub fn remove(file: &Path) -> io::Result<()> {
     match fs::remove_file(file) {
         Err(error) if !is_gone(&error) => Err(error),
         _ => Ok(()),

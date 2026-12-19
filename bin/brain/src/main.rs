@@ -64,6 +64,10 @@ usage:
   brain settle WRITE --finish|--undo|--keep
                                           end a write that met somebody's edit: do it, have the
                                           files as last committed, or leave them as they are
+  brain status                            what needs you: commits that could not be pushed, writes that
+                                          wait to be settled, and edits that are kept
+  brain pull                              merge what the remote has and this brain lacks, then push;
+                                          use it and not git pull, which commits may fall inside of
   brain repair                            with the server stopped, settle what a commit or a write that
                                           was interrupted left; the server does so too when it starts
   brain where [--pages|--sources|--index] where its folders are; with a flag, that one bare path
@@ -75,7 +79,8 @@ PAGE is a page's slug, its path in the brain, its title or an alias. Every comma
 takes --json for the whole answer. What a brain asks of its pages is in its own brain.toml.
 
 AHJO_BRAIN names the server's instance, or its file, where this machine has several.
-BRAIN_READ_ONLY=1 refuses every command that changes the brain.";
+BRAIN_READ_ONLY=1 refuses every command that changes the brain. BRAIN_NO_SYNC=1 commits without
+pushing: the commit goes with the next one that is pushed, or with brain pull.";
 
 /// Commands that only read.
 const READS: &[&str] = &[
@@ -88,6 +93,7 @@ const READS: &[&str] = &[
     "search",
     "ask",
     "history",
+    "status",
 ];
 
 #[tokio::main]
@@ -210,7 +216,9 @@ async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
         "history" => write::history(words).await,
         "kept" => write::kept(words).await,
         "settle" => write::settle(words).await,
-        "ask" | "pull" => Err(not_yet(command)),
+        "status" => write::status(words).await,
+        "pull" => write::pull(words).await,
+        "ask" => Err(not_yet(command)),
         "reads" | "sessions" | "transcripts" => Err(Failed::said(format!(
             "{command} reads agents' session transcripts, which is not part of Ahjo Brain"
         ))),

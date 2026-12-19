@@ -129,6 +129,9 @@ pub struct PageCommit {
     /// Commit all that changed in the brain, in place of paths.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all: bool,
+    /// Do not push it for its own sake: it goes with the next commit that is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
 }
 
 /// Write a whole page and commit it, if the check finds no problem in it.
@@ -150,6 +153,9 @@ pub struct PageWrite {
     /// Write over whatever the page is now.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replace: bool,
+    /// Do not push it for its own sake: it goes with the next commit that is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
 }
 
 /// Replace parts of a page and commit it, if the check finds no problem in it.
@@ -161,6 +167,9 @@ pub struct PageEdit {
     pub edits: Vec<TextEdit>,
     /// What the change is.
     pub message: String,
+    /// Do not push it for its own sake: it goes with the next commit that is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
@@ -180,6 +189,9 @@ pub struct PageDelete {
     /// The version that was read, as showing the page gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// Do not push it for its own sake: it goes with the next commit that is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
 }
 
 /// Move or rename a page, with every link to it, in one commit.
@@ -194,6 +206,9 @@ pub struct PageMove {
     /// The version that was read, as showing the page gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// Do not push it for its own sake: it goes with the next commit that is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
 }
 
 /// Make a page to fill in. Commit it once it is written.
@@ -282,12 +297,25 @@ pub struct KeptClear {
     pub edit: Option<String>,
 }
 
+/// What needs a person: commits that are not pushed, writes that wait to be
+/// settled and edits that are kept.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct StatusShow {}
+
+/// Bring the commits that the remote has and this brain lacks, as a merge,
+/// and push the brain's own.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct PagePull {}
+
 /// Settle a write that was interrupted and then met somebody's edit.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct WriteSettle {
     /// Its id, as listing what is kept gives it.
     pub id: String,
     pub how: Settling,
+    /// Do not push it for its own sake: it goes with the next commit that is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -510,6 +538,9 @@ pub struct PagesCommitted {
     pub problems: Vec<Finding>,
     /// What to look at. It refused nothing.
     pub warnings: Vec<Finding>,
+    /// Commits that could not be pushed, from before this one too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpushed: Option<Unpushed>,
 }
 
 /// What became of a page that was to be written, moved or deleted.
@@ -532,6 +563,9 @@ pub struct PageWritten {
     pub problems: Vec<Finding>,
     /// What to look at. It refused nothing.
     pub warnings: Vec<Finding>,
+    /// Commits that could not be pushed, from before this one too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpushed: Option<Unpushed>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -587,6 +621,36 @@ pub struct KeptFiles {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct BrainStatus {
+    /// None when every commit is on the remote or on its way, or there is no
+    /// remote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpushed: Option<Unpushed>,
+    pub kept: KeptFiles,
+}
+
+/// Commits that could not be pushed. It is shown until a push succeeds.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Unpushed {
+    /// Since when, such as 2026-12-19T05:30:00Z.
+    pub since: String,
+    /// The remote has commits that this brain lacks, and pulling brings them.
+    pub behind: bool,
+    /// All of it in a line, and what to do.
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct PagesPulled {
+    /// How many commits came, the merge included.
+    pub commits: usize,
+    /// What to look at, such as what is wrong in the pages that came.
+    pub warnings: Vec<Finding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpushed: Option<Unpushed>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct KeptEdit {
     pub id: String,
     /// The page it is an edit of.
@@ -622,6 +686,9 @@ const CHECKING: Duration = Duration::from_secs(60);
 /// A commit also waits for other programs to let go of the repository, which
 /// the server gives half a minute.
 const COMMITTING: Duration = Duration::from_secs(120);
+/// A pull waits for a push under way, then fetches and pushes, and the server
+/// gives each two minutes.
+const PULLING: Duration = Duration::from_secs(500);
 
 ahjo_core::typed_commands! {
     names NAMES;
@@ -642,6 +709,8 @@ ahjo_core::typed_commands! {
     PageHistory => "page_history", PageVersions, timeout CHECKING;
     PageVersionShow => "page_version_show", PageVersionShown, timeout CHECKING;
     KeptList => "kept_list", KeptFiles, timeout CHECKING;
+    StatusShow => "status_show", BrainStatus, timeout CHECKING;
+    PagePull => "page_pull", PagesPulled, timeout PULLING;
     KeptClear => "kept_clear", KeptCleared, timeout COMMITTING;
     WriteSettle => "write_settle", PageWritten, timeout COMMITTING;
 }

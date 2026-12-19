@@ -116,6 +116,22 @@ impl Home {
         serving
     }
 
+    /// What the server says of itself.
+    fn health(&self) -> Value {
+        use std::io::{Read, Write};
+        let at = std::fs::read_to_string(self.config().join("data/listen")).unwrap();
+        let mut stream = std::net::TcpStream::connect(at.trim()).unwrap();
+        write!(
+            stream,
+            "GET /api/health HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            at.trim()
+        )
+        .unwrap();
+        let mut said = String::new();
+        stream.read_to_string(&mut said).unwrap();
+        serde_json::from_str(said.split_once("\r\n\r\n").unwrap().1).unwrap()
+    }
+
     fn git(&self, args: &[&str]) -> String {
         let done = Command::new("git")
             .arg("-C")
@@ -636,6 +652,7 @@ fn read_only_reads_and_refuses_every_write() {
         &["check"],
         &["where"],
         &["kept"],
+        &["status"],
     ] {
         assert_eq!(run(read).2, 0, "{read:?}");
     }
@@ -650,6 +667,7 @@ fn read_only_reads_and_refuses_every_write() {
         &["move", "boats", "x"],
         &["kept", "--clear"],
         &["settle", "x", "--undo"],
+        &["pull"],
         &["serve"],
     ] {
         let (_, err, code) = run(write);
@@ -661,11 +679,9 @@ fn read_only_reads_and_refuses_every_write() {
 #[test]
 fn what_is_not_there_yet_says_so_and_a_wrong_line_is_told_apart() {
     let home = Home::new();
-    for later in ["ask", "pull"] {
-        let (_, err, code) = home.run(&[later, "x"]);
-        let said = format!("brain: this brain does not have {later} yet\n");
-        assert_eq!((err, code), (said, 1));
-    }
+    let (_, err, code) = home.run(&["ask", "x"]);
+    let said = "brain: this brain does not have ask yet\n";
+    assert_eq!((err.as_str(), code), (said, 1));
     for wrong in [
         &["shwo"][..],
         &["show"],
@@ -679,6 +695,8 @@ fn what_is_not_there_yet_says_so_and_a_wrong_line_is_told_apart() {
         &["edit", "boats", "-m", "x", "--old", "a"],
         &["settle", "x", "--undo", "--finish"],
         &["kept", "--clear", "--discard", "x"],
+        &["pull", "x"],
+        &["status", "x"],
     ] {
         assert_eq!(home.run(wrong).2, 2, "{wrong:?}");
     }

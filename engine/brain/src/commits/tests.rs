@@ -1,6 +1,10 @@
 //! Commits interrupted at every step, and raced by other programs. A process
 //! of its own is killed, and what it left is read with Git alone.
 
+#[cfg(unix)]
+mod pulls;
+#[cfg(unix)]
+mod remote;
 mod writes;
 
 use std::cell::RefCell;
@@ -10,7 +14,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use super::{Turn, settle};
-use crate::{Brain, Committed, Places};
+use crate::{Brain, Committed, Message, Places};
 
 type Watch = Box<dyn FnMut(&str)>;
 
@@ -222,6 +226,10 @@ fn a_process_that_dies() {
         let _ = settle(&pages, soon());
         return;
     }
+    #[cfg(unix)]
+    if let Some(page) = does.strip_prefix("own ") {
+        return pulls::commit(&pages, page);
+    }
     let brain = Brain::open(&Places {
         sources: pages.join("none"),
         index: std::env::var_os("BRAIN_INDEX").unwrap().into(),
@@ -232,6 +240,16 @@ fn a_process_that_dies() {
     } else if does == "commit" {
         let paths: Vec<String> = OWN.iter().map(|page| format!("{page}.md")).collect();
         let _ = brain.unwrap().commit("a change", Some(&paths));
+    } else if does == "pull" {
+        let _ = brain.unwrap().pull();
+    } else if does == "push" || does == "push none" {
+        let brain = brain.unwrap();
+        let message = Message {
+            text: "a change",
+            is_local: does == "push none",
+        };
+        (brain.commit(message, Some(&["page.md".into()]))).unwrap();
+        brain.remote.push_now();
     }
 }
 

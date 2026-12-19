@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use ahjo_brain_contract::pages as wire;
 use ahjo_brain_engine::{
-    Direction, Entity, Finding, Kept, Link, New, Page, Results, Search, Shown, Step, Stopped,
-    Version, Written,
+    Brain, Direction, Entity, Finding, Kept, Link, New, Page, Results, Search, Shown, Step,
+    Stopped, Unpushed, Version, Written,
 };
 
 pub fn line(page: &Page) -> wire::PageLine {
@@ -60,7 +60,7 @@ pub fn shown(shown: Shown) -> wire::PageShown {
     }
 }
 
-pub fn written(done: Written) -> wire::PageWritten {
+pub fn written(brain: &Brain, done: Written) -> wire::PageWritten {
     wire::PageWritten {
         path: done.path,
         version: done.version,
@@ -71,6 +71,7 @@ pub fn written(done: Written) -> wire::PageWritten {
             .collect(),
         problems: findings(done.committed.checked.problems),
         warnings: findings(done.committed.checked.warnings),
+        unpushed: brain.unpushed().map(unpushed),
     }
 }
 
@@ -118,6 +119,14 @@ pub fn kept(kept: Vec<Kept>, stopped: Vec<Stopped>) -> wire::KeptFiles {
             .collect(),
         others: others.len(),
         others_bytes: others.iter().map(|kept| kept.bytes).sum(),
+    }
+}
+
+pub fn unpushed(unpushed: Unpushed) -> wire::Unpushed {
+    wire::Unpushed {
+        text: unpushed.told(),
+        since: unpushed.since(),
+        behind: unpushed.is_behind,
     }
 }
 

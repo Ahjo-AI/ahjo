@@ -26,6 +26,7 @@ mod page;
 mod pages;
 mod policy;
 mod relation;
+mod remote;
 mod search;
 mod sources;
 mod watch;
@@ -48,6 +49,8 @@ use index::Index;
 pub use page::Page;
 use pages::Edge;
 pub use relation::Relation;
+use remote::Remote;
+pub use remote::Unpushed;
 pub use search::{Found, Partial, Results, Search};
 pub use writes::{From, New, Version, Written};
 
@@ -58,6 +61,25 @@ pub struct Brain {
     index: Arc<Index>,
     /// Keeps the index as the files are, until dropped.
     follower: Follower,
+    /// Pushes what is committed, until dropped.
+    remote: Remote,
+}
+
+/// What a commit is for.
+#[derive(Clone, Copy, Debug)]
+pub struct Message<'a> {
+    pub text: &'a str,
+    /// It is not pushed for its own sake: it waits for another that is.
+    pub is_local: bool,
+}
+
+impl<'a> std::convert::From<&'a str> for Message<'a> {
+    fn from(text: &'a str) -> Message<'a> {
+        Message {
+            text,
+            is_local: false,
+        }
+    }
 }
 
 /// Where a brain's files are.
@@ -166,6 +188,7 @@ impl Brain {
             sources: places.sources.clone(),
             index,
             follower,
+            remote: Remote::start(&places.pages),
         })
     }
 
@@ -178,9 +201,14 @@ impl Brain {
     /// or in the whole brain, when the check finds no problem in it. What
     /// is committed is what was checked, also when a file changes meanwhile.
     /// Others' work in the files and in Git's index stays as it is.
-    pub fn commit(&self, message: &str, paths: Option<&[String]>) -> Result<Committed, Error> {
+    pub fn commit<'a>(
+        &self,
+        message: impl Into<Message<'a>>,
+        paths: Option<&[String]>,
+    ) -> Result<Committed, Error> {
+        let message = message.into();
         let bad = |message: &str| Err(Error::new("bad_request", message));
-        if message.trim().is_empty() {
+        if message.text.trim().is_empty() {
             return bad("a commit needs a message");
         }
         if paths.is_some_and(<[String]>::is_empty) {
@@ -188,6 +216,7 @@ impl Brain {
         }
         let root = &self.folder.root;
         let mut turn = Turn::take(root, Instant::now() + WAIT)?;
+        turn.is_local = message.is_local;
         let settled = turn.settled.take();
         let mut tries = 0;
         let (changed, checked) = loop {
@@ -213,7 +242,7 @@ impl Brain {
         }
         let made = match changed.files.is_empty() {
             true => None,
-            false => turn.commit(message, &changed.files)?,
+            false => turn.commit(message.text, &changed.files)?,
         };
         Ok(self.finish(turn, made, settled, checked, changed.repositories))
     }
@@ -230,6 +259,8 @@ impl Brain {
         // The commit stands whatever becomes of this.
         let outside = turn.outside(made.as_ref());
         drop(turn);
+        // What is due is in the journal, also what settling found.
+        self.remote.push();
 
         let mut told = |text: String, paths: Vec<String>| {
             checked.warnings.push(Finding { paths, text });
@@ -273,6 +304,27 @@ impl Brain {
             files,
             checked,
         }
+    }
+
+    /// Brings what the remote has and this clone lacks, as a merge, and then
+    /// pushes. No commit falls inside it. How many commits came, and what is
+    /// wrong in the pages they changed.
+    pub fn pull(&self) -> Result<(usize, Checked), Error> {
+        // Before the turn: commits need not wait for a push to end.
+        let quiet = self.remote.quiet();
+        let mut turn = Turn::take(&self.folder.root, Instant::now() + WAIT)?;
+        let settled = turn.settled.take();
+        let brought = turn.pull()?;
+        drop(quiet);
+        let done = self.finish(turn, None, settled, Checked::default(), Vec::new());
+        self.remote.push_now();
+        Ok((brought, done.checked))
+    }
+
+    /// The commits that could not be pushed; none when all are on the remote,
+    /// on their way, or nobody's to push.
+    pub fn unpushed(&self) -> Option<Unpushed> {
+        self.remote.unpushed()
     }
 
     /// What differs from the last commit, as paths in the brain.

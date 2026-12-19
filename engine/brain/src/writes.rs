@@ -19,7 +19,7 @@ use crate::front::{self, Value};
 use crate::links::{Move, relinked, slug_of_path};
 use crate::pages::{self, is_page};
 use crate::policy::top;
-use crate::{Brain, Committed, WAIT, expiry, no_page, sources};
+use crate::{Brain, Committed, Message, WAIT, expiry, no_page, sources};
 
 /// A text to replace is not in the page exactly once.
 const EDIT_UNCLEAR: &str = "edit_unclear";
@@ -115,14 +115,14 @@ fn moved_on(path: &str, now: &[u8], base: Option<&str>) -> Option<Error> {
 
 impl Brain {
     /// Writes the whole page at `path`.
-    pub fn write(
+    pub fn write<'a>(
         &self,
         path: &str,
         text: &str,
-        message: &str,
+        message: impl Into<Message<'a>>,
         from: From,
     ) -> Result<Written, Error> {
-        self.change(message, |now| {
+        self.change(message.into(), |now| {
             let path = self.place(now, path)?;
             let old = self.bytes(&path)?;
             let refused = match (&old, from) {
@@ -158,18 +158,18 @@ impl Brain {
 
     /// Replaces each old text, which must be in the page exactly once, with
     /// its new one, in order. That it is there is what the edit is made from.
-    pub fn edit(
+    pub fn edit<'a>(
         &self,
         name: &str,
         edits: &[(String, String)],
-        message: &str,
+        message: impl Into<Message<'a>>,
     ) -> Result<Written, Error> {
         if edits.is_empty() || edits.len() > MOST_EDITS {
             return Err(bad(format!(
                 "an edit has from 1 to {MOST_EDITS} replacements"
             )));
         }
-        self.change(message, |now| {
+        self.change(message.into(), |now| {
             let path = one(now, name)?;
             let old = self.bytes(&path)?.ok_or_else(|| no_page(name))?;
             let mut text = String::from_utf8(old.clone())
@@ -207,8 +207,13 @@ impl Brain {
     }
 
     /// Deletes the page `name`, whose version is `base`.
-    pub fn delete(&self, name: &str, message: &str, base: Option<&str>) -> Result<Written, Error> {
-        self.change(message, |now| {
+    pub fn delete<'a>(
+        &self,
+        name: &str,
+        message: impl Into<Message<'a>>,
+        base: Option<&str>,
+    ) -> Result<Written, Error> {
+        self.change(message.into(), |now| {
             let path = one(now, name)?;
             let old = self.bytes(&path)?.ok_or_else(|| no_page(name))?;
             Ok(Plan {
@@ -226,14 +231,14 @@ impl Brain {
 
     /// Moves the page `name`, whose version is `base`, to the path `to`, and
     /// has every link to it name it there.
-    pub fn move_page(
+    pub fn move_page<'a>(
         &self,
         name: &str,
         to: &str,
-        message: &str,
+        message: impl Into<Message<'a>>,
         base: Option<&str>,
     ) -> Result<Written, Error> {
-        self.change(message, |now| {
+        self.change(message.into(), |now| {
             let (from, to) = (one(now, name)?, self.place(now, to)?);
             if from == to {
                 return Err(bad(format!("{from} is there already")));
@@ -312,13 +317,14 @@ impl Brain {
 
     fn change(
         &self,
-        message: &str,
+        message: Message,
         plan: impl FnOnce(&Moment) -> Result<Plan, Error>,
     ) -> Result<Written, Error> {
-        if message.trim().is_empty() {
+        if message.text.trim().is_empty() {
             return Err(bad("a commit needs a message"));
         }
         let mut turn = Turn::take(&self.folder.root, Instant::now() + WAIT)?;
+        turn.is_local = message.is_local;
         let plan = plan(&*self.folder.now()?)?;
         turn.plan(&self.folder.root, &plan.writes, false)?;
         // The files are as committed, so one that is as asked needs nothing.
@@ -333,7 +339,7 @@ impl Brain {
     fn apply(
         &self,
         mut turn: Turn,
-        message: &str,
+        message: Message,
         plan: Plan,
         is_done: bool,
     ) -> Result<Written, Error> {
@@ -365,7 +371,7 @@ impl Brain {
             written.committed.checked = checked;
             return Ok(written);
         }
-        let made = turn.write(message, &plan.writes)?;
+        let made = turn.write(message.text, &plan.writes)?;
         written.version = version();
         written.committed = self.finish(turn, made, settled, checked, Vec::new());
         written.relinked = plan.relinked;
@@ -469,7 +475,7 @@ impl Brain {
     }
 
     /// Settles the stopped write `id`, so that its files can be written again.
-    pub fn settle(&self, id: &str, how: Settle) -> Result<Written, Error> {
+    pub fn settle(&self, id: &str, how: Settle, is_local: bool) -> Result<Written, Error> {
         let mut turn = Turn::take(&self.folder.root, Instant::now() + WAIT)?;
         let stopped = (turn.stopped().into_iter()).find(|stopped| stopped.id == id);
         let Some(writes) = turn.settling(id, how)? else {
@@ -484,7 +490,10 @@ impl Brain {
         let is_done = writes.is_empty();
         let written = self.apply(
             turn,
-            &message,
+            Message {
+                text: &message,
+                is_local,
+            },
             Plan {
                 path: (writes.iter().rfind(|write| write.new.is_some()))
                     .or(writes.first())

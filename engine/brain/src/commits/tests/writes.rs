@@ -428,7 +428,7 @@ fn edited_after_a_kill(
     }
     desk.check(&at);
 
-    let done = brain.settle(&stopped.id, how).unwrap();
+    let done = brain.settle(&stopped.id, how, false).unwrap();
     assert_eq!(done.committed.checked.problems, [], "{at}");
     desk.ledger.commits.extend(done.committed.commit);
     assert!(brain.kept().unwrap().1.is_empty(), "{at}");
@@ -545,7 +545,7 @@ fn recovery_may_be_met_by_edits_and_killed_again() {
                         desk.check(&at);
                         let brain = desk.home.brain();
                         for stopped in brain.kept().unwrap().1 {
-                            brain.settle(&stopped.id, Settle::Undo).unwrap();
+                            brain.settle(&stopped.id, Settle::Undo, false).unwrap();
                         }
                         desk.check(&at);
                         assert!(brain.kept().unwrap().1.is_empty(), "{at}");
@@ -633,7 +633,7 @@ fn a_save_into_a_placed_file_whose_page_then_goes_is_kept() {
         let stopped = brain.kept().unwrap().1;
         assert_eq!(stopped.is_empty(), is_replaced);
         for stopped in stopped {
-            brain.settle(&stopped.id, Settle::Finish).unwrap();
+            brain.settle(&stopped.id, Settle::Finish, false).unwrap();
         }
         assert_eq!(desk.is_done("over"), Some(true));
         desk.check("finished");

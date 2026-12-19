@@ -1,8 +1,9 @@
 //! The server's answers in words.
 
 use ahjo_brain_contract::pages::{
-    Direction, EntityShown, FoundPage, KeptCleared, KeptFiles, PageLine, PageShown, PageVersions,
-    PageWritten, PagesChecked, PagesCommitted, PagesFound, RelationsListed,
+    BrainStatus, Direction, EntityShown, FoundPage, KeptCleared, KeptFiles, PageLine, PageShown,
+    PageVersions, PageWritten, PagesChecked, PagesCommitted, PagesFound, PagesPulled,
+    RelationsListed,
 };
 
 /// How long a page holds, or that it no longer does.
@@ -260,7 +261,8 @@ pub fn committed(done: &PagesCommitted) -> String {
         None => "nothing to commit".to_owned(),
     };
     let warnings = (done.warnings.iter()).map(|found| format!("warning: {}", found.text));
-    (std::iter::once(count).chain(warnings))
+    let unpushed = done.unpushed.iter().map(|it| it.text.clone());
+    (std::iter::once(count).chain(warnings).chain(unpushed))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -279,7 +281,8 @@ pub fn written(done: &PageWritten, what: &str) -> String {
     (std::iter::once(said)
         .chain(version)
         .chain(relinked)
-        .chain(warnings))
+        .chain(warnings)
+        .chain(done.unpushed.iter().map(|it| it.text.clone())))
     .collect::<Vec<_>>()
     .join("\n")
 }
@@ -321,6 +324,29 @@ pub fn kept(kept: &KeptFiles) -> String {
         ),
     });
     lines.join("\n")
+}
+
+pub fn status(status: &BrainStatus) -> String {
+    let unpushed = status.unpushed.iter().map(|it| it.text.clone());
+    let needs = !status.kept.stopped.is_empty() || !status.kept.edits.is_empty();
+    let kept = needs.then(|| kept(&status.kept));
+    let lines: Vec<String> = unpushed.chain(kept).collect();
+    match lines.is_empty() {
+        true => "nothing needs you".to_owned(),
+        false => lines.join("\n"),
+    }
+}
+
+pub fn pulled(pulled: &PagesPulled) -> String {
+    let count = match pulled.commits {
+        0 => "nothing new on the remote".to_owned(),
+        count => format!("pulled {count} commit(s)"),
+    };
+    let warnings = (pulled.warnings.iter()).map(|found| format!("warning: {}", found.text));
+    let unpushed = pulled.unpushed.iter().map(|it| it.text.clone());
+    (std::iter::once(count).chain(warnings).chain(unpushed))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn cleared(cleared: &KeptCleared) -> String {

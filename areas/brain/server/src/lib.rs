@@ -13,15 +13,15 @@ mod wire;
 use std::sync::Arc;
 
 use ahjo_brain_contract::pages::{
-    BASE_REQUIRED, COMMIT_UNCLEAR, EDIT_UNCLEAR, EntitiesListed, EntitiesShown, EntityList,
-    EntityShow, GIT_BUSY, KeptClear, KeptCleared, KeptList, MapShow, MapShown, NAMES, PAGE_CHANGED,
-    PAGE_EDITED, PAGE_EXISTS, PageCheck, PageCommit, PageDelete, PageEdit, PageHistory, PageMade,
-    PageMove, PageNew, PageSearch, PageShow, PageVersionShow, PageVersionShown, PageVersions,
-    PageWrite, PagesChecked, PagesCommitted, RelationList, RelationsListed, STAGED_OTHERWISE,
-    Settling, SourceAdd, UNKNOWN_EDIT, UNKNOWN_PAGE, UNKNOWN_VERSION, UNKNOWN_WRITE,
-    UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
+    BASE_REQUIRED, BrainStatus, COMMIT_UNCLEAR, EDIT_UNCLEAR, EntitiesListed, EntitiesShown,
+    EntityList, EntityShow, GIT_BUSY, KeptClear, KeptCleared, KeptList, MapShow, MapShown, NAMES,
+    PAGE_CHANGED, PAGE_EDITED, PAGE_EXISTS, PageCheck, PageCommit, PageDelete, PageEdit,
+    PageHistory, PageMade, PageMove, PageNew, PagePull, PageSearch, PageShow, PageVersionShow,
+    PageVersionShown, PageVersions, PageWrite, PagesChecked, PagesCommitted, PagesPulled,
+    RelationList, RelationsListed, STAGED_OTHERWISE, Settling, SourceAdd, StatusShow, UNKNOWN_EDIT,
+    UNKNOWN_PAGE, UNKNOWN_VERSION, UNKNOWN_WRITE, UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
 };
-use ahjo_brain_engine::{Brain, From, Settle};
+use ahjo_brain_engine::{Brain, From, Message, Settle};
 use ahjo_core::{Error, TypedCommand};
 use ahjo_node_kit::{Area, Built, Command, Effect, Listing, Setup};
 use axum::http::StatusCode;
@@ -56,6 +56,12 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
 }
 
 impl Area for Server {
+    fn needs(&self) -> Vec<String> {
+        (self.brain.unpushed().iter())
+            .map(|unpushed| unpushed.told())
+            .collect()
+    }
+
     fn commands(&self) -> Vec<Command> {
         vec![
             self.reads(|brain, asked: PageShow| Ok(wire::shown(brain.show(&asked.page)?))),
@@ -110,12 +116,13 @@ impl Area for Server {
                     }
                     (false, true) => return Err(unnamed(brain)),
                 };
-                let done = brain.commit(&asked.message, paths)?;
+                let done = brain.commit(message(&asked.message, asked.local), paths)?;
                 Ok(PagesCommitted {
                     commit: done.commit,
                     files: done.files,
                     problems: wire::findings(done.checked.problems),
                     warnings: wire::findings(done.checked.warnings),
+                    unpushed: brain.unpushed().map(wire::unpushed),
                 })
             }),
             self.runs(Effect::Writes, |brain, asked: PageWrite| {
@@ -129,24 +136,27 @@ impl Area for Server {
                         return Err(Error::new("bad_request", message));
                     }
                 };
-                let done = brain.write(&asked.path, &asked.text, &asked.message, from)?;
-                Ok(wire::written(done))
+                let message = message(&asked.message, asked.local);
+                let done = brain.write(&asked.path, &asked.text, message, from)?;
+                Ok(wire::written(brain, done))
             }),
             self.runs(Effect::Writes, |brain, asked: PageEdit| {
                 let edits: Vec<_> = (asked.edits.into_iter())
                     .map(|edit| (edit.old_text, edit.new_text))
                     .collect();
-                let done = brain.edit(&asked.page, &edits, &asked.message)?;
-                Ok(wire::written(done))
+                let message = message(&asked.message, asked.local);
+                let done = brain.edit(&asked.page, &edits, message)?;
+                Ok(wire::written(brain, done))
             }),
             self.runs(Effect::Writes, |brain, asked: PageDelete| {
-                let done = brain.delete(&asked.page, &asked.message, asked.base.as_deref())?;
-                Ok(wire::written(done))
+                let message = message(&asked.message, asked.local);
+                let done = brain.delete(&asked.page, message, asked.base.as_deref())?;
+                Ok(wire::written(brain, done))
             }),
             self.runs(Effect::Writes, |brain, asked: PageMove| {
-                let (message, base) = (&asked.message, asked.base.as_deref());
+                let (message, base) = (message(&asked.message, asked.local), asked.base.as_deref());
                 let done = brain.move_page(&asked.page, &asked.to, message, base)?;
-                Ok(wire::written(done))
+                Ok(wire::written(brain, done))
             }),
             self.runs(Effect::Writes, |brain, asked: PageNew| {
                 let new = wire::new(asked.kind, asked.subject, asked.title, asked.about);
@@ -180,6 +190,21 @@ impl Area for Server {
                 let (kept, stopped) = brain.kept()?;
                 Ok(wire::kept(kept, stopped))
             }),
+            self.reads(|brain, _: StatusShow| {
+                let (kept, stopped) = brain.kept()?;
+                Ok(BrainStatus {
+                    unpushed: brain.unpushed().map(wire::unpushed),
+                    kept: wire::kept(kept, stopped),
+                })
+            }),
+            self.runs(Effect::Writes, |brain, _: PagePull| {
+                let (commits, checked) = brain.pull()?;
+                Ok(PagesPulled {
+                    commits,
+                    warnings: wire::findings(checked.warnings),
+                    unpushed: brain.unpushed().map(wire::unpushed),
+                })
+            }),
             self.runs(Effect::Writes, |brain, asked: KeptClear| {
                 let cleared = brain.clear(asked.edit.as_deref())?;
                 Ok(KeptCleared {
@@ -194,7 +219,10 @@ impl Area for Server {
                     Settling::Undo => Settle::Undo,
                     Settling::Keep => Settle::Keep,
                 };
-                Ok(wire::written(brain.settle(&asked.id, how)?))
+                Ok(wire::written(
+                    brain,
+                    brain.settle(&asked.id, how, asked.local)?,
+                ))
             }),
         ]
     }
@@ -240,6 +268,10 @@ fn made(brain: &Brain, path: String, was_there: bool) -> PageMade {
     }
 }
 
+fn message(text: &str, is_local: bool) -> Message<'_> {
+    Message { text, is_local }
+}
+
 /// A commit that names nothing hears what there is to name.
 fn unnamed(brain: &Brain) -> Error {
     let changed = brain.uncommitted().unwrap_or_default();
@@ -269,7 +301,8 @@ fn status(error: &Error) -> Option<StatusCode> {
     Some(match error.code.as_str() {
         UNKNOWN_PAGE | UNKNOWN_VERSION | UNKNOWN_EDIT | UNKNOWN_WRITE => StatusCode::NOT_FOUND,
         STAGED_OTHERWISE | GIT_BUSY | COMMIT_UNCLEAR | PAGE_CHANGED | PAGE_EXISTS | PAGE_EDITED
-        | EDIT_UNCLEAR | WRITE_STOPPED | "no_repository" => StatusCode::CONFLICT,
+        | EDIT_UNCLEAR | WRITE_STOPPED | "no_repository" | "no_remote" | "pull_refused"
+        | "merge_conflict" => StatusCode::CONFLICT,
         BASE_REQUIRED => StatusCode::PRECONDITION_REQUIRED,
         UNREADABLE_PAGE | "no_pages_folder" | "index_failed" | "brain_failed" | "git_failed"
         | "source_failed" | "commit_unfinished" => StatusCode::INTERNAL_SERVER_ERROR,

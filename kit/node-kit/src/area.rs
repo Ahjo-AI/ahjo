@@ -74,6 +74,12 @@ pub trait Area: Send + Sync + 'static {
         None
     }
 
+    /// What needs a person, a line each, for a product's `/api/health`.
+    /// Every command asks for that first, so it answers from memory.
+    fn needs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Stops what it runs, as the node stops.
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})

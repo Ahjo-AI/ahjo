@@ -569,3 +569,84 @@ fn a_late_save_is_shown_until_it_is_discarded() {
     assert_eq!(home.brain(&["kept"]), "no other file is kept\n");
     assert_eq!(home.run(&["settle", "nothing", "--undo"]).2, 1);
 }
+
+/// A failed push is said by every command that commits, by brain status and
+/// by the server's own health, until one succeeds.
+#[test]
+fn a_push_that_did_not_happen_is_said_until_one_does() {
+    let home = in_git(GOOD);
+    let at = |name: &str| home.dir.path().join(name).to_str().unwrap().to_owned();
+    let (remote, away, other) = (at("remote"), at("away"), at("other"));
+    home.git(&["init", "-q", "--bare", "-b", "main", &remote]);
+    home.git(&["branch", "-M", "main"]);
+    home.git(&["remote", "add", "origin", &remote]);
+    home.git(&["push", "-q", "-u", "origin", "main"]);
+    home.git(&["clone", "-q", &remote, &other]);
+    let pushed = || home.git(&["--git-dir", &remote, "rev-parse", "main"]);
+    let edit = |old: &str, new: &str, is_local: bool| {
+        let mut command = home.command(&["edit", "hull", "-m", "x", "--old", old, "--new", new]);
+        if is_local {
+            command.env("BRAIN_NO_SYNC", "1");
+        }
+        let (out, err, code) = super::ran(command);
+        assert_eq!((code, err.as_str()), (0, ""), "{out}");
+        out
+    };
+    let until = |what: &str, is_so: &dyn Fn() -> bool| {
+        let began = std::time::Instant::now();
+        while !is_so() {
+            assert!(began.elapsed() < super::PATIENCE, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let _serving = home.serve();
+    assert_eq!(home.brain(&["status"]), "nothing needs you\n");
+
+    // A commit that is not to be pushed is not, and nothing is said of it.
+    let first = pushed();
+    edit("Round", "Flat", true);
+    assert_eq!(home.brain(&["status"]), "nothing needs you\n");
+    assert_eq!(pushed(), first);
+
+    std::fs::rename(&remote, &away).unwrap();
+    edit("Flat", "Broad", false);
+    until("the failed push is said", &|| {
+        home.brain(&["status"]).contains("not pushed since 2")
+    });
+    let status = home.json(&["status"]);
+    assert_eq!(status["unpushed"]["behind"], false);
+    holds(
+        &edit("Broad", "Long", true),
+        &["hull", "not pushed since 2"],
+    );
+    let health = home.health();
+    let needs = health["needs"][0].as_str().unwrap();
+    holds(needs, &["not pushed since 2"]);
+
+    // Back, and with a commit that this machine does not have.
+    std::fs::rename(&away, &remote).unwrap();
+    let theirs = [
+        &[
+            "-C",
+            &other,
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "theirs",
+        ][..],
+        &["-C", &other, "push", "-q"],
+    ];
+    for args in theirs {
+        home.git(args);
+    }
+    edit("Long", "Wide", false);
+    until("being behind is said", &|| {
+        home.brain(&["status"]).contains("run brain pull")
+    });
+    assert_eq!(home.brain(&["pull"]), "pulled 2 commit(s)\n");
+    assert_eq!(home.brain(&["status"]), "nothing needs you\n");
+    assert_eq!(home.health()["needs"], serde_json::json!([]));
+    assert_eq!(pushed(), home.git(&["rev-parse", "HEAD"]));
+    assert_eq!(home.brain(&["pull"]), "nothing new on the remote\n");
+}

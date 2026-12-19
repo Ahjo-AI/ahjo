@@ -231,11 +231,14 @@ pub(crate) async fn meant(State(label): State<Arc<str>>, request: Request, next:
 }
 
 /// `GET /api/health`: which server answers, its release and the oldest it
-/// works with, which areas it turned off and its process id. A command asks
-/// it first on every connection (`call`).
+/// works with, which areas it turned off, what needs a person and its
+/// process id. A command asks it first on every connection (`call`).
 async fn health(
     State((shared, product, instance)): State<(Arc<Shared>, Product, String)>,
 ) -> Response {
+    let needs: Vec<String> = (shared.areas.iter())
+        .flat_map(|(_, area)| area.needs())
+        .collect();
     Json(serde_json::json!({
         "status": "ok",
         "product": product.name,
@@ -244,6 +247,7 @@ async fn health(
         "serves": product.release.serves,
         "protocol": PROTOCOL,
         "off": shared.off,
+        "needs": needs,
         "pid": std::process::id(),
     }))
     .into_response()

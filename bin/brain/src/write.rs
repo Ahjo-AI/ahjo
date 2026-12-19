@@ -7,7 +7,8 @@ use std::process::ExitCode;
 
 use ahjo_brain_contract::pages::{
     KeptClear, KeptList, NewFields, PageCommit, PageDelete, PageEdit, PageHistory, PageMove,
-    PageNew, PageVersionShow, PageWrite, PageWritten, Settling, SourceAdd, TextEdit, WriteSettle,
+    PageNew, PagePull, PageVersionShow, PageWrite, PageWritten, Settling, SourceAdd, StatusShow,
+    TextEdit, WriteSettle,
 };
 use ahjo_node_kit::product::Args;
 use serde::Serialize;
@@ -28,6 +29,11 @@ fn read(
         })
         .collect();
     Ok(Args::read(&words, &[flags, COMMON], count, missing)?)
+}
+
+/// Whether whoever runs this keeps its commits off the remote for now.
+fn is_local() -> bool {
+    std::env::var("BRAIN_NO_SYNC").is_ok_and(|set| set == "1")
 }
 
 fn message(args: &Args, usage: &str) -> Result<String, Failed> {
@@ -75,6 +81,7 @@ pub async fn commit(words: &[String]) -> Result<ExitCode, Failed> {
         message: message(&args, "brain commit -m <message> <paths>")?,
         paths: args.named().to_vec(),
         all: args.has("--all"),
+        local: is_local(),
     };
     let answer = meant(None)?.call(&request).await?;
     let problems = answer.problems.iter().map(|problem| problem.text.as_str());
@@ -110,6 +117,7 @@ pub async fn page(words: &[String]) -> Result<ExitCode, Failed> {
         base: args.value("--base").map(str::to_owned),
         new: args.has("--new"),
         replace: args.has("--replace"),
+        local: is_local(),
     };
     let answer = meant(None)?.call(&request).await?;
     written(&args, &answer, "wrote")
@@ -136,6 +144,7 @@ pub async fn edit(words: &[String]) -> Result<ExitCode, Failed> {
             })
             .collect(),
         message,
+        local: is_local(),
     };
     let answer = meant(None)?.call(&request).await?;
     written(&args, &answer, "edited")
@@ -148,6 +157,7 @@ pub async fn delete(words: &[String]) -> Result<ExitCode, Failed> {
         page: args.named().join(" "),
         message: message(&args, USAGE)?,
         base: args.value("--base").map(str::to_owned),
+        local: is_local(),
     };
     let answer = meant(None)?.call(&request).await?;
     written(&args, &answer, "deleted")
@@ -161,6 +171,7 @@ pub async fn move_page(words: &[String]) -> Result<ExitCode, Failed> {
         to: args.named()[1].clone(),
         message: message(&args, USAGE)?,
         base: args.value("--base").map(str::to_owned),
+        local: is_local(),
     };
     let answer = meant(None)?.call(&request).await?;
     written(&args, &answer, "moved to")
@@ -283,6 +294,23 @@ pub async fn kept(words: &[String]) -> Result<ExitCode, Failed> {
     })
 }
 
+pub async fn status(words: &[String]) -> Result<ExitCode, Failed> {
+    let args = read(words, &[], 0..=0, "")?;
+    let status = meant(None)?.call(&StatusShow {}).await?;
+    print(&args, &status, show::status(&status))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+pub async fn pull(words: &[String]) -> Result<ExitCode, Failed> {
+    let args = read(words, &[], 0..=0, "")?;
+    let pulled = meant(None)?.call(&PagePull {}).await?;
+    print(&args, &pulled, show::pulled(&pulled))?;
+    Ok(match pulled.unpushed {
+        None => ExitCode::SUCCESS,
+        Some(_) => ExitCode::from(NOT_SO),
+    })
+}
+
 pub async fn settle(words: &[String]) -> Result<ExitCode, Failed> {
     const USAGE: &str = "brain settle <write> --finish|--undo|--keep";
     let args = read(words, &["--finish", "--undo", "--keep"], 1..=1, USAGE)?;
@@ -293,6 +321,12 @@ pub async fn settle(words: &[String]) -> Result<ExitCode, Failed> {
         _ => return Err(Failed::usage(USAGE)),
     };
     let id = args.named()[0].clone();
-    let answer = meant(None)?.call(&WriteSettle { id, how }).await?;
+    let answer = meant(None)?
+        .call(&WriteSettle {
+            id,
+            how,
+            local: is_local(),
+        })
+        .await?;
     written(&args, &answer, "settled")
 }
