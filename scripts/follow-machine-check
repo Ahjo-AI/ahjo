@@ -1,0 +1,282 @@
+#!/usr/bin/env bash
+# A Linux machine joins an existing node with one command, and keeps to its
+# build (ahjo-ssz1.18, case 2; the feature is ahjo-ssz1.15). Two throwaway
+# Ubuntu 24.04 VMs under QEMU, on a network of their own:
+#
+#   home      a node installed as a stranger installs one: this checkout's
+#             release through install.sh (case 1, scripts/fresh-machine-check),
+#             listening on 10.77.0.1:7300 as docs/other-machines.md says
+#   follower  a user with only tmux and git, no Rust and no Beads, who runs
+#             the line docs/other-machines.md gives:
+#               curl -fsS http://home:7300/install.sh | sh
+#
+# and checks, timing each step:
+#
+#   - before the home has put in a build of its own, what that line says
+#     (it fails: a node hands out its build from its first upgrade on);
+#   - after the home's first upgrade, the line installs the home's build, byte
+#     for byte, starts the follower's own node and its watch unit, runs no
+#     Desk or Brain server and listens on nothing but its node's port, with
+#     no Rust on the machine before or after;
+#   - whether the follower's node runs on once its user logs out, as the
+#     release's install.sh makes sure of by asking for lingering;
+#   - after another build is put in on the home (ahjo upgrade, as a deploy
+#     does), the follower runs it by itself, and the home lists it;
+#   - an update is refused once Tailscale names another peer at the home's
+#     address.
+#
+# TAILSCALE IS A STAND-IN. Neither VM runs Tailscale, and nothing here may
+# join a real tailnet. The follower has a `tailscale` program, put in by root
+# as Tailscale is, that answers `tailscale whois --json <ip>` from a table
+# (/etc/tailscale-stand-in/peers) with the JSON shape Tailscale gives, as
+# bin/ahjo/tests/install.rs's fake does; `home` resolves through /etc/hosts,
+# as MagicDNS would resolve it. So this shows everything the follower does
+# once Tailscale has answered, on two real machines with real systemd, curl
+# and a real network between them. It leaves unproven: the real `tailscale
+# whois` output and its errors, MagicDNS names, that a tailnet peer cannot
+# answer for another's address, the WireGuard path itself, and a node
+# reached through `tailscale serve`.
+#
+# "Another build" is this build with a name appended after the end of
+# ahjo and ahjo-swarm, which an ELF loader does not read: its bytes differ,
+# as another commit's would, but its version is the same. A build of another
+# commit is not tried.
+#
+# Run it from the repository's root, through heavy (the build wants 8 GiB,
+# the two VMs about 5; the run logs their peak):
+#
+#   heavy run --memory 8 -- scripts/follow-machine-check --dir <scratch folder>
+#
+#   --dir DIR    a new or empty folder for the image, the VMs' disks, the log
+#                and the timings (never in the repository); required
+#   --image FILE an Ubuntu 24.04 cloud image (default: DIR/noble-server-
+#                cloudimg-amd64.img, downloaded and checked if missing)
+#   --dist DIR   a release folder already made (the archive, install.sh,
+#                SHA256SUMS), instead of building one
+#   --keep       leave the VMs running at the end (their ssh ports are logged)
+#
+# The VMs' own network is a QEMU socket link between them, through one port
+# on the host's 127.0.0.1; each also has QEMU's user network for apt, Beads'
+# install and its ssh port. Exit 0 when every check passed.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir='' image='' dist='' keep=no
+while [[ $# -gt 0 ]]; do
+	case $1 in
+	--dir) dir=$2; shift 2 ;;
+	--image) image=$2; shift 2 ;;
+	--dist) dist=$2; shift 2 ;;
+	--keep) keep=yes; shift ;;
+	-h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+	*) echo "follow-machine-check: unknown argument $1 (see --help)" >&2; exit 2 ;;
+	esac
+done
+[[ -n $dir ]] || { echo "follow-machine-check: --dir is required (see --help)" >&2; exit 2; }
+case $(realpath -m "$dir")/ in "$root"/*)
+	echo "follow-machine-check: --dir must be outside the repository" >&2; exit 2 ;;
+esac
+if [[ -e $dir && -n $(ls -A "$dir") ]]; then
+	echo "follow-machine-check: --dir $dir is not empty; name a new folder" >&2
+	exit 2
+fi
+mkdir -p "$dir"
+dir=$(realpath "$dir")
+
+log=$dir/check.log
+exec > >(tee "$log") 2>&1
+started=$(date +%s)
+# shellcheck source=scripts/fresh-machine-vm
+. "$root/scripts/fresh-machine-vm"
+vm_needs
+
+home_ip=10.77.0.1
+url=http://home:7300
+peer=home.stand-in.example
+
+# 1. The release, the image, and two VMs on a link of their own.
+vm_release
+vm_image
+network() {
+	cat <<EOF
+version: 2
+ethernets:
+  wan:
+    match: {macaddress: "52:54:00:12:34:56"}
+    dhcp4: true
+  lan:
+    match: {macaddress: "52:54:00:77:00:0$1"}
+    addresses: [10.77.0.$1/24]
+EOF
+}
+vm_make home "" "$(network 1)"
+# The follower's Tailscale stand-in, and its name for the home.
+vm_make follower "$(cat <<EOF
+write_files:
+  - path: /etc/tailscale-stand-in/peers
+    content: |
+      $home_ip $peer.
+  - path: /usr/local/bin/tailscale
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      # A stand-in for Tailscale on a throwaway VM (scripts/follow-machine-check):
+      # it answers whois from /etc/tailscale-stand-in/peers and nothing else.
+      [ "\$1" = whois ] || { echo "tailscale stand-in: only whois" >&2; exit 2; }
+      [ "\$2" = --json ] && shift
+      ip=\$2
+      name=\$(awk -v ip="\$ip" '\$1 == ip { print \$2 }' /etc/tailscale-stand-in/peers)
+      [ -n "\$name" ] || { echo "no match for IP:port" >&2; exit 1; }
+      printf '{"Node":{"ID":1,"Name":"%s","Addresses":["%s/32"]},"UserProfile":{"LoginName":"stranger@example.com"}}\n' "\$name" "\$ip"
+runcmd:
+  - [sh, -c, 'echo "$home_ip home" >> /etc/hosts']
+EOF
+)" "$(network 2)"
+lan=$(vm_free_port)
+vm_boot home 3072 -netdev "socket,id=lan,listen=127.0.0.1:$lan" \
+	-device virtio-net-pci,netdev=lan,mac=52:54:00:77:00:01
+trap vm_stop_all EXIT
+vm_boot follower 3072 -netdev "socket,id=lan,connect=127.0.0.1:$lan" \
+	-device virtio-net-pci,netdev=lan,mac=52:54:00:77:00:02
+vm_memory_watch
+vm_wait home
+vm_wait follower
+
+results=$dir/results.txt
+timings=$dir/timings.txt
+: >"$results"
+: >"$timings"
+# guest VM ARGS...: a step of scripts/fresh-machine-guest as stranger, in a
+# login shell (~/.profile puts ~/.local/bin on PATH); its PASS, FAIL and
+# TIME lines are kept.
+guest() {
+	local name=$1
+	shift
+	# A step that stops short fails, and the run goes on.
+	vm_as "$name" stranger "bash -lc './fresh-machine-guest $*'" | tee -a "$results" ||
+		echo "FAIL guest-$1: fresh-machine-guest $* on $name exited non-zero" | tee -a "$results"
+}
+check() { echo "$1 $2: $3" | tee -a "$results"; }
+
+if vm_as follower stranger "ping -c 1 -W 5 $home_ip >/dev/null"; then
+	check PASS link "the follower reaches the home at $home_ip"
+else
+	check FAIL link "the follower does not reach $home_ip"
+fi
+
+# 2. The home: a node as case 1 installs it, with lingering on.
+step "home: Beads, then install.sh, as stranger"
+vm_as home stranger 'curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | bash' 2>&1 | tail -2 || true
+vm_as home stranger 'loginctl enable-linger'
+vm_put home stranger "$releases" "$root/scripts/fresh-machine-guest"
+out=$(vm_as home stranger "bash -lc './fresh-machine-guest install'")
+echo "$out"
+if [[ $(tail -1 <<<"$out") == "exit 0" ]]; then
+	check PASS home-install "install.sh exited 0"
+else
+	check FAIL home-install "install.sh: $(tail -1 <<<"$out")"
+fi
+step "home: listen on $home_ip:7300"
+guest home listen "$home_ip:7300"
+
+# 3. The follower, before the home has handed out anything.
+step "follower: what it has"
+vm_put follower stranger "$root/scripts/fresh-machine-guest"
+guest follower follow-before
+step "follower: the one line, before the home put in a build of its own"
+# A node installed from a release hands out no build until an upgrade puts
+# one in (docs/other-machines.md): the case-1 node cannot be followed yet.
+out=$(vm_as follower stranger "sh -c 'curl -fsS $url/install.sh | sh; echo exit \$?'" 2>&1)
+echo "$out"
+if [[ $(tail -1 <<<"$out") == "exit 0" ]] &&
+	vm_as follower stranger 'systemctl --user is-active --quiet ahjo.service && curl -fsS -m 5 http://127.0.0.1:7300/api/health >/dev/null'; then
+	check PASS follow-fresh-node "the line installed from a node just installed from a release, and its node answers"
+elif vm_as follower stranger 'test -e ~/.local/bin/ahjo'; then
+	check FAIL follow-fresh-node "the line left ahjo behind without a node that answers: $(tr '\n' ' ' <<<"$out")"
+else
+	check FAIL follow-fresh-node "a node just installed from a release cannot be followed until its first upgrade; the line said: $(tr '\n' ' ' <<<"$out")"
+fi
+
+# 4. The home puts in a build, as a deploy does, and hands it out.
+step "home: ahjo upgrade to build one (it hands it out)"
+guest home deploy one "http://$home_ip:7300"
+
+# 5. The one line on the follower.
+step "follower: curl -fsS $url/install.sh | sh"
+guest follower follow "$url"
+step "follower: its node, the watch, no Desk or Brain, the home's build"
+guest follower follow-checks "$url"
+
+# The line leaves lingering as a fresh account has it (off). Once stranger
+# has no session left, does the follower's node, and its watch, run on?
+step "follower: stranger logs out; does its node run on?"
+# Logged out: no session of stranger's is left (systemd stops a user's
+# manager, and with it the units, a few seconds after the last one ends).
+for _ in $(seq 1 30); do
+	vm_as follower keeper 'loginctl list-sessions --no-legend | grep -qw stranger' || break
+	sleep 2
+done
+sleep 20
+sessions=$(vm_as follower keeper 'loginctl list-sessions --no-legend | grep -cw stranger' || true)
+running=$(vm_as follower keeper 'pgrep -u stranger -a -f "ahjo (serve|upgrade --watch)"' || true)
+echo "stranger's sessions: $sessions; running: $running"
+if [[ $sessions != 0 ]]; then
+	check FAIL follow-outlives-logout "stranger still has $sessions sessions, so logging out was not tried"
+elif grep -q 'ahjo serve' <<<"$running" && grep -q 'upgrade --watch' <<<"$running"; then
+	check PASS follow-outlives-logout "the node and its watch run on with nobody logged in"
+else
+	check FAIL follow-outlives-logout "with lingering $(vm_as follower keeper 'loginctl show-user stranger -p Linger --value 2>/dev/null || echo off'), the node and its watch did not outlive stranger's logout (running: ${running:-nothing}): nothing serves or updates until the next login, and the line did not say so"
+fi
+if ! grep -q 'upgrade --watch' <<<"$running"; then
+	step "follower: lingering on, as install.sh asks of a first machine"
+	vm_as follower stranger 'loginctl enable-linger'
+	sleep 15
+	vm_as follower keeper 'pgrep -u stranger -a -f "ahjo (serve|upgrade --watch)"'
+fi
+
+# 6. Another build on the home; the follower takes it by itself.
+step "home: ahjo upgrade to build two"
+out=$(guest home deploy two "http://$home_ip:7300")
+two=$(sed -n 's/^SHA //p' <<<"$out")
+step "follower: waits to run build two by itself"
+guest follower followed "$two"
+guest follower follow-checks "$url"
+step "home: ahjo installed lists the follower"
+# The follower reports after its update, on its own time: wait for it.
+lists_follower() {
+	python3 -I -c 'import json,sys; m=json.load(sys.stdin).get("machines") or []; sys.exit(0 if any(x.get("device") == "follower" and x.get("state") == "current" and (x.get("last") or {}).get("outcome") == "updated" for x in m) else 1)' <<<"$listed" 2>/dev/null
+}
+for _ in $(seq 1 30); do
+	listed=$(vm_as home stranger 'bash -lc "ahjo installed --json"' 2>&1 || true)
+	lists_follower && break
+	sleep 2
+done
+echo "$listed" >"$dir/home-installed.json"
+if lists_follower; then
+	check PASS home-lists "the home's ahjo installed lists the follower as current, its last update done by itself"
+else
+	check FAIL home-lists "$(head -c 400 <<<"$listed")"
+fi
+
+# 7. Another peer at the home's address: refused.
+step "follower: the stand-in names $home_ip as another peer"
+vm_as follower keeper "echo '$home_ip impostor.stand-in.example.' | sudo tee /etc/tailscale-stand-in/peers >/dev/null"
+guest follower follow-refuses
+vm_as follower keeper "echo '$home_ip $peer.' | sudo tee /etc/tailscale-stand-in/peers >/dev/null"
+
+step "answers: copied to $dir/home and $dir/follower"
+vm_get home stranger answers "$dir/home/answers" || true
+vm_get follower stranger answers "$dir/follower/answers" || true
+
+step "result"
+{
+	grep '^TIME ' "$results"
+	echo "TIME whole-run: $(($(date +%s) - started)) s"
+	echo "MEMORY two VMs' peak resident: $(vm_memory_peak) GiB (each given 3 GiB)"
+} >>"$timings"
+cat "$timings"
+passed=$(grep -c '^PASS' "$results" || true)
+failed=$(grep -c '^FAIL' "$results" || true)
+grep -E '^(FAIL|NOTE)' "$results" || true
+echo "$passed passed, $failed failed, in $(($(date +%s) - started)) s; log $log"
+if [[ $failed == 0 && $passed -gt 0 ]]; then exit 0; else exit 1; fi

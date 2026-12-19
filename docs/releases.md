@@ -38,7 +38,12 @@ scripts/fresh-machine-check --dir <new folder>` builds this checkout as a
 release, installs it with `install.sh` on a throwaway Ubuntu 24.04 VM as a
 user who has only tmux, git and bd, and checks the node, its areas, that
 nothing names this machine, the app and `ahjo uninstall` (about 8 minutes
-under QEMU without KVM; its `--help` says more).
+under QEMU without KVM; its `--help` says more). It logs how long
+`install.sh` takes until the node answers and the app then takes to connect. `scripts/follow-machine-check`, run the
+same way, does the same for a second Linux machine that follows a node
+(`docs/other-machines.md`, Linux): two VMs, the one line, and an update the
+follower takes by itself. Tailscale is a stand-in there; its `--help` says
+what that leaves unproven.
 
 Bump `[workspace.package] version` in `Cargo.toml` on main, then tag that
 commit with the release notes as the tag's message and push the tag:

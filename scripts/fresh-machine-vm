@@ -1,0 +1,236 @@
+# shellcheck shell=bash
+# Throwaway Ubuntu 24.04 machines under QEMU for scripts/fresh-machine-check
+# and scripts/follow-machine-check: this checkout's release, the image, and
+# VMs that reach the internet through QEMU's user network and the host only
+# through one forwarded ssh port each on 127.0.0.1. Sourced, not run.
+#
+# The caller sets root (the repository), dir (its scratch folder, made
+# empty) and image and dist (empty for the defaults), and calls, in order:
+#
+#   vm_needs                 the host programs, or exit 2
+#   vm_release               this checkout's release in $dist, laid out for
+#                            install.sh in $releases; sets version and stem
+#   vm_image                 the image in $image, downloaded and checked if
+#                            missing
+#   vm_make NAME [USER-DATA-EXTRA] [NETWORK-CONFIG]
+#                            the VM's disk, key and cloud-init seed in $dir/NAME
+#   vm_boot NAME MEMORY-MiB [QEMU ARGS...]
+#                            boots it in the background
+#   vm_wait NAME             waits for its ssh and cloud-init
+#   vm_as NAME USER COMMAND  runs COMMAND there over ssh
+#   vm_put NAME USER FILES...  copies FILES into USER's home there
+#   vm_get NAME USER FROM TO   copies FROM out of it
+#   vm_stop_all              stops every VM booted (the callers' EXIT trap),
+#                            unless keep=yes
+#
+# Each VM has two users: keeper (sudo, for apt and setting up the machine,
+# never for Ahjo itself) and stranger (no sudo, bash), who runs Ahjo.
+
+# shellcheck disable=SC2154 # root, dir and started are the caller's
+declare -A vm_port=()
+keep=${keep:-no}
+
+vm_needs() {
+	local program
+	for program in qemu-system-x86_64 qemu-img mformat mcopy ssh scp ssh-keygen curl ffmpeg ss; do
+		command -v "$program" >/dev/null || { echo "${0##*/}: needs $program" >&2; exit 2; }
+	done
+}
+
+# The release, as .github/workflows/release.yml lays it out, and the
+# releases folder install.sh reads: download/v<version>/ and
+# latest/download/.
+vm_release() {
+	version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")
+	stem=ahjo-$version-x86_64-linux
+	if [[ -z $dist ]]; then
+		step "build: scripts/release-build (Ahjo $version)"
+		"$root/scripts/release-build"
+		local target=${CARGO_TARGET_DIR:-$root/target}/release
+		dist=$dir/dist
+		mkdir -p "$dist/$stem"
+		cp "$target/ahjo" "$target/ahjo-swarm" "$dist/$stem/"
+		cp "$root/bin/ahjo/install.sh" "$dist/"
+		(cd "$dist" && tar --owner=0 --group=0 --numeric-owner -czf "$stem.tar.gz" "$stem" &&
+			rm -r "$stem" && sha256sum "$stem.tar.gz" install.sh >SHA256SUMS)
+	fi
+	dist=$(realpath "$dist")
+	(cd "$dist" && sha256sum -c SHA256SUMS)
+	releases=$dir/releases
+	mkdir -p "$releases/download/v$version" "$releases/latest"
+	cp "$dist"/* "$releases/download/v$version/"
+	cp -R "$releases/download/v$version" "$releases/latest/download"
+}
+
+vm_image() {
+	step "image"
+	if [[ -z $image ]]; then
+		image=$dir/noble-server-cloudimg-amd64.img
+		if [[ ! -e $image ]]; then
+			local base=https://cloud-images.ubuntu.com/noble/current want
+			curl -fsSL -o "$dir/SHA256SUMS.ubuntu" "$base/SHA256SUMS"
+			curl -fsSL -o "$image.part" "$base/noble-server-cloudimg-amd64.img"
+			want=$(awk '$2 ~ /^\*?noble-server-cloudimg-amd64.img$/ { print $1 }' "$dir/SHA256SUMS.ubuntu")
+			[[ $(sha256sum "$image.part" | cut -d' ' -f1) == "$want" ]] ||
+				{ echo "${0##*/}: the image does not match Ubuntu's SHA256SUMS" >&2; exit 1; }
+			mv "$image.part" "$image"
+		fi
+	fi
+	image=$(realpath "$image")
+}
+
+# vm_make NAME [USER-DATA-EXTRA] [NETWORK-CONFIG]: a throwaway disk over the
+# image, an ssh key, and cloud-init's seed. USER-DATA-EXTRA is appended to
+# the cloud-config; NETWORK-CONFIG, when given, replaces cloud-init's
+# default network.
+vm_make() {
+	local name=$1 extra=${2-} network=${3-} at=$dir/$1 key
+	mkdir -p "$at"
+	qemu-img create -q -f qcow2 -b "$image" -F qcow2 "$at/disk.qcow2" 20G
+	ssh-keygen -q -t ed25519 -N '' -C "${0##*/}" -f "$at/key"
+	key=$(cat "$at/key.pub")
+	cat >"$at/user-data" <<EOF
+#cloud-config
+hostname: $name
+users:
+  - name: keeper
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    ssh_authorized_keys: ["$key"]
+  - name: stranger
+    shell: /bin/bash
+    ssh_authorized_keys: ["$key"]
+package_update: true
+packages: [tmux, git]
+$extra
+EOF
+	printf 'instance-id: %s-%s\nlocal-hostname: %s\n' "$name" "$(date +%s)" "$name" >"$at/meta-data"
+	local files=("$at/user-data" "$at/meta-data")
+	if [[ -n $network ]]; then
+		printf '%s\n' "$network" >"$at/network-config"
+		files+=("$at/network-config")
+	fi
+	mformat -C -f 1440 -v CIDATA -i "$at/seed.img" ::
+	mcopy -i "$at/seed.img" "${files[@]}" ::
+}
+
+# A port on the host's loopback nobody listens on.
+vm_free_port() {
+	local port
+	while :; do
+		port=$((20000 + RANDOM % 10000))
+		[[ -z $(ss -ltnH "sport = :$port") ]] && break
+	done
+	echo "$port"
+}
+
+# vm_boot NAME MEMORY-MiB [QEMU ARGS...]: boots NAME with its ssh on a
+# free port of 127.0.0.1, and the further arguments (another network).
+vm_boot() {
+	local name=$1 memory=$2 at=$dir/$1 accel cpu port
+	shift 2
+	port=$(vm_free_port)
+	vm_port[$name]=$port
+	# Without KVM the CPU is emulated without AVX: Mesa's software renderer,
+	# which draws the app here, compiles AVX code that QEMU's emulation runs
+	# wrongly (the app crashed in an llvmpipe thread with it on).
+	if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+		accel=kvm cpu=host
+	else
+		accel=tcg,thread=multi cpu=max,avx=off,avx2=off,fma=off,f16c=off
+	fi
+	step "boot $name: QEMU ($accel), ${memory} MiB, ssh on 127.0.0.1:$port"
+	qemu-system-x86_64 -name "${0##*/}-$name" -machine q35 -accel "$accel" -cpu "$cpu" \
+		-smp 4 -m "$memory" \
+		-drive "file=$at/disk.qcow2,if=virtio" -drive "file=$at/seed.img,if=virtio,format=raw" \
+		-netdev "user,id=net,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-pci,netdev=net \
+		"$@" \
+		-display none -serial "file:$at/console.log" -daemonize -pidfile "$at/qemu.pid"
+}
+
+vm_opts() {
+	opts=(-i "$dir/$1/key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+		-o LogLevel=ERROR -o ConnectTimeout=10 -o BatchMode=yes)
+}
+
+# vm_as NAME USER COMMAND...: runs COMMAND as USER on NAME.
+vm_as() {
+	local name=$1 user=$2 opts
+	shift 2
+	vm_opts "$name"
+	ssh "${opts[@]}" -p "${vm_port[$name]}" "$user@127.0.0.1" "$@"
+}
+
+# vm_put NAME USER FILES...: copies FILES (folders too) into USER's home.
+vm_put() {
+	local name=$1 user=$2 opts
+	shift 2
+	vm_opts "$name"
+	scp "${opts[@]}" -P "${vm_port[$name]}" -q -r "$@" "$user@127.0.0.1:"
+}
+
+# vm_get NAME USER FROM TO: copies FROM (relative to USER's home) to TO.
+vm_get() {
+	local name=$1 user=$2 opts
+	vm_opts "$name"
+	scp "${opts[@]}" -P "${vm_port[$name]}" -q -r "$user@127.0.0.1:$3" "$4"
+}
+
+vm_wait() {
+	local name=$1
+	for _ in $(seq 1 180); do
+		vm_as "$name" keeper true 2>/dev/null && break
+		sleep 10
+	done
+	vm_as "$name" keeper true ||
+		{ echo "${0##*/}: $name's ssh never answered (console: $dir/$name/console.log)" >&2; exit 1; }
+	step "$name booted; waiting for cloud-init"
+	vm_as "$name" keeper 'cloud-init status --wait >/dev/null; cloud-init status --long | head -3; lsb_release -ds; uname -r'
+}
+
+# shellcheck disable=SC2329 # the callers' EXIT trap runs it
+vm_stop_all() {
+	local name pid
+	[[ -z ${vm_memory_pid-} ]] || kill "$vm_memory_pid" 2>/dev/null || true
+	for name in "${!vm_port[@]}"; do
+		[[ -s $dir/$name/qemu.pid ]] || continue
+		pid=$(cat "$dir/$name/qemu.pid")
+		if [[ $keep == yes ]]; then
+			echo "$name keeps running: ssh -i $dir/$name/key -p ${vm_port[$name]} stranger@127.0.0.1; kill $pid stops it"
+		else
+			kill "$pid" 2>/dev/null || true
+		fi
+	done
+}
+
+# Measures and logs: step prints the time since the run started.
+step() { echo; echo "== $(date +%T) (+$(($(date +%s) - started)) s) $*"; }
+
+# Timing: vm_now is the time in seconds with milliseconds; vm_took FROM
+# prints the seconds since FROM, to a tenth.
+vm_now() { date +%s.%3N; }
+vm_took() { awk -v a="$1" -v b="$(vm_now)" 'BEGIN { printf "%.1f", b - a }'; }
+
+# vm_memory_watch: samples, every 5 s in the background, the resident memory
+# of every VM booted, and keeps the largest sum in $dir/memory-peak-kib, for
+# what heavy run --memory should declare. vm_memory_peak prints it in GiB.
+vm_memory_watch() {
+	local pids=() name
+	for name in "${!vm_port[@]}"; do pids+=("$(cat "$dir/$name/qemu.pid")"); done
+	(
+		peak=0
+		while :; do
+			now=$(ps -o rss= -p "$(
+				IFS=,
+				echo "${pids[*]}"
+			)" 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')
+			[[ $now -gt $peak ]] && peak=$now && echo "$peak" >"$dir/memory-peak-kib"
+			sleep 5
+		done
+	) &
+	vm_memory_pid=$!
+}
+vm_memory_peak() {
+	[[ -n ${vm_memory_pid-} ]] && kill "$vm_memory_pid" 2>/dev/null
+	awk '{ printf "%.1f", $1 / 1048576 }' "$dir/memory-peak-kib" 2>/dev/null || echo unknown
+}

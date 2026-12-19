@@ -9,6 +9,23 @@
 #   fresh-machine-guest app          the app on an Xvfb display, and its screenshot
 #   fresh-machine-guest uninstall    ahjo uninstall, and what it leaves
 #
+# and for scripts/follow-machine-check (ahjo-ssz1.18, case 2), on the node
+# it follows ("home") and on the machine that follows it:
+#
+#   fresh-machine-guest listen ADDR      home: the node listens on ADDR, as
+#                                        docs/other-machines.md says
+#   fresh-machine-guest deploy NAME URL  home: a new build NAME put in with
+#                                        ahjo upgrade; prints its SHA-256
+#   fresh-machine-guest follow-before    follower: no Rust, no ahjo, the
+#                                        Tailscale stand-in
+#   fresh-machine-guest follow URL       follower: the documented one line
+#   fresh-machine-guest follow-checks URL  follower: its node, the watch, no
+#                                        Desk or Brain server, the node's build
+#   fresh-machine-guest followed SHA     follower: waits until it runs the
+#                                        build whose ahjo has SHA-256 SHA
+#   fresh-machine-guest follow-refuses   follower: an update from a node the
+#                                        stand-in names as another peer
+#
 # Each check prints "PASS <name>: ..." or "FAIL <name>: ..."; the driver
 # counts them. Everything the node answered is kept in ~/answers for the
 # names check and for the driver to copy out.
@@ -18,6 +35,8 @@ releases=$HOME/releases
 answers=$HOME/answers
 port=7300
 node=http://127.0.0.1:$port
+# The node a follower follows, on the VMs' own network (case 2).
+home_ip=10.77.0.1
 export PATH=$HOME/.local/bin:$PATH
 
 pass() { echo "PASS $1: $2"; }
@@ -241,15 +260,18 @@ app() {
 	env DISPLAY="$display" VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
 		AHJO_SWARM_BOUNDS=0,0,1600,1000 \
 		ahjo-swarm --node "$node" >"$answers/app.log" 2>&1 &
-	local app_pid=$! i
-	for i in $(seq 1 90); do
-		sleep 5
+	local app_pid=$! began took
+	began=$(date +%s.%3N)
+	for _ in $(seq 1 450); do
+		sleep 1
 		kill -0 "$app_pid" 2>/dev/null || break
 		ahjo view show --json --node "$node" >"$answers/view.json" 2>&1 || true
 		connected && break
 	done
+	took=$(awk -v a="$began" -v b="$(date +%s.%3N)" 'BEGIN { printf "%.1f", b - a }')
 	if kill -0 "$app_pid" 2>/dev/null && connected; then
-		pass app-connects "ahjo view show names the app after $((i * 5)) s: $(head -c 300 "$answers/view.json")"
+		pass app-connects "ahjo view show names the app after $took s: $(head -c 300 "$answers/view.json")"
+		echo "TIME app-open: $took s, from starting ahjo-swarm to ahjo view show naming it"
 	else
 		fail app-connects "the app did not show in ahjo view show: $(head -c 300 "$answers/view.json"); app log: $(tail -5 "$answers/app.log")"
 	fi
@@ -306,10 +328,234 @@ uninstall() {
 	fi
 }
 
+
+# Case 2 (ahjo-ssz1.18): a machine that follows a node.
+
+took_since() { awk -v a="$1" -v b="$(date +%s.%3N)" 'BEGIN { printf "%.1f", b - a }'; }
+
+# listen ADDR: as docs/other-machines.md says, [node] listen in the config,
+# then ahjo install again, which writes the unit with it; the node must then
+# answer on ADDR.
+listen() {
+	local addr=$1 config=$HOME/.config/ahjo/config.toml i
+	mkdir -p "$answers" "${config%/*}"
+	touch "$config"
+	if grep -q '^\[node\]' "$config"; then
+		sed -i "/^\[node\]/a listen = \"$addr\"" "$config"
+	else
+		printf '\n[node]\nlisten = "%s"\n' "$addr" >>"$config"
+	fi
+	ahjo install 2>&1 | sed 's/^/  /'
+	for i in $(seq 1 60); do
+		curl -fsS -m 2 "http://$addr/api/health" >/dev/null 2>&1 && break
+		sleep 1
+	done
+	if curl -fsS -m 2 "http://$addr/api/health" >/dev/null 2>&1; then
+		pass home-listens "the node answers on $addr after [node] listen and ahjo install"
+	else
+		fail home-listens "after [node] listen = \"$addr\" and ahjo install, nothing answers on $addr: $(systemctl --user cat ahjo.service 2>/dev/null | grep ExecStart)"
+	fi
+}
+
+# offered URL: the SHA-256 of the ahjo the node at URL hands out, or nothing.
+offered() {
+	curl -fsS -m 10 "$1/apps/linux" 2>/dev/null |
+		python3 -I -c 'import json,sys; print(next(f["sha256"] for f in json.load(sys.stdin)["files"] if f["name"] == "ahjo"))' 2>/dev/null
+}
+
+# version_at URL: the build the node at URL says it runs, or nothing.
+version_at() {
+	curl -fsS -m 5 "$1/api/health" 2>/dev/null |
+		python3 -I -c 'import json,sys; print(json.load(sys.stdin)["version"])' 2>/dev/null
+}
+
+# installed_sum: the SHA-256 of this machine's ahjo, or nothing.
+installed_sum() { sha256sum "$HOME/.local/bin/ahjo" 2>/dev/null | cut -d' ' -f1; }
+
+# deploy NAME URL: a new build of the node, as a deploy puts one in: this
+# build's ahjo and ahjo-swarm with NAME after their end, which an ELF
+# loader does not read, so their bytes differ as another commit's would
+# (the version stays). ahjo upgrade, run from it, puts it in and hands it
+# out; the node at URL must then offer it.
+deploy() {
+	local name=$1 url=$2 dir=$HOME/builds/$1 began code sum offered
+	mkdir -p "$dir" "$answers"
+	cp "$HOME/.local/bin/ahjo" "$HOME/.local/bin/ahjo-swarm" "$dir/"
+	printf '\n%s\n' "$name" >>"$dir/ahjo"
+	printf '\n%s\n' "$name" >>"$dir/ahjo-swarm"
+	sum=$(sha256sum "$dir/ahjo" | cut -d' ' -f1)
+	began=$(date +%s.%3N)
+	"$dir/ahjo" upgrade --app "$dir/ahjo-swarm" >"$answers/deploy-$name.txt" 2>&1
+	code=$?
+	echo "TIME deploy-$name: $(took_since "$began") s, ahjo upgrade on the node"
+	sed 's/^/  /' "$answers/deploy-$name.txt"
+	offered=$(offered "$url")
+	if [[ $code == 0 && $offered == "$sum" ]]; then
+		pass "deploy-$name" "ahjo upgrade exited 0 and $url/apps/linux offers its ahjo"
+	else
+		fail "deploy-$name" "ahjo upgrade exited $code; $url/apps/linux offers ahjo ${offered:-nothing}, the build is $sum"
+	fi
+	echo "SHA $sum"
+}
+
+follow_before() {
+	mkdir -p "$answers"
+	home_files >"$answers/home-before.txt"
+	local program
+	for program in cargo rustc rustup ahjo ahjo-swarm bd; do
+		if command -v "$program" >/dev/null; then
+			fail "lacks-$program" "$(command -v "$program") is here"
+		else
+			pass "lacks-$program" "not on PATH"
+		fi
+	done
+	if [[ -e $HOME/.cargo || -e $HOME/.rustup ]]; then
+		fail no-rust "$HOME/.cargo or $HOME/.rustup exists"
+	else
+		pass no-rust "no ~/.cargo, no ~/.rustup"
+	fi
+	if tailscale whois --json "$home_ip" >"$answers/whois.json" 2>&1; then
+		echo "tailscale (stand-in): $(command -v tailscale) names $home_ip $(json "$answers/whois.json" 'j["Node"]["Name"]')"
+	else
+		fail tailscale-stand-in "tailscale whois $home_ip: $(cat "$answers/whois.json")"
+	fi
+	echo "linger: $(loginctl show-user "$USER" --property=Linger --value)"
+}
+
+# follow URL: the line docs/other-machines.md gives, in a login shell as a
+# person types it; its exit is sh's, as theirs is.
+follow() {
+	local url=$1 began code
+	mkdir -p "$answers"
+	began=$(date +%s.%3N)
+	sh -c "curl -fsS $url/install.sh | sh" >"$answers/follow.txt" 2>&1
+	code=$?
+	echo "TIME follow-install: $(took_since "$began") s, the one line from start to its node answering"
+	sed 's/^/  /' "$answers/follow.txt"
+	if [[ $code == 0 ]] && systemctl --user is-active --quiet ahjo.service; then
+		pass follow-installs "the one line exited 0 and ahjo.service is active"
+	else
+		fail follow-installs "the one line exited $code; ahjo.service is $(systemctl --user is-active ahjo.service)"
+	fi
+}
+
+follow_checks() {
+	local url=$1 theirs ours sum offered
+	mkdir -p "$answers"
+	if curl -fsS -m 5 "$node/api/health" >"$answers/health.json" 2>/dev/null; then
+		pass node-answers "this machine's own node answers on $node"
+	else
+		fail node-answers "nothing answers on $node"
+	fi
+	local unit
+	for unit in ahjo.service ahjo-follow.service; do
+		if systemctl --user is-active --quiet "$unit"; then
+			pass "unit-$unit" "active"
+		else
+			fail "unit-$unit" "$(systemctl --user is-active "$unit")"
+		fi
+	done
+	theirs=$(version_at "$url")
+	ours=$(version_at "$node")
+	if [[ -n $ours && $ours == "$theirs" ]]; then
+		pass same-version "this node runs $ours, as $url does"
+	else
+		fail same-version "this node runs ${ours:-nothing}, $url runs ${theirs:-nothing}"
+	fi
+	sum=$(installed_sum)
+	offered=$(offered "$url")
+	if [[ -n $sum && $sum == "$offered" ]]; then
+		pass same-build "$HOME/.local/bin/ahjo is byte for byte the ahjo $url hands out"
+	else
+		fail same-build "$HOME/.local/bin/ahjo is ${sum:-missing}, $url hands out ${offered:-nothing}"
+	fi
+	if [[ -x $HOME/.local/bin/ahjo-swarm ]]; then
+		pass has-app "ahjo-swarm is beside ahjo"
+	else
+		fail has-app "no $HOME/.local/bin/ahjo-swarm"
+	fi
+	if json "$HOME/.config/ahjo/follow.json" 'j["peer"]' >"$answers/peer.txt" 2>&1; then
+		pass follow-record "follows $(json "$HOME/.config/ahjo/follow.json" 'j["node"]'), the peer $(cat "$answers/peer.txt"), automatic $(json "$HOME/.config/ahjo/follow.json" 'j["automatic"]')"
+	else
+		fail follow-record "no readable ~/.config/ahjo/follow.json"
+	fi
+	if command -v cargo >/dev/null || command -v rustc >/dev/null || command -v rustup >/dev/null ||
+		[[ -e $HOME/.cargo || -e $HOME/.rustup ]]; then
+		fail still-no-rust "Rust is here after the install"
+	else
+		pass still-no-rust "no cargo, rustc or rustup, no ~/.cargo or ~/.rustup after the install"
+	fi
+	# No Desk or Brain server: no unit, no process, and the only port this
+	# user listens on is the node's (ss shows the process only for one's
+	# own sockets).
+	local units processes ports
+	units=$(systemctl --user list-units --all --no-legend --plain 'ahjo*' | awk '{ print $1 }' | tr '\n' ' ')
+	processes=$(pgrep -u "$USER" -a -f 'desk|brain' | grep -v pgrep || true)
+	echo "units: $units"
+	if [[ $units != *desk* && $units != *brain* && -z $processes ]]; then
+		pass no-desk-brain "units: $units; no desk or brain process"
+	else
+		fail no-desk-brain "units: $units; processes: $processes"
+	fi
+	ports=$(ss -ltnpH | awk '/users:/ { print $4 }' | sort -u | tr '\n' ' ')
+	if [[ $ports == "127.0.0.1:$port " ]]; then
+		pass one-server "this user listens on 127.0.0.1:$port alone"
+	else
+		fail one-server "this user listens on: $ports"
+	fi
+	ahjo installed >"$answers/installed.txt" 2>&1
+	sed 's/^/  /' "$answers/installed.txt"
+}
+
+# followed SHA: waits, up to ten minutes, until this machine's ahjo is the
+# build whose SHA-256 is SHA and the record says it updated.
+followed() {
+	local sum=$1 began i done=no
+	began=$(date +%s.%3N)
+	# Done: this build is installed, the record says it updated to it, and
+	# the node answers.
+	for i in $(seq 1 600); do
+		if [[ $(installed_sum) == "$sum" ]] &&
+			[[ $(json "$HOME/.config/ahjo/follow.json" 'j["last"]["outcome"]' 2>/dev/null) == updated ]] &&
+			curl -fsS -m 2 "$node/api/health" >/dev/null 2>&1; then
+			done=yes
+			break
+		fi
+		sleep 1
+	done
+	if [[ $done == yes ]]; then
+		pass follow-updates "this machine runs the node's new build by itself, after $(took_since "$began") s"
+		echo "TIME follow-update: $(took_since "$began") s, from the node's upgrade returning to this machine's node answering as the new build"
+	else
+		fail follow-updates "after $i s this machine's ahjo is $(installed_sum), not $sum; follow.json: $(head -c 400 "$HOME/.config/ahjo/follow.json" 2>&1)"
+	fi
+	journalctl --user -u ahjo-follow.service --no-pager >"$answers/follow-watch.log" 2>&1
+}
+
+# follow-refuses: the stand-in now names the node's address as another
+# peer (the driver changed it); an update must be refused.
+follow_refuses() {
+	local out code before
+	before=$(installed_sum)
+	out=$(ahjo upgrade --json 2>&1)
+	code=$?
+	echo "$out" >"$answers/follow-refuses.txt"
+	if [[ $code != 0 ]] && grep -q not_the_node <<<"$out" && [[ $(installed_sum) == "$before" ]]; then
+		pass follow-refuses "ahjo upgrade exited $code with not_the_node and changed nothing"
+	else
+		fail follow-refuses "ahjo upgrade exited $code: $(head -c 300 <<<"$out")"
+	fi
+}
+
 case ${1-} in
-before | install | checks | app | uninstall) "$@" ;;
+before | install | checks | app | uninstall | listen | deploy | follow | followed) "$@" ;;
+follow-before | follow-checks | follow-refuses)
+	command=${1//-/_}
+	shift
+	"$command" "$@"
+	;;
 *)
-	echo "usage: fresh-machine-guest before|install [args]|checks|app [display]|uninstall" >&2
+	echo "usage: fresh-machine-guest before|install [args]|checks|app [display]|uninstall|listen ADDR|deploy NAME URL|follow-before|follow URL|follow-checks URL|followed SHA|follow-refuses" >&2
 	exit 2
 	;;
 esac

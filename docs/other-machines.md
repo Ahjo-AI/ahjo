@@ -11,7 +11,9 @@ anything that reaches it acts as you. Reach it from another machine only over
 a private network you trust, such as Tailscale: forward the port with that
 network's own tools (for Tailscale, `tailscale serve`), or set `listen = "<address>:7300"` under `[node]` in
 `~/.config/ahjo/config.toml` to the node's address on that network and
-restart the node (`systemctl --user restart ahjo`). The `ahjo` command
+run `ahjo install` again, which writes that address into the node's unit
+and restarts it (a plain restart keeps the address the unit was written
+with). The `ahjo` command
 line follows the node to its new address; the app on the node
 itself looks for it on `127.0.0.1:7300`, so with another `listen` start it
 with `ahjo-swarm --node http://<address>:7300`. [`SECURITY.md`](../SECURITY.md)
