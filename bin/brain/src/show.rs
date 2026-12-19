@@ -1,7 +1,8 @@
 //! The server's answers in words.
 
 use ahjo_brain_contract::pages::{
-    Direction, EntityShown, PageLine, PageShown, PagesChecked, RelationsListed,
+    Direction, EntityShown, FoundPage, PageLine, PageShown, PagesChecked, PagesFound,
+    RelationsListed,
 };
 
 /// How long a page holds, or that it no longer does.
@@ -43,6 +44,65 @@ fn section(title: &str, lines: Vec<String>) -> String {
         true => String::new(),
         false => format!("\n\n--- {title}\n  {}", lines.join("\n  ")),
     }
+}
+
+/// What there is to say of a search besides the pages it found.
+pub fn of_search(asked: &str, found: &PagesFound) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(partial) = &found.partial {
+        let why = match partial.was_damaged {
+            true => "The search index was damaged and is being made again",
+            false => "The search index is being made",
+        };
+        let (done, of) = (partial.done, partial.of);
+        notes.push(format!(
+            "{why}: it holds {done} of {of} pages, so more may be found later."
+        ));
+    }
+    for renamed in &found.renamed {
+        let (word, term) = (&renamed.word, &renamed.term);
+        notes.push(format!("{word} is now {term}; searching both."));
+    }
+    if !found.has_match {
+        notes.push(format!(
+            "Nothing matches \"{asked}\" closely. Try other words, an alias, or `brain map`."
+        ));
+    }
+    if !found.found.is_empty() && found.found.iter().all(|one| one.coverage < 1.0) {
+        notes.push("No result matches all search terms.".into());
+    }
+    notes
+}
+
+pub fn found(one: &FoundPage, is_brief: bool) -> String {
+    let page = &one.page;
+    let kind = match page.kind.as_str() {
+        "" => &page.collection,
+        kind => kind,
+    };
+    let replaced = match one.superseded_by.as_slice() {
+        [] => None,
+        by => {
+            let by: Vec<String> = by.iter().map(|slug| format!("[[{slug}]]")).collect();
+            Some(format!("Superseded by {}", by.join(", ")))
+        }
+    };
+    let (slug, path, said, until) = (&page.slug, &page.path, said(page), until(page));
+    if is_brief {
+        let weak = if one.is_weak { "(weak) " } else { "" };
+        let replaced = replaced.map_or_else(String::new, |replaced| format!(" ({replaced})"));
+        return format!("{slug}  [{kind}]  {path}  {weak}{said}{until}{replaced}");
+    }
+    let match_ = if one.is_weak { "Weak match" } else { "Match" };
+    let mut lines = vec![format!("{slug}  [{kind}]  {said}{until}"), path.clone()];
+    lines.extend(replaced);
+    lines.extend((one.section.iter()).map(|section| format!("Section: {section}")));
+    lines.push(format!(
+        "{match_}, {:.0}% term coverage",
+        one.coverage * 100.0
+    ));
+    lines.extend(Some(one.excerpt.clone()).filter(|excerpt| !excerpt.is_empty()));
+    lines.join("\n    ")
 }
 
 pub fn page(asked: &str, shown: &PageShown) -> String {

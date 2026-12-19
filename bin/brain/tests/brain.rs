@@ -610,6 +610,7 @@ fn read_only_reads_and_refuses_every_write() {
     for read in [
         &["map"][..],
         &["show", "boats"],
+        &["search", "boats"],
         &["entity"],
         &["relations", "yard"],
         &["check"],
@@ -635,7 +636,7 @@ fn read_only_reads_and_refuses_every_write() {
 #[test]
 fn what_is_not_there_yet_says_so_and_a_wrong_line_is_told_apart() {
     let home = Home::new();
-    for later in ["search", "ask", "commit", "new"] {
+    for later in ["ask", "commit", "new"] {
         let (_, err, code) = home.run(&[later, "x"]);
         let said = format!("brain: this brain does not have {later} yet\n");
         assert_eq!((err, code), (said, 1));
@@ -643,6 +644,9 @@ fn what_is_not_there_yet_says_so_and_a_wrong_line_is_told_apart() {
     for wrong in [
         &["shwo"][..],
         &["show"],
+        &["search"],
+        &["search", "x", "--boats", "--crew"],
+        &["search", "x", "--limit", "-1"],
         &["map", "a", "b"],
         &["map", "--all"],
     ] {
@@ -652,6 +656,95 @@ fn what_is_not_there_yet_says_so_and_a_wrong_line_is_told_apart() {
     assert_eq!(home.run(&["entity", "--type", "--json"]).2, 2);
     let version = concat!("brain ", env!("CARGO_PKG_VERSION"));
     assert!(home.brain(&["--version"]).starts_with(version));
+}
+
+#[test]
+fn a_search_finds_pages_and_says_how_well() {
+    let (home, _serving) = filled(GOOD);
+    home.write(
+        "brain.toml",
+        &format!("glossaries = [\"WORDS.md\"]\n{POLICY}"),
+    );
+    home.write("WORDS.md", "Renamed: Vessel is now small craft.\n");
+    home.write(
+        "knowledge/crew/watch.md",
+        &format!(
+            "---\nkind: note\nsummary: \"Who wakes whom\"\nexpires: 2099-01-01\n---\n# Watches\n\n{}\n\
+             ## At night\n\nTwo hands stand the dog watch and log the soundings.\n\n\
+             ## In fog\n\nRing the bell.\n\n## In port\n\nSleep.\n\n## Under way\n\nAllow for drift.\n",
+            "The river was calm all day.\n".repeat(300)
+        ),
+    );
+    let search = |args: &[&str]| home.brain(&[&["search"], args].concat());
+    let started = Instant::now();
+    while search(&["soundings"]).lines().count() < 2 || !search(&["vessel"]).contains("is now") {
+        assert!(started.elapsed() < PATIENCE, "a new page is never found");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    assert_eq!(
+        search(&["dog", "soundings"]),
+        "watch  [note]  Who wakes whom (until 2099-01-01)\n    knowledge/crew/watch.md\n    \
+         Section: At night\n    Match, 100% term coverage\n    \
+         ## At night Two hands stand the »dog« watch and log the »soundings«.\n"
+    );
+    let old = search(&["old", "way"]);
+    holds(
+        &old,
+        &[
+            "old-way  [note]  The old way",
+            "    Superseded by [[new-way]]\n",
+        ],
+    );
+
+    // A misspelt word finds the nearest; a word none is near finds nothing.
+    let near = search(&["drfit"]);
+    assert!(
+        near.starts_with(
+            "Nothing matches \"drfit\" closely. Try other words, an alias, or `brain map`.\n\
+             No result matches all search terms.\nwatch  [note]"
+        ),
+        "{near}"
+    );
+    assert_eq!(search(&["qqqqqqqq"]).lines().count(), 1);
+    holds(
+        &search(&["vessel"]),
+        &["vessel is now small craft; searching both.\nboats  [topic]"],
+    );
+
+    // In one collection, of one kind, and what no longer holds.
+    let slugs = |args: &[&str]| -> Vec<String> {
+        let found = home.json(&[&["search"], args].concat());
+        (found["found"].as_array().unwrap().iter())
+            .map(|found| found["page"]["slug"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(slugs(&["boats", "--self"]), ["style"]);
+    assert_eq!(slugs(&["boats", "--in", "projects"]), ["project-raft"]);
+    assert_eq!(
+        slugs(&["boats", "--kind", "topic", "--facet", "craft"]),
+        ["boats"]
+    );
+    assert_eq!(slugs(&["boats", "--limit", "1"]), ["boats"]);
+    assert!(slugs(&["rope"]).is_empty());
+    assert_eq!(slugs(&["rope", "--expired"]), ["rope"]);
+    let (_, err, code) = home.run(&["search", "boats", "--slef"]);
+    assert_eq!(code, 2);
+    holds(
+        &err,
+        &["no collection slef; this brain has evidence, knowledge, projects, self"],
+    );
+
+    // One line each, with the rest on error output.
+    let (out, err, code) = home.run(&["search", "drfit", "--brief"]);
+    assert_eq!(
+        (out.as_str(), code),
+        (
+            "watch  [note]  knowledge/crew/watch.md  (weak) Who wakes whom (until 2099-01-01)\n",
+            0
+        )
+    );
+    holds(&err, &["Nothing matches"]);
 }
 
 #[test]

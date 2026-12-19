@@ -15,7 +15,7 @@ use crate::policy::{Collection, Policy};
 use crate::relation::Relation;
 
 /// A file as it was when it was read.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Stamp {
     size: u64,
     modified: Option<SystemTime>,
@@ -229,6 +229,15 @@ impl Files {
         };
         let stamp = (page.fault.is_none() && stamp.is_settled(now)).then_some(stamp);
         self.read.insert(path, (stamp, Arc::new(page)));
+    }
+
+    /// Every page that was read, with what tells its file from a later one:
+    /// nothing, when a later write might not show.
+    pub fn read(&self) -> impl Iterator<Item = (&str, Option<String>, &Arc<Page>)> {
+        (self.read.iter()).map(|(path, (stamp, page))| {
+            let stamp = stamp.as_ref().map(|stamp| format!("{stamp:?}"));
+            (path.as_str(), stamp, page)
+        })
     }
 
     pub fn strays(&self) -> &BTreeSet<String> {

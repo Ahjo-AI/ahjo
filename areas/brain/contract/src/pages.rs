@@ -18,6 +18,29 @@ pub struct PageShow {
     pub page: String,
 }
 
+/// Find pages by word, the best first. A misspelt word finds the nearest ones.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct PageSearch {
+    /// What to find. Each word counts, in any order.
+    pub words: String,
+    /// Only pages of this kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Only the pages of this facet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facet: Option<String>,
+    /// Only pages in this folder at the top of the brain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<String>,
+    /// Search the pages that no longer hold, and no others.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expired: bool,
+    /// How many pages at most: 12 when omitted, and no more than 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 100))]
+    pub limit: Option<usize>,
+}
+
 /// List the typed relationships around a page.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 pub struct RelationList {
@@ -95,6 +118,50 @@ pub struct PageLine {
     /// The day it was archived.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expired_on: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct PagesFound {
+    /// Whether any of them is more than a weak match.
+    pub has_match: bool,
+    pub found: Vec<FoundPage>,
+    /// Words that were searched as the term they are now, too.
+    pub renamed: Vec<RenamedWord>,
+    /// The index does not hold every page yet, so more may be found later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<PartialIndex>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct FoundPage {
+    pub page: PageLine,
+    /// The section that matched best, where it did better than the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    /// Where the words are in its text, each between » and «.
+    pub excerpt: String,
+    /// It holds words of the search and may not be about it.
+    pub is_weak: bool,
+    /// The share of the words it holds as written, from 0 to 1.
+    pub coverage: f64,
+    /// The slugs of pages that say they replace it.
+    pub superseded_by: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct RenamedWord {
+    pub word: String,
+    /// The term it is now.
+    pub term: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct PartialIndex {
+    /// How many pages it holds.
+    pub done: usize,
+    pub of: usize,
+    /// It is being made again because it was damaged.
+    pub was_damaged: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -223,6 +290,7 @@ const CHECKING: Duration = Duration::from_secs(60);
 ahjo_core::typed_commands! {
     names NAMES;
     PageShow => "page_show", PageShown;
+    PageSearch => "page_search", PagesFound;
     RelationList => "relation_list", RelationsListed;
     EntityList => "entity_list", EntitiesListed;
     EntityShow => "entity_show", EntitiesShown;

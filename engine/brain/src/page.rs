@@ -29,6 +29,8 @@ pub struct Page {
     pub entity: String,
     pub(crate) relations: Vec<(Relation, String)>,
     pub(crate) links: Vec<String>,
+    /// The name of its file among the brain's stored sources.
+    pub(crate) stored: Option<String>,
     /// The last day it holds.
     pub expires: Option<String>,
     pub expired_on: Option<String>,
@@ -130,6 +132,7 @@ impl Page {
             entity,
             relations,
             links,
+            stored: stored(&fields),
             expires,
             expired_on: date(&fields, "expired_on"),
             expired_from,
@@ -159,6 +162,60 @@ impl Page {
         let home = self.expired_from.as_deref().unwrap_or(&self.path);
         policy.is_record(home, &self.kind)
     }
+}
+
+/// The name of the file a source page was made from. Where the store was when
+/// the page was written does not matter: the name is the file's hash.
+fn stored(fields: &Fields) -> Option<String> {
+    let one = |name| match fields.get(name) {
+        Some(Value::One(said)) => said.trim(),
+        _ => "",
+    };
+    let file = one("blob");
+    let name = file.rsplit(['/', '\\']).next()?;
+    let hash = name.split('.').next()?;
+    let said = one("sha256");
+    let is_kept = !["external", "url"].contains(&one("stored"));
+    (is_kept && !hash.is_empty() && (said.is_empty() || said == hash)).then(|| name.to_owned())
+}
+
+/// The sections of `body` under a heading of the second level, each with its
+/// heading: a page's main parts. A heading inside code is an example.
+pub(crate) fn sections(body: &str) -> Vec<(&str, &str)> {
+    static HEADING: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^ {0,3}(#{1,2})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$").unwrap());
+    let (mut found, mut open) = (Vec::new(), None::<(&str, usize)>);
+    let (mut at, mut fence) = (0, None::<&str>);
+    for line in body.split_inclusive('\n') {
+        let said = line.trim_end();
+        let bare = said.trim_start();
+        let mark = &bare[..bare.len() - bare.trim_start_matches(['`', '~']).len()];
+        let is_mark = said.len() - bare.len() < 4
+            && mark.len() >= 3
+            && mark.bytes().all(|byte| byte == mark.as_bytes()[0]);
+        match fence {
+            Some(opened) => {
+                if is_mark && mark.starts_with(opened) && bare == mark {
+                    fence = None;
+                }
+            }
+            None if is_mark => fence = Some(mark),
+            None => {
+                if let Some(heading) = HEADING.captures(said) {
+                    if let Some((name, from)) = open.take() {
+                        found.push((name, &body[from..at]));
+                    }
+                    let name = heading.get(2).map_or("", |name| name.as_str());
+                    open = (heading[1].len() == 2 && !name.is_empty()).then_some((name, at));
+                }
+            }
+        }
+        at += line.len();
+    }
+    if let Some((name, from)) = open {
+        found.push((name, &body[from..]));
+    }
+    found
 }
 
 pub(crate) fn slug(path: &str, policy: &Policy) -> String {
@@ -219,6 +276,19 @@ fn relations(fields: &mut Fields) -> Vec<(Relation, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_section_is_what_stands_under_a_second_level_heading() {
+        let body =
+            "# T\nintro\n## One\na\n### Small\nb\n```md\n## Not\n```\n## Two ##\nc\n# U\nd\n";
+        assert_eq!(
+            sections(body),
+            [
+                ("One", "## One\na\n### Small\nb\n```md\n## Not\n```\n"),
+                ("Two", "## Two ##\nc\n"),
+            ]
+        );
+    }
 
     #[test]
     fn only_the_expires_field_is_a_fault_of_its_dates() {

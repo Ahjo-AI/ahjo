@@ -19,6 +19,7 @@
 //! record = true                    # kept as it was received
 //! home = "records"                 # the one collection it belongs in
 //! source = true                    # what a page may cite in place of a quote
+//! weight = 0.7                     # how much a match in one counts; else 1
 //!
 //! [collections.notes]              # else every folder at the top is one
 //! entry = "topic"                  # each folder in it has a page of its name, of this kind
@@ -35,6 +36,15 @@
 //! scanner = "records"              # pages of this origin belong there
 //! [retired]
 //! "me/scans" = "scans go in records/"
+//! [weights]                        # of the pages in a folder, whatever their kind
+//! "records" = 0.7
+//!
+//! [[lifts]]                        # records that a question may be about
+//! folder = "records/minutes"
+//! when = ['(?i)\bdecided\b']       # what such a question says
+//! besides = ["decided", "we"]      # its words that name no subject
+//! weight = 2.4                     # of a record on the question's subject
+//! numbered = true                  # "ab12" in a search means the page x-ab12
 //! ```
 
 use std::collections::BTreeMap;
@@ -62,6 +72,8 @@ pub struct Policy {
     pub collections: Option<BTreeMap<String, Collection>>,
     pub origins: BTreeMap<String, String>,
     pub retired: BTreeMap<String, String>,
+    pub weights: BTreeMap<String, f64>,
+    pub lifts: Vec<Lift>,
     /// `volatile`, any of them.
     #[serde(skip)]
     pub is_volatile: Option<Regex>,
@@ -73,6 +85,24 @@ pub struct Kind {
     pub record: bool,
     pub home: Option<String>,
     pub source: bool,
+    pub weight: Option<f64>,
+}
+
+/// Records that rank higher when a search asks about them.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lift {
+    pub folder: String,
+    #[serde(default)]
+    when: Vec<String>,
+    #[serde(default)]
+    pub besides: Vec<String>,
+    pub weight: f64,
+    #[serde(default)]
+    pub numbered: bool,
+    /// `when`, any of them.
+    #[serde(skip)]
+    pub asks: Option<Regex>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -103,6 +133,8 @@ impl Default for Policy {
             collections: None,
             origins: BTreeMap::new(),
             retired: BTreeMap::new(),
+            weights: BTreeMap::new(),
+            lifts: Vec::new(),
             is_volatile: None,
         }
     }
@@ -117,7 +149,9 @@ impl Policy {
         }
         let folders = (policy.inbox.iter())
             .chain(&policy.ignore)
-            .chain(policy.retired.keys());
+            .chain(policy.retired.keys())
+            .chain(policy.weights.keys())
+            .chain(policy.lifts.iter().map(|lift| &lift.folder));
         for folder in folders {
             if folder.is_empty() || folder.starts_with('/') || folder.ends_with('/') {
                 return Err(format!(
@@ -132,6 +166,22 @@ impl Policy {
                 return Err("volatile: a pattern matches nothing at all, so every text".into());
             }
             policy.is_volatile = Some(any);
+        }
+        let weights = (policy.kinds.iter().flat_map(BTreeMap::values))
+            .filter_map(|kind| kind.weight)
+            .chain(policy.weights.values().copied())
+            .chain(policy.lifts.iter().map(|lift| lift.weight));
+        for weight in weights {
+            if !weight.is_finite() || weight <= 0.0 {
+                return Err(format!("weight {weight}: a weight is more than 0"));
+            }
+        }
+        for lift in &mut policy.lifts {
+            if !lift.when.is_empty() {
+                let any =
+                    Regex::new(&lift.when.join("|")).map_err(|error| format!("lifts: {error}"))?;
+                lift.asks = Some(any);
+            }
         }
         Ok(policy)
     }
@@ -156,6 +206,17 @@ impl Policy {
             || (self.kinds.as_ref())
                 .and_then(|kinds| kinds.get(kind))
                 .is_some_and(|kind| kind.record)
+    }
+
+    /// How much a match in a page at `path`, of `kind`, counts: as its
+    /// nearest weighed folder says, else its kind.
+    pub fn weight(&self, path: &str, kind: &str) -> f64 {
+        (self.weights.iter())
+            .filter(|(folder, _)| is_inside(path, folder))
+            .max_by_key(|(folder, _)| folder.len())
+            .map(|(_, weight)| *weight)
+            .or_else(|| self.kinds.as_ref()?.get(kind)?.weight)
+            .unwrap_or(1.0)
     }
 
     /// Whether this brain tells Records from other pages at all.
@@ -260,6 +321,9 @@ mod tests {
         assert!(policy.is_record("records/a/b.md", "topic"));
         assert!(policy.is_record("notes/a/b.md", "source"));
         assert!(!policy.is_record("notes/a/b.md", "topic"));
+        assert_eq!(policy.weight("records/a/b.md", "topic"), 0.7);
+        assert_eq!(policy.weight("notes/a/b.md", "source"), 0.7);
+        assert_eq!(policy.weight("notes/a/b.md", "topic"), 1.0);
         assert!(policy.holds("expired") && policy.holds("me") && !policy.holds("other"));
 
         assert!(Policy::default().holds("anything"));
@@ -267,6 +331,11 @@ mod tests {
             ("sumaries = true", "sumaries"),
             ("archive = \"a/b\"", "archive"),
             ("inbox = \"notes/\"", "notes/"),
+            ("[weights]\nnotes = 0", "weight 0"),
+            (
+                "[[lifts]]\nfolder = \"a\"\nweight = 2\nwhen = [\"(\"]",
+                "lifts",
+            ),
             ("volatile = [\"(\"]", "volatile"),
             ("volatile = [\"/runs\", \"\"]", "volatile"),
         ] {

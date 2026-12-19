@@ -1,51 +1,58 @@
 //! Ahjo Brain's pages. [`Brain`] is the whole interface: open a folder of
-//! Markdown, show a page with what it names and what names it, and check the
-//! lot. How a page is written, which folders hold pages and what a link
+//! Markdown, show a page with what it names and what names it, search them
+//! all and check the lot. How a page is written, which folders hold pages and what a link
 //! means are decided here, and no caller reads a file of the brain.
 //!
 //! The files are the truth and anyone may edit them at any time, so every
-//! answer first follows what changed. What a brain asks of its pages is its
+//! answer first follows what changed; a search alone answers from an index,
+//! which a thread keeps as the files are. What a brain asks of its pages is its
 //! own ([`policy`]), never this program's.
 
 mod check;
 mod expiry;
+mod folder;
+mod follow;
 mod front;
+mod index;
 mod links;
 mod page;
 mod pages;
 mod policy;
 mod relation;
+mod search;
+mod sources;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use ahjo_core::Error;
 
-use check::Check;
 pub use check::{Checked, Finding};
 pub use expiry::Part;
+use folder::{Folder, Moment};
+use follow::Follower;
+use index::Index;
 pub use page::Page;
-use pages::{Files, Pages};
-use policy::Policy;
 pub use relation::Relation;
+pub use search::{Found, Partial, Results, Search};
 
 /// A brain's folder, open for reading.
 pub struct Brain {
-    root: PathBuf,
-    now: Mutex<Arc<Moment>>,
+    folder: Arc<Folder>,
+    index: Arc<Index>,
+    /// Keeps the index as the files are, until dropped.
+    follower: Follower,
 }
 
-/// The brain as its files stood at one moment.
-#[derive(Default)]
-struct Moment {
-    /// The policy file's text, as last seen.
-    policy_text: String,
-    policy: Arc<Policy>,
-    /// What is wrong with it. `policy` is the last one that read.
-    policy_fault: Option<String>,
-    files: Files,
-    pages: Pages,
+/// Where a brain's files are.
+pub struct Places {
+    /// The folder of Markdown, which may be empty.
+    pub pages: PathBuf,
+    /// The files its sources were made from, each named by its hash.
+    pub sources: PathBuf,
+    /// What is worked out from the two. It may be deleted at any time.
+    pub index: PathBuf,
 }
 
 /// A page with what it names and what names it.
@@ -104,75 +111,61 @@ pub struct Entity {
 }
 
 impl Brain {
-    /// Opens the brain in the folder `root`, which may be empty.
-    pub fn open(root: &Path) -> Result<Brain, Error> {
-        let brain = Brain {
-            root: root.to_owned(),
-            now: Mutex::default(),
-        };
-        brain.now()?;
-        Ok(brain)
+    pub fn open(places: &Places) -> Result<Brain, Error> {
+        let folder = Arc::new(Folder::new(&places.pages));
+        let now = folder.now()?;
+        let (index, writer) = Index::open(places, &now);
+        let follower = Follower::start(folder.clone(), writer);
+        Ok(Brain {
+            folder,
+            index,
+            follower,
+        })
     }
 
-    /// The brain as its files stand now.
-    fn now(&self) -> Result<Arc<Moment>, Error> {
-        let mut held = self.now.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = held.clone();
-        let file = self.root.join(policy::FILE);
-        let (text, read) = match std::fs::read_to_string(&file) {
-            Ok(text) if text == before.policy_text => (text, None),
-            Ok(text) => {
-                let read = Policy::read(&text);
-                (text, Some(read))
+    /// Returns once a search finds the files as they stood when it was called.
+    pub fn caught_up(&self) {
+        self.follower.catch_up();
+    }
+
+    /// The pages that `asked` finds, the best first. It answers from the
+    /// index, which follows the files within a moment.
+    pub fn search(&self, asked: &Search) -> Result<Results, Error> {
+        let view = self.index.view()?;
+        if let Some(name) = &asked.collection {
+            let mut known: BTreeSet<&str> = match &view.moment.policy.collections {
+                Some(known) => known.keys().map(String::as_str).collect(),
+                None => (view.moment.pages.iter())
+                    .map(|page| page.collection.as_str())
+                    .collect(),
+            };
+            known.remove("");
+            if !known.contains(name.as_str()) {
+                let known = known.into_iter().collect::<Vec<_>>().join(", ");
+                let message = format!("there is no collection {name}; this brain has {known}");
+                return Err(Error::new("bad_request", message));
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let is_gone = !before.policy_text.is_empty() || before.policy_fault.is_some();
-                (String::new(), is_gone.then(|| Ok(Policy::default())))
-            }
-            Err(error) => (String::new(), Some(Err(error.to_string()))),
-        };
-        let (policy, policy_fault, is_other) = match read {
-            None => (before.policy.clone(), before.policy_fault.clone(), false),
-            Some(Ok(policy)) => (Arc::new(policy), None, true),
-            Some(Err(fault)) => (before.policy.clone(), Some(fault), false),
-        };
-        let nothing = Files::default();
-        let known = if is_other { &nothing } else { &before.files };
-        let (files, is_changed) = known.follow(&self.root, &policy)?;
-        if !is_changed
-            && !is_other
-            && text == before.policy_text
-            && policy_fault == before.policy_fault
-        {
-            return Ok(before);
         }
-        let now = Arc::new(Moment {
-            pages: Pages::of(&files, &policy),
-            policy_text: text,
-            policy,
-            policy_fault,
-            files,
-        });
-        *held = now.clone();
-        Ok(now)
+        let found = view.search(&self.folder.root, asked);
+        found.map_err(|failed| self.follower.told(&view.db, failed))
     }
 
     /// The page `name` means, with its text, and the brain as it was when
     /// the page read so.
     fn text(&self, name: &str) -> Result<(Arc<Moment>, Arc<Page>, String), Error> {
         let unreadable = |page: &Page, why: &str| {
-            let file = self.root.join(&page.path);
+            let file = self.folder.root.join(&page.path);
             Error::new("unreadable_page", format!("{} {why}", file.display()))
         };
         let mut tries = 0;
         loop {
-            let now = self.now()?;
+            let now = self.folder.now()?;
             let meant = now.pages.meant(name);
             let page = (*meant.first().ok_or_else(|| no_page(name))?).clone();
             if let Some(fault) = &page.fault {
                 return Err(unreadable(&page, fault));
             }
-            let text = pages::read(&self.root.join(&page.path))
+            let text = pages::read(&self.folder.root.join(&page.path))
                 .ok()
                 .and_then(|(_, bytes)| String::from_utf8(bytes).ok())
                 .filter(|text| Page::read(&page.path, text, &now.policy) == *page);
@@ -192,7 +185,7 @@ impl Brain {
         let (now, page, text) = self.text(name)?;
         let pages = &now.pages;
         let meant = pages.meant(name);
-        let file = self.root.join(&page.path);
+        let file = self.folder.root.join(&page.path);
 
         let link = |target: &String| Link {
             target: target.clone(),
@@ -243,7 +236,7 @@ impl Brain {
         direction: Direction,
         hops: u8,
     ) -> Result<(String, Vec<Step>), Error> {
-        let now = self.now()?;
+        let now = self.folder.now()?;
         let meant = now.pages.meant(name);
         let slug = meant.first().ok_or_else(|| no_page(name))?.slug.clone();
         // Each page's relationships, from both of its ends.
@@ -292,13 +285,13 @@ impl Brain {
 
     /// Pages that declare an Entity, of type `kind` if one is named.
     pub fn entities(&self, kind: Option<&str>) -> Result<Vec<Arc<Page>>, Error> {
-        let now = self.now()?;
+        let now = self.folder.now()?;
         Ok(of_type(&now, kind)?.cloned().collect())
     }
 
     /// The Entities called `name`: more than one when the name is shared.
     pub fn entity(&self, name: &str, kind: Option<&str>) -> Result<Vec<Entity>, Error> {
-        let now = self.now()?;
+        let now = self.folder.now()?;
         let all: Vec<_> = of_type(&now, kind)?.collect();
         let slug = links::slug_of_name(name);
         let by_slug: Vec<_> = all.iter().filter(|page| page.slug == slug).collect();
@@ -330,7 +323,7 @@ impl Brain {
                     .map(|other| (other.slug.as_str(), other))
                     .collect();
                 Entity {
-                    file: self.root.join(&page.path),
+                    file: self.folder.root.join(&page.path),
                     linked_from: linked_from.into_values().cloned().collect(),
                     names: (names.into_iter())
                         .filter(|name| *name != page.slug)
@@ -344,7 +337,7 @@ impl Brain {
     /// The brain's pages by facet, with their summaries, as Markdown; those
     /// of one `facet` if one is named.
     pub fn map(&self, facet: Option<&str>) -> Result<String, Error> {
-        let now = self.now()?;
+        let now = self.folder.now()?;
         let day = expiry::today();
         let mut groups: BTreeMap<&str, Vec<&Page>> = BTreeMap::new();
         for page in now.pages.iter() {
@@ -367,7 +360,7 @@ impl Brain {
                 }
             }
         }
-        let listed = now.check(&self.root).facets();
+        let listed = now.check(&self.folder.root).facets();
         let mut order: Vec<&str> = (listed.iter().map(String::as_str))
             .filter(|facet| groups.contains_key(facet))
             .collect();
@@ -406,19 +399,7 @@ impl Brain {
     /// What is wrong in the brain; with `paths`, what involves those pages,
     /// deleted ones included.
     pub fn check(&self, paths: Option<&[String]>) -> Result<Checked, Error> {
-        Ok(self.now()?.check(&self.root).run(paths))
-    }
-}
-
-impl Moment {
-    fn check<'a>(&'a self, root: &'a Path) -> Check<'a> {
-        Check {
-            root,
-            policy: &self.policy,
-            policy_fault: self.policy_fault.as_deref(),
-            files: &self.files,
-            pages: &self.pages,
-        }
+        Ok(self.folder.now()?.check(&self.folder.root).run(paths))
     }
 }
 

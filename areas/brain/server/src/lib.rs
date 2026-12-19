@@ -14,7 +14,8 @@ use std::sync::Arc;
 
 use ahjo_brain_contract::pages::{
     EntitiesListed, EntitiesShown, EntityList, EntityShow, MapShow, MapShown, NAMES, PageCheck,
-    PageShow, PagesChecked, RelationList, RelationsListed, UNKNOWN_PAGE, UNREADABLE_PAGE,
+    PageSearch, PageShow, PagesChecked, RelationList, RelationsListed, UNKNOWN_PAGE,
+    UNREADABLE_PAGE,
 };
 use ahjo_brain_engine::Brain;
 use ahjo_core::{Error, TypedCommand};
@@ -42,7 +43,11 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
     let places = Places::read(&setup.config, &setup.dir)?;
     places.prepare()?;
     Built::now(Server {
-        brain: Arc::new(Brain::open(&places.pages)?),
+        brain: Arc::new(Brain::open(&ahjo_brain_engine::Places {
+            pages: places.pages,
+            sources: places.sources,
+            index: places.index,
+        })?),
     })
 }
 
@@ -50,6 +55,12 @@ impl Area for Server {
     fn commands(&self) -> Vec<Command> {
         vec![
             self.reads(|brain, asked: PageShow| Ok(wire::shown(brain.show(&asked.page)?))),
+            self.reads(|brain, asked: PageSearch| {
+                if !(1..=100).contains(&asked.limit.unwrap_or(1)) {
+                    return Err(Error::new("bad_request", "limit is from 1 to 100"));
+                }
+                Ok(wire::found(brain.search(&wire::search(asked))?))
+            }),
             self.reads(|brain, asked: RelationList| {
                 let hops = asked.hops.unwrap_or(1);
                 if ![1, 2].contains(&hops) {
@@ -115,7 +126,9 @@ impl Server {
 fn status(error: &Error) -> Option<StatusCode> {
     Some(match error.code.as_str() {
         UNKNOWN_PAGE => StatusCode::NOT_FOUND,
-        UNREADABLE_PAGE | "no_pages_folder" | "brain_failed" => StatusCode::INTERNAL_SERVER_ERROR,
+        UNREADABLE_PAGE | "no_pages_folder" | "index_failed" | "brain_failed" => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
         _ => return None,
     })
 }

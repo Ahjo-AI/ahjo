@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use ahjo_brain_contract::pages::{
-    Direction, EntityList, EntityShow, MapShow, PageCheck, PageShow, RelationList, UNKNOWN_PAGE,
+    Direction, EntityList, EntityShow, MapShow, PageCheck, PageSearch, PageShow, RelationList,
+    UNKNOWN_PAGE,
 };
 use ahjo_brain_server::{LISTING, Places};
 use ahjo_core::Error;
@@ -21,6 +22,10 @@ const USAGE: &str = "brain: read what is known, and check the pages it is writte
 
 usage:
   brain map [FACET]                       the pages by facet, with their summaries
+  brain search WORDS [--COLLECTION|--expired] [--kind KIND] [--facet FACET] [--limit N] [--brief]
+                                          the pages that hold the words, best first; in one
+                                          folder at the top, such as --notes, or in the archive;
+                                          --brief: a line each, and what else is said on error output
   brain show PAGE                         a page, what it names and what names it
   brain relations PAGE [--out|--in] [--hops 1|2]
                                           its typed relationships, and the pages that hold them
@@ -144,6 +149,7 @@ async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
             where_it_is(Args::read(words, &[flags, COMMON], 0..=0, "")?)
         }
         "show" => show(Args::read(words, &[COMMON], 1..=usize::MAX, a_page)?).await,
+        "search" => search(words).await,
         "relations" => {
             let flags = &["--out", "--in", "--hops="];
             relations(Args::read(words, &[flags, COMMON], 1..=usize::MAX, a_page)?).await
@@ -160,8 +166,8 @@ async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
         _ if is_map_write => Err(not_yet("map --write")),
         "map" => map(Args::read(words, &[COMMON], 0..=1, "")?).await,
         "check" => check(Args::read(words, &[&["--staged"], COMMON], 0..=0, "")?).await,
-        "search" | "ask" | "commit" | "write" | "edit" | "new" | "delete" | "move"
-        | "add-source" | "history" | "pull" | "repair" => Err(not_yet(command)),
+        "ask" | "commit" | "write" | "edit" | "new" | "delete" | "move" | "add-source"
+        | "history" | "pull" | "repair" => Err(not_yet(command)),
         "reads" | "sessions" | "transcripts" => Err(Failed::said(format!(
             "{command} reads agents' session transcripts, which is not part of Ahjo Brain"
         ))),
@@ -288,6 +294,67 @@ async fn show(args: Args) -> Result<ExitCode, Failed> {
         shown => shown?,
     };
     print(&args, &shown, show::page(&page, &shown))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn search(words: &[String]) -> Result<ExitCode, Failed> {
+    const FLAGS: &[&str] = &[
+        "--in=",
+        "--kind=",
+        "--facet=",
+        "--limit=",
+        "--expired",
+        "--all",
+        "--brief",
+    ];
+    // A brain's collections are its own, so --notes is --in=notes.
+    let is_known =
+        |flag: &str| (FLAGS.iter().chain(COMMON)).any(|known| known.trim_end_matches('=') == flag);
+    let words: Vec<String> = (words.iter())
+        .map(|word| match word.strip_prefix("--") {
+            Some(name) if !name.is_empty() && !name.contains('=') && !is_known(word) => {
+                format!("--in={name}")
+            }
+            _ => word.clone(),
+        })
+        .collect();
+    let args = Args::read(
+        &words,
+        &[FLAGS, COMMON],
+        1..=usize::MAX,
+        "name what to find",
+    )?;
+    let limit = (args.number("--limit")?)
+        .map(|limit| usize::try_from(limit).map_err(|_| Failed::usage("--limit is from 1 to 100")))
+        .transpose()?;
+    let own = |flag| args.value(flag).map(str::to_owned);
+    if args.values("--in").count() + usize::from(args.has("--expired")) > 1 {
+        return Err(Failed::usage(
+            "search one collection, or --expired, or neither for all that hold",
+        ));
+    }
+    let asked = args.named().join(" ");
+    let request = PageSearch {
+        words: asked.clone(),
+        kind: own("--kind"),
+        facet: own("--facet"),
+        collection: own("--in"),
+        expired: args.has("--expired"),
+        limit,
+    };
+    let found = meant(None)?.call(&request).await?;
+    let notes = show::of_search(&asked, &found);
+    let is_brief = args.has("--brief");
+    let mut lines = Vec::new();
+    if is_brief && !args.has("--json") {
+        notes.iter().for_each(|note| eprintln!("{note}"));
+    } else {
+        lines.extend(notes);
+    }
+    lines.extend((found.found.iter()).map(|one| show::found(one, is_brief)));
+    if args.has("--json") || !lines.is_empty() {
+        print(&args, &found, lines.join("\n"))?;
+    }
     Ok(ExitCode::SUCCESS)
 }
 

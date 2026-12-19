@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use ahjo_brain_contract::pages as wire;
-use ahjo_brain_engine::{Direction, Entity, Finding, Link, Page, Shown, Step};
+use ahjo_brain_engine::{Direction, Entity, Finding, Link, Page, Results, Search, Shown, Step};
 
 pub fn line(page: &Page) -> wire::PageLine {
     wire::PageLine {
@@ -53,6 +53,41 @@ pub fn shown(shown: Shown) -> wire::PageShown {
             })
             .collect(),
         linked_from: lines(&shown.linked_from),
+    }
+}
+
+pub fn search(asked: wire::PageSearch) -> Search {
+    Search {
+        words: asked.words,
+        kind: asked.kind,
+        facet: asked.facet,
+        collection: asked.collection,
+        is_archive: asked.expired,
+        limit: asked.limit,
+    }
+}
+
+pub fn found(results: Results) -> wire::PagesFound {
+    wire::PagesFound {
+        has_match: results.found.iter().any(|found| !found.is_weak),
+        found: (results.found.into_iter())
+            .map(|found| wire::FoundPage {
+                page: line(&found.page),
+                section: found.section,
+                excerpt: found.excerpt,
+                is_weak: found.is_weak,
+                coverage: found.coverage,
+                superseded_by: found.superseded_by,
+            })
+            .collect(),
+        renamed: (results.renamed.into_iter())
+            .map(|(word, term)| wire::RenamedWord { word, term })
+            .collect(),
+        partial: results.partial.map(|partial| wire::PartialIndex {
+            done: partial.done,
+            of: partial.of,
+            was_damaged: partial.was_damaged,
+        }),
     }
 }
 
