@@ -13,6 +13,7 @@
 //! `KillMode=process` lets a restart signal only the node.
 
 mod apps;
+mod connect;
 mod follow;
 mod installed;
 mod product;
@@ -36,6 +37,7 @@ use serde_json::{Value, json};
 /// from answering, and giving up on it leaves the machine without a server.
 const WAIT: Duration = Duration::from_secs(30);
 
+pub use connect::HELP as CONNECT_HELP;
 pub use installed::HELP as INSTALLED_HELP;
 pub use product::{
     INSTALL_HELP as PRODUCT_INSTALL_HELP, INSTALL_USAGE as PRODUCT_INSTALL_USAGE,
@@ -58,6 +60,8 @@ wait until the node answers as this build. Linux and WSL. Run again it changes
 only what differs. A unit already running another build is refused: ahjo
 upgrade replaces a running node. The unit starts with this command's PATH
 (and AHJO_TMUX), which is where the node finds tmux and the agent programs.
+With Ahjo Brain \"main\" installed here, the node uses it, connected once
+(ahjo connect swarm off undoes it).
 
 With --follow this machine follows another node on the tailnet: it installs
 that node's own build instead of this one, checked file by file against the
@@ -87,7 +91,8 @@ build in time; if any step fails, every one is put back as it was and
 started again, and the upgrade fails with upgrade_failed. If putting one
 back fails too, it fails with upgrade_rollback_failed and says what state
 each is in. Where each listens and what it reads stay as ahjo install wrote
-them.
+them. A server with no connection yet to an app of its name here is
+connected, as ahjo install does; one there is, on or off, stays.
 
 The new desk and brain are the programs beside the new ahjo, or with desk
 or brain named, --from. A product installed here whose new program is
@@ -170,6 +175,7 @@ pub async fn run(verb: &str, args: &[String]) -> i32 {
     let names_product = args.first().is_some_and(|word| !word.starts_with("--"));
     let done = match parse(verb, args) {
         _ if verb == "installed" => installed::list(args).await,
+        _ if verb == "connect" => connect::run(args).await,
         _ if names_product && verb != "upgrade" => product::run(verb, args).await,
         _ if names_product => upgrade_one(args).await,
         Ok(flags) if verb == "install" => install(&flags).await,
@@ -811,12 +817,14 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
             follow::service(&flags.unit)
         ));
     }
+    // Beside Ahjo Brain "main", the node uses it, once.
+    let offered = connect::offer(connect::App::Swarm, "main").await;
     let config_note = if config_file.exists() {
         "its settings"
     } else {
         "not there yet; the node runs with defaults until it is"
     };
-    let summary = format!(
+    let mut summary = format!(
         "{}\nAhjo {version} serves on {listen} as {service} ({}).\nBinaries: {}\nConfig: {} ({config_note})",
         if did.is_empty() {
             "Already installed; nothing changed.".to_owned()
@@ -831,9 +839,14 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
             .join(", "),
         config_file.display(),
     );
+    for line in &offered.lines {
+        summary.push_str(&format!("\n{line}"));
+    }
     Ok(json!({
         "summary": summary,
         "changed": !did.is_empty(),
+        "connected": offered.connected,
+        "not_connected": offered.not_connected,
         "version": version,
         "unit": service,
         "unit_file": unit_file,

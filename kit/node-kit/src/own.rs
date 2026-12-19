@@ -1,6 +1,7 @@
 //! The node's own commands, which every node has whatever areas
 //! it serves: no area may list one ([`crate::listing::check`]). They show its
-//! config, and what the apps connected to it show (view control).
+//! config, what the apps connected to it show (view control), and its
+//! connections to other products' servers ([`crate::connection`]).
 
 use std::sync::Arc;
 
@@ -14,7 +15,8 @@ use crate::config::Config;
 use crate::view::{self, Views};
 
 /// The names of the node's own commands.
-pub const COMMANDS: &[&str] = ahjo_core::commands::NAMES;
+pub const COMMANDS: &[&str] =
+    ahjo_core::command_names!(ahjo_core::commands::NAMES, ahjo_core::connection::NAMES);
 
 /// What the node's own commands read.
 pub(crate) struct Own {
@@ -24,6 +26,8 @@ pub(crate) struct Own {
     pub node: NodeId,
     /// The apps connected to this node, for view control.
     pub views: Arc<Views>,
+    /// Its data folder, which keeps its connections.
+    pub dir: std::path::PathBuf,
 }
 
 impl Own {
@@ -45,6 +49,11 @@ pub(crate) fn commands(own: &Arc<Own>) -> Vec<Command> {
     commands.push(Command::for_request(
         Effect::Reads,
         |_: VersionList| async { Ok::<_, Error>(listed()) },
+    ));
+    commands.extend(crate::connection::commands(
+        "Ahjo Swarm",
+        own.dir.clone(),
+        crate::connection::SWARM_USES,
     ));
     commands
 }

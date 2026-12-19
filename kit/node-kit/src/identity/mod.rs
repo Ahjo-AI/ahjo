@@ -60,6 +60,12 @@ impl Identity {
         };
         Ok(base.join("ahjo"))
     }
+
+    /// Whether a node has made its id in `dir`: one has run with it as its
+    /// folder.
+    pub fn made_in(dir: &Path) -> bool {
+        dir.join(ID_FILE).is_file()
+    }
 }
 
 /// Reads the node id, or makes one. The id is written whole to a file of

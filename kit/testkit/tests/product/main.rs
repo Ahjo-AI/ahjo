@@ -105,7 +105,10 @@ async fn it_names_itself_and_has_nothing_of_swarms() {
     let (_, hello) = local(&server, "/mcp", ask("initialize")).await;
     assert_eq!(hello["result"]["serverInfo"]["name"], "lamps");
     let instructions = hello["result"]["instructions"].as_str().unwrap();
-    assert_eq!(instructions, "Ahjo Lamps, the user's hall: lamps tools.");
+    assert_eq!(
+        instructions,
+        "Ahjo Lamps, the user's hall: lamps, connection tools."
+    );
     let (_, listed) = local(&server, "/mcp", ask("tools/list")).await;
     let tools: Vec<_> = listed["result"]["tools"]
         .as_array()
@@ -113,7 +116,9 @@ async fn it_names_itself_and_has_nothing_of_swarms() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tools, NAMES);
+    // Its areas', then its connections' ([`ahjo_node_kit::connection`]).
+    let own = ahjo_core::connection::NAMES;
+    assert_eq!(tools, [NAMES, own].concat());
     for swarms in [
         "/apps/linux",
         "/install.ps1",

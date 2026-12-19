@@ -51,7 +51,8 @@ fn authority(url: &str) -> Option<String> {
     Some(format!("{host}:{}", uri.port_u16().unwrap_or(80)))
 }
 
-pub(crate) fn recorded(config_dir: &Path) -> Option<String> {
+/// The address the server whose folder is `config_dir` recorded, while it runs.
+pub fn recorded(config_dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(config_dir.join(FILE)).ok()?;
     let addr: SocketAddr = text.trim().parse().ok()?;
     Some(addr.to_string())

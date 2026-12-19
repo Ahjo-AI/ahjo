@@ -131,6 +131,7 @@ fn own_commands_have_help_and_a_wrong_command_line_exits_2() {
         "upgrade",
         "uninstall",
         "installed",
+        "connect",
         "version",
         "mcp",
         "kinds",
@@ -169,6 +170,13 @@ fn own_commands_have_help_and_a_wrong_command_line_exits_2() {
             "usage: ahjo uninstall desk|brain",
         ),
         (&["installed", "--bogus"], "usage: ahjo installed"),
+        (&["connect", "lamps", "off"], "usage: ahjo connect"),
+        (&["connect", "brain"], "usage: ahjo connect"),
+        (&["connect", "swarm", "grove", "off"], "usage: ahjo connect"),
+        (
+            &["connect", "brain", "main", "maybe"],
+            "usage: ahjo connect",
+        ),
         (&["--bogus"], "ahjo --help"),
     ] {
         let out = ahjo(args);

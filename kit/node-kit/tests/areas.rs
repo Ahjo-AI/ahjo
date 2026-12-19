@@ -962,7 +962,10 @@ async fn each_area_is_an_mcp_server_and_the_cli_sees_them_all() {
             "view_show",
             "view_open",
             "view_send",
-            "version_list"
+            "version_list",
+            "connection_list",
+            "connection_create",
+            "connection_edit"
         ]
     );
     assert_eq!(
@@ -979,7 +982,10 @@ async fn each_area_is_an_mcp_server_and_the_cli_sees_them_all() {
             "view_show",
             "view_open",
             "view_send",
-            "version_list"
+            "version_list",
+            "connection_list",
+            "connection_create",
+            "connection_edit"
         ]
     );
 

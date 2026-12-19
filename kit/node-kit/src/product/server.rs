@@ -19,9 +19,10 @@ use tokio::sync::oneshot;
 
 use super::{Instance, Product, SECTION, SERVER};
 use crate::config::NodeSection;
+use crate::connection;
 use crate::events::{self, Log};
 use crate::identity::Identity;
-use crate::mcp::{self, Commands, Mcp};
+use crate::mcp::{self, Commands, Group, Mcp};
 use crate::serve::trust::guard;
 use crate::serve::{self, Liveness, Serving, Shared, Trust};
 use crate::{Failure, Listing, Provided, Setup, address, listing};
@@ -55,6 +56,11 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         "an area is named {SECTION}, which is the server's own section"
     );
     anyhow::ensure!(
+        !names.contains(&connection::GROUP),
+        "an area is named {}, which is the server's connections",
+        connection::GROUP
+    );
+    anyhow::ensure!(
         !names.contains(&mcp::AGENT),
         "an area is named {}, which is the tools for agents",
         mcp::AGENT
@@ -83,13 +89,25 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
     let (built, off) = serve::build(&setup, areas)?;
     let offered = built.iter().filter_map(|(_, area)| area.agent_tools());
     let offered = offered.collect();
+    // Its own commands, beside its areas': its connections to the
+    // products it uses.
+    let mut groups = serve::groups(&built)?;
+    groups.push(Group {
+        name: connection::GROUP,
+        commands: connection::commands(
+            instance.product.title,
+            here.data.clone(),
+            instance.product.uses,
+        ),
+        upstream: None,
+    });
     let mcp = Mcp::new(
         mcp::Server::Product {
             product: instance.product,
             instance: instance.name.clone(),
         },
         node.id.clone(),
-        serve::groups(&built)?,
+        groups,
         off.clone(),
         &[],
         &NodeSection::default(),

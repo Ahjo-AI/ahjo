@@ -16,6 +16,9 @@ mod server;
 
 pub use args::{Args, BadWords};
 pub use call::OLDER_SERVER;
+#[cfg(test)]
+pub(crate) use instance::find_in;
+pub(crate) use instance::well_named;
 pub use instance::{Here, Instance, Place, SECTION};
 pub(crate) use server::meant;
 pub use server::{Held, Server, serve};
@@ -40,6 +43,9 @@ pub struct Product {
     /// The port of an instance whose file names none.
     pub port: u16,
     pub release: Release,
+    /// The products whose servers its server connects to
+    /// ([`crate::connection`]).
+    pub uses: &'static [Product],
 }
 
 /// Which release a build is of, and the ones it works with.
@@ -65,6 +71,7 @@ pub const DESK: Product = Product {
     title: "Ahjo Desk",
     port: 7320,
     release: Release::THIS,
+    uses: &[BRAIN],
 };
 
 /// Ahjo Brain: the `brain` command and its server.
@@ -73,6 +80,7 @@ pub const BRAIN: Product = Product {
     title: "Ahjo Brain",
     port: 7330,
     release: Release::THIS,
+    uses: &[],
 };
 
 /// The products with a server of their own, which `ahjo install` sets up.

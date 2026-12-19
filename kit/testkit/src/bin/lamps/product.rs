@@ -21,11 +21,14 @@ pub const LAMPS: Product = Product {
         version: "1.0.0",
         serves: "1.0.0",
     },
+    uses: &[],
 };
 
-/// Lamps as its release `number`, 1 to 3, has it.
+/// Lamps as its release `number`, 1 to 3, has it; 0 is the first release
+/// as this build, for a test that needs a server of its own release.
 pub fn release(number: usize) -> (Product, &'static [Listing]) {
     let (version, serves, areas) = match number {
+        0 => (Release::THIS.version, Release::THIS.serves, AREAS),
         1 => ("1.0.0", "1.0.0", AREAS),
         2 => ("1.1.0", "1.0.0", SECOND),
         _ => ("1.2.0", "1.1.0", THIRD),

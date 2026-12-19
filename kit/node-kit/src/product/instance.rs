@@ -270,14 +270,18 @@ fn variable(product: Product) -> String {
     format!("AHJO_{}", product.name.to_ascii_uppercase())
 }
 
-fn well_named(name: &str) -> bool {
+pub(crate) fn well_named(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn find_in(product: Product, folder: &Path, named: Option<&str>) -> Result<Instance, Error> {
+pub(crate) fn find_in(
+    product: Product,
+    folder: &Path,
+    named: Option<&str>,
+) -> Result<Instance, Error> {
     match named {
         Some(name) if well_named(name) => {
             let path = folder.join(format!("{name}.toml"));
@@ -400,6 +404,7 @@ mod tests {
         title: "Ahjo Lamps",
         port: 7399,
         release: crate::product::Release::THIS,
+        uses: &[],
     };
 
     fn written(folder: &Path, name: &str, text: &str) -> PathBuf {

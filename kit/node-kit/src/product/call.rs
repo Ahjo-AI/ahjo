@@ -60,35 +60,10 @@ impl Instance {
         let who = self.who();
         let internal =
             |what: &str, error| Error::new("internal", format!("{} {what}: {error}", C::NAME));
-        let Some(at) = self.reached_at() else {
-            return Err(Error::new("no_server", format!("{who} is not running")));
-        };
-        let silent = |why: String| {
-            let message = format!("{who} does not answer at {at}: {why}");
-            Error::new("no_server", message)
-        };
         let body = serde_json::to_value(request)
             .map_err(|error| internal("request does not encode", error))?;
-
-        let client = NodeClient::of_server(at.clone(), self.label());
-        let (mut connection, server) = match tokio::time::timeout(GREETING, greeted(&client)).await
-        {
-            Ok(Ok(greeted)) => greeted,
-            Ok(Err(error)) => {
-                return Err(match error.downcast::<NodeError>() {
-                    Ok(refused) if refused.code != "ERROR" => {
-                        Error::new(refused.code, refused.message)
-                    }
-                    Ok(_) => Error::new("wrong_server", format!("{at} is not {who}")),
-                    Err(error) => silent(match error.downcast_ref::<Unreachable>() {
-                        Some(unreachable) => unreachable.why.clone(),
-                        None => format!("{error:#}"),
-                    }),
-                });
-            }
-            Err(_) => return Err(silent(format!("nothing within {} s", GREETING.as_secs()))),
-        };
-        self.is_near(&server)?;
+        let (client, at) = self.client()?;
+        let (mut connection, server) = self.greet(&client, &at).await?;
 
         let path = format!("/api/call/{}", C::NAME);
         let asked = connection.request(Method::POST, &path, Some(body));
@@ -112,6 +87,56 @@ impl Instance {
             }
         };
         serde_json::from_value(answer).map_err(|error| internal("answer does not read", error))
+    }
+
+    /// Whether this instance's server answers, and is of a release this
+    /// build works with: the refusal says why not, as [`Instance::call`]'s.
+    pub async fn answers(&self) -> Result<(), Error> {
+        let (client, at) = self.client()?;
+        self.greet(&client, &at).await.map(|_| ())
+    }
+
+    /// A client of its server, and where this machine reaches it.
+    fn client(&self) -> Result<(NodeClient, String), Error> {
+        match self.reached_at() {
+            Some(at) => Ok((NodeClient::of_server(at.clone(), self.label()), at)),
+            None => Err(Error::new(
+                "no_server",
+                format!("{} is not running", self.who()),
+            )),
+        }
+    }
+
+    /// A connection to its server, which has said it is near this build's
+    /// release.
+    async fn greet<'c>(
+        &self,
+        client: &'c NodeClient,
+        at: &str,
+    ) -> Result<(Connection<'c>, Greeting), Error> {
+        let who = self.who();
+        let silent = |why: String| {
+            let message = format!("{who} does not answer at {at}: {why}");
+            Error::new("no_server", message)
+        };
+        let (connection, server) = match tokio::time::timeout(GREETING, greeted(client)).await {
+            Ok(Ok(greeted)) => greeted,
+            Ok(Err(error)) => {
+                return Err(match error.downcast::<NodeError>() {
+                    Ok(refused) if refused.code != "ERROR" => {
+                        Error::new(refused.code, refused.message)
+                    }
+                    Ok(_) => Error::new("wrong_server", format!("{at} is not {who}")),
+                    Err(error) => silent(match error.downcast_ref::<Unreachable>() {
+                        Some(unreachable) => unreachable.why.clone(),
+                        None => format!("{error:#}"),
+                    }),
+                });
+            }
+            Err(_) => return Err(silent(format!("nothing within {} s", GREETING.as_secs()))),
+        };
+        self.is_near(&server)?;
+        Ok((connection, server))
     }
 
     /// Offers this instance's tools for agents ([`mcp::AGENT`]) over stdio,

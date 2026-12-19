@@ -23,6 +23,7 @@ use ahjo_node_kit::product::{Instance, PRODUCTS, Product, SECTION};
 use axum::http::Method;
 use serde_json::{Value, json};
 
+use super::connect::{self, App};
 use super::unit::ServerUnit;
 use super::{
     answers, home, io, linux_only, place, same_bytes, state, systemctl, unit_dir,
@@ -41,7 +42,9 @@ here as a systemd user unit, and wait until it answers. NAME is the
 workspace's, such as grove (default main). Run again it changes only what
 differs; a running instance's program is not replaced (ahjo upgrade does
 that). Its file is <config dir>/<product>/NAME.toml, and only [server] in it
-is written: what else it says stays.
+is written: what else it says stays. With an app of the same NAME here
+that it uses or that uses it (Swarm counts as main), it connects them
+once, and says so with how to undo it (ahjo connect).
 
   --data      dir: where it keeps everything (default
               ~/.local/share/ahjo/<product>/NAME)
@@ -178,7 +181,7 @@ fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
 
 /// What an instance's name may be: its file's name (as the node kit reads
 /// it).
-fn well_named(name: &str) -> bool {
+pub(super) fn well_named(name: &str) -> bool {
     !name.is_empty()
         && (name.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
@@ -486,17 +489,21 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
             Ok(_) => format!("It answers at {given}."),
             Err(why) => format!("It does not answer at {given} now: {why}."),
         };
+        let offered = connect::offer(App::Product(product), &name).await;
         let summary = format!(
             "{}\n{} \"{name}\" is served by {given}; nothing of it runs here. {reach}\n\
-             Command: {}\nConfig: {}",
+             Command: {}\nConfig: {}{}",
             said(&did),
             product.title,
             program.display(),
-            file.display()
+            file.display(),
+            lines(&offered)
         );
         return Ok(json!({
             "summary": summary,
             "changed": !did.is_empty(),
+            "connected": offered.connected,
+            "not_connected": offered.not_connected,
             "product": product.name,
             "instance": name,
             "home": given,
@@ -560,18 +567,23 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
             port = listen.port()
         ),
     };
+    // Beside the instances of the same name it uses or that use it, once.
+    let offered = connect::offer(App::Product(product), &name).await;
     let summary = format!(
         "{}\n{} {version} \"{name}\" serves on {listen} as {unit_name}. {reach}\n\
-         Program: {}\nConfig: {}\nData: {}",
+         Program: {}\nConfig: {}\nData: {}{}",
         said(&did),
         product.title,
         program.display(),
         file.display(),
         here.data.display(),
+        lines(&offered)
     );
     Ok(json!({
         "summary": summary,
         "changed": !did.is_empty(),
+        "connected": offered.connected,
+        "not_connected": offered.not_connected,
         "product": product.name,
         "instance": name,
         "version": version,
@@ -583,6 +595,13 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
         "config": file,
         "data": here.data,
     }))
+}
+
+/// What offering the connections said, each line after a line break.
+fn lines(offered: &connect::Offered) -> String {
+    (offered.lines.iter())
+        .map(|line| format!("\n{line}"))
+        .collect()
 }
 
 fn said(did: &[String]) -> String {

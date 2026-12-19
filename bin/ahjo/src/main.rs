@@ -26,6 +26,7 @@ usage:
   ahjo uninstall [--unit name]                         take the unit and its build away
   ahjo uninstall desk|brain [NAME]                     take one instance's unit away
   ahjo installed [--json]                              what is installed here, and its health
+  ahjo connect swarm|desk|brain [NAME] on|off          its connections to the apps installed here
   ahjo mcp [--area name]... [--node addr:port]         the node's commands as MCP tools on stdio
   ahjo kinds                                           who owns which frame kinds
   ahjo hook <url> [--then command...] [payload]        (run by a program's own hook)
@@ -116,6 +117,7 @@ command to run with the same payload."
             install::PRODUCT_UNINSTALL_HELP
         ),
         "installed" => install::INSTALLED_HELP.into(),
+        "connect" => install::CONNECT_HELP.into(),
         _ => return None,
     })
 }
@@ -197,6 +199,11 @@ async fn run(command: &str, args: &[String]) -> Result<i32> {
     match command {
         "" | "-h" | "--help" | "help" => help(args).await,
         "serve" => serve(args).await.map(|()| 0),
+        "connect" if cfg!(windows) => Err(Error::new(
+            "not_here",
+            "ahjo connect acts on the servers ahjo install set up, which Windows has none of",
+        )
+        .into()),
         "install" | "upgrade" | "uninstall" | "installed" if cfg!(windows) => Err(Error::new(
             "not_here",
             format!(
@@ -206,7 +213,9 @@ async fn run(command: &str, args: &[String]) -> Result<i32> {
             ),
         )
         .into()),
-        "install" | "upgrade" | "uninstall" | "installed" => Ok(install::run(command, args).await),
+        "install" | "upgrade" | "uninstall" | "installed" | "connect" => {
+            Ok(install::run(command, args).await)
+        }
         "--version" | "-V" => {
             println!("ahjo {}", ahjo_node_kit::VERSION);
             Ok(0)

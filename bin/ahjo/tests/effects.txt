@@ -153,6 +153,9 @@ view_show reads
 view_open sets
 view_send writes
 version_list reads
+connection_list reads
+connection_create writes
+connection_edit sets
 swarm_search reads
 swarm_read reads
 swarm_change destroys

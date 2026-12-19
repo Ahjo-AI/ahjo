@@ -258,6 +258,7 @@ pub async fn start_with_config_commit(
         areas: names.clone(),
         node: node.id.clone(),
         views: Arc::default(),
+        dir: dir.clone(),
     });
     let mut groups = groups(&built)?;
     groups.push(Group {

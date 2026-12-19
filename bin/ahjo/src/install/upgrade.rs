@@ -847,6 +847,13 @@ async fn finish(
         )),
         None => {}
     }
+    // What was not connected before, as when a server did not answer
+    // install, or an older build had no connections: offered once more,
+    // and never changed where there is one.
+    let offered = super::connect::offer_every().await;
+    for line in &offered.lines {
+        summary.push_str(&format!("\n{line}"));
+    }
     let main = swarm.or(parts.first()).expect("an upgrade has a part");
     let (released, node) = match release.map(|release| (&release.origin, &release.version)) {
         Some((release::Origin::Published, version)) => (Some(version), None),
@@ -865,6 +872,8 @@ async fn finish(
         "binary": swarm.map(|swarm| &swarm.program),
         "windows_apps": windows_apps,
         "products": products,
+        "connected": offered.connected,
+        "not_connected": offered.not_connected,
     }))
 }
 

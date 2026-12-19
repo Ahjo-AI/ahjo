@@ -1900,6 +1900,230 @@ async fn a_machine_that_uses_anothers_desk_runs_none_and_its_command_reaches_it(
     assert_eq!(health(&at).await["instance"], "grove");
 }
 
+/// `command` on the server at `at`, as its app calls it.
+async fn call(at: &str, command: &str, body: Value) -> Value {
+    let client = ahjo_node_kit::NodeClient::new(Some(&format!("http://{at}/"))).unwrap();
+    let path = format!("/api/call/{command}");
+    let (answer, _) = client
+        .request(axum::http::Method::POST, &path, Some(body), None)
+        .await
+        .unwrap();
+    answer
+}
+
+/// What a server's connections file keeps of `product`: its instance and
+/// whether it is on.
+fn kept(data: &Path, product: &str) -> Option<(String, bool)> {
+    let text = std::fs::read_to_string(data.join("connections.json")).ok()?;
+    let kept: Value = serde_json::from_str(&text).unwrap();
+    let entry = &kept["connections"][product];
+    Some((
+        entry["instance"].as_str()?.to_owned(),
+        entry["on"].as_bool()?,
+    ))
+}
+
+impl Machine {
+    /// A brain program of this build's release: lamps, standing in for it.
+    fn this_brain(&self) -> PathBuf {
+        let program = self.dir.join("builds/brain-now");
+        write_script(
+            &program,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in --version) echo 'brain {}'; exit 0 ;; esac\n\
+                 LAMPS_AS=brain LAMPS_RELEASE=0 exec {} \"$@\"\n",
+                ahjo_node_kit::VERSION,
+                lamps_program().display()
+            ),
+        );
+        program
+    }
+
+    fn install_brain(&self, build: &Path, name: &str, at: &str) -> Output {
+        let root = self.dir.join("root");
+        let brain = self.this_brain();
+        // What lamps, standing in for the Brain, reads besides [server].
+        let file = self.dir.join(format!("xdg/ahjo/brain/{name}.toml"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        if !file.exists() {
+            std::fs::write(&file, "[lamps]\nroom = \"hall\"\n").unwrap();
+        }
+        let args = [
+            "install",
+            "brain",
+            name,
+            "--root",
+            root.to_str().unwrap(),
+            "--timeout",
+            HEALTHY_WITHIN,
+            "--listen",
+            at,
+            "--from",
+            brain.to_str().unwrap(),
+        ];
+        self.product(build, &args)
+    }
+
+    /// `ahjo connect <args> --json`, and what it printed.
+    fn connect(&self, build: &Path, args: &[&str]) -> Output {
+        let mut command = self.command(build);
+        command.arg("connect").args(args).arg("--json");
+        command.output().unwrap()
+    }
+
+    fn desk_data(&self, name: &str) -> PathBuf {
+        self.dir.join(format!("home/.local/share/ahjo/desk/{name}"))
+    }
+
+    fn swarm_data(&self) -> PathBuf {
+        self.dir.join("xdg/ahjo")
+    }
+}
+
+/// Installing Ahjo Brain beside Swarm and a Desk of the same name connects
+/// both to it without asking, says so in one line with the undo, and does
+/// it once: the undo holds through installing again, through taking the
+/// Desk away and back, and through the Brain gone and back. Swarm, stopped
+/// then, is said, and its next install connects it. A Desk of another name
+/// is never connected to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_app_is_connected_once_and_an_undo_holds() {
+    let Some(tmux) = Server::start_in("ahjo-connect") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let build = machine.build("first");
+    machine.succeeded(&machine.install(&build));
+    machine.systemctl(&["stop", &format!("{UNIT}.service")]);
+    let (desk_at, brain_at) = (another_address(), another_address());
+    let desk = machine.succeeded(&machine.install_desk(&build, "main", &["--listen", &desk_at]));
+    assert_eq!(desk["connected"], serde_json::json!([]), "{desk}");
+    assert!(!desk["summary"].as_str().unwrap().contains("connected"));
+
+    // The Brain is found by the Desk, and the line names it and its undo;
+    // Swarm, stopped, is said.
+    let brain = machine.succeeded(&machine.install_brain(&build, "main", &brain_at));
+    let summary = brain["summary"].as_str().unwrap();
+    let said: Vec<&str> = summary
+        .lines()
+        .filter(|l| l.contains("connected"))
+        .collect();
+    assert_eq!(said.len(), 2, "{summary}");
+    assert_eq!(
+        said[0],
+        "Ahjo Brain found and connected. Undo: ahjo connect brain off, or turn it off \
+         in settings.",
+        "{summary}"
+    );
+    assert!(
+        said[1].starts_with("Ahjo Swarm is not connected to Ahjo Brain \"main\": ")
+            && said[1].ends_with(". ahjo upgrade tries again."),
+        "{summary}"
+    );
+    let users = |answer: &Value, key: &str| -> Vec<String> {
+        (answer[key].as_array().unwrap().iter())
+            .map(|row| row["user"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(users(&brain, "connected"), ["desk"], "{brain}");
+    assert_eq!(users(&brain, "not_connected"), ["swarm"], "{brain}");
+
+    // Swarm's next install connects it, and says so naming Swarm.
+    let swarm = machine.succeeded(&machine.install(&build));
+    let summary = swarm["summary"].as_str().unwrap();
+    assert!(
+        summary.ends_with(
+            "\nAhjo Swarm found and connected. Undo: ahjo connect swarm off, or turn it \
+             off in settings."
+        ),
+        "{summary}"
+    );
+    assert_eq!(users(&swarm, "connected"), ["swarm"], "{swarm}");
+    let on = Some(("main".to_owned(), true));
+    assert_eq!(kept(&machine.desk_data("main"), "brain"), on);
+    assert_eq!(kept(&machine.swarm_data(), "brain"), on);
+    // Each server says it works, the Brain answering.
+    for at in [&desk_at, &machine.listen()] {
+        let listed = call(at, "connection_list", serde_json::json!({})).await;
+        let row = &listed["connections"][0];
+        assert_eq!(
+            (&row["product"], &row["instance"], &row["working"]),
+            (&"brain".into(), &"main".into(), &true.into()),
+            "{listed}"
+        );
+    }
+
+    // Undone, every connection the line named is off, and says so.
+    let off = machine.succeeded(&machine.connect(&build, &["brain", "off"]));
+    let said = off["summary"].as_str().unwrap();
+    assert!(
+        said.contains("Disconnected Ahjo Swarm from Ahjo Brain \"main\".")
+            && said.contains("Disconnected Ahjo Desk \"main\" from Ahjo Brain \"main\"."),
+        "{said}"
+    );
+    let off = Some(("main".to_owned(), false));
+    let listed = call(&desk_at, "connection_list", serde_json::json!({})).await;
+    assert_eq!(listed["connections"][0]["working"], false, "{listed}");
+
+    // Installing either again, or the Desk anew, never turns it back on.
+    let again = machine.succeeded(&machine.install_brain(&build, "main", &brain_at));
+    assert_eq!(again["connected"], serde_json::json!([]), "{again}");
+    machine.succeeded(&machine.install_desk(&build, "main", &[]));
+    machine.succeeded(&machine.product(&build, &["uninstall", "desk", "main"]));
+    let back = machine.succeeded(&machine.install_desk(&build, "main", &[]));
+    assert_eq!(back["connected"], serde_json::json!([]), "{back}");
+    assert!(
+        !back["summary"].as_str().unwrap().contains("connected"),
+        "{back}"
+    );
+    assert_eq!(kept(&machine.desk_data("main"), "brain"), off);
+    assert_eq!(kept(&machine.swarm_data(), "brain"), off);
+
+    // By hand it comes back on, for the Desk alone.
+    let on_again = machine.succeeded(&machine.connect(&build, &["desk", "on"]));
+    let said = on_again["summary"].as_str().unwrap();
+    assert_eq!(
+        said, "Connected Ahjo Desk \"main\" to Ahjo Brain \"main\".",
+        "{on_again}"
+    );
+    assert_eq!(kept(&machine.desk_data("main"), "brain"), on);
+    assert_eq!(kept(&machine.swarm_data(), "brain"), off);
+
+    // With the Brain gone, its undo still reaches the Desk; back, it stays
+    // off.
+    machine.succeeded(&machine.product(&build, &["uninstall", "brain", "main"]));
+    let gone = machine.succeeded(&machine.connect(&build, &["brain", "off"]));
+    let said = gone["summary"].as_str().unwrap();
+    assert!(
+        said.contains("Disconnected Ahjo Desk \"main\" from Ahjo Brain \"main\".")
+            && said.contains("Ahjo Swarm was already disconnected from Ahjo Brain \"main\"."),
+        "{said}"
+    );
+    let back = machine.succeeded(&machine.install_brain(&build, "main", &brain_at));
+    assert_eq!(back["connected"], serde_json::json!([]), "{back}");
+    assert_eq!(kept(&machine.desk_data("main"), "brain"), off);
+    assert_eq!(kept(&machine.swarm_data(), "brain"), off);
+
+    // A Desk of another name finds no Brain of its name, and is not given
+    // the one there is.
+    let grove_at = another_address();
+    let grove = machine.install_desk(&build, "grove", &["--listen", &grove_at]);
+    let grove = machine.succeeded(&grove);
+    assert_eq!(grove["connected"], serde_json::json!([]), "{grove}");
+    assert_eq!(kept(&machine.desk_data("grove"), "brain"), None);
+    let listed = call(&grove_at, "connection_list", serde_json::json!({})).await;
+    assert_eq!(
+        listed["connections"][0]["instance"],
+        Value::Null,
+        "{listed}"
+    );
+    let refused = machine.connect(&build, &["desk", "grove", "on"]);
+    assert_eq!(refused.status.code(), Some(1));
+    let error: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "nothing_to_connect", "{error}");
+    assert_eq!(kept(&machine.desk_data("grove"), "brain"), None);
+}
+
 /// The `lamps` program of the test kit, a made-up product that stands in
 /// for Ahjo Brain here (`LAMPS_AS=brain`) until Brain has a server.
 fn lamps_program() -> PathBuf {
@@ -2067,6 +2291,10 @@ async fn one_upgrade_replaces_swarm_desk_and_brain_and_one_can_go_alone() {
     send(&machine, "alpha", "echo before-$((6*7))").await;
     shows(&machine, "alpha", "before-42").await;
     let before = machine.pids();
+    // The Desk's connection turned off, and Swarm's never made, as when
+    // its node did not answer the install.
+    machine.succeeded(&machine.connect(&first.ahjo, &["desk", "off"]));
+    std::fs::remove_file(machine.swarm_data().join("connections.json")).unwrap();
 
     let second = machine.builds("second", None, 2);
     let upgraded = machine.succeeded(&machine.upgrade(&second.ahjo, &[]));
@@ -2075,6 +2303,20 @@ async fn one_upgrade_replaces_swarm_desk_and_brain_and_one_can_go_alone() {
         2,
         "{upgraded}"
     );
+    // The upgrade connects only what had no connection, and says it.
+    let summary = upgraded["summary"].as_str().unwrap();
+    assert!(
+        summary.ends_with(
+            "\nAhjo Brain found and connected. Undo: ahjo connect brain off, or turn it off \
+             in settings."
+        ),
+        "{summary}"
+    );
+    assert_eq!(upgraded["connected"][0]["user"], "swarm", "{upgraded}");
+    assert_eq!(upgraded["connected"].as_array().unwrap().len(), 1);
+    let main = |on| Some(("main".to_owned(), on));
+    assert_eq!(kept(&machine.desk_data("main"), "brain"), main(false));
+    assert_eq!(kept(&machine.swarm_data(), "brain"), main(true));
     assert!(machine.programs() == read_all(&second));
     assert_eq!(health(&brain_at).await["version"], brain_version(2));
     assert_eq!(health(&desk_at).await["instance"], "main");

@@ -10,6 +10,7 @@ mod client;
 pub mod config;
 #[cfg(any(test, feature = "check-outputs"))]
 pub mod conforms;
+pub mod connection;
 pub mod drops;
 pub mod events;
 pub mod from;
