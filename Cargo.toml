@@ -5,7 +5,7 @@ resolver = "3"
 members = ["kit/*", "engine/*", "areas/*/*", "bin/*"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 license = "MIT"
 
