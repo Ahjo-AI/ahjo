@@ -66,6 +66,8 @@ impl Machine {
         write_script(&dir.join("fakebin/curl"), FAKE_CURL);
         write_script(&dir.join("fakebin/journalctl"), FAKE_JOURNALCTL);
         write_script(&dir.join("fakebin/tailscale"), FAKE_TAILSCALE);
+        // Lingering on, as the node's install.sh asks for outside WSL.
+        write_script(&dir.join("fakebin/loginctl"), "#!/bin/sh\necho yes\n");
         std::fs::write(
             dir.join("config.toml"),
             format!(
@@ -151,20 +153,24 @@ impl Machine {
     }
 
     fn install(&self, build: &Path) -> Output {
+        self.install_with(build, &[])
+    }
+
+    /// `ahjo install` with the scratch flags and `extra`.
+    fn install_with(&self, build: &Path, extra: &[&str]) -> Output {
         let root = self.dir.join("root");
         let config = self.dir.join("config.toml");
-        self.ahjo(
-            build,
-            "install",
-            &[
-                "--root",
-                root.to_str().unwrap(),
-                "--listen",
-                &self.listen(),
-                "--config",
-                config.to_str().unwrap(),
-            ],
-        )
+        let listen = self.listen();
+        let mut args = vec![
+            "--root",
+            root.to_str().unwrap(),
+            "--listen",
+            &listen,
+            "--config",
+            config.to_str().unwrap(),
+        ];
+        args.extend(extra);
+        self.ahjo(build, "install", &args)
     }
 
     /// The node process the fake systemd runs now.
@@ -867,9 +873,10 @@ async fn uninstall_takes_the_unit_and_the_build_away_and_keeps_sessions_and_conf
 
     let gone = machine.succeeded(&machine.ahjo(&first, "uninstall", &[]));
     assert_eq!(gone["unit"], service.as_str());
+    // The build it handed out goes with it.
     assert_eq!(
         gone["removed"],
-        serde_json::json!([machine.installed()]),
+        serde_json::json!([machine.installed(), machine.dir.join("root/apps")]),
         "{gone}"
     );
     assert!(!machine.unit_file().exists());
@@ -2867,6 +2874,130 @@ async fn a_machine_installs_from_its_node_with_one_line_and_then_updates_by_itse
     assert!(follower.watch_pid().is_none());
     assert!(!follower.dir.join("xdg/ahjo/follow.json").exists());
     assert!(!units.join(format!("{UNIT}-follow.service")).exists());
+}
+
+/// `sh -c "curl -fsS <node>/install.sh | sh -s -- <the scratch flags>"` on
+/// `machine`, with its real curl.
+fn the_line(machine: &Machine, node: &Machine) -> Output {
+    let _ = std::fs::remove_file(machine.dir.join("fakebin/curl"));
+    let line = format!(
+        "curl -fsS {}/install.sh | sh -s -- --root '{}' --listen {} --config '{}' --unit {UNIT} \
+         --unit-dir '{}' --timeout {HEALTHY_WITHIN} --json",
+        node.url(),
+        machine.dir.join("root").display(),
+        machine.listen(),
+        machine.dir.join("config.toml").display(),
+        machine.dir.join("units").display()
+    );
+    (machine.command(Path::new("sh")).args(["-c", &line]))
+        .output()
+        .unwrap()
+}
+
+/// A node just installed, with no upgrade since, hands out the build it
+/// runs, so the one line follows it at once; a node that follows another
+/// hands out none, and the line against it fails with the node's words
+/// (ahjo-p1nq).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_just_installed_can_be_followed_and_one_that_follows_says_why_not() {
+    let Some(home_tmux) = Server::start_in("ahjo-home-fresh") else {
+        return;
+    };
+    let Some(tmux) = Server::start_in("ahjo-follower-fresh") else {
+        return;
+    };
+    let home = Machine::new(&home_tmux);
+    let first = home.build("first");
+    let app = home.app("app-first");
+    let installed = home.succeeded(&home.install_with(&first, &["--app", app.to_str().unwrap()]));
+    let summary = installed["summary"].as_str().unwrap();
+    assert!(summary.contains("hands out this build"), "{summary}");
+    let (status, body) = get(&home.listen(), "/apps/linux");
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let manifest: Value = serde_json::from_slice(&body).unwrap();
+    let names: Vec<&str> = (manifest["files"].as_array().unwrap().iter())
+        .map(|file| file["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["ahjo", "ahjo-swarm"], "{manifest}");
+    assert_eq!(manifest["files"][0]["sha256"], digest(&first), "{manifest}");
+    // Installing again changes nothing, the handout included.
+    let again = home.succeeded(&home.install(&home.installed()));
+    assert_eq!(again["changed"], false, "{again}");
+
+    let follower = Machine::new(&tmux);
+    follower.sees(&home, HOME_PEER);
+    let followed = follower.succeeded(&the_line(&follower, &home));
+    assert_eq!(followed["follows"], home.url(), "{followed}");
+    assert!(follower.runs(&first));
+    assert!(!follower.dir.join("root/apps/linux").exists());
+
+    // The follower hands out nothing: the line against it says so and
+    // fails, and installs nothing.
+    let third = Machine::new(&home_tmux);
+    third.sees(&follower, "follower.tail.ts.net");
+    let out = the_line(&third, &follower);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(6), "{said}");
+    assert!(
+        said.contains(&format!(
+            "install.sh: error: nothing was installed: {} answers: the Ahjo node here",
+            follower.url()
+        )) && said.contains("keeps no linux apps")
+            && said.contains("ahjo install puts the build it runs in place"),
+        "{said}"
+    );
+    assert!(!third.installed().exists());
+}
+
+/// An upgrade that could not hand out its build says how to, and ahjo
+/// install then hands it out, so the machines that follow take it
+/// (ahjo-x6hj).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_an_upgrade_could_not_hand_out_is_handed_out_by_install_again() {
+    let Some(tmux) = Server::start_in("ahjo-handout-again") else {
+        return;
+    };
+    let home = Machine::new(&tmux);
+    home.succeeded(&home.install(&home.build("first")));
+    let before = get(&home.listen(), "/apps/linux");
+    assert_eq!(before.0, 200);
+
+    // The handout's folder cannot be written to.
+    let linux = home.dir.join("root/apps/linux");
+    let mode = |m| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&linux, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(0o555);
+    let two = home.deployable("two");
+    let upgraded = home.ahjo(&two, "upgrade", &[]);
+    mode(0o755);
+    let upgraded = home.succeeded(&upgraded);
+    let summary = upgraded["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("It does not hand out this build")
+            && summary.contains("ahjo install hands this one out"),
+        "{summary}"
+    );
+    assert_eq!(get(&home.listen(), "/apps/linux"), before);
+
+    let installed = home.succeeded(&home.install(&home.installed()));
+    assert_eq!(installed["changed"], true, "{installed}");
+    let (status, body) = get(&home.listen(), "/apps/linux");
+    assert_eq!(status, 200);
+    let manifest: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(manifest["files"][0]["name"], "ahjo", "{manifest}");
+    assert_eq!(manifest["files"][0]["sha256"], digest(&two), "{manifest}");
+
+    // A copy handed out that is not what its manifest says is handed out
+    // again too.
+    let kept = home
+        .dir
+        .join(format!("root/apps/linux/{}/ahjo", ahjo_node_kit::VERSION));
+    std::fs::write(&kept, "damaged").unwrap();
+    let installed = home.succeeded(&home.install(&home.installed()));
+    assert_eq!(installed["changed"], true, "{installed}");
+    assert_eq!(digest(&kept), digest(&two));
 }
 
 #[tokio::test(flavor = "multi_thread")]

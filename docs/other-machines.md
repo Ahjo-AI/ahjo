@@ -65,8 +65,9 @@ builds themselves; you put them there once per build:
 
 Another Linux machine can follow your node: it runs a node of its own, with
 its own sessions, on your node's build, and keeps to it. Your node hands out
-the build it runs from its next upgrade on, so after a deploy it is there.
-On the other machine, in a terminal, with Tailscale running:
+the build it runs from when `ahjo install` puts it in place, and each upgrade
+hands out the new one. On the other machine, in a terminal, with Tailscale
+running:
 
 ```sh
 curl -fsS http://<your-node>:7300/install.sh | sh
@@ -79,6 +80,9 @@ against the SHA-256 the node gave with the script, and runs `ahjo install
 `sh -s --`). That asks Tailscale which machine holds the node's address and
 records its tailnet name, installs the node's build as the systemd user unit
 `ahjo` with `ahjo-swarm` beside it, and starts the unit `ahjo-follow`.
+Outside WSL it first asks for lingering (`loginctl enable-linger`), as the
+release's install does, so the machine serves and updates while nobody is
+logged in. When your node hands out no build, the line says why and fails.
 
 From then on the machine updates by itself: whenever your node runs another
 build, it takes it, checks each file against the node's manifest, and

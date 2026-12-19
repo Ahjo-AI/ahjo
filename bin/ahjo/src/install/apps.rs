@@ -1,8 +1,9 @@
-//! The builds an upgrade puts beside the node, which it hands to other
-//! machines (`ahjo_node_kit::serve::apps`): the Windows apps of the node's
-//! own commit in `<root>/apps/windows/<version>/`, and the Linux programs it
-//! puts in itself in `<root>/apps/linux/<version>/` ([`publish`]), each with
-//! its manifest, and no other version's.
+//! The builds put beside the node, which it hands to other machines
+//! (`ahjo_node_kit::serve::apps`): the Windows apps of the node's own commit
+//! in `<root>/apps/windows/<version>/`, which an upgrade puts there, and the
+//! Linux programs that install or an upgrade put in in
+//! `<root>/apps/linux/<version>/` ([`stage`]), each with its manifest, and
+//! no other version's.
 
 use std::path::{Path, PathBuf};
 
@@ -105,12 +106,12 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The Linux build an upgrade publishes beside the node, for machines that
-/// follow it (`ahjo install --follow`): copies of the programs it puts in,
-/// in `<root>/apps/linux/<version>/` with their manifest. Copied beside the
-/// folder ([`stage`]) and then put in its place whole ([`Staged::publish`]),
-/// once the upgrade has held, so no follower takes a build its node put back
-/// or half a folder.
+/// The Linux build install or an upgrade publishes beside the node, for
+/// machines that follow it (`ahjo install --follow`): copies of the programs
+/// it puts in, in `<root>/apps/linux/<version>/` with their manifest.
+/// Copied beside the folder ([`stage`]) and then put in its place whole
+/// ([`Staged::publish`]), once the build serves, so no follower takes a
+/// build its node put back or half a folder.
 pub struct Staged {
     apps: PathBuf,
     version: String,
@@ -124,6 +125,65 @@ pub struct Published {
 }
 
 const LINUX: &str = "linux";
+
+/// How [`hand_out`] went.
+pub enum Handed {
+    /// The build handed out was these files already; nothing changed.
+    Already,
+    /// Handed out now; with what could not be removed of what it replaced.
+    Now(Option<Error>),
+}
+
+/// Hands out `files` (name, path) as `version`'s Linux build under `apps`,
+/// whole, and keeps it as the only one ([`stage`], [`Staged::publish`],
+/// [`Published::keep`]). With `unless_same`, nothing changes when that build
+/// is these files already. One publisher at a time, install or upgrade: each
+/// holds `<apps>/linux.lock` throughout, so neither removes what the other
+/// is putting in place.
+pub fn hand_out(
+    files: &[(String, PathBuf)],
+    apps: &Path,
+    version: &str,
+    unless_same: bool,
+) -> Result<Handed, Error> {
+    std::fs::create_dir_all(apps).map_err(|e| io("creating", apps, e))?;
+    let path = apps.join("linux.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| io("opening", &path, e))?;
+    lock.lock().map_err(|e| io("locking", &path, e))?;
+    if unless_same && is_handed_out(files, apps, version) {
+        return Ok(Handed::Already);
+    }
+    let published = stage(files, apps, version)?.publish()?;
+    Ok(Handed::Now(published.keep().err()))
+}
+
+/// Whether `version`'s Linux build under `apps` is `files`: its manifest
+/// names each of them and nothing else, each with the SHA-256 of the file
+/// in place, and each copy handed out has those bytes.
+fn is_handed_out(files: &[(String, PathBuf)], apps: &Path, version: &str) -> bool {
+    let to = folder(apps, LINUX, version);
+    let Some(manifest) = std::fs::read(to.join(MANIFEST))
+        .ok()
+        .and_then(|text| serde_json::from_slice::<Manifest>(&text).ok())
+    else {
+        return false;
+    };
+    let sum = |path: &Path| super::release::sha256(path).ok();
+    manifest.version == version
+        && manifest.files.len() == files.len()
+        && files.iter().all(|(name, path)| {
+            (manifest.files.iter()).any(|file| {
+                file.name == *name
+                    && sum(path).is_some_and(|s| s == file.sha256)
+                    && sum(&to.join(name)).is_some_and(|s| s == file.sha256)
+            })
+        })
+}
 
 /// Copies `files` (name, path) as `version`'s Linux build under `apps`,
 /// with its manifest, not yet handed out.

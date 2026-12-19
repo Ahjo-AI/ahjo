@@ -15,7 +15,10 @@
 //! - `GET /install.ps1`: the Windows install script, pointed at this node
 //!   as the request reached it, and at `[node] desk`.
 //! - `GET /install.sh`: the Linux one, pointed at this node the same way and
-//!   carrying `ahjo`'s SHA-256 from the Linux manifest.
+//!   carrying `ahjo`'s SHA-256 from the Linux manifest. When the node hands
+//!   out no Linux build it answers a script that says why and exits 6, so
+//!   `curl -fsS <node>/install.sh | sh` fails with the node's words, not
+//!   only curl's 404 and an exit of 0 ([`linux_refusal_script`]).
 //!
 //! `<apps>` is `[node] apps`, or `apps` beside the folder holding this
 //! binary (`~/.local/share/ahjo/apps` for `~/.local/share/ahjo/bin/ahjo`).
@@ -85,16 +88,23 @@ pub(super) fn routes(dir: Option<PathBuf>, desk: Option<String>) -> Router {
         .with_state(apps)
 }
 
-/// Why no apps are handed out: `why`, else that none were put in place.
+/// Why no apps are handed out: `why`, else that none were put in place;
+/// and what puts them in place for `platform`.
 fn missing(platform: &str, why: Option<String>) -> Failure {
     let why = why.map(|w| format!(" ({w})")).unwrap_or_default();
+    let fix = match platform {
+        "linux" => {
+            "on it, ahjo install puts the build it runs in place (a node that follows \
+             another node hands out none)"
+        }
+        _ => "on it, ahjo upgrade --windows-apps DIR puts them in place",
+    };
     Failure(
         StatusCode::NOT_FOUND,
         Error::new(
             "no_apps",
             format!(
-                "the Ahjo node here (build {}) keeps no {platform} apps of its build{why}; \
-                 on it, ahjo upgrade --windows-apps DIR puts them in place",
+                "the Ahjo node here (build {}) keeps no {platform} apps of its build{why}; {fix}",
                 crate::VERSION
             ),
         ),
@@ -237,21 +247,23 @@ async fn script(State(apps): State<Arc<Apps>>, headers: HeaderMap) -> Response {
 
 const SCRIPT: &str = include_str!("install.ps1");
 
-/// The Linux script for whoever asked, as [`script`], or `no_apps` when
-/// this node keeps no Linux build of its own.
+/// The Linux script for whoever asked, as [`script`]; when this node keeps
+/// no Linux build of its own, one that says so and fails.
 async fn linux_script(State(apps): State<Arc<Apps>>, headers: HeaderMap) -> Response {
-    let (manifest, _) = match read(&apps, "linux") {
-        Ok(found) => found,
-        Err(failure) => return failure.into_response(),
-    };
-    let Some(ahjo) = manifest.files.iter().find(|f| f.name == "ahjo") else {
-        return missing("linux", Some("its manifest names no ahjo".into())).into_response();
-    };
     let host = headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("127.0.0.1");
-    let text = linux_install_script(&format!("http://{host}"), &ahjo.sha256);
+    let node = format!("http://{host}");
+    let ahjo = read(&apps, "linux").and_then(|(manifest, _)| {
+        (manifest.files.into_iter())
+            .find(|f| f.name == "ahjo")
+            .ok_or_else(|| missing("linux", Some("its manifest names no ahjo".into())))
+    });
+    let text = match ahjo {
+        Ok(ahjo) => linux_install_script(&node, &ahjo.sha256),
+        Err(Failure(_, error)) => linux_refusal_script(&node, &error.message),
+    };
     ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response()
 }
 
@@ -265,6 +277,24 @@ pub fn linux_install_script(node: &str, sha256: &str) -> String {
         .replace("{{NODE}}", &quoted(node.trim_end_matches('/')))
         .replace("{{SHA256}}", &quoted(sha256))
         .replace("{{VERSION}}", crate::VERSION)
+}
+
+/// What `GET /install.sh` answers when `node` hands out no Linux build: a
+/// script that says `why` as install.sh says an error and exits 6, as
+/// `bin/ahjo/install.sh` does when there is nothing to download. It is
+/// answered with 200, so `curl -fsS ... | sh` runs it.
+pub fn linux_refusal_script(node: &str, why: &str) -> String {
+    let quoted = |s: &str| s.replace('\'', "'\\''");
+    let node = node.trim_end_matches('/');
+    format!(
+        "#!/bin/sh\n\
+         # The Ahjo node at {node} hands out no Linux build, so nothing can be\n\
+         # installed from it now (docs/other-machines.md).\n\
+         printf '%s\\n' 'install.sh: error: nothing was installed: {} answers: {}' >&2\n\
+         exit 6\n",
+        quoted(node),
+        quoted(why)
+    )
 }
 
 /// The install script pointed at `node` and `desk`. Each is written into a
@@ -303,6 +333,18 @@ mod tests {
         assert!(!text.contains("{{"));
         let odd = linux_install_script("http://it's", "x");
         assert!(odd.contains("node='http://it'\\''s'"), "{odd}");
+    }
+
+    #[test]
+    fn the_refusal_names_the_node_and_its_reason_and_fails() {
+        let text = linux_refusal_script("http://rig:7300/", "it's off; on it, do this");
+        assert!(text.starts_with("#!/bin/sh\n"), "{text}");
+        assert!(
+            text.contains("http://rig:7300 answers: it'\\''s off; on it, do this"),
+            "{text}"
+        );
+        assert!(text.trim_end().ends_with("exit 6"), "{text}");
+        assert!(!text.contains("{{"));
     }
 
     #[test]

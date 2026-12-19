@@ -314,13 +314,18 @@ impl Trial {
     }
 
     fn run_with(&self, args: &[&str], env: &[(&str, &str)]) -> Ran {
+        self.run_script(Path::new(SCRIPT), args, env)
+    }
+
+    /// Runs `sh <script> <args>` with only the trial's PATH and HOME.
+    fn run_script(&self, script: &Path, args: &[&str], env: &[(&str, &str)]) -> Ran {
         let path = format!(
             "{}:{}",
             self.dir.join("fakes").display(),
             self.dir.join("tools").display()
         );
         let out = Command::new(real("sh"))
-            .arg(SCRIPT)
+            .arg(script)
             .args(args)
             .env_clear()
             .env("PATH", path)
@@ -687,6 +692,130 @@ fn off_wsl_the_user_manager_must_answer_and_linger() {
         .run(&[])
         .exits(5)
         .says("systemctl --user does not reach");
+    assert_eq!(trial.ahjo_runs(), "");
+}
+
+// The node's own install.sh (kit/node-kit/src/serve/install.sh), which a
+// machine that follows a node runs: `curl -fsS <node>/install.sh | sh`.
+
+/// The node the node's script is written for.
+const NODE: &str = "http://node.test:7300";
+
+/// `curl` for the node: the file under the trial's `node` folder, over
+/// plain HTTP only, failing as `curl -f` does when there is none.
+const FAKE_NODE_CURL: &str = r#"#!/bin/sh
+echo "curl $*" >> "$TRIAL/calls"
+proto= out= url=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --proto) proto=$2; shift 2 ;;
+    --max-redirs) shift 2 ;;
+    -o) out=$2; shift 2 ;;
+    -*) shift ;;
+    *) url=$1; shift ;;
+  esac
+done
+[ "$proto" = =http ] || { echo "fake curl: --proto $proto" >&2; exit 2; }
+case $url in
+  http://node.test:7300/*) path=${url#http://node.test:7300/} ;;
+  *) echo "fake curl: not the node: $url" >&2; exit 6 ;;
+esac
+[ -f "$TRIAL/node/$path" ] || exit 22
+cp "$TRIAL/node/$path" "$out"
+"#;
+
+impl Trial {
+    /// The node hands out `ahjo`; answers the script it gives for it, as
+    /// `GET /install.sh` does, written to a file.
+    fn node_script(&self, ahjo: &[u8]) -> PathBuf {
+        let apps = self.dir.join("node/apps/linux");
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::write(apps.join("ahjo"), ahjo).unwrap();
+        self.fake("curl", FAKE_NODE_CURL);
+        let script = self.dir.join("node/install.sh");
+        let text = ahjo_node_kit::serve::apps::linux_install_script(NODE, &sha256(ahjo));
+        std::fs::write(&script, text).unwrap();
+        script
+    }
+}
+
+/// The `install.sh: fix:` line `ran` printed.
+fn fix_line(ran: &Ran) -> String {
+    (ran.stderr.lines())
+        .find(|line| line.starts_with("install.sh: fix:"))
+        .unwrap_or_else(|| panic!("no fix line in:\n{}", ran.said()))
+        .to_owned()
+}
+
+/// Outside WSL the node's line asks for lingering with the release
+/// script's exit code and fix, before it fetches anything, so a follower
+/// does not stop serving and updating at logout (ahjo-nzr1).
+#[test]
+fn the_nodes_line_asks_for_lingering_as_the_release_script_does() {
+    let trial = Trial::new();
+    let script = trial.node_script(FAKE_AHJO.as_bytes());
+    trial.set("linger", "no");
+    let refused = trial.run_script(&script, &[], &[]);
+    refused.exits(5).says(
+        "install.sh: error: lingering is off for trial, so the node would stop when trial logs out",
+    );
+    assert!(
+        !trial.read("calls").contains("curl"),
+        "{}",
+        trial.read("calls")
+    );
+    assert_eq!(trial.ahjo_runs(), "");
+    let release = Trial::new().with_releases();
+    release.set("linger", "no");
+    assert_eq!(fix_line(&refused), fix_line(release.run(&[]).exits(5)));
+
+    // Lingering on, it fetches ahjo and follows the node, the flags after
+    // `sh -s --` passed on.
+    trial.set("linger", "yes");
+    trial.run_script(&script, &["--unit", "x"], &[]).exits(0);
+    assert_eq!(
+        trial.ahjo_runs(),
+        format!("install --follow {NODE} --unit x\n")
+    );
+
+    // On WSL lingering is not asked for.
+    let trial = Trial::new();
+    let script = trial.node_script(FAKE_AHJO.as_bytes());
+    trial.set("kernel", "6.6.36.6-microsoft-standard-WSL2");
+    trial.set("linger", "no");
+    trial.run_script(&script, &[], &[]).exits(0);
+    assert!(!trial.read("calls").contains("loginctl"));
+}
+
+/// The node's line stops loudly, with a code of its own, when the node
+/// sends nothing, sends something else, or hands out no build (ahjo-p1nq).
+#[test]
+fn the_nodes_line_fails_loudly_when_it_gets_no_build() {
+    let trial = Trial::new();
+    let script = trial.node_script(FAKE_AHJO.as_bytes());
+    std::fs::write(trial.dir.join("node/apps/linux/ahjo"), "something else").unwrap();
+    trial
+        .run_script(&script, &[], &[])
+        .exits(7)
+        .says("ahjo arrived damaged");
+    std::fs::remove_file(trial.dir.join("node/apps/linux/ahjo")).unwrap();
+    trial
+        .run_script(&script, &[], &[])
+        .exits(6)
+        .says("could not download ahjo from http://node.test:7300");
+    assert_eq!(trial.ahjo_runs(), "");
+
+    // What the node answers when it hands out no Linux build.
+    let refusal = trial.dir.join("node/refusal.sh");
+    let why = "the Ahjo node here keeps no linux apps of its build; on it, do this";
+    std::fs::write(
+        &refusal,
+        ahjo_node_kit::serve::apps::linux_refusal_script(NODE, why),
+    )
+    .unwrap();
+    trial.run_script(&refusal, &[], &[]).exits(6).says(&format!(
+        "install.sh: error: nothing was installed: {NODE} answers: {why}"
+    ));
     assert_eq!(trial.ahjo_runs(), "");
 }
 

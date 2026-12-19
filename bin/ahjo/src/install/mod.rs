@@ -67,7 +67,8 @@ With --follow this machine follows another node on the tailnet: it installs
 that node's own build instead of this one, checked file by file against the
 node's manifest, and from then on updates by itself whenever the node runs
 another build (unit <unit>-follow). Only the peer Tailscale names as that
-node at enrollment is taken for it.
+node at enrollment is taken for it. Without --follow, the node hands out the
+build it runs to the machines that follow it.
 
   --from      file: the ahjo to install (default: the one running this)
   --app       file: an ahjo-swarm to put beside it
@@ -817,6 +818,22 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
             follow::service(&flags.unit)
         ));
     }
+    // A node of its own hands out the build it runs, for the machines that
+    // follow it, now that it serves; one that follows another hands out none.
+    let mut handout = None;
+    if follows.is_none() && follow::load().is_ok_and(|record| record.is_none()) {
+        match upgrade::hand_out_installed(&binary, &version) {
+            Ok(Some(line)) => did.push(line),
+            Ok(None) => {}
+            Err(error) => {
+                handout = Some(format!(
+                    "It does not hand out its build to machines that would follow it: {}. Once \
+                     that is mended, ahjo install again hands it out.",
+                    error.message
+                ))
+            }
+        }
+    }
     // Beside Ahjo Brain "main", the node uses it, once.
     let offered = connect::offer(connect::App::Swarm, "main").await;
     let config_note = if config_file.exists() {
@@ -839,7 +856,7 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
             .join(", "),
         config_file.display(),
     );
-    for line in &offered.lines {
+    for line in handout.iter().chain(&offered.lines) {
         summary.push_str(&format!("\n{line}"));
     }
     Ok(json!({
@@ -907,7 +924,7 @@ fn uninstall(flags: &Flags) -> Result<Value, Error> {
                 Err(e) => return Err(io("removing", &path, e)),
             }
         }
-        // The apps it handed out, which an upgrade put beside it.
+        // The apps it handed out, which install and upgrade put beside it.
         if let Some(apps) = ahjo_node_kit::serve::apps::beside(&unit.binary)
             && apps.is_dir()
         {

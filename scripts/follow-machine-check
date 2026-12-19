@@ -12,14 +12,14 @@
 #
 # and checks, timing each step:
 #
-#   - before the home has put in a build of its own, what that line says
-#     (it fails: a node hands out its build from its first upgrade on);
-#   - after the home's first upgrade, the line installs the home's build, byte
-#     for byte, starts the follower's own node and its watch unit, runs no
-#     Desk or Brain server and listens on nothing but its node's port, with
-#     no Rust on the machine before or after;
-#   - whether the follower's node runs on once its user logs out, as the
-#     release's install.sh makes sure of by asking for lingering;
+#   - with lingering off, as a fresh account has it, the line stops with
+#     install.sh's exit 5 and asks for it, installing nothing;
+#   - with lingering on, and the home as install.sh left it (no upgrade
+#     since), the line installs the home's build, byte for byte, starts the
+#     follower's own node and its watch unit, runs no Desk or Brain server
+#     and listens on nothing but its node's port, with no Rust on the
+#     machine before or after;
+#   - the follower's node and watch run on once its user logs out;
 #   - after another build is put in on the home (ahjo upgrade, as a deploy
 #     does), the follower runs it by itself, and the home lists it;
 #   - an update is refused once Tailscale names another peer at the home's
@@ -179,36 +179,33 @@ fi
 step "home: listen on $home_ip:7300"
 guest home listen "$home_ip:7300"
 
-# 3. The follower, before the home has handed out anything.
+# 3. The follower, as a fresh account has it.
 step "follower: what it has"
 vm_put follower stranger "$root/scripts/fresh-machine-guest"
 guest follower follow-before
-step "follower: the one line, before the home put in a build of its own"
-# A node installed from a release hands out no build until an upgrade puts
-# one in (docs/other-machines.md): the case-1 node cannot be followed yet.
+step "follower: the one line, with lingering off as a fresh account has it"
+# The node would stop at logout, so the line asks for lingering first, as
+# the release's install.sh does, and installs nothing.
 out=$(vm_as follower stranger "sh -c 'curl -fsS $url/install.sh | sh; echo exit \$?'" 2>&1)
 echo "$out"
-if [[ $(tail -1 <<<"$out") == "exit 0" ]] &&
-	vm_as follower stranger 'systemctl --user is-active --quiet ahjo.service && curl -fsS -m 5 http://127.0.0.1:7300/api/health >/dev/null'; then
-	check PASS follow-fresh-node "the line installed from a node just installed from a release, and its node answers"
-elif vm_as follower stranger 'test -e ~/.local/bin/ahjo'; then
-	check FAIL follow-fresh-node "the line left ahjo behind without a node that answers: $(tr '\n' ' ' <<<"$out")"
+if [[ $(tail -1 <<<"$out") == "exit 5" ]] && grep -q 'loginctl enable-linger' <<<"$out" &&
+	! vm_as follower stranger 'test -e ~/.local/bin/ahjo'; then
+	check PASS follow-asks-linger "the line exited 5, asked for lingering and installed nothing"
 else
-	check FAIL follow-fresh-node "a node just installed from a release cannot be followed until its first upgrade; the line said: $(tr '\n' ' ' <<<"$out")"
+	check FAIL follow-asks-linger "with lingering off the line said: $(tr '\n' ' ' <<<"$out")"
 fi
+step "follower: lingering on, as the line asks"
+vm_as follower stranger 'loginctl enable-linger'
 
-# 4. The home puts in a build, as a deploy does, and hands it out.
-step "home: ahjo upgrade to build one (it hands it out)"
-guest home deploy one "http://$home_ip:7300"
-
-# 5. The one line on the follower.
-step "follower: curl -fsS $url/install.sh | sh"
+# 4. The one line, from the home as install.sh left it: a node hands out
+# the build it runs from its install on.
+step "follower: curl -fsS $url/install.sh | sh, from a home with no upgrade since its install"
 guest follower follow "$url"
 step "follower: its node, the watch, no Desk or Brain, the home's build"
 guest follower follow-checks "$url"
 
-# The line leaves lingering as a fresh account has it (off). Once stranger
-# has no session left, does the follower's node, and its watch, run on?
+# 5. Once stranger has no session left, the follower's node and its watch
+# run on.
 step "follower: stranger logs out; does its node run on?"
 # Logged out: no session of stranger's is left (systemd stops a user's
 # manager, and with it the units, a few seconds after the last one ends).
@@ -225,21 +222,15 @@ if [[ $sessions != 0 ]]; then
 elif grep -q 'ahjo serve' <<<"$running" && grep -q 'upgrade --watch' <<<"$running"; then
 	check PASS follow-outlives-logout "the node and its watch run on with nobody logged in"
 else
-	check FAIL follow-outlives-logout "with lingering $(vm_as follower keeper 'loginctl show-user stranger -p Linger --value 2>/dev/null || echo off'), the node and its watch did not outlive stranger's logout (running: ${running:-nothing}): nothing serves or updates until the next login, and the line did not say so"
-fi
-if ! grep -q 'upgrade --watch' <<<"$running"; then
-	step "follower: lingering on, as install.sh asks of a first machine"
-	vm_as follower stranger 'loginctl enable-linger'
-	sleep 15
-	vm_as follower keeper 'pgrep -u stranger -a -f "ahjo (serve|upgrade --watch)"'
+	check FAIL follow-outlives-logout "with lingering $(vm_as follower keeper 'loginctl show-user stranger -p Linger --value 2>/dev/null || echo off'), the node and its watch did not outlive stranger's logout (running: ${running:-nothing})"
 fi
 
 # 6. Another build on the home; the follower takes it by itself.
-step "home: ahjo upgrade to build two"
-out=$(guest home deploy two "http://$home_ip:7300")
-two=$(sed -n 's/^SHA //p' <<<"$out")
-step "follower: waits to run build two by itself"
-guest follower followed "$two"
+step "home: ahjo upgrade to build one"
+out=$(guest home deploy one "http://$home_ip:7300")
+one=$(sed -n 's/^SHA //p' <<<"$out")
+step "follower: waits to run build one by itself"
+guest follower followed "$one"
 guest follower follow-checks "$url"
 step "home: ahjo installed lists the follower"
 # The follower reports after its update, on its own time: wait for it.

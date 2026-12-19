@@ -28,8 +28,12 @@
 //!
 //! An upgrade that replaces Swarm's node hands out the programs it put in
 //! as the node's Linux build, for the machines that follow it, once
-//! everything it restarted is healthy (`apps::stage`); a failed upgrade
-//! hands out nothing new. A machine that follows a node publishes nothing.
+//! everything it restarted is healthy (`apps::hand_out`); a failed upgrade
+//! hands out nothing new. `ahjo install` hands out the build it put in the
+//! same way once that serves ([`hand_out_installed`]), so a node installed
+//! from a release can be followed at once, and running it again hands the
+//! build out when an upgrade could not. A machine that follows a node
+//! publishes nothing.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -489,6 +493,42 @@ pub(super) async fn upgrade(
 /// each program's name and installed path, and the version.
 type Handout = (PathBuf, Vec<(String, PathBuf)>, String);
 
+/// After `ahjo install` put Swarm's node at `binary` and it serves as
+/// `version`: hands out what is in place as the node's Linux build, as an
+/// upgrade that held does, unless it hands out this `ahjo` already. That
+/// is `ahjo` itself, `ahjo-swarm` beside it when there, and each product
+/// `ahjo install` put here. Answers what it did, for the summary, when it
+/// handed it out now.
+pub(super) fn hand_out_installed(binary: &Path, version: &str) -> Result<Option<String>, Error> {
+    let dir = ahjo_node_kit::serve::apps::beside(binary)
+        .ok_or_else(|| Error::new("io", format!("{} has no root folder", binary.display())))?;
+    let mut programs = vec![("ahjo".to_owned(), binary.to_owned())];
+    let app = app_path(binary);
+    if app.is_file() {
+        programs.push(("ahjo-swarm".to_owned(), app));
+    }
+    for product in PRODUCTS {
+        if let Ok(Some(found)) = installed(*product) {
+            programs.push((product.name.to_owned(), found.program));
+        }
+    }
+    let left = match apps::hand_out(&programs, &dir, version, true)? {
+        apps::Handed::Already => return Ok(None),
+        apps::Handed::Now(left) => left,
+    };
+    let mut did = format!(
+        "hands out this build to the machines that follow it, from {}",
+        ahjo_node_kit::serve::apps::folder(&dir, "linux", version).display()
+    );
+    if let Some(error) = left {
+        did.push_str(&format!(
+            " (an older build it handed out was not removed: {})",
+            error.message
+        ));
+    }
+    Ok(Some(did))
+}
+
 /// Set once an upgrade in this process starts putting files in place: from
 /// then on it must run to its end or roll back, not be dropped.
 static PLACING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -829,20 +869,18 @@ async fn finish(
     }
     // Handed out only now that the upgrade has held: a follower that sees
     // it takes a build its node keeps.
-    let handed = handout.map(|(dir, programs, version)| {
-        apps::stage(&programs, &dir, &version).and_then(apps::Staged::publish)
-    });
+    let handed =
+        handout.map(|(dir, programs, version)| apps::hand_out(&programs, &dir, &version, false));
     match handed {
-        Some(Ok(published)) => {
-            if let Err(error) = published.keep() {
-                summary.push_str(&format!(
-                    "\nAn older Linux build it handed out was not removed: {}",
-                    error.message
-                ));
-            }
-        }
+        Some(Ok(apps::Handed::Now(Some(error)))) => summary.push_str(&format!(
+            "\nAn older Linux build it handed out was not removed: {}",
+            error.message
+        )),
+        Some(Ok(_)) => {}
         Some(Err(error)) => summary.push_str(&format!(
-            "\nIt does not hand out this build to the machines that follow it: {}",
+            "\nIt does not hand out this build to the machines that follow it: {}. They stay on \
+             the build it handed out before until it does: once that is mended, ahjo install \
+             hands this one out.",
             error.message
         )),
         None => {}
