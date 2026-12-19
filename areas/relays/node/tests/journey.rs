@@ -462,15 +462,13 @@ async fn cli_authors_two_steps_answers_gate_and_finishes_with_fake_sessions() {
     let broken_id = broken["run_id"].as_str().unwrap();
     let block = cli(&node, "run", &["wait", broken_id, "--timeout", "60"]).await;
     assert_eq!(block["status"], "blocked");
-    assert!(
-        lab.log
-            .get()
-            .unwrap()
-            .listen()
-            .0
-            .iter()
-            .any(|event| event.text.starts_with("run blocked:"))
-    );
+    // It reads as blocked a moment before its worker records the event.
+    let log = lab.log.get().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !(log.listen().0.iter()).any(|event| event.text.starts_with("run blocked:")) {
+        assert!(std::time::Instant::now() < deadline, "no block recorded");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     let delivered = fake.delivered();
     assert_eq!(delivered.len(), 3);
     assert!(delivered.iter().all(|d| d.enter));

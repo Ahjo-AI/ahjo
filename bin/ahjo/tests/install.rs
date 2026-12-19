@@ -1395,6 +1395,9 @@ impl Machine {
     /// puts a build in place by renaming a new file over it (`place`), so
     /// one that was replaced is another file, and one written in place has
     /// another length or time.
+    ///
+    /// Asking systemd how a unit does changes nothing, and an upgrade's report
+    /// asks when the node is slow to answer, so only the other calls count.
     fn state(&self) -> (Vec<u64>, Option<u32>, Vec<String>, Vec<String>) {
         use std::os::unix::fs::MetadataExt;
         let mut files: Vec<String> = std::fs::read_dir(self.installed().parent().unwrap())
@@ -1403,6 +1406,11 @@ impl Machine {
             .collect();
         files.sort();
         let build = std::fs::metadata(self.installed()).unwrap();
+        let mut changes = self.calls();
+        changes.retain(|call| {
+            let asks = ["--user is-active ", "--user show "];
+            !asks.iter().any(|ask| call.starts_with(ask))
+        });
         (
             vec![
                 build.dev(),
@@ -1412,7 +1420,7 @@ impl Machine {
                 build.mtime_nsec() as u64,
             ],
             self.node_pid(),
-            self.calls(),
+            changes,
             files,
         )
     }
