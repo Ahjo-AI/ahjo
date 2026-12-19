@@ -92,7 +92,7 @@ impl Home {
     /// has added a comment, if there is a file `bd-kills`.
     /// Its list is the file `bd-list`, and each read of it adds a line to `bd-reads`.
     /// It adds no comment while there is a file `comments-fail`, and hangs in
-    /// a store that holds a file `bd-hangs`.
+    /// a store for as long as that holds a file `bd-hangs`: not past the test.
     #[cfg(unix)]
     pub fn beads(&self, beads: &[&str]) {
         for bead in beads {
@@ -100,7 +100,7 @@ impl Home {
         }
         self.program(
             "bd",
-            r#"if [ -e bd-hangs ]; then : > bd-hung; sleep 600; fi
+            r#"if [ -e bd-hangs ]; then : > bd-hung; while [ -e bd-hangs ]; do sleep 0.1; done; exit 1; fi
 cd "$HOME"
 if [ -e bd-fails ]; then cat bd-fails >&2; exit 1; fi
 known() { [ -d "beads/$1" ] || { echo "no issue found matching "$1"" >&2; exit 1; }; }

@@ -44,6 +44,10 @@
 //! ground = "#101820"               # with raised, line, ink and dim; the rest of
 //! paintings = { stage = "art/stage.jpg" }  # them in the contract's World
 //!
+//! [desk.backup]                    # backups made by whoever runs `desk backup`, such
+//! folder = "/mnt/big/desk-backup"  # as a timer: health says when the last failed,
+//! hours = 48                       # or is older than this
+//!
 //! [desk.check.wording]             # an agent reads an ask before it is posted
 //! agent = "claude"                 # or "codex": the user's own, where `desk` runs
 //! model = "haiku"                  # and effort = "low": else the agent's own
@@ -62,6 +66,7 @@
 //!
 //! A file that lists no desks has one, `desk`, whose asks are Q1, Q2, ...
 
+mod backup;
 mod browser;
 mod check;
 mod deliver;
@@ -82,12 +87,12 @@ use ahjo_desk_contract::{
     ATTACHED_PATH, Ask, AskAnswer, AskCheck, AskComment, AskCreate, AskCreated, AskDone, AskDraw,
     AskDrawn, AskEnd, AskList, AskMark, AskRead, AskSearch, AskShow, AskTake, AskText, AskWait,
     AsksFound, AsksListed, AsksTaken, AttachmentList, AttachmentsListed, DeliveriesDropped,
-    DeliveriesLeft, DeliveryDrop, DeliveryRetry, DeskChanged, DeskFind, DeskFound, DeskList,
-    DeskWait, DesksListed, Draft, InboxList, InboxListed, InboxMarkSeen, InboxSeen, LONGEST_WAIT,
-    MediaCheck, MediaMissing, NAMES, PageRewrite, PagesRewritten, Round, Status, Target,
-    Undelivered, Verdict, WorkShow,
+    DeliveriesLeft, DeliveryDrop, DeliveryRetry, DeskBackup, DeskChanged, DeskFind, DeskFound,
+    DeskList, DeskWait, DesksListed, Draft, InboxList, InboxListed, InboxMarkSeen, InboxSeen,
+    LONGEST_WAIT, MediaCheck, MediaMissing, NAMES, PageRewrite, PagesRewritten, Round, Status,
+    Target, Undelivered, Verdict, WorkShow,
 };
-pub use ahjo_desk_engine::hash;
+pub use ahjo_desk_engine::{Backed, Lack, hash};
 use ahjo_desk_engine::{Copies, DraftAnswer, Store};
 use ahjo_node_kit::{Area, BoxFuture, Built, Command, Effect, Listing, Setup};
 use axum::Router;
@@ -95,6 +100,7 @@ use axum::http::StatusCode;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
+use backup::Backups;
 use deliver::Deliveries;
 use media::Media;
 use settings::Settings;
@@ -117,6 +123,7 @@ struct Desk {
     url: String,
     media: Arc<Media>,
     deliveries: Arc<Deliveries>,
+    backups: Arc<Backups>,
     /// Where its marked pictures are kept, which may be emptied.
     drawn: PathBuf,
     /// Where the files that came with answers are laid out by name, which
@@ -197,6 +204,14 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
     if settings.media.is_some() {
         tasks.spawn(media.clone().keep_moving());
     }
+    let backups = Arc::new(Backups::open(
+        store.clone(),
+        media.copies.clone(),
+        setup.node.id.to_string(),
+        setup.config.file(),
+        &setup.dir,
+        settings.backup.clone(),
+    ));
     let settings = Arc::new(settings);
     let deliveries = Deliveries::new(store.clone(), settings.clone(), setup.dir.clone());
     let deliveries = Arc::new(deliveries);
@@ -213,6 +228,7 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
         store,
         media,
         deliveries,
+        backups,
         settings,
         url,
         drawn: setup.dir.join("drawn"),
@@ -231,6 +247,7 @@ impl Area for Desk {
     fn needs(&self) -> Vec<String> {
         let mut needs = self.media.needs();
         needs.extend(self.deliveries.needs());
+        needs.extend(self.backups.needs());
         needs
     }
 
@@ -243,6 +260,7 @@ impl Area for Desk {
             self.draw(),
             self.attachments(),
             self.follow(),
+            self.back_up(),
             self.work(),
             self.media_check(),
             self.check(),
@@ -465,6 +483,14 @@ impl Desk {
 
     fn tasks(&self) -> std::sync::MutexGuard<'_, JoinSet<()>> {
         self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn back_up(&self) -> Command {
+        let backups = self.backups.clone();
+        Command::for_request(Effect::Writes, move |asked: DeskBackup| {
+            backups.clone().make(asked)
+        })
+        .with_error_status(status)
     }
 
     fn media_check(&self) -> Command {

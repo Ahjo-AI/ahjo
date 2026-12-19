@@ -21,9 +21,9 @@ use crate::draft::{Around, TEXT, bad, check_session, text};
 use crate::feedback::{self, DraftAnswer, DraftComment, Seen, check_is_not_over};
 
 /// The file in the data folder that holds the records.
-const FILE: &str = "desk.sqlite";
+pub(crate) const FILE: &str = "desk.sqlite";
 /// What `PRAGMA user_version` says of a file this code reads.
-const SCHEMA: i64 = 1;
+pub(crate) const SCHEMA: i64 = 1;
 
 /// One desk, as the server's config names it.
 #[derive(Clone, Debug)]

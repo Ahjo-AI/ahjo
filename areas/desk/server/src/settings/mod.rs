@@ -27,6 +27,7 @@ pub struct Settings {
     /// Where copies of what was shown are kept; else in the data folder.
     pub media: Option<PathBuf>,
     pub check: Checks,
+    pub backup: Option<BackupSection>,
     desks: BTreeMap<String, DeskSection>,
 }
 
@@ -46,6 +47,20 @@ struct DeskSection {
     slice: Option<String>,
     theme: Option<PathBuf>,
     unlisted: bool,
+}
+
+/// The backups somebody makes with `desk backup`, as from a timer.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupSection {
+    pub folder: PathBuf,
+    /// How old the last one may be.
+    #[serde(default = "two_days")]
+    pub hours: u32,
+}
+
+fn two_days() -> u32 {
+    48
 }
 
 /// Where a desk's answered asks are kept as a brain's pages.
@@ -96,6 +111,7 @@ impl Default for Settings {
             url: None,
             media: None,
             check: Checks::default(),
+            backup: None,
             desks: BTreeMap::new(),
         }
     }
@@ -117,6 +133,9 @@ impl Settings {
             return bad("[desk] user is the user's name, not empty".into());
         }
         settings.media = settings.media.as_deref().map(|media| config.path(media));
+        if let Some(backup) = &mut settings.backup {
+            backup.folder = config.path(&backup.folder);
+        }
         for (key, desk) in &mut settings.desks {
             let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
             if key.is_empty() || !key.chars().all(is_plain) || TAKEN.contains(&key.as_str()) {

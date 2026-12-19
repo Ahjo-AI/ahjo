@@ -17,7 +17,7 @@ anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["query"] }
 base64 = "0.22"
 futures-util = "0.3"
-jiff = "0.2"
+jiff = { version = "0.2", features = ["serde"] }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 regex = "1"
 resvg = { version = "0.46", default-features = false, features = ["text"] }

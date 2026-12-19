@@ -14,7 +14,7 @@ ahjo-core = { path = "../../kit/core" }
 ahjo-desk-model = { path = "../desk-model" }
 getrandom = { version = "0.3", features = ["std"] }
 jiff = "0.2"
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["backup", "bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

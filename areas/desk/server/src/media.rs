@@ -2,7 +2,7 @@
 //! the user keeps them in, and the routes that show them.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -263,7 +263,8 @@ impl Media {
         let kept = tokio::spawn(blocking(move || {
             let mut coming = copies.receive(hash.as_deref())?;
             while let Some(piece) = came.blocking_recv() {
-                coming.write(&piece)?;
+                (coming.write_all(&piece))
+                    .map_err(|error| Error::new("store_failed", error.to_string()))?;
             }
             match is_whole.blocking_recv() {
                 Ok(()) => coming.finish(),

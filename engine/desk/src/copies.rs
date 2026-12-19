@@ -21,13 +21,13 @@ use tempfile::NamedTempFile;
 
 /// The folder in the data folder, and the file beside it that says which
 /// folder elsewhere is this desk's.
-const NEAR: &str = "media";
+pub(crate) const NEAR: &str = "media";
 const ELSEWHERE: &str = "media.json";
 /// The file in the folder elsewhere that says whose it is. A drive that is
 /// not there may leave an empty folder in its place, which lacks this.
 const MARKER: &str = "ahjo-desk-media";
 /// How the name of a copy that has not arrived whole starts.
-const PART: &str = ".part-";
+pub(crate) const PART: &str = ".part-";
 
 /// Which folder elsewhere is this desk's.
 #[derive(Deserialize, Serialize)]
@@ -178,18 +178,11 @@ impl Copies {
         let hash = copy.file_name().unwrap_or_default().to_string_lossy();
         let to = place(far, &hash);
         if !matches!(self.sound(&hash, &to), Ok(Some(_))) {
-            let folder = to.parent().unwrap_or(far);
-            fs::create_dir_all(folder).map_err(said)?;
-            let part = tempfile::Builder::new().prefix(PART).tempfile_in(folder);
-            let mut part = part.map_err(said)?;
             let mut from = File::open(copy).map_err(said)?;
-            if read(&mut from, &mut part).map_err(said)? != *hash {
+            if !put(&mut from, &hash, far).map_err(said)? {
                 // Kept, so that what is left of it can be looked at.
                 return Err(format!("{} is not what was posted", copy.display()));
             }
-            part.as_file().sync_all().map_err(said)?;
-            part.persist(&to).map_err(|error| said(error.error))?;
-            synced(folder).map_err(said)?;
         }
         fs::remove_file(copy).map_err(said)
     }
@@ -293,11 +286,6 @@ pub struct Incoming {
 }
 
 impl Incoming {
-    pub fn write(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        self.read.update(bytes);
-        self.part.write_all(bytes).map_err(failed)
-    }
-
     /// Keeps it, if all of it came, under the hash it answers.
     pub fn finish(self) -> Result<String, Error> {
         let came = hex(&self.read.finalize());
@@ -317,6 +305,35 @@ impl Incoming {
             .map_err(failed)?;
         Ok(came)
     }
+}
+
+impl Write for Incoming {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let count = self.part.write(bytes)?;
+        self.read.update(&bytes[..count]);
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.part.flush()
+    }
+}
+
+/// Writes what `from` holds to its place in `folder`, whole or not at all.
+/// False, and nothing is written, when it is not what `hash` names.
+pub(crate) fn put(from: &mut File, hash: &str, folder: &Path) -> io::Result<bool> {
+    let place = place(folder, hash);
+    let within = place.parent().unwrap_or(folder);
+    fs::create_dir_all(within)?;
+    let mut part = NamedTempFile::with_prefix_in(PART, within)?;
+    if read(from, &mut part)? != hash {
+        return Ok(false);
+    }
+    part.as_file().sync_all()?;
+    part.persist(&place).map_err(|error| error.error)?;
+    synced(within)?;
+    synced(folder)?;
+    Ok(true)
 }
 
 /// The SHA-256 of what `from` holds, written to `to` as it is read.
@@ -341,7 +358,7 @@ pub(crate) fn is_hash(text: &str) -> bool {
 
 /// In a folder by its first letters: some file systems are slow with many
 /// thousand files in one.
-fn place(folder: &Path, hash: &str) -> PathBuf {
+pub(crate) fn place(folder: &Path, hash: &str) -> PathBuf {
     folder.join(hash.get(..2).unwrap_or_default()).join(hash)
 }
 
@@ -356,9 +373,9 @@ fn new_id() -> io::Result<String> {
 }
 
 /// Writes a small file whole, or not at all.
-fn written(path: &Path, text: &[u8]) -> io::Result<()> {
+pub(crate) fn written(path: &Path, text: &[u8]) -> io::Result<()> {
     let folder = path.parent().unwrap_or(Path::new("."));
-    let mut part = NamedTempFile::new_in(folder)?;
+    let mut part = NamedTempFile::with_prefix_in(PART, folder)?;
     part.write_all(text)?;
     part.as_file().sync_all()?;
     part.persist(path).map_err(|error| error.error)?;
@@ -366,7 +383,7 @@ fn written(path: &Path, text: &[u8]) -> io::Result<()> {
 }
 
 /// A name in a folder outlives a power cut once the folder is synced.
-fn synced(folder: &Path) -> io::Result<()> {
+pub(crate) fn synced(folder: &Path) -> io::Result<()> {
     match cfg!(unix) {
         true => File::open(folder)?.sync_all(),
         // Windows opens no folder as a file.
@@ -385,7 +402,7 @@ mod tests {
     fn post(copies: &Copies, text: &str) -> String {
         let hash = read(&mut text.as_bytes(), &mut io::sink()).unwrap();
         let mut coming = copies.receive(Some(&hash)).unwrap();
-        coming.write(text.as_bytes()).unwrap();
+        coming.write_all(text.as_bytes()).unwrap();
         coming.finish().unwrap();
         hash
     }
@@ -415,7 +432,7 @@ mod tests {
 
         let elm = read(&mut &b"elm"[..], &mut io::sink()).unwrap();
         let mut cut = copies.receive(Some(&elm)).unwrap();
-        cut.write(b"el").unwrap();
+        cut.write_all(b"el").unwrap();
         assert_eq!(cut.finish().unwrap_err().code, "bad_copy");
         assert_eq!(copies.missing(&[oak.clone(), elm.clone()]), [elm]);
         assert!(copies.receive(Some("../../elm")).is_err() && copies.find("../elm").is_err());

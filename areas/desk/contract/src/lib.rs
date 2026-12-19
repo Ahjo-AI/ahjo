@@ -159,6 +159,35 @@ pub struct Attachment {
     pub url: String,
 }
 
+/// Back up every desk of this server, with the files their asks showed and their answers brought, to a folder on its machine. A folder backed up to before gets only the new files.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeskBackup {
+    /// Its whole path: an empty folder, or one that holds this server's backup. The one in the settings when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DeskBackedUp {
+    pub folder: String,
+    /// When the records were copied.
+    pub at: String,
+    /// How many files the backup holds.
+    pub files: usize,
+    /// How many of them were not in the folder before.
+    pub copied: usize,
+    /// The files it does not hold, though asks name them.
+    pub lacks: Vec<NotBackedUp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NotBackedUp {
+    pub ask: String,
+    pub name: String,
+    pub why: String,
+}
+
 /// Wait until anything happens to a desk's asks, at most `seconds`, and answer the number of the last change: the one given when nothing did.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -591,6 +620,7 @@ ahjo_core::typed_commands! {
     AskRead => "ask_read", AskText;
     MediaCheck => "media_check", MediaMissing, timeout Duration::from_secs(120);
     AttachmentList => "attachment_list", AttachmentsListed, timeout Duration::from_secs(60);
+    DeskBackup => "desk_backup", DeskBackedUp, timeout Duration::from_secs(6 * 3600);
     DeskWait => "desk_wait", DeskChanged, timeout LONGEST_WAIT.saturating_add(Duration::from_secs(10));
     WorkShow => "work_show", Work, timeout Duration::from_secs(60);
     AskWait => "ask_wait", Ask, timeout LONGEST_WAIT.saturating_add(Duration::from_secs(10));

@@ -15,10 +15,10 @@ use ahjo_core::{Error, TypedCommand};
 use ahjo_desk_contract::{
     Ask, AskAnswer, AskCheck, AskComment, AskCreate, AskDone, AskDraw, AskEnd, AskLine, AskList,
     AskSearch, AskShow, AskTake, AskWait, Attachment, AttachmentList, AttachmentsListed,
-    DeliveryDrop, DeliveryRetry, DeskFind, DrawnPicture, End, InboxList, InboxMarkSeen, KINDS,
-    LONGEST_WAIT, PageRewrite, Round, Status, Undelivered, Verdict,
+    DeliveryDrop, DeliveryRetry, DeskBackup, DeskFind, DrawnPicture, End, InboxList, InboxMarkSeen,
+    KINDS, LONGEST_WAIT, NotBackedUp, PageRewrite, Round, Status, Undelivered, Verdict,
 };
-use ahjo_desk_server::LISTING;
+use ahjo_desk_server::{Backed, LISTING};
 use ahjo_node_kit::product::{Args, BadWords, DESK, Instance, serve};
 use ahjo_node_kit::serve::stopped;
 use jiff::Timestamp;
@@ -50,6 +50,10 @@ usage:
                                           so itself after each answer
   desk answer ID [--pick NAME]...|[--verdict VERDICT] [--comment TEXT] [--round N]
                                           the user's own answer, typed here; an agent never runs it
+  desk backup [FOLDER]                    copy every desk of the server, with its files, to a folder
+                                          on its machine (default: the one in its settings)
+  desk restore FOLDER [NAME|FILE]         fill a desk on this machine from a backup, while its
+                                          server is stopped and nothing is on it yet
   desk serve [NAME|FILE]                  run a desk server here, in the foreground
   desk serve --dev [FOLDER]               run one of its own for development (default ./.desk-dev)
   desk --version                          this build's version
@@ -163,6 +167,11 @@ fn id(args: &Args) -> &str {
 async fn run(command: &str, words: &[String]) -> Result<(), Failed> {
     match command {
         "serve" => serve_here(words).await,
+        "backup" => backup(Args::read(words, &[&["--json"]], 0..=1, "")?).await,
+        "restore" => {
+            let missing = "name the folder of a backup";
+            restore(&Args::read(words, &[], 1..=2, missing)?)
+        }
         "ask" => ask(read(words, draft::FLAGS, 0)?).await,
         "answer" => {
             let flags = &["--pick=", "--verdict=", "--comment=", "--round="];
@@ -346,6 +355,89 @@ async fn serve_here(words: &[String]) -> Result<(), Failed> {
     }
     stopped().await;
     (server.stop().await).map_err(|error| Failed::said(format!("{error:#}")))
+}
+
+async fn backup(args: Args) -> Result<(), Failed> {
+    let instance = Instance::find(DESK, None)?;
+    let folder = match args.named().first() {
+        // Another machine's folder is as it is given.
+        Some(folder) if instance.here().is_ok() => {
+            let folder = std::path::absolute(folder).map_err(Failed::said)?;
+            Some(folder.to_string_lossy().into_owned())
+        }
+        folder => folder.cloned(),
+    };
+    let made = instance.call(&DeskBackup { folder }).await?;
+    let words = format!(
+        "Backed up to {}: the records, and {} files, {} of them new.",
+        made.folder, made.files, made.copied
+    );
+    print(&args, &made, words)?;
+    all_there(&made.lacks)
+}
+
+fn restore(args: &Args) -> Result<(), Failed> {
+    let folder = Path::new(&args.named()[0]);
+    let backed = Backed::open(folder)?;
+    let is_set = std::env::var("AHJO_DESK").is_ok_and(|named| !named.is_empty());
+    let named = match args.named().get(1) {
+        Some(named) => Some(named.as_str()),
+        None if is_set => None,
+        None => Some(&*backed.instance),
+    };
+    let instance = Instance::find(DESK, named).map_err(|error| match &*error.code {
+        "no_instance" => Failed::said(format!(
+            "{}: set it up with ahjo install desk, stop it, and restore then",
+            error.message
+        )),
+        _ => error.into(),
+    })?;
+    let data = &instance.here()?.data;
+    let file = instance.config.file();
+    let settings = std::fs::read_to_string(file).map_err(Failed::said)?;
+    let held = instance.hold()?;
+    let lacks = backed.restore(folder, data)?;
+    println!(
+        "The desk of {} is restored in {}.",
+        backed.at,
+        data.display()
+    );
+    if settings != backed.settings {
+        println!(
+            "Its settings were others than {} has. They are in {}: copy its [desk] sections, \
+             or the desks in them are not shown.",
+            file.display(),
+            data.join(Backed::SETTINGS).display()
+        );
+    }
+    drop(held);
+    println!("Its connection to a brain is not in a backup. Start it as before.");
+    let lacks: Vec<NotBackedUp> = (lacks.into_iter())
+        .map(|lack| NotBackedUp {
+            ask: lack.ask,
+            name: lack.name,
+            why: lack.why,
+        })
+        .collect();
+    all_there(&lacks)
+}
+
+/// Fails naming the files a backup lacks, if any.
+fn all_there(lacks: &[NotBackedUp]) -> Result<(), Failed> {
+    if lacks.is_empty() {
+        return Ok(());
+    }
+    let lines: Vec<String> = (lacks.iter())
+        .map(|lack| format!("{} {}: {}", lack.ask, lack.name, lack.why))
+        .collect();
+    let count = match lacks.len() {
+        1 => "1 file is".into(),
+        count => format!("{count} files are"),
+    };
+    Err(Failed::said(format!(
+        "{count} not in the backup:\n{}",
+        lines.join("\n")
+    )))
 }
 
 async fn ask(args: Args) -> Result<(), Failed> {

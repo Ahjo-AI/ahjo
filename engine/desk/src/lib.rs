@@ -8,6 +8,7 @@
 //! ask's status is worked out from its records. The database itself refuses
 //! the rest (`schema.sql`).
 
+mod backup;
 mod copies;
 mod deliveries;
 mod draft;
@@ -15,6 +16,7 @@ mod feedback;
 mod page;
 mod store;
 
+pub use backup::{Backed, Lack, Source};
 pub use copies::{Copies, Incoming, Waiting, read as hash};
 pub use deliveries::Delivery;
 pub use feedback::{DraftAnswer, DraftComment, Seen};
