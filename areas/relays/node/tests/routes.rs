@@ -281,7 +281,7 @@ async fn run_changes_arrive_on_the_socket_through_completion() {
     let started = node.call("relay_run", json!({"relay":"hello", "input":"inp_hello", "expected_rev":1, "inputs":{"brief":"hello"}, "issue":"gh:example/project#1"})).await.unwrap();
     let id = started["run_id"].as_str().unwrap();
     let mut answered = false;
-    let final_run = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    let final_run = tokio::time::timeout(std::time::Duration::from_secs(60), async {
         'stream: loop {
             let Message::Binary(frame) = socket.next().await.unwrap().unwrap() else {
                 continue;

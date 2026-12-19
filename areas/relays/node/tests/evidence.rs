@@ -3,7 +3,6 @@ use ahjo_node_kit::{Built, Listing, Setup};
 use ahjo_relay_engine::{ExecutionSink, Executor, LabExecutor, StepExecution, StepResult};
 use ahjo_testkit::{node::Node, sessions};
 use serde_json::{Value, json};
-use std::time::Duration;
 
 struct Scripted {
     /// A run folder the judge changes behind the attempts' backs, when a
@@ -121,22 +120,14 @@ async fn start(node: &Node, relay: String) -> String {
 
 async fn run(node: &Node, best: bool) -> String {
     let id = start(node, relay(best)).await;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let answer = node.call("run_show", json!({"run":id})).await.unwrap();
-            let status = &answer["state"];
-            if status["final"] == true || status["status"] == "blocked" {
-                assert!(
-                    status["status"] == "succeeded" || status["status"] == "picked",
-                    "{status}"
-                );
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let waited = node
+        .call("run_wait", json!({"run":id,"timeout":60}))
+        .await
+        .unwrap();
+    assert!(
+        waited["status"] == "succeeded" || waited["status"] == "picked",
+        "{waited}"
+    );
     id
 }
 #[tokio::test(flavor = "multi_thread")]

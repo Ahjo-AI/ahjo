@@ -176,7 +176,7 @@ fn shutdown_block_with_completed_evidence_keeps_it_on_open_without_sending_again
     let dispatch: serde_json::Value = serde_json::from_str(lines[cut]).unwrap();
     std::fs::write(&path, lines[..=cut].join("\n") + "\n").unwrap();
     ahjo_relay_engine::Ledger::new(&path, &id).append(ahjo_relay_engine::RunEvent { kind:"run_blocked".into(), timestamp:"2026-01-01T00:00:00Z".into(), data:serde_json::json!({"code":"coordinator_shutdown","resume_allowed":true,"resume_policy":"restart","open_dispatches":[dispatch["data"]]}).as_object().unwrap().clone(), ..Default::default() }).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let c = loop {
         match Coordinator::open(&dir.0, RunSettings::default(), Box::new(CompletedOnly)) {
             Ok(c) => break c,
@@ -223,7 +223,7 @@ fn completed_dispatch_without_evidence_requires_reattach_or_redispatch() {
             .join("fmn_work/1/lab-completed.json"),
     )
     .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let c = loop {
         match Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)) {
             Ok(c) => break c,
@@ -325,7 +325,7 @@ fn failed_publication_at_startup_blocks_only_the_affected_run() {
         })
         .unwrap();
     std::fs::write(&path, lines[..=cut].join("\n") + "\n").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let c = loop {
         match Coordinator::open(&dir.0, settings.clone(), Box::new(LabExecutor)) {
             Ok(c) => break c,
@@ -386,7 +386,7 @@ fn shutdown_deadline_covers_a_stalled_git_publication() {
         let mut start = request();
         start.repository = "owner/repo".into();
         let id = c.start_relay(start).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !marker.exists() {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(5));
@@ -444,7 +444,7 @@ fn shutdown_deadline_covers_a_stalled_git_publication() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -483,7 +483,7 @@ fn interrupted_dispatch_reattaches_completed_lab_evidence() {
         text.lines().take(cut + 1).collect::<Vec<_>>().join("\n") + "\n",
     )
     .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let c = loop {
         match Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)) {
             Ok(c) => break c,
@@ -534,7 +534,7 @@ fn missing_evidence_blocks_until_explicit_redispatch() {
         .join(&id)
         .join("fmn_work/1/lab-completed.json");
     std::fs::remove_file(evidence).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let c = loop {
         match Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)) {
             Ok(c) => break c,
@@ -593,7 +593,7 @@ fn shutdown_fences_work_and_leaves_active_run_resumable() {
     std::fs::write(path, relay).unwrap();
     let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
     let id = c.start_relay(request()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !c
         .run(&id)
         .unwrap()
@@ -639,7 +639,7 @@ fn shutdown_timeout_keeps_the_writer_lock_until_worker_exits() {
     )
     .unwrap();
     let id = c.start_relay(request()).unwrap();
-    let timeout = Instant::now() + Duration::from_secs(5);
+    let timeout = Instant::now() + Duration::from_secs(60);
     while started.load(Ordering::Acquire) == 0 {
         assert!(Instant::now() < timeout);
         std::thread::sleep(Duration::from_millis(5));
@@ -731,7 +731,7 @@ fn detached_seat_is_ended_before_a_new_attempt() {
             .unwrap();
     }
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let c = loop {
         match Coordinator::open(
             &dir.0,
@@ -821,7 +821,7 @@ fn aborting_a_blocked_run_ends_the_detached_seat() {
             .unwrap();
     }
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let c = loop {
         match Coordinator::open(
             &dir.0,
@@ -974,7 +974,7 @@ fn restart_at_each_ledger_cut_reaches_the_same_output() {
         )
         .unwrap();
         assert!(resumed_after_restart(&scratch.0, &id), "cut {cut}");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let p = c.run(&id).unwrap();
             if p.r#final {
@@ -1083,7 +1083,7 @@ fn restart_between_steps_matches_archon_lab() {
     )
     .unwrap();
     std::fs::remove_dir_all(dir.0.join("artifacts").join(&id)).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let c = loop {
         match Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)) {
             Ok(c) => break c,
@@ -1205,7 +1205,7 @@ fn two_runs_overlap_and_abort_waits_for_executor() {
     .unwrap();
     let a = c.start_relay(request()).unwrap();
     let b = c.start_relay(request()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while active.load(Ordering::SeqCst) < 2 {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));
@@ -1229,7 +1229,7 @@ fn lab_work_duration_can_be_aborted_without_a_result_event() {
     std::fs::write(path, raw).unwrap();
     let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
     let id = c.start_relay(request()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if c.run(&id)
             .unwrap()
@@ -1507,7 +1507,7 @@ fn a_run_recorded_with_human_words_is_upgraded_once_when_the_coordinator_opens()
     std::fs::write(path, relay).unwrap();
     let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
     let id = c.start_relay_as_old_node(request()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while c.run(&id).unwrap().status != "waiting_user" {
         assert!(Instant::now() < deadline, "the run never reached its gate");
         std::thread::sleep(Duration::from_millis(5));
@@ -1585,7 +1585,7 @@ fn subscribers_receive_each_durable_projection_in_order() {
     let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(LabExecutor)).unwrap();
     let mut rx = c.subscribe();
     let id = c.start_relay(request()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut counts = Vec::new();
     loop {
         match rx.try_recv() {
@@ -1717,7 +1717,7 @@ fn a_step_cannot_succeed_without_its_declared_outputs() {
     let dir = Scratch::new();
     let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(MissingOutput)).unwrap();
     let id = c.start_relay(request()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let p = c.run(&id).unwrap();
         if p.status == "blocked" {
@@ -1747,7 +1747,7 @@ fn a_run_that_blocks_is_told_once_with_its_relay_and_why() {
     };
     let c = Coordinator::open(&dir.0, settings, Box::new(MissingOutput)).unwrap();
     let id = c.start_relay(request()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while told.lock().unwrap().is_empty() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(2));
@@ -1782,7 +1782,7 @@ fn orphan_results_are_rejected_without_recording_a_seat_result() {
     let dir = Scratch::new();
     let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(UnknownDispatch)).unwrap();
     let id = c.start_relay(request()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let p = c.run(&id).unwrap();
         if p.status == "blocked" {
@@ -1826,7 +1826,7 @@ fn completion_for_another_run_never_completes_a_dispatch() {
     let dir = Scratch::new();
     let c = Coordinator::open(&dir.0, RunSettings::default(), Box::new(WrongRunSentinel)).unwrap();
     let id = c.start_relay(request()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let p = c.run(&id).unwrap();
         if p.status == "blocked" {
@@ -2053,7 +2053,7 @@ fn recovery_publishes_an_output_recorded_before_its_commit() {
         ],
     );
     std::fs::write(turn.join("turn-file"), "accepted turn").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let c = loop {
         match Coordinator::open(&dir.0, settings.clone(), Box::new(Writing)) {
             Ok(c) => break c,

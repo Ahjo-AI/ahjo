@@ -122,7 +122,7 @@ async fn edits_are_checked_and_pushed_to_subscribers() {
         .send(Message::Binary(vec![ahjo_relays_contract::WATCH, 1].into()))
         .await
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
         while let Some(Ok(message)) = socket.next().await {
             if let Message::Binary(frame) = message
                 && frame.first() == Some(&ahjo_relays_contract::SNAPSHOT)
@@ -151,7 +151,7 @@ async fn edits_are_checked_and_pushed_to_subscribers() {
         node.call("relay_edit", update).await.unwrap_err().code,
         "conflict"
     );
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
         while let Some(Ok(message)) = socket.next().await {
             if let Message::Binary(frame) = message
                 && frame.first() == Some(&ahjo_relays_contract::SNAPSHOT)

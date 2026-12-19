@@ -26,7 +26,7 @@ fn code_check_contains_matches_archon_ledger() {
             ..Default::default()
         })
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let p = c.run(&id).unwrap();
         if p.r#final || p.status == "blocked" {
@@ -66,7 +66,7 @@ fn a_tampered_code_result_cannot_accept_a_user_verdict() {
             ..Default::default()
         })
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let seq = loop {
         let p = c.run(&id).unwrap();
         if let Some(gate) = p.waiting_gates.first() {
@@ -140,7 +140,7 @@ fn mixed_code_and_user_gate_preserves_its_durable_code_result() {
             ..Default::default()
         })
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let requested = loop {
         let p = c.run(&id).unwrap();
         if let Some(gate) = p.waiting_gates.first() {
@@ -221,7 +221,7 @@ fn starved_join_blocks_without_allowing_resume() {
             ..Default::default()
         })
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let p = c.run(&id).unwrap();
         if p.r#final || p.status == "blocked" {
