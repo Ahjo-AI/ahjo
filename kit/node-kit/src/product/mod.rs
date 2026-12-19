@@ -3,15 +3,17 @@
 //! binary names itself ([`Product`]) and lists its areas; one config file
 //! says everything that tells one of its servers from another
 //! ([`Instance`]). [`serve`] serves an instance, and [`Instance::call`] runs
-//! its commands from the command line.
+//! its commands from the command line, on this machine or another.
 //!
 //! What is Swarm's alone stays out: the node's own commands and view
 //! control, the apps it hands out, the connectors' door and naming a node.
 
+mod call;
 mod instance;
 mod server;
 
-pub use instance::{Instance, SECTION};
+pub use call::OLDER_SERVER;
+pub use instance::{Here, Instance, Place, SECTION};
 pub(crate) use server::meant;
 pub use server::{Server, serve};
 
@@ -27,6 +29,24 @@ pub struct Product {
     pub name: &'static str,
     /// What the user calls it.
     pub title: &'static str,
-    /// The loopback port of an instance whose file names no address.
+    /// The port of an instance whose file names none.
     pub port: u16,
+    pub release: Release,
+}
+
+/// Which release a build is of, and the ones it works with.
+#[derive(Clone, Copy, Debug)]
+pub struct Release {
+    pub version: &'static str,
+    /// The oldest release it works with: the one before its own.
+    pub serves: &'static str,
+}
+
+impl Release {
+    /// This build's. `serves` moves with the version in `Cargo.toml`, to the
+    /// release that one replaces: here, none is out yet.
+    pub const THIS: Release = Release {
+        version: crate::VERSION,
+        serves: "0.0.1",
+    };
 }

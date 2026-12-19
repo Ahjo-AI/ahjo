@@ -13,10 +13,10 @@ use std::time::{Duration, Instant};
 
 use ahjo_core::{Error, TypedCommand};
 use ahjo_desk_contract::{
-    Ask, AskAnswer, AskEnd, AskList, AskShow, AskWait, End, LONGEST_WAIT, Status, Verdict,
+    Ask, AskAnswer, AskEnd, AskList, AskShow, AskWait, DeskFind, End, LONGEST_WAIT, Status, Verdict,
 };
-use ahjo_desk_server::{LISTING, Settings};
-use ahjo_node_kit::product::{Instance, Product, serve};
+use ahjo_desk_server::LISTING;
+use ahjo_node_kit::product::{Instance, Product, Release, serve};
 use ahjo_node_kit::serve::stopped;
 use args::Args;
 use serde::Serialize;
@@ -25,6 +25,7 @@ const DESK: Product = Product {
     name: "desk",
     title: "Ahjo Desk",
     port: 7320,
+    release: Release::THIS,
 };
 
 const USAGE: &str = "desk: put an ask to the user, and read the answer.
@@ -77,7 +78,8 @@ async fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(failed) => {
             eprintln!("{}", failed.message);
-            ExitCode::from(failed.code)
+            // At once: a name lookup that hangs would hold a return up.
+            std::process::exit(failed.code.into())
         }
     }
 }
@@ -143,17 +145,25 @@ struct Server {
 }
 
 impl Server {
-    fn of(args: &Args) -> Result<Server, Failed> {
+    async fn of(args: &Args) -> Result<Server, Failed> {
         let instance = Instance::find(DESK, None)?;
-        let settings = Settings::read(&instance.config)?;
         let set = std::env::var("DESK_PROJECT").ok();
         let named = (args.value("--project").or(set.as_deref())).filter(|named| !named.is_empty());
-        let here = std::env::current_dir().map_err(Failed::said)?;
-        let desk = settings.meant_in(named, &here)?.to_owned();
+        // The home knows the folders of its own projects, not another
+        // machine's.
+        let folder = match instance.here() {
+            Ok(_) => Some(std::env::current_dir().map_err(Failed::said)?),
+            Err(_) => None,
+        };
+        let request = DeskFind {
+            desk: named.map(str::to_owned),
+            folder: folder.map(|folder| folder.to_string_lossy().into_owned()),
+        };
+        let found = instance.call(&request).await?;
         Ok(Server {
             instance,
-            user: settings.user,
-            desk: Some(desk),
+            user: found.user,
+            desk: Some(found.desk),
         })
     }
 
@@ -209,7 +219,7 @@ async fn ask(args: Args) -> Result<(), Failed> {
     if request.session.is_none() {
         (request.session, request.tmux) = session::here();
     }
-    let server = Server::of(&args)?;
+    let server = Server::of(&args).await?;
     request.desk = server.desk.clone();
     let posted = server.call(&request).await?;
     let mut words = format!("{} {}", posted.ask.id, posted.url);
@@ -246,7 +256,7 @@ async fn answer(args: Args) -> Result<(), Failed> {
             ));
         }
     };
-    let server = Server::of(&args)?;
+    let server = Server::of(&args).await?;
     let id = args.id().to_owned();
     let round = match args.number("--round")? {
         Some(round) => round,
@@ -273,7 +283,7 @@ async fn show(args: Args) -> Result<(), Failed> {
             "--round names one round, --all-rounds is all",
         ));
     }
-    let ask = Server::of(&args)?.show(args.id()).await?;
+    let ask = Server::of(&args).await?.show(args.id()).await?;
     match args.number("--round")? {
         Some(number) => {
             let round = std::iter::once(&ask.now)
@@ -296,7 +306,7 @@ async fn wait(args: Args) -> Result<(), Failed> {
                 .ok_or_else(|| Failed::usage(format!("--timeout is seconds, not {given}")))?,
         ),
     };
-    let (server, id, started) = (Server::of(&args)?, args.id(), Instant::now());
+    let (server, id, started) = (Server::of(&args).await?, args.id(), Instant::now());
     // A server that is not there at the start, or an ask that is not, is
     // told at once; one that goes away later is waited for.
     server.show(id).await?;
@@ -345,7 +355,7 @@ async fn wait(args: Args) -> Result<(), Failed> {
 }
 
 async fn list(args: Args) -> Result<(), Failed> {
-    let server = Server::of(&args)?;
+    let server = Server::of(&args).await?;
     let listed = server
         .call(&AskList {
             desk: server.desk.clone(),
@@ -364,7 +374,7 @@ async fn list(args: Args) -> Result<(), Failed> {
 }
 
 async fn end(args: Args, how: End) -> Result<(), Failed> {
-    let server = Server::of(&args)?;
+    let server = Server::of(&args).await?;
     let ended = server
         .call(&AskEnd {
             desk: server.desk.clone(),

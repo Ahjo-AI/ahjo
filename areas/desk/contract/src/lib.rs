@@ -12,6 +12,25 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Say which desk a command means, and whose it is.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeskFind {
+    /// A desk's key. Left out, the desk is the one `folder` belongs to, else the only one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    /// A folder of the machine the server runs on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DeskFound {
+    pub desk: String,
+    /// What the user is called.
+    pub user: String,
+}
+
 /// Put an ask to the user, or a new round of one. Answers once it is recorded.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -262,6 +281,7 @@ pub struct Answer {
 
 ahjo_core::typed_commands! {
     names NAMES;
+    DeskFind => "desk_find", DeskFound;
     AskCreate => "ask_create", AskCreated;
     AskAnswer => "ask_answer", Ask;
     AskShow => "ask_show", Ask;

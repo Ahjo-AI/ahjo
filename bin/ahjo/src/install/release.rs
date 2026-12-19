@@ -17,6 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use ahjo_core::Error;
+use ahjo_core::versions::compare;
 use minisign_verify::{PublicKey, Signature};
 use sha2::{Digest, Sha256};
 
@@ -227,24 +228,6 @@ fn plain_version(version: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
 }
 
-/// How `release` stands to `installed` (`0.2.0+abc1234`, a build of a
-/// commit), by their dotted numbers, a missing one being 0 (`1.2` is
-/// `1.2.0`); `None` when either is not dotted numbers.
-fn compare(release: &str, installed: &str) -> Option<std::cmp::Ordering> {
-    let numbers = |version: &str| -> Option<Vec<u64>> {
-        let base = version.split('+').next()?;
-        let mut numbers: Vec<u64> = base
-            .split('.')
-            .map(|part| part.parse().ok())
-            .collect::<Option<_>>()?;
-        while numbers.last() == Some(&0) {
-            numbers.pop();
-        }
-        Some(numbers)
-    };
-    Some(numbers(release)?.cmp(&numbers(installed)?))
-}
-
 fn malformed(why: String) -> Error {
     Error::new(
         "release_malformed",
@@ -360,22 +343,6 @@ fn unpack(archive: &Path, into: &Path) -> Result<(PathBuf, Option<PathBuf>), Err
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_version_is_compared_by_its_numbers_and_a_commit_is_not_one() {
-        use std::cmp::Ordering::*;
-        assert_eq!(compare("0.2.0", "0.1.9+abc1234"), Some(Greater));
-        assert_eq!(compare("0.10.0", "0.9.0"), Some(Greater));
-        assert_eq!(compare("0.1.0", "0.1.0+abc1234"), Some(Equal));
-        assert_eq!(compare("0.0.9", "0.1.0"), Some(Less));
-        assert_eq!(compare("1.2", "1.2.0+abc1234"), Some(Equal));
-        assert_eq!(compare("1.2.0.1", "1.2"), Some(Greater));
-        assert_eq!(compare("0.2.0-rc1", "0.1.0"), None);
-        assert_eq!(
-            compare("0.2.0", "build, whose version cannot be read,"),
-            None
-        );
-    }
 
     #[test]
     fn a_named_version_is_plain_so_it_cannot_reach_another_address() {

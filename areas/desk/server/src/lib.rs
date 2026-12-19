@@ -18,19 +18,20 @@
 mod settings;
 mod wire;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ahjo_core::Error;
 use ahjo_desk_contract::{
-    AskAnswer, AskCreate, AskCreated, AskEnd, AskList, AskShow, AskWait, AsksListed, LONGEST_WAIT,
-    NAMES,
+    AskAnswer, AskCreate, AskCreated, AskEnd, AskList, AskShow, AskWait, AsksListed, DeskFind,
+    DeskFound, LONGEST_WAIT, NAMES,
 };
 use ahjo_desk_engine::{Ask, Status, Store};
 use ahjo_node_kit::{Area, Built, Command, Effect, Listing, Setup};
 use axum::http::StatusCode;
 
-pub use settings::Settings;
+use settings::Settings;
 
 /// Its section of the instance's file, and its name.
 pub const SECTION: &str = "desk";
@@ -69,6 +70,7 @@ impl Area for Desk {
     fn commands(&self) -> Vec<Command> {
         let url = self.url.clone();
         vec![
+            self.find(),
             self.command(Effect::Writes, move |store, desk, asked: AskCreate| {
                 let round_of = asked.round_of.clone();
                 let ask = store.post(desk, wire::draft(asked), round_of.as_deref())?;
@@ -128,6 +130,25 @@ impl Desk {
             blocking(move || {
                 let desk = settings.meant(asked.desk())?.to_owned();
                 run(&store, &desk, asked)
+            })
+        })
+        .with_error_status(status)
+    }
+
+    fn find(&self) -> Command {
+        let settings = self.settings.clone();
+        Command::for_request(Effect::Reads, move |asked: DeskFind| {
+            let settings = settings.clone();
+            blocking(move || {
+                let named = asked.desk.as_deref();
+                let desk = match asked.folder {
+                    Some(folder) => settings.meant_in(named, Path::new(&folder))?,
+                    None => settings.meant(named)?,
+                };
+                Ok(DeskFound {
+                    desk: desk.to_owned(),
+                    user: settings.user.clone(),
+                })
             })
         })
         .with_error_status(status)

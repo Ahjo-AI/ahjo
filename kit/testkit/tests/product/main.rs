@@ -3,54 +3,28 @@
 //! same over HTTP, MCP and its own command line, two of its instances keep
 //! apart, and a closed one is not reached through a forward.
 
-#[path = "../src/bin/lamps/product.rs"]
+#[path = "../../src/bin/lamps/product.rs"]
 mod product;
+
+mod home;
+mod lamps;
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
 use ahjo_core::Error;
-use ahjo_node_kit::product::{Instance, Server, serve};
+use ahjo_node_kit::product::{Instance, Place, Server, serve};
 use ahjo_testkit::node::Node;
-use product::{AREAS, LAMPS, LightLamp, NAMES, WaitLamp};
+use lamps::{instance, lamps, ran};
+use product::{AREAS, LightLamp, NAMES, WaitLamp};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-fn instance(dir: &Path, name: &str, server: &str) -> Instance {
-    let path = dir.join(format!("{name}.toml"));
-    let text = format!(
-        "[server]\ndata = \"{name}\"\nlisten = \"127.0.0.1:0\"\n{server}\n[lamps]\nroom = \"{name}\"\n"
-    );
-    std::fs::write(&path, text).unwrap();
-    Instance::load(LAMPS, &path).unwrap()
-}
-
-/// The product's program, in a home of the test's own.
-fn lamps(home: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_lamps"));
-    command
-        .args(args)
-        .env_clear()
-        .env("HOME", home)
-        .env("XDG_CONFIG_HOME", home.join(".config"))
-        .env("APPDATA", home.join(".config"));
-    // Windows opens no socket without it.
-    if let Some(root) = std::env::var_os("SystemRoot") {
-        command.env("SystemRoot", root);
-    }
-    command
-}
-
-/// What a command prints, its error output and its exit code.
-fn ran(mut command: Command) -> (String, String, i32) {
-    let done = command.output().unwrap();
-    (
-        String::from_utf8(done.stdout).unwrap(),
-        String::from_utf8(done.stderr).unwrap(),
-        done.status.code().unwrap(),
-    )
+/// Where a file that names the wrong address sends a command.
+fn at(address: std::net::SocketAddr) -> Place {
+    Place::Home(address.to_string().parse().unwrap())
 }
 
 /// `lamps light <lamp>` as a process, for `instance`.
@@ -167,7 +141,7 @@ async fn two_instances_run_at_once_and_neither_answers_for_the_other() {
 
     // The attic's file says the port the hall's server has.
     let mut mistaken = attic.clone();
-    mistaken.listen = in_hall.address;
+    mistaken.place = at(in_hall.address);
     let refused = mistaken
         .call(&LightLamp {
             lamp: "desk".into(),
@@ -192,7 +166,7 @@ async fn two_instances_run_at_once_and_neither_answers_for_the_other() {
         )
     );
     let mut fixed = hall.clone();
-    fixed.listen = at.parse().unwrap();
+    fixed.place = Place::Home(at.parse().unwrap());
     let unanswered = fixed
         .call(&LightLamp {
             lamp: "desk".into(),
@@ -304,7 +278,7 @@ async fn swarms_node_refuses_a_products_command() {
         .await
         .unwrap();
     let mut hall = instance(dir.path(), "hall", "");
-    hall.listen = node.address();
+    hall.place = at(node.address());
     let refused = hall
         .call(&LightLamp {
             lamp: "desk".into(),
@@ -325,7 +299,7 @@ async fn a_request_still_running_keeps_its_area_and_data() {
     waiting.write_all(request.as_bytes()).await.unwrap();
     product::WAITING.notified().await;
     server.stop().await.unwrap();
-    let stopped = hall.data.join(product::STOPPED);
+    let stopped = hall.here().unwrap().data.join(product::STOPPED);
     assert!(!stopped.exists(), "the area stopped under a request");
     let refused = serve(&hall, AREAS).await.err().unwrap();
     assert_eq!(refused.downcast_ref::<Error>().unwrap().code, "data_in_use");
@@ -359,6 +333,6 @@ async fn an_open_socket_does_not_keep_a_server_from_stopping() {
     socket.read_exact(&mut said).await.unwrap();
     assert_eq!(&said, b"HTTP/1.1 101");
     server.stop().await.unwrap();
-    assert!(hall.data.join(product::STOPPED).exists());
+    assert!(hall.here().unwrap().data.join(product::STOPPED).exists());
     serve(&hall, AREAS).await.unwrap().stop().await.unwrap();
 }

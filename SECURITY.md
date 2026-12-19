@@ -38,6 +38,11 @@ The node enforces:
 - **The connectors' door serves only the tool sets.** `[node] connectors` is a
   second listener whose router has the tool sets and nothing else
   (`kit/node-kit/src/mcp/http.rs`).
+- **A Desk or Brain server is closed to other machines until its file opens
+  it.** It answers only to loopback's names and those its `hosts` lists, so
+  without `hosts` a forward that passes on the name it was reached by is
+  refused too. One that hides itself looks like a program on this machine
+  (`Trust::only` in `kit/node-kit/src/serve/trust.rs`).
 
 The deployment provides:
 
@@ -178,6 +183,7 @@ tests are in `kit/node-kit/tests/areas.rs`.
 ## Not defended against
 
 Anyone who reaches the node through the tailnet or Cloudflare Access acts as
-the user. Ahjo does not defend against a compromised machine on the tailnet,
+the user. The same holds for a Desk or Brain server that other machines may
+reach. Ahjo does not defend against a compromised machine on the tailnet,
 a stolen Access identity used from a client already seen, or an agent misusing
 the access it has on the machine.

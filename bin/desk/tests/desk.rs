@@ -20,14 +20,26 @@ type Ran = (String, String, i32);
 
 impl Home {
     fn new(file: &str) -> Home {
+        Home::with(&format!(
+            "[server]\ndata = \"data\"\nlisten = \"127.0.0.1:0\"\n{file}"
+        ))
+    }
+
+    fn with(text: &str) -> Home {
         let home = Home {
             dir: tempfile::tempdir().unwrap(),
         };
         let folder = home.config();
         std::fs::create_dir_all(&folder).unwrap();
-        let text = format!("[server]\ndata = \"data\"\nlisten = \"127.0.0.1:0\"\n{file}");
         std::fs::write(folder.join("main.toml"), text).unwrap();
         home
+    }
+
+    /// Another machine of the user's, which has only `desk` and the address
+    /// of this one's server.
+    fn device(&self) -> Home {
+        let at = std::fs::read_to_string(self.config().join("data/listen")).unwrap();
+        Home::with(&format!("[server]\nhome = \"{}\"\n", at.trim()))
     }
 
     fn config(&self) -> PathBuf {
@@ -63,6 +75,15 @@ impl Home {
     }
 
     fn serve(&self) -> Serving {
+        self.until_it_answers(&["list"])
+    }
+
+    /// The same, for a home of several desks.
+    fn serve_on(&self, desk: &str) -> Serving {
+        self.until_it_answers(&["list", "--project", desk])
+    }
+
+    fn until_it_answers(&self, list: &[&str]) -> Serving {
         let child = self
             .command(&["serve"])
             .stderr(Stdio::null())
@@ -70,7 +91,7 @@ impl Home {
             .unwrap();
         let serving = Serving(child);
         let started = Instant::now();
-        while self.run(&["list"]).2 != 0 {
+        while self.run(list).2 != 0 {
             assert!(started.elapsed() < PATIENCE, "the server never answered");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -235,6 +256,45 @@ fn ten_agents_at_once_lose_nothing_and_share_no_number() {
             "{shown}"
         );
     }
+}
+
+/// Another machine of the user's keeps no desk and no settings: the home
+/// says which desks there are and what the user is called.
+#[test]
+fn another_machine_asks_and_answers_at_the_home() {
+    let home = Home::new(
+        "[desk]\nuser = \"Robin\"\n[desk.desks.yard]\nprefix = \"Y\"\nrepo = \"yard\"\n\
+         [desk.desks.boats]\nprefix = \"B\"\nrepo = \"boats\"\n",
+    );
+    let server = home.serve_on("yard");
+    let device = home.device();
+    let (_, said, code) = device.run(&["list"]);
+    assert_eq!(
+        (said.as_str(), code),
+        ("desk: Name a desk: boats, yard\n", 1)
+    );
+    fn yard<'a>(args: &[&'a str]) -> Vec<&'a str> {
+        [args, &["--project", "yard"]].concat()
+    }
+    let posted = device.desk(&yard(&[ASK, &["--session", "shed"]].concat()));
+    assert!(posted.starts_with("Y1 "), "{posted}");
+    assert!(posted.contains("tells it when Robin answers"), "{posted}");
+    device.desk(&yard(&["answer", "Y1", "--pick", "Oak"]));
+    for args in [
+        &["show", "Y1"][..],
+        &["show", "Y1", "--json"],
+        &["list"],
+        &["wait", "Y1"],
+    ] {
+        assert_eq!(device.run(&yard(args)), home.run(&yard(args)), "{args:?}");
+    }
+    let (_, said, code) = device.run(&["serve"]);
+    assert!(said.contains("runs on 127.0.0.1"), "{said}");
+    assert_eq!(code, 1);
+    drop(server);
+    let (_, said, code) = device.run(&yard(ASK));
+    assert!(said.contains("does not answer at"), "{said}");
+    assert_eq!((said.lines().count(), code), (1, 1));
 }
 
 /// Killed at any moment, the server keeps every ask and answer it took, and

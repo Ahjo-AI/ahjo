@@ -55,6 +55,24 @@ pub fn of<'a>(versions: &'a [Version], build: &str) -> Option<&'a Version> {
     versions.iter().find(|v| v.commit == commit)
 }
 
+/// How `release` stands to `installed` (`0.2.0+abc1234`, a build of a
+/// commit), by their dotted numbers, a missing one being 0 (`1.2` is
+/// `1.2.0`); `None` when either is not dotted numbers.
+pub fn compare(release: &str, installed: &str) -> Option<std::cmp::Ordering> {
+    let numbers = |version: &str| -> Option<Vec<u64>> {
+        let base = version.split('+').next()?;
+        let mut numbers: Vec<u64> = base
+            .split('.')
+            .map(|part| part.parse().ok())
+            .collect::<Option<_>>()?;
+        while numbers.last() == Some(&0) {
+            numbers.pop();
+        }
+        Some(numbers)
+    };
+    Some(numbers(release)?.cmp(&numbers(installed)?))
+}
+
 /// The versions after `before` up to and including `now`, newest first:
 /// what moved between two builds that are both versions. None when either
 /// is not one, so a first start or an untagged build says nothing.
@@ -99,6 +117,22 @@ pub fn parse(listing: &str) -> Vec<Version> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_version_is_compared_by_its_numbers_and_a_commit_is_not_one() {
+        use std::cmp::Ordering::*;
+        assert_eq!(compare("0.2.0", "0.1.9+abc1234"), Some(Greater));
+        assert_eq!(compare("0.10.0", "0.9.0"), Some(Greater));
+        assert_eq!(compare("0.1.0", "0.1.0+abc1234"), Some(Equal));
+        assert_eq!(compare("0.0.9", "0.1.0"), Some(Less));
+        assert_eq!(compare("1.2", "1.2.0+abc1234"), Some(Equal));
+        assert_eq!(compare("1.2.0.1", "1.2"), Some(Greater));
+        assert_eq!(compare("0.2.0-rc1", "0.1.0"), None);
+        assert_eq!(
+            compare("0.2.0", "build, whose version cannot be read,"),
+            None
+        );
+    }
 
     fn v(number: u32, commit: &str) -> Version {
         Version {

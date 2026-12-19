@@ -2,7 +2,7 @@
 
 use std::fs::{File, TryLockError};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +17,7 @@ use axum::{Extension, Json, Router};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
-use super::{Instance, SECTION, SERVER};
+use super::{Instance, Product, SECTION, SERVER};
 use crate::config::NodeSection;
 use crate::events::{self, Log};
 use crate::identity::Identity;
@@ -55,15 +55,16 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         "an area is named {SECTION}, which is the server's own section"
     );
     instance.config.known(&names)?;
-    let lock = take(instance)?;
-    let listener = TcpListener::bind(instance.listen)
+    let here = instance.here()?;
+    let lock = take(instance.product, &here.data)?;
+    let listener = TcpListener::bind(here.listen)
         .await
-        .with_context(|| format!("listening on {}", instance.listen))?;
+        .with_context(|| format!("listening on {}", here.listen))?;
     let address = listener.local_addr()?;
-    let node = Identity::load(&instance.data, None)?;
+    let node = Identity::load(&here.data, None)?;
     let setup = Setup {
         node: node.clone(),
-        dir: instance.data.clone(),
+        dir: here.data.clone(),
         home: std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from),
@@ -96,25 +97,25 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         _mcp: mcp.clone(),
     });
     let label: Arc<str> = instance.label().into();
-    let trust = Trust::only(&instance.hosts)?;
+    let trust = Trust::only(&here.hosts)?;
     let (under_way, drained) = oneshot::channel::<()>();
     let routes = Router::new()
         .route("/api/health", get(health))
-        .with_state((shared.clone(), instance.product.name, instance.name.clone()))
+        .with_state((shared.clone(), instance.product, instance.name.clone()))
         .merge(shared.routes(&mcp))
         .layer(middleware::from_fn_with_state(label.clone(), meant))
         .layer(middleware::from_fn_with_state(Arc::new(trust), guard))
         .layer(Extension(Arc::new(under_way)));
-    let recorded = address::record(&instance.data, address)?;
+    let version = instance.product.release.version;
+    let recorded = address::record(&here.data, address)?;
     setup.events.record(
         events::NODE,
         false,
-        format!("{} {} started", instance.product.title, crate::VERSION),
+        format!("{} {version} started", instance.product.title),
     );
     eprintln!(
-        "{}: {label} {} serving http://{address}",
+        "{}: {label} {version} serving http://{address}",
         instance.product.name,
-        crate::VERSION
     );
     Ok(Server {
         address,
@@ -156,8 +157,7 @@ impl Server {
 
 /// Takes the instance's data folder, until the file is dropped or the
 /// process ends, however it ends.
-fn take(instance: &Instance) -> Result<File> {
-    let data = &instance.data;
+fn take(product: Product, data: &Path) -> Result<File> {
     std::fs::create_dir_all(data).with_context(|| format!("creating {}", data.display()))?;
     let path = data.join(LOCK);
     let lock = File::options()
@@ -181,7 +181,7 @@ fn take(instance: &Instance) -> Result<File> {
                 format!(
                     "{} is in use by the {} server{at}",
                     data.display(),
-                    instance.product.title
+                    product.title
                 ),
             )
             .into())
@@ -210,16 +210,18 @@ pub(crate) async fn meant(State(label): State<Arc<str>>, request: Request, next:
     }
 }
 
-/// `GET /api/health`: which server answers, which areas it turned off and
-/// its process id.
+/// `GET /api/health`: which server answers, its release and the oldest it
+/// works with, which areas it turned off and its process id. A command asks
+/// it first on every connection (`call`).
 async fn health(
-    State((shared, product, instance)): State<(Arc<Shared>, &'static str, String)>,
+    State((shared, product, instance)): State<(Arc<Shared>, Product, String)>,
 ) -> Response {
     Json(serde_json::json!({
         "status": "ok",
-        "product": product,
+        "product": product.name,
         "instance": instance,
-        "version": crate::VERSION,
+        "version": product.release.version,
+        "serves": product.release.serves,
         "protocol": PROTOCOL,
         "off": shared.off,
         "pid": std::process::id(),

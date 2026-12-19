@@ -28,6 +28,17 @@ This repository holds three apps, built on one app kit
 
 These boundaries hold across them:
 
+- **Any mix, on any machine.** A machine may run any combination of Swarm,
+  Desk and Brain, or use them entirely from another machine. A workspace's
+  desk and brain each live on one machine, their home. Other machines connect
+  to it over the user's private network and keep nothing there that has to be
+  merged.
+- **Different versions work together during an update.** Connected products
+  go on working with the version just before or after their own. When two are
+  too far apart, they say so and name the command that fixes it. The rule
+  that keeps this true is in `kit/node-kit/src/product/call.rs`. So far it
+  covers a product's command and its server; an app still needs a server of
+  its own protocol version.
 - **The app reaches a node only over the node's WebSocket and HTTP
   interface.** No app crate depends on a node crate outside its tests.
 - **The brain belongs to Context Citadel** (`/srv/context-citadel`). That

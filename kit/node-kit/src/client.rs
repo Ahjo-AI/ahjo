@@ -231,6 +231,16 @@ impl NodeClient {
         body: Option<Value>,
         etag: Option<&str>,
     ) -> Result<(Value, String)> {
+        let request = self.written(method, path, body, etag)?;
+        self.connect().await?.send(request).await
+    }
+    fn written(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        etag: Option<&str>,
+    ) -> Result<Request<Body>> {
         let path = if let Some(node) = &self.node {
             format!(
                 "{path}{}node={node}",
@@ -256,7 +266,11 @@ impl NodeClient {
             }
             None => Vec::new(),
         };
-        let request = builder.body(Body::from(bytes))?;
+        Ok(builder.body(Body::from(bytes))?)
+    }
+    /// One connection to the server: whatever answers on it is one process,
+    /// so what it said of itself holds until the connection ends.
+    pub(crate) async fn connect(&self) -> Result<Connection<'_>> {
         let unreachable = |why: String| Unreachable {
             authority: self.authority.clone(),
             why,
@@ -284,12 +298,38 @@ impl NodeClient {
                 .into());
             }
         };
-        let (mut sender, connection) =
+        let (sender, connection) =
             hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
         tokio::spawn(async move {
             let _ = connection.await;
         });
-        let response = sender.send_request(request).await?;
+        Ok(Connection {
+            client: self,
+            sender,
+        })
+    }
+}
+
+/// See [`NodeClient::connect`].
+pub(crate) struct Connection<'a> {
+    client: &'a NodeClient,
+    sender: hyper::client::conn::http1::SendRequest<Body>,
+}
+
+impl Connection<'_> {
+    pub(crate) async fn request(
+        &mut self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value> {
+        let request = self.client.written(method, path, body, None)?;
+        Ok(self.send(request).await?.0)
+    }
+
+    async fn send(&mut self, request: Request<Body>) -> Result<(Value, String)> {
+        self.sender.ready().await?;
+        let response = self.sender.send_request(request).await?;
         let status = response.status();
         let tag = response
             .headers()
