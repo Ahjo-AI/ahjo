@@ -28,16 +28,23 @@ composer() {{
   fi
   printf '%s\n  gpt-6-luna · %s\n' "$rule" "$effort"
 }}
+# For good, before anything can be typed: a read that changes the terminal
+# for itself, or gives up after a time, can lose a letter that comes just then.
+stty -icanon -echo
 composer ""
 line=""
 shown=""
 while :; do
-  if IFS= read -r -s -n1 -t 0.3 c; then
+  if read -t 0; then
+    IFS= read -r -n1 c
     [ -z "$c" ] && break
     line="$line$c"
-  elif [ "$line" != "$shown" ]; then
-    composer "$line"
-    shown=$line
+  else
+    if [ "$line" != "$shown" ]; then
+      composer "$line"
+      shown=$line
+    fi
+    sleep 0.1
   fi
 done
 brief=$(printf '%s' "$line" | sed 's/^Read the file \(.*\) and execute it exactly.*$/\1/')

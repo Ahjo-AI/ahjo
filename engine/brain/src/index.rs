@@ -442,12 +442,13 @@ impl Writer {
     }
 
     /// Makes the index hold the pages of `now`. A file of the index that
-    /// turns out to be damaged is made again. False when some of it has to be
+    /// turns out to be damaged or gone is made again. False when some of it has to be
     /// tried again.
     pub fn follow(&mut self, root: &Path, now: &Arc<Moment>) -> bool {
         let mut done = self.write(root, now);
+        // Writing to a deleted file does not fail while it is open.
         let is_gone = !self.folder.join(FILE).exists();
-        if (done.as_ref()).is_err_and(|error| is_gone || is_damage(error)) {
+        if is_gone || done.as_ref().is_err_and(is_damage) {
             self.damaged();
             done = self.write(root, now);
         }

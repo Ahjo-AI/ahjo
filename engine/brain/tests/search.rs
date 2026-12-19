@@ -139,7 +139,14 @@ fn an_index_that_is_gone_or_damaged_is_made_again() {
     brain.caught_up();
     assert_eq!(slugs(&brain, "planks"), ["oak"]);
 
-    // Deleted under a server that runs: it is made again as soon as a search
+    // Deleted under a server that runs. Files that are open go on working when
+    // they are deleted, so nothing fails: the index itself sees that it is gone.
+    std::fs::remove_dir_all(&places.index).unwrap();
+    brain.caught_up();
+    assert!(file.exists());
+    assert_eq!(slugs(&brain, "planks"), ["oak"]);
+
+    // Again, without waiting: it is made again as soon as a search
     // or a change needs it.
     std::fs::remove_dir_all(&places.index).unwrap();
     home.write("ash.md", "# Ash\n\nBendy staves.\n");

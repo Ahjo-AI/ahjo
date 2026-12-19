@@ -782,8 +782,15 @@ mod tests {
         offered.files[0].sha256 = hex(&Sha256::digest(&new));
         std::thread::spawn(move || {
             let (mut s, _) = node.accept().unwrap();
+            // All of the request: closed with some unread, the connection is
+            // reset and the answer lost.
+            let mut got = Vec::new();
             let mut buf = [0; 4096];
-            let _ = s.read(&mut buf).unwrap();
+            while !got.ends_with(b"\r\n\r\n") {
+                let n = s.read(&mut buf).unwrap();
+                assert!(n > 0, "the request ended early");
+                got.extend_from_slice(&buf[..n]);
+            }
             let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", new.len());
             s.write_all(head.as_bytes()).unwrap();
             s.write_all(&new).unwrap();
