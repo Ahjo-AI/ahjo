@@ -304,7 +304,7 @@ const RULES: &[Rule] = &[
     Rule {
         word: "round",
         look: Look::Except(&["=\"round\""]),
-        why: "a round is one set of questions on a desk, which only Desk shows (ALLOWED), and SVG's round joins and caps are its own; one try at a step is an attempt",
+        why: "a round is one set of questions on a desk, which only Desk keeps and shows (ALLOWED), and SVG's round joins and caps are its own; one try at a step is an attempt",
     },
     Rule {
         word: "ask",
@@ -420,6 +420,16 @@ const ALLOWED: &[Allowed] = &[
         source: "bin/ahjo-desk/",
         phrase: "round",
         why: "Desk puts the user's questions in rounds, the shared glossary's Round",
+    },
+    Allowed {
+        source: "engine/desk/",
+        phrase: "round",
+        why: "the desk's records keep each ask's rounds, the shared glossary's Round",
+    },
+    Allowed {
+        source: "ARCHITECTURE.md",
+        phrase: "rounds, answers, marks",
+        why: "the desk's records keep each ask's rounds, the shared glossary's Round",
     },
     Allowed {
         source: "CODING_STANDARDS.md",
