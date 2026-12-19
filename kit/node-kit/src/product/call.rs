@@ -24,6 +24,7 @@ use serde::Deserialize;
 
 use super::{Instance, Place};
 use crate::client::Connection;
+use crate::mcp;
 use crate::{NodeClient, NodeError, Unreachable};
 
 /// How long a command waits for its whole answer, reaching the server
@@ -32,6 +33,10 @@ const WAIT: Duration = Duration::from_secs(5);
 
 /// How long of that the server may take to say which release it is.
 const GREETING: Duration = Duration::from_secs(4);
+
+/// How long a tool may take over stdio ([`Instance::mcp`]), where no contract
+/// says how long its command does.
+const TOOL: Duration = Duration::from_secs(300);
 
 /// The refusal of a command, or a field of one, that the server's release
 /// does not have yet. Nothing was done.
@@ -107,6 +112,23 @@ impl Instance {
             }
         };
         serde_json::from_value(answer).map_err(|error| internal("answer does not read", error))
+    }
+
+    /// Offers this instance's tools for agents ([`mcp::AGENT`]) over stdio,
+    /// for an agent that starts its MCP servers as processes: each line of
+    /// stdin goes to the server, wherever that is, and its answer to stdout,
+    /// until stdin ends. The tools are the server's own, so they are of its
+    /// release whatever this machine's is.
+    pub async fn mcp(&self) -> Result<(), Error> {
+        let server = mcp::Relay {
+            who: self.who(),
+            at: &|| self.reached_at(),
+            path: format!("{}/{}", mcp::PATH, mcp::AGENT),
+            meant: Some(self.label()),
+            agent: format!("{}-mcp-stdio", self.product.name),
+            within: Some(TOOL),
+        };
+        (mcp::relay(&server).await).map_err(|error| Error::new("internal", format!("{error:#}")))
     }
 
     /// Refuses a server too old for this build, or one this build is too

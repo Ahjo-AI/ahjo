@@ -20,6 +20,7 @@ mod expiry;
 mod folder;
 mod follow;
 mod front;
+mod inbox;
 mod index;
 mod links;
 mod page;
@@ -45,6 +46,7 @@ use commits::{Made, Turn};
 pub use expiry::Part;
 use folder::{Folder, Moment};
 use follow::Follower;
+pub use inbox::Document;
 use index::Index;
 pub use page::Page;
 use pages::Edge;
@@ -52,6 +54,7 @@ pub use relation::Relation;
 use remote::Remote;
 pub use remote::Unpushed;
 pub use search::{Found, Partial, Results, Search};
+pub use sources::Unread;
 pub use writes::{From, New, Version, Written};
 
 /// A brain's folder, open for reading.
@@ -117,6 +120,33 @@ pub struct Shown {
 pub struct Link {
     pub target: String,
     pub page: Option<Arc<Page>>,
+}
+
+/// What the brain sorts its pages by.
+#[derive(Debug, Default)]
+pub struct Sorts {
+    /// The folders at the top that pages are in.
+    pub collections: Vec<String>,
+    /// The kinds its policy knows; none where it names none, nor types.
+    pub kinds: Vec<String>,
+    pub entities: Vec<String>,
+}
+
+/// The file a page was made from.
+pub struct Source {
+    pub page: Arc<Page>,
+    /// Where it came from, as the page says.
+    pub origin: String,
+    /// None when it is named where it is, and not kept here.
+    pub stored: Option<Stored>,
+}
+
+pub struct Stored {
+    /// The hash in its name, which the page gives.
+    pub sha256: String,
+    /// What its name ends in, such as md.
+    pub kind: String,
+    pub text: Result<String, Unread>,
 }
 
 /// One step through the typed relationships.
@@ -337,13 +367,7 @@ impl Brain {
     pub fn search(&self, asked: &Search) -> Result<Results, Error> {
         let view = self.index.view()?;
         if let Some(name) = &asked.collection {
-            let mut known: BTreeSet<&str> = match &view.moment.policy.collections {
-                Some(known) => known.keys().map(String::as_str).collect(),
-                None => (view.moment.pages.iter())
-                    .map(|page| page.collection.as_str())
-                    .collect(),
-            };
-            known.remove("");
+            let known = collections(&view.moment);
             if !known.contains(name.as_str()) {
                 let known = known.into_iter().collect::<Vec<_>>().join(", ");
                 let message = format!("there is no collection {name}; this brain has {known}");
@@ -352,6 +376,39 @@ impl Brain {
         }
         let found = view.search(&self.folder.root, asked);
         found.map_err(|failed| self.follower.told(&view.db, failed))
+    }
+
+    /// What its pages are sorted by now.
+    pub fn sorts(&self) -> Result<Sorts, Error> {
+        let now = self.folder.now()?;
+        Ok(Sorts {
+            collections: collections(&now).into_iter().map(str::to_owned).collect(),
+            kinds: (now.policy.kinds.iter())
+                .flat_map(|kinds| kinds.keys().cloned())
+                .collect(),
+            entities: now.policy.entities.clone().unwrap_or_default(),
+        })
+    }
+
+    /// The file that the page `name` was made from, with its text.
+    pub fn source(&self, name: &str) -> Result<Source, Error> {
+        let (_, page, text) = self.text(name)?;
+        let mut fields = front::Fields::read(&front::split(&text));
+        let origin = fields.one("origin_path");
+        if page.stored.is_none() && origin.is_empty() {
+            let message = format!("{} was made from no source that it names", page.path);
+            return Err(Error::new("no_source", message));
+        }
+        let stored = page.stored.as_ref().map(|name| Stored {
+            sha256: name.split('.').next().unwrap_or_default().to_owned(),
+            kind: (name.rsplit_once('.')).map_or_else(String::new, |(_, kind)| kind.to_lowercase()),
+            text: sources::read(&self.sources, name),
+        });
+        Ok(Source {
+            page,
+            origin,
+            stored,
+        })
     }
 
     /// The page `name` means, with its text, and the brain as it was when
@@ -539,20 +596,29 @@ impl Brain {
             .collect())
     }
 
+    /// The pages that are on the map, by path, of one `facet` if one is
+    /// named; and the facets the brain lists, or its pages have where it lists
+    /// none.
+    pub fn topics(&self, facet: Option<&str>) -> Result<(Vec<String>, Vec<Arc<Page>>), Error> {
+        let now = self.folder.now()?;
+        let mut facets = now.check(&self.folder.root).facets();
+        if facets.is_empty() {
+            let all: BTreeSet<&String> = mapped(&now).flat_map(|page| &page.facets).collect();
+            facets = all.into_iter().cloned().collect();
+        }
+        let pages = mapped(&now)
+            .filter(|page| facet.is_none_or(|facet| page.facets.iter().any(|of| of == facet)))
+            .cloned()
+            .collect();
+        Ok((facets, pages))
+    }
+
     /// The brain's pages by facet, with their summaries, as Markdown; those
     /// of one `facet` if one is named.
     pub fn map(&self, facet: Option<&str>) -> Result<String, Error> {
         let now = self.folder.now()?;
-        let day = expiry::today();
         let mut groups: BTreeMap<&str, Vec<&Page>> = BTreeMap::new();
-        for page in now.pages.iter() {
-            if page.is_archived
-                || page.fault.is_some()
-                || page.expires.as_ref().is_some_and(|until| *until < day)
-                || (now.policy.map.as_ref()).is_some_and(|kind| *kind != page.kind)
-            {
-                continue;
-            }
+        for page in mapped(&now) {
             let of: BTreeSet<&str> = page.facets.iter().map(String::as_str).collect();
             match facet {
                 Some(facet) if of.contains(facet) => groups.entry(facet).or_default().push(page),
@@ -606,6 +672,29 @@ impl Brain {
     pub fn check(&self, paths: Option<&[String]>) -> Result<Checked, Error> {
         Ok(self.folder.now()?.check(&self.folder.root).run(paths))
     }
+}
+
+/// The folders at the top that pages are in, or that the policy names.
+fn collections(now: &Moment) -> BTreeSet<&str> {
+    let mut known: BTreeSet<&str> = match &now.policy.collections {
+        Some(known) => known.keys().map(String::as_str).collect(),
+        None => (now.pages.iter())
+            .map(|page| page.collection.as_str())
+            .collect(),
+    };
+    known.remove("");
+    known
+}
+
+/// The pages that are on the map.
+fn mapped(now: &Moment) -> impl Iterator<Item = &Arc<Page>> {
+    let day = expiry::today();
+    (now.pages.iter()).filter(move |page| {
+        !page.is_archived
+            && page.fault.is_none()
+            && page.expires.as_ref().is_none_or(|until| *until >= day)
+            && (now.policy.map.as_ref()).is_none_or(|kind| *kind == page.kind)
+    })
 }
 
 fn no_page(name: &str) -> Error {

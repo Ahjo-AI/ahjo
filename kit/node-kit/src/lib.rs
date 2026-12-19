@@ -25,7 +25,9 @@ pub mod serve;
 mod setup;
 mod view;
 
-pub use area::{Area, BoxFuture, Build, Built, Channel, Client, Command, Effect, Finish};
+pub use area::{
+    AgentTools, Area, BoxFuture, Build, Built, Channel, Client, Command, Effect, Finish,
+};
 pub use client::{NodeClient, NodeError, Unreachable};
 pub use config::Config;
 pub use listing::Listing;

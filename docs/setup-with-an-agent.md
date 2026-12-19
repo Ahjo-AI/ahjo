@@ -194,3 +194,20 @@ there ([other-machines.md](other-machines.md)).
    to the node's build, `ahjo.exe` included. After an update, copy the skill
    again from the new commit. Running the install line again repairs an
    install.
+
+## Give an agent the brain's tools
+
+Ahjo Brain's server is not published yet. On a machine that has its `brain`
+command, `brain mcp` gives an agent tools to search, read and write the brain.
+It works at the brain's home and on any other machine that reaches it. Run the
+line for your agent once:
+
+```sh
+claude mcp add --scope user brain -- brain mcp
+codex mcp add brain -- brain mcp
+```
+
+Then start a new session and ask the agent to search the brain. Where
+`brain map` works, `brain mcp` does. An agent started with `BRAIN_READ_ONLY=1`
+gets no tools this way, because some of them write; it reads with the `brain`
+command.

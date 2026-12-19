@@ -7,6 +7,7 @@
 //! sources = "~/sources"      # files kept beside it; else the server's own
 //! ```
 
+mod agent;
 mod settings;
 mod wire;
 
@@ -17,13 +18,14 @@ use ahjo_brain_contract::pages::{
     EntityList, EntityShow, GIT_BUSY, KeptClear, KeptCleared, KeptList, MapShow, MapShown, NAMES,
     PAGE_CHANGED, PAGE_EDITED, PAGE_EXISTS, PageCheck, PageCommit, PageDelete, PageEdit,
     PageHistory, PageMade, PageMove, PageNew, PagePull, PageSearch, PageShow, PageVersionShow,
-    PageVersionShown, PageVersions, PageWrite, PagesChecked, PagesCommitted, PagesPulled,
-    RelationList, RelationsListed, STAGED_OTHERWISE, Settling, SourceAdd, StatusShow, UNKNOWN_EDIT,
-    UNKNOWN_PAGE, UNKNOWN_VERSION, UNKNOWN_WRITE, UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
+    PageVersionShown, PageVersions, PageWrite, PageWritten, PagesChecked, PagesCommitted,
+    PagesPulled, RelationList, RelationsListed, STAGED_OTHERWISE, Settling, SourceAdd, StatusShow,
+    UNKNOWN_EDIT, UNKNOWN_PAGE, UNKNOWN_VERSION, UNKNOWN_WRITE, UNREADABLE_PAGE, WRITE_STOPPED,
+    WriteSettle,
 };
 use ahjo_brain_engine::{Brain, From, Message, Settle};
 use ahjo_core::{Error, TypedCommand};
-use ahjo_node_kit::{Area, Built, Command, Effect, Listing, Setup};
+use ahjo_node_kit::{AgentTools, Area, Built, Command, Effect, Listing, Setup};
 use axum::http::StatusCode;
 use schemars::JsonSchema;
 
@@ -60,6 +62,10 @@ impl Area for Server {
         (self.brain.unpushed().iter())
             .map(|unpushed| unpushed.told())
             .collect()
+    }
+
+    fn agent_tools(&self) -> Option<AgentTools> {
+        Some(agent::tools(self))
     }
 
     fn commands(&self) -> Vec<Command> {
@@ -125,29 +131,8 @@ impl Area for Server {
                     unpushed: brain.unpushed().map(wire::unpushed),
                 })
             }),
-            self.runs(Effect::Writes, |brain, asked: PageWrite| {
-                let from = match (asked.new, &asked.base, asked.replace) {
-                    (true, None, false) => From::Nothing,
-                    (false, Some(base), false) => From::Version(base),
-                    (false, None, true) => From::Anything,
-                    (false, None, false) => From::Unsaid,
-                    _ => {
-                        let message = "say one of new, base and replace";
-                        return Err(Error::new("bad_request", message));
-                    }
-                };
-                let message = message(&asked.message, asked.local);
-                let done = brain.write(&asked.path, &asked.text, message, from)?;
-                Ok(wire::written(brain, done))
-            }),
-            self.runs(Effect::Writes, |brain, asked: PageEdit| {
-                let edits: Vec<_> = (asked.edits.into_iter())
-                    .map(|edit| (edit.old_text, edit.new_text))
-                    .collect();
-                let message = message(&asked.message, asked.local);
-                let done = brain.edit(&asked.page, &edits, message)?;
-                Ok(wire::written(brain, done))
-            }),
+            self.runs(Effect::Writes, write),
+            self.runs(Effect::Writes, edit),
             self.runs(Effect::Writes, |brain, asked: PageDelete| {
                 let message = message(&asked.message, asked.local);
                 let done = brain.delete(&asked.page, message, asked.base.as_deref())?;
@@ -258,6 +243,31 @@ impl Server {
         })
         .with_error_status(status)
     }
+}
+
+fn write(brain: &Brain, asked: PageWrite) -> Result<PageWritten, Error> {
+    let from = match (asked.new, &asked.base, asked.replace) {
+        (true, None, false) => From::Nothing,
+        (false, Some(base), false) => From::Version(base),
+        (false, None, true) => From::Anything,
+        (false, None, false) => From::Unsaid,
+        _ => {
+            let message = "say one of new, base and replace";
+            return Err(Error::new("bad_request", message));
+        }
+    };
+    let message = message(&asked.message, asked.local);
+    let done = brain.write(&asked.path, &asked.text, message, from)?;
+    Ok(wire::written(brain, done))
+}
+
+fn edit(brain: &Brain, asked: PageEdit) -> Result<PageWritten, Error> {
+    let edits: Vec<_> = (asked.edits.into_iter())
+        .map(|edit| (edit.old_text, edit.new_text))
+        .collect();
+    let message = message(&asked.message, asked.local);
+    let done = brain.edit(&asked.page, &edits, message)?;
+    Ok(wire::written(brain, done))
 }
 
 fn made(brain: &Brain, path: String, was_there: bool) -> PageMade {

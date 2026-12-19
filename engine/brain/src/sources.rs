@@ -197,16 +197,40 @@ fn listed(folder: &Path) -> io::Result<Vec<(String, u64)>> {
     Ok(files)
 }
 
+/// Why the text of a stored file is not given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// It is not there under the name its page gives.
+    Missing,
+    /// It is not the file that was stored.
+    Corrupt,
+    /// It is of no kind that holds text.
+    Binary,
+    /// It seems to hold a password, a token or a key.
+    Secret,
+    TooLarge,
+}
+
 /// The text to search of the stored file `name`, if it may be read.
 pub fn text(sources: &Path, name: &str) -> Option<String> {
-    let (hash, _) = name.split_once('.')?;
-    let (_, kind) = name.rsplit_once('.')?;
+    let mut text = read(sources, name).ok()?;
+    text.truncate(text.floor_char_boundary(MOST_TEXT));
+    Some(text)
+}
+
+/// All the text of the stored file `name`.
+pub fn read(sources: &Path, name: &str) -> Result<String, Unread> {
+    let (hash, _) = name.split_once('.').ok_or(Unread::Missing)?;
+    let (_, kind) = name.rsplit_once('.').ok_or(Unread::Missing)?;
     let is_hash = hash.len() == 64
         && hash
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-    if !is_hash || name.contains(['/', '\\']) || !TEXT.contains(&kind.to_lowercase().as_str()) {
-        return None;
+    if !is_hash || name.contains(['/', '\\']) {
+        return Err(Unread::Missing);
+    }
+    if !is_text(kind) {
+        return Err(Unread::Binary);
     }
     let store = sources.join("sha256");
     let shelf = store.join(&hash[..2]);
@@ -214,25 +238,50 @@ pub fn text(sources: &Path, name: &str) -> Option<String> {
         .iter()
         .all(|folder| folder.symlink_metadata().is_ok_and(|it| it.is_dir()))
     {
-        return None;
+        return Err(Unread::Missing);
     }
     let file = shelf.join(name);
-    if file.symlink_metadata().ok()?.len() > MOST_READ {
-        return None;
+    let found = file.symlink_metadata().map_err(|_| Unread::Missing)?;
+    if found.len() > MOST_READ {
+        return Err(Unread::TooLarge);
     }
-    let (_, bytes) = pages::read(&file).ok()?;
+    let (_, bytes) = pages::read(&file).map_err(|_| Unread::Missing)?;
     let found: String = (Sha256::digest(&bytes).iter())
         .map(|byte| format!("{byte:02x}"))
         .collect();
     let text = String::from_utf8_lossy(&bytes);
-    if found != hash || holds_secret(&text) {
-        return None;
+    if found != hash {
+        return Err(Unread::Corrupt);
     }
-    Some(text[..text.floor_char_boundary(MOST_TEXT)].to_owned())
+    match holds_secret(&text) {
+        true => Err(Unread::Secret),
+        false => Ok(text.into_owned()),
+    }
+}
+
+/// Whether a file that ends in `kind` is read as text.
+fn is_text(kind: &str) -> bool {
+    TEXT.contains(&kind.to_lowercase().as_str())
+}
+
+/// Stores `text` as a file called `name` would be, and says its hash and its
+/// name among the sources.
+pub fn keep(sources: &Path, text: &str, name: &str) -> Result<(String, String), Error> {
+    if text.len() as u64 > MOST_READ {
+        let most = MOST_READ / (1024 * 1024);
+        let message = format!("a source of more than {most} MiB is not read back; split it");
+        return Err(Error::new("too_large", message));
+    }
+    let kind = match name.rsplit_once('.') {
+        Some((_, kind)) if is_text(kind) => kind.to_lowercase(),
+        _ => "md".into(),
+    };
+    store(sources, &mut text.as_bytes(), &format!(".{kind}"))
+        .map_err(|error| Error::new("source_failed", error.to_string()))
 }
 
 /// Whether `text` seems to hold a password, a token or a private key.
-fn holds_secret(text: &str) -> bool {
+pub fn holds_secret(text: &str) -> bool {
     static SHAPES: LazyLock<Regex> = LazyLock::new(|| {
         let shapes = [
             r"\bgh[pousr]_[A-Za-z0-9_]{16,}",

@@ -1,6 +1,7 @@
 //! Ahjo Brain through its own program, over a folder of Markdown: nothing
 //! but `brain` and, for what is staged, Git.
 
+mod agent;
 mod corpus;
 mod writes;
 
@@ -668,6 +669,7 @@ fn read_only_reads_and_refuses_every_write() {
         &["kept", "--clear"],
         &["settle", "x", "--undo"],
         &["pull"],
+        &["mcp"],
         &["serve"],
     ] {
         let (_, err, code) = run(write);

@@ -54,6 +54,11 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         !names.contains(&SECTION),
         "an area is named {SECTION}, which is the server's own section"
     );
+    anyhow::ensure!(
+        !names.contains(&mcp::AGENT),
+        "an area is named {}, which is the tools for agents",
+        mcp::AGENT
+    );
     instance.config.known(&names)?;
     let here = instance.here()?;
     let lock = take(instance.product, &here.data)?;
@@ -76,7 +81,9 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         commands: Commands::default(),
     };
     let (built, off) = serve::build(&setup, areas)?;
-    let mcp = Arc::new(Mcp::new(
+    let offered = built.iter().filter_map(|(_, area)| area.agent_tools());
+    let offered = offered.collect();
+    let mcp = Mcp::new(
         mcp::Server::Product {
             product: instance.product,
             instance: instance.name.clone(),
@@ -86,7 +93,8 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         off.clone(),
         &[],
         &NodeSection::default(),
-    ));
+    );
+    let mcp = Arc::new(mcp.offer(offered)?);
     serve::fill(&setup, &mcp, areas, &off);
     let shared = Arc::new(Shared {
         node,

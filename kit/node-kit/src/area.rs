@@ -68,6 +68,14 @@ pub trait Area: Send + Sync + 'static {
         None
     }
 
+    /// What a product's server offers the user's agents over MCP
+    /// ([`crate::mcp::AGENT`]): the area's work under names and in answers
+    /// made for a model, in place of its commands. A node offers its tool
+    /// sets instead.
+    fn agent_tools(&self) -> Option<AgentTools> {
+        None
+    }
+
     /// Its side of one client's socket, for frames of its listed kinds;
     /// `None` for an area with no frames.
     fn channel(&self, _client: Client) -> Option<Box<dyn Channel>> {
@@ -84,6 +92,15 @@ pub trait Area: Send + Sync + 'static {
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
+}
+
+/// An area's tools for agents ([`Area::agent_tools`]).
+pub struct AgentTools {
+    /// What an agent is told when it connects. Its first 512 characters stand
+    /// on their own, as a client may show no more.
+    pub instructions: String,
+    /// Each is named as the agent calls it.
+    pub tools: Vec<Command>,
 }
 
 /// One client's socket, as an area sees it.

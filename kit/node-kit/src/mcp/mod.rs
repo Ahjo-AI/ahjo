@@ -2,8 +2,9 @@
 //! MCP server of its own, at `/mcp/<area>` (several as `/mcp/<a>,<b>`), and
 //! the node's own commands are `/mcp/node`; `/mcp` serves every one, which
 //! is what the command line reads. `ahjo mcp [--area <area>]...` offers the
-//! same over stdio by relaying to the node. Every call is logged. There are
-//! no permissions here: a caller reaches what the node's user does.
+//! same over stdio by relaying to the node. A product's server has one more,
+//! [`AGENT`], which its own `mcp` command relays to. Every call is logged.
+//! There are no permissions here: a caller reaches what the node's user does.
 
 mod call_log;
 mod calls;
@@ -19,13 +20,14 @@ use ahjo_core::{Error, NodeId};
 use axum::Router;
 use serde_json::{Value, json};
 
-use crate::{Command, Effect};
+use crate::{AgentTools, Command, Effect};
 
 pub use calls::Commands;
 pub use http::PATH;
 pub(crate) use notice::Door;
 pub use sets::{Arrival, Renamed, SET_TOOLS, ToolSet, Vocabulary, check};
 pub use stdio::stdio;
+pub(crate) use stdio::{Relay, relay};
 pub use upstream::Upstream;
 
 /// Which door a command call came in by: MCP, which agents and the `ahjo`
@@ -94,6 +96,10 @@ pub async fn blocking<R: Send + 'static>(
     })
     .await
 }
+
+/// The MCP server of a product's tools for agents, which its areas give
+/// ([`crate::Area::agent_tools`]); no area has the name.
+pub const AGENT: &str = "agent";
 
 /// The group the node's own commands ([`crate::own`]) are served in. No
 /// area takes this name: it is the config's `[node]` section.
@@ -264,6 +270,25 @@ impl Mcp {
     pub(crate) fn door(mut self, door: Option<notice::Door>) -> Mcp {
         self.door = door;
         self
+    }
+
+    /// Serves `offered`, if there is any, as [`AGENT`].
+    pub(crate) fn offer(mut self, offered: Vec<AgentTools>) -> Result<Mcp, Error> {
+        let (instructions, tools) = together(offered)?;
+        if !tools.is_empty() {
+            self.sets.push(Set {
+                name: AGENT,
+                instructions,
+                output_schemas: false,
+                tools,
+                leaves: Vec::new(),
+                forward: None,
+                alerts: &[],
+                mark: None,
+                renamed: &[],
+            });
+        }
+        Ok(self)
     }
 
     pub(crate) fn routes(self: std::sync::Arc<Self>) -> Router {
@@ -695,5 +720,52 @@ fn target(node: &NodeId, args: &mut Value) -> Result<(), Error> {
         Some(Value::String(wanted)) if wanted == node.as_str() => Ok(()),
         Some(Value::String(wanted)) => Err(crate::serve::elsewhere(&wanted)),
         Some(_) => Err(Error::new("invalid_argument", "node is a string")),
+    }
+}
+
+/// The instructions and the tools of every area, or which name two tools have.
+fn together(offered: Vec<AgentTools>) -> Result<(String, Vec<Command>), Error> {
+    let mut instructions = Vec::new();
+    let mut tools: Vec<Command> = Vec::new();
+    for area in offered {
+        instructions.push(area.instructions);
+        for tool in area.tools {
+            if tools.iter().any(|have| have.name == tool.name) {
+                let message = format!("two of the tools for agents are called {}", tool.name);
+                return Err(Error::new("area_conflict", message));
+            }
+            tools.push(tool);
+        }
+    }
+    Ok((instructions.join("\n\n"), tools))
+}
+
+#[cfg(test)]
+mod tests {
+    use ahjo_core::commands::{ViewOpen, ViewShow};
+
+    use super::*;
+
+    #[test]
+    fn two_areas_offer_agents_no_tool_of_the_same_name() {
+        let show = || {
+            Command::for_request(Effect::Reads, |_: ViewShow| async {
+                Err(Error::new("unused", ""))
+            })
+        };
+        let open = || {
+            Command::for_request(Effect::Sets, |_: ViewOpen| async {
+                Err(Error::new("unused", ""))
+            })
+        };
+        let area = |instructions: &str, tools| AgentTools {
+            instructions: instructions.into(),
+            tools,
+        };
+        let both = together(vec![area("One.", vec![show()]), area("Two.", vec![open()])]);
+        let (instructions, tools) = both.ok().unwrap();
+        assert_eq!((instructions.as_str(), tools.len()), ("One.\n\nTwo.", 2));
+        let same = together(vec![area("", vec![show()]), area("", vec![show()])]);
+        assert_eq!(same.err().unwrap().code, "area_conflict");
     }
 }

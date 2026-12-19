@@ -73,10 +73,12 @@ usage:
   brain where [--pages|--sources|--index] where its folders are; with a flag, that one bare path
   brain serve [NAME|FILE]                 run a brain server here, in the foreground
   brain serve --dev [FOLDER]              run one of its own for development (default ./.brain-dev)
+  brain mcp                               the brain as tools for an agent, over stdio: an agent
+                                          starts it, as in claude mcp add brain -- brain mcp
   brain --version                         this build's version
 
-PAGE is a page's slug, its path in the brain, its title or an alias. Every command but serve
-takes --json for the whole answer. What a brain asks of its pages is in its own brain.toml.
+PAGE is a page's slug, its path in the brain, its title or an alias. Every command but serve and
+mcp takes --json for the whole answer. What a brain asks of its pages is in its own brain.toml.
 
 AHJO_BRAIN names the server's instance, or its file, where this machine has several.
 BRAIN_READ_ONLY=1 refuses every command that changes the brain. BRAIN_NO_SYNC=1 commits without
@@ -183,6 +185,10 @@ async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
     let a_page = "name a page: its slug, path, title or an alias";
     match command {
         "serve" => serve_here(words).await,
+        "mcp" => match words {
+            [] => Ok(meant(None)?.mcp().await.map(|()| ExitCode::SUCCESS)?),
+            _ => Err(Failed::usage("usage: brain mcp")),
+        },
         "where" => {
             let flags = &["--pages", "--sources", "--index"];
             where_it_is(Args::read(words, &[flags, COMMON], 0..=0, "")?)

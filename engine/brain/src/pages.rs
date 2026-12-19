@@ -804,6 +804,13 @@ impl Pages {
         self.files.read.len()
     }
 
+    /// The page whose stored file has this `hash`.
+    pub fn of_source(&self, hash: &str) -> Option<&Arc<Page>> {
+        let is_of = |name: &String| name.split('.').next() == Some(hash);
+        self.iter()
+            .find(|page| page.stored.as_ref().is_some_and(is_of))
+    }
+
     pub fn at(&self, path: &str) -> Option<&Arc<Page>> {
         self.files.read.get(path).map(|read| &read.page)
     }

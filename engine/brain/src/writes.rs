@@ -98,8 +98,8 @@ fn moved_on(path: &str, now: &[u8], base: Option<&str>) -> Option<Error> {
         None => Some(Error::new(
             "base_required",
             format!(
-                "{path} exists, and its version is now {now}: say --base {now} if that is the \
-                 one you read"
+                "{path} exists, and its version is now {now}: write with base {now} (--base) \
+                 if that is the one you read"
             ),
         )),
         Some(base) if base.len() >= SHOWN && whole.starts_with(base) => None,
@@ -112,6 +112,10 @@ fn moved_on(path: &str, now: &[u8], base: Option<&str>) -> Option<Error> {
         )),
     }
 }
+
+/// Held while a source is added: of two that add the same bytes at once, the
+/// second finds the first.
+pub static ADDING: Mutex<()> = Mutex::new(());
 
 impl Brain {
     /// Writes the whole page at `path`.
@@ -129,19 +133,19 @@ impl Brain {
                 (None, From::Nothing) => None,
                 (None, _) => Some(Error::new(
                     "unknown_page",
-                    format!("no page {path}; to make it, say --new"),
+                    format!("no page {path}; to make it, write it as new (--new)"),
                 )),
                 (Some(_), From::Anything) => None,
                 (Some(old), From::Nothing) => Some(Error::new(
                     "page_exists",
                     format!(
-                        "{path} exists, and its version is {0}: to change it, read it and say \
-                         --base {0}",
+                        "{path} exists, and its version is {0}: to change it, read it and \
+                         write with base {0} (--base)",
                         version(old)
                     ),
                 )),
-                (Some(old), From::Version(base)) => moved_on(&path, old, Some(base)),
-                (Some(old), From::Unsaid) => moved_on(&path, old, None),
+                (Some(old), From::Version(base)) => self.moved_on(&path, old, Some(base)),
+                (Some(old), From::Unsaid) => self.moved_on(&path, old, None),
             };
             Ok(Plan {
                 writes: vec![Write {
@@ -217,7 +221,7 @@ impl Brain {
             let path = one(now, name)?;
             let old = self.bytes(&path)?.ok_or_else(|| no_page(name))?;
             Ok(Plan {
-                refused: moved_on(&path, &old, base),
+                refused: self.moved_on(&path, &old, base),
                 writes: vec![Write {
                     path: path.clone(),
                     old: Some(old),
@@ -245,7 +249,7 @@ impl Brain {
             }
             let old = self.bytes(&from)?.ok_or_else(|| no_page(name))?;
             let there = self.folder.root.join(&to);
-            let refused = moved_on(&from, &old, base).or_else(|| {
+            let refused = self.moved_on(&from, &old, base).or_else(|| {
                 std::fs::symlink_metadata(there).is_ok().then(|| {
                     let message = format!("{to} exists; name a path where there is no page");
                     Error::new("page_exists", message)
@@ -313,6 +317,20 @@ impl Brain {
                 refused,
             })
         })
+    }
+
+    /// Why `base` is not what the page at `path` is made from now. A commit's
+    /// hash is the page as that commit made it.
+    fn moved_on(&self, path: &str, now: &[u8], base: Option<&str>) -> Option<Error> {
+        let refused = moved_on(path, now, base)?;
+        let is_as_made = |commit| {
+            self.version(path, commit)
+                .is_ok_and(|(_, text)| text.as_bytes() == now)
+        };
+        match base.is_some_and(is_as_made) {
+            true => None,
+            false => Some(refused),
+        }
     }
 
     fn change(
@@ -600,15 +618,11 @@ impl Brain {
         new: &New,
         is_external: bool,
     ) -> Result<(String, bool), Error> {
-        // Of two that add the same bytes at once, the second finds the first.
-        static ADDING: Mutex<()> = Mutex::new(());
         let _adding = ADDING.lock().unwrap_or_else(PoisonError::into_inner);
         let now = self.folder.now()?;
         let sources = &self.sources;
         let kind = match new.kind.as_str() {
-            "" => (now.policy.kinds.iter().flatten())
-                .find(|(_, kind)| kind.source)
-                .map_or("source", |(name, _)| name),
+            "" => now.policy.source_kind(),
             kind => kind,
         };
         let added = sources::add(sources, target, is_external)?;
@@ -623,11 +637,7 @@ impl Brain {
             expires: new.expires.clone(),
         };
         if let Some(hash) = &added.hash {
-            let is_of = |name: &String| name.split('.').next() == Some(hash);
-            let known = now
-                .pages
-                .iter()
-                .find(|page| page.stored.as_ref().is_some_and(is_of));
+            let known = now.pages.of_source(hash);
             // One that is named where it is says its hash in its own text alone.
             let beside = || {
                 let line = format!("sha256: {hash}");
@@ -695,7 +705,7 @@ fn one(now: &Moment, name: &str) -> Result<String, Error> {
 
 /// A file's name for a page called `title`: its letters without their marks,
 /// in lowercase, with a hyphen for all between them.
-fn slug_of(title: &str) -> String {
+pub fn slug_of(title: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     let mut slug = String::new();
     for letter in title.to_lowercase().nfkd() {

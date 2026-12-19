@@ -212,6 +212,13 @@ impl Policy {
         Some(folder.replace("{subject}", subject))
     }
 
+    /// The kind of a page that says what a stored file is.
+    pub fn source_kind(&self) -> &str {
+        (self.kinds.iter().flatten())
+            .find(|(_, kind)| kind.source)
+            .map_or("source", |(name, _)| name)
+    }
+
     /// Whether the top folder `name` is read.
     pub fn holds(&self, name: &str) -> bool {
         name == self.archive

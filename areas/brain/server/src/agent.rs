@@ -1,0 +1,877 @@
+//! The brain as an agent has it over MCP: the pages that the commands read and
+//! write, through the same engine, under the names and in the answers that
+//! agents' tools had in the program before this one. What a brain sorts its
+//! pages by is its own, so a tool offers the collections, kinds and Entity
+//! types that this brain has now.
+
+use std::sync::Arc;
+
+use ahjo_brain_contract::CHECK_REFUSED;
+use ahjo_brain_contract::pages::{Finding, PageEdit, PageWrite, PageWritten, TextEdit};
+use ahjo_brain_engine::{Brain, Document, Page, Results, Search as Asked, Shown, Sorts, Unread};
+use ahjo_core::Error;
+use ahjo_node_kit::{AgentTools, Command, Effect};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{Server, wire};
+
+/// How many results a tool gives when not told, and at most.
+const RESULTS: usize = 12;
+const MOST_RESULTS: usize = 50;
+/// How many letters of a text a tool gives when not told, and at most.
+const LETTERS: usize = 100_000;
+const MOST_LETTERS: usize = 200_000;
+/// How many topics the map names at most.
+const TOPICS: usize = 500;
+
+const INSTRUCTIONS: &str = "Ahjo Brain: what the user and their agents know, as pages of Markdown \
+    that link to each other. search finds pages by word, show reads one with what it links to and \
+    what links to it, entity finds the page of a person, a project or a thing, and map lists the \
+    topics. edit_page corrects a page and write_page makes one. propose_context hands over what \
+    you do not know the place of, and ingest_source a whole document. Each write is a Git commit, \
+    so page_history shows it and it can be undone.";
+
+/// Search the Brain: what is known across projects and domains (methods, research, lessons) and
+/// the original records behind it. Returns pages ranked best first. Each result has its slug (use
+/// it with show), kind, collection, one-line summary and matching snippet. A section match names
+/// its heading. Each result reports term coverage and whether it is weak. If has_match is false,
+/// only weak leads or no results were returned. Searches every current collection by default; name
+/// one to search only that.
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Search {
+    /// Words to search for. Try aliases and plain synonyms if the first words find nothing.
+    query: String,
+    /// One facet from the brain's facet list (map returns it).
+    facet: Option<String>,
+    /// Only pages of this kind.
+    kind: Option<String>,
+    /// Omit for every current collection, or name one.
+    collection: Option<String>,
+    /// Maximum results: 12 when omitted.
+    #[schemars(range(min = 1, max = 50))]
+    limit: Option<usize>,
+}
+
+/// Read one brain page by slug (or title or alias), with one-line summaries of the pages it links
+/// to and the pages that link to it, so you can follow a topic to its evidence. Typed
+/// relationships come first, by their type (about, part_of, supports, contradicts, supersedes,
+/// derived_from, same_as) or, on the page they name, by the inverse (subject_of, has_part,
+/// supported_by, contradicted_by, superseded_by, used_to_derive, same_as). A replaced page has
+/// superseded_by and a notice: read the newer page. truncated says when a very long page was cut,
+/// and next_offset where to go on. With a revision from page_history, shows the page as it was
+/// then.
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Show {
+    /// Page slug from search or map, such as a [[slug]] link target.
+    slug: String,
+    /// A commit from page_history: show the page as it stood at that commit.
+    revision: Option<String>,
+    /// Character offset into a very long page, as next_offset gives it.
+    offset: Option<usize>,
+}
+
+/// Find the one canonical page for a person, organization, project, product, system, place or
+/// concept by its slug, title or alias, with summaries of the pages that link to it: "what do we
+/// know about X" in one call. Without a name, lists every declared Entity, optionally of one type.
+/// A name several Entities share returns them all with ambiguous true; ask again by slug or with a
+/// type. Not every subject is an Entity: search when nothing is found.
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Entity {
+    /// A slug, title or alias. Omit to list Entities.
+    name: Option<String>,
+    /// Only Entities of this type.
+    #[serde(rename = "type")]
+    entity: Option<String>,
+    /// Maximum results: 50 when omitted.
+    #[schemars(range(min = 1, max = 50))]
+    limit: Option<usize>,
+}
+
+/// Read the preserved text bytes of a source page (kind source) in character windows; cite its
+/// slug and sha256. Statuses: ok is readable; external is a reference only; binary, missing,
+/// corrupt, secret and too_large are unreadable. External references are never dereferenced.
+/// Offset defaults to 0.
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ReadSource {
+    /// Source page slug from search or show.
+    slug: String,
+    /// Character offset into the stored text.
+    offset: Option<usize>,
+    /// Maximum characters: 100000 when omitted.
+    #[schemars(range(min = 1, max = 200000))]
+    limit: Option<usize>,
+}
+
+/// List current topics in the brain with their one-line summaries and facets, optionally for one
+/// facet. Start here to browse.
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Map {
+    /// One facet from the brain's facet list (map returns it).
+    facet: Option<String>,
+}
+
+/// Correct or extend one brain page in place: each edit replaces old_text, which must appear
+/// exactly once in the page, with new_text. Use it to fix a wrong fact, update a stale line or add
+/// a paragraph. Every edit is a Git commit, so it can be read back with page_history and undone.
+/// Read the page with show first so old_text matches exactly.
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct EditPage {
+    /// The page to edit, as show names it.
+    slug: String,
+    /// Replacements, applied in order: from 1 to 20.
+    edits: Vec<TextEdit>,
+    /// One line saying what this edit changes and why.
+    message: String,
+}
+
+/// Create a page, or replace a whole page, at a path in the brain ending in .md. See an existing
+/// page with show for the frontmatter this brain asks of its pages, such as kind and summary.
+/// Prefer edit_page for a correction. Pass exactly one guard: new: true to create a page where
+/// there is none; base, the page's version from show or its newest commit from page_history, to
+/// change it from what you read; or replace: true to overwrite it whatever it holds. Without one,
+/// an existing page is refused as base_required, naming the version to write from. Text the page
+/// already holds is no change. Every write is a Git commit and can be undone.
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct WritePage {
+    /// Page path from the top of the brain, such as sailing/boat-maintenance.md.
+    path: String,
+    /// The whole page as Markdown, frontmatter included.
+    content: String,
+    /// One line saying what this page is or what changed.
+    message: String,
+    /// Create the page; refused if it exists.
+    new: Option<bool>,
+    /// The page as you read it: the version show gave, or page_history's first revision. The write is refused if the page has changed since.
+    base: Option<String>,
+    /// Overwrite the page whatever it holds now.
+    replace: Option<bool>,
+}
+
+/// List the commits that changed one page, newest first: revision, time, author and message. Pass
+/// a revision to show to read the page as it was, and write it back with write_page to undo a
+/// change.
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct PageHistory {
+    /// The page, as show names it; its path when it is deleted.
+    slug: String,
+    /// Maximum results: 12 when omitted.
+    #[schemars(range(min = 1, max = 50))]
+    limit: Option<usize>,
+}
+
+/// Hand the brain one coherent piece of lasting knowledge whose place you do not know: a fact, a
+/// lesson, a preference or a decision. It is filed as a note in the brain inbox, readable at once,
+/// to be put in its place later. To correct a page you can see, use edit_page instead. Do not send
+/// task status, transcripts, or secrets.
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ProposeContext {
+    /// The durable context to propose, in plain prose.
+    text: String,
+    /// Where this came from, such as the conversation or source it was stated in.
+    provenance: Option<String>,
+}
+
+/// Record that the brain lacked context you needed. Files a note in the brain inbox for whoever
+/// tends the brain. Send no secrets or transcripts.
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct RecordContextGap {
+    /// The bounded subject where context was missing.
+    subject: String,
+    /// What you were trying to find out.
+    question: String,
+    /// What information was missing and why it would help.
+    missing: String,
+}
+
+/// Hand the brain a whole source document: a conversation export, an interview transcript, an
+/// article, notes. The text is stored verbatim in the source store, and a source page lands in the
+/// brain inbox, readable at once, to be filed under the subject you name. Use propose_context for a
+/// single fact.
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct IngestSource {
+    /// What the source is, in a few words.
+    title: String,
+    /// The complete source text.
+    text: String,
+    /// Optional original filename; its extension is kept when known.
+    filename: Option<String>,
+    /// Where the source came from and when.
+    provenance: Option<String>,
+    /// Optional brain subject the source belongs to.
+    subject: Option<String>,
+}
+
+/// A page in a list.
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Card {
+    slug: String,
+    title: String,
+    kind: String,
+    collection: String,
+    summary: String,
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct SearchResults {
+    results: Vec<SearchResult>,
+    /// There are more: search again with other words or a larger limit.
+    truncated: bool,
+    has_match: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct SearchResult {
+    /// Its slug, which show takes.
+    id: String,
+    #[serde(flatten)]
+    card: Card,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    superseded_by: Vec<String>,
+    weak: bool,
+    term_coverage: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    section: Option<String>,
+    snippet: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct PageRead {
+    /// None for a page that is deleted, read at a revision.
+    #[serde(flatten)]
+    now: Option<PageNow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
+    /// Names the page as it is now: pass it to write_page as base.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    content: String,
+    truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_offset: Option<usize>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct PageNow {
+    #[serde(flatten)]
+    card: Card,
+    facets: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    entity: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    superseded_by: Vec<String>,
+    /// What to know before relying on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<String>,
+    /// The paths of other pages that go by the same name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    also: Vec<String>,
+    related: Vec<Related>,
+    related_truncated: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Related {
+    slug: String,
+    summary: String,
+    kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relation: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct EntityAnswer {
+    ambiguous: bool,
+    entities: Vec<EntityCard>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    linked_from: Vec<Related>,
+    truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct EntityCard {
+    #[serde(flatten)]
+    card: Card,
+    entity: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    names: Vec<String>,
+}
+
+#[derive(Default, Deserialize, Serialize, JsonSchema)]
+struct SourceText {
+    slug: String,
+    title: String,
+    status: String,
+    /// Where an external source is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    reference: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    sha256: String,
+    /// What its file's name ends in.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    media: String,
+    /// The length of the whole text in characters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    characters: Option<usize>,
+    offset: usize,
+    content: String,
+    truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_offset: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct MapAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    facet: Option<String>,
+    facets: Vec<String>,
+    topics: Vec<Topic>,
+    /// There are more: name a facet.
+    truncated: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Topic {
+    slug: String,
+    summary: String,
+    facets: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Receipt {
+    path: String,
+    /// False when the page already read that way and nothing changed.
+    committed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
+    /// Names the page as it is now: pass it to write_page as base.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    /// The hash of a source's text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
+    /// What happened, and what to do.
+    receipt: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct HistoryAnswer {
+    path: String,
+    commits: Vec<Revision>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Revision {
+    revision: String,
+    time: String,
+    author: String,
+    message: String,
+}
+
+ahjo_core::typed_commands! {
+    Search => "search", SearchResults;
+    Show => "show", PageRead;
+    Entity => "entity", EntityAnswer;
+    ReadSource => "read_source", SourceText;
+    Map => "map", MapAnswer;
+    EditPage => "edit_page", Receipt;
+    WritePage => "write_page", Receipt;
+    PageHistory => "page_history", HistoryAnswer;
+    ProposeContext => "propose_context", Receipt;
+    RecordContextGap => "record_context_gap", Receipt;
+    IngestSource => "ingest_source", Receipt;
+}
+
+pub fn tools(server: &Server) -> AgentTools {
+    let choosing = |command, field, of| choosing(&server.brain, command, field, of);
+    let search = server.reads(search);
+    let search = choosing(search, "collection", |sorts| sorts.collections);
+    let search = choosing(search, "kind", |sorts| sorts.kinds);
+    let entity = choosing(server.reads(entity), "type", |sorts| sorts.entities);
+    let writes = Effect::Writes;
+    AgentTools {
+        instructions: INSTRUCTIONS.to_owned(),
+        tools: vec![
+            search,
+            server.reads(show),
+            entity,
+            server.reads(read_source),
+            server.reads(map),
+            server.runs(writes, |brain, asked: EditPage| {
+                let request = PageEdit {
+                    page: asked.slug,
+                    edits: asked.edits,
+                    message: asked.message,
+                    local: false,
+                };
+                let done = crate::edit(brain, request)?;
+                written(done, "Updated")
+            }),
+            server.runs(writes, |brain, asked: WritePage| {
+                // An empty base is of a page that never was.
+                let is_first = asked
+                    .base
+                    .as_deref()
+                    .is_some_and(|base| base.trim().is_empty());
+                let request = PageWrite {
+                    path: asked.path,
+                    text: asked.content,
+                    message: asked.message,
+                    base: asked.base.filter(|_| !is_first),
+                    new: asked.new == Some(true) || is_first,
+                    replace: asked.replace == Some(true),
+                    local: false,
+                };
+                let did = if request.new { "Created" } else { "Updated" };
+                written(crate::write(brain, request)?, did)
+            }),
+            server.reads(|brain, asked: PageHistory| {
+                let limit = limit(asked.limit, RESULTS)?;
+                let (path, versions) = brain.history(&asked.slug, Some(limit))?;
+                let commits = (versions.into_iter()).map(|version| Revision {
+                    revision: version.commit,
+                    time: version.time,
+                    author: version.author,
+                    message: version.message,
+                });
+                Ok(HistoryAnswer {
+                    path,
+                    commits: commits.collect(),
+                })
+            }),
+            server.runs(writes, |brain, asked: ProposeContext| {
+                let text = said("text", &asked.text)?;
+                let origin = asked.provenance.as_deref();
+                let done = brain.propose(first_sentence(text), text, text, origin)?;
+                filed(wire::written(brain, done), None)
+            }),
+            server.runs(writes, |brain, asked: RecordContextGap| {
+                let subject = said("subject", &asked.subject)?;
+                let body = format!(
+                    "An agent found the brain missing context.\n\n## Question\n\n{}\n\n\
+                     ## What was missing\n\n{}",
+                    said("question", &asked.question)?,
+                    said("missing", &asked.missing)?
+                );
+                let summary = format!("Missing context: {subject}");
+                let done = brain.propose(&format!("Gap: {subject}"), &summary, &body, None)?;
+                filed(wire::written(brain, done), None)
+            }),
+            server.runs(writes, |brain, asked: IngestSource| {
+                said("text", &asked.text)?;
+                let (done, hash) = brain.ingest(&Document {
+                    title: said("title", &asked.title)?.to_owned(),
+                    text: asked.text,
+                    name: asked.filename,
+                    origin: asked.provenance,
+                    subject: asked.subject,
+                })?;
+                filed(wire::written(brain, done), Some(hash))
+            }),
+        ],
+    }
+}
+
+/// `command`, whose argument `field` is one of what the brain has now. One
+/// that has none to choose among takes any.
+fn choosing(
+    brain: &Arc<Brain>,
+    mut command: Command,
+    field: &'static str,
+    of: fn(Sorts) -> Vec<String>,
+) -> Command {
+    let (brain, schema) = (brain.clone(), command.schema.clone());
+    command.schema = Arc::new(move || {
+        let mut schema = schema();
+        let among = brain.sorts().map(of).unwrap_or_default();
+        if !among.is_empty() {
+            schema["properties"][field]["enum"] = among.into();
+        }
+        schema
+    });
+    command
+}
+
+fn bad(message: String) -> Error {
+    Error::new("bad_request", message)
+}
+
+fn limit(asked: Option<usize>, usual: usize) -> Result<usize, Error> {
+    match asked.unwrap_or(usual) {
+        limit @ 1..=MOST_RESULTS => Ok(limit),
+        _ => Err(bad(format!("limit is from 1 to {MOST_RESULTS}"))),
+    }
+}
+
+fn said<'a>(name: &str, text: &'a str) -> Result<&'a str, Error> {
+    match text.trim() {
+        "" => Err(bad(format!("{name} is empty"))),
+        text => Ok(text),
+    }
+}
+
+fn first_sentence(text: &str) -> &str {
+    let line = text.lines().next().unwrap_or(text);
+    let end = line.match_indices(['.', '!', '?']).find_map(|(at, mark)| {
+        let end = at + mark.len();
+        line[end..].starts_with(char::is_whitespace).then_some(end)
+    });
+    &line[..end.unwrap_or(line.len())]
+}
+
+/// The part of `text` from its letter `offset`, `most` letters long, and where
+/// the rest starts.
+fn window(text: &str, offset: usize, most: usize) -> (String, Option<usize>) {
+    let mut letters = text.chars().skip(offset);
+    let part: String = letters.by_ref().take(most).collect();
+    let next = letters.next().map(|_| offset + most);
+    (part, next)
+}
+
+/// Its first `most`, and whether there were more.
+fn first<T>(mut items: Vec<T>, most: usize) -> (Vec<T>, bool) {
+    let is_cut = items.len() > most;
+    items.truncate(most);
+    (items, is_cut)
+}
+
+fn card(page: &Page) -> Card {
+    Card {
+        slug: page.slug.clone(),
+        title: page.title.clone(),
+        kind: page.kind.clone(),
+        collection: page.collection.clone(),
+        summary: page.summary.clone(),
+        path: page.path.clone(),
+        expires: page.expires.clone(),
+    }
+}
+
+/// What a page says of itself in a line.
+fn summary(page: &Page) -> String {
+    match page.summary.as_str() {
+        "" => page.title.clone(),
+        summary => summary.to_owned(),
+    }
+}
+
+fn related(page: &Page, relation: Option<&str>) -> Related {
+    Related {
+        slug: page.slug.clone(),
+        summary: summary(page),
+        kind: page.kind.clone(),
+        relation: relation.map(str::to_owned),
+    }
+}
+
+fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
+    let limit = limit(asked.limit, RESULTS)?;
+    let Results {
+        found,
+        renamed,
+        partial,
+    } = brain.search(&Asked {
+        words: asked.query,
+        kind: asked.kind,
+        facet: asked.facet,
+        // What agents were told to say for every collection.
+        collection: asked.collection.filter(|name| name != "all"),
+        is_archive: false,
+        limit: Some(limit + 1),
+    })?;
+    let (found, truncated) = first(found, limit);
+    let has_match = found.iter().any(|found| !found.is_weak);
+    let mut told: Vec<String> = (renamed.iter())
+        .map(|(word, term)| format!("{word} is called {term} now, which was searched too."))
+        .collect();
+    if let Some(partial) = partial {
+        told.push(format!(
+            "The index holds {} of {} pages so far, so more may be found later.",
+            partial.done, partial.of
+        ));
+    }
+    if !has_match {
+        told.push("Nothing matches closely. Try other words or an alias.".into());
+    }
+    Ok(SearchResults {
+        results: (found.into_iter())
+            .map(|found| SearchResult {
+                id: found.page.slug.clone(),
+                card: card(&found.page),
+                superseded_by: found.superseded_by,
+                weak: found.is_weak,
+                term_coverage: found.coverage,
+                section: found.section,
+                snippet: found.excerpt,
+            })
+            .collect(),
+        truncated,
+        has_match,
+        message: (!told.is_empty()).then(|| told.join(" ")),
+    })
+}
+
+fn show(brain: &Brain, asked: Show) -> Result<PageRead, Error> {
+    let offset = asked.offset.unwrap_or(0);
+    let read = |now, revision, version, text: &str| {
+        let (content, next_offset) = window(text, offset, LETTERS);
+        PageRead {
+            now,
+            revision,
+            version,
+            content,
+            truncated: next_offset.is_some(),
+            next_offset,
+        }
+    };
+    if let Some(revision) = asked.revision {
+        let (_, text) = brain.version(&asked.slug, &revision)?;
+        let now = match brain.show(&asked.slug) {
+            Ok(shown) => Some(page_now(&shown)),
+            Err(error) if error.code == "unknown_page" => None,
+            Err(error) => return Err(error),
+        };
+        return Ok(read(now, Some(revision), None, &text));
+    }
+    let shown = brain.show(&asked.slug)?;
+    let now = Some(page_now(&shown));
+    Ok(read(now, None, Some(shown.version), &shown.text))
+}
+
+fn page_now(shown: &Shown) -> PageNow {
+    let page = &shown.page;
+    let typed = (shown.relations.iter())
+        .filter_map(|(relation, link)| Some((link.page.as_deref()?, *relation)));
+    let links = (shown.links.iter()).filter_map(|link| Some((link.page.as_deref()?, "links_to")));
+    let back = (shown.linked_from.iter()).map(|page| (&**page, "linked_from"));
+    let all = (typed.chain(links).chain(back))
+        .map(|(page, relation)| related(page, Some(relation)))
+        .collect();
+    let (related, related_truncated) = first(all, MOST_RESULTS);
+    let superseded_by: Vec<String> = (shown.superseded_by.iter())
+        .map(|page| page.slug.clone())
+        .collect();
+    let mut notice = Vec::new();
+    if !superseded_by.is_empty() {
+        let by: Vec<String> = superseded_by
+            .iter()
+            .map(|slug| format!("[[{slug}]]"))
+            .collect();
+        notice.push(format!("superseded by {}", by.join(", ")));
+    }
+    if page.is_archived {
+        notice.push("in the archive: it no longer holds".into());
+    }
+    PageNow {
+        card: card(page),
+        facets: page.facets.clone(),
+        entity: page.entity.clone(),
+        superseded_by,
+        notice: (!notice.is_empty()).then(|| notice.join("; ")),
+        also: shown.others.iter().skip(1).cloned().collect(),
+        related,
+        related_truncated,
+    }
+}
+
+fn entity(brain: &Brain, asked: Entity) -> Result<EntityAnswer, Error> {
+    let limit = limit(asked.limit, MOST_RESULTS)?;
+    let entry = |page: &Page, names| EntityCard {
+        card: card(page),
+        entity: page.entity.clone(),
+        names,
+    };
+    let kind = asked.entity.as_deref();
+    let Some(name) = asked.name else {
+        let all = brain.entities(kind)?;
+        let (entities, truncated) = first(all, limit);
+        return Ok(EntityAnswer {
+            ambiguous: false,
+            entities: (entities.iter())
+                .map(|page| entry(page, Vec::new()))
+                .collect(),
+            linked_from: Vec::new(),
+            truncated,
+            message: None,
+        });
+    };
+    let mut found = brain.entity(&name, kind)?;
+    if found.is_empty() {
+        let of = kind.map_or_else(String::new, |kind| format!(" of type {kind}"));
+        let message =
+            format!("no Entity named \"{name}\"{of}; search finds pages that declare none");
+        return Err(Error::new("unknown_page", message));
+    }
+    let ambiguous = found.len() > 1;
+    let linked = match ambiguous {
+        true => Vec::new(),
+        false => std::mem::take(&mut found[0].linked_from),
+    };
+    let (linked, truncated) = first(linked, limit);
+    Ok(EntityAnswer {
+        ambiguous,
+        entities: (found.into_iter())
+            .map(|found| entry(&found.page, found.names))
+            .collect(),
+        linked_from: linked.iter().map(|page| related(page, None)).collect(),
+        truncated,
+        message: ambiguous.then(|| {
+            "Several Entities have this name; ask again by slug or with a type.".to_owned()
+        }),
+    })
+}
+
+fn read_source(brain: &Brain, asked: ReadSource) -> Result<SourceText, Error> {
+    let most = asked.limit.unwrap_or(LETTERS);
+    if !(1..=MOST_LETTERS).contains(&most) {
+        return Err(bad(format!("limit is from 1 to {MOST_LETTERS}")));
+    }
+    let source = brain.source(&asked.slug)?;
+    let mut answer = SourceText {
+        slug: source.page.slug.clone(),
+        title: source.page.title.clone(),
+        ..SourceText::default()
+    };
+    let Some(stored) = source.stored else {
+        answer.status = "external".into();
+        answer.reference = source.origin;
+        return Ok(answer);
+    };
+    answer.sha256 = stored.sha256;
+    answer.media = stored.kind;
+    match stored.text {
+        Ok(text) => {
+            let offset = asked.offset.unwrap_or(0);
+            let (content, next_offset) = window(&text, offset, most);
+            answer.status = "ok".into();
+            answer.characters = Some(text.chars().count());
+            answer.offset = offset;
+            answer.content = content;
+            answer.truncated = next_offset.is_some();
+            answer.next_offset = next_offset;
+        }
+        Err(unread) => {
+            let (status, reason) = match unread {
+                Unread::Missing => ("missing", "the stored file is not there"),
+                Unread::Corrupt => ("corrupt", "the stored file is not the one that was stored"),
+                Unread::Binary => ("binary", "the source is not a supported text format"),
+                Unread::Secret => (
+                    "secret",
+                    "refused: the source seems to hold a password or a key",
+                ),
+                Unread::TooLarge => ("too_large", "the source exceeds the 5 MiB read limit"),
+            };
+            answer.status = status.into();
+            answer.reason = Some(reason.into());
+        }
+    }
+    Ok(answer)
+}
+
+fn map(brain: &Brain, asked: Map) -> Result<MapAnswer, Error> {
+    let (facets, pages) = brain.topics(asked.facet.as_deref())?;
+    let (pages, truncated) = first(pages, TOPICS);
+    Ok(MapAnswer {
+        facet: asked.facet,
+        facets,
+        topics: (pages.iter())
+            .map(|page| Topic {
+                slug: page.slug.clone(),
+                summary: summary(page),
+                facets: page.facets.clone(),
+            })
+            .collect(),
+        truncated,
+    })
+}
+
+/// What a write's answer says to whoever wrote: a problem is its refusal.
+fn receipt(
+    done: PageWritten,
+    sha256: Option<String>,
+    told: impl FnOnce(&str, Option<&str>) -> String,
+) -> Result<Receipt, Error> {
+    let lines = |found: Vec<Finding>| -> Vec<String> {
+        found.into_iter().map(|finding| finding.text).collect()
+    };
+    if !done.problems.is_empty() {
+        let problems = lines(done.problems).join("\n");
+        let message = format!("brain check refuses this change; nothing was changed:\n{problems}");
+        return Err(Error::new(CHECK_REFUSED, message));
+    }
+    let mut receipt = told(&done.path, done.commit.as_deref());
+    let mut warnings = lines(done.warnings);
+    if !warnings.is_empty() {
+        receipt.push_str(&format!(
+            " The brain check warns, fix it now: {}",
+            warnings.join("; ")
+        ));
+    }
+    warnings.extend(done.unpushed.map(|unpushed| unpushed.text));
+    Ok(Receipt {
+        path: done.path,
+        committed: done.commit.is_some(),
+        revision: done.commit,
+        version: done.version,
+        sha256,
+        warnings,
+        receipt,
+    })
+}
+
+fn written(done: PageWritten, did: &str) -> Result<Receipt, Error> {
+    receipt(done, None, |path, commit| match commit {
+        None => format!("No change: {path} already reads that way."),
+        Some(commit) => format!(
+            "{did} {path} as {}; page_history lists it and write_page can restore any earlier \
+             version.",
+            &commit[..commit.len().min(10)]
+        ),
+    })
+}
+
+fn filed(done: PageWritten, sha256: Option<String>) -> Result<Receipt, Error> {
+    receipt(done, sha256, |path, commit| match commit {
+        None => format!("No change: the brain has it already, at {path}."),
+        Some(_) => format!("Filed at {path}; whoever tends the brain puts it in its place."),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_is_read_in_parts_that_meet() {
+        let text = "höyläys";
+        assert_eq!(window(text, 0, 7), (text.into(), None));
+        assert_eq!(window(text, 0, 3), ("höy".into(), Some(3)));
+        assert_eq!(window(text, 3, 9), ("läys".into(), None));
+        assert_eq!(window(text, 9, 9), (String::new(), None));
+    }
+
+    #[test]
+    fn a_note_is_called_by_its_first_sentence() {
+        for (text, title) in [
+            (
+                "Oak is 3.5 times dearer. So use pine.",
+                "Oak is 3.5 times dearer.",
+            ),
+            ("Höylää! Aina.", "Höylää!"),
+            ("No mark\nand more.", "No mark"),
+        ] {
+            assert_eq!(first_sentence(text), title);
+        }
+    }
+}
