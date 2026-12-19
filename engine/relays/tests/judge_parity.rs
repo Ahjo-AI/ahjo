@@ -87,23 +87,15 @@ fn lab_judge_routes_a_synthetic_verdict() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));
     }
-    loop {
-        match c.resume(
-            &id,
-            ahjo_relay_model::ResumeRequest {
-                take_fail: true,
-                actor: "user".into(),
-                ..Default::default()
-            },
-        ) {
-            Ok(_) => break,
-            Err(e) if e.code == "conflict" => {
-                assert!(Instant::now() < deadline);
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            Err(e) => panic!("resume: {e}"),
-        }
-    }
+    c.resume(
+        &id,
+        ahjo_relay_model::ResumeRequest {
+            take_fail: true,
+            actor: "user".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     loop {
         let p = c.run(&id).unwrap();
         if p.r#final || p.status == "blocked" {
@@ -300,16 +292,7 @@ fn resuming_invalid_final_judge_keeps_the_earlier_review() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));
     }
-    loop {
-        match c.resume(&id, Default::default()) {
-            Ok(_) => break,
-            Err(e) if e.code == "conflict" => {
-                assert!(Instant::now() < deadline);
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            Err(e) => panic!("resume: {e}"),
-        }
-    }
+    c.resume(&id, Default::default()).unwrap();
     loop {
         let p = c.run(&id).unwrap();
         if p.r#final || p.status == "blocked" {

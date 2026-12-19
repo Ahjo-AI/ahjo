@@ -28,6 +28,8 @@ pub struct RunSettings {
 }
 /// What a node does when a run blocks: a run waiting on the user is
 /// news on its node.
+/// It is told by the run's worker, before that ends, and a resume waits for
+/// the end: what it calls never resumes the run itself.
 #[derive(Clone)]
 pub struct OnBlock(pub Arc<Tell>);
 /// Hears a blocked run and the reason it blocked.

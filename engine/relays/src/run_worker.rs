@@ -53,7 +53,7 @@ pub fn execute(
             "{error}; workspace cleanup failed: {cleanup}"
         ))),
     };
-    let mut done = control.done.lock().unwrap();
+    let done = control.done.lock().unwrap();
     let canceled = control.canceled.load(Ordering::Acquire);
     let stopping = control.stopping.load(Ordering::Acquire);
     if stopping {
@@ -137,10 +137,7 @@ pub fn execute(
                 ));
             }
         }
-        *done = true;
-        control.finished.notify_all();
-        drop(done);
-        c.inner.controls.lock().unwrap().remove(&id);
+        c.let_go(&id, &control, done);
         return;
     }
     // What reached a Desk end is told however the run ended, so an ask that
@@ -289,10 +286,7 @@ pub fn execute(
             "The run stopped, but Ahjo could not record how it ended: {e}"
         ));
     }
-    *done = true;
-    control.finished.notify_all();
-    drop(done);
-    c.inner.controls.lock().unwrap().remove(&id);
+    c.let_go(&id, &control, done);
     if let Ok(run) = c.run(&id) {
         c.changed(&id, run.event_count as u64);
     }

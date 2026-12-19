@@ -2274,3 +2274,25 @@ to = "end_done:in"
     assert_eq!(run.outputs.len(), 1);
     assert_eq!(run.outputs[0].card_id, "inp_hello");
 }
+
+/// The block is in the ledger, and its worker is still at work on its end.
+#[test]
+fn a_run_resumes_as_soon_as_it_is_seen_to_have_blocked() {
+    let dir = Scratch::new();
+    let settings = RunSettings {
+        on_block: Some(ahjo_relay_engine::OnBlock(Arc::new(|_, _| {
+            std::thread::sleep(Duration::from_millis(300));
+        }))),
+        ..Default::default()
+    };
+    let c = Coordinator::open(&dir.0, settings, Box::new(MissingOutput)).unwrap();
+    let id = c.start_relay(request()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    for _ in 0..3 {
+        while c.run(&id).unwrap().status != "blocked" {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        c.resume(&id, Default::default()).unwrap();
+    }
+}

@@ -2,10 +2,35 @@
 use crate::coordinator::Control;
 use crate::{BindingsSnapshot, Coordinator, RunEvent};
 use ahjo_relay_model::{ResumeRequest, RunProjection, RunStart};
-use std::{io, path::PathBuf, sync::Arc};
+use std::{
+    io,
+    path::PathBuf,
+    sync::{Arc, MutexGuard},
+};
 
 impl Coordinator {
+    /// Waits for the worker of a run that is recorded as blocked, which has
+    /// only its own end left to do: whoever read the block may resume at once.
+    fn last_worker_ends(&self, id: &str) {
+        let control = self.inner.controls.lock().unwrap().get(id).cloned();
+        if let Some(control) = control
+            && self.run(id).is_ok_and(|run| run.status == "blocked")
+        {
+            let done = control.done.lock().unwrap();
+            drop(control.finished.wait_while(done, |done| !*done).unwrap());
+        }
+    }
+
+    /// The end of the worker of the run `id`. It gives up its control before
+    /// it says it is done, so it never takes away that of the worker after it.
+    pub(crate) fn let_go(&self, id: &str, control: &Control, mut done: MutexGuard<bool>) {
+        self.inner.controls.lock().unwrap().remove(id);
+        *done = true;
+        control.finished.notify_all();
+    }
+
     pub fn resume(&self, id: &str, request: ResumeRequest) -> Result<RunProjection, crate::Error> {
+        self.last_worker_ends(id);
         (|| -> io::Result<RunProjection> {
         let _admission = self.inner.admission.lock().unwrap();
         if self
@@ -224,11 +249,7 @@ impl Coordinator {
                 let code = crate::run_recovery::publication_error_code(&error.to_string());
                 let _ = owner.append(&run_id, RunEvent { kind:"run_blocked".into(), timestamp:crate::run_storage::now(), data:serde_json::json!({"code":code,"reason":error.to_string(),"resume_allowed":true,"resume_policy":"explicit","open_dispatches":open.iter().map(|e| &e.data).collect::<Vec<_>>(),"pending_output":pending}).as_object().unwrap().clone(), ..Default::default() });
             }
-            let mut done = control.done.lock().unwrap();
-            *done = true;
-            control.finished.notify_all();
-            drop(done);
-            owner.inner.controls.lock().unwrap().remove(&run_id);
+            owner.let_go(&run_id, &control, control.done.lock().unwrap());
         });
         self.run(id).map_err(crate::error::to_io)
      })().map_err(crate::error::io)
