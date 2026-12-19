@@ -1635,6 +1635,30 @@ async fn a_late_redraw_for_a_new_size_is_not_activity() {
         Some(idle),
         "a late redraw moved its last output"
     );
+
+    // tmux counted the redraw as activity. With the seat given back, only
+    // the redraw is left to say that the next follower needs told.
+    let pane = session.panes[0].id;
+    engine.release(pane, 1).await.unwrap();
+    engine.stop().await;
+    let secs =
+        |at: std::time::SystemTime| at.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let counted: u64 = server
+        .display("alpha", "#{window_activity}")
+        .parse()
+        .unwrap();
+    assert!(counted > secs(idle), "tmux saw the redraw");
+    let engine = Engine::start(server.socket());
+    seeded_pane(&engine).await;
+    let again = eventually("followed again", || {
+        engine.sessions()[0].activity.last_output
+    })
+    .await;
+    assert_eq!(
+        secs(again),
+        secs(idle),
+        "a new follower took the late redraw for output"
+    );
     engine.stop().await;
 }
 

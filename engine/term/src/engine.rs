@@ -1876,7 +1876,6 @@ async fn follow_inner(
                             && shows
                             && layout_changed.is_some()
                             && pane.synced
-                            && shown_before.contains_key(&id)
                             && pane.resized.as_mut().is_some_and(|(at, began)| {
                                 at.elapsed() < REDRAW_WAIT
                                     && began.get_or_insert_with(tokio::time::Instant::now).elapsed() < REDRAW_FOR
@@ -1885,6 +1884,14 @@ async fn follow_inner(
                             repainting.insert(id);
                         }
                         redraw |= late;
+                        if late {
+                            // A pane still being seeded as the size changed
+                            // has no text from before it: what it shows now,
+                            // before the redraw, serves.
+                            shown_before
+                                .entry(id)
+                                .or_insert_with(|| VecDeque::from([pane.screen.screen().contents()]));
+                        }
                         if pane.synced {
                             let data = pane.utf8.pass(data);
                             pane.screen.process(&data);
