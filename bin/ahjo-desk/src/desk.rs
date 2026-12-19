@@ -1,10 +1,15 @@
-//! The decision desks this app answers for, each one project's desk server
-//! (`/srv/desk/server.py`), reached over its HTTP API: `/api/desks` for the
-//! other desks on its host, `/api/asks` for the asks, `/media/` and
-//! `/thumb/` for what they show, `/api/asks/<id>/marks` for his marks and
-//! `/api/asks/<id>/answer` to answer. The server validates every answer,
-//! keeps it, and passes it on to Beads and the brain, so the app does none
-//! of that and the agents' side never changes.
+//! The desks this app answers for, and what it keeps of its own. A desk is
+//! on Ahjo Desk's server ([`ahjo`]), at a path of its address, or on the
+//! program before it ([`before`]), one server for each desk: its address
+//! says which, and nothing outside this module knows. Either server
+//! validates every answer, keeps it, and passes it on to Beads and the
+//! brain, so the app does none of that.
+
+mod ahjo;
+mod before;
+
+use ahjo::At;
+pub use ahjo::{attached_name, forget, keep, kept};
 
 use crate::model::Ask;
 use ahjo_app_kit::Error;
@@ -15,7 +20,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 /// One desk: a name to show and where its server listens.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -267,6 +271,12 @@ pub fn write_drafts(path: &std::path::Path, text: &str) -> Result<(), Error> {
     let part = path.with_extension("json.part");
     std::fs::write(&part, text).map_err(fail)?;
     std::fs::rename(&part, path).map_err(fail)
+}
+
+/// The folder of the desks as last read, beside `desk.json` at `config`:
+/// they are shown while their home cannot be reached.
+pub fn read_path(config: &std::path::Path) -> PathBuf {
+    config.with_file_name("desk-read")
 }
 
 /// The whole app's size once zoomed here (`zoom::app`), beside `desk.json`
@@ -579,32 +589,28 @@ pub enum Unread {
     Away(Error),
     /// The desk answered, but not with its asks.
     Wrong(Error),
+    /// No desk but a server of many, each at an address of its own: these.
+    Many(Vec<Listed>),
 }
 
-pub async fn asks(base: String) -> Result<Vec<Ask>, Unread> {
-    let (status, bytes) = http::send(
-        &base,
-        "GET",
-        "/api/asks",
-        &[],
-        None,
-        Duration::from_secs(10),
-    )
-    .await
-    .map_err(|e| Unread::Away(no_answer(DESK, &e)))?;
-    // A proxy in front of the desk (Tailscale serve, a tunnel) answers for
-    // it when nothing listens behind it.
-    if matches!(status, 502..=504) {
-        return Err(Unread::Away(Error::new(
+impl From<Error> for Unread {
+    fn from(error: Error) -> Self {
+        match error.code.as_str() {
+            "no_answer" | "maybe_sent" | "not_running" => Unread::Away(error),
+            _ => Unread::Wrong(error),
+        }
+    }
+}
+
+/// A proxy in front of a desk (Tailscale serve, a tunnel) answers for it
+/// when nothing listens behind it.
+fn behind_a_proxy(status: u16) -> Option<Error> {
+    matches!(status, 502..=504).then(|| {
+        Error::new(
             "not_running",
             format!("the desk is not running (its address answered {status})"),
-        )));
-    }
-    if !(200..300).contains(&status) {
-        let refused = Error::new("refused", http::error_text(status, &bytes));
-        return Err(Unread::Wrong(refused));
-    }
-    serde_json::from_slice(&bytes).map_err(|e| Unread::Wrong(unreadable(DESK, "asks", e)))
+        )
+    })
 }
 
 /// A desk on another project, as `/api/desks` names it: `port` is where
@@ -617,19 +623,6 @@ pub struct Listed {
     pub port: u16,
     pub url: String,
     pub repo: String,
-}
-
-pub async fn desks(base: String) -> Result<Vec<Listed>, Error> {
-    let bytes = request(
-        DESK,
-        &base,
-        "GET",
-        "/api/desks",
-        None,
-        Duration::from_secs(10),
-    )
-    .await?;
-    serde_json::from_slice(&bytes).map_err(|e| unreadable(DESK, "list of desks", e))
 }
 
 /// A desk's world as it gives it (`/api/world`): what the Desk wears
@@ -664,30 +657,6 @@ pub struct WorldGiven {
     pub name_upper: bool,
     pub paintings: Vec<String>,
     pub air: String,
-}
-
-/// Where the desk serves its world's painting for `place`.
-pub fn painting_path(place: crate::world::Place) -> String {
-    format!("/api/world/painting/{}", place.key())
-}
-
-/// The desk's world. A desk older than worlds answers 404: it has none.
-pub async fn world(base: String) -> Result<WorldGiven, Error> {
-    let (status, bytes) = http::send(
-        &base,
-        "GET",
-        "/api/world",
-        &[],
-        None,
-        Duration::from_secs(10),
-    )
-    .await
-    .map_err(|e| no_answer(DESK, &e))?;
-    match status {
-        404 => Ok(WorldGiven::default()),
-        200..300 => serde_json::from_slice(&bytes).map_err(|e| unreadable(DESK, "world", e)),
-        _ => Err(Error::new("refused", http::error_text(status, &bytes))),
-    }
 }
 
 /// The listed desks the app does not know yet, as places it reaches them
@@ -742,67 +711,6 @@ pub fn same_place(a: &str, b: &str) -> bool {
     norm(a) == norm(b)
 }
 
-/// Done on a hands job: the desk runs its check on `out/`; a pass
-/// answers the ask, and the change feed says how it came out.
-pub async fn done(base: String, id: String, round: u32, words: String) -> Result<(), Error> {
-    let body = serde_json::json!({"round": round, "comment": words});
-    request(
-        DESK,
-        &base,
-        "POST",
-        &format!("/api/asks/{id}/done"),
-        Some(json(&body)),
-        Duration::from_secs(20),
-    )
-    .await
-    .map(|_| ())
-}
-
-/// Pictures use the original endpoint. Other files carry their UTF-8 name
-/// as hex so no filename can change HTTP header boundaries.
-pub async fn attach(
-    base: String,
-    id: String,
-    bytes: Vec<u8>,
-    name: Option<String>,
-) -> Result<crate::model::Attached, Error> {
-    use std::fmt::Write;
-    let mut encoded = String::new();
-    let mut headers = vec![];
-    let endpoint = if let Some(name) = name {
-        for byte in name.bytes() {
-            write!(encoded, "{byte:02x}").expect("writing a string");
-        }
-        headers.push(("X-File-Name-Hex", encoded.as_str()));
-        "files"
-    } else {
-        "attachments"
-    };
-    let (status, body) = http::send(
-        &base,
-        "POST",
-        &format!("/api/asks/{id}/{endpoint}"),
-        &headers,
-        Some(("application/octet-stream", &bytes)),
-        Duration::from_secs(60),
-    )
-    .await
-    .map_err(|e| no_answer(DESK, &e))?;
-    match status {
-        200..=299 => serde_json::from_slice(&body).map_err(|e| unreadable(DESK, "answer", e)),
-        // A desk server from before pictures: it says so in its own way.
-        404 => Err(Error::new(
-            "no_pictures",
-            "this desk needs restarting before it can take this file",
-        )),
-        s => Err(Error::new("refused", http::error_text(s, &body))),
-    }
-}
-
-pub fn attachment_path(ask: &str, id: &str) -> String {
-    format!("/attachment/{ask}/{id}")
-}
-
 /// Calls `tool` on the node at `node` (its MCP) and answers with what the
 /// tool gave, or the node's words for why not.
 async fn call(
@@ -848,6 +756,28 @@ pub async fn tell(node: String, session: String, note: String) -> Result<(), Err
     let arguments = serde_json::json!({"session": session, "text": note, "enter": true});
     call(&node, "session_send", arguments, Duration::from_secs(10)).await?;
     Ok(())
+}
+
+/// What the session an ask came from is called now, as the node at `node`
+/// says: it may have been renamed since. Else as the ask says.
+pub async fn session_now(node: String, ask: Ask) -> Result<String, Error> {
+    let Some(tmux) = &ask.tmux else {
+        return Ok(ask.session);
+    };
+    let listed = call(
+        &node,
+        "session_list",
+        serde_json::json!({}),
+        Duration::from_secs(10),
+    )
+    .await?;
+    let sessions = listed["sessions"].as_array();
+    let now = sessions.into_iter().flatten().find(|session| {
+        session["id"].as_str() == Some(&tmux.id)
+            && session["created"].as_i64() == Some(tmux.created)
+    });
+    let name = now.and_then(|session| session["name"].as_str());
+    Ok(name.map_or(ask.session, str::to_owned))
 }
 
 /// The names of the sessions running on the node at `node`.
@@ -1094,22 +1024,6 @@ pub async fn end_work(node: String, issue: String, end: End) -> Result<Vec<WorkS
         .collect()
 }
 
-/// Ties an ask to `session`: the one its agent works in now. The desk
-/// answers with the ask as it now is.
-pub async fn tie(base: String, id: String, session: String) -> Result<Ask, Error> {
-    let body = json(&serde_json::json!({"session": session}));
-    let bytes = request(
-        DESK,
-        &base,
-        "POST",
-        &format!("/api/asks/{id}/session"),
-        Some(body),
-        Duration::from_secs(15),
-    )
-    .await?;
-    serde_json::from_slice(&bytes).map_err(|e| unreadable(DESK, "answer", e))
-}
-
 /// Whether the node at `node` is there: the device it runs on.
 pub async fn node_health(node: String) -> Result<String, Error> {
     const NODE: &str = "the node";
@@ -1202,110 +1116,191 @@ fn said(ask: &Ask) -> String {
         .unwrap_or_else(|| "answered".into())
 }
 
-/// Puts his marks on an ask (the whole list), refused when the ask moved
-/// on since `revision`.
+// ---- A desk, whichever server keeps it ----
+
+/// Every ask of the desk at `base`.
+pub async fn asks(base: String) -> Result<Vec<Ask>, Unread> {
+    match At::of(&base) {
+        Some(at) => at.asks().await,
+        None => match before::asks(base.clone()).await {
+            // The program before has its asks there, so this is not it.
+            Ok(None) => match ahjo::desks(&base).await? {
+                Some(listed) => Err(Unread::Many(listed)),
+                None => {
+                    let what = format!("what answers at {base} is no desk");
+                    Err(Unread::Wrong(Error::new("not_a_desk", what)))
+                }
+            },
+            read => read.map(Option::unwrap_or_default),
+        },
+    }
+}
+
+/// The desks beside the one at `base`, as its server lists them.
+pub async fn desks(base: String) -> Result<Vec<Listed>, Error> {
+    match At::of(&base) {
+        Some(at) => Ok(ahjo::desks(at.server).await?.unwrap_or_default()),
+        None => before::desks(base).await,
+    }
+}
+
+/// The desk's world.
+pub async fn world(base: String) -> Result<WorldGiven, Error> {
+    match At::of(&base) {
+        Some(at) => at.world().await,
+        None => before::world(base).await,
+    }
+}
+
+/// Done on a hands job: the desk runs its check on `out/`; a pass
+/// answers the ask, and the change feed says how it came out.
+pub async fn done(base: String, id: String, round: u32, words: String) -> Result<(), Error> {
+    match At::of(&base) {
+        Some(at) => at.done(id, round, words).await,
+        None => before::done(base, id, round, words).await,
+    }
+}
+
+/// Sends a file to go with the answer to ask `id`; one without a name is
+/// a picture.
+pub async fn attach(
+    base: String,
+    id: String,
+    bytes: Vec<u8>,
+    name: Option<String>,
+) -> Result<crate::model::Attached, Error> {
+    match At::of(&base) {
+        Some(at) => at.attach(bytes, name).await,
+        None => before::attach(base, id, bytes, name).await,
+    }
+}
+
+/// Ties an ask to `session`: the one its agent works in now. Answers with
+/// the ask as it now is.
+pub async fn tie(base: String, id: String, session: String) -> Result<Ask, Error> {
+    match At::of(&base) {
+        Some(at) => at.tie(id, session).await,
+        None => before::tie(base, id, session).await,
+    }
+}
+
+/// Puts his marks on an ask's round (the whole list), refused when the ask
+/// moved on since `revision`.
 pub async fn save_marks(
     base: String,
     id: String,
+    round: u32,
     marks: &[crate::model::Mark],
     revision: u64,
 ) -> Result<Ask, Error> {
-    let body = json(&serde_json::json!({"marks": marks, "revision": revision}));
-    let bytes = request(
-        DESK,
-        &base,
-        "POST",
-        &format!("/api/asks/{id}/marks"),
-        Some(body),
-        Duration::from_secs(15),
-    )
-    .await?;
-    serde_json::from_slice(&bytes).map_err(|e| unreadable(DESK, "answer", e))
-}
-
-/// The bytes of one of an ask's media, whole (`/media/`) or as the desk's
-/// JPEG preview (`/thumb/`, pictures only).
-pub async fn media(base: String, path: String) -> Result<Vec<u8>, Error> {
-    request(DESK, &base, "GET", &path, None, Duration::from_secs(120)).await
-}
-
-pub fn media_path(ask: &str, round: u32, media: &str, thumb: bool) -> String {
-    format!(
-        "/{}/{ask}/r{round}/{media}",
-        if thumb { "thumb" } else { "media" }
-    )
+    match At::of(&base) {
+        Some(at) => at.save_marks(id, round, marks, revision).await,
+        None => before::save_marks(base, id, marks, revision).await,
+    }
 }
 
 /// Answers an ask; the desk answers with the ask as it now is.
 pub async fn answer(base: String, id: String, payload: serde_json::Value) -> Result<Ask, Error> {
-    let body = json(&payload);
-    let bytes = request(
-        DESK,
-        &base,
-        "POST",
-        &format!("/api/asks/{id}/answer"),
-        Some(body),
-        Duration::from_secs(15),
-    )
-    .await?;
-    serde_json::from_slice(&bytes).map_err(|e| unreadable(DESK, "answer", e))
+    match At::of(&base) {
+        Some(at) => at.answer(id, payload).await,
+        None => before::answer(base, id, payload).await,
+    }
 }
 
 /// Drops an open ask: it leaves his list, with `comment` when he wrote
-/// one. The desk tells no session and writes no Bead comment.
-pub async fn drop_ask(base: String, id: String, comment: String) -> Result<Ask, Error> {
-    let payload = if comment.trim().is_empty() {
-        serde_json::json!({})
-    } else {
-        serde_json::json!({ "comment": comment.trim() })
-    };
-    let bytes = request(
-        DESK,
-        &base,
-        "POST",
-        &format!("/api/asks/{id}/drop"),
-        Some(json(&payload)),
-        Duration::from_secs(15),
-    )
-    .await?;
-    serde_json::from_slice(&bytes).map_err(|e| unreadable(DESK, "drop", e))
+/// one. No session is told of it. A round posted since is not dropped; the
+/// program before Ahjo Desk's server cannot tell.
+pub async fn drop_ask(base: String, id: String, round: u32, comment: String) -> Result<Ask, Error> {
+    let comment = comment.trim().to_owned();
+    match At::of(&base) {
+        Some(at) => at.drop_ask(id, round, comment).await,
+        None => before::drop_ask(base, id, comment).await,
+    }
 }
 
-/// Follows a desk's `/events` while `live` holds `generation`: each change
-/// it reports calls `changed`. The server ends a stream after a minute;
-/// it is opened again until the generation moves on.
+/// Follows a desk while `live` holds `generation`: `changed` is called at
+/// each change it reports, and when it stops or starts answering.
 pub async fn follow(
     base: String,
     live: Arc<AtomicU64>,
     generation: u64,
     changed: impl Fn() + Send + 'static,
 ) {
-    let host = base
-        .trim_start_matches("http://")
-        .trim_end_matches('/')
-        .to_string();
+    let Some(at) = At::of(&base) else {
+        return before::follow(base, live, generation, changed).await;
+    };
+    let mut answers = true;
     while live.load(Ordering::Relaxed) == generation {
-        let stream = async {
-            let mut s = tokio::net::TcpStream::connect(&host).await.ok()?;
-            let req = format!(
-                "GET /events HTTP/1.1\r\nHost: {host}\r\nAccept: text/event-stream\r\n\r\n"
-            );
-            s.write_all(req.as_bytes()).await.ok()?;
-            let mut lines = BufReader::new(s).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if live.load(Ordering::Relaxed) != generation {
-                    return Some(());
-                }
-                if line.starts_with("event: change") {
-                    changed();
-                }
-            }
-            Some(())
-        };
-        if stream.await.is_none() {
-            tokio::time::sleep(Duration::from_secs(5)).await;
+        let now = at.changed().await;
+        if now == Ok(true) || now.is_ok() != answers {
+            changed();
         }
+        answers = now.is_ok();
+        // A change is read by then, so that the next wait is for the next.
+        let pause = match now {
+            Ok(true) => Duration::from_millis(250),
+            Ok(false) => continue,
+            Err(_) => Duration::from_secs(5),
+        };
+        tokio::time::sleep(pause).await;
     }
+}
+
+/// Where one of an ask's media is, whole or as the desk's JPEG preview
+/// (pictures only).
+pub fn media_url(base: &str, ask: &str, round: u32, media: &str, small: bool) -> String {
+    match At::of(base) {
+        Some(at) => at.media_url(ask, round, media, small),
+        None => before::media_url(base, ask, round, media, small),
+    }
+}
+
+/// Where a file attached to an answer to `ask` is.
+pub fn attachment_url(base: &str, ask: &str, id: &str) -> String {
+    match At::of(base) {
+        Some(at) => at.attachment_url(id),
+        None => format!("{base}/attachment/{ask}/{id}"),
+    }
+}
+
+/// Where the desk has its world's painting for `place`.
+pub fn painting_url(base: &str, place: crate::world::Place) -> String {
+    match At::of(base) {
+        Some(at) => at.painting_url(&place.key()),
+        None => format!("{base}/api/world/painting/{}", place.key()),
+    }
+}
+
+/// The bytes of what a desk shows at `url`.
+pub async fn media(url: String) -> Result<Vec<u8>, Error> {
+    const WITHIN: Duration = Duration::from_secs(120);
+    let split = |url: &str| {
+        let start = url.find("://").map_or(0, |at| at + 3);
+        let path = url[start..].find('/').map_or(url.len(), |at| start + at);
+        (url[..path].to_owned(), url[path..].to_owned())
+    };
+    let (server, mut path) = split(&url);
+    // A page's own file stands where its name says: one step from where the
+    // ask names it.
+    for _ in 0..2 {
+        let mut answer = http::open(&server, &path, &[], WITHIN)
+            .await
+            .map_err(|e| no_answer(DESK, &e))?;
+        if let (302, Some(to)) = (answer.status, answer.header("location")) {
+            path = to.to_owned();
+            continue;
+        }
+        let bytes = (answer.up_to(usize::MAX).await)
+            .map_err(|e| Error::new("no_answer", format!("{DESK} did not send it whole: {e}")))?;
+        return match answer.status {
+            200..300 => Ok(bytes),
+            status => Err(Error::new("refused", http::error_text(status, &bytes))),
+        };
+    }
+    Err(Error::new(
+        "refused",
+        format!("{DESK} sends {url} in circles"),
+    ))
 }
 
 #[cfg(test)]
@@ -1381,8 +1376,8 @@ mod tests {
             "http://127.0.0.1:8778"
         ));
         assert_eq!(
-            media_path("KQ3", 2, "m1", true),
-            "/thumb/KQ3/r2/m1".to_string()
+            media_url("http://h:1", "KQ3", 2, "m1", true),
+            "http://h:1/thumb/KQ3/r2/m1"
         );
     }
 }

@@ -271,8 +271,7 @@ impl DeskApp {
                     },
                 ),
                 (Reach::Ok, true) => (t.done, "answering".to_string()),
-                (Reach::Loading, true) => (t.dim, "reaching…".to_string()),
-                (Reach::Away(_), true) => (t.dim, "not running".to_string()),
+                (Reach::Loading | Reach::Away(_), true) => (t.dim, desk.state()),
                 (Reach::Failed(e), true) => (t.error, e.message.clone()),
             };
             list = list.child(

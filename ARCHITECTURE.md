@@ -49,9 +49,9 @@ These boundaries hold across them:
 - **Different versions work together during an update.** Connected products
   go on working with the version just before or after their own. When two are
   too far apart, they say so and name the command that fixes it. The rule
-  that keeps this true is in `kit/node-kit/src/product/call.rs`. So far it
-  covers a product's command and its server; an app still needs a server of
-  its own protocol version.
+  that keeps this true is in `kit/core/src/release.rs`. So far it covers a
+  product's command, the Desk app and Ahjo Desk's server; Swarm's app still
+  needs a node of its own protocol version.
 - **Three servers, built alike.** Swarm's node, Ahjo Desk's server and Ahjo
   Brain's server are separate programs on one node kit, so a command, an error
   and a tool behave the same in each. None needs another to run, and stopping
@@ -70,11 +70,12 @@ These boundaries hold across them:
   their own. Swarm's tool sets forward the brain's own MCP tools, or leave
   the brain to its own connector, and define no brain tool of their own, so
   every MCP client sees one brain interface.
-- **Desk talks to the decision desks' HTTP API** (`/srv/desk`), and to a node
-  only for the sessions its asks are about. It tells the session an answer is
-  for, and when the session is gone it sends the answer to the live session
-  that works on the ask's project, or starts one there (ahjo-vr6w). Close work
-  on a Completion notice has the node end the sessions started for its issue
+- **The Desk app talks to Ahjo Desk's server**, or to the program before it
+  (`/srv/desk`) until the user's desks have moved, and to a node only for
+  the sessions its asks are about. It tells the session an answer is for,
+  and when the session is gone it sends the answer to the live session that
+  works on the ask's project, or starts one there (ahjo-vr6w). Close work on
+  a Completion notice has the node end the sessions started for its issue
   that the user was shown (AH161). The desk owns its store: Desk keeps marks
   in the desk's one format and moves an ask's tie to a session through the
   desk, never writing the store.

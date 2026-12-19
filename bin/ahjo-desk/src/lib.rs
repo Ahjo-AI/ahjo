@@ -1,8 +1,8 @@
 //! The Desk: the shared surface where an agent publishes something (a
 //! picture, a clip, a page, a document, a question) and the user
 //! answers it freely, in his words and by marking what he sees, in a window
-//! of its own over each decision desk's HTTP API. `model` is the desk's
-//! asks as its server sends them, `desk` the server's calls, `answer` what
+//! of its own over Ahjo Desk's server or the desk program before it. `model` is
+//! a desk's asks as the app has them, `desk` every call to a server, `answer` what
 //! an answer says, `marks` his marks, `page` a published page inside the
 //! window, `video` and `player` the clips, `app` the window's state, and
 //! `stage`, `views` and `icons` how it is drawn, and `world` what it

@@ -110,7 +110,7 @@ const BUSY_READ: Duration = Duration::from_secs(5);
 /// (`mouse`, `window-size`) shows at the next of those. The issue's marks
 /// ([`ISSUE_MARK`], [`DEDICATED_MARK`]) and the folders are last, tabs
 /// between them: they may hold spaces or be empty.
-const FACTS_FORMAT: &str = "#{session_windows} #{session_attached} #{window-size} #{mouse} #{pane_pid} #{pane_current_command} #{session_id}\t#{@ahjo-dedicated}\t#{@ahjo-issue}\t#{session_path}\t#{pane_current_path}";
+const FACTS_FORMAT: &str = "#{session_windows} #{session_attached} #{window-size} #{mouse} #{pane_pid} #{pane_current_command} #{session_id}\t#{session_created}\t#{@ahjo-dedicated}\t#{@ahjo-issue}\t#{session_path}\t#{pane_current_path}";
 
 /// The session option holding the canonical reference of the issue the
 /// session works on. Being the session's own, it lasts through renames and
@@ -340,6 +340,9 @@ pub struct PaneInfo {
 /// What makes a session not what it looks like (ADR-0017 decision 7).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
+    /// When it was made, in Unix seconds: with its id, what tells it from
+    /// one of another run of tmux. `None` where its server does not say.
+    pub created: Option<i64>,
     /// tmux windows in the session.
     pub windows: u32,
     /// Clients attached other than ours: an SSH user, another tool.
@@ -373,11 +376,12 @@ impl Facts {
             fields.next().unwrap_or_default(),
             fields.next().unwrap_or_default(),
         );
-        let mut last = fields.next().unwrap_or_default().splitn(5, '\t');
+        let mut last = fields.next().unwrap_or_default().splitn(6, '\t');
         let mut next = || last.next().unwrap_or_default().to_owned();
-        let (session, dedicated) = (next(), next());
+        let (session, created, dedicated) = (next(), next(), next());
         let (issue, launch_folder, path) = (next(), next(), next());
         Some(Facts {
+            created: created.parse().ok(),
             windows,
             // Ours is one of them.
             foreign_clients: attached.saturating_sub(1),
@@ -2659,7 +2663,9 @@ mod tests {
 
     #[test]
     fn facts_read_the_command_and_a_folder_with_spaces() {
-        let f = Facts::parse("2 3 manual 1 4242 claude $3\t\t\t/srv/the app\t/srv/my app").unwrap();
+        let f =
+            Facts::parse("2 3 manual 1 4242 claude $3\t1755600000\t\t\t/srv/the app\t/srv/my app")
+                .unwrap();
         assert_eq!(
             (f.windows, f.foreign_clients, f.pinned, f.mouse),
             (2, 2, true, true)
@@ -2669,10 +2675,12 @@ mod tests {
             ("claude", "/srv/my app")
         );
         assert_eq!(f.launch_folder, "/srv/the app");
+        assert_eq!(f.created, Some(1_755_600_000));
         assert_eq!((f.issue, f.dedicated), (None, false));
         let marked = |dedicated: &str| {
             let issue = "bead:n:/srv/the app#a-1";
-            let facts = format!("1 1 latest 0 1 bash $3\t{dedicated}\t{issue}\t/srv\t/srv");
+            let facts =
+                format!("1 1 latest 0 1 bash $3\t1755600000\t{dedicated}\t{issue}\t/srv\t/srv");
             let facts = Facts::parse(&facts).unwrap();
             assert_eq!(facts.issue.as_deref(), Some(issue));
             facts.dedicated

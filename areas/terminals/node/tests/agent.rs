@@ -1574,6 +1574,8 @@ async fn a_session_knows_the_issue_it_works_on() {
     assert_eq!(found["issue"], reference(7), "{found}");
     assert_eq!(found["dedicated"], true, "{found}");
 
+    let before = listed(&h, "plan-the-island-the-shore").await;
+    assert!(before["created"].as_i64() > Some(0), "{before}");
     h.call(
         "session_edit",
         json!({ "session": "plan-the-island-the-shore", "name": "lead" }),
@@ -1588,6 +1590,11 @@ async fn a_session_knows_the_issue_it_works_on() {
         (&json!("lead"), &json!(reference(7)))
     );
     assert_eq!(lead["dedicated"], true, "{lead}");
+    // What finds it after the rename.
+    assert_eq!(
+        (&lead["id"], &lead["created"]),
+        (&before["id"], &before["created"])
+    );
     again.stop().await;
 
     // The issue it was started for leaves the mark; another takes it off,

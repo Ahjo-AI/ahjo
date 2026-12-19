@@ -31,8 +31,9 @@ pub mod window_identity;
 pub mod zoom;
 
 pub use ahjo_core::Error;
-/// Ahjo's versions, for the standalone apps, which use the kit alone.
-pub use ahjo_core::versions;
+/// Ahjo's versions and which of them work together, for the standalone
+/// apps, which use the kit alone.
+pub use ahjo_core::{release, versions};
 pub use ask::{Answers, Ask};
 pub use declared::{Control, Setting};
 pub use frame::AppFrame;

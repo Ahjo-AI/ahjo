@@ -188,6 +188,7 @@ mod tests {
                     ],
                     seat: None,
                     facts: Some(Facts {
+                        created: Some(1_755_600_000),
                         windows: 2,
                         foreign_clients: 1,
                         pinned: true,

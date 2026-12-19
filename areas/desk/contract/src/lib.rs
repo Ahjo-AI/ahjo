@@ -15,6 +15,7 @@ use std::time::Duration;
 
 mod world;
 
+pub use ahjo_core::TypedCommand;
 pub use ahjo_desk_model::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -127,8 +128,12 @@ pub const CLIPS: [&str; 7] = ["mp4", "m4v", "webm", "mov", "ogv", "mkv", "avi"];
 
 /// The route a file the user attaches to an answer is sent to (POST, its name in `?name=`). It answers
 /// with the [`Copied`] to name in the [`AskAnswer`]. `/<desk>/<ask>/<round>/<hash>` after it is one that
-/// came with the answer to that round.
+/// came with the answer to that round. `/<hash>?name=` is any file sent there, as the app that sent it shows
+/// it before the answer goes: a picture by that name is shown, and anything else downloaded.
 pub const ATTACHED_PATH: &str = "/api/desk/attached";
+
+/// The route of a world's paintings: `/<desk>/<place>`, a JPEG, the place one of [`PLACES`].
+pub const PAINTING_PATH: &str = "/api/desk/painting";
 
 /// The most one attached file holds.
 pub const LARGEST_ATTACHED: u64 = 25_000_000;
@@ -197,6 +202,9 @@ pub struct DeskWait {
     /// The last change already seen. Left out, it answers at once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after: Option<i64>,
+    /// The server's start it was seen under. Under another, it answers at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started: Option<String>,
     /// At most 20, and 20 when left out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seconds: Option<f64>,
@@ -205,6 +213,8 @@ pub struct DeskWait {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DeskChanged {
     pub change: i64,
+    /// Names this start of the server.
+    pub started: String,
     /// The build of the browser page this server has. An open page of another one loads itself again.
     pub page: String,
 }
@@ -465,6 +475,28 @@ pub struct AsksListed {
     pub parked: Vec<Undelivered>,
 }
 
+/// Read whole every ask of a desk that changed after a change, with its rounds, as an app that keeps them does. All of them when it names no change, or one of before the server last started.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AskSync {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desk: Option<String>,
+    /// The last change already read, and the server's start it was read under.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AsksSynced {
+    pub asks: Vec<Ask>,
+    /// The desk's last change when they were read.
+    pub change: i64,
+    /// Names this start of the server. Another than the one named: these are all the desk's asks, and what was read before may be of other records, as before a restore.
+    pub started: String,
+}
+
 /// Try again now what has not arrived at a Bead or the brain, also what is no longer tried.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -625,6 +657,7 @@ ahjo_core::typed_commands! {
     WorkShow => "work_show", Work, timeout Duration::from_secs(60);
     AskWait => "ask_wait", Ask, timeout LONGEST_WAIT.saturating_add(Duration::from_secs(10));
     AskList => "ask_list", AsksListed;
+    AskSync => "ask_sync", AsksSynced, timeout Duration::from_secs(60);
     DeliveryRetry => "delivery_retry", DeliveriesLeft, timeout Duration::from_secs(120);
     DeliveryDrop => "delivery_drop", DeliveriesDropped;
     PageRewrite => "page_rewrite", PagesRewritten, timeout Duration::from_secs(120);

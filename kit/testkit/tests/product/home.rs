@@ -116,7 +116,7 @@ async fn hangs_after(answers: usize) -> SocketAddr {
         let mut read = [0; 4096];
         for _ in 0..answers {
             let _ = stream.read(&mut read).await.unwrap();
-            let body = r#"{"version": "1.0.0", "serves": "1.0.0"}"#;
+            let body = r#"{"product": "lamps", "instance": "hall", "version": "1.0.0", "serves": "1.0.0"}"#;
             let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
             stream.write_all((head + body).as_bytes()).await.unwrap();
         }

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ahjo_core::Error;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -104,6 +105,7 @@ pub struct Store {
     db: Mutex<Connection>,
     desks: BTreeMap<String, (i64, Desk)>,
     changed: watch::Sender<()>,
+    opened: String,
 }
 
 impl Store {
@@ -148,11 +150,20 @@ impl Store {
         }
         end_checks(&tx)?;
         tx.commit().map_err(failed)?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let now = now.map_err(failed)?;
         Ok(Store {
             db: Mutex::new(db),
             desks: known,
             changed: watch::Sender::new(()),
+            opened: format!("{:x}", now.as_nanos()),
         })
+    }
+
+    /// Which opening of the records this is. Between two of them a backup may
+    /// have taken their place, and count its changes from another past.
+    pub fn opened(&self) -> &str {
+        &self.opened
     }
 
     /// Told after each write, of any desk: whoever waits for one reads again.
@@ -372,7 +383,7 @@ impl Store {
             .optional()
             .map_err(failed)?
             .unwrap_or(0);
-        let mut asks = listed(&db, *desk_id, desk, Rounds::Current)?;
+        let mut asks = listed(&db, *desk_id, desk, Rounds::Current, 0)?;
         let upto = asks.iter().map(|ask| ask.revision).max().unwrap_or(0);
         asks.retain(|ask| ask.revision > seen);
         asks.sort_by_key(|ask| ask.revision);
@@ -404,28 +415,32 @@ impl Store {
     /// is left empty. And the number of the last change they hold.
     pub fn list(&self, desk: &str) -> Result<(Vec<Ask>, i64), Error> {
         let (desk_id, desk) = self.desk(desk)?;
-        let asks = listed(&self.db(), *desk_id, desk, Rounds::Current)?;
+        let asks = listed(&self.db(), *desk_id, desk, Rounds::Current, 0)?;
         let change = asks.iter().map(|ask| ask.revision).max().unwrap_or(0);
+        Ok((asks, change))
+    }
+
+    /// Every ask of a desk that changed after the change `after`, with every
+    /// round, and the number of the desk's last change.
+    pub fn since(&self, desk: &str, after: i64) -> Result<(Vec<Ask>, i64), Error> {
+        let (desk_id, desk) = self.desk(desk)?;
+        let db = self.db();
+        let change = last_change(&db, *desk_id)?;
+        let asks = listed(&db, *desk_id, desk, Rounds::All, after)?;
         Ok((asks, change))
     }
 
     /// The number of the last change to a desk's asks.
     pub fn change(&self, desk: &str) -> Result<i64, Error> {
         let (desk_id, _) = self.desk(desk)?;
-        self.db()
-            .query_row(
-                "SELECT coalesce(max(change), 0) FROM record WHERE desk = ?1",
-                [desk_id],
-                |row| row.get(0),
-            )
-            .map_err(failed)
+        last_change(&self.db(), *desk_id)
     }
 
     /// The asks of a desk that hold every word of `query` in any round, with
     /// where.
     pub fn search(&self, desk: &str, query: &str) -> Result<Vec<AskFound>, Error> {
         let (desk_id, desk) = self.desk(desk)?;
-        let asks = listed(&self.db(), *desk_id, desk, Rounds::All)?;
+        let asks = listed(&self.db(), *desk_id, desk, Rounds::All, 0)?;
         let found = asks.iter().filter_map(|ask| {
             let text = ask.found(query)?;
             Some(AskFound {
@@ -503,7 +518,7 @@ fn drafted(
     };
     let mut notices = Vec::new();
     if is_notice {
-        notices = listed(db, desk_id, desk, Rounds::Current)?;
+        notices = listed(db, desk_id, desk, Rounds::Current, 0)?;
         notices.retain(|ask| {
             ask.now.posted.is_notice()
                 && Some(&ask.bead) == bead
@@ -637,8 +652,23 @@ enum Rounds {
     All,
 }
 
-/// Every ask of a desk by number.
-fn listed(db: &Connection, desk_id: i64, desk: &Desk, rounds: Rounds) -> Result<Vec<Ask>, Error> {
+fn last_change(db: &Connection, desk_id: i64) -> Result<i64, Error> {
+    db.query_row(
+        "SELECT coalesce(max(change), 0) FROM record WHERE desk = ?1",
+        [desk_id],
+        |row| row.get(0),
+    )
+    .map_err(failed)
+}
+
+/// Every ask of a desk that changed after the change `after`, by number.
+fn listed(
+    db: &Connection,
+    desk_id: i64,
+    desk: &Desk,
+    rounds: Rounds,
+    after: i64,
+) -> Result<Vec<Ask>, Error> {
     let mut found = db
         .prepare_cached(
             "SELECT ask.number, ask.bead, record.change, record.round, record.kind, \
@@ -646,11 +676,13 @@ fn listed(db: &Connection, desk_id: i64, desk: &Desk, rounds: Rounds) -> Result<
              FROM ask JOIN record ON record.ask = ask.id \
              WHERE ask.desk = ?1 AND (?2 OR record.round = \
                  (SELECT max(round) FROM record AS newest WHERE newest.ask = ask.id)) \
+                 AND (?3 = 0 OR ask.id IN \
+                 (SELECT ask FROM record WHERE desk = ?1 AND change > ?3)) \
              ORDER BY ask.number, record.change",
         )
         .map_err(failed)?;
     let mut rows = found
-        .query(params![desk_id, matches!(rounds, Rounds::All)])
+        .query(params![desk_id, matches!(rounds, Rounds::All), after])
         .map_err(failed)?;
     let mut asks: Vec<Ask> = Vec::new();
     let mut reading: Option<(i64, Reading)> = None;

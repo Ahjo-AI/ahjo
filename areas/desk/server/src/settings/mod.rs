@@ -237,6 +237,12 @@ impl Settings {
         self.desks.get(desk)?.theme.as_deref()
     }
 
+    /// A desk's painting for `place`: its work folder, and the file in it.
+    pub(crate) fn painting_of(&self, desk: &str, place: &str) -> Option<(&Path, &Path)> {
+        let desk = self.desks.get(desk)?;
+        Some((desk.work.as_deref()?, desk.world.as_ref()?.painting(place)?))
+    }
+
     /// The folder whose Beads hold a desk's project, and the epic its work is
     /// counted under.
     pub(crate) fn work_of(&self, desk: &str) -> Option<(PathBuf, Option<String>)> {

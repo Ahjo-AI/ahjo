@@ -73,6 +73,7 @@ mod deliver;
 mod drawn;
 mod job;
 mod media;
+mod paintings;
 mod records;
 mod settings;
 mod wire;
@@ -86,12 +87,12 @@ use std::time::Duration;
 use ahjo_core::Error;
 use ahjo_desk_contract::{
     ATTACHED_PATH, Ask, AskAnswer, AskCheck, AskComment, AskCreate, AskCreated, AskDone, AskDraw,
-    AskDrawn, AskEnd, AskList, AskMark, AskRead, AskSearch, AskShow, AskTake, AskText, AskWait,
-    AsksFound, AsksListed, AsksTaken, AttachmentList, AttachmentsListed, DeliveriesDropped,
-    DeliveriesLeft, DeliveryDrop, DeliveryRetry, DeskBackup, DeskChanged, DeskFind, DeskFound,
-    DeskList, DeskWait, DesksListed, Draft, InboxList, InboxListed, InboxMarkSeen, InboxSeen,
-    LONGEST_WAIT, MediaCheck, MediaMissing, NAMES, PageRewrite, PagesRewritten, Round, Status,
-    Target, Undelivered, Verdict, WorkShow,
+    AskDrawn, AskEnd, AskList, AskMark, AskRead, AskSearch, AskShow, AskSync, AskTake, AskText,
+    AskWait, AsksFound, AsksListed, AsksSynced, AsksTaken, AttachmentList, AttachmentsListed,
+    DeliveriesDropped, DeliveriesLeft, DeliveryDrop, DeliveryRetry, DeskBackup, DeskChanged,
+    DeskFind, DeskFound, DeskList, DeskWait, DesksListed, Draft, InboxList, InboxListed,
+    InboxMarkSeen, InboxSeen, LONGEST_WAIT, MediaCheck, MediaMissing, NAMES, PageRewrite,
+    PagesRewritten, Round, Status, Target, Undelivered, Verdict, WorkShow,
 };
 pub use ahjo_desk_engine::{Backed, Copies, Imported, Lack, Old, hash};
 use ahjo_desk_engine::{DraftAnswer, Store};
@@ -243,7 +244,9 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
 
 impl Area for Desk {
     fn routes(&self) -> Router {
-        media::routes(self.media.clone()).merge(browser::routes(self.settings.clone()))
+        media::routes(self.media.clone())
+            .merge(paintings::routes(self.settings.clone(), &self.media.small))
+            .merge(browser::routes(self.settings.clone()))
     }
 
     fn needs(&self) -> Vec<String> {
@@ -307,6 +310,17 @@ impl Area for Desk {
                     asks: asks.collect(),
                     change,
                     parked,
+                })
+            }),
+            self.command(Effect::Reads, |store, desk, asked: AskSync| {
+                let started = store.opened();
+                let is_known = asked.started.as_deref() == Some(started);
+                let after = asked.after.filter(|_| is_known).unwrap_or(0);
+                let (asks, change) = store.since(desk, after)?;
+                Ok(AsksSynced {
+                    asks,
+                    change,
+                    started: started.into(),
                 })
             }),
             self.command(Effect::Writes, |store, desk, asked: AskEnd| {
@@ -592,14 +606,18 @@ impl Desk {
             async move {
                 let desk = settings.meant(asked.desk.as_deref())?.to_owned();
                 let mut wait = Wait::new(&store, asked.seconds);
+                let started = store.opened().to_owned();
+                // A desk put back from a copy counts its changes anew.
+                let is_restarted = asked.started.is_some_and(|seen| seen != started);
                 loop {
                     let (store, desk) = (store.clone(), desk.clone());
                     let change = blocking(move || store.change(&desk)).await?;
-                    // After a desk was put back from a copy, its changes are
-                    // fewer than whoever asks has seen: that is a change too.
-                    if asked.after != Some(change) || wait.is_over {
-                        let page = browser::BUILD.clone();
-                        return Ok::<_, Error>(DeskChanged { change, page });
+                    if is_restarted || asked.after != Some(change) || wait.is_over {
+                        return Ok::<_, Error>(DeskChanged {
+                            change,
+                            started,
+                            page: browser::BUILD.clone(),
+                        });
                     }
                     wait.next().await;
                 }
@@ -730,6 +748,16 @@ impl Wait {
 }
 
 /// Runs what reads or writes the disk off the server's own threads.
+/// The file `name` in `folder`, open, and where it is: not what a link or
+/// `..` in its name leads to elsewhere.
+fn inside(folder: &Path, name: &Path) -> Option<(std::fs::File, PathBuf)> {
+    let folder = folder.canonicalize().ok()?;
+    let path = folder.join(name).canonicalize().ok()?;
+    let file = std::fs::File::open((path.starts_with(&folder)).then_some(&path)?).ok()?;
+    let is_file = file.metadata().is_ok_and(|about| about.is_file());
+    is_file.then_some((file, path))
+}
+
 async fn blocking<T: Send + 'static>(
     run: impl FnOnce() -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {

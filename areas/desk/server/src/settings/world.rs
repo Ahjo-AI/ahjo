@@ -38,6 +38,14 @@ pub(super) struct WorldSection {
 }
 
 impl WorldSection {
+    /// The file of its painting for `place`: the one made for that, else its
+    /// one for every place.
+    pub fn painting(&self, place: &str) -> Option<&Path> {
+        let made_for_it = self.paintings.get(place);
+        let any = self.painting.as_ref().filter(|_| PLACES.contains(&place));
+        made_for_it.or(any).map(PathBuf::as_path)
+    }
+
     /// The world, or what is wrong with it.
     pub fn world(&self) -> Result<World, String> {
         for (field, colour, may_be_left_out) in [
@@ -85,7 +93,6 @@ impl WorldSection {
         if !(self.painting.iter().chain(self.paintings.values())).all(|file| is_inside(file)) {
             return Err("a painting is a file in the desk's work folder".into());
         }
-        let has = |place: &str| self.painting.is_some() || self.paintings.contains_key(place);
         Ok(World {
             ground: self.ground.clone(),
             raised: self.raised.clone(),
@@ -105,7 +112,7 @@ impl WorldSection {
             name_track: self.name_track,
             name_upper: self.name_upper,
             air: self.air.clone(),
-            paintings: (PLACES.iter().filter(|place| has(place)))
+            paintings: (PLACES.iter().filter(|place| self.painting(place).is_some()))
                 .map(|place| (*place).to_owned())
                 .collect(),
         })

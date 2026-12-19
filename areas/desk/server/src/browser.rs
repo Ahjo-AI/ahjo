@@ -2,7 +2,6 @@
 //! is made of, and what a desk's theme changes of its looks. The page does
 //! everything with the same commands as the rest.
 
-use std::fs::File;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
@@ -149,13 +148,9 @@ async fn theme(
         let is_look = ["text/css", "font/", "image/"];
         let is_look = is_look.iter().any(|start| kind.starts_with(start));
         let open = || {
-            let folder = folder?.canonicalize().ok()?;
-            let file = folder.join(&name).canonicalize().ok()?;
-            // Not what a link or `..` in it names elsewhere.
-            let file = (is_look && file.starts_with(&folder)).then_some(file)?;
-            let file = File::open(file).ok()?;
-            let about = file.metadata().ok().filter(|about| about.is_file())?;
-            Some((file, about.len()))
+            let (file, _) = crate::inside(is_look.then_some(folder)??.as_path(), name.as_ref())?;
+            let length = file.metadata().ok()?.len();
+            Some((file, length))
         };
         Ok(open().map(|(file, length)| (file, length, kind)))
     });

@@ -1,6 +1,6 @@
-//! An ask as a desk's `/api/asks` returns it (the store's shape in
-//! `/srv/desk/store.py`), read leniently: a field the store adds later is
-//! ignored, a missing one is empty. Nothing here does I/O.
+//! An ask as the app has it, in the shape the desk program before Ahjo
+//! Desk's server sends it; `desk` puts the server's into it. Read
+//! leniently: a field added later is ignored, a missing one is empty. Nothing here does I/O.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -129,6 +129,8 @@ pub struct Attached {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Comment {
+    /// Known to be his own words, whoever `author` says.
+    pub is_user: bool,
     pub author: String,
     pub text: String,
     pub at: String,
@@ -264,6 +266,9 @@ pub struct Ask {
     pub asked_by: String,
     /// The tmux session the ask was posted from: told when he answers.
     pub session: String,
+    /// What finds that session after it is renamed, when the desk knows it.
+    #[serde(skip)]
+    pub tmux: Option<Tmux>,
     pub status: String,
     pub media: Vec<Media>,
     pub options: Vec<Choice>,
@@ -296,6 +301,13 @@ pub struct Ask {
     pub retro: String,
     /// The notice he closed before this one, when the work went on.
     pub follows: Option<String>,
+}
+
+/// A tmux session: no other has both its id and when it was made.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tmux {
+    pub id: String,
+    pub created: i64,
 }
 
 /// How the work a Completion notice tells of ended.

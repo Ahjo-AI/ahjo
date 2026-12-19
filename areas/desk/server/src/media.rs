@@ -137,6 +137,7 @@ pub(crate) fn routes(media: Arc<Media>) -> Router {
             get(one),
         )
         .route(ATTACHED_PATH, post(attach))
+        .route(&format!("{ATTACHED_PATH}/{{hash}}"), get(attachable))
         .route(
             &format!("{ATTACHED_PATH}/{{desk}}/{{ask}}/{{round}}/{{hash}}"),
             get(attached),
@@ -206,6 +207,27 @@ async fn attached(
         Ok((bytes::picture_type(&file.name), copies.find(&hash)?.1))
     };
     let (kind, copy) = blocking(find).await?;
+    to_whom_attached_it(kind, copy, &headers)
+}
+
+/// A file that was sent to go with an answer, by its hash alone: whoever
+/// attached it knows it.
+async fn attachable(
+    State(media): State<Arc<Media>>,
+    At(hash): At<String>,
+    Query(Named { name }): Query<Named>,
+    headers: HeaderMap,
+) -> Result<Response, Refused> {
+    let copies = media.copies.clone();
+    let (_, copy) = blocking(move || copies.find(&hash)).await?;
+    to_whom_attached_it(bytes::picture_type(&name), copy, &headers)
+}
+
+fn to_whom_attached_it(
+    kind: &'static str,
+    copy: File,
+    headers: &HeaderMap,
+) -> Result<Response, Refused> {
     let mut shown = shown(copy, kind, STILL, headers.get(RANGE))?;
     if kind == ANY {
         let saved = HeaderValue::from_static("attachment");

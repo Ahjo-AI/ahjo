@@ -368,6 +368,7 @@ async fn session_summary(
         .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
         .map(|since| since.as_secs());
     SessionSummary {
+        created: info.facts.as_ref().and_then(|facts| facts.created),
         id: info.id,
         name: info.name,
         user: info.user,

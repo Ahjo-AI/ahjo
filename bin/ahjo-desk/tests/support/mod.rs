@@ -344,6 +344,18 @@ fn open_with<'a>(
     asks: bool,
     cx: &'a mut TestAppContext,
 ) -> (Entity<DeskApp>, &'a mut VisualTestContext) {
+    let place = |(name, desk): &(&str, &FakeDesk)| Place::parse(&format!("{name}={}", desk.url));
+    open_at(desks.iter().map(place).collect(), node, dir, asks, cx)
+}
+
+/// The Desk on the desks at `places`, whichever server has them.
+pub fn open_at<'a>(
+    places: Vec<Place>,
+    node: Option<&FakeNode>,
+    dir: &std::path::Path,
+    asks: bool,
+    cx: &'a mut TestAppContext,
+) -> (Entity<DeskApp>, &'a mut VisualTestContext) {
     cx.executor().allow_parking();
     cx.update(|cx| {
         cx.set_global(ahjo_app_kit::theme::Theme::default());
@@ -360,10 +372,7 @@ fn open_with<'a>(
     }
     let loaded = Loaded {
         config,
-        places: desks
-            .iter()
-            .map(|(name, desk)| Place::parse(&format!("{name}={}", desk.url)))
-            .collect(),
+        places,
         notice: None,
     };
     let (app, cx) = cx.add_window_view(move |window, cx| DeskApp::new(loaded, None, window, cx));
@@ -532,7 +541,7 @@ fn node_call(params: &Value, state: &Mutex<NodeState>) -> Value {
             done(json!({"sent": true}))
         }
         "session_list" => done(
-            json!({"node": "test", "sessions": s.live.iter().map(|n| json!({"id": n, "name": n})).collect::<Vec<_>>()}),
+            json!({"node": "test", "sessions": s.live.iter().enumerate().map(|(i, n)| json!({"id": format!("${i}"), "name": n, "created": 7})).collect::<Vec<_>>()}),
         ),
         "project_list" => {
             let mut projects: Vec<Value> = (s.projects.iter())

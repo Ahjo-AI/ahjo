@@ -186,6 +186,9 @@ name = "ahjo-app-desk"
 version = "0.1.0"
 dependencies = [
  "ahjo-app-kit",
+ "ahjo-desk-contract",
+ "ahjo-desk-server",
+ "ahjo-node-kit",
  "ahjo-testkit",
  "async-channel",
  "cpal",

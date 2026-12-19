@@ -187,17 +187,12 @@ impl DeskApp {
     fn menu_button(&self, t: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let away: Vec<String> = self
             .on()
-            .map(|(_, d)| d)
-            .filter(|d| matches!(d.reach, Reach::Away(_)))
-            .map(|d| d.name())
+            .filter(|(_, d)| matches!(d.reach, Reach::Away(_)))
+            .map(|(_, d)| format!("{}: {}", d.name(), d.state()))
             .collect();
         let tip = match away.as_slice() {
             [] => "Desks, order and settings".to_string(),
-            [one] => format!("Desks, order and settings · {one} is not running"),
-            [rest @ .., last] => format!(
-                "Desks, order and settings · {} and {last} are not running",
-                rest.join(", ")
-            ),
+            away => format!("Desks, order and settings · {}", away.join(", ")),
         };
         let open = self.menu_open(cx);
         icon_button(t, "menu-open", Icon::Settings, open)
@@ -668,13 +663,21 @@ impl DeskApp {
                     })),
             );
         }
-        let failed: Vec<(String, String)> = self
-            .on()
-            .filter_map(|(_, d)| match &d.reach {
-                Reach::Failed(e) => Some((d.name(), e.message.clone())),
-                _ => None,
-            })
-            .collect();
+        // Desks of one home are away together: one line says it for them all.
+        let mut failed: Vec<(String, String)> = Vec::new();
+        for (_, d) in self.on() {
+            let why = match &d.reach {
+                Reach::Failed(e) => e.message.clone(),
+                Reach::Away(_) if !d.asks.is_empty() => {
+                    format!("{}: this is as last read", d.state())
+                }
+                _ => continue,
+            };
+            match failed.iter_mut().find(|(_, said)| *said == why) {
+                Some((names, _)) => *names = format!("{names}, {}", d.name()),
+                None => failed.push((d.name(), why)),
+            }
+        }
         div()
             .id("list-asks")
             .size_full()
@@ -736,10 +739,10 @@ impl DeskApp {
                     .children(failed.into_iter().enumerate().map(|(i, (name, e))| {
                         div()
                             .flex()
-                            .gap(px(GAP_SMALL))
-                            .child(div().flex_none().text_color(t.error).child(name))
+                            .flex_col()
+                            .child(div().text_color(t.error).child(name))
                             .child(
-                                div().min_w_0().truncate().text_color(t.text2).child(
+                                div().line_clamp(2).text_color(t.text2).child(
                                     ahjo_app_kit::widgets::select::label(("failed-why", i), e),
                                 ),
                             )
@@ -824,13 +827,7 @@ impl DeskApp {
                 },
                 None => inside().bg(t.raised).text_color(t.text2).child(initial),
             };
-            let state = match &desk.reach {
-                Reach::Ok if waiting == 0 => "nothing waiting".to_string(),
-                Reach::Ok => format!("{waiting} waiting"),
-                Reach::Loading => "reaching…".to_string(),
-                Reach::Away(_) => "not running".to_string(),
-                Reach::Failed(_) => "answers wrongly".to_string(),
-            };
+            let state = desk.state();
             let key = if n < 9 {
                 format!(" · Ctrl+{}", n + 1)
             } else {
@@ -1613,7 +1610,12 @@ impl DeskApp {
                 MouseButton::Right,
                 DeskApp::on_right(Target::Words(c.text.trim().to_string()), cx),
             )
-            .child(comment(&self.prose, t, c, self.config.is_his(&c.author)))
+            .child(comment(
+                &self.prose,
+                t,
+                c,
+                c.is_user || self.config.is_his(&c.author),
+            ))
             .into_any_element()
     }
 
@@ -1716,12 +1718,11 @@ impl DeskApp {
             .max_h(px(5. * tokens::SEND_H))
             .p(px(GAP_SMALL));
         for id in &draft.attachments {
-            let url = format!(
-                "{}{}",
-                self.desks.get(*at)?.place.url,
-                crate::desk::attachment_path(ask, id)
-            );
-            let name = draft.file_names.get(id).unwrap_or(id).clone();
+            let url = crate::desk::attachment_url(&self.desks.get(*at)?.place.url, ask, id);
+            let given = draft.file_names.get(id).cloned();
+            let name = given
+                .or_else(|| crate::desk::attached_name(id))
+                .unwrap_or_else(|| id.clone());
             let remove = id.clone();
             let selector = format!("open-{id}");
             list = list.child(
@@ -1776,11 +1777,7 @@ impl DeskApp {
         let mut strip = div().flex().flex_wrap().gap(px(GAP_SMALL));
         for file in files {
             let id = &file.id;
-            let url = format!(
-                "{}{}",
-                self.desks[desk].place.url,
-                crate::desk::attachment_path(&round.id, id)
-            );
+            let url = crate::desk::attachment_url(&self.desks[desk].place.url, &round.id, id);
             strip = strip.child(
                 div()
                     .id(SharedString::from(format!("sent-{}-{id}", round.id)))

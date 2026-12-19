@@ -1,0 +1,395 @@
+//! The Desk on Ahjo Desk's own server: the desks of a home found from its
+//! address, an answer with a file and marks, and a home that is away.
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use ahjo_app_desk::answer::Verdict;
+use ahjo_app_desk::app::{DeskApp, Pic, Reach};
+use ahjo_app_desk::desk::{self, Place, Unread};
+use ahjo_app_desk::model::{Mark, Stamp};
+use ahjo_app_kit::Error;
+use ahjo_app_kit::link::http;
+use ahjo_desk_contract::{
+    AskCreate, AskShow, Copied, Draft, DraftChoice, DraftDoc, DraftMedia, DraftQuestion,
+    MEDIA_PATH, Status, Tmux, TypedCommand,
+};
+use ahjo_node_kit::product::{DESK, Instance};
+use gpui::{Entity, VisualTestContext};
+use serde_json::json;
+use support::*;
+
+const DESKS: &str = "[desk]\nuser = \"Robin\"\n\
+    [desk.desks.lamps]\nname = \"Lamps\"\nprefix = \"L\"\n\
+    [desk.desks.boats]\nname = \"Boats\"\nprefix = \"B\"\n\
+    [desk.desks.boats.world]\nground = \"#0e1712\"\nraised = \"#15211a\"\n\
+    line = \"#25362a\"\nink = \"#ede6d4\"\ndim = \"#9eaa92\"\n";
+
+/// A desk server on a thread of its own, stopped when dropped.
+struct Server {
+    url: String,
+    stop: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        std::thread::JoinHandle<()>,
+    )>,
+}
+
+impl Server {
+    /// One whose file and data are in `dir`, at the address it had before.
+    fn start(dir: &Path, desks: &str) -> Server {
+        let at = std::fs::read_to_string(dir.join("at")).unwrap_or("127.0.0.1:0".into());
+        let file = dir.join("home.toml");
+        let text = format!("[server]\ndata = \"data\"\nlisten = \"{at}\"\n{desks}");
+        std::fs::write(&file, text).unwrap();
+        let instance = Instance::load(DESK, &file).unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let (says, said) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async {
+                let areas = [ahjo_desk_server::LISTING];
+                let server = ahjo_node_kit::product::serve(&instance, &areas);
+                let server = server.await.unwrap();
+                says.send(server.address).unwrap();
+                let _ = stopped.await;
+                server.stop().await.unwrap();
+            });
+        });
+        let at = said.recv().unwrap().to_string();
+        std::fs::write(dir.join("at"), &at).unwrap();
+        Server {
+            url: format!("http://{at}"),
+            stop: Some((stop, thread)),
+        }
+    }
+
+    fn send(&self, method: &str, path: &str, kind: &str, body: &[u8]) -> Result<Vec<u8>, Error> {
+        let within = Duration::from_secs(30);
+        let asked = http::send(&self.url, method, path, &[], Some((kind, body)), within);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (status, answer) = runtime.block_on(asked).unwrap();
+        match status {
+            200..300 => Ok(answer),
+            _ => Err(Error::new("refused", String::from_utf8_lossy(&answer))),
+        }
+    }
+
+    fn call<C: TypedCommand>(&self, request: &C) -> C::Output {
+        let path = format!("/api/call/{}", C::NAME);
+        let body = serde_json::to_vec(request).unwrap();
+        let answer = self.send("POST", &path, "application/json", &body);
+        serde_json::from_slice(&answer.unwrap()).unwrap()
+    }
+
+    fn post(&self, desk: &str, round_of: Option<&str>, ask: Draft) -> String {
+        let bead = Some("lamps-1".into());
+        let created = self.call(&AskCreate {
+            desk: Some(desk.into()),
+            round_of: round_of.map(str::to_owned),
+            ask: Draft { bead, ..ask },
+        });
+        created.ask.id
+    }
+
+    /// A picture the desk has.
+    fn picture(&self, name: &str) -> DraftMedia {
+        let slate = include_bytes!("fixtures/slate.png");
+        let hash = ahjo_desk_server::hash(&mut &slate[..], &mut std::io::sink()).unwrap();
+        let path = format!("{MEDIA_PATH}/{hash}");
+        self.send("PUT", &path, "application/octet-stream", slate)
+            .unwrap();
+        DraftMedia {
+            path: Some(format!("/work/{name}")),
+            files: vec![Copied {
+                name: name.into(),
+                hash,
+                size: slate.len() as u64,
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn ask(&self, desk: &str, id: &str) -> ahjo_desk_contract::Ask {
+        let (desk, id) = (Some(desk.into()), id.into());
+        self.call(&AskShow { desk, id })
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let (stop, thread) = self.stop.take().unwrap();
+        let _ = stop.send(());
+        thread.join().unwrap();
+    }
+}
+
+fn titled(title: &str) -> Draft {
+    Draft {
+        title: Some(title.into()),
+        ..Default::default()
+    }
+}
+
+fn open<'a>(
+    server: &Server,
+    node: Option<&FakeNode>,
+    dir: &Path,
+    cx: &'a mut gpui::TestAppContext,
+) -> (Entity<DeskApp>, &'a mut VisualTestContext) {
+    open_at(vec![Place::parse(&server.url)], node, dir, true, cx)
+}
+
+/// Opens the ask `id`, wherever it is.
+fn show(app: &Entity<DeskApp>, cx: &mut VisualTestContext, id: &str) {
+    app.update(cx, |a, cx| {
+        let key = a.queue().into_iter().find(|key| key.1 == id);
+        a.open(Some(key.unwrap_or_else(|| panic!("{id} waits"))), cx);
+    });
+    cx.run_until_parked();
+}
+
+fn after_undo(cx: &mut VisualTestContext) {
+    let undo = Duration::from_millis(ahjo_app_desk::tokens::UNDO_MS);
+    cx.executor().advance_clock(undo);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_homes_desks_are_found_and_answered_from_its_address(cx: &mut gpui::TestAppContext) {
+    let dir = scratch("server");
+    let server = Server::start(&dir, DESKS);
+    let shown = Draft {
+        media: vec![server.picture("oak.png")],
+        options: (["Oak", "Ash"].into_iter())
+            .map(|name| DraftChoice {
+                name: Some(name.into()),
+                ..Default::default()
+            })
+            .collect(),
+        session: Some("lamp-maker".into()),
+        // Renamed since it asked.
+        tmux: Some(Tmux {
+            socket: "/tmp/tmux".into(),
+            id: "$0".into(),
+            created: 7,
+            pane: "%1".into(),
+        }),
+        ..titled("Which wood?")
+    };
+    assert_eq!(server.post("lamps", None, shown), "L1");
+    let grill = Draft {
+        questions: vec![DraftQuestion {
+            title: Some("How many?".into()),
+            ..Default::default()
+        }],
+        ..titled("Three lamps")
+    };
+    server.post("lamps", None, grill);
+    let doc = Draft {
+        doc: Some(DraftDoc {
+            name: Some("keel.md".into()),
+            text: Some("The keel is oak.".into()),
+            ..Default::default()
+        }),
+        ..titled("The keel")
+    };
+    server.post("boats", None, doc);
+
+    let node = FakeNode::start(&["lamp-lead"], &[]);
+    let (app, cx) = open(&server, Some(&node), &dir, cx);
+    until(cx, "both desks", |cx| {
+        app.read_with(cx, |a, _| {
+            let names: Vec<String> = a.on().map(|(_, d)| d.name()).collect();
+            a.queue().len() == 3 && names.len() == 2
+        })
+    });
+    let boats = app.read_with(cx, |a, _| {
+        a.desks.iter().position(|d| d.name() == "Boats").unwrap()
+    });
+    until(cx, "the boats' world", |cx| {
+        app.read_with(cx, |a, _| a.desks[boats].world.is_some())
+    });
+
+    // Marked, with a file, and answered by a pick.
+    show(&app, cx, "L1");
+    let file = dir.join("grain & knots.txt");
+    std::fs::write(&file, b"close grain").unwrap();
+    let stage = centre(cx, "stage");
+    let paths = gpui::ExternalPaths(std::iter::once(file).collect());
+    cx.simulate_event(gpui::FileDropEvent::Entered {
+        position: stage,
+        paths,
+    });
+    cx.simulate_event(gpui::FileDropEvent::Submit { position: stage });
+    until(cx, "the file", |cx| {
+        app.read_with(cx, |a, _| !a.draft().attachments.is_empty())
+    });
+    let url = app.read_with(cx, |a, _| {
+        let (draft, at) = (a.draft(), a.current.clone().unwrap());
+        desk::attachment_url(&a.desks[at.0].place.url, &at.1, &draft.attachments[0])
+    });
+    let sent = desk::runtime().block_on(desk::media(url)).unwrap();
+    assert_eq!(sent, b"close grain");
+    app.update(cx, |a, cx| {
+        let draft = a.draft_mut().unwrap();
+        draft.pick = Some(1);
+        draft.words = "As pale as it comes".into();
+        draft.marks = Some(vec![Mark {
+            id: "k1".into(),
+            kind: "stamp".into(),
+            media: Some("m1".into()),
+            points: vec![[0.5, 0.25]],
+            stamp: Some(Stamp::Keep),
+            ..Default::default()
+        }]);
+        a.send(Verdict::Send, cx);
+    });
+    after_undo(cx);
+    until(cx, "the session told", |_| !node.sent().is_empty());
+    let told = node.sent();
+    assert_eq!(told[0].0, "lamp-lead", "by the name it has now");
+    let ask = server.ask("lamps", "L1");
+    let said = ask.now.answer.as_ref().unwrap();
+    assert_eq!(
+        (&*said.options, &*said.comment),
+        (&["Ash".to_owned()][..], "As pale as it comes")
+    );
+    assert_eq!(said.attachments[0].name, "grain & knots.txt");
+    assert_eq!(ask.now.marks[0].id, "k1");
+
+    // A new round shows on its own, its earlier round beside it.
+    server.post("lamps", Some("L1"), titled("Ash, then?"));
+    until(cx, "the new round", |cx| {
+        app.read_with(cx, |a, _| {
+            let ask = a.desks.iter().flat_map(|d| &d.asks).find(|a| a.id == "L1");
+            ask.is_some_and(|a| a.round() == 2 && a.history.len() == 1 && a.is_open())
+        })
+    });
+
+    // Dropped as a third round is posted: that one was never seen, and stays.
+    show(&app, cx, "L1");
+    app.update(cx, |a, cx| a.drop_ask(cx));
+    server.post("lamps", Some("L1"), titled("Or elm?"));
+    after_undo(cx);
+    until(cx, "the drop refused", |cx| {
+        app.read_with(cx, |a, _| !a.sending)
+    });
+    let ask = server.ask("lamps", "L1");
+    assert_eq!((ask.now.round, ask.now.status), (3, Status::Open));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_home_that_is_away_shows_what_was_last_read_and_keeps_the_answer(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = scratch("server-away");
+    let server = Server::start(&dir, DESKS);
+    let shown = Draft {
+        media: vec![server.picture("oak.png")],
+        ..titled("Which wood?")
+    };
+    server.post("lamps", None, shown);
+    server.post("boats", None, titled("Which keel?"));
+    let kept = dir.join("desk-read");
+    {
+        let (_app, cx) = open(&server, None, &dir, cx);
+        until(cx, "both desks kept", |cx| {
+            cx.executor().advance_clock(Duration::from_secs(5));
+            let files = std::fs::read_dir(&kept).into_iter().flatten().flatten();
+            let is_whole = |path: &Path| path.extension().is_some_and(|end| end == "json");
+            files.filter(|file| is_whole(&file.path())).count() == 2
+        });
+    }
+    drop(server);
+
+    let url = std::fs::read_to_string(dir.join("at")).unwrap();
+    let places = vec![Place::parse(&format!("http://{url}"))];
+    let (app, cx) = open_at(places, None, &dir, true, cx);
+    until(cx, "that it is away", |cx| {
+        app.read_with(cx, |a, _| {
+            (a.on()).all(|(_, d)| matches!(&d.reach, Reach::Away(e) if e.code == "no_answer"))
+        })
+    });
+    app.read_with(cx, |a, _| {
+        assert_eq!(a.queue().len(), 2, "as last read");
+        assert!(a.desks.iter().all(|d| d.state() == "cannot be reached"));
+    });
+    show(&app, cx, "L1");
+    let picture = |cx: &mut VisualTestContext, is: fn(&Pic) -> bool| {
+        app.read_with(cx, |a, _| a.pictures.values().any(is))
+    };
+    until(cx, "that the picture did not come", |cx| {
+        picture(cx, |pic| matches!(pic, Pic::Failed(_)))
+    });
+    let send = |cx: &mut VisualTestContext| {
+        app.update(cx, |a, cx| a.send(Verdict::Send, cx));
+        after_undo(cx);
+        until(cx, "it went or not", |cx| {
+            app.read_with(cx, |a, _| !a.sending)
+        });
+    };
+    app.update(cx, |a, _| a.draft_mut().unwrap().words = "Ash".into());
+    send(cx);
+    let words = |cx: &mut VisualTestContext| {
+        app.read_with(cx, |a, _| -> BTreeMap<String, String> {
+            let of =
+                |((_, id, _), draft): (&(String, String, u32), &ahjo_app_desk::answer::Draft)| {
+                    (id.clone(), draft.words.clone())
+                };
+            a.drafts.iter().map(of).collect()
+        })
+    };
+    assert_eq!(words(cx)["L1"], "Ash");
+
+    // Home again: nothing goes by itself, and all of it when he sends.
+    let server = Server::start(&dir, DESKS);
+    app.update(cx, |a, cx| a.refresh_all(cx));
+    until(cx, "its desks", |cx| {
+        app.read_with(cx, |a, _| a.on().all(|(_, d)| matches!(d.reach, Reach::Ok)))
+    });
+    assert!(server.ask("lamps", "L1").now.answer.is_none());
+    show(&app, cx, "L1");
+    until(cx, "the picture", |cx| {
+        picture(cx, |pic| matches!(pic, Pic::Ready { full: true, .. }))
+    });
+    send(cx);
+    let ask = server.ask("lamps", "L1");
+    assert_eq!(ask.now.answer.unwrap().comment, "Ash");
+    assert!(words(cx).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_server_two_releases_apart_is_refused_with_what_to_upgrade() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/lamps", listener.local_addr().unwrap());
+    let greets =
+        json!({"product": "desk", "instance": "main", "version": "9.2.0", "serves": "9.1.0"});
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let body = greets.to_string();
+            let length = body.len();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-length: {length}\r\n\r\n{body}"
+            );
+        }
+    });
+    let read = desk::runtime().block_on(desk::asks(url));
+    let Err(Unread::Wrong(error)) = read else {
+        panic!("{read:?}");
+    };
+    assert_eq!(error.code, "too_far_apart");
+    assert!(
+        error.message.ends_with("run ahjo upgrade on this machine"),
+        "{error}"
+    );
+}

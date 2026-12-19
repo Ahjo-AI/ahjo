@@ -17,12 +17,12 @@
 use std::cmp::Ordering;
 use std::time::{Duration, Instant};
 
+use ahjo_core::release::{Greeting, TooOld};
 use ahjo_core::versions::compare;
 use ahjo_core::{Error, TypedCommand};
 use axum::body::Body;
 use axum::http::Method;
 use futures_util::StreamExt;
-use serde::Deserialize;
 
 use super::{Instance, Place};
 use crate::bytes;
@@ -47,13 +47,6 @@ const TOOL: Duration = Duration::from_secs(300);
 /// The refusal of a command, or a field of one, that the server's release
 /// does not have yet. Nothing was done.
 pub const OLDER_SERVER: &str = "older_server";
-
-/// What a server says of itself at `/api/health`.
-#[derive(Deserialize)]
-struct Greeting {
-    version: String,
-    serves: String,
-}
 
 impl Instance {
     /// Runs the command `C` names on this instance's server. A refusal keeps
@@ -201,19 +194,10 @@ impl Instance {
     /// old for.
     fn is_near(&self, server: &Greeting) -> Result<(), Error> {
         let ours = self.product.release;
-        if server.version == ours.version {
-            return Ok(());
-        }
-        // Another version that is no number is not known to be near.
-        let is_older = |version: &str, oldest: &str| {
-            compare(version, oldest).is_none_or(|order| order == Ordering::Less)
-        };
-        let upgrade = if is_older(&server.version, ours.serves) {
-            self.upgrade()
-        } else if is_older(ours.version, &server.serves) {
-            "ahjo upgrade on this machine".to_owned()
-        } else {
-            return Ok(());
+        let upgrade = match server.too_old(ours.version, ours.serves) {
+            None => return Ok(()),
+            Some(TooOld::Server) => self.upgrade(),
+            Some(TooOld::This) => "ahjo upgrade on this machine".to_owned(),
         };
         Err(Error::new(
             "too_far_apart",

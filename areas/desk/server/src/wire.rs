@@ -29,6 +29,7 @@ on_desk!(
     AskShow,
     AskRead,
     AskList,
+    AskSync,
     AskEnd,
     AskComment,
     AskTake,

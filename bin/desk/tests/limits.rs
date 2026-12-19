@@ -325,6 +325,7 @@ fn what_was_acknowledged_outlives_every_kill_under_mixed_use() {
                 let wait = DeskWait {
                     desk: Some(key(0)),
                     after,
+                    started: None,
                     seconds: Some(0.2),
                 };
                 let list = AskList {

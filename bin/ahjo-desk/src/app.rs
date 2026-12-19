@@ -38,8 +38,9 @@ use std::time::{Duration, SystemTime};
 pub enum Reach {
     Loading,
     Ok,
-    /// Nothing answered: the desk is not running. Not an error while
-    /// another desk answers; the settings button says it quietly.
+    /// Nothing answered: its server is not running, or its home is away.
+    /// Not an error while another desk answers; the settings button says it
+    /// quietly, and the list when it shows asks as last read.
     Away(Error),
     /// The desk answered wrongly: an error he sees.
     Failed(Error),
@@ -80,6 +81,10 @@ pub struct DeskState {
     pub world: Option<World>,
     /// Its world has been asked for: once, when the desk first answers.
     world_asked: bool,
+    /// How many times its asks were asked for: only the last read counts.
+    reads: u64,
+    /// What was read of it is about to be kept on disk.
+    keeping: bool,
     /// Its project's status in the register (`paused`, `retired`); none
     /// for an active one, or one whose status is not known.
     pub status: Option<String>,
@@ -95,10 +100,25 @@ impl DeskState {
             reach: Reach::Loading,
             world: None,
             world_asked: false,
+            reads: 0,
+            keeping: false,
             status: None,
             // One named by its repository waits for its status first.
             shown: place.repo.is_empty(),
             place,
+        }
+    }
+
+    /// How it stands, in a few words.
+    pub fn state(&self) -> String {
+        let waiting = self.asks.iter().filter(|ask| ask.is_open()).count();
+        match &self.reach {
+            Reach::Ok if waiting == 0 => "nothing waiting".into(),
+            Reach::Ok => format!("{waiting} waiting"),
+            Reach::Loading => "reaching…".into(),
+            Reach::Away(e) if e.code == "not_running" => "not running".into(),
+            Reach::Away(_) => "cannot be reached".into(),
+            Reach::Failed(_) => "answers wrongly".into(),
         }
     }
 
@@ -135,6 +155,7 @@ pub enum Handing {
 pub struct PendingAnswer {
     pub key: Key,
     pub title: String,
+    round: u32,
     revision: u64,
     marks: Vec<model::Mark>,
     /// His marks differ from the desk's, so they go first.
@@ -308,6 +329,8 @@ pub struct DeskApp {
     /// there did not read: it is left as it is), whether they changed
     /// since, and whether a write is on its way.
     drafts_at: Option<std::path::PathBuf>,
+    /// The folder of the desks as last read; none when nothing is kept.
+    read_at: Option<std::path::PathBuf>,
     drafts_changed: bool,
     drafts_keeping: bool,
     pub view: View,
@@ -565,6 +588,21 @@ impl DeskApp {
         })
         .detach();
         // What he had written and marked when the window last closed.
+        let read_at = config.path().map(desk::read_path);
+        let mut desks = Vec::new();
+        for place in places {
+            let folder = read_at.as_deref();
+            let kept = folder.map_or_else(Vec::new, |folder| desk::kept(folder, &place));
+            if kept.is_empty() {
+                desks.push(DeskState::new(place));
+            }
+            for (place, asks) in kept {
+                desks.push(DeskState {
+                    asks,
+                    ..DeskState::new(place)
+                });
+            }
+        }
         let (drafts, drafts_at, notice) = match config.path().map(desk::drafts_path) {
             Some(path) => match desk::read_drafts(&path) {
                 Ok(drafts) => (drafts, Some(path), notice),
@@ -595,7 +633,8 @@ impl DeskApp {
             frame,
             updates,
             versions,
-            desks: places.into_iter().map(DeskState::new).collect(),
+            desks,
+            read_at,
             current: None,
             turns: gpui::ScrollHandle::new(),
             landed: None,
@@ -676,6 +715,10 @@ impl DeskApp {
             page_said,
             page_files,
         };
+        // As last read, at once: whether its home is there shows in a moment.
+        if let Some(first) = app.listed().first().cloned() {
+            app.show(Some(first), cx);
+        }
         app.read_statuses(cx);
         app.discover(cx);
         app.refresh_all(cx);
@@ -1335,11 +1378,8 @@ impl DeskApp {
     }
 
     pub fn media_url(&self, desk: usize, ask: &Ask, m: &Media) -> String {
-        format!(
-            "{}{}",
-            self.desks[desk].place.url,
-            desk::media_path(&ask.id, ask.round(), &m.id, false)
-        )
+        let base = &self.desks[desk].place.url;
+        desk::media_url(base, &ask.id, ask.round(), &m.id, false)
     }
 
     /// A picture as it stands, fetched (the desk's preview first, then the
@@ -1356,13 +1396,13 @@ impl DeskApp {
             self.pictures.insert(key.clone(), Pic::Loading);
             self.picture_order.push_back(key.clone());
             let slot = key.clone();
-            let base = self.desks[desk].place.url.clone();
-            let thumb = desk::media_path(&ask.id, ask.round(), &m.id, true);
-            let full = desk::media_path(&ask.id, ask.round(), &m.id, false);
+            let base = &self.desks[desk].place.url;
+            let thumb = desk::media_url(base, &ask.id, ask.round(), &m.id, true);
+            let full = desk::media_url(base, &ask.id, ask.round(), &m.id, false);
             let format = image_format(&m.path);
             cx.spawn(async move |this, cx| {
                 let svg = cx.update(|cx| cx.svg_renderer());
-                if let Ok(bytes) = desk::off(desk::media(base.clone(), thumb)).await
+                if let Ok(bytes) = desk::off(desk::media(thumb)).await
                     && let Some((image, w, h)) =
                         decode(cx, ImageFormat::Jpeg, bytes, svg.clone()).await
                 {
@@ -1378,7 +1418,7 @@ impl DeskApp {
                         },
                     );
                 }
-                let got = match desk::off(desk::media(base, full)).await {
+                let got = match desk::off(desk::media(full)).await {
                     Ok(bytes) => match decode(cx, format, bytes, svg).await {
                         Some((image, w, h)) => Pic::Ready {
                             image,
@@ -1412,6 +1452,16 @@ impl DeskApp {
             app.trim_pictures(cx);
             cx.notify();
         });
+    }
+
+    /// Pictures and clips that did not come are asked for again when next
+    /// shown: a desk that was away answers.
+    fn ask_media_again(&mut self) {
+        self.clip_failed.clear();
+        self.pictures
+            .retain(|_, pic| !matches!(pic, Pic::Failed(_)));
+        let pictures = &self.pictures;
+        self.picture_order.retain(|key| pictures.contains_key(key));
     }
 
     /// Lets the oldest pictures go once they pass the budget.
@@ -1463,10 +1513,9 @@ impl DeskApp {
         }
         self.stop_player(cx);
         self.clip_loading = Some(mkey.clone());
-        let base = self.desks[key.0].place.url.clone();
-        let path = desk::media_path(&ask.id, ask.round(), &item.media.id, false);
+        let url = self.media_url(key.0, &ask, &item.media);
         cx.spawn(async move |this, cx| {
-            let bytes = match desk::off(desk::media(base, path)).await {
+            let bytes = match desk::off(desk::media(url)).await {
                 Ok(b) => b,
                 Err(e) => return Self::clip_failed(&this, cx, &mkey, e),
             };
@@ -2090,6 +2139,7 @@ impl DeskApp {
             changed: draft.marks.as_ref().is_some_and(|m| *m != ask.marks),
             key,
             title: ask.title.clone(),
+            round: ask.round(),
             revision: ask.revision,
             marks,
             payload,
@@ -2138,6 +2188,7 @@ impl DeskApp {
             changed: false,
             key,
             title: ask.title.clone(),
+            round: ask.round(),
             revision: ask.revision,
             marks: vec![],
             payload: serde_json::Value::String(self.draft().words.trim().to_string()),
@@ -2201,6 +2252,7 @@ impl DeskApp {
         let PendingAnswer {
             key,
             title,
+            round,
             revision,
             marks,
             changed,
@@ -2217,10 +2269,11 @@ impl DeskApp {
             let sent = desk::off(async move {
                 if dropping {
                     let words = payload.as_str().unwrap_or_default().to_string();
-                    return desk::drop_ask(base, id, words).await;
+                    return desk::drop_ask(base, id, round, words).await;
                 }
                 if changed {
-                    desk::save_marks(base.clone(), id.clone(), &marks, revision).await?;
+                    let (base, id) = (base.clone(), id.clone());
+                    desk::save_marks(base, id, round, &marks, revision).await?;
                 }
                 desk::answer(base, id, payload).await
             })
@@ -2230,11 +2283,15 @@ impl DeskApp {
                 app.sending = app.posting > 0;
                 match sent {
                     Ok(now) => {
-                        if let Some(a) = app.desks[key.0].asks.iter_mut().find(|a| a.id == now.id) {
+                        // A later read may already show the next round.
+                        let asks = &mut app.desks[key.0].asks;
+                        if let Some(a) = asks.iter_mut().find(|a| a.id == now.id)
+                            && a.revision <= now.revision
+                        {
                             *a = now;
                         }
-                        let url = &app.desks[key.0].place.url;
-                        app.drafts.retain(|k, _| !(&k.0 == url && k.1 == key.1));
+                        let url = app.desks[key.0].place.url.clone();
+                        app.drafts.remove(&(url, key.1.clone(), round));
                         app.drafts_changed = true;
                         // A dropped ask wakes nobody: no note to its session.
                         if dropping {
@@ -2320,6 +2377,8 @@ impl DeskApp {
             return;
         }
         let base = self.desks[d].place.url.clone();
+        self.desks[d].reads += 1;
+        let asked = (base.clone(), self.desks[d].reads);
         // A desk that did not answer is being asked again: say so, or
         // trying again looks like nothing happened until it times out. A
         // desk away while others answer stays quiet.
@@ -2339,10 +2398,17 @@ impl DeskApp {
                     Err(desk::Unread::Wrong(failed))
                 });
             let _ = this.update(cx, |app, cx| {
+                if (&app.desks[d].place.url, app.desks[d].reads) != (&asked.0, asked.1) {
+                    return;
+                }
                 match got {
                     Ok(asks) => {
                         app.desks[d].asks = asks;
+                        if !matches!(app.desks[d].reach, Reach::Ok) {
+                            app.ask_media_again();
+                        }
                         app.desks[d].reach = Reach::Ok;
+                        app.keep_read(d, cx);
                         if !std::mem::replace(&mut app.desks[d].world_asked, true) {
                             app.read_world(d, cx);
                         }
@@ -2360,7 +2426,16 @@ impl DeskApp {
                         app.checked(d, cx);
                     }
                     Err(desk::Unread::Away(e)) => app.desks[d].reach = Reach::Away(e),
-                    Err(desk::Unread::Wrong(e)) => app.desks[d].reach = Reach::Failed(e),
+                    Err(desk::Unread::Wrong(e)) => {
+                        if e.code == "unknown_desk" {
+                            app.desks[d].asks.clear();
+                            if let Some(folder) = &app.read_at {
+                                desk::forget(folder, &app.desks[d].place);
+                            }
+                        }
+                        app.desks[d].reach = Reach::Failed(e);
+                    }
+                    Err(desk::Unread::Many(listed)) => app.spread(d, &listed, cx),
                 }
                 // The first answerable ask opens by itself; an ask answered
                 // elsewhere (the phone) lets the next one in.
@@ -2378,6 +2453,54 @@ impl DeskApp {
             });
         })
         .detach();
+    }
+
+    /// Keeps what was last read of desk `d` on disk, a moment later: one
+    /// write for changes that come together.
+    fn keep_read(&mut self, d: usize, cx: &mut Context<Self>) {
+        let Some(folder) = self.read_at.clone() else {
+            return;
+        };
+        if std::mem::replace(&mut self.desks[d].keeping, true) {
+            return;
+        }
+        let place = self.desks[d].place.clone();
+        cx.spawn(async move |this, cx| {
+            let moment = Duration::from_millis(tokens::KEEP_DRAFTS_MS);
+            cx.background_executor().timer(moment).await;
+            let _ = this.update(cx, |app, _| app.desks[d].keeping = false);
+            let keeps = cx.background_executor();
+            let kept = keeps.spawn(async move { desk::keep(&folder, &place) });
+            if let Err(e) = kept.await {
+                let why = format!("What was read could not be kept: {}", e.message);
+                let _ = this.update(cx, |app, cx| app.fail(why, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// What was desk `d` is a server of many: its desks stand in its place.
+    fn spread(&mut self, d: usize, listed: &[desk::Listed], cx: &mut Context<Self>) {
+        let base = self.desks[d].place.url.clone();
+        let known: Vec<String> = (self.desks.iter().map(|d| d.place.url.clone())).collect();
+        let known: Vec<&str> = known.iter().map(String::as_str).collect();
+        let mut found = desk::siblings(&base, listed, &known).into_iter();
+        let Some(first) = found.next() else {
+            if listed.is_empty() {
+                let none = Error::new("no_desks", format!("the server at {base} has no desk yet"));
+                self.desks[d].reach = Reach::Failed(none);
+            } else {
+                self.desks[d].shown = false;
+            }
+            return;
+        };
+        self.desks[d] = DeskState::new(first);
+        self.settle(d, cx);
+        for place in found {
+            self.desks.push(DeskState::new(place));
+            self.settle(self.desks.len() - 1, cx);
+        }
+        self.follow(true, cx);
     }
 
     /// Desk `d`'s world, worn at once, then each of its paintings as it
@@ -2409,14 +2532,13 @@ impl DeskApp {
                 .unwrap_or_default();
             for place in places {
                 let svg = cx.update(|cx| cx.svg_renderer());
-                let got =
-                    match desk::off(desk::media(base.clone(), desk::painting_path(place))).await {
-                        Ok(bytes) => decode(cx, ImageFormat::Jpeg, bytes, svg)
-                            .await
-                            .map(|(image, ..)| image)
-                            .ok_or_else(|| format!("its {} painting does not decode", place.key())),
-                        Err(e) => Err(e.message),
-                    };
+                let got = match desk::off(desk::media(desk::painting_url(&base, place))).await {
+                    Ok(bytes) => decode(cx, ImageFormat::Jpeg, bytes, svg)
+                        .await
+                        .map(|(image, ..)| image)
+                        .ok_or_else(|| format!("its {} painting does not decode", place.key())),
+                    Err(e) => Err(e.message),
+                };
                 let _ = this.update(cx, |app, cx| match got {
                     Ok(p) => {
                         if let Some(w) = app.desks[d].world.as_mut() {
@@ -2565,19 +2687,14 @@ impl DeskApp {
         id: &str,
         cx: &mut Context<Self>,
     ) -> Option<&Pic> {
-        let base = self.desks.get(desk)?.place.url.clone();
-        let key = format!("{base}{}", desk::attachment_path(ask, id));
+        let key = desk::attachment_url(&self.desks.get(desk)?.place.url, ask, id);
         if !self.pictures.contains_key(&key) {
             self.pictures.insert(key.clone(), Pic::Loading);
             self.picture_order.push_back(key.clone());
-            let (slot, path, format) = (
-                key.clone(),
-                desk::attachment_path(ask, id),
-                image_format(id),
-            );
+            let (slot, format) = (key.clone(), image_format(id));
             cx.spawn(async move |this, cx| {
                 let svg = cx.update(|cx| cx.svg_renderer());
-                let got = match desk::off(desk::media(base, path)).await {
+                let got = match desk::off(desk::media(slot.clone())).await {
                     Ok(bytes) => match decode(cx, format, bytes, svg).await {
                         Some((image, w, h)) => Pic::Ready {
                             image,
@@ -2662,13 +2779,15 @@ impl DeskApp {
         if !self.config.tell_session || ask.session.trim().is_empty() {
             return;
         }
-        let (node, session, note) = (
-            self.config.node(),
-            ask.session.clone(),
-            desk::note(&self.config, ask),
-        );
-        let ask = ask.clone();
+        let (node, note) = (self.config.node(), desk::note(&self.config, ask));
+        let mut ask = ask.clone();
         cx.spawn(async move |this, cx| {
+            // A node that does not say is told by the name there is, and
+            // why it did not work said below.
+            if let Ok(now) = desk::off(desk::session_now(node.clone(), ask.clone())).await {
+                ask.session = now;
+            }
+            let session = ask.session.clone();
             let got = desk::off(desk::tell(node.clone(), session.clone(), note)).await;
             let error = match got {
                 Ok(()) => {
@@ -3092,15 +3211,7 @@ impl DeskApp {
         };
         let mut rows = vec![MenuRow::note("Desks")];
         for (_, d) in self.on() {
-            let n = d.asks.iter().filter(|a| a.is_open()).count();
-            let state = match &d.reach {
-                Reach::Ok if n == 0 => "nothing waiting".to_string(),
-                Reach::Ok => format!("{n} waiting"),
-                Reach::Loading => "reaching…".to_string(),
-                Reach::Away(_) => "not running".to_string(),
-                Reach::Failed(_) => "answers wrongly".to_string(),
-            };
-            let row = MenuRow::note(d.name()).chord(&state);
+            let row = MenuRow::note(d.name()).chord(&d.state());
             rows.push(match &d.reach {
                 Reach::Failed(e) => row.hint(e.message.clone()),
                 _ => row.hint(d.place.url.clone()),
@@ -3246,6 +3357,10 @@ impl DeskApp {
                     return;
                 };
                 let _ = this.update(cx, |app, cx| {
+                    // One it was read from is a server, and spread by now.
+                    if !app.desks.iter().any(|d| d.place.url == base) {
+                        return;
+                    }
                     let known: Vec<String> =
                         app.desks.iter().map(|d| d.place.url.clone()).collect();
                     let known: Vec<&str> = known.iter().map(String::as_str).collect();

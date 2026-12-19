@@ -23,10 +23,7 @@ pub use instance::{Here, Instance, Place, SECTION};
 pub(crate) use server::meant;
 pub use server::{Held, Server, serve};
 
-/// The header naming the server a request is for, `<product>/<instance>`: a
-/// server it does not name refuses it, so a command never acts on another
-/// instance, or on Swarm's node, that has taken the port.
-pub const SERVER: &str = "ahjo-server";
+pub use ahjo_core::release::SERVER;
 
 /// The header on a refusal of a request that named its server and was not
 /// taken: the server's release has no such command, or the arguments do not
@@ -57,11 +54,10 @@ pub struct Release {
 }
 
 impl Release {
-    /// This build's. `serves` moves with the version in `Cargo.toml`, to the
-    /// release that one replaces: here, none is out yet.
+    /// This build's.
     pub const THIS: Release = Release {
         version: crate::VERSION,
-        serves: "0.0.1",
+        serves: ahjo_core::release::SERVES,
     };
 }
 

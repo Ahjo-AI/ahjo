@@ -228,6 +228,9 @@ pub struct SessionsListed {
 pub struct SessionSummary {
     pub id: String,
     pub name: String,
+    /// When it was made, in seconds since the Unix epoch: with its id, what finds it after it is renamed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<i64>,
     pub user: Option<String>,
     pub active: bool,
     /// Seconds since the Unix epoch.

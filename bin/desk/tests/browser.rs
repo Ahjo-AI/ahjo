@@ -6,8 +6,8 @@ mod home;
 use std::time::{Duration, Instant};
 
 use ahjo_desk_contract::{
-    ATTACHED_PATH, AskAnswer, AskComment, AskList, AskRead, AskShow, AttachmentList, Copied,
-    DeskWait, Verdict, WorkShow,
+    ATTACHED_PATH, AskAnswer, AskComment, AskList, AskRead, AskShow, AskSync, AsksSynced,
+    AttachmentList, Copied, DeskWait, PAINTING_PATH, Verdict, WorkShow,
 };
 use home::{Home, Page, http};
 use serde_json::json;
@@ -139,6 +139,7 @@ fn a_page_left_open_hears_of_a_change_at_once_and_knows_which_list_is_newer() {
         let asked = DeskWait {
             desk,
             after,
+            started: None,
             seconds,
         };
         home.call(&asked).unwrap()
@@ -313,4 +314,105 @@ fn the_work_is_read_when_asked_for_and_kept_for_who_asks_again() {
     home.file("bd-fails", "the store is locked");
     let error = work(true).unwrap_err();
     assert!(error.message.contains("the store is locked"), "{error:?}");
+}
+
+#[test]
+fn an_app_reads_whole_what_changed_since_it_last_read() {
+    let home = Home::new(LAMPS);
+    let server = home.serve();
+    home.desk(ASK);
+    home.desk(&["ask", "--bead", "lamps-2", "--title", "Which oil?"]);
+    let read = |last: Option<&AsksSynced>| {
+        let asked = AskSync {
+            desk: None,
+            after: last.map(|last| last.change),
+            started: last.map(|last| last.started.clone()),
+        };
+        let read = home.call(&asked).unwrap();
+        let ids: Vec<String> = read.asks.iter().map(|ask| ask.id.clone()).collect();
+        (ids, read)
+    };
+    let (ids, first) = read(None);
+    assert_eq!(ids, ["L1", "L2"]);
+    assert_eq!(read(Some(&first)).0, [""; 0]);
+    home.call(&answer_in_words("Oak")).unwrap();
+    home.desk(&[
+        "ask",
+        "--round",
+        "L1",
+        "--bead",
+        "lamps-1",
+        "--title",
+        "Oak, then?",
+    ]);
+    let (ids, then) = read(Some(&first));
+    assert_eq!(ids, ["L1"]);
+    let rounds = &then.asks[0];
+    assert_eq!((rounds.now.round, rounds.history.len()), (2, 1));
+    let said = rounds.history[0].answer.as_ref().unwrap();
+    assert_eq!(said.comment, "Oak");
+    // Started again, as after a restore, which counts its changes anew: all.
+    drop(server);
+    let _server = home.serve();
+    let waited = DeskWait {
+        after: Some(then.change),
+        started: Some(then.started.clone()),
+        ..DeskWait::default()
+    };
+    let now = home.call(&waited).unwrap();
+    assert!(now.started != then.started && now.change == then.change);
+    let (ids, all) = read(Some(&then));
+    assert_eq!(ids, ["L1", "L2"]);
+    assert_eq!(all.change, then.change);
+}
+
+fn answer_in_words(words: &str) -> AskAnswer {
+    AskAnswer {
+        verdict: Verdict::Marks,
+        comment: words.into(),
+        ..answer(Vec::new())
+    }
+}
+
+#[test]
+fn a_file_is_shown_before_its_answer_goes_and_a_world_by_its_paintings() {
+    let home = Home::new(&format!(
+        "{LAMPS}work = \"~/work\"\n[desk.desks.lamps.world]\nground = \"#0e1712\"\n\
+         raised = \"#15211a\"\nline = \"#25362a\"\nink = \"#ede6d4\"\ndim = \"#9eaa92\"\n\
+         painting = \"wall.png\"\n\
+         paintings = {{ stage = \"stage.png\" }}\n"
+    ));
+    let wall = image::RgbaImage::from_pixel(2400, 1000, image::Rgba([20, 90, 40, 255]));
+    home.file("work/readme", "");
+    home.file("secret.png", "not for the desk");
+    let work = home.dir.path().join("work");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../secret.png", work.join("stage.png")).unwrap();
+    wall.save(work.join("wall.png")).unwrap();
+    let _server = home.serve();
+
+    let request = format!("POST {ATTACHED_PATH}?name=photo.png\nContent-Length: 7");
+    let photo: Copied = serde_json::from_slice(&http(&home, &request, b"a photo").body).unwrap();
+    let at = |hash: &str| get(&home, &format!("{ATTACHED_PATH}/{hash}?name=photo.png"));
+    let page = at(&photo.hash);
+    assert!(page.head.contains("image/png") && page.head.contains("sandbox"));
+    assert_eq!(page.body, b"a photo");
+    assert_eq!(at(&"0".repeat(64)).status, 404);
+    assert_eq!(at("..%2F..%2Fmain.toml").status, 404);
+
+    let painting = |place: &str| get(&home, &format!("{PAINTING_PATH}/lamps/{place}"));
+    let small = painting("tile");
+    assert!(small.head.contains("image/jpeg"), "{}", small.head);
+    let small = image::load_from_memory(&small.body).unwrap();
+    assert_eq!((small.width(), small.height()), (1200, 500));
+    // One painted over is shown as it is now.
+    image::imageops::crop_imm(&wall, 0, 0, 600, 600)
+        .to_image()
+        .save(work.join("wall.png"))
+        .unwrap();
+    let anew = image::load_from_memory(&painting("tile").body).unwrap();
+    assert_eq!((anew.width(), anew.height()), (600, 600));
+    for place in ["stage", "cellar", ".."] {
+        assert_eq!(painting(place).status, 404, "{place}");
+    }
 }
