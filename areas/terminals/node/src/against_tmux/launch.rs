@@ -141,10 +141,7 @@ async fn launches_in_the_folder_at_the_size_and_deletes_exactly_one() {
     crate::launch::launch(&engine, &config, &theirs, NO_HOOKS, None)
         .await
         .unwrap();
-    assert_eq!(
-        server.display("theirs", "#{pane_current_path}").trim(),
-        folder.to_string_lossy()
-    );
+    runs_in(&server, "theirs", &folder).await;
     server.run(&["kill-session", "-t", "theirs"]);
 
     crate::launch::delete(&server.socket(), &id).await.unwrap();

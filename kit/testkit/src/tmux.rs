@@ -505,6 +505,18 @@ pub async fn eventually<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> 
     }
 }
 
+/// Waits until the active pane of `target` runs in `folder`. tmux answers for
+/// a new pane before its process has gone there, and then names the folder
+/// the tmux server itself runs in.
+pub async fn runs_in(server: &Server, target: &str, folder: &Path) {
+    let folder = folder.to_string_lossy();
+    eventually(&format!("{target} to run in {folder}"), || {
+        let at = server.display(target, "#{pane_current_path}");
+        (at.trim() == folder).then_some(())
+    })
+    .await;
+}
+
 pub fn all_synced(snapshot: &Snapshot, sessions: &[&str]) -> bool {
     sessions.iter().all(|name| {
         snapshot

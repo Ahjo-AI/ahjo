@@ -12,7 +12,9 @@ use ahjo_core::Error;
 use ahjo_issue_contract::{Found, IssueRef, Resolver, Resolving};
 use ahjo_node_kit::{Area, Built, Listing, Setup};
 use ahjo_testkit::node::Node;
-use ahjo_testkit::tmux::{Server, compile_program, eventually, session_text, write_script};
+use ahjo_testkit::tmux::{
+    Server, compile_program, eventually, runs_in, session_text, write_script,
+};
 use serde_json::{Value, json};
 
 /// A stand-in coding agent. At its prompt it has bracketed paste on, as
@@ -423,10 +425,7 @@ async fn a_brief_is_handed_to_an_agent_followed_and_answered() {
     assert_eq!(plain["folder"], h.project("games/kauri"), "{plain}");
     assert_eq!(plain["harness"], "stand-in", "{plain}");
     assert!(plain.get("brief_sent").is_none(), "{plain}");
-    assert_eq!(
-        h.tmux.display("kauri", "#{pane_current_path}"),
-        h.project("games/kauri")
-    );
+    runs_in(&h.tmux, "kauri", Path::new(&h.project("games/kauri"))).await;
     h.call("session_delete", json!({ "session": "kauri" }))
         .await
         .unwrap();

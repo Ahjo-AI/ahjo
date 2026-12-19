@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ahjo_testkit::node::Node as TestNode;
-use ahjo_testkit::tmux::{Server, capture, compile_program, eventually, session_text};
+use ahjo_testkit::tmux::{Server, capture, compile_program, eventually, runs_in, session_text};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -833,10 +833,7 @@ async fn launches_an_agent_in_any_folder() {
         id,
         "listed on answer"
     );
-    assert_eq!(
-        node.tmux.display("fresh", "#{pane_current_path}"),
-        node.folder.display().to_string()
-    );
+    runs_in(&node.tmux, "fresh", &node.folder).await;
 
     assert_eq!(node.tmux.window_size("fresh"), "200x50");
     node.call("session_launch", json!({ "harness": "shell", "folder": node.folder, "name": "sized", "cols": 91, "rows": 31 })).await.unwrap();
@@ -898,10 +895,7 @@ async fn launches_an_agent_in_any_folder() {
         .await
         .unwrap();
     assert!(copied["session"].is_string());
-    assert_eq!(
-        node.tmux.display("fresh-2", "#{pane_current_path}"),
-        node.folder.display().to_string()
-    );
+    runs_in(&node.tmux, "fresh-2", &node.folder).await;
 
     // No permissions in Ahjo: any folder the node's user reaches will do.
     node.call(
@@ -910,10 +904,7 @@ async fn launches_an_agent_in_any_folder() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        node.tmux.display("outside", "#{pane_current_path}"),
-        node.other.display().to_string()
-    );
+    runs_in(&node.tmux, "outside", &node.other).await;
     let unknown = node
         .call(
             "session_launch",
@@ -1013,10 +1004,7 @@ async fn cli_manages_and_reads_a_session_on_the_test_node() {
         "cli-journey".into(),
     ])
     .await;
-    assert_eq!(
-        node.tmux.display("cli-journey", "#{pane_current_path}"),
-        node.folder.display().to_string()
-    );
+    runs_in(&node.tmux, "cli-journey", &node.folder).await;
     run(vec![
         "send".into(),
         "cli-journey".into(),
