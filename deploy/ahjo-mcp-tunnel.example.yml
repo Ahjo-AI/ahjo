@@ -1,6 +1,6 @@
 # Example Cloudflare tunnel config publishing only the node's tool sets for
-# the Claude and Grok connectors (/mcp/claude, /mcp/grok and the shared
-# /mcp/assistant), at the node's connectors' door ([node] connectors). Put
+# the Claude, Grok and Muse connectors (/mcp/claude, /mcp/grok, /mcp/muse and
+# the shared /mcp/assistant), at the node's connectors' door ([node] connectors). Put
 # Cloudflare Access in front of the hostname, list the hostname in
 # [node] names of ~/.config/ahjo/config.toml (otherwise the node answers 403),
 # and keep the credentials file, the tunnel's secret, outside any repository.
@@ -9,6 +9,6 @@ tunnel: <tunnel-id>
 credentials-file: ~/.cloudflared/<tunnel-id>.json
 ingress:
   - hostname: <hostname>
-    path: ^/mcp/(assistant|claude|grok)$
+    path: ^/mcp/(assistant|claude|grok|muse)$
     service: http://127.0.0.1:7320
   - service: http_status:404

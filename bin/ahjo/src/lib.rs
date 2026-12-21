@@ -26,7 +26,7 @@ pub const AREAS: &[Listing] = &[
 /// `/mcp/<name>`: one per remote connector, so the call log and the notice
 /// of a change name the connector (`[node] connectors`). `assistant` is the
 /// one Claude and Grok shared, kept until both are moved to their own.
-pub const TOOL_SETS: &[ToolSet] = &[CHATGPT, CLAUDE, GROK, ASSISTANT];
+pub const TOOL_SETS: &[ToolSet] = &[CHATGPT, CLAUDE, GROK, MUSE, ASSISTANT];
 
 /// What a connector runs: a coding agent launched with a brief and followed,
 /// the issues and the host, files and the images agents leave, and the rest
@@ -177,6 +177,7 @@ fn from_name(arrival: &ahjo_node_kit::mcp::Arrival) -> String {
         "openai-mcp" => "ChatGPT".to_owned(),
         "Claude-User" => "Claude".to_owned(),
         "grok-connectors-manager" => "Grok".to_owned(),
+        "Muse" => "Muse".to_owned(),
         _ => format!("a client of the {} connector", arrival.set),
     }
 }
@@ -188,6 +189,7 @@ fn agent_name<'a>(arrival: &ahjo_node_kit::mcp::Arrival<'a>) -> &'a str {
         "openai-mcp" => "chatgpt",
         "Claude-User" => "claude",
         "grok-connectors-manager" => "grok",
+        "Muse" => "muse",
         _ => arrival.set,
     }
 }
@@ -283,6 +285,11 @@ pub const CLAUDE: ToolSet = assistant!("claude");
 
 /// Grok's connector, at `/mcp/grok`.
 pub const GROK: ToolSet = assistant!("grok");
+
+/// Muse's connector (Meta's personal agent), at `/mcp/muse`. Its client
+/// signs in through the same Cloudflare Access OAuth as Claude and Grok and
+/// sends `User-Agent: Muse/1.0`.
+pub const MUSE: ToolSet = assistant!("muse");
 
 /// The set Claude and Grok shared at `/mcp/assistant`, until each connector
 /// is pointed at its own.

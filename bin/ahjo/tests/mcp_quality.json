@@ -18,6 +18,12 @@
       "instructions_bytes": 1425,
       "tokens_estimate": 6626
     },
+    "muse": {
+      "tools": 26,
+      "list_bytes": 25387,
+      "instructions_bytes": 1302,
+      "tokens_estimate": 6672
+    },
     "assistant": {
       "tools": 26,
       "list_bytes": 25081,
