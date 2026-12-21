@@ -231,18 +231,22 @@ async fn lint(program: &Path, prompt: &str) -> Result<(), Error> {
                 format!("Cannot start prompt lint ({e}); check media-gen is installed."),
             )
         })?;
-    child
+    // A lint that exits before reading it all has decided; its status says how.
+    match child
         .stdin
         .take()
         .expect("piped stdin")
         .write_all(prompt.as_bytes())
         .await
-        .map_err(|e| {
-            Error::new(
+    {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+            return Err(Error::new(
                 "media_unavailable",
                 format!("Cannot send prompt to lint ({e}); try again."),
-            )
-        })?;
+            ));
+        }
+        _ => {}
+    }
     let output = child.wait_with_output().await.map_err(|e| {
         Error::new(
             "media_unavailable",
