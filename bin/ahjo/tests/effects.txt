@@ -145,6 +145,8 @@ run_abort destroys
 run_land writes
 run_delete destroys
 run_read reads
+media_make writes
+media_show reads
 attention_show reads
 plugin_list reads
 plugin_open sets

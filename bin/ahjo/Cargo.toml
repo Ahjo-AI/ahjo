@@ -26,6 +26,7 @@ ahjo-terminals = { path = "../../areas/terminals/node" }
 ahjo-scheduled = { path = "../../areas/scheduled/node" }
 ahjo-host = { path = "../../areas/host/node" }
 ahjo-attention = { path = "../../areas/attention/node" }
+ahjo-media = { path = "../../areas/media/node" }
 ahjo-plugins = { path = "../../areas/plugins/node" }
 ahjo-issue = { path = "../../areas/issue/node" }
 ahjo-brain = { path = "../../areas/brain/node" }

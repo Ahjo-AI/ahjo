@@ -20,6 +20,8 @@ issue_edit
 issue_list
 issue_search
 issue_show
+media_make
+media_show
 overview_show
 project_search
 session_launch

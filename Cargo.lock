@@ -137,6 +137,7 @@ dependencies = [
  "ahjo-host-contract",
  "ahjo-issue",
  "ahjo-issue-contract",
+ "ahjo-media",
  "ahjo-node-kit",
  "ahjo-plugins",
  "ahjo-relays",
@@ -722,6 +723,34 @@ dependencies = [
 [[package]]
 name = "ahjo-issue-ref"
 version = "0.0.1"
+
+[[package]]
+name = "ahjo-media"
+version = "0.1.0"
+dependencies = [
+ "ahjo-core",
+ "ahjo-media-contract",
+ "ahjo-node-kit",
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "hex",
+ "libc",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "ahjo-media-contract"
+version = "0.1.0"
+dependencies = [
+ "ahjo-core",
+ "schemars",
+ "serde",
+]
 
 [[package]]
 name = "ahjo-node-kit"

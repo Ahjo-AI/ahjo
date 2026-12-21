@@ -540,6 +540,7 @@ fn shell_commands(code: &str) -> Vec<Vec<String>> {
 
 // Shared verbs and the domain actions exposed by `ahjo help --all`.
 const VERBS: &[&str] = &[
+    "make",
     "list",
     "show",
     "read",

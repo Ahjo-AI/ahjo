@@ -19,6 +19,7 @@ pub const AREAS: &[Listing] = &[
     ahjo_files::LISTING,
     ahjo_relays::LISTING,
     ahjo_attention::LISTING,
+    ahjo_media::LISTING,
     ahjo_plugins::LISTING,
 ];
 
@@ -37,6 +38,8 @@ pub const TOOL_SETS: &[ToolSet] = &[CHATGPT, CLAUDE, GROK, MUSE, ASSISTANT];
 /// chat ([`mark_arrival`]), and every call is recorded.
 const CONNECTOR_TOOLS: &[&str] = &[
     "attention_show",
+    "media_make",
+    "media_show",
     "project_search",
     "session_launch",
     "session_show",

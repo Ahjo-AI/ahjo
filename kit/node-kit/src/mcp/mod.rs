@@ -43,7 +43,7 @@ tokio::task_local! {
     static TRANSPORT: Transport;
     static CONNECTOR: bool;
     static CONNECTOR_FILES: Option<std::sync::Arc<crate::config::ConnectorFiles>>;
-
+    static CONNECTOR_SET: Option<String>;
 }
 
 /// Whether the call the current command runs for came through the
@@ -65,6 +65,12 @@ pub fn connector_files() -> Option<std::sync::Arc<crate::config::ConnectorFiles>
     CONNECTOR_FILES.try_with(Clone::clone).ok().flatten()
 }
 
+/// The connector set for this call, or none outside its door.
+/// Use this identity for connector-owned resources; never trust an argument.
+pub fn connector_set() -> Option<String> {
+    CONNECTOR_SET.try_with(Clone::clone).ok().flatten()
+}
+
 /// The transport of the call the current command runs for; none outside a
 /// call, as when a test calls a command directly. It is the task's, so work
 /// a command moves to a blocking thread goes through [`blocking`].
@@ -79,9 +85,12 @@ pub(crate) fn carry<F: std::future::Future>(
 ) -> impl std::future::Future<Output = F::Output> {
     let transport = transport();
     let connector = through_connectors();
-    let work = CONNECTOR.scope(
-        connector,
-        CONNECTOR_FILES.scope(connector_files(), crate::from::carry(work)),
+    let work = CONNECTOR_SET.scope(
+        connector_set(),
+        CONNECTOR.scope(
+            connector,
+            CONNECTOR_FILES.scope(connector_files(), crate::from::carry(work)),
+        ),
     );
     async move {
         match transport {
@@ -99,11 +108,14 @@ pub async fn blocking<R: Send + 'static>(
     let transport = transport();
     let connector = through_connectors();
     let files = connector_files();
+    let set = connector_set();
     tokio::task::spawn_blocking(move || {
-        CONNECTOR.sync_scope(connector, || {
-            CONNECTOR_FILES.sync_scope(files, || match transport {
-                Some(transport) => TRANSPORT.sync_scope(transport, work),
-                None => work(),
+        CONNECTOR_SET.sync_scope(set, || {
+            CONNECTOR.sync_scope(connector, || {
+                CONNECTOR_FILES.sync_scope(files, || match transport {
+                    Some(transport) => TRANSPORT.sync_scope(transport, work),
+                    None => work(),
+                })
             })
         })
     })
@@ -651,9 +663,19 @@ impl Mcp {
                 } else {
                     connector_files()
                 };
-                let run = CONNECTOR.scope(
-                    connector,
-                    CONNECTOR_FILES.scope(files, crate::from::scope(sender, run)),
+                let set = if caller.connector {
+                    caller.set.clone()
+                } else if caller.transport == "area" {
+                    connector_set()
+                } else {
+                    None
+                };
+                let run = CONNECTOR_SET.scope(
+                    set,
+                    CONNECTOR.scope(
+                        connector,
+                        CONNECTOR_FILES.scope(files, crate::from::scope(sender, run)),
+                    ),
                 );
                 TRANSPORT.scope(transport, run).await
             }

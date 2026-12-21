@@ -45,6 +45,7 @@ const KEPT: Duration = Duration::from_secs(24 * 60 * 60);
 const MOST: usize = 4096;
 
 type Outcome = Option<Result<Value, Error>>;
+type Key = (Option<String>, &'static str, String);
 
 struct Kept {
     arguments: Value,
@@ -55,7 +56,7 @@ struct Kept {
 /// The keys this node remembers, by command and key.
 #[derive(Default)]
 pub(crate) struct Once {
-    kept: std::sync::Arc<Mutex<HashMap<(&'static str, String), Kept>>>,
+    kept: std::sync::Arc<Mutex<HashMap<Key, Kept>>>,
 }
 
 impl Once {
@@ -85,11 +86,12 @@ impl Once {
         if command.effect.reads() {
             return run(arguments).await;
         }
+        let namespace = super::connector_set();
         let waiting = {
             let mut kept = self.kept.lock().unwrap();
             let now = Instant::now();
             kept.retain(|_, k| now.duration_since(k.at) < KEPT);
-            match kept.get(&(command.name, key.clone())) {
+            match kept.get(&(namespace.clone(), command.name, key.clone())) {
                 Some(first) if first.arguments != arguments => {
                     return Err(Error::new(
                         "idempotency_conflict",
@@ -115,14 +117,14 @@ impl Once {
                     }
                     let (tell, outcome) = watch::channel(None);
                     kept.insert(
-                        (command.name, key.clone()),
+                        (namespace.clone(), command.name, key.clone()),
                         Kept {
                             arguments: arguments.clone(),
                             at: now,
                             outcome,
                         },
                     );
-                    Ok((tell, (command.name, key)))
+                    Ok((tell, (namespace, command.name, key)))
                 }
             }
         };
@@ -350,6 +352,40 @@ mod tests {
         let retried = light(&once, Effect::Writes, ask, &runs, Duration::ZERO).await;
         assert_eq!(retried.unwrap()["run"], 1);
         assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn connector_keys_are_isolated_and_context_survives_keyed_and_blocking_work() {
+        let once = Once::default();
+        let command = command(Effect::Writes);
+        for name in ["muse", "grok"] {
+            let files = std::sync::Arc::new(crate::config::ConnectorFiles {
+                roots: vec![std::path::PathBuf::from(format!("/{name}"))],
+                withheld: vec![],
+            });
+            let answer = super::super::CONNECTOR_FILES
+                .scope(Some(files), async {
+                    super::super::CONNECTOR_SET
+                        .scope(Some(name.to_owned()), async {
+                            once.run(&command, json!({ KEY: "same" }), |_| async {
+                        let set = super::super::connector_set();
+                        let files = super::super::connector_files().unwrap();
+                        let blocking = super::super::blocking(|| (
+                            super::super::connector_set(),
+                            super::super::connector_files().unwrap().roots[0].clone(),
+                        )).await.unwrap();
+                        Ok(json!({"set": set, "root": files.roots[0], "blocking": blocking}))
+                    }).await.unwrap()
+                        })
+                        .await
+                })
+                .await;
+            assert_eq!(answer["set"], name);
+            assert_eq!(answer["root"], format!("/{name}"));
+            assert_eq!(answer["blocking"][0], name);
+            assert_eq!(answer["blocking"][1], format!("/{name}"));
+        }
+        assert_eq!(super::super::connector_set(), None);
     }
 
     #[tokio::test]
