@@ -232,6 +232,7 @@ pub fn rename(roots: &Roots, from: &str, to: &str) -> Result<(), FilesError> {
 #[cfg(target_os = "linux")]
 pub(super) fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let (from_path, to_path) = (from, to);
     let from = CString::new(from.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
     let to = CString::new(to.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
     // SAFETY: both paths are NUL-terminated and remain alive for the call.
@@ -245,10 +246,23 @@ pub(super) fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
         )
     };
     if result == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
+        return Ok(());
     }
+    let error = std::io::Error::last_os_error();
+    // WSL's Windows drives (drvfs, /mnt/e) refuse RENAME_NOREPLACE. A hard
+    // link is made only where nothing is, so a file moves the same way there.
+    if error.raw_os_error() == Some(libc::EINVAL) && !from_path.is_dir() {
+        return link_new(from_path, to_path);
+    }
+    Err(error)
+}
+
+/// Moves a file by linking it at `to`, refused if anything is there, then
+/// removing `from`.
+#[cfg(target_os = "linux")]
+fn link_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(from, to)?;
+    std::fs::remove_file(from)
 }
 
 /// `MoveFileW` without the replace flag refuses an existing destination.
@@ -663,5 +677,25 @@ mod tests {
             read(&roots, s(&root.join("secret.txt")), 10),
             Err(FilesError::Permission)
         ));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod link_tests {
+    /// The move drvfs takes: it never replaces what is at the destination.
+    #[test]
+    fn a_linked_move_refuses_a_taken_name_and_moves_a_free_one() {
+        let dir = std::env::temp_dir().join(format!("ahjo-link-new-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, taken, free) = (dir.join("a"), dir.join("b"), dir.join("c"));
+        std::fs::write(&from, "new").unwrap();
+        std::fs::write(&taken, "old").unwrap();
+        let refused = super::link_new(&from, &taken).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "old");
+        super::link_new(&from, &free).unwrap();
+        assert!(!from.exists());
+        assert_eq!(std::fs::read_to_string(&free).unwrap(), "new");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
