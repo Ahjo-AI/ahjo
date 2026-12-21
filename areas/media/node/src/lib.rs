@@ -1,7 +1,11 @@
 //! Local still images for connector clients. `[media] enabled = false` disables it.
+//! Set `[media.output_roots]` to place a connector's job folders under an
+//! existing directory, keyed by connector name. Other connectors keep the
+//! default directory under the node's config folder. A tracked config can
+//! keep the map in a private file named by `[media] output_roots_file`.
 //! media-gen owns GPU admission and the lifetime of its ComfyUI process.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -11,6 +15,7 @@ use ahjo_core::Error;
 use ahjo_media_contract::{ImageData, MediaImage, MediaMade, MediaMake, MediaShow, MediaShown};
 use ahjo_node_kit::{Area, Built, Command, Effect, Listing, Setup};
 use base64::Engine;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{Semaphore, watch};
@@ -29,10 +34,52 @@ const MAX_BYTES: usize = 5 * 1024 * 1024;
 const MAX_JOBS: usize = 4096;
 const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Section {
+    output_roots: BTreeMap<String, PathBuf>,
+    output_roots_file: Option<PathBuf>,
+}
+
+fn output_roots(setup: &Setup) -> anyhow::Result<BTreeMap<String, PathBuf>> {
+    let mut section: Section = setup.config.section("media")?;
+    if let Some(path) = &section.output_roots_file {
+        let config = ahjo_node_kit::Config::load_private(&setup.config.path(path))?;
+        config.known(&["media"])?;
+        let extra: Section = config.section("media")?;
+        anyhow::ensure!(
+            extra.output_roots_file.is_none(),
+            "media output roots file cannot include another file"
+        );
+        for (name, path) in extra.output_roots {
+            anyhow::ensure!(
+                section
+                    .output_roots
+                    .insert(name.clone(), config.path(&path))
+                    .is_none(),
+                "duplicate media output root for {name}"
+            );
+        }
+    }
+    section
+        .output_roots
+        .into_iter()
+        .map(|(name, path)| {
+            let path = setup.config.path(&path).canonicalize()?;
+            anyhow::ensure!(
+                path.is_dir(),
+                "media output root for {name} must be a directory"
+            );
+            Ok((name, path))
+        })
+        .collect()
+}
+
 pub fn build(setup: &Setup) -> anyhow::Result<Built> {
     Built::now(Media {
         state: Arc::new(State {
             dir: setup.dir.join("media"),
+            output_roots: output_roots(setup)?,
             program: PathBuf::from(MEDIA_GEN),
             linter: PathBuf::from(LINT),
             jobs: Mutex::new(HashMap::new()),
@@ -47,6 +94,7 @@ struct Media {
 }
 struct State {
     dir: PathBuf,
+    output_roots: BTreeMap<String, PathBuf>,
     program: PathBuf,
     linter: PathBuf,
     jobs: Mutex<HashMap<String, Job>>,
@@ -297,7 +345,7 @@ async fn start(state: Arc<State>, r: MediaMake) -> Result<MediaMade, Error> {
             program: state.program.clone(),
         };
         let outcome = generate(
-            &state.dir,
+            state.output_roots.get(&owner).unwrap_or(&state.dir),
             &owner,
             &id,
             &r,
@@ -707,6 +755,7 @@ fn main() {
             Built::now(Media {
                 state: Arc::new(State {
                     dir: setup.dir.join("media"),
+                    output_roots: output_roots(setup)?,
                     program: FAKE.get().unwrap().clone(),
                     linter: FAKE.get().unwrap().clone(),
                     jobs: Mutex::new(HashMap::new()),
@@ -774,8 +823,15 @@ fn main() {
         FAKE.set(fake).unwrap();
         let dir = scratch.path().join("node");
         std::fs::create_dir_all(&dir).unwrap();
+        let output = dir.join("private-output");
+        std::fs::create_dir(&output).unwrap();
+        private_file(
+            &dir.join("output.toml"),
+            b"[media.output_roots]\nmuse = \"private-output\"\n",
+        )
+        .unwrap();
         let config = Config::parse(
-            "[node]\nconnectors = { listen = \"127.0.0.1:0\" }\n",
+            "[node]\nconnectors = { listen = \"127.0.0.1:0\" }\n[media]\noutput_roots_file = \"output.toml\"\n",
             dir.clone(),
         )
         .unwrap();
@@ -820,6 +876,16 @@ fn main() {
                 .as_str()
                 .is_some()
         );
+        let actual = shown["structuredContent"]["images"][0]["path"]
+            .as_str()
+            .unwrap();
+        assert!(Path::new(actual).starts_with(output.join("muse")));
+        let other_job = other["structuredContent"]["job_id"].as_str().unwrap();
+        let shown = call(&client, "grok", "media_show", json!({"job_id":other_job})).await;
+        let actual = shown["structuredContent"]["images"][0]["path"]
+            .as_str()
+            .unwrap();
+        assert!(Path::new(actual).starts_with(dir.join("media/grok")));
         let records = std::fs::read_to_string(dir.join("connector-calls.jsonl")).unwrap();
         let calls: Vec<serde_json::Value> = records
             .lines()

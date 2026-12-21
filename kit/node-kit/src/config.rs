@@ -160,6 +160,11 @@ impl Config {
         Config::parse_file(&text, path.to_owned())
     }
 
+    /// Reads a supplemental config from a private file owned by the node user.
+    pub fn load_private(path: &Path) -> Result<Config, Error> {
+        Self::parse_file(&private_text(path)?, path.to_owned())
+    }
+
     /// A product instance's file at `path`, which must be there: its own
     /// section is `own`.
     pub(crate) fn of_product(own: &'static str, path: &Path) -> Result<Config, Error> {
