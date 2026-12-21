@@ -458,7 +458,11 @@ async fn generate(
             }
             #[cfg(not(unix))]
             let _ = child.start_kill();
-            let _ = child.wait().await;
+            // A producer that ignores SIGTERM must not hold the node's stop.
+            if tokio::time::timeout(Duration::from_secs(30), child.wait()).await.is_err() {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+            }
             return Err("The node stopped this job; make the image again.".into());
         }
     };

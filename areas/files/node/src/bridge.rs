@@ -63,7 +63,9 @@ pub fn start(files: Arc<Files>, request: Start) -> Result<(), FilesError> {
         },
     );
     drop(jobs);
-    tokio::spawn(async move {
+    // The transfer checks paths as the call would: a connector's file roots
+    // and what is withheld from connectors hold in its task too.
+    tokio::spawn(ahjo_node_kit::mcp::carry(async move {
         let node: String = request.target_node.chars().take(8).collect();
         let what = format!("{} to node {node}", request.path);
         let events = files.events.clone();
@@ -82,7 +84,7 @@ pub fn start(files: Arc<Files>, request: Start) -> Result<(), FilesError> {
             }
         }
         tx.send_replace(status);
-    });
+    }));
     Ok(())
 }
 
@@ -220,7 +222,7 @@ async fn transfer(
         }
     }
     let source = root.clone();
-    let items = tokio::task::spawn_blocking(move || scan(&source))
+    let items = ahjo_node_kit::mcp::blocking(move || scan(&source))
         .await
         .map_err(|e| e.to_string())??;
     let total = items.iter().filter(|i| !i.folder).map(|i| i.size).sum();
@@ -237,7 +239,7 @@ async fn transfer(
     let complete = {
         let files = files.clone();
         let target = target.clone();
-        tokio::task::spawn_blocking(move || {
+        ahjo_node_kit::mcp::blocking(move || {
             let _guard = files.receiving.lock().unwrap();
             receive::prepare(&files.roots, &target).map_err(|e| e.to_string())
         })
@@ -269,7 +271,7 @@ async fn transfer(
         // is sent: a link swapped in since is refused.
         let mut file = {
             let (files, path, root) = (files.clone(), item.path.clone(), root.clone());
-            tokio::task::spawn_blocking(move || files.roots.open_file(&path, Some(&root)))
+            ahjo_node_kit::mcp::blocking(move || files.roots.open_file(&path, Some(&root)))
                 .await
                 .map_err(|e| e.to_string())?
                 .map(tokio::fs::File::from_std)
@@ -281,7 +283,7 @@ async fn transfer(
         };
         let staged = {
             let files = files.clone();
-            tokio::task::spawn_blocking(move || {
+            ahjo_node_kit::mcp::blocking(move || {
                 let _guard = files.receiving.lock().unwrap();
                 receive::offset(&files.roots, &probe).map_err(|e| e.to_string())
             })
@@ -350,7 +352,7 @@ async fn transfer(
             mode: item.mode,
         };
         let files = files.clone();
-        tokio::task::spawn_blocking(move || {
+        ahjo_node_kit::mcp::blocking(move || {
             let _guard = files.receiving.lock().unwrap();
             receive::attributes(&files.roots, &attrs).map_err(|e| e.to_string())
         })
@@ -358,13 +360,13 @@ async fn transfer(
         .map_err(|e| e.to_string())??;
     }
     let source = root;
-    let final_items = tokio::task::spawn_blocking(move || scan(&source))
+    let final_items = ahjo_node_kit::mcp::blocking(move || scan(&source))
         .await
         .map_err(|e| e.to_string())??;
     if snapshot(&final_items)? != target.snapshot {
         return Err("The source changed during transfer".into());
     }
-    tokio::task::spawn_blocking(move || {
+    ahjo_node_kit::mcp::blocking(move || {
         let _guard = files.receiving.lock().unwrap();
         receive::finish(&files.roots, &target).map_err(|e| e.to_string())
     })
@@ -375,7 +377,7 @@ async fn transfer(
 
 async fn send(files: &Arc<Files>, chunk: WriteChunk) -> Result<(), String> {
     let files = files.clone();
-    tokio::task::spawn_blocking(move || {
+    ahjo_node_kit::mcp::blocking(move || {
         let _guard = files.receiving.lock().unwrap();
         receive::write(&files.roots, &chunk).map_err(|e| e.to_string())
     })

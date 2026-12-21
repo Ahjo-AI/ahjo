@@ -79,10 +79,9 @@ pub fn transport() -> Option<Transport> {
 }
 
 /// `work` under the current call's transport, for work moved to a task of
-/// its own (a keyed call in [`once`]), where task-locals do not follow.
-pub(crate) fn carry<F: std::future::Future>(
-    work: F,
-) -> impl std::future::Future<Output = F::Output> {
+/// its own (a keyed call in [`once`], a file transfer), where task-locals do not
+/// follow: its connector, set and file roots go with it.
+pub fn carry<F: std::future::Future>(work: F) -> impl std::future::Future<Output = F::Output> {
     let transport = transport();
     let connector = through_connectors();
     let work = CONNECTOR_SET.scope(

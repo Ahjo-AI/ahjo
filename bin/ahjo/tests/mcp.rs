@@ -1273,6 +1273,7 @@ async fn a_configured_set_on_a_base_takes_its_tools_and_keeps_its_roots() {
         .unwrap()
         .local_addr()
         .unwrap();
+    let (bridge, _serving, _taken) = fake_bridge().await;
     let Some(tmux) = Server::start_in("ahjo-based-connector") else {
         return;
     };
@@ -1283,6 +1284,8 @@ async fn a_configured_set_on_a_base_takes_its_tools_and_keeps_its_roots() {
     std::fs::write(dir.join("instructions"), "Fixture instructions.").unwrap();
     let more = format!(
         r#"
+[brain]
+bridge = "http://{bridge}/mcp"
 [node]
 connectors = {{ listen = "{door}" }}
 [[node.connector_sets]]
@@ -1300,8 +1303,12 @@ files = {{ roots = [{root:?}] }}
             .map(|t| t["name"].as_str().unwrap().to_owned())
             .collect()
     };
+    // Muse's own tools, without the brain's that muse forwards.
     let based = names(list(door, "/mcp/based-set").await);
-    assert_eq!(based, names(list(door, "/mcp/muse").await));
+    let muse = names(list(door, "/mcp/muse").await);
+    assert!(muse.iter().any(|t| t == "search"), "{muse:?}");
+    assert_eq!(based, muse[..ahjo::MUSE.tools.len()]);
+    assert!(!based.iter().any(|t| t == "search"), "{based:?}");
     for tool in [
         "session_launch",
         "swarm_change",
