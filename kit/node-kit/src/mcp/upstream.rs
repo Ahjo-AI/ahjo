@@ -42,6 +42,7 @@ pub struct Upstream {
     who: String,
     /// Its tools as it last listed them, kept while it does not answer.
     last: Mutex<Option<Vec<Value>>>,
+    authorization: Option<header::HeaderValue>,
 }
 
 /// What a forwarded call came back as: the server's own result, or its own
@@ -84,7 +85,23 @@ impl Upstream {
             },
             who: who.into(),
             last: Mutex::new(None),
+            authorization: None,
         })
+    }
+
+    pub(super) fn with_token(mut self, token: &str) -> Result<Self> {
+        let address: std::net::SocketAddr = self.authority.parse()?;
+        if !address.ip().is_loopback() {
+            bail!("an authenticated MCP bridge must have a loopback address");
+        }
+        let token = token.trim();
+        if token.len() < 32 || !token.bytes().all(|c| c.is_ascii_graphic()) {
+            bail!("invalid MCP bridge credential");
+        }
+        let mut header = header::HeaderValue::from_str(&format!("Bearer {token}"))?;
+        header.set_sensitive(true);
+        self.authorization = Some(header);
+        Ok(self)
     }
 
     /// Its tools as it lists them now; while it does not answer, those it
@@ -150,8 +167,15 @@ impl Upstream {
                 });
             }
         }
-        let said = String::from_utf8_lossy(&body);
-        let said: String = said.trim().chars().take(200).collect();
+        let said: String = if self.authorization.is_some() {
+            String::new()
+        } else {
+            String::from_utf8_lossy(&body)
+                .trim()
+                .chars()
+                .take(200)
+                .collect()
+        };
         Err(self.unavailable(format!(
             "answered {status} without a JSON-RPC answer{}",
             if said.is_empty() {
@@ -172,12 +196,17 @@ impl Upstream {
         tokio::spawn(async move {
             let _ = connection.await;
         });
-        let request = Request::post(&self.path)
+        let mut request = Request::post(&self.path)
             .header(header::HOST, &self.authority)
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ACCEPT, "application/json")
             .body(Full::new(hyper::body::Bytes::from(message.to_string())))
             .map_err(|error| self.unreachable(error.to_string()))?;
+        if let Some(value) = &self.authorization {
+            request
+                .headers_mut()
+                .insert(header::AUTHORIZATION, value.clone());
+        }
         let response = sender
             .send_request(request)
             .await

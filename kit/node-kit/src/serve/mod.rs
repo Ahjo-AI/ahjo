@@ -281,6 +281,7 @@ pub async fn start_with_config_commit(
             sets,
             &told,
         )
+        .configured(&setup.config, &section, &names)?
         .door(match &connectors {
             Some((_, notify)) => Some(
                 crate::mcp::Door::open(&dir, node.id.as_str(), notify.clone()).with_context(

@@ -1208,3 +1208,56 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
         "{shown}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn configured_connector_files_are_scoped_to_their_own_roots() {
+    let door = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let Some(tmux) = Server::start_in("ahjo-configured-connector") else {
+        return;
+    };
+    let dir = tmux.dir().to_path_buf();
+    let root = dir.join("private");
+    let hidden = root.join("hidden");
+    std::fs::create_dir_all(&hidden).unwrap();
+    std::fs::write(root.join("inside.txt"), "inside").unwrap();
+    std::fs::write(hidden.join("secret.txt"), "withheld").unwrap();
+    std::fs::write(dir.join("outside.txt"), "outside").unwrap();
+    std::fs::write(dir.join("instructions"), "Fixture instructions.").unwrap();
+    std::os::unix::fs::symlink(dir.join("outside.txt"), root.join("link.txt")).unwrap();
+    let more = format!(
+        r#"
+[node]
+connectors = {{ listen = "{door}" }}
+[[node.connector_sets]]
+name = "private-set"
+instructions = {:?}
+tools = ["file_list", "file_read"]
+files = {{ roots = [{root:?}], withheld = [{hidden:?}] }}
+"#,
+        dir.join("instructions")
+    );
+    let (_tmux, _node) = node_on(tmux, &more);
+    let list = call(door, "/mcp/private-set", "file_list", json!({"path": root})).await;
+    assert!(list.to_string().contains("inside.txt"), "{list}");
+    assert!(!list.to_string().contains("link.txt"), "{list}");
+    assert!(!list.to_string().contains("hidden"), "{list}");
+    for path in [
+        root.join("link.txt"),
+        hidden.join("secret.txt"),
+        dir.join("outside.txt"),
+    ] {
+        let reply = call(door, "/mcp/private-set", "file_read", json!({"path": path})).await;
+        assert_eq!(error_of(&reply)["code"], "outside_roots", "{reply}");
+    }
+    let compiled = call(
+        door,
+        "/mcp/muse",
+        "file_read",
+        json!({"path": dir.join("outside.txt")}),
+    )
+    .await;
+    assert_eq!(compiled["isError"], false, "{compiled}");
+}

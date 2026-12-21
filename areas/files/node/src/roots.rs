@@ -264,6 +264,20 @@ impl Roots {
     }
 
     pub fn list(&self) -> Vec<Root> {
+        if let Some(scope) = ahjo_node_kit::mcp::connector_files() {
+            return scope
+                .roots
+                .iter()
+                .filter(|path| self.contains(path))
+                .filter_map(|path| {
+                    let path = path.to_str()?.to_owned();
+                    Some(Root {
+                        name: label(&path),
+                        path,
+                    })
+                })
+                .collect();
+        }
         self.roots.iter().map(|(root, _)| root.clone()).collect()
     }
 
@@ -475,11 +489,15 @@ impl Roots {
     }
 
     pub fn contains(&self, canonical: &Path) -> bool {
-        let served = self
-            .roots
-            .iter()
-            .any(|(_, root)| canonical.starts_with(root))
-            || self.scratch().any(|folder| canonical.starts_with(folder));
+        let scope = ahjo_node_kit::mcp::connector_files();
+        let served = if let Some(scope) = &scope {
+            in_connector_scope(canonical, &scope.roots, &scope.withheld)
+        } else {
+            self.roots
+                .iter()
+                .any(|(_, root)| canonical.starts_with(root))
+                || self.scratch().any(|folder| canonical.starts_with(folder))
+        };
         // A withheld folder made later, or through a link, is withheld too.
         served
             && !self.withheld_from_connectors(canonical)
@@ -490,6 +508,16 @@ impl Roots {
                         .is_ok_and(|real| canonical.starts_with(real))
             })
     }
+}
+
+fn in_connector_scope(path: &Path, roots: &[PathBuf], withheld: &[PathBuf]) -> bool {
+    roots.iter().any(|root| path.starts_with(root))
+        && !withheld.iter().any(|denied| {
+            path.starts_with(denied)
+                || denied
+                    .canonicalize()
+                    .is_ok_and(|real| path.starts_with(real))
+        })
 }
 
 /// Where a write lands: the entry's folder, opened while this lives, and
@@ -1009,6 +1037,31 @@ mod tests {
         assert!(matches!(
             roots.entry(through.to_str().unwrap()),
             Err(FilesError::Outside)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn connector_scope_refuses_outside_and_symlinked_withheld_paths() {
+        let scratch = Scratch::new();
+        let root = scratch.dir("root").canonicalize().unwrap();
+        let private = scratch.dir("root/private").canonicalize().unwrap();
+        let alias = scratch.path().join("private-alias");
+        std::os::unix::fs::symlink(&private, &alias).unwrap();
+        assert!(in_connector_scope(
+            &root.join("open"),
+            std::slice::from_ref(&root),
+            std::slice::from_ref(&alias)
+        ));
+        assert!(!in_connector_scope(
+            &private.join("secret"),
+            std::slice::from_ref(&root),
+            &[alias]
+        ));
+        assert!(!in_connector_scope(
+            &scratch.path().join("outside"),
+            &[root],
+            &[]
         ));
     }
 }

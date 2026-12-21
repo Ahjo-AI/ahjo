@@ -20,7 +20,7 @@ fn line(caller: &Caller, tool: &str, target: &str, outcome: &str) -> String {
     if caller.connector {
         line.push_str(" door=connectors");
     }
-    if let Some(set) = caller.set {
+    if let Some(set) = &caller.set {
         line.push_str(&format!(" set={set}"));
     }
     line
@@ -43,7 +43,7 @@ mod tests {
             line(&caller, "session_send", "node-a", "failed"),
             "mcp \"client\" session_send target=\"node-a\" failed"
         );
-        caller.set = Some("grok");
+        caller.set = Some("grok".into());
         caller.connector = true;
         assert_eq!(
             line(&caller, "session_send", "node-a", "ok"),

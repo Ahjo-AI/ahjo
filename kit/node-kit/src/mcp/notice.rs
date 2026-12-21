@@ -135,7 +135,7 @@ impl Door {
             error,
             result,
         } = call;
-        let set = caller.set.unwrap_or("?");
+        let set = caller.set.as_deref().unwrap_or("?");
         let outcome = if ok { "done" } else { "failed" };
         let (arguments, cut_arguments) = kept(args);
         let (result, cut_result) = result.as_ref().map_or((Value::Null, false), kept);

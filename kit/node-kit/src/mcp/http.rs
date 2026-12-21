@@ -75,7 +75,7 @@ async fn connector(
     Path(set): Path<String>,
     request: Request,
 ) -> Response {
-    match mcp.reach(&set) {
+    match mcp.reach_at(&set, true) {
         Ok(reach @ Reach::Set(_)) => message(&mcp, &reach, true, request).await,
         // Nothing but a tool set answers here, and nothing says what does.
         _ => StatusCode::NOT_FOUND.into_response(),
@@ -88,7 +88,7 @@ async fn message(mcp: &Mcp, reach: &Reach, connector: bool, request: Request) ->
         return (StatusCode::PAYLOAD_TOO_LARGE, "the message is too large").into_response();
     };
     let caller = Caller {
-        set: mcp.set_name(reach),
+        set: mcp.set_name(reach).map(str::to_owned),
         connector,
         context: connector.then(|| context(&parts, &body)),
         ..caller(&parts, "mcp")

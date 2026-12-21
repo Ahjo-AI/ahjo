@@ -39,7 +39,7 @@ pub(super) struct Caller {
     pub who: String,
     pub transport: &'static str,
     /// The tool set the call is to, if it is to one.
-    pub set: Option<&'static str>,
+    pub set: Option<String>,
     /// Whether it came through the connectors' door (`[node] connectors`).
     pub connector: bool,
     /// Through the connectors' door, what the client said of where the call

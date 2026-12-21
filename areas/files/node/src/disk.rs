@@ -60,7 +60,7 @@ pub fn stat(roots: &Roots, paths: &[String]) -> Vec<Option<u64>> {
 fn shown(roots: &Roots, path: &Path) -> Option<fs::Metadata> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.file_type().is_symlink() {
-        return Some(meta);
+        return roots.contains(&path.canonicalize().ok()?).then_some(meta);
     }
     let target = path.canonicalize().ok()?;
     roots

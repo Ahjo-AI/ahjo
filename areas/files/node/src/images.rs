@@ -83,6 +83,9 @@ pub fn list(
                 continue;
             };
             let path = entry.path();
+            if !path.canonicalize().is_ok_and(|real| roots.contains(&real)) {
+                continue;
+            }
             if kind.is_dir() {
                 if !super::find::skipped(&name) && !mounts.contains(&path) {
                     pending.push((path, None));

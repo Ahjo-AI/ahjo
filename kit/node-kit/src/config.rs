@@ -50,10 +50,42 @@ pub struct NodeSection {
     /// The door the remote connectors' tunnels reach, serving only the tool
     /// sets: `{ listen = "127.0.0.1:7320", notify_command = "..." }`.
     pub connectors: Option<Connectors>,
+    /// Additional sets served only through the connectors’ door.
+    pub connector_sets: Vec<ConnectorSet>,
+    /// Optional private file containing more `[[connector_sets]]` tables.
+    pub connector_sets_file: Option<PathBuf>,
     /// The file the tool sets tell a chat to read before it writes a
     /// session's brief: `~/skills/swarm-brief/SKILL.md`. None, they name
     /// no file.
     pub brief: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConnectorSetsFile {
+    connector_sets: Vec<ConnectorSet>,
+}
+
+/// A private connector assembled from settings on this node.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectorSet {
+    pub name: String,
+    pub instructions: PathBuf,
+    pub forward: Option<String>,
+    pub forward_token_file: Option<PathBuf>,
+    pub desk: Option<String>,
+    #[serde(default)]
+    pub files: ConnectorFiles,
+    #[serde(default)]
+    pub tools: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConnectorFiles {
+    pub roots: Vec<PathBuf>,
+    pub withheld: Vec<PathBuf>,
 }
 
 /// `[node] connectors`: a second address that serves only `/mcp/<set>`, so
@@ -89,6 +121,32 @@ impl NodeSection {
 
 fn refused(message: String) -> Error {
     Error::new("bad_config", message)
+}
+
+pub(crate) fn private_text(path: &Path) -> Result<String, Error> {
+    use std::io::Read;
+    let error = |why: &str| refused(format!("{}: {why}", path.display()));
+    let file = std::fs::File::open(path).map_err(|e| error(&e.to_string()))?;
+    let metadata = file.metadata().map_err(|e| error(&e.to_string()))?;
+    if !metadata.is_file() || metadata.len() > 1_048_576 {
+        return Err(error("expected a regular file of at most 1 MiB"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid reads the process identity and does not fail.
+        if metadata.mode() & 0o077 != 0 || metadata.uid() != unsafe { libc::geteuid() } {
+            return Err(error("expected a private file owned by the node user"));
+        }
+    }
+    let mut text = String::new();
+    file.take(1_048_577)
+        .read_to_string(&mut text)
+        .map_err(|e| error(&e.to_string()))?;
+    if text.len() > 1_048_576 {
+        return Err(error("expected a file of at most 1 MiB"));
+    }
+    Ok(text)
 }
 
 impl Config {
@@ -188,6 +246,19 @@ impl Config {
                 .map_err(|e| refused(format!("node.ports: {e:#}")))?;
         }
         Ok(node)
+    }
+
+    pub(crate) fn connector_sets(&self, node: &NodeSection) -> Result<Vec<ConnectorSet>, Error> {
+        let mut sets = node.connector_sets.clone();
+        if let Some(path) = &node.connector_sets_file {
+            let path = self.path(path);
+            let extra: ConnectorSetsFile =
+                toml::from_str(&private_text(&path)?).map_err(|error| {
+                    refused(format!("invalid connector sets file: {}", error.message()))
+                })?;
+            sets.extend(extra.connector_sets);
+        }
+        Ok(sets)
     }
 
     /// The section `name`, but its `enabled`, read as `T`; an absent section

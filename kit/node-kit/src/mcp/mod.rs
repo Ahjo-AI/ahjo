@@ -42,6 +42,8 @@ pub enum Transport {
 tokio::task_local! {
     static TRANSPORT: Transport;
     static CONNECTOR: bool;
+    static CONNECTOR_FILES: Option<std::sync::Arc<crate::config::ConnectorFiles>>;
+
 }
 
 /// Whether the call the current command runs for came through the
@@ -58,6 +60,11 @@ pub fn through_connectors() -> bool {
     CONNECTOR.try_with(|c| *c).unwrap_or(false)
 }
 
+/// The file policy for the current config-defined connector, if any.
+pub fn connector_files() -> Option<std::sync::Arc<crate::config::ConnectorFiles>> {
+    CONNECTOR_FILES.try_with(Clone::clone).ok().flatten()
+}
+
 /// The transport of the call the current command runs for; none outside a
 /// call, as when a test calls a command directly. It is the task's, so work
 /// a command moves to a blocking thread goes through [`blocking`].
@@ -72,7 +79,10 @@ pub(crate) fn carry<F: std::future::Future>(
 ) -> impl std::future::Future<Output = F::Output> {
     let transport = transport();
     let connector = through_connectors();
-    let work = CONNECTOR.scope(connector, crate::from::carry(work));
+    let work = CONNECTOR.scope(
+        connector,
+        CONNECTOR_FILES.scope(connector_files(), crate::from::carry(work)),
+    );
     async move {
         match transport {
             Some(transport) => TRANSPORT.scope(transport, work).await,
@@ -88,10 +98,13 @@ pub async fn blocking<R: Send + 'static>(
 ) -> Result<R, tokio::task::JoinError> {
     let transport = transport();
     let connector = through_connectors();
+    let files = connector_files();
     tokio::task::spawn_blocking(move || {
-        CONNECTOR.sync_scope(connector, || match transport {
-            Some(transport) => TRANSPORT.sync_scope(transport, work),
-            None => work(),
+        CONNECTOR.sync_scope(connector, || {
+            CONNECTOR_FILES.sync_scope(files, || match transport {
+                Some(transport) => TRANSPORT.sync_scope(transport, work),
+                None => work(),
+            })
         })
     })
     .await
@@ -115,7 +128,8 @@ pub(crate) struct Group {
 
 /// A tool set as served: its tools, found among the groups, and its own.
 struct Set {
-    name: &'static str,
+    name: String,
+    files: Option<std::sync::Arc<crate::config::ConnectorFiles>>,
     instructions: String,
     output_schemas: bool,
     tools: Vec<Command>,
@@ -222,7 +236,8 @@ impl Mcp {
                     upstream
                 });
                 Set {
-                    name: set.name,
+                    name: set.name.into(),
+                    files: None,
                     instructions: (set.instructions)(told),
                     output_schemas: set.output_schemas,
                     // A command of an area turned off is not there to serve.
@@ -265,6 +280,88 @@ impl Mcp {
         }
     }
 
+    pub(crate) fn configured(
+        mut self,
+        config: &crate::config::Config,
+        node: &crate::config::NodeSection,
+        areas: &[&str],
+    ) -> anyhow::Result<Self> {
+        const FILE_TOOLS: &[&str] = &[
+            "file_list",
+            "file_read",
+            "file_list_images",
+            "file_read_image",
+        ];
+        const SHARED_TOOLS: &[&str] = &["media_make", "media_show"];
+        for set in &config.connector_sets(node)? {
+            let name = &set.name;
+            anyhow::ensure!(
+                !name.is_empty()
+                    && name.len() <= 64
+                    && name
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                    && ![AGENT, NODE].contains(&name.as_str())
+                    && !areas.contains(&name.as_str())
+                    && self.sets.iter().all(|other| other.name != *name),
+                "invalid or duplicate connector set name {name:?}"
+            );
+            let instructions = std::fs::read_to_string(config.path(&set.instructions))?;
+            let instructions = match &set.desk {
+                Some(desk) => format!("{instructions}\nDecision desk: {desk}"),
+                None => instructions,
+            };
+            let forward = match (&set.forward, &set.forward_token_file) {
+                (Some(url), Some(token_file)) => Some(std::sync::Arc::new(
+                    Upstream::new(url, format!("connector {name} bridge"))?
+                        .with_token(&crate::config::private_text(&config.path(token_file))?)?,
+                )),
+                (None, None) => None,
+                _ => anyhow::bail!("connector {name} requires both forward and forward_token_file"),
+            };
+            let mut files = set.files.clone();
+            for path in &mut files.roots {
+                *path = config.path(path).canonicalize()?;
+                anyhow::ensure!(path.is_dir(), "connector {name} root must be a folder");
+            }
+            for path in &mut files.withheld {
+                *path = config.path(path);
+            }
+            let mut tools = Vec::<Command>::new();
+            for tool in &set.tools {
+                anyhow::ensure!(
+                    (FILE_TOOLS.contains(&tool.as_str()) && !files.roots.is_empty())
+                        || SHARED_TOOLS.contains(&tool.as_str()),
+                    "tool {tool} is unavailable to configured connector {name}"
+                );
+                anyhow::ensure!(
+                    !tools.iter().any(|c| c.name == tool),
+                    "duplicate tool {tool}"
+                );
+                let command = self
+                    .groups
+                    .iter()
+                    .flat_map(|group| &group.commands)
+                    .find(|c| c.name == tool)
+                    .ok_or_else(|| anyhow::anyhow!("tool {tool} is disabled or absent"))?;
+                tools.push(command.clone());
+            }
+            self.sets.push(Set {
+                name: name.clone(),
+                instructions,
+                output_schemas: false,
+                tools,
+                leaves: self.groups.iter().map(|g| g.name).collect(),
+                forward,
+                files: Some(std::sync::Arc::new(files)),
+                alerts: &[],
+                mark: None,
+                renamed: &[],
+            });
+        }
+        Ok(self)
+    }
+
     /// Keeps the changes through the connectors' door and tells the user
     /// of what needs them ([`notice`]).
     pub(crate) fn door(mut self, door: Option<notice::Door>) -> Mcp {
@@ -277,7 +374,8 @@ impl Mcp {
         let (instructions, tools) = together(offered)?;
         if !tools.is_empty() {
             self.sets.push(Set {
-                name: AGENT,
+                name: AGENT.into(),
+                files: None,
                 instructions,
                 output_schemas: false,
                 tools,
@@ -301,9 +399,9 @@ impl Mcp {
     }
 
     /// The tool set `reach` is, if it is one.
-    fn set_name(&self, reach: &Reach) -> Option<&'static str> {
+    fn set_name(&self, reach: &Reach) -> Option<&str> {
         match reach {
-            Reach::Set(at) => Some(self.sets[*at].name),
+            Reach::Set(at) => Some(self.sets[*at].name.as_str()),
             Reach::Groups(_) => None,
         }
     }
@@ -317,8 +415,16 @@ impl Mcp {
         let alert = self
             .sets
             .iter()
-            .find(|set| Some(set.name) == caller.set)
+            .find(|set| Some(set.name.as_str()) == caller.set.as_deref())
             .is_some_and(|set| set.alerts.contains(&tool));
+        // The shared connector record must not keep private workspaces' payloads.
+        if self
+            .sets
+            .iter()
+            .any(|set| set.files.is_some() && Some(set.name.as_str()) == caller.set.as_deref())
+        {
+            return;
+        }
         door.called(caller, tool, &args, call, alert);
     }
 
@@ -328,13 +434,17 @@ impl Mcp {
         if !caller.connector {
             return;
         }
-        let Some(set) = self.sets.iter().find(|set| Some(set.name) == caller.set) else {
+        let Some(set) = self
+            .sets
+            .iter()
+            .find(|set| Some(set.name.as_str()) == caller.set.as_deref())
+        else {
             return;
         };
         if let Some(mark) = set.mark {
             let arrival = Arrival {
                 tool,
-                set: set.name,
+                set: &set.name,
                 product: notice::product(&caller.who),
                 id,
                 at: jiff::Zoned::now(),
@@ -358,7 +468,12 @@ impl Mcp {
     /// The groups `names` (`a,b`) asks for, or the one tool set it names,
     /// or why there is no such server.
     fn reach(&self, names: &str) -> Result<Reach, String> {
-        if let Some(at) = self.sets.iter().position(|s| s.name == names) {
+        self.reach_at(names, false)
+    }
+
+    fn reach_at(&self, names: &str, door: bool) -> Result<Reach, String> {
+        let visible = |s: &Set| door || s.files.is_none();
+        if let Some(at) = self.sets.iter().position(|s| visible(s) && s.name == names) {
             return Ok(Reach::Set(at));
         }
         let mut reach = Vec::new();
@@ -369,12 +484,17 @@ impl Mcp {
                 None if self.off.contains(&name) => {
                     return Err(format!("the area {name} is turned off on this node"));
                 }
-                None if self.sets.iter().any(|s| s.name == name) => {
+                None if self.sets.iter().any(|s| visible(s) && s.name == name) => {
                     return Err(format!("{PATH}/{name} is a tool set of its own"));
                 }
                 None => {
                     let mut servers = self.names(&self.everything());
-                    servers.extend(self.sets.iter().map(|s| s.name));
+                    servers.extend(
+                        self.sets
+                            .iter()
+                            .filter(|s| visible(s))
+                            .map(|s| s.name.as_str()),
+                    );
                     return Err(format!(
                         "no MCP server {name}; this node's are {}",
                         servers.join(", ")
@@ -387,10 +507,10 @@ impl Mcp {
         Ok(Reach::Groups(reach))
     }
 
-    fn names(&self, reach: &Reach) -> Vec<&'static str> {
+    fn names(&self, reach: &Reach) -> Vec<&str> {
         match reach {
             Reach::Groups(at) => at.iter().map(|&at| self.groups[at].name).collect(),
-            Reach::Set(at) => vec![self.sets[*at].name],
+            Reach::Set(at) => vec![self.sets[*at].name.as_str()],
         }
     }
 
@@ -523,7 +643,18 @@ impl Mcp {
                     self.mark(caller, command.name, &id, &mut args);
                     (command.call)(args)
                 });
-                let run = CONNECTOR.scope(connector, crate::from::scope(sender, run));
+                let files = if caller.connector {
+                    self.sets
+                        .iter()
+                        .find(|set| Some(set.name.as_str()) == caller.set.as_deref())
+                        .and_then(|set| set.files.clone())
+                } else {
+                    connector_files()
+                };
+                let run = CONNECTOR.scope(
+                    connector,
+                    CONNECTOR_FILES.scope(files, crate::from::scope(sender, run)),
+                );
                 TRANSPORT.scope(transport, run).await
             }
             Err(error) => Err(error),

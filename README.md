@@ -168,6 +168,31 @@ the same. The app opens its window through X11, or WSLg in WSL. If it lacks
 a library, the script names it; on Debian or Ubuntu,
 `sudo apt-get install -y libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-xkb1`.
 
+### Private connector settings
+
+A node can add a tool set for a workspace with its own tools and instructions:
+
+```toml
+[[node.connector_sets]]
+name = "my-workspace"
+instructions = "workspace.md"
+forward = "http://127.0.0.1:3211/mcp"
+forward_token_file = "private/bridge-token"
+tools = ["file_list", "file_read"]
+files = { roots = ["/path/to/workspace"], withheld = ["/path/to/workspace/keys"] }
+```
+
+The set answers at `/mcp/my-workspace` on the connectors' listener.
+The bridge must accept stateless JSON-RPC and the bearer credential from
+`forward_token_file`. Keep that file private and outside any folder clients
+can read. The node serves only the listed local tools and tools the bridge
+advertises. File tools use the set's roots, including the node's existing
+connector exclusions. The optional `desk` URL is included in the instructions.
+
+When the main config is tracked, `[node] connector_sets_file` can name a
+private TOML file containing the same tables as `[[connector_sets]]`.
+Relative paths resolve from the main config's directory.
+
 ### Update and remove
 
 `ahjo upgrade --release latest` puts in the newest release, fetched with
