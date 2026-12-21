@@ -3,7 +3,10 @@
 //! existing directory, keyed by connector name. Other connectors keep the
 //! default directory under the node's config folder. A tracked config can
 //! keep the map in a private file named by `[media] output_roots_file`.
-//! media-gen owns GPU admission and the lifetime of its ComfyUI process.
+//! `[media] program` names media-gen's command line and `[media] lint` the
+//! prompt lint run before each job; without a program media_make answers
+//! `media_unavailable`. media-gen owns GPU admission and the lifetime of its
+//! ComfyUI process.
 //!
 //! What lasts: images stay in their job folder for good; a failed job keeps
 //! its `media-gen.log` there, a finished one does not. Job status, and the
@@ -35,8 +38,6 @@ pub const LISTING: Listing = Listing {
     build: &build,
 };
 
-const MEDIA_GEN: &str = "/srv/media-gen/bin/media-gen";
-const LINT: &str = "/srv/media-gen/skills/anima-prompting/scripts/prompt_lint.py";
 const MAX_BYTES: usize = 5 * 1024 * 1024;
 const MAX_JOBS: usize = 4096;
 const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
@@ -46,6 +47,11 @@ const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 struct Section {
     output_roots: BTreeMap<String, PathBuf>,
     output_roots_file: Option<PathBuf>,
+    /// media-gen's command line, which makes the images. None, media_make
+    /// says the node has none.
+    program: Option<PathBuf>,
+    /// The prompt lint run before a job (`prompt_lint.py`). None, none is.
+    lint: Option<PathBuf>,
 }
 
 fn output_roots(setup: &Setup) -> anyhow::Result<BTreeMap<String, PathBuf>> {
@@ -55,8 +61,8 @@ fn output_roots(setup: &Setup) -> anyhow::Result<BTreeMap<String, PathBuf>> {
         config.known(&["media"])?;
         let extra: Section = config.section("media")?;
         anyhow::ensure!(
-            extra.output_roots_file.is_none(),
-            "media output roots file cannot include another file"
+            extra.output_roots_file.is_none() && extra.program.is_none() && extra.lint.is_none(),
+            "media output roots file holds output_roots alone"
         );
         for (name, path) in extra.output_roots {
             anyhow::ensure!(
@@ -83,12 +89,14 @@ fn output_roots(setup: &Setup) -> anyhow::Result<BTreeMap<String, PathBuf>> {
 }
 
 pub fn build(setup: &Setup) -> anyhow::Result<Built> {
+    let section: Section = setup.config.section("media")?;
+    let at = |path: Option<PathBuf>| path.map(|p| setup.config.path(&p));
     Built::now(Media {
         state: Arc::new(State {
             dir: setup.dir.join("media"),
             output_roots: output_roots(setup)?,
-            program: PathBuf::from(MEDIA_GEN),
-            linter: PathBuf::from(LINT),
+            program: at(section.program),
+            linter: at(section.lint),
             jobs: Mutex::new(HashMap::new()),
             admission: Arc::new(Semaphore::new(4)),
             shutdown: watch::channel(false).0,
@@ -102,8 +110,8 @@ struct Media {
 struct State {
     dir: PathBuf,
     output_roots: BTreeMap<String, PathBuf>,
-    program: PathBuf,
-    linter: PathBuf,
+    program: Option<PathBuf>,
+    linter: Option<PathBuf>,
     jobs: Mutex<HashMap<String, Job>>,
     admission: Arc<Semaphore>,
     shutdown: watch::Sender<bool>,
@@ -275,6 +283,12 @@ async fn start(state: Arc<State>, r: MediaMake) -> Result<MediaMade, Error> {
         ));
     }
     let (width, height, variants) = validate(&r)?;
+    let program = state.program.clone().ok_or_else(|| {
+        Error::new(
+            "media_unavailable",
+            "This node names no media-gen; set [media] program in its config.",
+        )
+    })?;
     let permit = state.admission.clone().try_acquire_owned().map_err(|_| {
         Error::new(
             "media_busy",
@@ -282,11 +296,13 @@ async fn start(state: Arc<State>, r: MediaMake) -> Result<MediaMade, Error> {
         )
     })?;
     let mut shutdown = state.shutdown.subscribe();
-    tokio::select! {
-        result = tokio::time::timeout(Duration::from_secs(5), lint(&state.linter, &r.prompt)) => {
-            result.map_err(|_| Error::new("media_unavailable", "Prompt lint timed out; retry or check media-gen."))??;
+    if let Some(linter) = &state.linter {
+        tokio::select! {
+            result = tokio::time::timeout(Duration::from_secs(5), lint(linter, &r.prompt)) => {
+                result.map_err(|_| Error::new("media_unavailable", "Prompt lint timed out; retry or check media-gen."))??;
+            }
+            _ = shutdown.changed() => return Err(Error::new("media_stopping", "The node is stopping; retry after it starts.")),
         }
-        _ = shutdown.changed() => return Err(Error::new("media_stopping", "The node is stopping; retry after it starts.")),
     }
     let id = Uuid::new_v4().to_string();
     let seed = r.seed.unwrap_or_else(|| {
@@ -330,7 +346,7 @@ async fn start(state: Arc<State>, r: MediaMake) -> Result<MediaMade, Error> {
             height,
             variants,
             seed,
-            program: state.program.clone(),
+            program,
         };
         let outcome = generate(
             state.output_roots.get(&owner).unwrap_or(&state.dir),
@@ -753,8 +769,8 @@ fn main() {
                 state: Arc::new(State {
                     dir: setup.dir.join("media"),
                     output_roots: output_roots(setup)?,
-                    program: FAKE.get().unwrap().clone(),
-                    linter: FAKE.get().unwrap().clone(),
+                    program: Some(FAKE.get().unwrap().clone()),
+                    linter: Some(FAKE.get().unwrap().clone()),
                     jobs: Mutex::new(HashMap::new()),
                     admission: Arc::new(Semaphore::new(4)),
                     shutdown: watch::channel(false).0,
