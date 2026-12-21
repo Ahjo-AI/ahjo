@@ -629,8 +629,9 @@ fn a_push_that_did_not_happen_is_said_until_one_does() {
     let needs = health["needs"][0].as_str().unwrap();
     holds(needs, &["not pushed since 2"]);
 
-    // Back, and with a commit that this machine does not have.
-    std::fs::rename(&away, &remote).unwrap();
+    // Back, and with a commit that this machine does not have. It is
+    // pushed while the remote is away, so the server's retry, which
+    // starts once it is back, never races it for the branch.
     let theirs = [
         &[
             "-C",
@@ -641,11 +642,12 @@ fn a_push_that_did_not_happen_is_said_until_one_does() {
             "-m",
             "theirs",
         ][..],
-        &["-C", &other, "push", "-q"],
+        &["-C", &other, "push", "-q", &away, "main"],
     ];
     for args in theirs {
         home.git(args);
     }
+    std::fs::rename(&away, &remote).unwrap();
     edit("Long", "Wide", false);
     until("being behind is said", &|| {
         home.brain(&["status"]).contains("run brain pull")
