@@ -1261,3 +1261,90 @@ files = {{ roots = [{root:?}], withheld = [{hidden:?}] }}
     .await;
     assert_eq!(compiled["isError"], false, "{compiled}");
 }
+
+/// A configured set with a `base` serves the compiled set's whole surface
+/// (its tools, `swarm_*` reach, media and marks) while its files stay in its
+/// own roots, through its own tools and its relays alike, and it reaches no
+/// brain command (Perttu, 2026-12-21: the Retreat connector has broad Swarm
+/// access; retreat-23v).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_configured_set_on_a_base_takes_its_tools_and_keeps_its_roots() {
+    let door = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let Some(tmux) = Server::start_in("ahjo-based-connector") else {
+        return;
+    };
+    let dir = tmux.dir().to_path_buf();
+    let root = dir.join("private");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(dir.join("outside.txt"), "outside").unwrap();
+    std::fs::write(dir.join("instructions"), "Fixture instructions.").unwrap();
+    let more = format!(
+        r#"
+[node]
+connectors = {{ listen = "{door}" }}
+[[node.connector_sets]]
+name = "based-set"
+base = "muse"
+instructions = {:?}
+files = {{ roots = [{root:?}] }}
+"#,
+        dir.join("instructions")
+    );
+    let (_tmux, _node) = node_on(tmux, &more);
+    let names = |tools: Vec<Value>| -> Vec<String> {
+        tools
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let based = names(list(door, "/mcp/based-set").await);
+    assert_eq!(based, names(list(door, "/mcp/muse").await));
+    for tool in [
+        "session_launch",
+        "swarm_change",
+        "file_write",
+        "media_make",
+        "media_show",
+    ] {
+        assert!(based.iter().any(|t| t == tool), "{tool}: {based:?}");
+    }
+    let found = call(
+        door,
+        "/mcp/based-set",
+        "swarm_search",
+        json!({ "query": "brain page" }),
+    )
+    .await;
+    assert!(!found.to_string().contains("\"brain_"), "{found}");
+    let written = call(
+        door,
+        "/mcp/based-set",
+        "file_write",
+        json!({ "path": root.join("note.txt"), "text": "kept" }),
+    )
+    .await;
+    assert_eq!(written["isError"], false, "{written}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("note.txt")).unwrap(),
+        "kept"
+    );
+    let outside = call(
+        door,
+        "/mcp/based-set",
+        "file_read",
+        json!({ "path": dir.join("outside.txt") }),
+    )
+    .await;
+    assert_eq!(error_of(&outside)["code"], "outside_roots", "{outside}");
+    let relayed = call(
+        door,
+        "/mcp/based-set",
+        "swarm_read",
+        json!({ "command": "file_read", "arguments": { "path": dir.join("outside.txt") } }),
+    )
+    .await;
+    assert_eq!(error_of(&relayed)["code"], "outside_roots", "{relayed}");
+}

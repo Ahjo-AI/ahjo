@@ -2,7 +2,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Start a clean local still image. Use media_show with the returned job id.
+/// Start a local still image. Use media_show with the returned job id.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MediaMake {

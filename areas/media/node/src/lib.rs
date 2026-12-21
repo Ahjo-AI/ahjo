@@ -4,6 +4,13 @@
 //! default directory under the node's config folder. A tracked config can
 //! keep the map in a private file named by `[media] output_roots_file`.
 //! media-gen owns GPU admission and the lifetime of its ComfyUI process.
+//!
+//! What lasts: images stay in their job folder for good; a failed job keeps
+//! its `media-gen.log` there, a finished one does not. Job status, and the
+//! idempotency keys of `media_make`, are kept in memory, per connector set,
+//! for a day (at most 4096 jobs, four running): a node restart stops the
+//! running jobs and forgets them all, so `media_show` then answers
+//! `job_not_found` and the client makes the image again.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -160,32 +167,6 @@ fn validate(r: &MediaMake) -> Result<(u32, u32, u8), Error> {
             "Give a prompt of 1 to 4000 bytes.",
         ));
     }
-    // The shared tools are for clean stills. Refuse plainly explicit requests;
-    // this check is not a general classifier of generated image content.
-    let words = r.prompt.to_lowercase();
-    let terms = [
-        "nude",
-        "nudity",
-        "naked",
-        "porn",
-        "erotic",
-        "sexually explicit",
-        "sexual intercourse",
-        "topless",
-        "undressed",
-        "genitals",
-        "genitalia",
-        "nipples",
-        "explicit sex",
-        "sexual act",
-        "masturbat",
-    ];
-    if terms.iter().any(|term| words.contains(term)) {
-        return Err(Error::new(
-            "clean_stills_only",
-            "Describe a clean still image and retry.",
-        ));
-    }
     if r.negative.as_ref().is_some_and(|s| s.len() > 2000) {
         return Err(Error::new(
             "invalid_argument",
@@ -269,7 +250,10 @@ async fn lint(program: &Path, prompt: &str) -> Result<(), Error> {
         )
     })?;
     if !output.status.success() {
-        let details = String::from_utf8_lossy(&output.stdout);
+        let details: String = String::from_utf8_lossy(&output.stdout)
+            .chars()
+            .take(2000)
+            .collect();
         return Err(Error::new(
             "prompt_lint",
             format!("Describe only what is visible in one frame, then retry: {details}"),
@@ -399,7 +383,8 @@ async fn generate(
     private_dir(&dir)
         .map_err(|e| format!("Cannot create private image folder ({e}); check its permissions."))?;
     let negative = format!(
-        "nude, nudity, explicit, loli, chibi, letterboxing, pillarboxing, black border, white border, {}",
+        // Anima's recipe negative (media-gen's anima-prompting skill); no content filter.
+        "loli, chibi, letterboxing, pillarboxing, black border, white border, {}",
         r.negative.as_deref().unwrap_or("")
     );
     let mut lines = String::new();
@@ -521,6 +506,8 @@ async fn generate(
             sha256: hex::encode(Sha256::digest(&bytes)),
         });
     }
+    // The log only explains a failure; a finished job keeps its images alone.
+    let _ = tokio::fs::remove_file(&log).await;
     Ok(images)
 }
 
@@ -669,8 +656,10 @@ mod tests {
         r.name = Some("../escape".into());
         assert_eq!(validate(&r).unwrap_err().code, "invalid_argument");
         r.name = None;
+        // The user rejected content rules on these tools (2026-12-21): a
+        // prompt is bounded by size only.
         r.prompt = "a nude figure".into();
-        assert_eq!(validate(&r).unwrap_err().code, "clean_stills_only");
+        assert!(validate(&r).is_ok());
     }
 
     #[tokio::test]

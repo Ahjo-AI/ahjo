@@ -75,6 +75,11 @@ pub struct ConnectorSet {
     pub forward: Option<String>,
     pub forward_token_file: Option<PathBuf>,
     pub desk: Option<String>,
+    /// A compiled set (`muse`, `chatgpt`) whose tools, `swarm_*` reach and
+    /// call marks this set takes whole, in place of `tools`. Its own
+    /// instructions, forward and file roots still apply, and it leaves what
+    /// the base leaves, so a base that forwards the brain reaches no brain.
+    pub base: Option<String>,
     #[serde(default)]
     pub files: ConnectorFiles,
     #[serde(default)]

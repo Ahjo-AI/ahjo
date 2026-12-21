@@ -139,6 +139,7 @@ pub(crate) struct Group {
 }
 
 /// A tool set as served: its tools, found among the groups, and its own.
+#[derive(Clone)]
 struct Set {
     name: String,
     files: Option<std::sync::Arc<crate::config::ConnectorFiles>>,
@@ -338,6 +339,34 @@ impl Mcp {
             }
             for path in &mut files.withheld {
                 *path = config.path(path);
+            }
+            if let Some(base) = &set.base {
+                anyhow::ensure!(
+                    set.tools.is_empty(),
+                    "connector {name} names a base, so it takes the base's tools, not its own"
+                );
+                let base = self
+                    .sets
+                    .iter()
+                    .find(|s| s.files.is_none() && s.name != AGENT && s.name == *base)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("connector {name}'s base {base} is no compiled tool set")
+                    })?;
+                anyhow::ensure!(
+                    !files.roots.is_empty()
+                        || !base.tools.iter().any(|c| c.name.starts_with("file_")),
+                    "connector {name} takes file tools from {}, so it needs file roots",
+                    base.name
+                );
+                let set = Set {
+                    name: name.clone(),
+                    instructions,
+                    forward,
+                    files: Some(std::sync::Arc::new(files)),
+                    ..base.clone()
+                };
+                self.sets.push(set);
+                continue;
             }
             let mut tools = Vec::<Command>::new();
             for tool in &set.tools {
