@@ -569,6 +569,23 @@ fn two_hours_apart(records: &Path, hour: u64) {
     }
 }
 
+/// Waits until the day file `hour` is in is compressed: a start does that
+/// to days before yesterday on a thread that outlives the meter, and a file
+/// it makes while a test removes the folder fails the removal.
+async fn day_compressed(records: &Path, hour: u64) {
+    let day = ahjo_host::meter::hours::day(hour);
+    let plain = records.join("machine").join(format!("{day}.jsonl"));
+    let deadline = tokio::time::Instant::now() + ahjo_testkit::timeout(Duration::from_secs(10));
+    while plain.exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{} was never compressed",
+            plain.display()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 fn kept_out(machine: &Machine) -> Vec<String> {
     machine
         .events
@@ -614,6 +631,7 @@ async fn hours_asleep_are_written_once_and_never_wanted_again() {
     assert_eq!(at(hour), 2);
     assert_eq!(at(hour + HOUR_MS), 0, "asleep, written empty");
     assert_eq!(at(hour + 4 * HOUR_MS), 2);
+    day_compressed(&records, hour).await;
     drop(meter);
 
     // The next start: the day files are gone, so anything it worked out
@@ -675,6 +693,7 @@ async fn a_new_version_works_the_hours_out_again_after_the_old() {
                 .is_some_and(|h| h.v != 2 && h.hour + HOUR_MS == before)
         })
         .await;
+    day_compressed(&records, hour).await;
     drop(meter);
     assert!(
         std::fs::read_to_string(records.join("hours.jsonl"))
