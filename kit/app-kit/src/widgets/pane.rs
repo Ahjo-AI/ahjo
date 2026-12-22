@@ -66,10 +66,12 @@ pub fn follow_focus(
             }
             asked.set(false);
             let view = scrolled.bounds();
-            let by = if b.top() < view.top() {
-                view.top() - b.top()
+            // One taller than the view shows from its top. Whole pixels and
+            // one to spare, so no edge of it is cut by a fraction.
+            let by = if b.top() < view.top() || b.size.height > view.size.height {
+                (view.top() - b.top()).ceil() + px(1.)
             } else if b.bottom() > view.bottom() {
-                view.bottom() - b.bottom()
+                (view.bottom() - b.bottom()).floor() - px(1.)
             } else {
                 return;
             };

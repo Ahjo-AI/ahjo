@@ -301,6 +301,10 @@ fn fakes(dir: &Path, hideaway: &Path) -> std::path::PathBuf {
              FragmentPath=/etc/systemd/system/landmass-backup.timer\n\
              TimersCalendar={ OnCalendar=*-*-* 05:30:00 ; next_elapse=Sat 2026-12-05 07:30:00 EET }",
         ),
+        unit(
+            "landmass-backup.service",
+            "Type=oneshot\nActiveState=inactive\nSubState=dead",
+        ),
         trigger(
             "apt-daily.timer",
             "apt-daily.service",

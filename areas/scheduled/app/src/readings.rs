@@ -422,7 +422,7 @@ impl Readings {
     pub fn coverage(&self, kind: Kind) -> Coverage {
         let of = |t: &Timers| match (&t.error, &t.unread) {
             (Some(_), _) => Coverage::Partial,
-            _ if t.list.is_none() => Coverage::Unread,
+            _ if t.reading && t.list.is_none() => Coverage::Unread,
             (None, Some(unread)) if !unread.is_empty() => Coverage::Partial,
             (None, Some(_)) if !t.notes.is_empty() => Coverage::Listed,
             (None, None) if !t.notes.is_empty() => Coverage::Partial,
@@ -433,7 +433,7 @@ impl Readings {
             Kind::Prompt => (self.prompts.values())
                 .map(|p| match p.error {
                     Some(_) => Coverage::Partial,
-                    None if p.list.is_none() => Coverage::Unread,
+                    None if p.reading && p.list.is_none() => Coverage::Unread,
                     None => Coverage::Whole,
                 })
                 .collect(),

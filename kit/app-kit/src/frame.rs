@@ -594,8 +594,7 @@ pub fn settle(
         for s in f.stack.iter_mut() {
             // One that took the keyboard before it opened hides where it
             // was: it goes to the page, as a window-level press does.
-            let took =
-                matches!((&*s, &before), (Surface::Layer(l), Some(b)) if l.focus.as_ref() == Some(b));
+            let took = before.is_some() && s.focus() == before.as_ref();
             let back = match s {
                 Surface::Popup(p) => &mut p.back,
                 Surface::Layer(l) => &mut l.back,

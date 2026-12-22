@@ -123,6 +123,8 @@ impl Render for ScheduledPage {
             .child(
                 div()
                     .track_focus(&self.times)
+                    // A press goes where it is seen: nothing scrolls for it.
+                    .capture_any_mouse_down(cx.listener(|page, _, _, _| page.follow.set(false)))
                     .flex_1()
                     .min_h_0()
                     .child(body),

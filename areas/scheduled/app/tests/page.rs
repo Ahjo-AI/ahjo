@@ -1749,7 +1749,10 @@ fn a_send_opens_the_session_it_went_to_and_no_other(cx: &mut TestAppContext) {
     });
     assert!(!last_shows(cx));
     cx.simulate_keystrokes("down down down down down down down");
-    until(cx, "the last send in view", last_shows);
+    cx.run_until_parked();
+    let at = |cx: &mut VisualTestContext, s| cx.debug_bounds(s);
+    let drawn = (at(cx, "operations-agenda-list"), at(cx, "agenda-daily"));
+    assert!(last_shows(cx), "the last send in view: {drawn:?}");
     cx.simulate_resize(room);
     // The send with the keyboard goes as the view and the week change: the
     // page still hears its keys.
@@ -1792,6 +1795,17 @@ fn a_send_opens_the_session_it_went_to_and_no_other(cx: &mut TestAppContext) {
             .is_some()
     });
     assert_eq!(asked.len(), 1, "the other alpha is not opened");
+
+    // The card closed, the page hears its keys again.
+    let today = jiff::Zoned::now().date();
+    let monday = today - jiff::Span::new().days(today.weekday().to_monday_zero_offset());
+    let after_next = monday + jiff::Span::new().days(14);
+    let head: &'static str = format!("calendar-day-{after_next}").leak();
+    assert!(cx.debug_bounds(head).is_none());
+    cx.simulate_keystrokes("escape right");
+    until(cx, "the week after next, by its key", |cx| {
+        cx.debug_bounds("card-pressed").is_none() && cx.debug_bounds(head).is_some()
+    });
 }
 
 /// The node-wide id of the session the prompt's newest send went to.
