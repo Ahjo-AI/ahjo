@@ -185,8 +185,11 @@ impl Config {
     /// their `--`; none when no harness, or more than one, runs it through a
     /// wrapper. Read as [`runs_program`] reads them: split at white space.
     pub fn wrapper(&self, program: &str) -> Vec<String> {
-        let runs = |h: &&Harness| runs_program(h) == Some(program);
-        let Some(harness) = self.harness(program).filter(runs) else {
+        let mut runs = self
+            .harnesses
+            .iter()
+            .filter(|h| runs_program(h) == Some(program));
+        let (Some(harness), None) = (runs.next(), runs.next()) else {
             return Vec::new();
         };
         let words: Vec<&str> = std::iter::once(harness.command.as_str())
@@ -687,6 +690,9 @@ mod tests {
         // Its own `--` before a prompt is no wrapper.
         let own = Config::parse("harness codex codex --yolo -- hello\n").unwrap();
         assert!(own.wrapper("codex").is_empty());
+        // The program counts, not an id that happens to be its name.
+        let named = Config::parse("harness agy other\nharness b switch auto -- agy\n").unwrap();
+        assert_eq!(named.wrapper("agy"), ["switch", "auto", "--"]);
         assert_eq!(id(""), None);
         assert_eq!(id("gemini"), None);
         // A wrapper that starts the harness answers to the program it starts.
