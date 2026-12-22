@@ -52,12 +52,14 @@ Before a change goes to main it passes one full set of checks. Choose either
   ```sh
   git push -u origin <name>
   gh run list -R Ahjo-AI/ahjo --branch <name> --commit "$(git rev-parse HEAD)"
-  gh run watch -R Ahjo-AI/ahjo <run id> --exit-status
+  gh run watch -R Ahjo-AI/ahjo <run id> --exit-status --interval 60
   ```
 
   If the list is empty, wait 10 seconds and run it again. Run the watch as a
   background job, since it can outlast your tool's time limit. The checks pass
   when that run is green.
+  All agents here share GitHub's 5,000 requests an hour, so any loop of yours
+  that asks GitHub waits at least 60 seconds between requests.
 - **The local checks** below, quicker for a small crate when `heavy status`
   shows a free slot.
 
