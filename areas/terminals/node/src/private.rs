@@ -44,8 +44,8 @@ pub struct PrivateWorkspaces {
     home: Option<PathBuf>,
     /// The roots as last read, by the list's modification time.
     read: Mutex<Option<(SystemTime, Roots)>>,
-    /// The list was found missing and that was said.
-    said_missing: AtomicBool,
+    /// The list does not open, and that was said.
+    said_unopened: AtomicBool,
     /// The roots as last answered by, and whether they have changed since
     /// [`Self::has_changed`] was asked.
     answered: Mutex<(Option<Roots>, bool)>,
@@ -57,7 +57,7 @@ impl PrivateWorkspaces {
             list,
             home,
             read: Mutex::new(None),
-            said_missing: AtomicBool::new(false),
+            said_unopened: AtomicBool::new(false),
             answered: Mutex::default(),
         }
     }
@@ -93,32 +93,29 @@ impl PrivateWorkspaces {
     }
 
     fn read_roots(&self) -> Roots {
-        let stamp = match std::fs::metadata(&self.list) {
-            Ok(meta) => meta.modified().ok(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if !self.said_missing.swap(true, Ordering::Relaxed) {
+        // Opened each time: a list that may no longer be read keeps its
+        // modification time (ahjo-q7o8).
+        let file = match std::fs::File::open(&self.list) {
+            Ok(file) => file,
+            Err(e) => {
+                if !self.said_unopened.swap(true, Ordering::Relaxed) {
                     eprintln!(
-                        "ahjo: every session counts as private: {} is missing",
+                        "ahjo: every session counts as private: {}: {e}",
                         self.list.display()
                     );
                 }
                 return Roots::Unreadable;
             }
-            Err(e) => {
-                eprintln!(
-                    "ahjo: every session counts as private: {}: {e}",
-                    self.list.display()
-                );
-                return Roots::Unreadable;
-            }
         };
+        self.said_unopened.store(false, Ordering::Relaxed);
+        let stamp = file.metadata().and_then(|meta| meta.modified()).ok();
         let mut read = self.read.lock().unwrap_or_else(|e| e.into_inner());
         if let (Some(stamp), Some((at, roots))) = (stamp, read.as_ref())
             && *at == stamp
         {
             return roots.clone();
         }
-        let roots = self.read_list();
+        let roots = self.read_list(file);
         if let Some(stamp) = stamp {
             *read = Some((stamp, roots.clone()));
         }
@@ -127,10 +124,8 @@ impl PrivateWorkspaces {
 
     /// Each root as written, and where it leads when that differs: tmux
     /// names a session's folder with links resolved.
-    fn read_list(&self) -> Roots {
-        let list = std::fs::read(&self.list)
-            .map_err(|e| e.to_string())
-            .and_then(|bytes| serde_json::from_slice::<List>(&bytes).map_err(|e| e.to_string()));
+    fn read_list(&self, file: std::fs::File) -> Roots {
+        let list = serde_json::from_reader::<_, List>(std::io::BufReader::new(file));
         let list = match list {
             Ok(list) => list,
             Err(e) => {
@@ -233,6 +228,24 @@ mod tests {
         assert!(!private.has_changed(), "a change is told once");
         std::fs::remove_file(&file).unwrap();
         assert!(private.has_changed(), "a list gone is a change");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_list_that_may_no_longer_be_read_hides_every_session() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = ahjo_testkit::fresh_dir("ahjo-private-revoked");
+        let private = list(&dir, r#"{"roots":[]}"#);
+        assert!(!private.holds(Some("/srv/ahjo")));
+        let allow = |mode| {
+            let file = dir.join("private-workspaces.json");
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        allow(0o000);
+        assert!(private.holds(Some("/srv/ahjo")));
+        assert!(private.has_changed());
+        allow(0o600);
+        assert!(!private.holds(Some("/srv/ahjo")));
     }
 
     #[cfg(unix)]
