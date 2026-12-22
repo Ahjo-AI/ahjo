@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ShowQuota {
-    /// Read only this configured provider, bypassing the agy cache.
+    /// Read only this configured provider. agy is measured anew, past the
+    /// fifteen minutes its last reading is kept; the others always are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh: Option<String>,
 }

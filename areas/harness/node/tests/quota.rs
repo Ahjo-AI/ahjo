@@ -34,7 +34,7 @@ async fn each_harness_says_what_is_left_and_one_that_cannot_says_why() {
             "case \"$*\" in *secret-token*) echo token in args >&2; exit 2;; esac\n\
              while IFS= read -r l; do case $l in *'Bearer secret-token'*) ok=1;; esac; done\n\
              [ \"$ok\" = 1 ] || exit 3\n\
-             echo '{}'",
+             printf '%s\\n200' '{}'",
             r#"{"five_hour":{"utilization":100.0,"resets_at":"2099-01-01T05:00:00+00:00"},"seven_day":{"utilization":92.0,"resets_at":"2099-01-03T17:00:00+00:00"}}"#
         ),
     );
@@ -133,7 +133,7 @@ while IFS= read -r line; do
     esac
 done
 [ "$usage$token$account" = yesyesyes ] || exit 3
-echo '{"rate_limit":{"secondary_window":{"limit_window_seconds":18000,"used_percent":18,"reset_at":123},"primary_window":{"limit_window_seconds":604800,"used_percent":52,"reset_at":456}}}'"#,
+printf '%s\n200' '{"rate_limit":{"secondary_window":{"limit_window_seconds":18000,"used_percent":18,"reset_at":123},"primary_window":{"limit_window_seconds":604800,"used_percent":52,"reset_at":456}}}'"#,
     );
     program(
         &bin,
@@ -169,4 +169,72 @@ echo '{"accounts":[{"name":"main","left":71,"at":123}]}'"#,
             .await
             .is_err()
     );
+}
+
+/// agy answers only once Claude has been asked, which it never is while the
+/// node waits for agy first.
+#[tokio::test(flavor = "multi_thread")]
+async fn plans_are_read_at_the_same_time_and_keep_their_order() {
+    let home = fresh_dir("ahjo-quota-together");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(
+        home.join(".claude/.credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"secret-token"}}"#,
+    )
+    .unwrap();
+    let asked = home.join("asked");
+    program(
+        &bin,
+        "curl",
+        &format!(
+            "while IFS= read -r l; do :; done\n: > '{}'\nprintf '<html>secret-token\\n401'",
+            asked.display()
+        ),
+    );
+    program(
+        &bin,
+        "agy-account",
+        &format!(
+            "n=0\nwhile [ ! -e '{}' ]; do n=$((n+1)); [ $n -lt 200 ] || exit 5; /bin/sleep 0.05; done\n\
+             echo '{{\"accounts\":[{{\"name\":\"main\",\"left\":71,\"at\":123}}]}}'",
+            asked.display()
+        ),
+    );
+    let config = format!(
+        "[harness]\nhome = {home:?}\npath = [{bin:?}]\nquota = [\"agy\", \"claude\", \"openai\"]\n"
+    );
+    let node = Node::start(&[sessions::LISTING, ahjo_harness::LISTING], &config)
+        .await
+        .unwrap();
+    let read = node.call("harness_show_quota", json!({})).await.unwrap();
+    let h = &read["harnesses"];
+    assert_eq!(h[0]["harness"], "agy", "{read}");
+    assert_eq!(h[0]["week"]["left"], 71.0, "{read}");
+    // One that fails says why, without the page or the token, and touches
+    // no other.
+    let error = h[1]["error"].as_str().unwrap();
+    assert!(error.contains("sign-in has expired"), "{error}");
+    assert!(!read.to_string().contains("secret-token"), "{read}");
+    let error = h[2]["error"].as_str().unwrap();
+    assert!(error.contains("No OpenAI plan sign-in"), "{error}");
+    for garbled in ["{", r#"{"tokens":{}}"#] {
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::write(home.join(".codex/auth.json"), garbled).unwrap();
+        let read = node
+            .call("harness_show_quota", json!({"refresh":"openai"}))
+            .await
+            .unwrap();
+        let error = read["harnesses"][0]["error"].as_str().unwrap();
+        assert!(error.contains("sign-in required"), "{error}");
+    }
+    let quoted = r#"{"tokens":{"access_token":"a\"b","account_id":"plan"}}"#;
+    std::fs::write(home.join(".codex/auth.json"), quoted).unwrap();
+    let read = node
+        .call("harness_show_quota", json!({"refresh":"openai"}))
+        .await
+        .unwrap();
+    let error = read["harnesses"][0]["error"].as_str().unwrap();
+    assert_eq!(error, "Invalid usage credentials");
 }

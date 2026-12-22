@@ -8,6 +8,7 @@ use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
 use ahjo_harness_contract::quota::{Account, Quota, Quotas, Window};
+use futures_util::future::join_all;
 use serde::Deserialize;
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -43,9 +44,8 @@ pub fn installed(home: &Home) -> Vec<String> {
 }
 
 pub async fn read(home: &Home, harnesses: &[String], fresh: bool) -> Quotas {
-    // Few harnesses, and agy's reading outlasts the others together.
-    let mut read = Vec::with_capacity(harnesses.len());
-    for harness in harnesses {
+    // At the same time: agy can take minutes, and the others answer at once.
+    let reads = harnesses.iter().map(|harness| async move {
         let quota = match harness.as_str() {
             "claude" => claude(home).await,
             "codex" => codex(home, now()).await,
@@ -58,9 +58,11 @@ pub async fn read(home: &Home, harnesses: &[String], fresh: bool) -> Quotas {
             ..Quota::default()
         });
         quota.harness = harness.clone();
-        read.push(quota);
+        quota
+    });
+    Quotas {
+        harnesses: join_all(reads).await,
     }
-    Quotas { harnesses: read }
 }
 
 fn now() -> i64 {
@@ -98,6 +100,7 @@ async fn claude(home: &Home) -> Result<Quota, String> {
         .ok_or_else(|| format!("{} holds no Claude sign-in", home.show(&credentials)))?;
     let body = usage(
         home,
+        ("Claude", "claude"),
         CLAUDE_USAGE,
         &token,
         "anthropic-beta: oauth-2025-04-20",
@@ -124,6 +127,7 @@ async fn openai(home: &Home) -> Result<Quota, String> {
         serde_json::from_slice(&bytes).map_err(|_| "OpenAI plan sign-in required")?;
     let body = usage(
         home,
+        ("OpenAI", "codex"),
         "https://chatgpt.com/backend-api/wham/usage",
         &sign_in.tokens.access_token,
         &format!("ChatGPT-Account-Id: {}", sign_in.tokens.account_id),
@@ -148,8 +152,7 @@ fn openai_usage(body: &str, at: i64) -> Result<Quota, String> {
         limit_window_seconds: u64,
         reset_at: Option<i64>,
     }
-    let limits: Limits = serde_json::from_str(body)
-        .map_err(|_| "OpenAI plan usage unavailable; check the OpenAI sign-in")?;
+    let limits: Limits = serde_json::from_str(body).map_err(|_| "OpenAI's usage did not read")?;
     let windows = limits.rate_limit;
     let mut quota = Quota {
         read_at: Some(at),
@@ -166,13 +169,21 @@ fn openai_usage(body: &str, at: i64) -> Result<Quota, String> {
             _ => (),
         }
     }
-    if quota.week.is_none() {
-        return Err("OpenAI returned no weekly limit".into());
+    if quota.week.is_none() && quota.five_hours.is_none() {
+        return Err("OpenAI's usage has no weekly or five-hour window".into());
     }
     Ok(quota)
 }
 
-async fn usage(home: &Home, url: &str, token: &str, extra: &str) -> Result<String, String> {
+/// The body of a plan's usage. `plan` is its name and the program that renews
+/// its sign-in.
+async fn usage(
+    home: &Home,
+    plan: (&str, &str),
+    url: &str,
+    token: &str,
+    extra: &str,
+) -> Result<String, String> {
     let curl = home
         .which("curl")
         .ok_or_else(|| "curl is not installed".to_string())?;
@@ -189,7 +200,8 @@ async fn usage(home: &Home, url: &str, token: &str, extra: &str) -> Result<Strin
     );
     let mut command = run::command(home, &curl);
     command
-        .args(["--disable", "--silent", "--show-error", "--config", "-"])
+        .args(["--disable", "--silent", "--show-error"])
+        .args(["--write-out", "\\n%{http_code}", "--config", "-"])
         .stdin(Stdio::piped());
     let mut child = command.spawn().map_err(|e| format!("curl: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
@@ -209,7 +221,24 @@ async fn usage(home: &Home, url: &str, token: &str, extra: &str) -> Result<Strin
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    Ok(body.into_owned())
+    answered(plan, &body)
+}
+
+/// The body of an answer that ends in its HTTP status. A refusal says what to
+/// do and nothing of the body, which can be a whole web page.
+fn answered((name, renews): (&str, &str), answer: &str) -> Result<String, String> {
+    let (body, status) = answer.rsplit_once('\n').unwrap_or(("", answer));
+    match status.trim() {
+        "200" => Ok(body.to_owned()),
+        "401" => Err(format!(
+            "the {name} sign-in has expired; start {renews} to renew it"
+        )),
+        "403" => Err(format!("{name} refused to say its usage (403)")),
+        "429" => Err(format!(
+            "{name} was asked too often; try again in a few minutes"
+        )),
+        other => Err(format!("{name}'s usage did not answer ({other})")),
+    }
 }
 
 fn claude_usage(body: &str, now: i64) -> Result<Quota, String> {
@@ -223,14 +252,11 @@ fn claude_usage(body: &str, now: i64) -> Result<Quota, String> {
         five_hour: Option<Used>,
         seven_day: Option<Used>,
     }
-    let usage: Usage = serde_json::from_str(body).map_err(|_| {
-        let short: String = body.chars().take(200).collect();
-        format!("Claude's usage did not read: {short}")
-    })?;
+    let usage: Usage =
+        serde_json::from_str(body).map_err(|_| "Claude's usage did not read".to_string())?;
     let window = |u: Used| used(u.utilization, u.resets_at.as_deref().and_then(rfc3339));
-    if usage.seven_day.is_none() {
-        let short: String = body.chars().take(200).collect();
-        return Err(format!("Claude's usage has no weekly window: {short}"));
+    if usage.seven_day.is_none() && usage.five_hour.is_none() {
+        return Err("Claude's usage has no weekly or five-hour window".into());
     }
     Ok(Quota {
         week: usage.seven_day.map(window),
@@ -477,9 +503,37 @@ mod tests {
     }
 
     #[test]
-    fn claude_refusing_says_why() {
-        let error = claude_usage(r#"{"error":{"type":"authentication_error"}}"#, 0).unwrap_err();
-        assert!(error.contains("authentication_error"), "{error}");
+    fn a_refusal_says_what_to_do_and_nothing_of_the_page_it_came_with() {
+        let plan = ("Claude", "claude");
+        assert_eq!(answered(plan, "{}\n\n200").unwrap(), "{}\n");
+        for (status, says) in [
+            ("401", "start claude to renew"),
+            ("403", "refused"),
+            ("429", "asked too often"),
+            ("502", "(502)"),
+        ] {
+            let page = format!("<html>\nsecret page\n</html>\n{status}");
+            let error = answered(plan, &page).unwrap_err();
+            assert!(error.contains(says), "{error}");
+            assert!(!error.contains("html"), "{error}");
+        }
+    }
+
+    #[test]
+    fn one_window_alone_is_a_reading_and_none_is_not() {
+        let openai = |windows: &str| openai_usage(&format!(r#"{{"rate_limit":{windows}}}"#), 0);
+        let five = openai(
+            r#"{"primary_window":{"limit_window_seconds":18000,"used_percent":18},
+                "secondary_window":{"limit_window_seconds":60,"used_percent":99}}"#,
+        )
+        .unwrap();
+        assert_eq!(five.five_hours.unwrap().left, 82.0);
+        assert!(five.week.is_none(), "a window of another length is not one");
+        assert!(openai(r#"{"primary_window":null}"#).is_err());
+        assert!(openai_usage("<html>", 0).is_err());
+        let claude = claude_usage(r#"{"five_hour":{"utilization":40.0}}"#, 0).unwrap();
+        assert_eq!(claude.five_hours.unwrap().left, 60.0);
+        assert!(claude_usage(r#"{"error":{}}"#, 0).is_err());
     }
 
     #[test]
