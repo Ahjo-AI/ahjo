@@ -65,6 +65,21 @@ pub fn inside(folder: &str, path: &str) -> bool {
     path == folder || path.starts_with(&join(folder, ""))
 }
 
+/// What a delete says of the unsaved edits it takes along: three files by
+/// name, then how many more.
+pub fn loses(names: &[String]) -> Option<String> {
+    const NAMED: usize = 3;
+    let named = names.get(..NAMED).unwrap_or(names).join(", ");
+    match names.len() {
+        0 => None,
+        n if n > NAMED => Some(format!(
+            "Loses unsaved edits in {named} and {} more",
+            n - NAMED
+        )),
+        _ => Some(format!("Loses unsaved edits in {named}")),
+    }
+}
+
 /// The root a path is under: the longest that holds it.
 pub fn root_of<'a>(roots: &'a [Root], path: &str) -> Option<&'a Root> {
     roots
@@ -158,6 +173,29 @@ pub fn bad_name(name: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_delete_names_three_files_and_counts_the_rest() {
+        let names = |n: usize| -> Vec<String> {
+            ["a.rs", "b.rs", "c.rs", "d.rs", "e.rs"][..n]
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        };
+        assert_eq!(loses(&names(0)), None);
+        assert_eq!(
+            loses(&names(1)).as_deref(),
+            Some("Loses unsaved edits in a.rs")
+        );
+        assert_eq!(
+            loses(&names(3)).as_deref(),
+            Some("Loses unsaved edits in a.rs, b.rs, c.rs")
+        );
+        assert_eq!(
+            loses(&names(5)).as_deref(),
+            Some("Loses unsaved edits in a.rs, b.rs, c.rs and 2 more")
+        );
+    }
 
     #[test]
     fn a_long_name_gives_way_in_the_middle_and_keeps_its_extension() {

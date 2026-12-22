@@ -3047,8 +3047,8 @@ impl FilesPage {
                 let mut delete = MenuRow::new("Delete", with(|p, path, _, cx| p.delete(path, cx)))
                     .danger()
                     .delete_key();
-                if !lost.is_empty() {
-                    delete = delete.hint(format!("Loses unsaved edits in {}", lost.join(", ")));
+                if let Some(line) = paths::loses(&lost) {
+                    delete = delete.hint(line);
                 }
                 rows.push(delete);
             }
