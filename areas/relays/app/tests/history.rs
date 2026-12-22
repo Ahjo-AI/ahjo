@@ -5,7 +5,7 @@ use ahjo_core::NodeId;
 use ahjo_node_kit::{Listing, NodeClient};
 use ahjo_testkit::app::{Served, Started, serve, until};
 use ahjo_testkit::{node::Node, sessions};
-use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
+use gpui::{TestAppContext, VisualTestContext, point, px};
 
 const AREAS: &[Listing] = &[sessions::LISTING, ahjo_issue::LISTING, ahjo_relays::LISTING];
 fn relay() -> String {
@@ -50,8 +50,9 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
             scroll(cx, (500. - y).clamp(-400., 400.));
         }
     }
-    let at = cx.debug_bounds(selector).expect(selector).center();
-    cx.simulate_click(at, Modifiers::none());
+    // Once it holds still: the head's buttons move as its other ones come
+    // and go, and a click where one was is lost.
+    ahjo_testkit::app::click(cx, selector);
 }
 #[gpui::test]
 fn undo_and_redo_replay_both_wires_of_a_removed_shared_input(cx: &mut TestAppContext) {
