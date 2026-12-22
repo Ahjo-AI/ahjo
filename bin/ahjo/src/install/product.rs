@@ -301,6 +301,7 @@ async fn from_backup(flags: &Flags, folder: &Path) -> Result<Value, Error> {
             ),
         ));
     }
+    let had_data = data.exists();
     let had_program = recorded(&self::folder(product)?).is_some();
     let flags = Flags {
         name: Some(name.clone()),
@@ -337,6 +338,9 @@ async fn from_backup(flags: &Flags, folder: &Path) -> Result<Value, Error> {
     gone(std::fs::remove_file(&unit), &unit);
     gone(std::fs::remove_file(&file), &file);
     gone(std::fs::remove_dir_all(&data), &data);
+    if had_data {
+        gone(std::fs::create_dir(&data), &data);
+    }
     if !had_program && let Some((program, _)) = recorded(&self::folder(product)?) {
         gone(std::fs::remove_file(&program), &program);
         let record = self::folder(product)?.join(RECORD);

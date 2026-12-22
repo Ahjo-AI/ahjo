@@ -57,14 +57,7 @@ struct BrainArea {
 }
 impl Area for BrainArea {
     fn unset(&self) -> Vec<ahjo_core::commands::Unset> {
-        let corpus = ahjo_core::commands::Unset::new(
-            "[brain] corpus",
-            "reading and searching the brain's pages; the folder of its checkout",
-        );
-        (!self.brain.has_corpus())
-            .then_some(corpus)
-            .into_iter()
-            .collect()
+        self.brain.unset()
     }
 
     fn commands(&self) -> Vec<Command> {

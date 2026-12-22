@@ -77,7 +77,7 @@ const TUNED: &[Query] = &[
     ("list projects", &["project_list", "project_search"]),
     ("which page is the app showing", &["view_show"]),
     ("show config", &["config_show"]),
-    ("what is not set up on this node", &["area_list"]),
+    ("which areas are not set up yet", &["area_list"]),
     ("what moved in the last deploy", &["version_list"]),
     ("patch notes", &["version_list"]),
     ("saved agents track record", &["agent_show", "agent_record"]),

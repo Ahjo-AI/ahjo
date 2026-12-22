@@ -181,7 +181,7 @@ async fn run(command: &str, words: &[String]) -> Result<(), Failed> {
         "backup" => backup(Args::read(words, &[&["--json"]], 0..=1, "")?).await,
         "restore" => {
             let missing = "name the folder of a backup";
-            restore(&Args::read(words, &[], 1..=2, missing)?)
+            restore(&Args::read(words, &[&["--json"]], 1..=2, missing)?)
         }
         "import" => {
             let missing = "name the folder that holds the desk's state.json";

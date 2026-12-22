@@ -788,9 +788,9 @@ async fn install_is_idempotent_and_writes_the_expected_unit() {
     assert!(second[2..].iter().all(asks), "{second:?}");
 
     // A different build is an upgrade's job, not install's.
-    let other = machine.build("other");
+    let other = machine.dir.join("builds/other-ahjo");
     let changed = Command::new("sh")
-        .args(["-c", r#"printf '\0' >> "$1""#, "sh"])
+        .args(["-c", r#"cp "$1" "$2" && printf '\0' >> "$2""#, "sh", AHJO])
         .arg(&other)
         .status()
         .unwrap();
@@ -1048,6 +1048,10 @@ async fn an_upgrade_puts_the_windows_apps_beside_the_node_which_hands_them_out()
     let apps = machine.apps().join("windows");
     let stale = apps.join("0.0.0+0000000");
     std::fs::create_dir_all(&stale).unwrap();
+    std::fs::write(stale.join("manifest.json"), "{}").unwrap();
+    // [node] apps may name a folder that holds more than Ahjo's builds.
+    let theirs = apps.join("theirs");
+    std::fs::create_dir(&theirs).unwrap();
 
     // Builds of another commit are refused before anything changes.
     let wrong = windows_build(&machine.dir.join("win-wrong"), "0.0.0+0000000");
@@ -1081,6 +1085,7 @@ async fn an_upgrade_puts_the_windows_apps_beside_the_node_which_hands_them_out()
         "{upgraded}"
     );
     assert!(!stale.exists(), "another version's apps were left");
+    assert!(theirs.is_dir(), "a folder that is not Ahjo's was removed");
 
     let (status, body) = get(&listen, "/apps/windows");
     assert_eq!(status, 200);
@@ -2002,6 +2007,12 @@ async fn a_desk_is_installed_from_a_backup_or_not_at_all() {
     let args = [&args[..], &["--from", broken.to_str().unwrap()]].concat();
     new.refused(&new.product(&build, &args), "install_unhealthy");
     nothing("grove");
+    // An empty data folder that was there stays, and stays empty.
+    let mounted = new.dir.join("mounted");
+    std::fs::create_dir(&mounted).unwrap();
+    let there = [&args[..], &["--data", mounted.to_str().unwrap()]].concat();
+    new.refused(&new.product(&build, &there), "install_unhealthy");
+    assert_eq!(std::fs::read_dir(&mounted).unwrap().count(), 0);
     let whole = folder.join("backup.json");
     let sound = std::fs::read_to_string(&whole).unwrap();
     std::fs::write(&whole, sound.replace("\"records\": \"", "\"records\": \"0")).unwrap();

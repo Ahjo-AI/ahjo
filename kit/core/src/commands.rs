@@ -20,8 +20,9 @@ pub struct ConfigShown {
     pub sections: BTreeMap<String, Map<String, Value>>,
 }
 
-/// Check what is set up on this node: each area ready, unconfigured with the
-/// settings to add to its config and what each makes work, or turned off.
+/// List the areas of this node, such as brain or media, and whether each is
+/// ready, not set up yet (which keys its config lacks, and what they give) or
+/// disabled.
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AreaList {}

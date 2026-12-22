@@ -17,6 +17,7 @@ mod refusal;
 use std::path::Path;
 use std::sync::Arc;
 
+use ahjo_core::commands::Unset;
 use anyhow::Result;
 use axum::http::StatusCode;
 
@@ -262,8 +263,23 @@ impl Brain {
         blocking(self.corpus()?, move |c| c.texts(&paths)).await
     }
 
-    pub fn has_corpus(&self) -> bool {
-        self.corpus.is_some()
+    /// The settings left out that something here refuses without.
+    pub fn unset(&self) -> Vec<Unset> {
+        let corpus = Unset::new(
+            "[brain] corpus",
+            "reading the brain's pages; the folder of its checkout",
+        );
+        let citadel = Unset::new(
+            "[brain] citadel",
+            "searching and changing the brain's pages; Context Citadel's address",
+        );
+        [
+            (self.corpus.is_none(), corpus),
+            (self.citadel.is_none(), citadel),
+        ]
+        .into_iter()
+        .filter_map(|(is_unset, unset)| is_unset.then_some(unset))
+        .collect()
     }
 
     fn corpus(&self) -> Result<Arc<corpus::Corpus>, Refusal> {
