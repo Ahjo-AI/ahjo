@@ -78,12 +78,23 @@ impl Home {
         path
     }
 
-    /// A program of this home's own, a shell script, in its folder `bin`.
+    /// A program of this home's own, a shell script, in its folder `bin`. A
+    /// child writes it under another name and moves it into place: a file open
+    /// for writing here, or in what another test forks meanwhile, does not
+    /// run, and one a server is starting cannot be written over (ETXTBSY).
     #[cfg(unix)]
     pub fn program(&self, name: &str, script: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        let path = self.file(&format!("bin/{name}"), format!("#!/bin/sh\n{script}\n"));
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let text = self.file(&format!("bin/{name}.txt"), format!("#!/bin/sh\n{script}\n"));
+        let wrote = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "cp \"$1\" \"$2.new\" && chmod 755 \"$2.new\" && mv \"$2.new\" \"$2\"",
+                "sh",
+            ])
+            .args([&text, &text.with_file_name(name)])
+            .status()
+            .unwrap();
+        assert!(wrote.success());
     }
 
     /// A `bd` whose store, wherever it runs, holds `beads`. It keeps each
