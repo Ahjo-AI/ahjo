@@ -181,6 +181,7 @@ checks() {
 		[layout]="layout show fresh-check-no-such-relay"
 		[run]="run list"
 		[attention]="attention show"
+		[media]="media show fresh-check-no-such-job"
 		[plugin]="plugin list"
 		[config]="config show"
 		[view]="view show"
