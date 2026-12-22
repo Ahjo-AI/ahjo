@@ -69,6 +69,21 @@ impl Issues {
         self.item(reference).await.map_err(refused)
     }
 
+    /// The item after a change to it was made. When it cannot be read back,
+    /// the refusal says that the change stands, so nobody makes it twice.
+    async fn changed(&self, reference: &IssueRef) -> Result<Item, Error> {
+        self.read(reference).await.map_err(|error| {
+            Error::new(
+                error.code.clone(),
+                format!(
+                    "the change to {reference} was made, so do not repeat it; reading it back \
+                     failed: {}",
+                    error.message
+                ),
+            )
+        })
+    }
+
     /// Changes the fields `edit` gives and leaves the rest as they are.
     pub async fn edit(&self, edit: &EditIssue) -> Result<Item, Error> {
         let given = edit.title.is_some()
@@ -118,7 +133,7 @@ impl Issues {
             }
         }
         self.refresh();
-        self.read(&reference).await
+        self.changed(&reference).await
     }
 
     async fn edit_bead(
@@ -284,7 +299,7 @@ impl Issues {
             .await
             .map_err(refused)?;
         self.refresh();
-        self.read(&bead.reference).await
+        self.changed(&bead.reference).await
     }
 
     /// Unassigns a Bead, and opens it again if it was in progress.
@@ -305,7 +320,7 @@ impl Issues {
             .await
             .map_err(refused)?;
         self.refresh();
-        self.read(&bead.reference).await
+        self.changed(&bead.reference).await
     }
 
     /// Adds a comment to a Bead, by `author` or by the node's user as bd
@@ -348,7 +363,7 @@ impl Issues {
             .await
             .map_err(refused)?;
         // A comment changes nothing the list shows, so the snapshot stands.
-        self.read(&bead.reference).await
+        self.changed(&bead.reference).await
     }
 
     /// A Bead's latest comments, at most [`SHOWN_COMMENTS`] with the newest
@@ -400,7 +415,7 @@ impl Issues {
             .await
             .map_err(refused)?;
         self.refresh();
-        self.read(&bead.reference).await
+        self.changed(&bead.reference).await
     }
 
     /// Removes the link `link` would have made, refused when it is not there.
@@ -468,7 +483,7 @@ impl Issues {
                 .map_err(refused)?;
         }
         self.refresh();
-        self.read(&bead.reference).await
+        self.changed(&bead.reference).await
     }
 
     /// The Bead `written` names, which must exist; a GitHub issue is refused

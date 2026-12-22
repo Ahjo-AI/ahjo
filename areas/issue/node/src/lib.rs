@@ -203,7 +203,7 @@ impl Area for WorkArea {
                 };
                 tokio::time::timeout(Duration::from_secs(30), read)
                     .await
-                    .map_err(|_| Error::new("tracker_error", "issue read timed out"))?
+                    .map_err(|_| Error::new("tracker_error", "the projects were not read in 30 s: a Beads store is busy or GitHub is slow; try again in a minute"))?
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
@@ -242,7 +242,7 @@ impl Area for WorkArea {
                 };
                 tokio::time::timeout(Duration::from_secs(30), read)
                     .await
-                    .map_err(|_| Error::new("tracker_error", "issue read timed out"))?
+                    .map_err(|_| Error::new("tracker_error", "the projects were not read in 30 s: a Beads store is busy or GitHub is slow; try again in a minute"))?
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());

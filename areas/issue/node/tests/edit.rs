@@ -24,6 +24,10 @@ const ISSUE: Listing = Listing {
 /// A node reading one fake store with the prefix `prefix`, holding
 /// `count` open Beads, and the store's folder.
 async fn start(label: &str, prefix: &str, count: usize) -> (Node, PathBuf) {
+    start_as(ISSUE, label, prefix, count).await
+}
+
+async fn start_as(area: Listing, label: &str, prefix: &str, count: usize) -> (Node, PathBuf) {
     let dir = ahjo_testkit::fresh_dir(label);
     BD.get_or_init(|| {
         let program = ahjo_testkit::fresh_dir("fake-bd").join("bd");
@@ -36,7 +40,7 @@ async fn start(label: &str, prefix: &str, count: usize) -> (Node, PathBuf) {
         "[issue]\nprojects = [\"beads {}\"]\nrepositories = [\"github o/r\"]\n",
         dir.display()
     );
-    let node = Node::start(&[ISSUE], &config).await.unwrap();
+    let node = Node::start(&[area], &config).await.unwrap();
     for n in 1..=count {
         node.call(
             "issue_create",
@@ -613,4 +617,56 @@ async fn pages_hold_every_item_exactly_once() {
     assert_eq!(found, ["pg-1", "pg-10", "pg-11", "pg-12"]);
     node.stop().await;
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// As [`build`], giving up on bd after 3 s.
+fn build_impatient(setup: &Setup) -> anyhow::Result<Built> {
+    ahjo_issue::build_with(
+        setup,
+        ahjo_issue::Bd::new(BD.get().unwrap()).giving_up_after(std::time::Duration::from_secs(3)),
+        ahjo_issue::Gh::new("/nonexistent/gh-must-not-run"),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_store_is_named_with_what_became_of_the_change() {
+    let area = Listing {
+        build: &build_impatient,
+        ..ahjo_issue::LISTING
+    };
+    let (node, dir) = start_as(area, "busy", "bz", 1).await;
+    let refused = async |command: &str, args: Value| {
+        let error = node.call(command, args).await.unwrap_err();
+        assert_eq!(error.code, "tracker_error", "{}", error.message);
+        assert!(error.message.contains("is busy"), "{}", error.message);
+        error.message
+    };
+    let id = std::fs::read_dir(dir.join(".beads"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .find(|name| name.starts_with("bz-"))
+        .unwrap();
+
+    // The change was made, and only reading it back got no answer.
+    std::fs::write(dir.join(".beads/busy-after-change"), "list").unwrap();
+    let said = refused("issue_edit", json!({"ref": id, "title": "Changed"})).await;
+    assert!(said.contains("was made, so do not repeat it"), "{said}");
+    assert_eq!(stored(&dir, &id, "title").trim(), "Changed");
+
+    // A read changes nothing, so it can simply be asked again.
+    let said = refused("issue_show", json!({"ref": id})).await;
+    assert!(said.contains("try again in a minute"), "{said}");
+    assert!(!said.contains("change"), "{said}");
+
+    // Nobody can tell whether a change given up on was made.
+    std::fs::write(dir.join(".beads/busy"), "update").unwrap();
+    let said = refused("issue_edit", json!({"ref": id, "title": "Again"})).await;
+    assert!(said.contains("may have been made or not"), "{said}");
+    std::fs::write(dir.join(".beads/busy"), "create").unwrap();
+    let said = refused(
+        "issue_create",
+        json!({"project": dir.display().to_string(), "title": "New", "description": "D", "type": "task"}),
+    )
+    .await;
+    assert!(said.contains("issue_search a new item's title"), "{said}");
 }

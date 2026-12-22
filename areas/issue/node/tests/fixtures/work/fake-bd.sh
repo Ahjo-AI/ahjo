@@ -8,7 +8,9 @@
 # one after it is no flag; a Bead's comments are numbered folders under its
 # comments folder, each holding author and text. It refuses as bd does: a missing Bead, an unknown
 # status, a cycle, a pair already linked another way, a claim on a Bead
-# someone else holds or a closed one.
+# someone else holds or a closed one. While .beads/busy names a command, a
+# call of it gets no answer; .beads/busy-after-change becomes that file once an
+# update is made.
 set -eu
 actor=node-user
 while :; do
@@ -22,6 +24,10 @@ printf '%s\n' "$*" >> .beads/calls
 printf '%s\t%s\n' "$actor" "$1 ${2:-}" >> .beads/actors
 prefix=$(cat .beads/prefix)
 touch .beads/links
+if [ "$(cat .beads/busy 2>/dev/null)" = "$1" ]; then exec sleep 60; fi
+if [ "$1" = update ] && [ -f .beads/busy-after-change ]; then
+  trap 'mv .beads/busy-after-change .beads/busy' EXIT
+fi
 
 need() {
   [ -d ".beads/$1" ] || { printf 'Error resolving %s: no issue found matching "%s"\n' "$1" "$1" >&2; exit 1; }

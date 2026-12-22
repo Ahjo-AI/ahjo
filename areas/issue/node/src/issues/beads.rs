@@ -17,7 +17,44 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone)]
 pub struct Bd {
     program: String,
+    timeout: Duration,
 }
+
+/// What a bd call does to its store, which decides what a call that never
+/// answered may have left behind.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Does {
+    Read,
+    Change,
+}
+
+/// A bd call given up because no answer came in time. A store lets one bd
+/// in at a time, reads too, so calls from many agents wait for each other
+/// (srv-sd2k).
+#[derive(Debug)]
+struct Busy {
+    folder: String,
+    waited: Duration,
+    does: Does,
+}
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Busy { folder, waited, .. } = self;
+        write!(
+            f,
+            "the Beads store in {folder} is busy: bd gave no answer in {} s; ",
+            waited.as_secs()
+        )?;
+        f.write_str(match self.does {
+            Does::Read => "try again in a minute",
+            Does::Change => {
+                "the change may have been made or not, so look at the store before trying again \
+                 (issue_show the item, or issue_search a new item's title)"
+            }
+        })
+    }
+}
+impl std::error::Error for Busy {}
 
 impl Default for Bd {
     fn default() -> Bd {
@@ -29,7 +66,13 @@ impl Bd {
     pub fn new(program: impl Into<String>) -> Bd {
         Bd {
             program: program.into(),
+            timeout: TIMEOUT,
         }
+    }
+
+    /// Gives up on a call after `timeout`, for a test that waits for it.
+    pub fn giving_up_after(self, timeout: Duration) -> Bd {
+        Bd { timeout, ..self }
     }
 
     /// Every Bead in the store, open and closed, as `bd list` prints them.
@@ -57,6 +100,7 @@ impl Bd {
                 ahjo_node_kit::mcp::chat().as_deref(),
                 &args,
                 Some(request.description.as_bytes()),
+                Does::Change,
             )
             .await?;
         let value: serde_json::Value =
@@ -87,7 +131,8 @@ impl Bd {
 
     async fn write_as(&self, folder: &str, actor: Option<&str>, args: &[String]) -> Result<String> {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.run_with(folder, actor, &args, None).await
+        self.run_with(folder, actor, &args, None, Does::Change)
+            .await
     }
 
     /// The links that start at `from` or at `to`, as bd keeps them: each
@@ -119,7 +164,7 @@ impl Bd {
     /// own: bd would otherwise find a parent folder's. The environment's
     /// store overrides are dropped for the same reason.
     async fn run(&self, folder: &str, args: &[&str]) -> Result<String> {
-        self.run_with(folder, None, args, None).await
+        self.run_with(folder, None, args, None, Does::Read).await
     }
 
     /// As [`Bd::run`], as `actor` and with `input` on bd's stdin when given.
@@ -129,6 +174,7 @@ impl Bd {
         actor: Option<&str>,
         args: &[&str],
         input: Option<&[u8]>,
+        does: Does,
     ) -> Result<String> {
         if !Path::new(folder).join(".beads").is_dir() {
             return Err(super::NoStore(format!("no Beads store in {folder}")).into());
@@ -146,12 +192,16 @@ impl Bd {
             .stdin(std::process::Stdio::null());
         let output = match input {
             Some(input) => {
-                tokio::time::timeout(TIMEOUT, tree::output_with(&mut command, input)).await
+                tokio::time::timeout(self.timeout, tree::output_with(&mut command, input)).await
             }
-            None => tokio::time::timeout(TIMEOUT, tree::output(&mut command)).await,
+            None => tokio::time::timeout(self.timeout, tree::output(&mut command)).await,
         };
         let output = output
-            .context("bd took too long")?
+            .map_err(|_| Busy {
+                folder: folder.to_owned(),
+                waited: self.timeout,
+                does,
+            })?
             .with_context(|| format!("running {}", self.program))?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let trimmed = stdout.trim_start();
