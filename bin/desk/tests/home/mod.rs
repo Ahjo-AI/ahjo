@@ -235,8 +235,10 @@ pub fn http(home: &Home, request: &str, body: &[u8]) -> Page {
     let (first, more) = request.split_once('\n').unwrap_or((request, ""));
     let more: String = more.lines().map(|line| format!("{line}\r\n")).collect();
     let head = format!("{first} HTTP/1.1\r\nHost: {at}\r\nConnection: close\r\n{more}\r\n");
-    stream.write_all(head.as_bytes()).unwrap();
-    stream.write_all(body).unwrap();
+    // At once: a server that refuses the head may close before a body sent
+    // after it has come, and the answer is lost with the connection.
+    let whole = [head.as_bytes(), body].concat();
+    stream.write_all(&whole).unwrap();
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer).unwrap();
     let end = answer
