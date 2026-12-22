@@ -169,7 +169,7 @@ pub struct SessionMarkSeen {
     pub at: Option<u64>,
 }
 
-/// Find project folders on this node by name or path, best match first. Retired projects are left out.
+/// Find project folders on this node by name or path, best match first. Retired projects are left out, and so is a Git worktree of a listed project.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectSearch {
@@ -614,7 +614,7 @@ pub struct SessionListFolders {
     pub path: String,
 }
 
-/// List the projects under the launcher's search roots: each folder holding a Beads store, with the name and status its store gives. Retired projects are left out.
+/// List the projects under the launcher's search roots: each folder holding a Beads store, with the name and status its store gives. Retired projects are left out, and so is a Git worktree of a listed project.
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListProjects {

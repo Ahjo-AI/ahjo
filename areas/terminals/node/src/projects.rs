@@ -13,11 +13,12 @@
 //! store's name and status are read again only once it changed (its Dolt
 //! manifests' bytes, [`ahjo_issue_contract::issue_ref::store::marker`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ahjo_node_kit::checkout;
 use ahjo_terminals_contract::commands::{ProjectStatus, ProjectSummary};
 use futures_util::StreamExt;
 use tokio::process::Command;
@@ -113,7 +114,22 @@ pub fn find(roots: &[PathBuf]) -> Vec<String> {
         .collect();
     paths.sort();
     paths.dedup();
-    paths
+    without_worktrees(paths)
+}
+
+/// `paths` without those in a Git worktree of another of them: a checkout
+/// of a project already listed, whose store came with it (ahjo-5mjk).
+fn without_worktrees(paths: Vec<String>) -> Vec<String> {
+    let real = |path: &str| {
+        let path = Path::new(path);
+        // Windows resolves to a `\\?\` path, which `in_main` answers none as.
+        let real = path.canonicalize().ok().filter(|_| cfg!(unix));
+        real.unwrap_or_else(|| path.to_path_buf())
+    };
+    let listed: HashSet<PathBuf> = paths.iter().map(|path| real(path)).collect();
+    let copy =
+        |path: &String| checkout::in_main(&real(path)).is_some_and(|main| listed.contains(&main));
+    paths.into_iter().filter(|path| !copy(path)).collect()
 }
 
 /// What a store says of its project.
@@ -462,6 +478,37 @@ mod tests {
             found,
             "a project under two roots is listed once"
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_git_worktree_of_a_listed_project_is_not_another() {
+        let root = ahjo_testkit::fresh_dir("ahjo-worktree-projects");
+        let store = |dir: &str| {
+            std::fs::create_dir_all(root.join(dir).join(".beads")).unwrap();
+            std::fs::write(root.join(dir).join(".beads/metadata.json"), "{}").unwrap();
+        };
+        let git_file = |dir: &str, says: String| {
+            store(dir);
+            std::fs::write(root.join(dir).join(".git"), format!("gitdir: {says}\n")).unwrap();
+        };
+        let git = |of: &str| root.join(of).display().to_string();
+        store("paja");
+        std::fs::create_dir_all(root.join("paja/.git/worktrees/sea")).unwrap();
+        git_file("paja-wt/sea", git("paja/.git/worktrees/sea"));
+        git_file("paja-wt/near", "../../paja/.git/worktrees/sea".into());
+        // The main checkout holds no store, so this is the project's only one.
+        std::fs::create_dir_all(root.join("bare/.git/worktrees/only")).unwrap();
+        git_file("only", git("bare/.git/worktrees/only"));
+        // A repository whose Git folder is kept elsewhere, and a submodule.
+        git_file("apart", git("gits/worktrees/apart"));
+        git_file("lib", git("paja/.git/modules/lib"));
+        let found = find(std::slice::from_ref(&root));
+        let names: Vec<&str> = found
+            .iter()
+            .map(|p| p.strip_prefix(&format!("{}/", root.display())).unwrap())
+            .collect();
+        assert_eq!(names, ["apart", "lib", "only", "paja"]);
         std::fs::remove_dir_all(root).unwrap();
     }
 
