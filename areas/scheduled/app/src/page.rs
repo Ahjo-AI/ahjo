@@ -186,6 +186,28 @@ impl Page for ScheduledPage {
     const AREA: Option<&'static str> = Some(crate::NAME);
     const KINDS: ahjo_core::frame::Kinds = &[CHANGED..=CHANGED];
     const CHANNELS: &'static [u8] = &[WATCH];
+    /// A new prompt for a session: its name (`id`) and Unix user (`part`)
+    /// on a node.
+    const ANSWERS: &'static [ahjo_app_kit::Answers] =
+        &[ahjo_app_kit::Answers::Reveal("new-prompt")];
+
+    fn answer(
+        &mut self,
+        ask: ahjo_app_kit::Ask,
+        _: &'static str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ahjo_app_kit::Ask::Reveal { id, node, part, .. } = ask else {
+            return;
+        };
+        let node = node.map_or_else(|| self.new_node(cx), |n| n.to_string());
+        let target = Target {
+            session_name: id,
+            unix_user: part.unwrap_or_default(),
+        };
+        self.new_prompt_for(node, vec![target], cx);
+    }
 
     /// The form while a prompt is written, else the list.
     fn focus(&self, cx: &App) -> Option<FocusHandle> {
@@ -1063,11 +1085,16 @@ impl ScheduledPage {
     /// New prompt from N: against the head's New, sent once tomorrow at
     /// nine unless another preset is chosen.
     pub(crate) fn new_prompt(&mut self, cx: &mut Context<Self>) {
+        self.new_prompt_for(self.new_node(cx), vec![], cx);
+    }
+
+    /// The same, on `node` to `targets`.
+    fn new_prompt_for(&mut self, node: String, targets: Vec<Target>, cx: &mut Context<Self>) {
         let (page, host) = (cx.entity().downgrade(), self.host.clone());
         self.new_button.when_drawn(
             cx,
             move |spot, window, cx| {
-                let _ = page.update(cx, |p, cx| p.new_prompt_at(spot, window, cx));
+                let _ = page.update(cx, |p, cx| p.open_new(&node, targets, spot, window, cx));
             },
             move |cx| {
                 let words = "No new prompt: Operations was not drawn.";
@@ -1085,7 +1112,18 @@ impl ScheduledPage {
         cx: &mut Context<Self>,
     ) {
         let node = self.new_node(cx);
-        let mut form = PromptForm::new(&node, vec![]);
+        self.open_new(&node, vec![], spot, window, cx);
+    }
+
+    fn open_new(
+        &mut self,
+        node: &str,
+        targets: Vec<Target>,
+        spot: Spot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut form = PromptForm::new(node, targets);
         // Once, at the next whole hour here: the nearest time that is not
         // already gone.
         let next = Zoned::now().with_time_zone(local()).round(

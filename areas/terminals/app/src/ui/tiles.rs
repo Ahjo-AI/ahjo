@@ -1271,6 +1271,7 @@ impl Terminals {
                 acts.row("Send to session…", Act::Send(key.clone()))
                     .chord("Ctrl+Shift+Enter"),
             );
+            items.push(acts.row("Schedule a prompt…", Act::Schedule(key.clone())));
             items.push(acts.row("Peek", Act::Peek(key.clone())));
         } else if matches!(
             self.fleet.tile(Some(&Binding {
@@ -1309,6 +1310,7 @@ impl Terminals {
         let mut items = vec![
             acts.row("Send to session…", Act::Send(key.clone()))
                 .chord("Ctrl+Shift+Enter"),
+            acts.row("Schedule a prompt…", Act::Schedule(key.clone())),
             acts.row("Peek", Act::Peek(key.clone())),
             acts.row("Scroll back", Act::History(i)),
         ];

@@ -61,6 +61,7 @@ impl Page for Toy {
     const ANSWERS: &'static [Answers] = &[
         Answers::Reveal("item"),
         Answers::Reveal("agent"),
+        Answers::Reveal("new-prompt"),
         Answers::OpenPath,
     ];
 
@@ -1439,6 +1440,29 @@ fn a_page_starts_a_session_in_a_folder_through_launch(cx: &mut TestAppContext) {
             assert_eq!(node, Some(NodeId(running.node.clone())));
         }
         other => panic!("asked {other:?}"),
+    }
+    // So does scheduling a prompt, from the row's menu and the window's.
+    let menus = page.read_with(cx, |p, _| [p.row_menu(&key), p.tile_menu(0, &key, 0)]);
+    for menu in menus {
+        let row = menu.into_iter().find(|r| r.label == "Schedule a prompt…");
+        let schedule = row.expect("the menu offers it").run.unwrap();
+        ITEM_ASK.with(|slot| *slot.borrow_mut() = None);
+        cx.update(|window, cx| schedule(window, cx));
+        cx.run_until_parked();
+        match ITEM_ASK.with(|slot| slot.borrow().clone()) {
+            Some(Ask::Reveal {
+                what,
+                id,
+                node,
+                part,
+                ..
+            }) => {
+                assert_eq!((what.as_str(), id.as_str()), ("new-prompt", "alpha-2"));
+                assert_eq!(node, Some(NodeId(running.node.clone())));
+                assert_eq!(part, None, "the node's own user");
+            }
+            other => panic!("asked {other:?}"),
+        }
     }
     // A node the app does not know: the status line says why.
     let ask = Ask::Launch {

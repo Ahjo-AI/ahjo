@@ -77,6 +77,8 @@ pub enum Act {
     /// The offer to tidy up waits until there is more.
     TidyLater,
     Send(Key),
+    /// A new scheduled prompt for the session, on the Operations page.
+    Schedule(Key),
     Attach(Key, usize),
     Unassign(Key),
     Rename(Key, super::surface::NameAt),
@@ -1528,6 +1530,19 @@ impl Terminals {
                     id: folder,
                     node: Some(ahjo_core::NodeId(k.node.clone())),
                     part: harness.map(str::to_string),
+                    beside: false,
+                };
+                if let Err(e) = self.host.ask(ask, cx) {
+                    self.report(&e.message, true, None);
+                }
+                return;
+            }
+            Act::Schedule(k) => {
+                let ask = ahjo_app_kit::Ask::Reveal {
+                    what: "new-prompt".into(),
+                    id: k.name,
+                    node: Some(ahjo_core::NodeId(k.node)),
+                    part: Some(k.user).filter(|user| !user.is_empty()),
                     beside: false,
                 };
                 if let Err(e) = self.host.ask(ask, cx) {

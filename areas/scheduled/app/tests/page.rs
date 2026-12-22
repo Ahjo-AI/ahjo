@@ -392,6 +392,43 @@ fn a_secondary_press_offers_the_acts_of_what_it_is_on(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(settings_dir("menus"));
 }
 
+/// A session's own menu asks for a new prompt to it: the editor opens with
+/// the session chosen and the caret in the prompt, and what is saved goes to
+/// that session.
+#[gpui::test]
+fn a_new_prompt_asked_for_a_session_has_it_chosen(cx: &mut TestAppContext) {
+    let Some(running) = start() else {
+        assert!(
+            std::env::var_os("AHJO_REQUIRE_TMUX").is_none(),
+            "AHJO_REQUIRE_TMUX is set but tmux did not start"
+        );
+        return;
+    };
+    let (shell, cx) = open_page(cx, &running, "for-a-session");
+    publish_sessions(&shell, &running.id, cx);
+    let sessions = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("sessions", &[]));
+    let ask = ahjo_app_kit::Ask::Reveal {
+        what: "new-prompt".into(),
+        id: "beta".into(),
+        node: Some(ahjo_core::NodeId(running.id.clone())),
+        part: None,
+        beside: false,
+    };
+    cx.update(|_, cx| sessions.ask(ask, cx))
+        .expect("Operations answers it");
+    until(cx, "the editor with beta chosen", |cx| {
+        cx.debug_bounds("scheduled-prompt").is_some() && cx.debug_bounds("chosen-:beta").is_some()
+    });
+    cx.simulate_input("echo for beta");
+    click(cx, "form-save");
+    until(cx, "the prompt saved for beta alone", |_| {
+        listed(&running.url).iter().any(|p| {
+            p["prompt"] == "echo for beta" && p["targets"] == json!([{"session_name": "beta"}])
+        })
+    });
+    let _ = std::fs::remove_dir_all(settings_dir("for-a-session"));
+}
+
 /// The editor beside a slot is a popup like any other: a menu opened in
 /// it closes back into the draft, Escape on a changed draft only warns,
 /// and in a short, narrow window its verb stays in view and saves.
