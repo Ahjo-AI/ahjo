@@ -42,19 +42,14 @@ pub struct ToolSet {
     /// (such as `brief`). Its first 512 characters stand on their own:
     /// ChatGPT may show no more.
     pub instructions: fn(&NodeSection) -> String,
-    /// Its tools carry their output schemas, for a client that reads them
-    /// (ChatGPT checks `structuredContent` against them).
-    pub output_schemas: bool,
     /// What `swarm_search` knows people call the commands' words.
     pub vocabulary: Vocabulary,
-    /// Areas the set does not reach: it names none of their commands, and
-    /// `swarm_search`, `swarm_read` and `swarm_change` do not find or run
-    /// them. Their tools are another server's, as the brain's are.
-    pub leaves: &'static [&'static str],
     /// An area whose upstream MCP server ([`super::Upstream`], from
     /// [`crate::Area::upstream`]) the set forwards: it lists that server's
     /// tools after its own, as the server lists them, and calls them
-    /// through it. The set leaves the area's own commands.
+    /// through it. The set leaves the area's own commands: it names none of
+    /// them, and `swarm_search`, `swarm_read` and `swarm_change` do not find
+    /// or run them.
     pub forward: Option<&'static str>,
     /// The changes `swarm_change` runs, by command name, if the set names
     /// it: `None` runs every change the set reaches, a list only those.
@@ -75,6 +70,44 @@ pub struct ToolSet {
     /// its user refreshes it: the old name is answered as the new one, and
     /// is not listed.
     pub renamed: &'static [Renamed],
+    /// The clients known to call through the connectors' door ([`Client`]).
+    pub clients: &'static [Client],
+}
+
+/// A client of a connector, such as ChatGPT.
+#[derive(Clone, Copy)]
+pub struct Client {
+    /// The product its User-Agent names, `openai-mcp`.
+    pub product: &'static str,
+    /// What people call it: who a change through it was made by
+    /// ([`super::chat`]).
+    pub name: &'static str,
+    /// The copy of an answer its model is known to read. It is given only
+    /// that one; a client of which it is not known gets both.
+    pub reads: Option<Reads>,
+}
+
+/// The client of `clients` whose User-Agent names `product`.
+pub(super) fn client(clients: &'static [Client], product: &str) -> Option<&'static Client> {
+    clients.iter().find(|client| client.product == product)
+}
+
+/// What a chat is called that called through `set` as `product`: its
+/// client's name, or the connector's when the client is not known.
+pub fn chat_name(clients: &'static [Client], product: &str, set: &str) -> String {
+    match client(clients, product) {
+        Some(client) => client.name.to_owned(),
+        None => format!("a client of the {set} connector"),
+    }
+}
+
+/// A successful answer goes out twice, as MCP asks: as JSON text and as
+/// `structuredContent`. A client that puts both before its model pays for
+/// the answer twice, so one known to read a certain copy is given that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reads {
+    Text,
+    Structured,
 }
 
 /// A tool that a set once listed under another name.
@@ -118,10 +151,10 @@ pub struct Arrival<'a> {
 }
 
 impl ToolSet {
-    /// Whether the set leaves the area `name` ([`ToolSet::leaves`],
-    /// [`ToolSet::forward`]).
+    /// Whether the set leaves the area `name` to the server it forwards
+    /// ([`ToolSet::forward`]).
     pub fn leaves(&self, name: &str) -> bool {
-        self.leaves.contains(&name) || self.forward == Some(name)
+        self.forward == Some(name)
     }
 }
 
@@ -155,13 +188,13 @@ pub fn check(sets: &[ToolSet], areas: &[Listing]) -> Result<(), Error> {
                 set.name
             )));
         }
-        for area in set.leaves.iter().chain(&set.forward) {
-            if !areas.iter().any(|a| a.name == *area) {
-                return Err(conflict(format!(
-                    "the tool set {} leaves {area}, which is no area",
-                    set.name
-                )));
-            }
+        if let Some(area) = set.forward
+            && !areas.iter().any(|a| a.name == area)
+        {
+            return Err(conflict(format!(
+                "the tool set {} forwards {area}, which is no area",
+                set.name
+            )));
         }
         for (at, tool) in set.tools.iter().enumerate() {
             if let Some(left) = areas

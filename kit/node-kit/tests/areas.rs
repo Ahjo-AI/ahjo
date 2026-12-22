@@ -1094,16 +1094,15 @@ const CLOCK_LISTED: Listing = listed(
 /// A set for a client that wants the clock and to reach the rest.
 const HOME: ToolSet = ToolSet {
     name: "home",
-    output_schemas: false,
     tools: &["clock_read", "swarm_search", "swarm_read", "swarm_change"],
     instructions: |_| "The home: read the clock, find the rest.".into(),
     vocabulary: &[],
-    leaves: &[],
     forward: None,
     alerts: &[],
     changes: None,
     mark: None,
     renamed: &[],
+    clients: &[],
 };
 
 /// One `tools/call` on `path`: the tool's answer, or its error's code.
@@ -1770,16 +1769,15 @@ async fn a_commands_image_is_image_content() {
 
 const HOME_CAMERA: ToolSet = ToolSet {
     name: "home",
-    output_schemas: false,
     tools: &["swarm_read"],
     instructions: |_| "The home.".into(),
     vocabulary: &[],
-    leaves: &[],
     forward: None,
     alerts: &[],
     changes: None,
     mark: None,
     renamed: &[],
+    clients: &[],
 };
 
 /// A command knows which door its call came in by, on a blocking thread
@@ -1816,16 +1814,15 @@ async fn a_command_knows_its_calls_transport() {
     }
     const SET: ToolSet = ToolSet {
         name: "doors",
-        output_schemas: false,
         tools: &["swarm_change"],
         instructions: |_| "Doors.".into(),
         vocabulary: &[],
-        leaves: &[],
         forward: None,
         alerts: &[],
         changes: None,
         mark: None,
         renamed: &[],
+        clients: &[],
     };
     let node = start_with(&[listed("door", &[], &["door_mark"], &door)], &[SET], "")
         .await
@@ -1855,7 +1852,6 @@ async fn a_command_knows_its_calls_transport() {
 /// alerts the user.
 const DOOR: ToolSet = ToolSet {
     name: "door",
-    output_schemas: false,
     tools: &[
         "clock_read",
         "clock_reset",
@@ -1865,12 +1861,12 @@ const DOOR: ToolSet = ToolSet {
     ],
     instructions: |_| "The door.".into(),
     vocabulary: &[],
-    leaves: &[],
     forward: None,
     alerts: &["clock_wind"],
     changes: None,
     mark: Some(mark_note),
     renamed: &[],
+    clients: &[],
 };
 
 /// Starts a `clock_wind` note with where it came from.
@@ -2163,16 +2159,15 @@ async fn a_call_names_the_agent_session_it_came_from_and_a_connector_marks_its_o
     }
     const CHAT: ToolSet = ToolSet {
         name: "chat",
-        output_schemas: false,
         tools: &["note_send"],
         instructions: |_| "Chat.".into(),
         vocabulary: &[],
-        leaves: &[],
         forward: None,
         alerts: &[],
         changes: None,
         mark: Some(mark_chat),
         renamed: &[],
+        clients: &[],
     };
     let node = start_with(
         &[listed("notes", &[], &["note_send"], &notes)],
@@ -2221,19 +2216,18 @@ async fn a_call_names_the_agent_session_it_came_from_and_a_connector_marks_its_o
 async fn a_sets_instructions_read_the_nodes_brief() {
     const TOLD: ToolSet = ToolSet {
         name: "told",
-        output_schemas: false,
         tools: &[],
         instructions: |node| match &node.brief {
             Some(file) => format!("Read {}.", file.display()),
             None => "No brief.".into(),
         },
         vocabulary: &[],
-        leaves: &[],
         forward: None,
         alerts: &[],
         changes: None,
         mark: None,
         renamed: &[],
+        clients: &[],
     };
     let initialize = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
     let told = |body: String| -> String {

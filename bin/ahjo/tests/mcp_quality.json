@@ -1,23 +1,5 @@
 {
   "sets": {
-    "chatgpt": {
-      "tools": 28,
-      "list_bytes": 79652,
-      "instructions_bytes": 1180,
-      "tokens_estimate": 20208
-    },
-    "claude": {
-      "tools": 28,
-      "list_bytes": 27577,
-      "instructions_bytes": 1302,
-      "tokens_estimate": 7219
-    },
-    "grok": {
-      "tools": 28,
-      "list_bytes": 27577,
-      "instructions_bytes": 1302,
-      "tokens_estimate": 7219
-    },
     "muse": {
       "tools": 28,
       "list_bytes": 27577,

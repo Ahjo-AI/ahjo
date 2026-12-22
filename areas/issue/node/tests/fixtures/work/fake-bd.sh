@@ -3,13 +3,23 @@
 # project's .beads folder, as real bd answers, so tests read the store
 # itself. Each Bead is a folder of one file per field; .beads/links holds
 # one link a line as `from to type`; .beads/calls records every call's
-# arguments, one a line; a Bead's comments are numbered folders under
-# its comments folder, each holding author and text. It refuses as bd does: a missing Bead, an unknown
+# arguments, one a line, and .beads/actors who made it, a tab before the
+# command and its first argument; the actor is a flag before the command, and
+# one after it is no flag; a Bead's comments are numbered folders under its
+# comments folder, each holding author and text. It refuses as bd does: a missing Bead, an unknown
 # status, a cycle, a pair already linked another way, a claim on a Bead
 # someone else holds or a closed one.
 set -eu
-[ "$1" = --json ] && shift
+actor=node-user
+while :; do
+  case "$1" in
+    --json) shift ;;
+    --actor=*) actor=${1#--actor=}; shift ;;
+    *) break ;;
+  esac
+done
 printf '%s\n' "$*" >> .beads/calls
+printf '%s\t%s\n' "$actor" "$1 ${2:-}" >> .beads/actors
 prefix=$(cat .beads/prefix)
 touch .beads/links
 
@@ -105,17 +115,10 @@ case "$1" in
     id=$2
     need "$id"
     shift 2
-    actor=node-user
     claim=''
     for arg in "$@"; do
       case "$arg" in
-        --actor=*) actor=${arg#--actor=} ;;
-      esac
-    done
-    for arg in "$@"; do
-      case "$arg" in
         --claim) claim=yes ;;
-        --actor=*) ;;
         --title=*) printf '%s' "${arg#--title=}" > ".beads/$id/title" ;;
         --description=*) printf '%s' "${arg#--description=}" > ".beads/$id/description" ;;
         --priority=*) printf '%s' "${arg#--priority=}" > ".beads/$id/priority" ;;
@@ -236,9 +239,9 @@ case "$1" in
       id=$3
       need "$id"
       shift 3
-      author=node-user
+      author=$actor
       case "$1" in --author=*) author=${1#--author=}; shift ;; esac
-      [ "$1" = -- ] || { printf 'unexpected comments argument: %s\n' "$1" >&2; exit 1; }
+      [ "$1" = -- ] && [ $# -eq 2 ] || { printf 'unexpected comments arguments: %s\n' "$*" >&2; exit 1; }
       [ -n "$2" ] || { printf '{"error":"comment text cannot be empty"}\n'; exit 1; }
       count=$(ls ".beads/$id/comments" 2>/dev/null | wc -l)
       comment=".beads/$id/comments/$((count + 1))"

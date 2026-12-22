@@ -995,11 +995,10 @@ async fn every_tool_has_a_satisfiable_schema_and_says_what_it_does() {
             .map(|set| format!("/mcp/{}", set.name)),
     );
     for path in paths {
-        // Only ChatGPT's set gives output schemas unasked; the rest are
-        // asked for them here, to read them.
+        // Output schemas come only when asked for, as here, to read them.
         let unasked = rpc(node.address, &path, "tools/list").await;
         let outputs = unasked["tools"][0].get("outputSchema").is_some();
-        assert_eq!(outputs, path == "/mcp/chatgpt", "{path}");
+        assert!(!outputs, "{path}");
         let asked = json!({ "_meta": { "ahjo/outputs": true } });
         let listed = rpc_with(node.address, &path, "tools/list", asked).await;
         let tools = listed["tools"].as_array().unwrap();

@@ -130,10 +130,12 @@ fine: the apps hold no lock or single-instance check.
 ## Upgrade the user's node
 
 The node is the systemd user unit `ahjo`, listening on `127.0.0.1:7310`
-(Windows Tailscale serves tailnet port 7300 to it, and the ChatGPT tunnel
-`ahjo-tunnel` reaches its `/mcp/chatgpt` there; ChatGPT keeps the tool list
-it last loaded, so after changing the `chatgpt` set press Refresh tools under
-Plugins > Ahjo Swarm in ChatGPT's settings). Upgrade only to what is on main,
+(Windows Tailscale serves tailnet port 7300 to it). The remote connectors
+reach its other door, `[node] connectors`, through a Cloudflare tunnel with
+Access in front (`deploy/ahjo-mcp-tunnel.example.yml`): ChatGPT and Grok at
+`/mcp/assistant`, Muse at `/mcp/muse`. ChatGPT keeps the tool list
+it last loaded, so after changing a set press Refresh tools under
+Plugins > Ahjo Swarm in ChatGPT's settings. Upgrade only to what is on main,
 built in the deploy worktree, which holds nothing but main, together with
 the Windows apps of the same commit, which the node hands to other machines
 (the laptop installs and updates from it). The node hands out its own Linux
@@ -172,8 +174,7 @@ a failed deploy, whatever came before. `deploy --check <commit>` runs only
 the check, to ask whether the node runs a commit.
 
 The upgrade restarts the node, and any Desk or Brain server `ahjo install`
-put here, and nothing else, so every tmux session lives on; `ahjo-tunnel`
-restarts with it. A build that is not healthy in time is put back, with
+put here, and nothing else, so every tmux session lives on. A build that is not healthy in time is put back, with
 everything else the upgrade replaced, and the upgrade fails with
 `upgrade_failed`. `ahjo version` names
 the build both the CLI and the node run. `--windows-apps` refuses builds
@@ -204,12 +205,10 @@ Where the install lives:
 
 - Unit `~/.config/systemd/user/ahjo.service`, a link to
   `/srv/ahjo/deploy/ahjo.service`, which is what `ahjo install` wrote; `/srv/landmass-host/boot.toml` records
-  it with `deploy/ahjo-tunnel.service` and `deploy/ahjo-tunnel.yaml`.
+  it.
 - Binaries in `~/.local/share/ahjo/bin`; `~/.local/bin/ahjo` links there.
 - State in `~/.config/ahjo`: `config.toml`, `launch.conf`, the node id in
-  `node`, relays, scheduled prompts, agent hooks and work reads, and beside
-  them the tunnel's `tunnel/ahjo.yaml` (a copy of the deploy file) and
-  `tunnel.env` (its secrets, never in the repository). A `config.toml` edit
+  `node`, relays, scheduled prompts, agent hooks and work reads. A `config.toml` edit
   takes effect at `systemctl --user restart ahjo`.
 
 `ahjo install` is for a unit that must change. It refuses while the unit runs
@@ -225,7 +224,7 @@ A changed unit is written over the link: copy it to `deploy/ahjo.service`,
 link it back, run `systemctl --user daemon-reload` and commit the file.
 
 `ahjo uninstall` stops the unit and removes it and the installed binaries;
-sessions, `~/.config/ahjo` and the tunnel stay. Never run it, `install` or
+sessions and `~/.config/ahjo` stay. Never run it, `install` or
 `upgrade` to try a change: the install tests (`bin/ahjo/tests/install.rs`) do
 that against a stand-in `systemctl` with a unit, root and config of their own,
 and are where a change to them is tried.

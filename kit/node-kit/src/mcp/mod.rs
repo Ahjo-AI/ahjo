@@ -25,7 +25,7 @@ use crate::{AgentTools, Command, Effect};
 pub use calls::Commands;
 pub use http::PATH;
 pub(crate) use notice::Door;
-pub use sets::{Arrival, Renamed, SET_TOOLS, ToolSet, Vocabulary, check};
+pub use sets::{Arrival, Client, Reads, Renamed, SET_TOOLS, ToolSet, Vocabulary, chat_name, check};
 pub use stdio::stdio;
 pub(crate) use stdio::{Relay, relay};
 pub use upstream::Upstream;
@@ -44,6 +44,7 @@ tokio::task_local! {
     static CONNECTOR: bool;
     static CONNECTOR_FILES: Option<std::sync::Arc<crate::config::ConnectorFiles>>;
     static CONNECTOR_SET: Option<String>;
+    static CHAT: Option<String>;
 }
 
 /// Whether the call the current command runs for came through the
@@ -71,6 +72,13 @@ pub fn connector_set() -> Option<String> {
     CONNECTOR_SET.try_with(Clone::clone).ok().flatten()
 }
 
+/// What the chat is called whose call the current command runs for
+/// ([`Client::name`]), or none outside the connectors' door. A command that
+/// records who made a change names the chat by it, not the user.
+pub fn chat() -> Option<String> {
+    CHAT.try_with(Clone::clone).ok().flatten()
+}
+
 /// The transport of the call the current command runs for; none outside a
 /// call, as when a test calls a command directly. It is the task's, so work
 /// a command moves to a blocking thread goes through [`blocking`].
@@ -88,7 +96,10 @@ pub fn carry<F: std::future::Future>(work: F) -> impl std::future::Future<Output
         connector_set(),
         CONNECTOR.scope(
             connector,
-            CONNECTOR_FILES.scope(connector_files(), crate::from::carry(work)),
+            CONNECTOR_FILES.scope(
+                connector_files(),
+                CHAT.scope(chat(), crate::from::carry(work)),
+            ),
         ),
     );
     async move {
@@ -108,12 +119,15 @@ pub async fn blocking<R: Send + 'static>(
     let connector = through_connectors();
     let files = connector_files();
     let set = connector_set();
+    let chat = chat();
     tokio::task::spawn_blocking(move || {
         CONNECTOR_SET.sync_scope(set, || {
             CONNECTOR.sync_scope(connector, || {
-                CONNECTOR_FILES.sync_scope(files, || match transport {
-                    Some(transport) => TRANSPORT.sync_scope(transport, work),
-                    None => work(),
+                CONNECTOR_FILES.sync_scope(files, || {
+                    CHAT.sync_scope(chat, || match transport {
+                        Some(transport) => TRANSPORT.sync_scope(transport, work),
+                        None => work(),
+                    })
                 })
             })
         })
@@ -143,7 +157,6 @@ struct Set {
     name: String,
     files: Option<std::sync::Arc<crate::config::ConnectorFiles>>,
     instructions: String,
-    output_schemas: bool,
     tools: Vec<Command>,
     /// The areas it leaves ([`ToolSet::leaves`]).
     leaves: Vec<&'static str>,
@@ -156,6 +169,8 @@ struct Set {
     mark: Option<fn(&Arrival, &mut Value)>,
     /// What its tools were called before ([`ToolSet::renamed`]).
     renamed: &'static [Renamed],
+    /// The clients it knows ([`ToolSet::clients`]).
+    clients: &'static [Client],
 }
 
 /// Whose tools these are, as its MCP clients and its log are told.
@@ -251,7 +266,6 @@ impl Mcp {
                     name: set.name.into(),
                     files: None,
                     instructions: (set.instructions)(told),
-                    output_schemas: set.output_schemas,
                     // A command of an area turned off is not there to serve.
                     tools: set
                         .tools
@@ -278,6 +292,7 @@ impl Mcp {
                     alerts: set.alerts,
                     mark: set.mark,
                     renamed: set.renamed,
+                    clients: set.clients,
                 }
             })
             .collect();
@@ -389,7 +404,6 @@ impl Mcp {
             self.sets.push(Set {
                 name: name.clone(),
                 instructions,
-                output_schemas: false,
                 tools,
                 leaves: self.groups.iter().map(|g| g.name).collect(),
                 forward,
@@ -397,6 +411,7 @@ impl Mcp {
                 alerts: &[],
                 mark: None,
                 renamed: &[],
+                clients: &[],
             });
         }
         Ok(self)
@@ -417,13 +432,13 @@ impl Mcp {
                 name: AGENT.into(),
                 files: None,
                 instructions,
-                output_schemas: false,
                 tools,
                 leaves: Vec::new(),
                 forward: None,
                 alerts: &[],
                 mark: None,
                 renamed: &[],
+                clients: &[],
             });
         }
         Ok(self)
@@ -566,22 +581,22 @@ impl Mcp {
     /// The tools `reach` serves, as `tools/list` answers. Each runs on this
     /// node; `node` is taken (the command line names the node with it) but
     /// not listed, since no other node is reached yet.
-    /// Output schemas come with a set that serves them, or when the
-    /// request's `_meta` asks for them ([`OUTPUTS`]).
+    /// Output schemas come when the request's `_meta` asks for them
+    /// ([`OUTPUTS`]).
     /// A set that forwards another server lists that server's tools after
     /// its own, as the server lists them; one whose name a tool of the set
-    /// already has is left out, and logged.
+    /// already has is left out, and logged. Their output schemas come when
+    /// asked for too: a tool that lists one must answer `structuredContent`,
+    /// which a client that reads text is not given ([`Reads`]).
     async fn list(&self, reach: &Reach, asked: bool) -> Value {
-        let outputs = asked
-            || match reach {
-                Reach::Set(at) => self.sets[*at].output_schemas,
-                Reach::Groups(_) => false,
-            };
-        let mut tools: Vec<Value> = self.commands(reach).map(|c| tool(c, outputs)).collect();
+        let mut tools: Vec<Value> = self.commands(reach).map(|c| tool(c, asked)).collect();
         if let Some(upstream) = self.forward(reach) {
             match upstream.tools().await {
                 Ok(theirs) => {
-                    for theirs in theirs {
+                    for mut theirs in theirs {
+                        if !asked && let Some(tool) = theirs.as_object_mut() {
+                            tool.shift_remove("outputSchema");
+                        }
                         let name = &theirs["name"];
                         if tools.iter().any(|t| t["name"] == *name) {
                             eprintln!(
@@ -596,6 +611,28 @@ impl Mcp {
             }
         }
         json!({ "tools": tools })
+    }
+
+    /// The one copy of an answer to give `caller`, if its client is known to
+    /// read only that ([`Client::reads`]).
+    fn reads(&self, reach: &Reach, caller: &rpc::Caller) -> Option<Reads> {
+        let Reach::Set(at) = reach else { return None };
+        if !caller.connector {
+            return None;
+        }
+        sets::client(self.sets[*at].clients, notice::product(&caller.who))?.reads
+    }
+
+    /// What the chat is called that `caller` is, through the connectors'
+    /// door.
+    fn chat(&self, caller: &rpc::Caller) -> Option<String> {
+        if !caller.connector {
+            return None;
+        }
+        let set =
+            (self.sets.iter()).find(|set| Some(set.name.as_str()) == caller.set.as_deref())?;
+        let product = notice::product(&caller.who);
+        Some(sets::chat_name(set.clients, product, &set.name))
     }
 
     /// The server whose tools the set `reach` forwards, if it does.
@@ -698,11 +735,16 @@ impl Mcp {
                 } else {
                     None
                 };
+                let chat = match caller.transport {
+                    "area" => chat(),
+                    _ => self.chat(caller),
+                };
                 let run = CONNECTOR_SET.scope(
                     set,
                     CONNECTOR.scope(
                         connector,
-                        CONNECTOR_FILES.scope(files, crate::from::scope(sender, run)),
+                        CONNECTOR_FILES
+                            .scope(files, CHAT.scope(chat, crate::from::scope(sender, run))),
                     ),
                 );
                 TRANSPORT.scope(transport, run).await

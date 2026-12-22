@@ -42,9 +42,14 @@ fn node_on(tmux: Server, more: &str) -> (Server, Node) {
     )
     .unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_ahjo"));
+    // A test's stand-ins for other programs, where it writes any.
+    let mut path = std::ffi::OsString::from(tmux.dir().join("bin"));
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
     command
         .args(["serve", "--config"])
         .arg(&config)
+        .env("PATH", path)
         .env("HOME", tmux.dir())
         .env("XDG_CONFIG_HOME", tmux.dir().join("xdg"))
         .env("XDG_DATA_HOME", tmux.dir().join("data"))
@@ -55,11 +60,16 @@ fn node_on(tmux: Server, more: &str) -> (Server, Node) {
 
 /// One JSON-RPC request to `path`: the whole answer, `result` or `error`.
 async fn rpc(node: SocketAddr, path: &str, method: &str, params: Value) -> Value {
+    rpc_as(node, path, "-", method, params).await
+}
+
+/// As [`rpc`], by a client whose User-Agent is `agent`.
+async fn rpc_as(node: SocketAddr, path: &str, agent: &str, method: &str, params: Value) -> Value {
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string();
     let mut stream = tokio::net::TcpStream::connect(node).await.unwrap();
     let request = format!(
         "POST {path} HTTP/1.1\r\nHost: {node}\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+         User-Agent: {agent}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(request.as_bytes()).await.unwrap();
@@ -184,9 +194,8 @@ fn png(width: u32, height: u32) -> Vec<u8> {
     bytes
 }
 
-/// Each tool set lists its commands as `/mcp` does (the same annotations and
-/// output schemas; ChatGPT's set gives those unasked, the assistants' not),
-/// and its `swarm_read` runs the command it names and keeps its outcome:
+/// Each tool set lists its commands as `/mcp` does (the same annotations,
+/// and output schemas only when asked), and its `swarm_read` runs the command it names and keeps its outcome:
 /// the structured result, an error with its code, and an image as image
 /// content. `swarm_read` refuses a change and names the set's own tool
 /// for it, and that tool runs it; a change with no tool of its own runs
@@ -206,19 +215,9 @@ async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
         let unasked = rpc(address, &path, "tools/list", json!({})).await;
         for tool in unasked["result"]["tools"].as_array().unwrap() {
             let name = tool["name"].as_str().unwrap();
-            assert_eq!(
-                tool.get("outputSchema").is_some(),
-                set.output_schemas,
-                "{path} {name}"
-            );
+            assert!(tool.get("outputSchema").is_none(), "{path} {name}");
             if let Some(command) = every.iter().find(|c| c["name"] == name) {
                 assert_eq!(tool["annotations"], command["annotations"], "{path} {name}");
-                if set.output_schemas {
-                    assert_eq!(
-                        tool["outputSchema"], command["outputSchema"],
-                        "{path} {name}"
-                    );
-                }
             }
         }
         let tools = list(address, &path).await;
@@ -321,10 +320,10 @@ async fn a_failed_call_is_a_tool_error_and_an_unknown_tool_a_protocol_error() {
     assert!(message.contains("unknown arguments: depth"), "{message}");
     assert!(message.contains("accepted fields: path"), "{message}");
     let read = json!({ "command": "file_list", "arguments": wrong });
-    let relayed = error_of(&call(address, "/mcp/chatgpt", "swarm_read", read).await);
+    let relayed = error_of(&call(address, "/mcp/assistant", "swarm_read", read).await);
     assert_eq!(relayed, refused);
     let stray = json!({ "command": "file_list", "path": root });
-    let refused = error_of(&call(address, "/mcp/chatgpt", "swarm_read", stray).await);
+    let refused = error_of(&call(address, "/mcp/assistant", "swarm_read", stray).await);
     assert!(
         refused["message"]
             .as_str()
@@ -340,7 +339,7 @@ async fn a_failed_call_is_a_tool_error_and_an_unknown_tool_a_protocol_error() {
         "{failed}"
     );
 
-    for path in ["/mcp", "/mcp/files", "/mcp/chatgpt", "/mcp/assistant"] {
+    for path in ["/mcp", "/mcp/files", "/mcp/muse", "/mcp/assistant"] {
         let params = json!({ "name": "file_shred", "arguments": {} });
         let answer = rpc(address, path, "tools/call", params).await;
         assert!(answer.get("result").is_none(), "{path}: {answer}");
@@ -461,6 +460,15 @@ async fn fake_bridge() -> (
                             "structuredContent": found,
                         } })
                     }
+                    // A tool's error that says so in both copies.
+                    ("tools/call", Some("guide")) => {
+                        let why = json!({ "error": "no such page" });
+                        json!({ "result": {
+                            "isError": true,
+                            "content": [{ "type": "text", "text": why.to_string() }],
+                            "structuredContent": why,
+                        } })
+                    }
                     ("tools/call", Some("edit_page")) => json!({ "error": {
                         "code": -32000,
                         "message": "the page changed since base",
@@ -529,6 +537,12 @@ fn bridge_tools() -> Value {
             "description": "A tool the bridge refuses at its door.",
             "inputSchema": { "type": "object" },
         },
+        {
+            "name": "guide",
+            "description": "A tool that says what it answers.",
+            "inputSchema": { "type": "object" },
+            "outputSchema": { "type": "object" },
+        },
     ])
 }
 
@@ -538,8 +552,8 @@ fn bridge_tools() -> Value {
 /// reaches the bridge with its arguments as given and comes back as the
 /// bridge answered, its JSON-RPC error included. When the bridge stops
 /// answering, the set keeps its tools and a call says so as the tool's
-/// error; a set whose bridge never answered says so too. ChatGPT's set,
-/// which has the brain's connector of its own, holds no brain tool.
+/// error; a set whose bridge never answered says so too. A tool's output
+/// schema is listed when the client asks, as Ahjo's own are.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_assistant_set_forwards_the_brains_own_tools() {
     let (bridge, serving, mut taken) = fake_bridge().await;
@@ -552,15 +566,21 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
     let listed = rpc(address, "/mcp/assistant", "tools/list", json!({})).await;
     let tools = listed["result"]["tools"].as_array().unwrap();
     let ahjo = ahjo::ASSISTANT.tools.len();
+    let mut unasked = bridge_tools();
+    for tool in unasked.as_array_mut().unwrap() {
+        tool.as_object_mut().unwrap().remove("outputSchema");
+    }
+    assert_eq!(Value::from(tools[ahjo..].to_vec()), unasked);
+    let asked = json!({ "_meta": { "ahjo/outputs": true } });
+    let asked = rpc(address, "/mcp/assistant", "tools/list", asked).await;
+    let tools = asked["result"]["tools"].as_array().unwrap();
     assert_eq!(Value::from(tools[ahjo..].to_vec()), bridge_tools());
-    for set in ["/mcp/assistant", "/mcp/chatgpt"] {
+    for set in ["/mcp/assistant", "/mcp/muse"] {
         for tool in list(address, set).await {
             let name = tool["name"].as_str().unwrap();
             assert!(!name.starts_with("brain_"), "{set} lists {name}");
         }
     }
-    let chatgpt = list(address, "/mcp/chatgpt").await;
-    assert!(!chatgpt.iter().any(|t| t["name"] == "search"));
 
     let found = call(
         address,
@@ -617,7 +637,7 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
         "{modern}"
     );
 
-    for set in ["/mcp/assistant", "/mcp/chatgpt"] {
+    for set in ["/mcp/assistant", "/mcp/muse"] {
         let search = json!({ "query": "brain_search" });
         let found = call(address, set, "swarm_search", search).await;
         let names: Vec<&Value> = found["structuredContent"]["commands"]
@@ -774,7 +794,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     let own = node.address;
     let read = call(
         own,
-        "/mcp/chatgpt",
+        "/mcp/assistant",
         "file_list",
         json!({ "path": path(&secrets) }),
     )
@@ -792,7 +812,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
             json!({ "path": path(&dir.join("creds.json")) }),
         ),
     ] {
-        let served = call(own, "/mcp/chatgpt", tool, args.clone()).await;
+        let served = call(own, "/mcp/assistant", tool, args.clone()).await;
         assert_eq!(served["isError"], false, "own door {args}: {served}");
     }
 
@@ -852,7 +872,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
             json!({ "dir": path(&dir.join("keys")) }),
         ),
     ] {
-        let refused = call(door, "/mcp/chatgpt", tool, args.clone()).await;
+        let refused = call(door, "/mcp/assistant", tool, args.clone()).await;
         assert_eq!(code(&refused), "outside_roots", "{tool} {args}: {refused}");
     }
     assert!(secrets.join("voice.env").exists(), "the delete was refused");
@@ -871,7 +891,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
             json!({ "path": path(&tavern.join("notes.md")) }),
         ),
     ] {
-        let served = call(door, "/mcp/chatgpt", tool, args.clone()).await;
+        let served = call(door, "/mcp/assistant", tool, args.clone()).await;
         assert_eq!(served["isError"], false, "{args}: {served}");
     }
 
@@ -879,12 +899,12 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     // list's, what changed, or git's account of the tavern.
     let listed = |path: &std::path::Path| {
         let path = path.to_string_lossy().into_owned();
-        async move { names(&call(door, "/mcp/chatgpt", "file_list", json!({ "path": path })).await) }
+        async move { names(&call(door, "/mcp/assistant", "file_list", json!({ "path": path })).await) }
     };
     // Nor names a withheld folder among those it lists.
     let folders = call(
         door,
-        "/mcp/chatgpt",
+        "/mcp/assistant",
         "swarm_read",
         json!({ "command": "session_list_folders", "arguments": { "path": path(&dir) } }),
     )
@@ -894,7 +914,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     assert!(!folders.to_string().contains("keys"), "{folders}");
     let shape = call(
         door,
-        "/mcp/chatgpt",
+        "/mcp/assistant",
         "swarm_read",
         json!({ "command": "harness_show_shape", "arguments": { "dir": path(&tavern) } }),
     )
@@ -903,7 +923,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     // A chat reads a skill and the names of its served files only.
     let read = call(
         door,
-        "/mcp/chatgpt",
+        "/mcp/assistant",
         "swarm_read",
         json!({ "command": "skill_read", "arguments": { "dir": path(&workshop), "name": "probe" } }),
     )
@@ -921,7 +941,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     );
     let refused = call(
         door,
-        "/mcp/chatgpt",
+        "/mcp/assistant",
         "swarm_read",
         json!({ "command": "skill_read", "arguments": { "dir": path(&secrets), "name": "probe" } }),
     )
@@ -929,7 +949,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     assert_eq!(code(&refused), "outside_roots", "{refused}");
     let search = call(
         door,
-        "/mcp/chatgpt",
+        "/mcp/assistant",
         "swarm_read",
         json!({ "command": "skill_search", "arguments": { "dir": path(&workshop), "query": "fixture" } }),
     )
@@ -941,7 +961,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     );
     let kept = call(
         door,
-        "/mcp/chatgpt",
+        "/mcp/assistant",
         "swarm_read",
         json!({ "command": "skill_read", "arguments": { "dir": path(&workshop), "name": "hidden" } }),
     )
@@ -982,14 +1002,14 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
         relay("file_list_recent", json!({})),
         relay("file_list_changes", json!({ "path": path(&tavern) })),
     ] {
-        let result = call(door, "/mcp/chatgpt", tool, args.clone()).await;
+        let result = call(door, "/mcp/assistant", tool, args.clone()).await;
         eprintln!("checked {tool} {args}");
         shown(&result);
     }
     // Git's rename is still shown, without where it came from.
     let changes = call(
         door,
-        "/mcp/chatgpt",
+        "/mcp/assistant",
         "swarm_read",
         json!({ "command": "file_list_changes", "arguments": { "path": path(&tavern) } }),
     )
@@ -1003,7 +1023,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     assert_eq!(moved["renamed_from"], Value::Null, "{changes}");
     let stat = call(
         door,
-        "/mcp/chatgpt",
+        "/mcp/assistant",
         "swarm_read",
         json!({ "command": "file_stat", "arguments": { "paths": [voice] } }),
     )
@@ -1033,7 +1053,7 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
     tmux.new_session("probe-target", 80, 24);
     let more = format!("[node]\nconnectors = {{ listen = \"{door}\" }}\n");
     let (_tmux, _node) = node_on(tmux, &more);
-    let set = "/mcp/chatgpt";
+    let set = "/mcp/assistant";
     let change =
         |command: &str, arguments: Value| json!({ "command": command, "arguments": arguments });
 
@@ -1091,13 +1111,14 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
     let prompt = &shown["structuredContent"]["scheduled_prompt"];
     assert_eq!(prompt["paused"], true, "{shown}");
     assert_eq!(
-        prompt["created_by"], "agent:chatgpt",
+        prompt["created_by"], "agent:assistant",
         "the chat cannot say it is the user"
     );
     let text = prompt["prompt"].as_str().unwrap();
     assert!(
-        text.starts_with("[from ChatGPT · Ahjo connector chatgpt · call ")
-            || text.starts_with("[from a client of the chatgpt connector"),
+        text.starts_with(
+            "[from a client of the assistant connector · Ahjo connector assistant · call "
+        ),
         "{text}"
     );
     assert!(text.ends_with("harmless probe"), "{text}");
@@ -1138,7 +1159,7 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
         "{shown}"
     );
     assert_eq!(prompt["paused"], true);
-    assert_eq!(prompt["updated_by"], "agent:chatgpt");
+    assert_eq!(prompt["updated_by"], "agent:assistant");
     assert_eq!(
         prompt["last_send"],
         Value::Null,
@@ -1181,7 +1202,7 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
     )
     .await;
     assert_eq!(
-        shown["structuredContent"]["scheduled_prompt"]["updated_by"], "agent:chatgpt",
+        shown["structuredContent"]["scheduled_prompt"]["updated_by"], "agent:assistant",
         "{shown}"
     );
     let read_change = call(
@@ -1354,4 +1375,188 @@ files = {{ roots = [{root:?}] }}
     )
     .await;
     assert_eq!(error_of(&relayed)["code"], "outside_roots", "{relayed}");
+}
+
+/// Through the connectors' door a client whose model is known to read one
+/// copy of an answer is given that one: ChatGPT the structured value, Grok
+/// the text. An error keeps its text for both, an image all it came with,
+/// and any other client gets both copies (ahjo-bb55).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_known_to_read_one_copy_of_an_answer_gets_that_one() {
+    const CHATGPT: &str = "openai-mcp/1.0.0";
+    const GROK: &str = "grok-connectors-manager/0.1.0";
+    let door = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let (bridge, _serving, _taken) = fake_bridge().await;
+    let Some(tmux) = Server::start_in("ahjo-one-copy") else {
+        return;
+    };
+    let root = tmux.dir().to_path_buf();
+    std::fs::write(root.join("home.png"), png(4, 3)).unwrap();
+    let more = format!(
+        "[brain]\nbridge = \"http://{bridge}/mcp\"\n[node]\nconnectors = {{ listen = \"{door}\" }}\n"
+    );
+    let (_tmux, node) = node_on(tmux, &more);
+    let ask = |address, agent, tool: &str, arguments: Value| {
+        let params = json!({ "name": tool, "arguments": arguments });
+        async move {
+            let answer = rpc_as(address, "/mcp/assistant", agent, "tools/call", params).await;
+            answer["result"].clone()
+        }
+    };
+    let text = |result: &Value| result["content"][0]["text"].as_str().unwrap().to_owned();
+
+    // Its own tool's answer and one the brain's bridge gave, alike.
+    for (tool, arguments) in [
+        ("file_search_paths", json!({ "query": "home" })),
+        ("search", json!({ "query": "lake ice" })),
+    ] {
+        let both = ask(door, "curl/8.5.0", tool, arguments.clone()).await;
+        let value: Value = serde_json::from_str(&text(&both)).unwrap();
+        assert_eq!(both["structuredContent"], value, "{tool}: {both}");
+
+        let structured = ask(door, CHATGPT, tool, arguments.clone()).await;
+        assert_eq!(structured["structuredContent"], value, "{tool}");
+        assert_eq!(text(&structured), "See structuredContent.", "{tool}");
+
+        let texts = ask(door, GROK, tool, arguments.clone()).await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&text(&texts)).unwrap(),
+            value,
+            "{tool}"
+        );
+        assert!(texts.get("structuredContent").is_none(), "{tool}: {texts}");
+
+        // The node's own door gives every client both.
+        let own = ask(node.address, CHATGPT, tool, arguments).await;
+        assert_eq!(own["content"], both["content"], "{tool}");
+    }
+
+    for agent in [CHATGPT, GROK] {
+        let missing = json!({ "path": root.join("not-there") });
+        let failed = ask(door, agent, "file_read", missing).await;
+        assert!(error_of(&failed)["code"].is_string(), "{agent}: {failed}");
+        let theirs = ask(door, agent, "guide", json!({})).await;
+        let why: Value = serde_json::from_str(&text(&theirs)).unwrap();
+        assert_eq!(why, json!({ "error": "no such page" }), "{agent}");
+        assert_eq!(theirs["structuredContent"], why, "{agent}");
+        let picture = json!({ "folder": root, "path": "home.png" });
+        let picture = ask(door, agent, "file_read_image", picture).await;
+        assert_eq!(picture["content"][1]["type"], "image", "{agent}");
+        assert!(
+            picture["structuredContent"]["image"]["data"].is_string(),
+            "{agent}"
+        );
+    }
+}
+
+/// A Bead a chat makes or changes names the chat in the store's history;
+/// one changed on this machine names the node's user, as bd does by itself
+/// (AH135, ahjo-htsh). A claim made for someone is theirs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bead_a_chat_changes_names_the_chat() {
+    let door = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let Some(tmux) = Server::start_in("ahjo-chat-bead") else {
+        return;
+    };
+    let store = tmux.dir().join("work");
+    std::fs::create_dir_all(store.join(".beads")).unwrap();
+    std::fs::write(store.join(".beads/prefix"), "wk").unwrap();
+    std::fs::create_dir(tmux.dir().join("bin")).unwrap();
+    ahjo_testkit::tmux::write_script(
+        &tmux.dir().join("bin/bd"),
+        include_str!("../../../areas/issue/node/tests/fixtures/work/fake-bd.sh"),
+    );
+    let more = format!(
+        "[issue]\nprojects = [\"beads {}\"]\n[node]\nconnectors = {{ listen = \"{door}\" }}\n",
+        store.display()
+    );
+    let (_tmux, node) = node_on(tmux, &more);
+    let kept = |path: &str| std::fs::read_to_string(store.join(".beads").join(path)).unwrap();
+    // Each caller makes two Beads: wk-1 and wk-2, then wk-3 and wk-4, on.
+    for (at, (address, agent, actor)) in [
+        (door, "openai-mcp/1.0.0", "ChatGPT"),
+        (door, "grok-connectors-manager/0.1.0", "Grok"),
+        (door, "curl/8.5.0", "a client of the assistant connector"),
+        (node.address, "openai-mcp/1.0.0", "node-user"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bead = format!("wk-{}", at * 2 + 1);
+        let other = format!("wk-{}", at * 2 + 2);
+        std::fs::write(store.join(".beads/actors"), "").unwrap();
+        // The changes a connector lists, and through its one change tool
+        // those it does not.
+        let ask = async |tool: &str, arguments: Value| {
+            let listed = tool == "issue_create" || tool == "issue_edit" || tool == "issue_comment";
+            let params = if listed {
+                json!({ "name": tool, "arguments": arguments })
+            } else {
+                let relayed = json!({ "command": tool, "arguments": arguments });
+                json!({ "name": "swarm_change", "arguments": relayed })
+            };
+            let answer = rpc_as(address, "/mcp/assistant", agent, "tools/call", params).await;
+            assert_eq!(
+                answer["result"]["isError"], false,
+                "{agent} {tool}: {answer}"
+            );
+        };
+        for title in ["T", "O"] {
+            let new =
+                json!({ "project": store, "title": title, "description": "D", "type": "task" });
+            ask("issue_create", new).await;
+        }
+        ask("issue_edit", json!({ "ref": bead, "title": "T2" })).await;
+        let said = "--actor=someone said this";
+        ask("issue_comment", json!({ "ref": bead, "text": said })).await;
+        let link = json!({ "ref": bead, "to": other, "type": "related" });
+        ask("issue_link", link.clone()).await;
+        ask("issue_unlink", link).await;
+        // Again under the same name, which bd takes only from the holder.
+        ask("issue_claim", json!({ "ref": bead })).await;
+        ask("issue_claim", json!({ "ref": bead })).await;
+        assert_eq!(kept(&format!("{bead}/assignee")), actor, "{agent}");
+        ask("issue_release", json!({ "ref": bead })).await;
+        ask("issue_edit", json!({ "ref": bead, "status": "closed" })).await;
+        assert_eq!(kept(&format!("{bead}/comments/1/text")), said, "{agent}");
+        assert_eq!(kept(&format!("{bead}/comments/1/author")), actor, "{agent}");
+
+        let actors = kept("actors");
+        let writes: Vec<(&str, &str)> = actors
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .filter(|(_, call)| {
+                !["list", "config", "comments wk", "dep list"]
+                    .iter()
+                    .any(|read| call.starts_with(read))
+            })
+            .collect();
+        for verb in [
+            "create",
+            "update",
+            "comments add",
+            "dep relate",
+            "dep remove",
+            "close",
+        ] {
+            assert!(
+                writes.iter().any(|(_, call)| call.starts_with(verb)),
+                "{agent}: no {verb} in {actors}"
+            );
+        }
+        for (by, call) in writes {
+            assert_eq!(by, actor, "{agent}: {call}");
+        }
+
+        let claim = json!({ "ref": other, "assignee": "lane-a" });
+        ask("issue_claim", claim.clone()).await;
+        ask("issue_claim", claim).await;
+        assert_eq!(kept(&format!("{other}/assignee")), "lane-a", "{agent}");
+    }
 }

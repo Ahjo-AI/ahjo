@@ -791,14 +791,13 @@ fn main() {
                 name,
                 tools: &["media_make", "media_show"],
                 instructions,
-                output_schemas: true,
                 vocabulary: &[],
-                leaves: &[],
                 forward: None,
                 changes: None,
                 alerts: &[],
                 mark: None,
                 renamed: &[],
+                clients: &[],
             }
         }
         let scratch = tempfile::tempdir().unwrap();

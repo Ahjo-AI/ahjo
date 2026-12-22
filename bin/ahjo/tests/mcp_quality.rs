@@ -280,7 +280,7 @@ async fn both_protocol_eras_are_served_on_one_endpoint() {
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientCapabilities": {},
     });
-    for path in ["/mcp", "/mcp/assistant", "/mcp/chatgpt"] {
+    for path in ["/mcp", "/mcp/assistant", "/mcp/muse"] {
         let (status, found) = post(
             address,
             path,

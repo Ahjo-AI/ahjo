@@ -256,23 +256,19 @@ impl Issues {
         Ok(())
     }
 
-    /// Claims a Bead for `assignee`, or for the node's user as bd names them.
+    /// Claims a Bead for `assignee`, or for who asks: a chat, or the node's
+    /// user as bd names them.
     pub async fn claim(&self, written: &str, assignee: Option<&str>) -> Result<Item, Error> {
         let bead = self.bead(written, "claimed", GITHUB_EDITS).await?;
-        let mut args = vec!["update".to_owned(), bead.id.clone(), "--claim".to_owned()];
-        match assignee {
-            Some("") => {
-                return Err(Error::new(
-                    BAD_REQUEST,
-                    "assignee is who claims it; leave it out to claim as the node's user",
-                ));
-            }
-            Some(name) => args.push(format!("--actor={name}")),
-            None => {}
+        if assignee == Some("") {
+            return Err(Error::new(
+                BAD_REQUEST,
+                "assignee is who claims it; leave it out to claim as the node's user",
+            ));
         }
         self.0
             .bd
-            .write(&bead.folder, &args)
+            .claim(&bead.folder, &bead.id, assignee)
             .await
             .map_err(refused)?;
         self.refresh();

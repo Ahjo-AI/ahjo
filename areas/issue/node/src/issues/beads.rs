@@ -49,6 +49,7 @@ impl Bd {
         let output = self
             .run_with(
                 folder,
+                ahjo_node_kit::mcp::chat().as_deref(),
                 &["create", title, "--stdin", "-t", kind],
                 Some(description.as_bytes()),
             )
@@ -61,10 +62,27 @@ impl Bd {
             .to_owned())
     }
 
-    /// Runs a bd command that changes the store: `bd --json <args>`.
+    /// Runs a bd command that changes the store: `bd --json <args>`. A
+    /// chat's change names the chat as who made it, not the node's user
+    /// (AH135).
     pub async fn write(&self, folder: &str, args: &[String]) -> Result<String> {
+        self.write_as(folder, ahjo_node_kit::mcp::chat().as_deref(), args)
+            .await
+    }
+
+    /// Claims `id` for `claimant`, else for the chat that asks, else for the
+    /// node's user. bd takes its actor for the claimant, so a claim for
+    /// someone names them as who made it, a chat's too.
+    pub async fn claim(&self, folder: &str, id: &str, claimant: Option<&str>) -> Result<String> {
+        let chat = ahjo_node_kit::mcp::chat();
+        let args = ["update", id, "--claim"].map(str::to_owned);
+        self.write_as(folder, claimant.or(chat.as_deref()), &args)
+            .await
+    }
+
+    async fn write_as(&self, folder: &str, actor: Option<&str>, args: &[String]) -> Result<String> {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.run(folder, &args).await
+        self.run_with(folder, actor, &args, None).await
     }
 
     /// The links that start at `from` or at `to`, as bd keeps them: each
@@ -96,17 +114,25 @@ impl Bd {
     /// own: bd would otherwise find a parent folder's. The environment's
     /// store overrides are dropped for the same reason.
     async fn run(&self, folder: &str, args: &[&str]) -> Result<String> {
-        self.run_with(folder, args, None).await
+        self.run_with(folder, None, args, None).await
     }
 
-    /// As [`Bd::run`], with `input` on bd's stdin when given.
-    async fn run_with(&self, folder: &str, args: &[&str], input: Option<&[u8]>) -> Result<String> {
+    /// As [`Bd::run`], as `actor` and with `input` on bd's stdin when given.
+    async fn run_with(
+        &self,
+        folder: &str,
+        actor: Option<&str>,
+        args: &[&str],
+        input: Option<&[u8]>,
+    ) -> Result<String> {
         if !Path::new(folder).join(".beads").is_dir() {
             return Err(super::NoStore(format!("no Beads store in {folder}")).into());
         }
         let mut command = Command::new(&self.program);
         command
             .arg("--json")
+            // Before the command, since a comment's text ends its flags.
+            .args(actor.map(|actor| format!("--actor={actor}")))
             .args(args)
             .current_dir(folder)
             .env_remove("BEADS_DIR")

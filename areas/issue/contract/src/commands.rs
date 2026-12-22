@@ -300,8 +300,8 @@ pub struct EditIssue {
 pub struct ClaimIssue {
     #[serde(rename = "ref")]
     pub reference: String,
-    /// Who claims it, such as your session's name; the node's user as bd
-    /// names them when not given. Claiming again under the same name
+    /// Who claims it, such as your session's name; when not given, the chat
+    /// that asks, or the node's user as bd names them. Claiming again under the same name
     /// changes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,

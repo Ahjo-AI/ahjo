@@ -8,7 +8,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Mcp, Reach, call_log, upstream};
+use super::{Mcp, Reach, Reads, call_log, upstream};
 use ahjo_core::Error;
 
 /// The revisions an older client negotiates with `initialize`, newest
@@ -121,7 +121,7 @@ pub(super) async fn answer(
             "tools/list" => Ok(mcp
                 .list(reach, params["_meta"][super::OUTPUTS] == true)
                 .await),
-            "tools/call" => call(mcp, reach, caller, params).await,
+            "tools/call" => called(mcp, reach, caller, params).await,
             _ => Err(Failed::new(METHOD_NOT_FOUND, format!("no method {method}"))),
         };
         return Some(Answered {
@@ -141,7 +141,7 @@ pub(super) async fn answer(
                 listed["cacheScope"] = json!("private");
                 Ok(listed)
             }
-            "tools/call" => call(mcp, reach, caller, params).await,
+            "tools/call" => called(mcp, reach, caller, params).await,
             // `ping` and `initialize` belong to the older revisions.
             _ => Err(Failed::new(METHOD_NOT_FOUND, format!("no method {method}"))),
         },
@@ -264,6 +264,50 @@ fn initialize(mcp: &Mcp, params: &Value, instructions: &str) -> Value {
         "serverInfo": server_info(mcp),
         "instructions": instructions,
     })
+}
+
+/// What a call answers, in the one copy the caller's client reads where
+/// that is known.
+async fn called(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answer {
+    let mut result = call(mcp, reach, caller, params).await?;
+    if let Some(reads) = mcp.reads(reach, caller) {
+        one_copy(&mut result, reads);
+    }
+    Ok(result)
+}
+
+/// Said in place of an answer's text to a client that reads the
+/// structured copy: MCP wants some content, and a client that shows only
+/// text says where the rest went.
+const ELSEWHERE: &str = "See structuredContent.";
+
+/// Takes the copy of an answer its client does not read out of `result`,
+/// when its text and its structured value say the same. Anything else (an
+/// error, an image, text of its own) stays as it is.
+fn one_copy(result: &mut Value, reads: Reads) {
+    if result["isError"] == true {
+        return;
+    }
+    let Some([only]) = result["content"].as_array().map(Vec::as_slice) else {
+        return;
+    };
+    let same = only["text"]
+        .as_str()
+        .filter(|_| only["type"] == "text")
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .is_some_and(|text| result.get("structuredContent") == Some(&text));
+    if !same {
+        return;
+    }
+    match reads {
+        Reads::Text => {
+            result
+                .as_object_mut()
+                .expect("a result with content is an object")
+                .shift_remove("structuredContent");
+        }
+        Reads::Structured => result["content"][0]["text"] = ELSEWHERE.into(),
+    }
 }
 
 async fn call(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answer {

@@ -5,7 +5,7 @@ pub mod install;
 
 use ahjo_node_kit::Listing;
 use ahjo_node_kit::config::NodeSection;
-use ahjo_node_kit::mcp::{Renamed, ToolSet, Vocabulary};
+use ahjo_node_kit::mcp::{Client, Reads, Renamed, ToolSet, Vocabulary, chat_name};
 
 /// The node's areas, in the order they are built. Adding an area adds one
 /// line here and one in Cargo.toml.
@@ -24,10 +24,8 @@ pub const AREAS: &[Listing] = &[
 ];
 
 /// The tool sets the node serves besides its areas' servers, each at
-/// `/mcp/<name>`: one per remote connector, so the call log and the notice
-/// of a change name the connector (`[node] connectors`). `assistant` is the
-/// one Claude and Grok shared, kept until both are moved to their own.
-pub const TOOL_SETS: &[ToolSet] = &[CHATGPT, CLAUDE, GROK, MUSE, ASSISTANT];
+/// `/mcp/<name>`, for the remote connectors (`[node] connectors`).
+pub const TOOL_SETS: &[ToolSet] = &[MUSE, ASSISTANT];
 
 /// What a connector runs: a coding agent launched with a brief and followed,
 /// the issues and the host, files and the images agents leave, and the rest
@@ -77,6 +75,24 @@ const CONNECTOR_RENAMED: &[Renamed] = &[Renamed {
     on: "2026-12-07",
     issue: "ahjo-fviy",
 }];
+
+/// The connectors' clients. ChatGPT's tool wrapper reads
+/// `structuredContent` (ahjo-x52); Grok acts on what comes as text alone, as
+/// every error does (ahjo-kxfr). What the others read has not been seen.
+const CLIENTS: &[Client] = &[
+    client("openai-mcp", "ChatGPT", Some(Reads::Structured)),
+    client("grok-connectors-manager", "Grok", Some(Reads::Text)),
+    client("Claude-User", "Claude", None),
+    client("Muse", "Muse", None),
+];
+
+const fn client(product: &'static str, name: &'static str, reads: Option<Reads>) -> Client {
+    Client {
+        product,
+        name,
+        reads,
+    }
+}
 
 /// The connector tools whose every call the user is mailed at once: none.
 /// Launching and steering agents from a chat is his daily use, so it is
@@ -176,24 +192,15 @@ pub fn mark_arrival(arrival: &ahjo_node_kit::mcp::Arrival, args: &mut serde_json
 
 /// The client a call came from, as a mark names it.
 fn from_name(arrival: &ahjo_node_kit::mcp::Arrival) -> String {
-    match arrival.product {
-        "openai-mcp" => "ChatGPT".to_owned(),
-        "Claude-User" => "Claude".to_owned(),
-        "grok-connectors-manager" => "Grok".to_owned(),
-        "Muse" => "Muse".to_owned(),
-        _ => format!("a client of the {} connector", arrival.set),
-    }
+    chat_name(CLIENTS, arrival.product, arrival.set)
 }
 
 /// The chat as an actor's name: the client when its User-Agent says which
 /// (ChatGPT and Grok share the `assistant` set), else the set.
-fn agent_name<'a>(arrival: &ahjo_node_kit::mcp::Arrival<'a>) -> &'a str {
-    match arrival.product {
-        "openai-mcp" => "chatgpt",
-        "Claude-User" => "claude",
-        "grok-connectors-manager" => "grok",
-        "Muse" => "muse",
-        _ => arrival.set,
+fn agent_name(arrival: &ahjo_node_kit::mcp::Arrival) -> String {
+    match CLIENTS.iter().find(|c| c.product == arrival.product) {
+        Some(client) => client.name.to_lowercase(),
+        None => arrival.set.to_owned(),
     }
 }
 
@@ -220,35 +227,8 @@ fn connector_rules(node: &NodeSection) -> String {
     )
 }
 
-/// ChatGPT's. The brain is left to the brain's own connector, so ChatGPT
-/// has one brain interface, not two: no brain command is in the set or
-/// reached through its relays.
-pub const CHATGPT: ToolSet = ToolSet {
-    name: "chatgpt",
-    output_schemas: true,
-    vocabulary: WORDS,
-    leaves: &["brain"],
-    forward: None,
-    tools: CONNECTOR_TOOLS,
-    alerts: CONNECTOR_ALERTS,
-    changes: None,
-    mark: Some(mark_arrival),
-    renamed: CONNECTOR_RENAMED,
-    instructions: |node| {
-        "Ahjo Swarm is the user's agent workspace: coding \
-        agents (Codex, Claude Code) in terminal sessions, Beads and GitHub issues, relays, \
-        scheduled prompts and services. Start with attention_show for what needs attention; \
-        each item names what to act on. To hand work to an agent: \
-        project_search, then session_launch with a brief that stands on its own; follow with \
-        session_show (wait long-polls). swarm_search finds any other command from your own \
-        words. The company brain is its own app, not this one.\n\n"
-            .to_owned()
-            + &connector_rules(node)
-    },
-};
-
-/// A remote assistant's set: ChatGPT's plus the brain, since these clients
-/// reach the node through one connector. The brain's tools are the brain's
+/// A remote assistant's set: Swarm's tools and the brain's, since a client
+/// reaches the node through one connector. The brain's tools are the brain's
 /// own, forwarded from its MCP bridge (`[brain] bridge`) as it serves them
 /// to every client, so a client sees one brain interface whichever
 /// connector it uses (ctx-rxi). Published through a tunnel behind
@@ -257,15 +237,14 @@ macro_rules! assistant {
     ($name:literal) => {
         ToolSet {
             name: $name,
-            output_schemas: false,
             vocabulary: WORDS,
-            leaves: &[],
             forward: Some("brain"),
             tools: CONNECTOR_TOOLS,
             alerts: CONNECTOR_ALERTS,
             changes: None,
             mark: Some(mark_arrival),
             renamed: CONNECTOR_RENAMED,
+            clients: CLIENTS,
             instructions: |node| {
                 "Ahjo Swarm is the user's agent workspace: coding \
                 agents (Claude Code, Grok Build, Codex) in terminal sessions, Beads and GitHub \
@@ -283,19 +262,14 @@ macro_rules! assistant {
     };
 }
 
-/// Claude's connector (claude.ai), at `/mcp/claude`.
-pub const CLAUDE: ToolSet = assistant!("claude");
-
-/// Grok's connector, at `/mcp/grok`.
-pub const GROK: ToolSet = assistant!("grok");
-
 /// Muse's connector (Meta's personal agent), at `/mcp/muse`. Its client
-/// signs in through the same Cloudflare Access OAuth as Claude and Grok and
+/// signs in through the same Cloudflare Access OAuth as ChatGPT and Grok and
 /// sends `User-Agent: Muse/1.0`.
 pub const MUSE: ToolSet = assistant!("muse");
 
-/// The set Claude and Grok shared at `/mcp/assistant`, until each connector
-/// is pointed at its own.
+/// ChatGPT's and Grok's connector, at `/mcp/assistant`. What a chat did
+/// names the client by its User-Agent ([`mark_arrival`]), so one set serves
+/// both; sets of their own went unused and were removed (ahjo-bb55).
 pub const ASSISTANT: ToolSet = assistant!("assistant");
 
 /// The words people use for what Swarm's command names say, so that

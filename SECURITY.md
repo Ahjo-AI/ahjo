@@ -110,8 +110,9 @@ The deployment provides:
   with a line naming the connector and the call. An actor a change names
   (`by`, `actor`, `updated_by`, `author`, a track record's `by`) is the
   connector, and a scheduled prompt's and an issue comment's always are; an
-  actor left out is `agent:ahjo`. Beads written through `bd` still name
-  the node's user (ahjo-ljqb follow-up). So an agent, and the user, can
+  actor left out is `agent:ahjo`. A Bead's history names the chat as who
+  changed it (`bd --actor`), except that a claim made for someone names
+  them; a GitHub issue's names the node's user, whose `gh` writes it. So an agent, and the user, can
   tell what a chat did from what the user did. A reply
   that answers a menu, and a slash command, pass unmarked, since the program
   must read them as typed (`bin/ahjo/src/lib.rs`, `mark_arrival`).
