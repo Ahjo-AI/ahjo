@@ -189,7 +189,15 @@ pub fn running(s: &Session) -> Running<'_> {
 
 /// The pane being pointed at need not be the session's active pane.
 pub fn pane_is_harness(session: &Session, pane: u32) -> bool {
-    matches!(classify(pane_program(session, pane)), Running::Harness(_))
+    pane_harness(session, pane).is_some()
+}
+
+/// The id of the harness that runs in a pane.
+pub fn pane_harness(session: &Session, pane: u32) -> Option<&'static str> {
+    match classify(pane_program(session, pane)) {
+        Running::Harness(id) => Some(id),
+        Running::Command(_) | Running::Nothing => None,
+    }
 }
 
 fn classify(command: Option<&str>) -> Running<'_> {

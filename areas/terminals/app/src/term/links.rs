@@ -181,7 +181,7 @@ fn wrapped<T>(term: &Term<T>, line: Line) -> bool {
 /// How far short of the window's edge a program's own box may stop: Claude
 /// Code's boxes stop a few columns short, about as far as they are
 /// indented.
-const BOX_MARGIN: usize = 5;
+pub(super) const BOX_MARGIN: usize = 5;
 
 impl Text {
     fn read<T>(term: &Term<T>, first: Line, last: Line) -> Self {
@@ -486,7 +486,7 @@ impl Text {
 /// Where a row's text starts, and where its text after a bullet starts if
 /// it has one: a mark that is not part of a word (`-`, `*`, `•`, `●`,
 /// `⎿`, `└`, `❯`), or a number and `.` or `)`, then spaces.
-fn margin(chars: &[char], cells: &[Option<Point>]) -> (usize, Option<usize>) {
+pub(super) fn margin(chars: &[char], cells: &[Option<Point>]) -> (usize, Option<usize>) {
     let col = |i: usize| cells.get(i).copied().flatten().map(|p| p.column.0);
     let lead = chars.iter().take_while(|c| **c == ' ').count();
     let Some(at) = col(lead) else {

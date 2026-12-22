@@ -3567,6 +3567,74 @@ fn selection_copies_when_mouse_releases_outside_the_tile(cx: &mut TestAppContext
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
+/// A line an agent broke over rows is copied as one; the same rows in a
+/// shell are lines of their own. One the terminal wrapped is one in both.
+#[gpui::test]
+fn a_line_wrapped_over_rows_is_copied_as_one(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-copy-wrapped") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "copy-wrapped", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    let cols = page.read_with(cx, |p, _| p.geo.borrow()[0].cols);
+    // Words up to the edge, then the rest of the line on a row of its own.
+    let words = "word ".repeat((cols - 8) / 5);
+    let words = words.trim_end();
+    let soft = "s".repeat(cols + 10);
+    let script = running.fixture.join("rows.sh");
+    // Named as the harness, a shell is one to tmux.
+    let claude = running.fixture.join("claude");
+    std::os::unix::fs::symlink("/bin/sh", &claude).unwrap();
+    for (program, named, between) in [
+        ("/bin/sh", "sh", "\n  "),
+        (claude.to_str().unwrap(), "claude", " "),
+    ] {
+        std::fs::write(
+            &script,
+            format!("printf '\\033[2J\\033[H'\necho 'begin {named} {soft}'\necho '  {words}'\necho '  continuation end'\nread done\n"),
+        )
+        .unwrap();
+        let run = format!("{program} {}", script.display());
+        tmux(&running, &["send-keys", "-t", "alpha", &run, "Enter"]);
+        until(cx, "the rows shown by the program", |cx| {
+            let text = shown(cx);
+            text.contains(&format!("begin {named} s"))
+                && text.contains("continuation end")
+                && page.read_with(cx, |p, _| {
+                    let at = p.slot_pane(0).unwrap();
+                    let session = p.fleet.session_of_pane(&at.node, at.pane);
+                    session.is_some_and(|s| {
+                        s.panes
+                            .iter()
+                            .any(|x| x.id == at.pane && x.command.as_deref() == Some(named))
+                    })
+                })
+        });
+        let (from, to) = page.read_with(cx, |p, _| {
+            let geo = p.geo.borrow()[0];
+            let (origin, cell) = (geo.origin.unwrap(), geo.cell.unwrap());
+            let text = p.window_text(0).unwrap();
+            let row = |what: &str| text.lines().position(|l| l.contains(what)).unwrap();
+            let at = |row: usize, col: usize| {
+                gpui::point(
+                    origin.x + cell.width * col as f32 + px(2.),
+                    origin.y + cell.height * row as f32 + px(2.),
+                )
+            };
+            (at(row("begin"), 0), at(row("continuation end"), 18))
+        });
+        cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+        let want = format!("begin {named} {soft}\n  {words}{between}continuation end");
+        until(cx, "the lines copied as they were", |cx| {
+            cx.read_from_clipboard().and_then(|c| c.text()) == Some(want.clone())
+        });
+        tmux(&running, &["send-keys", "-t", "alpha", "Enter"]);
+    }
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
 /// A tag dragged along its window's strip onto another takes its place, as
 /// a browser's tab does, and the window does not split.
 #[gpui::test]

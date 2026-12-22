@@ -11,6 +11,7 @@ use crate::store::layout::{self, Axis, Side as Edge, Split};
 use crate::store::send;
 use crate::store::sessions::{self, Key};
 use crate::store::workspace::{Binding, LEAST_SHARE, MAX_WINDOWS, TileState, Workspace};
+use crate::term::copy;
 use crate::term::links::{self, Link};
 use crate::term::paint::{self, Look};
 use crate::term::screen::Screen;
@@ -2037,11 +2038,17 @@ impl Terminals {
         self.send_input(&keys::paste(&text, bracketed), cx);
     }
 
+    fn selected_text(&self, i: usize) -> Option<String> {
+        let (screen, _) = self.shown_screen(i)?;
+        let agent = self.slot_pane(i).and_then(|at| {
+            let session = self.fleet.session_of_pane(&at.node, at.pane)?;
+            sessions::pane_harness(session, at.pane)
+        });
+        copy::selected(&screen.lock().term, agent)
+    }
+
     fn copy_selection(&mut self, i: usize, cx: &mut Context<Self>) -> bool {
-        let Some((screen, _)) = self.shown_screen(i) else {
-            return false;
-        };
-        let text = screen.lock().term.selection_to_string();
+        let text = self.selected_text(i);
         match text {
             Some(t) if !t.is_empty() => {
                 self.copy_text(t, cx);
@@ -2568,10 +2575,7 @@ impl Terminals {
         if selection.click.is_some() {
             return;
         }
-        let Some((screen, _)) = self.shown_screen(i) else {
-            return;
-        };
-        let text = screen.lock().term.selection_to_string();
+        let text = self.selected_text(i);
         match text {
             Some(t) if !t.is_empty() => {
                 if self.settings.copy_on_select {
@@ -2581,7 +2585,9 @@ impl Terminals {
             // A plain click selects nothing, copies nothing, and opens the
             // link it lands on.
             _ => {
-                screen.lock().term.selection = None;
+                if let Some((screen, _)) = self.shown_screen(i) {
+                    screen.lock().term.selection = None;
+                }
                 if let Some((_, _, link)) = self.link_at(i, at) {
                     self.open_link(i, link, at, cx);
                 }
