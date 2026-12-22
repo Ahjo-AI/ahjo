@@ -114,7 +114,9 @@ mod win32 {
     use ahjo_core::Error;
     use gpui::{App, Bounds, point, px, size};
     use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
-    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+    };
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
         CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits,
@@ -392,7 +394,15 @@ mod win32 {
                         return None;
                     }
                     let mut rect = RECT::default();
-                    match GetWindowRect(hwnd, &mut rect) {
+                    // What is drawn of it: a window's own rectangle takes in
+                    // borders nothing is drawn in, which cover nothing.
+                    let framed = DwmGetWindowAttribute(
+                        hwnd,
+                        DWMWA_EXTENDED_FRAME_BOUNDS,
+                        (&mut rect as *mut RECT).cast(),
+                        size_of::<RECT>() as u32,
+                    );
+                    match framed.or_else(|_| GetWindowRect(hwnd, &mut rect)) {
                         Ok(()) => {}
                         Err(e) if is_own => return Some(Err(failed(&e.to_string()))),
                         Err(_) => return None,

@@ -347,6 +347,72 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
         std::fs::read_to_string(dir.join(".beads/count")).unwrap(),
         "2"
     );
+    // One put away while it is being filed is filed, and says so without
+    // touching the report opened since.
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    until(cx, "a report to put away", |cx| {
+        cx.debug_bounds("report-goes").is_some()
+    });
+    choose(cx, "ahjo-report-store");
+    cx.simulate_input("Filed in the background");
+    std::fs::remove_file(&gate).unwrap();
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.simulate_keystrokes("escape");
+    until(cx, "it is put away", |cx| {
+        cx.debug_bounds("report-box").is_none()
+    });
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    until(cx, "the next report", |cx| {
+        cx.debug_bounds("report-goes").is_some()
+    });
+    cx.simulate_input("Words of the next");
+    std::fs::write(&gate, "").unwrap();
+    until(cx, "the first filed", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let frame = s.hub().read(cx).frame.read(cx);
+            (frame.status.as_ref()).is_some_and(|s| s.text == "Filed reporttest-3")
+        })
+    });
+    assert!(cx.debug_bounds("report-box").is_some(), "the next stays");
+    choose(cx, "ahjo-report-store");
+    cx.simulate_keystrokes("ctrl-enter");
+    until(cx, "the next filed", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let frame = s.hub().read(cx).frame.read(cx);
+            (frame.status.as_ref()).is_some_and(|s| s.text == "Filed reporttest-4")
+        })
+    });
+    let title = |n: u32| std::fs::read_to_string(dir.join(format!(".beads/reporttest-{n}/title")));
+    assert_eq!(title(3).unwrap(), "Filed in the background");
+    assert_eq!(title(4).unwrap(), "Words of the next");
+    // No Sessions page runs here to say what the window draws, so a picture
+    // of the window is left out.
+    shell.update(cx, |s, cx| {
+        s.hub().update(cx, |hub, _| {
+            hub.capture = |_| {
+                Ok(ahjo_app_kit::capture::Picture {
+                    rgba: vec![40; 64 * 48 * 4],
+                    width: 64,
+                    height: 48,
+                })
+            }
+        })
+    });
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    until(cx, "the frozen window", |cx| cx.windows().len() == 2);
+    let own = cx.update(|window, _| window.window_handle());
+    let frozen = cx.windows().into_iter().find(|w| *w != own).unwrap();
+    let mut frozen = gpui::VisualTestContext::from_window(frozen, cx);
+    until(&mut frozen, "the pin layer", |cx| {
+        cx.debug_bounds("pin-layer").is_some()
+    });
+    frozen.simulate_click(
+        gpui::point(gpui::px(120.), gpui::px(200.)),
+        Modifiers::none(),
+    );
+    until(&mut frozen, "the box says no picture goes", |cx| {
+        cx.debug_bounds("report-no-picture").is_some()
+    });
     stop.send(()).unwrap();
     thread.join().unwrap();
     std::fs::remove_dir_all(dir).unwrap();

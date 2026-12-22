@@ -17,6 +17,7 @@ use ahjo_relays_contract::{Relay, StepAttempt};
 use ahjo_terminals_contract::{
     SessionList,
     commands::{SessionRead, SessionSend},
+    drawn::{Drawn, DrawnAt, SeatsDrawn, SessionsDrawn},
 };
 use gpui::{ScrollHandle, SharedString};
 use std::collections::{BTreeMap, HashSet};
@@ -53,6 +54,8 @@ impl RelaysPage {
     /// Hears the Sessions page's list, so an open seat's screen is read
     /// again when its session starts or stops writing.
     pub(super) fn watch_sessions(&mut self, cx: &mut Context<Self>) {
+        // Before what changed is drawn, so a report always knows of it.
+        cx.observe_self(|page, cx| page.publish_seats(cx)).detach();
         let Some(sessions) = self.host.model::<SessionList>(cx) else {
             return;
         };
@@ -114,6 +117,33 @@ impl RelaysPage {
             if read || changed || screen.text.is_none() {
                 self.read_screen(key, cx);
             }
+        }
+    }
+
+    /// Says whose screens the step's panel draws, for a report to judge
+    /// its picture by (ADR 0008).
+    fn publish_seats(&mut self, cx: &mut Context<Self>) {
+        let list = self.sessions.as_ref().map(|list| list.read(cx));
+        let drawn = (self.run.seats.screens.keys())
+            .map(|(node, id)| {
+                let listed =
+                    list.and_then(|l| (l.sessions.iter()).find(|s| &s.node == node && &s.id == id));
+                Drawn {
+                    at: DrawnAt::Panel(super::card_panel::CARD),
+                    node: node.clone(),
+                    id: id.clone(),
+                    name: listed.map(|s| s.name.clone()).unwrap_or_default(),
+                    private: listed.and_then(|s| s.private),
+                    ended: false,
+                }
+            })
+            .collect();
+        let seats = SeatsDrawn(SessionsDrawn {
+            page: <Self as Page>::ID,
+            drawn,
+        });
+        if let Err(e) = self.host.publish(seats, cx) {
+            self.host.report(Status::failure(e.message), cx);
         }
     }
 

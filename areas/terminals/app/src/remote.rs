@@ -170,8 +170,6 @@ pub struct Remote {
     screens: Screens,
     /// Last watched panes of ended sessions, retained only while bound.
     ended_screens: HashMap<(sessions::Key, u32), SharedScreen>,
-    /// Whether each ended session was private when its node last listed it.
-    ended_private: HashMap<sessions::Key, Option<bool>>,
     subscribed: HashSet<u32>,
     /// The grid each pane's seat was last claimed at by this app, and when.
     claimed: HashMap<u32, Claimed>,
@@ -192,7 +190,6 @@ impl Remote {
             launcher: None,
             screens,
             ended_screens: HashMap::new(),
-            ended_private: HashMap::new(),
             subscribed: HashSet::new(),
             claimed: HashMap::new(),
             pending: HashMap::new(),
@@ -263,8 +260,6 @@ impl Remote {
                         .iter()
                         .any(|s| sessions::is(s, &sessions::Key::of(old)))
                     {
-                        self.ended_private
-                            .insert(sessions::Key::of(old), old.private);
                         for pane in &old.panes {
                             if let Some(screen) = self.screen(pane.id) {
                                 self.ended_screens
@@ -277,7 +272,6 @@ impl Remote {
                 // A new incarnation under the same name must not inherit an
                 // earlier incarnation's terminal.
                 for s in &list {
-                    self.ended_private.remove(&sessions::Key::of(s));
                     if !self
                         .sessions
                         .iter()
@@ -406,13 +400,7 @@ impl Remote {
             .cloned()
     }
 
-    /// Whether ended session `key` was private, as its node last said.
-    pub fn ended_private(&self, key: &sessions::Key) -> Option<bool> {
-        self.ended_private.get(key).copied().flatten()
-    }
-
     pub fn retain_ended_screens(&mut self, bindings: &HashSet<sessions::Key>) {
-        self.ended_private.retain(|key, _| bindings.contains(key));
         self.ended_screens
             .retain(|(key, _), _| bindings.contains(key));
     }

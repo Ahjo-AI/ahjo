@@ -30,10 +30,10 @@ use ahjo_app_kit::widgets::pick::{Highlight, Pick};
 use ahjo_core::NodeId;
 use ahjo_issue_contract::commands::{EditIssue, FileReport, IssueKind, ListIssues, Report as Kept};
 use ahjo_terminals_contract::commands::SessionListWindows;
-use ahjo_terminals_contract::drawn::{Drawn, SessionsDrawn, Showing};
+use ahjo_terminals_contract::drawn::{Drawn, SeatsDrawn, SessionsDrawn, Showing};
 use gpui::{
-    App, AppContext, Context, Div, Entity, Focusable, FontWeight, Render, SharedString, Window,
-    div, prelude::*, px,
+    App, AppContext, ClipboardItem, Context, Div, Entity, Focusable, FontWeight, Render,
+    SharedString, Window, div, prelude::*, px,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -102,12 +102,15 @@ pub(crate) struct Report {
     host: Host,
     field: Entity<TextField>,
     drawn: Option<Entity<SessionsDrawn>>,
+    seats: Option<Entity<SeatsDrawn>>,
     /// Counts the reports opened: an answer to an earlier one's question is
     /// not taken for this one's.
     opened: u64,
     /// Filing was asked for before every node had said whether what the
     /// picture shows is private: it goes on once they have.
     held: bool,
+    /// The user put it away, filed or not.
+    away: bool,
     projects: Vec<Project>,
     /// The project it is filed in; none yet while `None`.
     selected: Option<Project>,
@@ -173,6 +176,7 @@ impl Report {
         )
         .detach();
         let drawn = host.model::<SessionsDrawn>(cx);
+        let seats = host.model::<SeatsDrawn>(cx);
         Self {
             search,
             kind: KINDS[0],
@@ -180,8 +184,10 @@ impl Report {
             host,
             field,
             drawn,
+            seats,
             opened: 0,
             held: false,
+            away: false,
             projects: Vec::new(),
             selected: None,
             choosing: false,
@@ -211,6 +217,8 @@ impl Report {
     ) {
         self.opened += 1;
         self.held = false;
+        self.filing = false;
+        self.away = false;
         self.field.update(cx, |field, cx| field.set("", false, cx));
         // The Sessions page has yet to say what it draws, so nothing can be
         // said of what the window shows.
@@ -218,15 +226,23 @@ impl Report {
             .map(|drawn| drawn.read(cx))
             .filter(|drawn| !drawn.page.is_empty());
         let unsaid = shows_window && picture.is_ok() && said.is_none();
-        let drawn = match said {
-            Some(drawn) if shows_window => drawn.shown(Showing {
+        let seats = (self.seats.as_ref()).map(|seats| &seats.read(cx).0);
+        let mut drawn: Vec<Drawn> = Vec::new();
+        for area in said.into_iter().chain(seats).filter(|_| shows_window) {
+            let shown = area.shown(Showing {
                 page: state.page,
                 left_column: state.side_is_open,
                 layers: &state.surfaces,
-                panel: state.panel.as_deref().filter(|_| state.panel_is_open),
-            }),
-            _ => Vec::new(),
-        };
+                panel: (state.panel.as_deref())
+                    .filter(|_| state.panel_is_open || state.panel_is_leaving),
+            });
+            // A session both pages draw is judged once.
+            let new = |s: &Drawn| {
+                s.id.is_empty() || !drawn.iter().any(|d| d.node == s.node && d.id == s.id)
+            };
+            let new: Vec<Drawn> = shown.into_iter().filter(new).collect();
+            drawn.extend(new);
+        }
         let mut evidence = Evidence {
             state,
             picture: picture.map(Arc::new),
@@ -492,8 +508,15 @@ impl Report {
     }
 
     /// Puts the report away: the frozen screen it stands on, or its layer.
-    fn close(&mut self, cx: &mut Context<Self>) {
+    /// It is off the screen: nothing held back is filed, and what is still
+    /// being filed is said on the status line.
+    fn put_away(&mut self) {
         self.held = false;
+        self.away = true;
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.put_away();
         match self.layer.take() {
             Some(layer) => pin_layer::close(&layer, cx),
             None => self.host.close_layer(LAYER, cx),
@@ -534,6 +557,7 @@ impl Report {
         });
         self.filing = true;
         self.error = None;
+        let (opened, words) = (self.opened, text.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
             let (mut picture, mut attached, mut crops) = (None, String::new(), Vec::new());
@@ -576,13 +600,19 @@ impl Report {
                 return;
             };
             let _ = this.update(cx, |report, cx| {
-                report.filing = false;
+                // Another report may have been opened since.
+                let is_this = report.opened == opened;
+                if is_this {
+                    report.filing = false;
+                }
                 match result {
                     Ok(kept) => {
-                        report
-                            .field
-                            .update(cx, |field, cx| field.set("", false, cx));
-                        report.close(cx);
+                        if is_this {
+                            report
+                                .field
+                                .update(cx, |field, cx| field.set("", false, cx));
+                            report.close(cx);
+                        }
                         let status = match kept.reference {
                             Some(reference) => {
                                 let id = reference
@@ -614,7 +644,14 @@ impl Report {
                         };
                         report.host.report(status, cx);
                     }
-                    Err(error) => report.error = Some(error.message),
+                    Err(error) if is_this && !report.away => report.error = Some(error.message),
+                    Err(error) => {
+                        let said = format!("Report not filed: {}", error.message);
+                        let status = Status::failure(said).action("Copy its text", move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(words.clone()));
+                        });
+                        report.host.report(status, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -1081,12 +1118,18 @@ impl Issue {
                     let view = report.clone().into();
                     layer.update(cx, |l, cx| l.set_report(view, focus.clone(), cx));
                     let watcher = report.clone();
+                    let opened = report.read(cx).opened;
                     cx.subscribe(&layer, move |_, _, event: &PinLayerEvent, cx| {
                         watcher.update(cx, |report, cx| {
+                            // A frozen window goes a while after its report
+                            // is put away: another may be open by then.
+                            if report.opened != opened {
+                                return;
+                            }
                             match event {
                                 PinLayerEvent::Left => {
                                     report.layer = None;
-                                    report.held = false;
+                                    report.put_away();
                                 }
                                 PinLayerEvent::Marked => report.guess(cx),
                                 PinLayerEvent::WithoutScreenshot => {
@@ -1113,7 +1156,7 @@ impl Issue {
                 .keeps_escape()
                 .focus(focus.clone())
                 .on_dismiss(move |window, cx| {
-                    let _ = put_away.update(cx, |r, _| r.held = false);
+                    let _ = put_away.update(cx, |r, _| r.put_away());
                     if let Some(opener) = &opener {
                         window.focus(opener, cx);
                     }

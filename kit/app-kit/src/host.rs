@@ -55,6 +55,8 @@ pub struct WindowState {
     /// is open with it or put away.
     pub panel: Option<String>,
     pub panel_is_open: bool,
+    /// The panel, put away a moment ago, may still be sliding out of sight.
+    pub panel_is_leaving: bool,
     /// Whether the side panel at the left is open or put away to its edge.
     pub side_is_open: bool,
     /// The popups and layers open over the page, oldest first.
@@ -705,6 +707,7 @@ impl Host {
                     page: h.shown(),
                     panel: h.panel.top().map(|p| p.name.clone()),
                     panel_is_open: h.panel.open,
+                    panel_is_leaving: h.panel_is_leaving(),
                     side_is_open: h.settings.side_open,
                     ..WindowState::default()
                 }

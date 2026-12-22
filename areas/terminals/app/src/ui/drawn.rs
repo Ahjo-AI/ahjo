@@ -106,7 +106,9 @@ impl Terminals {
                     node: key.node.clone(),
                     id: String::new(),
                     name: key.name.clone(),
-                    private: self.fleet.ended_private(key),
+                    // It may have gone into a private workspace after it was
+                    // last listed, and no node can say now.
+                    private: None,
                     ended: true,
                 })
             }

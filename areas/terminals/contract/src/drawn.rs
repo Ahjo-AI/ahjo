@@ -39,6 +39,11 @@ pub struct SessionsDrawn {
     pub drawn: Vec<Drawn>,
 }
 
+/// The same from the Relays page, whose step panel draws the screens of
+/// its live seats' sessions. Empty while it draws none.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SeatsDrawn(pub SessionsDrawn);
+
 /// What the app's window shows, as `ahjo_app_kit::host::WindowState` has it.
 #[derive(Clone, Copy, Debug)]
 pub struct Showing<'a> {

@@ -7,6 +7,7 @@ use ahjo_relay_engine::{
     ExecutionEvent, ExecutionSink, Executor, LabExecutor, StepExecution, StepResult,
 };
 use ahjo_terminals_contract::commands::{SessionRead, SessionReadout, SessionSend, SessionSent};
+use ahjo_terminals_contract::drawn::{SeatsDrawn, Showing};
 use ahjo_terminals_contract::{Session, SessionList};
 use ahjo_testkit::app::{click, until};
 use ahjo_testkit::{
@@ -443,6 +444,20 @@ fn a_running_steps_panel_shows_its_seat_live_and_writes_to_it(cx: &mut TestAppCo
             && cx.debug_bounds("run-attempt-1").is_some()
     });
     assert!(cx.debug_bounds("card-panel").is_some());
+    // The page says whose screen the panel draws, for a report to judge.
+    let host = shell.read_with(cx, |s, _| Host::new(s.hub()));
+    let seats = cx.update(|_, cx| host.model::<SeatsDrawn>(cx)).unwrap();
+    let drawn = |cx: &mut gpui::VisualTestContext| {
+        let showing = Showing {
+            page: Some("relays"),
+            left_column: true,
+            layers: &[],
+            panel: Some("relays/card"),
+        };
+        seats.read_with(cx, |s, _| s.0.shown(showing))
+    };
+    let ids: Vec<_> = drawn(cx).into_iter().map(|d| (d.node, d.id)).collect();
+    assert_eq!(ids, [(running.node.clone(), running.session.clone())]);
     assert!(
         cx.debug_bounds("attempts-window").is_none(),
         "the step no longer opens the attempts window over the board"
@@ -556,4 +571,5 @@ fn a_running_steps_panel_shows_its_seat_live_and_writes_to_it(cx: &mut TestAppCo
             && cx.debug_bounds("run-seat-seat_work").is_some()
     });
     assert!(cx.debug_bounds("run-seat-send-seat_work").is_none());
+    assert!(drawn(cx).is_empty(), "no session's screen is drawn now");
 }
