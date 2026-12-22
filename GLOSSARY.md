@@ -62,7 +62,7 @@ _Avoid_: connection, edge (for a wire)
 A remark on a relay, a card, a step's seat or port, or a wire that explains
 its shape (kind `annotation`), such as what the relay is for. It is never
 open. A comment is kind `change`.
-_Avoid_: note, intent note
+_Avoid_: note (for an annotation), intent note
 
 **Reply**:
 One thing said in a comment or annotation, the first being the remark itself.

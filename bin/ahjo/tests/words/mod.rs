@@ -67,20 +67,10 @@ const RULES: &[Rule] = &[
     },
     Rule {
         word: "note",
-        look: Look::Only(&[
-            "relay note",
-            "card note",
-            "wire note",
-            "seat note",
-            "port note",
-            "note on the relay",
-            "note on a card",
-            "note on a wire",
-            "relay's note",
-            "card's note",
-            "note thread",
-        ]),
-        why: "a note stays the brain's page of one finding, a user's note, a Desk mark and a Bead's notes; a remark on a relay is a comment or an annotation",
+        // Never looked for: the shared glossary accepts note for a comment,
+        // and no phrase tells a comment from an annotation.
+        look: Look::Only(&[]),
+        why: "a note is also a comment, the brain's page of one finding, a user's note, a Desk mark and a Bead's notes; only an annotation is not called one",
     },
     Rule {
         word: "notes",

@@ -41,7 +41,8 @@ _Avoid_: slot (for a seat)
 **Attempt**:
 _Avoid_: round (for an attempt), lap (for an attempt), iteration (for an attempt)
 **Comment**:
-_Avoid_: note (for a comment), thread (for a comment and its replies)
+_Also_: note
+_Avoid_: thread (for a comment and its replies)
 **Ask**:
 **ask-context**
 _Avoid_: Ask (for ask-context)
