@@ -1940,6 +1940,103 @@ async fn swarm_and_two_desks_install_list_and_one_desk_goes_alone() {
     assert_eq!(machine.node_pid(), Some(node));
 }
 
+/// A new machine gets the desk of another in one command, and one that
+/// cannot be made leaves nothing behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_desk_is_installed_from_a_backup_or_not_at_all() {
+    let Some(tmux) = Server::start_in("ahjo-desk-backup") else {
+        return;
+    };
+    let old = Machine::new(&tmux);
+    let build = old.build("first");
+    old.succeeded(&old.install_desk(&build, "grove", &["--listen", &another_address()]));
+    let file = old.desk_file("grove");
+    let settings = "\n[desk]\nuser = \"Robin\"\n\n[desk.desks.oak]\nprefix = \"L\"\n";
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text + settings).unwrap();
+    old.succeeded(&old.product(&build, &["uninstall", "desk", "grove"]));
+    old.succeeded(&old.install_desk(&build, "grove", &[]));
+    let desk = |machine: &Machine, words: &[&str]| {
+        let program = machine.dir.join("root/bin/desk");
+        let out = machine.command(&program).args(words).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "desk {words:?}: {said}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let picture = old.dir.join("oak.png");
+    std::fs::write(&picture, "oak").unwrap();
+    let ask = ["ask", "--no-review", "--bead", "oil-1", "--title", "Kept"];
+    let shown = ["--media", picture.to_str().unwrap()];
+    desk(&old, &[&ask[..], &shown[..]].concat());
+    desk(&old, &["answer", "L1", "--comment", "Yes."]);
+    let folder = old.dir.join("backup");
+    desk(&old, &["backup", folder.to_str().unwrap()]);
+    let from = ["--backup", folder.to_str().unwrap()];
+    let listed = desk(&old, &["show", "L1", "--json"]);
+
+    let new = Machine::new(&tmux);
+    let nothing = |name: &str| {
+        let data = new.dir.join(format!("home/.local/share/ahjo/desk/{name}"));
+        let unit = new.dir.join(format!("units/ahjo-desk-{name}.service"));
+        for path in [
+            new.desk_file(name),
+            data,
+            unit,
+            new.dir.join("root/bin/desk"),
+        ] {
+            assert!(!path.exists(), "{} was left", path.display());
+        }
+    };
+    // A build whose server does not start, and a backup that is damaged.
+    let broken = new.dir.join("desk");
+    let real = desk_program();
+    let script = "case \"$1\" in serve) exit 3 ;; esac";
+    let real = real.display();
+    write_script(
+        &broken,
+        format!("#!/bin/sh\n{script}\nexec {real} \"$@\"\n"),
+    );
+    let root = new.dir.join("root");
+    let args = ["install", "desk", "--root", root.to_str().unwrap()];
+    let args = [&args[..], &from, &["--timeout", "3"]].concat();
+    let args = [&args[..], &["--from", broken.to_str().unwrap()]].concat();
+    new.refused(&new.product(&build, &args), "install_unhealthy");
+    nothing("grove");
+    let whole = folder.join("backup.json");
+    let sound = std::fs::read_to_string(&whole).unwrap();
+    std::fs::write(&whole, sound.replace("\"records\": \"", "\"records\": \"0")).unwrap();
+    new.refused(&new.install_desk(&build, "", &from), "restore_failed");
+    nothing("grove");
+    std::fs::write(&whole, sound).unwrap();
+
+    // It has the backup's name, settings and asks, and an address of its own.
+    let at = another_address();
+    let made = new.install_desk(&build, "", &[&from[..], &["--listen", &at]].concat());
+    let made = new.succeeded(&made);
+    assert_eq!(made["instance"], "grove", "{made}");
+    let text = std::fs::read_to_string(new.desk_file("grove")).unwrap();
+    assert!(text.contains(settings.trim()), "{text}");
+    assert!(text.contains(&format!("listen = \"{at}\"")), "{text}");
+    assert_eq!(desk(&new, &["show", "L1", "--json"]), listed);
+    desk(&new, &[&ask[..], &["--question", "Here too?"]].concat());
+    desk(&new, &["answer", "L2", "--comment", "Here too."]);
+
+    // It is never written over, installed or not.
+    new.refused(&new.install_desk(&build, "", &from), "desk_exists");
+    new.succeeded(&new.product(&build, &["uninstall", "desk", "grove"]));
+    new.refused(&new.install_desk(&build, "", &from), "desk_exists");
+    new.succeeded(&new.install_desk(&build, "grove", &[]));
+    assert!(desk(&new, &["show", "L2"]).contains("Here too."));
+
+    // What the backup lacks is said, and the desk is made.
+    std::fs::remove_dir_all(folder.join("media")).unwrap();
+    let listen = another_address();
+    let lacking = [&from[..], &["--listen", &listen]].concat();
+    let lacking = new.succeeded(&new.install_desk(&build, "second", &lacking));
+    let said = lacking["summary"].as_str().unwrap();
+    assert!(said.contains("not in the backup: L1 oak.png"), "{said}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_desk_command_the_user_already_has_is_never_replaced() {
     let Some(tmux) = Server::start_in("ahjo-not-ours") else {

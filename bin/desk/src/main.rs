@@ -422,21 +422,21 @@ fn restore(args: &Args) -> Result<(), Failed> {
     let settings = std::fs::read_to_string(file).map_err(Failed::said)?;
     let held = instance.hold()?;
     let lacks = backed.restore(folder, data)?;
-    println!(
+    drop(held);
+    let mut words = format!(
         "The desk of {} is restored in {}.",
         backed.at,
         data.display()
     );
     if settings != backed.settings {
-        println!(
-            "Its settings were others than {} has. They are in {}: copy its [desk] sections, \
+        words += &format!(
+            "\nIts settings were others than {} has. They are in {}: copy its [desk] sections, \
              or the desks in them are not shown.",
             file.display(),
             data.join(Backed::SETTINGS).display()
         );
     }
-    drop(held);
-    println!("Its connection to a brain is not in a backup. Start it as before.");
+    words += "\nIts connection to a brain is not in a backup. Start it as before.";
     let lacks: Vec<NotBackedUp> = (lacks.into_iter())
         .map(|lack| NotBackedUp {
             ask: lack.ask,
@@ -444,6 +444,13 @@ fn restore(args: &Args) -> Result<(), Failed> {
             why: lack.why,
         })
         .collect();
+    // `ahjo install desk --backup` reads this.
+    let restored = serde_json::json!({
+        "at": backed.at,
+        "settings": backed.settings,
+        "lacks": lacks,
+    });
+    print(args, &restored, words)?;
     all_there(&lacks)
 }
 

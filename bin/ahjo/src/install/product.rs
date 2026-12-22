@@ -31,7 +31,7 @@ use super::{
 };
 
 pub const INSTALL_USAGE: &str = "usage: ahjo install desk|brain [NAME] [--data dir] \
-[--listen addr:port] [--host name] [--home host[:port]] [--from file] [--root dir] [--unit-dir dir] \
+[--listen addr:port] [--host name] [--home host[:port]] [--backup folder] [--from file] [--root dir] [--unit-dir dir] \
 [--timeout seconds] [--json]";
 
 pub const UNINSTALL_USAGE: &str =
@@ -56,6 +56,9 @@ once, and says so with how to undo it (ahjo connect).
   --home      host[:port]: the machine that serves this instance. Nothing is
               served here: the command reaches it there, and NAME defaults to
               the instance it serves
+  --backup    folder: a desk backup's. A new desk is made from it, with its
+              name (unless NAME is given), asks and settings, but not its
+              [server], and then started
   --from      file: the program to put in place (default: the one beside
               this ahjo)
   --root      dir: the program goes in <root>/bin (default ~/.local)
@@ -70,6 +73,7 @@ product's last instance. Other instances are not touched.
   --unit-dir  dir: where units live (default ~/.config/systemd/user)";
 
 /// The instance a command names, and how.
+#[derive(Clone)]
 struct Flags {
     product: Product,
     name: Option<String>,
@@ -77,6 +81,7 @@ struct Flags {
     listen: Option<SocketAddr>,
     host: Option<String>,
     home: Option<String>,
+    backup: Option<PathBuf>,
     from: Option<PathBuf>,
     root: Option<PathBuf>,
     unit_dir: Option<PathBuf>,
@@ -88,7 +93,10 @@ pub async fn run(verb: &str, args: &[String]) -> Result<Value, Error> {
     let flags = parse(verb, args)?;
     linux_only()?;
     match verb {
-        "install" => install(&flags).await,
+        "install" => match &flags.backup {
+            Some(folder) => from_backup(&flags, folder).await,
+            None => install(&flags).await,
+        },
         _ => uninstall(&flags),
     }
 }
@@ -113,6 +121,7 @@ fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
         listen: None,
         host: None,
         home: None,
+        backup: None,
         from: None,
         root: None,
         unit_dir: None,
@@ -158,6 +167,7 @@ fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
             }
             "--host" => flags.host = Some(value.clone()),
             "--home" => flags.home = Some(value.clone()),
+            "--backup" => flags.backup = Some(value.into()),
             "--from" => flags.from = Some(value.into()),
             "--root" => flags.root = Some(value.into()),
             "--unit-dir" => flags.unit_dir = Some(value.into()),
@@ -174,6 +184,11 @@ fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
         return Err(bad(
             "--home: that machine serves it, so this one takes no --data, --listen or --host"
                 .into(),
+        ));
+    }
+    if flags.backup.is_some() && (flags.home.is_some() || product.name != "desk") {
+        return Err(bad(
+            "--backup makes a desk served here; it goes with neither --home nor a brain".into(),
         ));
     }
     Ok(flags)
@@ -253,6 +268,142 @@ fn server_of(text: &str) -> toml_edit::Table {
     (document.get(SECTION).and_then(|item| item.as_table()))
         .cloned()
         .unwrap_or_default()
+}
+
+/// Makes a new desk from the backup in `folder`. One that fails leaves
+/// neither its file, its unit nor its data: the backup still has it all.
+async fn from_backup(flags: &Flags, folder: &Path) -> Result<Value, Error> {
+    let product = flags.product;
+    let name = match &flags.name {
+        Some(name) => name.clone(),
+        None => backed_name(folder)?,
+    };
+    let file = self::folder(product)?.join(format!("{name}.toml"));
+    let removed = file.with_extension("toml.removed");
+    let unit = unit_dir(flags.unit_dir.as_deref())?.join(service(product, &name));
+    let data = match &flags.data {
+        Some(data) => std::path::absolute(data).map_err(|e| io("finding", data, e))?,
+        None => data_home()?.join("ahjo").join(product.name).join(&name),
+    };
+    // Whatever is there is somebody's: only what this makes is ever removed.
+    let is_empty = |dir: &Path| std::fs::read_dir(dir).is_ok_and(|mut all| all.next().is_none());
+    let there = [&file, &removed, &unit]
+        .into_iter()
+        .find(|path| std::fs::symlink_metadata(path).is_ok())
+        .or(Some(&data).filter(|data| std::fs::symlink_metadata(data).is_ok() && !is_empty(data)));
+    if let Some(there) = there {
+        return Err(Error::new(
+            "desk_exists",
+            format!(
+                "{} is there, of a desk called {name}, and nothing is written over it: \
+                 give another NAME, or move it away first",
+                there.display()
+            ),
+        ));
+    }
+    let had_program = recorded(&self::folder(product)?).is_some();
+    let flags = Flags {
+        name: Some(name.clone()),
+        data: Some(data.clone()),
+        ..flags.clone()
+    };
+    let error = match install(&flags).await {
+        Ok(done) => return Ok(done),
+        Err(error) => error,
+    };
+    let mut left = Vec::new();
+    if unit.exists() {
+        let unit_name = service(product, &name);
+        // Nothing is taken from under a server that still runs.
+        if let Err(stopping) = systemctl(&["stop", &unit_name]) {
+            let why = format!(
+                "{}; {unit_name} could not be stopped ({}) and is left as it is",
+                error.message, stopping.message
+            );
+            return Err(Error::new(error.code, why));
+        }
+        left.extend(
+            systemctl(&["disable", "--quiet", &unit_name])
+                .err()
+                .map(|e| e.message),
+        );
+    }
+    let mut gone = |what: std::io::Result<()>, path: &Path| match what {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            left.push(format!("{}: {e}", path.display()));
+        }
+        _ => {}
+    };
+    gone(std::fs::remove_file(&unit), &unit);
+    gone(std::fs::remove_file(&file), &file);
+    gone(std::fs::remove_dir_all(&data), &data);
+    if !had_program && let Some((program, _)) = recorded(&self::folder(product)?) {
+        gone(std::fs::remove_file(&program), &program);
+        let record = self::folder(product)?.join(RECORD);
+        gone(std::fs::remove_file(&record), &record);
+    }
+    left.extend(systemctl(&["daemon-reload"]).err().map(|e| e.message));
+    let after = match left.is_empty() {
+        true => "nothing of it was left here".to_owned(),
+        false => format!("left here: {}", left.join("; ")),
+    };
+    Err(Error::new(
+        error.code,
+        format!("{}; {after}", error.message),
+    ))
+}
+
+/// What the desk backed up in `folder` was called.
+fn backed_name(folder: &Path) -> Result<String, Error> {
+    let whole = folder.join("backup.json");
+    let none = |why: String| {
+        let why = format!("{}: no desk's backup ({why})", folder.display());
+        Error::new("no_backup", why)
+    };
+    let text = std::fs::read_to_string(&whole).map_err(|e| none(e.to_string()))?;
+    let backed: Value = serde_json::from_str(&text).map_err(|e| none(e.to_string()))?;
+    (backed["instance"].as_str().filter(|name| well_named(name)))
+        .map(str::to_owned)
+        .ok_or_else(|| none("it does not say its name; give NAME".into()))
+}
+
+/// Has the desk's own `program` fill the instance `file` from the backup in
+/// `folder`, and gives the instance the backup's settings, all but where it
+/// is served. Says what the backup lacks.
+fn restore(program: &Path, folder: &Path, file: &Path) -> Result<Vec<String>, Error> {
+    let failed = |why: String| Error::new("restore_failed", why);
+    let out = std::process::Command::new(program)
+        .arg("restore")
+        .args([folder, file])
+        .arg("--json")
+        .output()
+        .map_err(|e| io("running", program, e))?;
+    // It also fails when files are missing from the backup, with the desk
+    // restored: then it has said so.
+    let Ok(restored) = serde_json::from_slice::<Value>(&out.stdout) else {
+        return Err(failed(
+            String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        ));
+    };
+    let bad = |why: String| failed(format!("the settings in {}: {why}", folder.display()));
+    let mut settings: toml_edit::DocumentMut = (restored["settings"].as_str())
+        .ok_or_else(|| bad("there are none".into()))?
+        .parse()
+        .map_err(|e: toml_edit::TomlError| bad(e.to_string()))?;
+    let text = std::fs::read_to_string(file).map_err(|e| io("reading", file, e))?;
+    settings.insert(SECTION, toml_edit::Item::Table(server_of(&text)));
+    write_text(file, &settings.to_string())?;
+    let lacks = restored["lacks"].as_array().cloned().unwrap_or_default();
+    let named = |lack: &Value| {
+        let of = |key: &str| lack[key].as_str().unwrap_or_default().to_owned();
+        format!(
+            "not in the backup: {} {} ({})",
+            of("ask"),
+            of("name"),
+            of("why")
+        )
+    };
+    Ok(lacks.iter().map(named).collect())
 }
 
 async fn install(flags: &Flags) -> Result<Value, Error> {
@@ -481,6 +632,17 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
         place(&from, &program)?;
         record(&folder, &program)?;
         did.push(format!("put {} at {}", from.display(), program.display()));
+    }
+
+    if let Some(folder) = &flags.backup {
+        let folder = std::path::absolute(folder).map_err(|e| io("finding", folder, e))?;
+        let lacks = restore(&program, &folder, &file)?;
+        Instance::load(product, &file)?;
+        did.push(format!(
+            "filled it from {}; its connection to a brain is not in a backup",
+            folder.display()
+        ));
+        did.extend(lacks);
     }
 
     let Some(listen) = listen else {
