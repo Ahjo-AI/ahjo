@@ -331,7 +331,7 @@ pub struct DeskApp {
     drafts_at: Option<std::path::PathBuf>,
     /// The folder of the desks as last read; none when nothing is kept.
     read_at: Option<std::path::PathBuf>,
-    drafts_changed: bool,
+    pub(crate) drafts_changed: bool,
     drafts_keeping: bool,
     pub view: View,
     pub pictures: HashMap<String, Pic>,
@@ -402,6 +402,9 @@ pub struct DeskApp {
     /// How many answers are on their way: one that waited out its undo may
     /// go beside the next.
     posting: usize,
+    /// The unsent answers those are of.
+    on_their_way: Vec<DraftKey>,
+    pub(crate) unsent: crate::carried::Unsent,
     live: Arc<AtomicU64>,
     /// Where each surface panel was laid out, where its picture was drawn
     /// in it, and the clip's track.
@@ -467,6 +470,7 @@ impl DeskApp {
         let focus = cx.focus_handle();
         frame::keep_keyboard(focus.clone(), window, cx).detach();
         cx.observe(&frame, |app, _, cx| {
+            app.tell_unsent(cx);
             app.tell_connections(cx);
             cx.notify();
         })
@@ -704,6 +708,8 @@ impl DeskApp {
             undo_gen: 0,
             sending: false,
             posting: 0,
+            on_their_way: vec![],
+            unsent: Default::default(),
             live: Arc::new(AtomicU64::new(0)),
             rooms: Rc::new(RefCell::new(vec![])),
             stage_at: Rc::new(Cell::new(None)),
@@ -880,8 +886,19 @@ impl DeskApp {
         Some((desk, k.1.clone(), self.ask(k)?.round()))
     }
 
+    /// The answer drafted as `key` is being sent, or waits out its undo.
+    pub(crate) fn is_on_its_way(&self, key: &DraftKey) -> bool {
+        let waits = self.pending_answer.as_ref().is_some_and(|waits| {
+            let url = &self.desks[waits.key.0].place.url;
+            (url, &waits.key.1, waits.round) == (&key.0, &key.1, key.2)
+        });
+        waits || self.on_their_way.contains(key)
+    }
+
     pub fn draft(&self) -> Draft {
         self.draft_key()
+            // One left on an ask since closed is no part of what was sent.
+            .filter(|_| !self.read_only())
             .and_then(|k| self.drafts.get(&k).cloned())
             .unwrap_or_default()
     }
@@ -979,7 +996,7 @@ impl DeskApp {
 
     /// Points his words at what they answer: a grill's question, or the
     /// ask (a grill's whole round).
-    fn point_words(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn point_words(&mut self, cx: &mut Context<Self>) {
         let draft = self.draft();
         let ask = self.current_ask().cloned();
         let (text, hint) = match (ask, draft.at) {
@@ -2259,7 +2276,9 @@ impl DeskApp {
             return;
         };
         self.unsay_pending(cx);
+        let d = answer.key.0;
         self.open(Some(answer.key), cx);
+        self.carry_drafts(d, cx);
         self.toast(format!("Still open · {}", answer.title), cx);
     }
 
@@ -2286,6 +2305,8 @@ impl DeskApp {
         self.posting += 1;
         self.sending = true;
         let base = self.desks[key.0].place.url.clone();
+        let draft: DraftKey = (base.clone(), key.1.clone(), round);
+        self.on_their_way.push(draft.clone());
         cx.spawn(async move |this, cx| {
             let id = key.1.clone();
             let sent = desk::off(async move {
@@ -2303,6 +2324,7 @@ impl DeskApp {
             let _ = this.update(cx, |app, cx| {
                 app.posting -= 1;
                 app.sending = app.posting > 0;
+                app.on_their_way.retain(|sent| *sent != draft);
                 match sent {
                     Ok(now) => {
                         // A later read may already show the next round.
@@ -2312,8 +2334,7 @@ impl DeskApp {
                         {
                             *a = now;
                         }
-                        let url = app.desks[key.0].place.url.clone();
-                        app.drafts.remove(&(url, key.1.clone(), round));
+                        app.drafts.remove(&draft);
                         app.drafts_changed = true;
                         // A dropped ask wakes nobody: no note to its session.
                         if dropping {
@@ -2337,6 +2358,8 @@ impl DeskApp {
                     }
                     Err(e) => app.fail(format!("Not sent: {}", e.message), cx),
                 }
+                // Its round may have ended meanwhile.
+                app.carry_drafts(key.0, cx);
             });
         })
         .detach();
@@ -2435,17 +2458,7 @@ impl DeskApp {
                         if !std::mem::replace(&mut app.desks[d].world_asked, true) {
                             app.read_world(d, cx);
                         }
-                        // A draft for a round closed or moved on is
-                        // answered: it is not kept.
-                        let (url, open) = (&app.desks[d].place.url, &app.desks[d].asks);
-                        let before = app.drafts.len();
-                        app.drafts.retain(|(desk, id, round), _| {
-                            desk != url
-                                || open
-                                    .iter()
-                                    .any(|a| &a.id == id && a.round() == *round && a.is_open())
-                        });
-                        app.drafts_changed |= app.drafts.len() != before;
+                        app.carry_drafts(d, cx);
                         app.checked(d, cx);
                     }
                     Err(desk::Unread::Away(e)) => app.desks[d].reach = Reach::Away(e),
@@ -2614,10 +2627,18 @@ impl DeskApp {
 
     // ---- Answer attachments ----
 
+    /// The files on their way to the answer in front. One he added on the
+    /// round before comes to this one's answer too (`carry_drafts`).
     pub(crate) fn uploading(&self) -> usize {
-        self.draft_key()
-            .and_then(|k| self.uploading.get(&k).copied())
-            .unwrap_or_default()
+        let Some((url, id, _)) = self.draft_key() else {
+            return 0;
+        };
+        let its = |(key, _): &(&DraftKey, &usize)| key.0 == url && key.1 == id;
+        self.uploading
+            .iter()
+            .filter(its)
+            .map(|(_, left)| left)
+            .sum()
     }
 
     pub(crate) fn drop_files(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
@@ -2681,6 +2702,11 @@ impl DeskApp {
                             }
                             answer.attachments.push(a.id);
                             app.drafts_changed = true;
+                            // The round may be over since.
+                            let d = app.desks.iter().position(|d| d.place.url == draft.0);
+                            if let Some(d) = d {
+                                app.carry_drafts(d, cx);
+                            }
                         }
                         Err(e) => app.fail(format!("The file did not go: {}", e.message), cx),
                     }
