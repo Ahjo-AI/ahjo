@@ -8,7 +8,10 @@ use std::sync::Arc;
 use crate::{Command, Effect};
 use ahjo_core::{
     Error, NodeId,
-    commands::{ConfigShow, ConfigShown, VersionList, VersionsListed},
+    commands::{
+        AreaList, AreaListed, AreaState, AreasListed, ConfigShow, ConfigShown, VersionList,
+        VersionsListed,
+    },
 };
 
 use crate::config::Config;
@@ -23,6 +26,8 @@ pub(crate) struct Own {
     pub config: Config,
     /// Every listed area's name: the sections the config may have.
     pub areas: Vec<&'static str>,
+    /// How each listed area is set up, which only a restart changes.
+    pub standings: Vec<AreaListed>,
     pub node: NodeId,
     /// The apps connected to this node, for view control.
     pub views: Arc<Views>,
@@ -45,6 +50,11 @@ pub(crate) fn commands(own: &Arc<Own>) -> Vec<Command> {
             async move { answer }
         },
     )];
+    let set_up = own.clone();
+    commands.push(Command::for_request(Effect::Reads, move |_: AreaList| {
+        let areas = set_up.standings.clone();
+        async move { Ok::<_, Error>(AreasListed { areas }) }
+    }));
     commands.extend(view::commands(&own.views, own.node.clone()));
     commands.push(Command::for_request(
         Effect::Reads,
@@ -56,6 +66,28 @@ pub(crate) fn commands(own: &Arc<Own>) -> Vec<Command> {
         crate::connection::SWARM_USES,
     ));
     commands
+}
+
+/// How each of `names` is set up: what each area built says it lacks
+/// ([`crate::Area::unset`]), and off for one not built.
+pub(crate) fn standings(
+    names: &[&'static str],
+    built: &[(crate::Listing, Arc<dyn crate::Area>)],
+) -> Vec<AreaListed> {
+    let standing = |name: &&'static str| {
+        let area = built.iter().find(|(listed, _)| listed.name == *name);
+        let unset = area.map(|(_, area)| area.unset()).unwrap_or_default();
+        AreaListed {
+            name: (*name).to_owned(),
+            state: match (area, unset.is_empty()) {
+                (None, _) => AreaState::Off,
+                (Some(_), true) => AreaState::Ready,
+                (Some(_), false) => AreaState::Unconfigured,
+            },
+            unset,
+        }
+    };
+    names.iter().map(standing).collect()
 }
 
 /// The versions this build reaches, and which one it is.

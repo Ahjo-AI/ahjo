@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use ahjo_core::Error;
 use ahjo_core::Hello;
+use ahjo_core::commands::Unset;
 use ahjo_core::frame::Kinds;
 use ahjo_node_kit::mcp::{Renamed, ToolSet};
 use ahjo_node_kit::{
@@ -233,6 +234,39 @@ async fn an_area_defined_in_a_test_answers_every_way() {
     assert_eq!(printed, json!({ "level": 5 }));
 
     drop(ws);
+    node.stop().await.unwrap();
+}
+
+/// An area whose config leaves out a setting it needs.
+struct Bare;
+
+impl Area for Bare {
+    fn unset(&self) -> Vec<Unset> {
+        vec![Unset::new("[bare] folder", "keeping things")]
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn area_list_says_which_areas_are_ready_unconfigured_or_off() {
+    let bare = listed("bare", &[], &[], &|_: &Setup| Built::now(Bare));
+    let shades = listed("shades", &[], &["shades_close"], &shades);
+    let node = start(
+        &[LIGHTS_LISTED, bare, shades],
+        "[shades]\nenabled = false\n",
+    )
+    .await
+    .unwrap();
+    let (status, body) = post(&node, "/api/call/area_list", json!({}), "").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({ "areas": [
+            { "name": "lights", "state": "ready" },
+            { "name": "bare", "state": "unconfigured",
+              "unset": [{ "setting": "[bare] folder", "gives": "keeping things" }] },
+            { "name": "shades", "state": "off" },
+        ] })
+    );
     node.stop().await.unwrap();
 }
 
@@ -959,6 +993,7 @@ async fn each_area_is_an_mcp_server_and_the_cli_sees_them_all() {
         names("/mcp/node").await,
         [
             "config_show",
+            "area_list",
             "view_show",
             "view_open",
             "view_send",
@@ -981,6 +1016,7 @@ async fn each_area_is_an_mcp_server_and_the_cli_sees_them_all() {
             "lights_switch",
             "shades_close",
             "config_show",
+            "area_list",
             "view_show",
             "view_open",
             "view_send",

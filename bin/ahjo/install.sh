@@ -241,7 +241,7 @@ install_node() {
 	say "installing: ahjo install, into $HOME/.local/bin as the systemd user unit ahjo.service"
 	"$dir/ahjo" install --app "$app" </dev/null || die 8 "ahjo install failed (above)" \
 		"if another Ahjo already runs here, ahjo upgrade replaces it"
-	say "done: Ahjo $version is installed; open the app with ahjo-swarm, or see ahjo help"
+	say "done: Ahjo $version is installed; open the app with ahjo-swarm, or see ahjo help; ahjo area list says what else you can set up"
 	[ "$on_path" = yes ] ||
 		say "add $HOME/.local/bin to your shell's PATH to run ahjo by name: echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.profile"
 	# Codex's workspace-write sandbox (--full-auto) refuses every connection,

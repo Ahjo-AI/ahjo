@@ -129,6 +129,19 @@ enum Status {
 }
 
 impl Area for Media {
+    fn unset(&self) -> Vec<ahjo_core::commands::Unset> {
+        let program = ahjo_core::commands::Unset::new(
+            "[media] program",
+            "making images; media-gen's command line",
+        );
+        self.state
+            .program
+            .is_none()
+            .then_some(program)
+            .into_iter()
+            .collect()
+    }
+
     fn stop(&self) -> ahjo_node_kit::BoxFuture<'_, ()> {
         Box::pin(async move {
             let statuses: Vec<_> = {

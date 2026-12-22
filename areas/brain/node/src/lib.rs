@@ -56,6 +56,17 @@ struct BrainArea {
     sessions: Option<Arc<dyn ahjo_term::Sessions>>,
 }
 impl Area for BrainArea {
+    fn unset(&self) -> Vec<ahjo_core::commands::Unset> {
+        let corpus = ahjo_core::commands::Unset::new(
+            "[brain] corpus",
+            "reading and searching the brain's pages; the folder of its checkout",
+        );
+        (!self.brain.has_corpus())
+            .then_some(corpus)
+            .into_iter()
+            .collect()
+    }
+
     fn commands(&self) -> Vec<Command> {
         commands::commands(self.brain.clone(), self.node.clone(), self.sessions.clone())
     }

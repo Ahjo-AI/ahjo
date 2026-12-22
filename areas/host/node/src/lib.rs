@@ -210,6 +210,21 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
     })
 }
 impl Area for HostArea {
+    #[cfg(target_os = "linux")]
+    fn unset(&self) -> Vec<ahjo_core::commands::Unset> {
+        let records = ahjo_core::commands::Unset::new(
+            "[host] records",
+            "the machine's load by the hour, heavy's jobs and the events kept from them; \
+             a folder for the meter to write in",
+        );
+        self.load
+            .records
+            .is_none()
+            .then_some(records)
+            .into_iter()
+            .collect()
+    }
+
     fn channel(&self, _: Client) -> Option<Box<dyn Channel>> {
         let (tx, rx) = mpsc::channel(32);
         Some(Box::new(Stream {

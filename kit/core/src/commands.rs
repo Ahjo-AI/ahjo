@@ -20,6 +20,52 @@ pub struct ConfigShown {
     pub sections: BTreeMap<String, Map<String, Value>>,
 }
 
+/// Check what is set up on this node: each area ready, unconfigured with the
+/// settings to add to its config and what each makes work, or turned off.
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AreaList {}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct AreasListed {
+    pub areas: Vec<AreaListed>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct AreaListed {
+    pub name: String,
+    pub state: AreaState,
+    /// The settings an unconfigured area lacks; what does not need them works.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unset: Vec<Unset>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AreaState {
+    Ready,
+    Unconfigured,
+    Off,
+}
+
+/// A setting left out of the node's config that something needs.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct Unset {
+    /// As the config names it: `[host] records`.
+    pub setting: String,
+    /// What works once it is set.
+    pub gives: String,
+}
+
+impl Unset {
+    pub fn new(setting: &str, gives: &str) -> Unset {
+        Unset {
+            setting: setting.to_owned(),
+            gives: gives.to_owned(),
+        }
+    }
+}
+
 /// Show which page each connected Ahjo Swarm app is on.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -158,6 +204,7 @@ pub struct VersionsListed {
 crate::typed_commands! {
     names NAMES;
     ConfigShow => "config_show", ConfigShown;
+    AreaList => "area_list", AreasListed;
     ViewShow => "view_show", ViewsShown;
     ViewOpen => "view_open", View;
     ViewSend => "view_send", View;

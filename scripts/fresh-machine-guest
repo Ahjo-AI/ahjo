@@ -161,6 +161,7 @@ checks() {
 		[harness]="harness show"
 		[skill]="skill search $HOME"
 		[agent]="agent list"
+		[area]="area list"
 		[session]="session list"
 		[launcher]="launcher list"
 		[project]="project list"
@@ -193,6 +194,14 @@ checks() {
 		nouns=$(awk '/^The running node/ { on = 1; next } on && NF >= 2 && $1 != "ahjo" { print $1 }' <<<"$help")
 	else
 		fail area-list "ahjo help failed: $(head -c 300 <<<"$help")"
+	fi
+	# What the node says of itself: every area ready, or the settings it lacks.
+	local areas=$answers/areas.json
+	if ahjo area list --json --node "$node" >"$areas" 2>&1 &&
+		json "$areas" 'j["areas"] and all(a["state"] == "ready" or (a["state"] == "unconfigured" and a["unset"]) for a in j["areas"]) or None' >/dev/null 2>&1; then
+		pass area-standings "$(json "$areas" '", ".join(a["name"] + " " + a["state"] for a in j["areas"])')"
+	else
+		fail area-standings "ahjo area list: $(head -c 300 "$areas")"
 	fi
 	# Every noun the table names must be served (a fresh config turns no
 	# area off), and every noun served must have a probe.

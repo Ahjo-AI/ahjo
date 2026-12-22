@@ -262,6 +262,10 @@ impl Brain {
         blocking(self.corpus()?, move |c| c.texts(&paths)).await
     }
 
+    pub fn has_corpus(&self) -> bool {
+        self.corpus.is_some()
+    }
+
     fn corpus(&self) -> Result<Arc<corpus::Corpus>, Refusal> {
         self.corpus
             .clone()

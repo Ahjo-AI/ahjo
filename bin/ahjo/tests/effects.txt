@@ -151,6 +151,7 @@ media_show reads
 plugin_list reads
 plugin_open sets
 config_show reads
+area_list reads
 view_show reads
 view_open sets
 view_send writes

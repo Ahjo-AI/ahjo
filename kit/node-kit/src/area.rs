@@ -7,7 +7,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use ahjo_core::{Error, TypedCommand};
+use ahjo_core::{Error, TypedCommand, commands::Unset};
 use axum::Router;
 use axum::http::StatusCode;
 use schemars::{JsonSchema, generate::SchemaSettings};
@@ -85,6 +85,12 @@ pub trait Area: Send + Sync + 'static {
     /// What needs a person, a line each, for a product's `/api/health`.
     /// Every command asks for that first, so it answers from memory.
     fn needs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The settings its config leaves out that something it serves refuses
+    /// without, for `area_list`. None: all it serves works as configured.
+    fn unset(&self) -> Vec<Unset> {
         Vec::new()
     }
 

@@ -258,6 +258,7 @@ pub async fn start_with_config_commit(
     let own = Arc::new(Own {
         config: setup.config.clone(),
         areas: names.clone(),
+        standings: own::standings(&names, &built),
         node: node.id.clone(),
         views: Arc::default(),
         dir: dir.clone(),
