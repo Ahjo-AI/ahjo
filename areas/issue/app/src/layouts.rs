@@ -154,11 +154,7 @@ impl Issue {
                         .child(format!("{opened} opened · {closed} finished")),
                 )
             }
-            None => head.child(
-                div()
-                    .text_color(t.dim)
-                    .child("Drag across the days to see what moved"),
-            ),
+            None => head,
         };
         head.child(div().flex_1())
             .child(swatch(t, tokens::opened(t), "Opened", false))
