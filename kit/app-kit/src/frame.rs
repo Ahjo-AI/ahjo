@@ -79,6 +79,8 @@ impl Status {
 pub struct Toast {
     pub text: String,
     pub at: Instant,
+    /// It says a zoom: what puts that size back ([`AppFrame::zoomed`]).
+    pub reset: Option<Run>,
 }
 
 /// Where a layer draws: over the page (under a tab bar and above the
@@ -376,6 +378,7 @@ impl AppFrame {
         self.toast = Some(Toast {
             text: text.to_string(),
             at,
+            reset: None,
         });
         self.toast_task = Some(cx.spawn(async move |this, cx| {
             // Two wakes: one to start fading, one to go.
@@ -396,6 +399,22 @@ impl AppFrame {
             });
         }));
         cx.notify();
+    }
+
+    /// Says a surface's new size. While the words show, the reset key they
+    /// name runs `reset` (none: the size is its usual one), wherever the
+    /// keyboard is: the wheel zooms what the pointer is over, which may not
+    /// have the keyboard.
+    pub fn zoomed(&mut self, text: &str, reset: Option<Run>, cx: &mut Context<Self>) {
+        self.toast(text, cx);
+        if let Some(toast) = &mut self.toast {
+            toast.reset = reset;
+        }
+    }
+
+    /// What the reset key does while the note of a zoom shows.
+    pub fn zoom_reset(&self) -> Option<Run> {
+        self.toast.as_ref()?.reset.clone()
     }
 
     /// Opens a surface over the others.

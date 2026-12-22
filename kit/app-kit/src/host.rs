@@ -407,6 +407,12 @@ impl Host {
         self.update_frame(cx, |f, cx| f.toast(text, cx));
     }
 
+    /// Says a surface's new size, and how to put it back
+    /// ([`AppFrame::zoomed`]).
+    pub fn zoomed(&self, text: &str, reset: Option<crate::chords::Run>, cx: &mut App) {
+        self.update_frame(cx, |f, cx| f.zoomed(text, reset, cx));
+    }
+
     /// Opens `popup` over the others; the shell places it, closes it and
     /// gives the keyboard back ([`crate::popup`]).
     /// A page not shown waits to show it ([`AppFrame::open_parked`]),

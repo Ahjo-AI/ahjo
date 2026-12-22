@@ -5856,7 +5856,7 @@ fn ctrl_wheel_zooms_the_terminal_under_it_and_peek_is_typed_into(cx: &mut TestAp
     let Some(running) = start("zoom-and-peek") else {
         return;
     };
-    let (_shell, cx, settings) = open_with_alpha(&running, "zoom-and-peek", cx);
+    let (shell, cx, settings) = open_with_alpha(&running, "zoom-and-peek", cx);
     let page = PAGE.with(|p| p.borrow().clone()).unwrap();
     // A notch of the wheel, as the platforms report it: three lines.
     let ctrl_wheel = |cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, notches: f32| {
@@ -5883,6 +5883,20 @@ fn ctrl_wheel_zooms_the_terminal_under_it_and_peek_is_typed_into(cx: &mut TestAp
     assert_eq!(window_font(cx), Some(15));
     cx.simulate_keystrokes("ctrl-0");
     assert_eq!(window_font(cx), None, "Ctrl+0 back on the Settings size");
+    // The app zoomed by the wheel over the tab bar: while its note shows,
+    // Ctrl+0 is the app's, though the terminal has the keyboard
+    // (ahjo-fdjd); after that it is the terminal's again.
+    let app_size =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.hub().read(cx).settings.size);
+    let bar = cx
+        .debug_bounds("keys-toggle")
+        .expect("the tab bar")
+        .center();
+    ctrl_wheel(cx, bar, 1.);
+    assert_eq!(app_size(cx), 105);
+    cx.simulate_keystrokes("ctrl-0");
+    cx.run_until_parked();
+    assert_eq!((app_size(cx), window_font(cx)), (100, None));
 
     until(cx, "beta listed", |cx| {
         page.read_with(cx, |p, _| p.fleet.all.iter().any(|s| s.name == "beta"))

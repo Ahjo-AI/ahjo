@@ -312,8 +312,14 @@ impl Panel {
             read: (to != usual).then_some(to as u8),
         };
         let _ = self.host.set_setting(&kept, cx);
-        let reset = if to == usual { "" } else { " · Ctrl+0 resets" };
-        self.host.toast(&format!("Text {to} px{reset}"), cx);
+        let words = if to == usual { "" } else { " · Ctrl+0 resets" };
+        let me = cx.entity().downgrade();
+        let reset = (to != usual).then(|| -> ahjo_app_kit::chords::Run {
+            std::rc::Rc::new(move |_, cx| {
+                let _ = me.update(cx, |p, cx| p.zoom_read(Zoom::Reset, 1, cx));
+            })
+        });
+        self.host.zoomed(&format!("Text {to} px{words}"), reset, cx);
         cx.notify();
     }
 }

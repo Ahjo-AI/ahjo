@@ -1577,6 +1577,22 @@ fn a_steps_panel_leaves_the_run_room_to_read(cx: &mut TestAppContext) {
     until(cx, "the list again", |cx| {
         cx.debug_bounds("relays-rail").is_some()
     });
+    // A run's steps have no zoom of their own: the reset is the app's,
+    // not that of the relay's canvas, which is not drawn (ahjo-fdjd).
+    assert!(cx.debug_bounds("relays-board").is_none());
+    shell.update(cx, |s, cx| {
+        s.hub().update(cx, |h, cx| {
+            h.settings.size = 105;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-0");
+    cx.run_until_parked();
+    assert_eq!(
+        shell.read_with(cx, |s, cx| s.hub().read(cx).settings.size),
+        100
+    );
     release.send(()).unwrap();
 }
 

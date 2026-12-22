@@ -8,8 +8,8 @@ use ahjo_app_kit::{Host, Mounted, Page, mount, zoom};
 use ahjo_app_shell::Shell;
 use ahjo_testkit::app::{click, until};
 use gpui::{
-    Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, Window, div,
-    point, prelude::*, px,
+    Entity, FocusHandle, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+    Window, div, point, prelude::*, px,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -18,10 +18,14 @@ use std::time::Duration;
 thread_local! {
     /// The Ctrl+wheels the surface with its own zoom heard.
     static OWN: Rc<Cell<usize>> = Rc::new(Cell::new(0));
+    /// The Ctrl+0s it took from the keyboard.
+    static OWN_RESETS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// A page of a plain list and a surface with its own zoom.
-struct Form;
+struct Form {
+    own: FocusHandle,
+}
 
 impl Page for Form {
     const ID: &'static str = "form";
@@ -44,6 +48,13 @@ impl Render for Form {
             .child(
                 div()
                     .id("own")
+                    .track_focus(&self.own)
+                    .on_key_down(|e, _, cx| {
+                        if zoom::from_key(&e.keystroke) == Some(zoom::Zoom::Reset) {
+                            OWN_RESETS.set(OWN_RESETS.get() + 1);
+                            cx.stop_propagation();
+                        }
+                    })
                     .debug_selector(|| "own".into())
                     .relative()
                     .h(px(120.))
@@ -58,7 +69,9 @@ impl Render for Form {
 }
 
 fn form(host: Host, window: &mut Window, cx: &mut gpui::App) -> Mounted {
-    mount(host, window, cx, |_, _, _| Form)
+    mount(host, window, cx, |_, _, cx| Form {
+        own: cx.focus_handle(),
+    })
 }
 
 /// No node answers there: the zoom needs none.
@@ -168,6 +181,40 @@ fn the_app_zooms_wherever_no_surface_zooms_itself(cx: &mut TestAppContext) {
     until(cx, "the size kept", |_| on_disk(&settings) == Some(110));
     click(cx, "setting-app-size-reset");
     assert_eq!((size(&shell, cx), ui(cx)), (100, 1.));
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
+/// The wheel zooms what the pointer is over, wherever the keyboard is: the
+/// note says Ctrl+0 resets it, so while it shows the key does, though a
+/// surface that keeps the zoom keys has the keyboard (ahjo-fdjd).
+#[gpui::test]
+fn ctrl_0_resets_what_the_note_says_whatever_has_the_keyboard(cx: &mut TestAppContext) {
+    let settings = settings_path("app-zoom-note");
+    let (shell, cx) = start(settings.clone(), cx);
+    cx.run_until_parked();
+    click(cx, "own");
+    cx.simulate_keystrokes("ctrl-0");
+    assert_eq!(
+        OWN_RESETS.with(|o| o.get()),
+        1,
+        "no note: the surface's own"
+    );
+
+    ctrl_wheel(cx, "plain");
+    assert_eq!(toast(&shell, cx), "App zoom 105% · Ctrl+0 resets");
+    cx.simulate_keystrokes("ctrl-0");
+    cx.run_until_parked();
+    assert_eq!(size(&shell, cx), 100);
+    assert_eq!(
+        OWN_RESETS.with(|o| o.get()),
+        1,
+        "the note's, not the surface's"
+    );
+    assert_eq!(toast(&shell, cx), "App zoom 100%");
+
+    // Reset once, the key is the surface's again.
+    cx.simulate_keystrokes("ctrl-0");
+    assert_eq!(OWN_RESETS.with(|o| o.get()), 2);
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 

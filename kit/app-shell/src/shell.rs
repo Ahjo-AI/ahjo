@@ -12,6 +12,7 @@ use ahjo_app_kit::frame::{self, Cover, FrameEvent, Layer};
 use ahjo_app_kit::hub::HubEvent;
 use ahjo_app_kit::page::Meta;
 use ahjo_app_kit::theme::size;
+use ahjo_app_kit::zoom::{self, Zoom};
 use ahjo_app_kit::{Build, Error, Host, Hub, Mounted, declared, mount as mount_page};
 use ahjo_core::frame::{overlap, reserved};
 use gpui::{
@@ -638,6 +639,20 @@ impl Shell {
             cx.stop_propagation();
             cx.notify();
             return;
+        }
+        // The note of a zoom says the reset key puts it back: while it
+        // shows, the key does, wherever the keyboard is. One press resets
+        // one thing: held, it does not go on to what has the keyboard.
+        if zoom::from_key(&e.keystroke) == Some(Zoom::Reset) {
+            if e.is_held {
+                cx.stop_propagation();
+                return;
+            }
+            if let Some(reset) = frame.read(cx).zoom_reset() {
+                cx.stop_propagation();
+                window.defer(cx, move |window, cx| reset(window, cx));
+                return;
+            }
         }
         let k = KeyLike::held(e, window);
         let all = self.chords(cx);

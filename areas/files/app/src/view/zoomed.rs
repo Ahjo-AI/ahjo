@@ -34,6 +34,11 @@ impl FilesPage {
             }
             return;
         }
+        self.zoom_text(z, n, cx);
+    }
+
+    /// Zooms the text of every file `n` steps.
+    fn zoom_text(&mut self, z: Zoom, n: i32, cx: &mut Context<Self>) {
         let at = self.code_text(cx);
         let to = match z {
             Zoom::Reset => (at != size::TEXT).then_some(size::TEXT),
@@ -49,12 +54,18 @@ impl FilesPage {
         for code in [self.code.clone(), self.pretty_code.clone()] {
             code.update(cx, |c, cx| c.set_text_size(to, cx));
         }
-        let reset = if to == size::TEXT {
+        let words = if to == size::TEXT {
             ""
         } else {
             " · Ctrl+0 resets"
         };
-        self.host.toast(&format!("Text {to} px{reset}"), cx);
+        let me = cx.entity().downgrade();
+        let reset = (to != size::TEXT).then(|| -> ahjo_app_kit::chords::Run {
+            std::rc::Rc::new(move |_, cx| {
+                let _ = me.update(cx, |p, cx| p.zoom_text(Zoom::Reset, 1, cx));
+            })
+        });
+        self.host.zoomed(&format!("Text {to} px{words}"), reset, cx);
         cx.notify();
     }
 

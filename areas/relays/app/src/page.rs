@@ -2814,7 +2814,9 @@ impl Render for RelaysPage {
                     page.step_history(key.key == "y" || key.modifiers.shift, cx);
                     cx.stop_propagation();
                 } else if let Some(zoom) = ahjo_app_kit::zoom::from_key(key).filter(|_| {
-                    page.state.relay.is_some()
+                    // Only a canvas on screen has a zoom of its own: a run's
+                    // steps are sized with the app.
+                    page.board_shown.is_some()
                         && window.focused(cx).is_some_and(|focus| focus == page.focus)
                 }) {
                     // The canvas zooms as every surface does; Ctrl+0 goes

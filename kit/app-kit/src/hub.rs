@@ -239,7 +239,15 @@ impl Hub {
         };
         self.settings.size = to;
         self.save(cx);
-        self.toast(&crate::zoom::app::words(to), cx);
+        let hub = cx.entity().downgrade();
+        let reset = (to != crate::zoom::app::DEFAULT).then(|| -> Run {
+            Rc::new(move |_, cx| {
+                let _ = hub.update(cx, |h, cx| h.zoom_app(crate::zoom::Zoom::Reset, 1, cx));
+            })
+        });
+        self.frame.update(cx, |f, cx| {
+            f.zoomed(&crate::zoom::app::words(to), reset, cx)
+        });
         cx.notify();
     }
 

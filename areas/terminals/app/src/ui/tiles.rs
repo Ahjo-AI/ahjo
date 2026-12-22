@@ -1951,7 +1951,7 @@ impl Terminals {
         }
         self.save(cx);
         let size = self.settings.font(own);
-        let reset = if own.is_some() {
+        let words = if own.is_some() {
             " · Ctrl+0 resets"
         } else {
             ""
@@ -1959,9 +1959,28 @@ impl Terminals {
         // Drawn smaller than asked (its grid is set elsewhere): the size
         // it is drawn at, which is what the user sees.
         let shown = drawn.filter(|_| capped).unwrap_or(size);
-        let text = format!("Text {shown} px{reset}");
-        self.toast(&text, cx);
+        let text = format!("Text {shown} px{words}");
+        let reset = own.map(|_| self.slot_reset(i, cx));
+        self.host.zoomed(&text, reset, cx);
         cx.notify();
+    }
+
+    /// Puts terminal `i` back to its usual size, for the note of its zoom;
+    /// nothing once another tab or session stands there.
+    fn slot_reset(&self, i: usize, cx: &Context<Self>) -> ahjo_app_kit::chords::Run {
+        let me = cx.entity().downgrade();
+        let at = move |p: &Self| {
+            let ws = &p.settings.workspace;
+            (ws.active, ws.shown(i).map(|b| b.key.clone()))
+        };
+        let zoomed = at(self);
+        std::rc::Rc::new(move |_, cx| {
+            let _ = me.update(cx, |p, cx| {
+                if i == PEEK_SLOT || at(p) == zoomed {
+                    p.zoom_slot(i, Zoom::Reset, 1, cx);
+                }
+            });
+        })
     }
 
     /// Peek's zoom: from the size it is drawn at, which unzoomed fills its
@@ -1999,7 +2018,8 @@ impl Terminals {
             Some(v) => format!("Text {v} px · Ctrl+0 fits the whole session"),
             None => "Text fits the whole session".to_string(),
         };
-        self.toast(&text, cx);
+        let reset = to.map(|_| self.slot_reset(PEEK_SLOT, cx));
+        self.host.zoomed(&text, reset, cx);
         cx.notify();
     }
 
