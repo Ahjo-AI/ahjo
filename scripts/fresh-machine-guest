@@ -186,6 +186,7 @@ checks() {
 		[plugin]="plugin list"
 		[config]="config show"
 		[view]="view show"
+		[setting]="setting list"
 		[version]="version list"
 		[connection]="connection list"
 	)
