@@ -3,6 +3,7 @@
 
 mod support;
 
+use ahjo_app_desk::app::DeskApp;
 use support::*;
 
 /// An ask on its fourth round opens at that round, not at the first: the
@@ -233,5 +234,78 @@ fn ah100s_shape_opens_and_takes_the_pointer(cx: &mut gpui::TestAppContext) {
             .is_some()
     });
     assert!(shown, "a picture question's recommendation is drawn");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A picture, by its file's name.
+fn picture(id: &str) -> serde_json::Value {
+    serde_json::json!({"id": id, "path": format!("{id}.png"), "caption": ""})
+}
+
+/// The media in front, and all there are to look at, by their ids.
+fn looked_at(app: &gpui::Entity<DeskApp>, cx: &gpui::VisualTestContext) -> (String, Vec<String>) {
+    app.read_with(cx, |a, _| {
+        (
+            a.shown_item().expect("something in front").media.id,
+            a.items().into_iter().map(|item| item.media.id).collect(),
+        )
+    })
+}
+
+/// What a grilling ask shows for all its questions is in front of him, with
+/// its thumbnails, whichever question he is on (ahjo-lz4b: AH144's page and
+/// clips never came up), and stays in front as he goes from one to the next.
+#[gpui::test]
+fn what_a_grill_shows_for_all_its_questions_stays_in_sight(cx: &mut gpui::TestAppContext) {
+    let mut ask = grill_ask("AH1", 2);
+    ask["media"] = serde_json::json!([picture("m1"), picture("m2")]);
+    let desk = FakeDesk::start(vec![ask]);
+    let dir = scratch("shared-media");
+    let (app, cx) = open(&desk, &dir, cx);
+    cx.run_until_parked();
+    let all = vec!["m1".to_string(), "m2".to_string()];
+    assert_eq!(looked_at(&app, cx), ("m1".to_string(), all.clone()));
+    let strip = app.read_with(cx, |a, _| a.film_scroll.clone());
+    assert!(
+        strip.bounds_for_item(1).is_some(),
+        "both thumbnails are drawn"
+    );
+    assert!(cx.debug_bounds("stage").is_some());
+    app.update(cx, |a, cx| a.show_item(1, cx));
+    for question in 0..3 {
+        app.update(cx, |a, cx| a.goto_question(Some(question), cx));
+        cx.run_until_parked();
+        assert_eq!(
+            looked_at(&app, cx),
+            ("m2".to_string(), all.clone()),
+            "on question {question}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A question with pictures of its own brings them to the front when he goes
+/// to it; what the whole ask shows stands before them.
+#[gpui::test]
+fn a_question_brings_its_own_pictures_to_the_front(cx: &mut gpui::TestAppContext) {
+    let mut ask = grill_ask("AH1", 1);
+    ask["media"] = serde_json::json!([picture("m1")]);
+    ask["questions"][1]["media"] = serde_json::json!([picture("q2m")]);
+    ask["questions"][1]["options"][0]["media"] = serde_json::json!([picture("few")]);
+    let desk = FakeDesk::start(vec![ask]);
+    let dir = scratch("question-media");
+    let (app, cx) = open(&desk, &dir, cx);
+    cx.run_until_parked();
+    app.update(cx, |a, cx| a.goto_question(Some(1), cx));
+    cx.run_until_parked();
+    let its_own = ["m1", "q2m", "few"].map(String::from).to_vec();
+    assert_eq!(looked_at(&app, cx), ("q2m".to_string(), its_own));
+    // The next has none: what the whole ask shows is in front again.
+    app.update(cx, |a, cx| a.goto_question(Some(2), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        looked_at(&app, cx),
+        ("m1".to_string(), vec!["m1".to_string()])
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

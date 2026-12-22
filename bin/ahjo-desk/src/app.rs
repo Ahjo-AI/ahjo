@@ -1056,23 +1056,21 @@ impl DeskApp {
     // ---- What the surface shows ----
 
     /// What is in front of the user: the ask's document, its own
-    /// media, then each option's; in a grill, the chosen question's.
+    /// media, then each option's; in a grill, the chosen question's and its
+    /// options' after the ask's own.
     pub fn items(&self) -> Vec<Item> {
         let Some(ask) = self.current_ask() else {
             return vec![];
         };
-        let (own, options) = if ask.form() == Form::Grill {
-            let at = self.draft().at.unwrap_or(0);
-            match ask
-                .questions
-                .get(at.min(ask.questions.len().saturating_sub(1)))
-            {
-                Some(q) => (&q.media, &q.options),
-                None => return vec![],
-            }
-        } else {
-            (&ask.media, &ask.options)
-        };
+        let question = (ask.form() == Form::Grill)
+            .then(|| {
+                let at = self.draft().at.unwrap_or(0);
+                ask.questions
+                    .get(at.min(ask.questions.len().saturating_sub(1)))
+            })
+            .flatten();
+        let options = question.map_or(&ask.options, |q| &q.options);
+        let own = question.into_iter().flat_map(|q| &q.media);
         let mut items = vec![];
         if let Some(doc) = &ask.doc {
             items.push(Item {
@@ -1086,7 +1084,7 @@ impl DeskApp {
                 doc: true,
             });
         }
-        items.extend(own.iter().map(|m| Item {
+        items.extend(ask.media.iter().chain(own).map(|m| Item {
             media: m.clone(),
             option: None,
             tag: String::new(),
@@ -2063,7 +2061,16 @@ impl DeskApp {
             if let Some(d) = self.draft_mut() {
                 d.at = at;
             }
-            self.view = View::default();
+            // What the whole ask shows stands first for every question, and
+            // stays as he has it; a question's own comes to the front.
+            let shared = usize::from(ask.doc.is_some()) + ask.media.len();
+            let has_own = self.items().len() > shared;
+            if has_own || self.view.item >= shared {
+                self.view = View {
+                    item: if has_own { shared } else { 0 },
+                    ..View::default()
+                };
+            }
             self.sync_player(cx);
         }
         self.point_words(cx);
