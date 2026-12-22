@@ -52,7 +52,9 @@ usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm
             Keys with Alt or Ctrl cannot be sent to a window that is not in
             front: run a chord from the Keys panel (click Keys, then its row).
             The fake desk's asks: a choice (try-pick), a document (try-doc)
-            a published HTML page (try-page), a clip (try-clip, --clip), and two whose sessions
+            a published HTML page (try-page), a clip (try-clip, --clip),
+            a grilling round with that page and clip as its own media
+            (try-grill), and two whose sessions
             are gone (ahjo-vr6w): try-owned, of the project try, whose
             asks the session 'agent' also works on (answering it offers
             Send to agent), and try-lone, of the project lone, which no
@@ -78,8 +80,9 @@ usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm
   --relays  a folder copied as the scratch node's relays (its relays,
             runs/ and artifacts/, as ~/.config/ahjo/relays keeps them), so
             Relays shows real runs
-  --clip    the MP4 the fake desk's clip ask (try-clip) shows, such as a
-            real clip with sound (default media/big.mp4, silent)
+  --clip    the MP4 the fake desk's clip ask (try-clip) and its grilling
+            round (try-grill) show, such as a real clip with sound (default
+            media/big.mp4, silent)
   --root    a folder the scratch node's Files may also read, such as the
             attempt folders of the runs --relays brings (read only by the
             node; nothing is written there)
@@ -423,6 +426,17 @@ asks = [
     # A clip, which the Desk plays itself (--clip).
     ask("try-clip", "look", "A clip", "Mark what is wrong in the clip.",
         media=[{"id": "c1", "path": "/try/clip.mp4", "caption": "The clip"}]),
+    # A grilling round with media of its own, which come before those of its
+    # second question (ahjo-lz4b).
+    ask("try-grill", "grill", "A round with a page and a clip", "Look at both, then answer.",
+        media=[{"id": "p1", "path": "/try/prototype.html", "caption": "The prototype"},
+               {"id": "c1", "path": "/try/clip.mp4", "caption": "The clip"}],
+        questions=[{"id": "Q1", "title": "Which edge?", "question": "Where should the panel stand?",
+                    "recommend": "Right", "media": [],
+                    "options": [{"name": "Right", "why": "As today"}, {"name": "Left", "why": "Nearer the list"}]},
+                   {"id": "Q2", "title": "Is the page right?", "question": "Does this page say enough?",
+                    "recommend": "Yes", "options": [{"name": "Yes", "why": ""}, {"name": "No", "why": ""}],
+                    "media": [{"id": "p2", "path": "/try/question.html", "caption": "The question's own page"}]}]),
     # What makes 'agent' the session that works on the project try's asks.
     ask("try-agent", "look", "The agent's own ask", "Its session is alive.",
         bead="try-1", session="agent", updated_at="2026-11-24T09:00:00+00:00"),
@@ -447,13 +461,13 @@ class Desk(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/api/asks": self.reply(200, asks)
         elif path == "/api/desks": self.reply(200, siblings)
-        elif path == "/media/try-page/r1/p1":
+        elif path in ("/media/try-page/r1/p1", "/media/try-grill/r1/p1", "/media/try-grill/r1/p2"):
             self.send_response(200)
             self.send_header("content-type", "text/html; charset=utf-8")
             self.send_header("content-length", str(len(page)))
             self.end_headers()
             self.wfile.write(page)
-        elif path == "/media/try-clip/r1/c1":
+        elif path in ("/media/try-clip/r1/c1", "/media/try-grill/r1/c1"):
             with open(sys.argv[3], "rb") as f:
                 clip = f.read()
             self.send_response(200)
@@ -472,7 +486,7 @@ class Desk(BaseHTTPRequestHandler):
                 a["marks"] = sent["marks"]
             elif path == f"/api/asks/{a['id']}/answer":
                 a["answer"] = {"verdict": sent.get("verdict", ""), "options": sent.get("options", []),
-                               "comment": sent.get("comment", ""), "at": at}
+                               "answers": sent.get("answers", {}), "comment": sent.get("comment", ""), "at": at}
                 a["status"] = "answered"
             elif path == f"/api/asks/{a['id']}/drop":
                 a["dropped"] = {"at": at, "comment": sent.get("comment", "")}
