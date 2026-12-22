@@ -13,6 +13,7 @@ pub use ahjo::{attached_name, forget, keep, kept};
 
 use crate::model::Ask;
 use ahjo_app_kit::Error;
+use ahjo_app_kit::connection::{ConnectionEdit, ConnectionListed};
 use ahjo_app_kit::link::http;
 use ahjo_app_kit::settings_file::SettingsFile;
 use serde::{Deserialize, Serialize};
@@ -98,6 +99,10 @@ pub struct Config {
     /// is shown unless its project is paused or retired in the register.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub shown: std::collections::BTreeMap<String, bool>,
+    /// The connections he has been told of, each said once
+    /// (`connections`).
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub told: std::collections::BTreeSet<String>,
     /// The window's title, read at the start; empty, the profile's own
     /// (`Profile::title`).
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -138,6 +143,7 @@ impl Default for Config {
             node: String::new(),
             agent: String::new(),
             shown: Default::default(),
+            told: Default::default(),
             title: String::new(),
             icon: String::new(),
             user: String::new(),
@@ -1142,6 +1148,22 @@ pub async fn desks(base: String) -> Result<Vec<Listed>, Error> {
         Some(at) => Ok(ahjo::desks(at.server).await?.unwrap_or_default()),
         None => before::desks(base).await,
     }
+}
+
+/// The server a desk's address is on, when it is Ahjo Desk's own; the
+/// program before it has no connections.
+pub fn server(base: &str) -> Option<&str> {
+    At::of(base).map(|at| at.server)
+}
+
+/// What the desk server at `server` is connected to.
+pub async fn connections(server: String) -> Result<Vec<ConnectionListed>, Error> {
+    ahjo::connections(&server).await
+}
+
+/// Turns the connection of the desk server at `server` on or off.
+pub async fn connect(server: String, change: ConnectionEdit) -> Result<(), Error> {
+    ahjo::connect(&server, &change).await
 }
 
 /// The desk's world.

@@ -370,6 +370,8 @@ pub fn open_at<'a>(
     if let Some(node) = node {
         config.node = node.url.clone();
     }
+    // Told of Swarm before: its notice stands over no test's words.
+    config.told.insert(ahjo_app_desk::connections::SWARM.into());
     let loaded = Loaded {
         config,
         places,

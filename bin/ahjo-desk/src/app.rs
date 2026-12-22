@@ -428,6 +428,13 @@ pub struct DeskApp {
     /// The projects paused or retired in the register, by folder, as the
     /// node said; none until it has answered, empty when it could not.
     statuses: Option<Vec<(String, String)>>,
+    /// What each desk server is connected to, by its address.
+    pub connections: std::collections::BTreeMap<String, crate::connections::Server>,
+    /// Ahjo Swarm's node has answered.
+    pub(crate) swarm_found: bool,
+    /// The connection the status line tells him of now: when it was said,
+    /// and what names it in `desk.json`.
+    pub(crate) telling: Option<(SystemTime, String)>,
     /// The list on the left.
     pub list: List,
     /// The document as a paper to grade, read once per ask and round.
@@ -459,7 +466,11 @@ impl DeskApp {
         let frame = cx.new(|_| AppFrame::default());
         let focus = cx.focus_handle();
         frame::keep_keyboard(focus.clone(), window, cx).detach();
-        cx.observe(&frame, |_, _, cx| cx.notify()).detach();
+        cx.observe(&frame, |app, _, cx| {
+            app.tell_connections(cx);
+            cx.notify();
+        })
+        .detach();
         cx.subscribe_in(&frame, window, |app, frame, e, window, cx| {
             let FrameEvent::Layers { closed } = e;
             // What closed runs its dismiss, which may reach the app: done
@@ -540,6 +551,7 @@ impl DeskApp {
             this.follow(window.is_window_active(), cx);
             if window.is_window_active() {
                 this.refresh_all(cx);
+                this.read_connections(cx);
                 this.updates.update(cx, |u, cx| u.check(cx));
             }
         })
@@ -705,6 +717,9 @@ impl DeskApp {
             chosen: false,
             only: None,
             statuses: None,
+            connections: Default::default(),
+            swarm_found: false,
+            telling: None,
             list: List::Waiting,
             paper: None,
             grading: Default::default(),
@@ -2413,6 +2428,7 @@ impl DeskApp {
                         app.desks[d].asks = asks;
                         if !matches!(app.desks[d].reach, Reach::Ok) {
                             app.ask_media_again();
+                            app.read_connections_of(d, cx);
                         }
                         app.desks[d].reach = Reach::Ok;
                         app.keep_read(d, cx);
@@ -2996,6 +3012,7 @@ impl DeskApp {
             self.frame.update(cx, |f, cx| f.close(SETTINGS, cx));
             return;
         }
+        self.read_connections(cx);
         let app = cx.entity();
         let view = cx.new(|cx| crate::settings::SettingsLayer::new(app, cx));
         let focus = view.read(cx).focus.clone();
@@ -3012,7 +3029,7 @@ impl DeskApp {
     }
 
     /// Writes the settings a moment after a change.
-    fn keep_config(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn keep_config(&mut self, cx: &mut Context<Self>) {
         settings_file::save(self, cx);
     }
 
@@ -3183,6 +3200,7 @@ impl DeskApp {
 
     pub fn toggle_tell(&mut self, cx: &mut Context<Self>) {
         self.config.tell_session = !self.config.tell_session;
+        self.config.told.insert(crate::connections::SWARM.into());
         self.keep_config(cx);
         cx.notify();
     }
@@ -3289,6 +3307,8 @@ impl DeskApp {
                 if let Err(e) = &got {
                     log::warn!("the desks' projects are not known: {}", e.message);
                 }
+                app.swarm_found = got.is_ok();
+                app.tell_connections(cx);
                 app.statuses = Some(got.unwrap_or_default());
                 for d in 0..app.desks.len() {
                     app.settle(d, cx);

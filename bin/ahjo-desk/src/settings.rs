@@ -3,9 +3,11 @@
 //! is chosen with the kit's picker, as in Ahjo Swarm.
 
 use crate::app::{DeskApp, Reach};
+use crate::connections;
 use crate::desk::Order;
 use crate::tokens::{self, GAP, GAP_SMALL, META, PAD};
 use crate::views::{button, chip};
+use ahjo_app_kit::connection::ConnectionEdit;
 use ahjo_app_kit::popup::{self, OpensPopupOnClick};
 use ahjo_app_kit::theme::{Direction, Theme, theme};
 use ahjo_app_kit::widgets::kit::{self, Kind};
@@ -13,8 +15,8 @@ use ahjo_app_kit::widgets::{pane, theme_picker};
 use ahjo_app_kit::zoom::{Zoom, app as zoom};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, IntoElement, Render,
-    SharedString, Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, Hsla, IntoElement,
+    Render, SharedString, Window, div, prelude::*, px,
 };
 
 /// Settings as a layer on the Desk's frame: drawn from the app's state,
@@ -71,6 +73,7 @@ impl DeskApp {
             .child(self.reading(t, cx))
             .child(self.answering(t, cx))
             .child(self.telling(t, cx))
+            .children(self.connections_kept(t, cx))
             .child(self.desks_kept(t, cx))
             .child(self.version(t, cx));
         pane::scroll("settings")
@@ -253,6 +256,67 @@ impl DeskApp {
             })
     }
 
+    /// What each desk server is connected to, working or not, each turned
+    /// on or off there: the switch is the server's, the same from every
+    /// machine. None for the program before Ahjo Desk.
+    fn connections_kept(&self, t: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let mut list = div().flex().flex_col();
+        let is_one = self.connections.len() == 1;
+        for (s, (server, home)) in self.connections.iter().enumerate() {
+            let at = |words: String| match is_one {
+                true => words,
+                false => format!("{words} · {server}"),
+            };
+            let rows = match &home.listed {
+                None => continue,
+                Some(Ok(rows)) => rows,
+                Some(Err(e)) => {
+                    list = list.child(state_row(
+                        t,
+                        t.error,
+                        "Connections",
+                        at(e.message.clone()),
+                        t.text2,
+                    ));
+                    continue;
+                }
+            };
+            for (r, row) in rows.iter().enumerate() {
+                let (dot, state) = match (row.on, row.working, &row.why) {
+                    (true, true, _) => (t.done, "working".to_owned()),
+                    (true, false, Some(why)) => (t.error, format!("not working: {why}")),
+                    (true, false, None) => (t.dim, "reaching…".to_owned()),
+                    (false, ..) if row.instance.is_some() => (t.dim, "off".to_owned()),
+                    (false, ..) => (t.dim, "none connected yet".to_owned()),
+                };
+                let name = connections::title(&row.product, row.instance.as_deref());
+                let switch = row.instance.clone().map(|instance| {
+                    let change = ConnectionEdit {
+                        product: row.product.clone(),
+                        instance,
+                        on: !row.on,
+                    };
+                    let server = server.clone();
+                    kit::toggle(t, ("connection", s * 100 + r), row.on)
+                        .debug_selector(move || format!("connection-{s}-{r}"))
+                        .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
+                            app.connect(&server, change.clone(), cx)
+                        }))
+                });
+                list = list.child(state_row(t, dot, &name, at(state), t.text2).children(switch));
+            }
+        }
+        let is_read = self.connections.values().any(|home| home.listed.is_some());
+        is_read.then(|| {
+            section(
+                t,
+                "Connections",
+                Some("Your answers are kept as pages in Ahjo Brain, for each desk whose settings name a folder there."),
+            )
+            .child(list)
+        })
+    }
+
     /// Every desk the Desk found, each turned on or off: one off
     /// is not read, and its asks are not listed. A paused or retired
     /// project's desk starts off.
@@ -274,38 +338,16 @@ impl DeskApp {
                 (Reach::Loading | Reach::Away(_), true) => (t.dim, desk.state()),
                 (Reach::Failed(e), true) => (t.error, e.message.clone()),
             };
+            let state = format!("{state} · {}", desk.place.url);
+            let ink = if desk.shown { t.text2 } else { t.dim };
             list = list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(GAP_SMALL))
-                    .py(px(GAP_SMALL))
-                    .border_t_1()
-                    .border_color(t.divider)
-                    .child(div().size(px(tokens::DOT)).rounded_full().bg(dot))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(div().truncate().child(desk.name()))
-                            .child(
-                                div()
-                                    .text_size(px(META))
-                                    .truncate()
-                                    .text_color(if desk.shown { t.text2 } else { t.dim })
-                                    .child(format!("{state} · {}", desk.place.url)),
-                            ),
-                    )
-                    .child(
-                        kit::toggle(t, ("desk-shown", d), desk.shown)
-                            .debug_selector(move || format!("desk-shown-{d}"))
-                            .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
-                                app.toggle_desk(d, cx)
-                            })),
-                    ),
+                state_row(t, dot, &desk.name(), state, ink).child(
+                    kit::toggle(t, ("desk-shown", d), desk.shown)
+                        .debug_selector(move || format!("desk-shown-{d}"))
+                        .on_click(
+                            cx.listener(move |app, _: &ClickEvent, _, cx| app.toggle_desk(d, cx)),
+                        ),
+                ),
             );
         }
         let kept = self
@@ -340,6 +382,35 @@ fn section(t: &Theme, name: &str, about: Option<&str>) -> Div {
                     .child(a.to_string())
             })),
     )
+}
+
+/// Something the Desk reaches: whether it does, its name and its state.
+/// Its switch is the caller's to add.
+fn state_row(t: &Theme, dot: Hsla, name: &str, state: String, ink: Hsla) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(GAP_SMALL))
+        .py(px(GAP_SMALL))
+        .border_t_1()
+        .border_color(t.divider)
+        .child(div().size(px(tokens::DOT)).rounded_full().bg(dot))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(div().truncate().child(name.to_string()))
+                .child(
+                    div()
+                        .text_size(px(META))
+                        .truncate()
+                        .text_color(ink)
+                        .child(state),
+                ),
+        )
 }
 
 /// A setting: its name and what it does on the left, its control on the

@@ -12,6 +12,7 @@ pub mod air;
 pub mod answer;
 pub mod app;
 pub mod closing;
+pub mod connections;
 pub mod desk;
 pub mod icons;
 pub mod marks;

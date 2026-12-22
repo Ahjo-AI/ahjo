@@ -12,6 +12,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ahjo_app_kit::Error;
+use ahjo_app_kit::connection::{ConnectionEdit, ConnectionList, ConnectionListed};
 use ahjo_app_kit::link::http;
 use ahjo_app_kit::release::{Greeting, SERVER, SERVES, TooOld};
 use ahjo_desk_contract as wire;
@@ -283,6 +284,14 @@ pub async fn desks(server: &str) -> Result<Option<Vec<Listed>>, Error> {
         repo: desk.repo.unwrap_or_default(),
     });
     Ok(Some(desks.collect()))
+}
+
+pub async fn connections(server: &str) -> Result<Vec<ConnectionListed>, Error> {
+    Ok(call(server, &ConnectionList {}).await?.connections)
+}
+
+pub async fn connect(server: &str, change: &ConnectionEdit) -> Result<(), Error> {
+    call(server, change).await.map(drop)
 }
 
 /// What the app has said of an answer ([`crate::answer::payload`]).

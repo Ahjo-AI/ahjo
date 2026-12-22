@@ -4,8 +4,11 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use ahjo_app_desk::answer::Verdict;
@@ -392,4 +395,140 @@ fn a_server_two_releases_apart_is_refused_with_what_to_upgrade() {
         error.message.ends_with("run ahjo upgrade on this machine"),
         "{error}"
     );
+}
+
+/// `server` from an address of its own, connected to a brain that is there:
+/// all but its connections is what it answers itself.
+struct Connected {
+    url: String,
+    on: Arc<AtomicBool>,
+}
+
+impl Connected {
+    fn start(server: &Server) -> Connected {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (on, behind) = (Arc::new(AtomicBool::new(true)), server.url.clone());
+        let switch = on.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (switch, behind) = (switch.clone(), behind.clone());
+                std::thread::spawn(move || answer(stream.unwrap(), &switch, &behind));
+            }
+        });
+        Connected { url, on }
+    }
+}
+
+fn answer(mut stream: TcpStream, on: &AtomicBool, behind: &str) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let (mut head, mut length) = (String::new(), 0);
+    while !head.ends_with("\r\n\r\n") {
+        let start = head.len();
+        if reader.read_line(&mut head).unwrap_or(0) == 0 {
+            return;
+        }
+        let line = head[start..].to_ascii_lowercase();
+        if let Some(said) = line.strip_prefix("content-length:") {
+            length = said.trim().parse().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    let asked = |name: &str| head.starts_with(&format!("POST /api/call/{name} "));
+    let said = if asked("connection_edit") {
+        let change: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            (&change["product"], &change["instance"]),
+            (&json!("brain"), &json!("main"))
+        );
+        on.store(change["on"].as_bool().unwrap(), Ordering::SeqCst);
+        json!({"changed": true, "connection": change})
+    } else if asked("connection_list") {
+        let is_on = on.load(Ordering::SeqCst);
+        let brain = json!({"product": "brain", "instance": "main", "on": is_on,
+                           "working": is_on, "why": null});
+        json!({"connections": [brain]})
+    } else {
+        let mut server = TcpStream::connect(behind.trim_start_matches("http://")).unwrap();
+        server.write_all(head.as_bytes()).unwrap();
+        server.write_all(&body).unwrap();
+        let _ = std::io::copy(&mut server, &mut stream);
+        return;
+    };
+    let said = said.to_string();
+    let _ = write!(
+        stream,
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{said}",
+        said.len()
+    );
+}
+
+fn status(app: &Entity<DeskApp>, cx: &mut VisualTestContext) -> Option<String> {
+    app.read_with(cx, |a, cx| {
+        let frame = a.frame.read(cx);
+        frame.status_shown().map(|said| said.text.clone())
+    })
+}
+
+#[gpui::test]
+fn a_connection_is_said_once_with_an_undo_and_switched_in_settings(cx: &mut gpui::TestAppContext) {
+    const SAID: &str = "Ahjo Brain found and connected. You can turn it off in Settings.";
+    let dir = scratch("server-connections");
+    let server = Server::start(&dir, DESKS);
+    server.post("lamps", None, titled("Which wood?"));
+    let brain = Connected::start(&server);
+    let is_on = || brain.on.load(Ordering::SeqCst);
+    let places = || vec![Place::parse(&brain.url)];
+    {
+        let (app, cx) = open_at(places(), None, &dir, true, cx);
+        until(cx, "the notice", |cx| status(&app, cx).is_some());
+        assert_eq!(status(&app, cx).unwrap(), SAID);
+        // Other words cover it: it is said again once they are gone.
+        app.update(cx, |a, cx| a.fail("Not sent", cx));
+        cx.run_until_parked();
+        assert_eq!(status(&app, cx).unwrap(), "Not sent");
+        app.update(cx, |a, cx| {
+            let at = a.frame.read(cx).status_shown().unwrap().at;
+            a.frame.update(cx, |f, cx| f.withdraw(at, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(status(&app, cx).unwrap(), SAID);
+        let undo = app.read_with(cx, |a, cx| {
+            let said = a.frame.read(cx).status_shown().unwrap().clone();
+            said.action.unwrap()
+        });
+        assert_eq!(undo.0, "Undo");
+        cx.update(|window, cx| (undo.1)(window, cx));
+        until(cx, "it off", |_| !is_on());
+        assert_eq!(status(&app, cx), None);
+
+        // In Settings it is off, and is turned on again.
+        cx.update(|window, cx| app.update(cx, |a, cx| a.toggle_settings(window, cx)));
+        cx.run_until_parked();
+        for _ in 0..3 {
+            click(cx, "connection-0-0");
+        }
+        until(cx, "it on", |_| is_on());
+        until(cx, "it said to work", |cx| {
+            app.read_with(cx, |a, _| {
+                let home = a.connections.values().next().unwrap();
+                home.listed.as_ref().unwrap().as_ref().unwrap()[0].working
+            })
+        });
+        assert_eq!(status(&app, cx), None, "no news to who turned it on");
+        // Its settings are written a moment after they change.
+        cx.executor().advance_clock(Duration::from_secs(5));
+        until(cx, "it kept", |_| {
+            std::fs::read_to_string(dir.join("desk.json")).is_ok_and(|kept| kept.contains("told"))
+        });
+    }
+    let (app, cx) = open_at(places(), None, &dir, true, cx);
+    until(cx, "its connections", |cx| {
+        app.read_with(cx, |a, _| {
+            a.connections.values().any(|home| home.listed.is_some())
+        })
+    });
+    assert_eq!(status(&app, cx), None, "said once");
+    let _ = std::fs::remove_dir_all(dir);
 }

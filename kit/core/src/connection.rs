@@ -55,7 +55,7 @@ pub struct ConnectionCreated {
 
 /// Turn this server's connection to a product's instance on or off. Off for
 /// an instance other than the one it is connected to changes nothing.
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectionEdit {
     /// The product, such as brain.
