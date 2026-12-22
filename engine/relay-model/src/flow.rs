@@ -160,11 +160,17 @@ impl Flow {
     }
 }
 
-/// The board without text or identifiers. Wires index the cards in column order.
+/// The board without text or identifiers. Wires and positions index the cards
+/// in column order.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct BoardShape {
     pub columns: Vec<Vec<CardKind>>,
     pub wires: Vec<ShapeWire>,
+    /// Where each card stands (x, y) on a board the user placed by hand,
+    /// none for a card its layout misses. Empty for any other board, which
+    /// is laid out for the room it is shown in, and from an older node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub positions: Vec<Option<(i64, i64)>>,
 }
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct ShapeWire {
@@ -179,6 +185,13 @@ pub struct ShapeWire {
 /// Use the same reading order as the canvas. Judges and limits belong
 /// to the cards that show them, not separate columns.
 pub fn shape(m: &Relay) -> Option<BoardShape> {
+    shape_placed(m, None)
+}
+
+/// [`shape`], each card where `layout` puts it when that was placed by hand.
+pub fn shape_placed(m: &Relay, layout: Option<&crate::Layout>) -> Option<BoardShape> {
+    let layout = layout.filter(|l| l.by_hand && l.relay_id == m.id);
+    let mut positions = Vec::new();
     let flow = build(m);
     let mut index = HashMap::new();
     let mut kinds = Vec::new();
@@ -194,6 +207,10 @@ pub fn shape(m: &Relay) -> Option<BoardShape> {
             } else {
                 CardKind::Step
             };
+            if let Some(layout) = layout {
+                let at = layout.cards.iter().find(|c| c.id == id);
+                positions.push(at.map(|c| (c.x, c.y)));
+            }
             if index.insert(id, index.len()).is_some() {
                 return None;
             }
@@ -221,6 +238,7 @@ pub fn shape(m: &Relay) -> Option<BoardShape> {
     Some(BoardShape {
         columns: kinds,
         wires,
+        positions,
     })
 }
 

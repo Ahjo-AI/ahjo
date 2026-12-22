@@ -20,10 +20,6 @@ const ZOOM_MIN: f32 = 0.15;
 const ZOOM_MAX: f32 = 1.6;
 const ZOOM_STEP: f32 = 1.2;
 const FIT_MARGIN: f32 = 80.;
-/// The least zoom a card's words read at. A board that fits whole only
-/// smaller opens at this zoom on its start; Fit still shows it whole.
-const READABLE: f32 = 0.8;
-const DRAG_SLOP: f32 = 3.;
 const CURVE_REACH: f32 = 40.;
 const CURVE_DOWN: f32 = 60.;
 const DASH_LONG: f32 = 5.;
@@ -87,6 +83,12 @@ pub(super) struct View {
     /// The window's size when the board was last drawn.
     window: Rc<Cell<(f32, f32)>>,
     fitted: bool,
+    /// Framed for this board at least once: until then nothing of it is
+    /// drawn, since its cards would show at another size and place first.
+    framed: bool,
+    /// The room it was laid out for when it was last framed, so a panel
+    /// coming beside it moves no card.
+    laid: Option<(f32, f32)>,
     /// Panned or zoomed by hand: the board is framed again only by Fit.
     touched: bool,
     /// The card being edited, kept in view until the view is moved by hand.
@@ -104,6 +106,8 @@ impl Default for View {
             bounds: Rc::new(Cell::new((0., 0., 0., 0.))),
             window: Rc::new(Cell::new((0., 0.))),
             fitted: false,
+            framed: false,
+            laid: None,
             touched: false,
             follow: None,
             wheel: Default::default(),
@@ -120,7 +124,7 @@ impl View {
                 let d = at - *from;
                 self.pan = (pan.0 + f32::from(d.x), pan.1 + f32::from(d.y));
                 self.fitted = true;
-                self.touched |= f32::from(d.x).hypot(f32::from(d.y)) > DRAG_SLOP;
+                self.touched |= f32::from(d.x).hypot(f32::from(d.y)) > size::DRAG_SLOP;
             }
             Drag::Card {
                 at: down,
@@ -131,7 +135,7 @@ impl View {
             } => {
                 let d = at - *down;
                 let (dx, dy) = (f32::from(d.x), f32::from(d.y));
-                *moved |= dx.hypot(dy) > DRAG_SLOP;
+                *moved |= dx.hypot(dy) > size::DRAG_SLOP;
                 *now = (from.0 + dx / self.zoom, from.1 + dy / self.zoom);
             }
             Drag::Wire { now, .. } => *now = self.world(at),
@@ -146,8 +150,11 @@ impl View {
     pub(super) fn follow(&mut self, id: Option<String>) {
         self.follow = id;
     }
+    /// Another board comes in this one's place (a run's, or the relay's
+    /// again): it is drawn once framed.
     pub(super) fn invalidate_fit(&mut self) {
         self.fitted = false;
+        self.framed = false;
     }
     /// The board's room changed by the user's own choice (Flow shown or
     /// hidden): framed again for it, unless the view was moved by hand.
@@ -289,8 +296,13 @@ impl View {
     /// The room the board has in view, less the margin a fit keeps.
     pub(super) fn room(&self) -> (f32, f32) {
         let (_, _, w, h) = self.bounds.get();
-        (w - FIT_MARGIN, h - FIT_MARGIN)
+        less_margin(w, h)
     }
+}
+
+/// The room a board of this size has for its cards.
+pub(super) fn less_margin(width: f32, height: f32) -> (f32, f32) {
+    (width - FIT_MARGIN, height - FIT_MARGIN)
 }
 
 /// What a fit frames: the board, and under its lowest cards the room a
@@ -359,8 +371,8 @@ impl RelaysPage {
         board::shaped(
             relay,
             &flow::build(relay),
-            self.canvas.room(),
-            READABLE,
+            self.canvas.laid.unwrap_or_else(|| self.canvas.room()),
+            board::READABLE,
             &|id| {
                 if relay.input_cards.iter().any(|c| c.id == id) {
                     board::START_WORDS
@@ -381,6 +393,32 @@ impl RelaysPage {
     ) -> Div {
         self.board_shown = Some(running);
         let board = self.shown_board(relay, running, cx);
+        let fitting = Fitting {
+            ready: running || !self.layout_reading,
+            drawn: board.cards.is_empty()
+                || (self.canvas.framed && (running || !self.layout_reading)),
+            placed: running
+                || (!self.state.layout_arranged
+                    && self
+                        .state
+                        .layout
+                        .as_ref()
+                        .is_some_and(|l| !l.cards.is_empty())),
+            running,
+        };
+        if !fitting.drawn {
+            // Measures the room, which frames the board for the next draw.
+            return div().size_full().relative().bg(t.bg).child(wires(
+                t,
+                &board::Board::default(),
+                self.canvas.clone(),
+                None,
+                cx.weak_entity(),
+                self.generation,
+                &[],
+                fitting,
+            ));
+        }
         if let Some(id) = self.canvas.follow.clone() {
             match board.cards.iter().find(|c| c.id == id) {
                 Some(c) if self.editor.as_ref().is_some_and(|e| e.id == id) => {
@@ -488,17 +526,7 @@ impl RelaysPage {
             cx.weak_entity(),
             self.generation,
             &findings,
-            Fitting {
-                ready: running || self.state.layout.is_some(),
-                placed: running
-                    || (!self.state.layout_arranged
-                        && self
-                            .state
-                            .layout
-                            .as_ref()
-                            .is_some_and(|l| !l.cards.is_empty())),
-                running,
-            },
+            fitting,
         ));
         // Under the start: what a run takes, and the relay's cap.
         for card in board.cards.iter().filter(|c| c.kind == board::Kind::Input) {
@@ -1217,7 +1245,7 @@ impl RelaysPage {
             Drag::Pan(down, _) => {
                 let d = at - down;
                 let reach = WIRE_REACH / self.canvas.zoom;
-                if f32::from(d.x).hypot(f32::from(d.y)) <= DRAG_SLOP
+                if f32::from(d.x).hypot(f32::from(d.y)) <= size::DRAG_SLOP
                     && let Some(wire) = board::wire_at(wires, world, reach)
                 {
                     self.open_wire(wire.id.clone(), cx);
@@ -1378,7 +1406,10 @@ impl RelaysPage {
 /// run shows it while `running`.
 #[derive(Clone, Copy)]
 struct Fitting {
+    /// Its layout is read, so it can be framed.
     ready: bool,
+    /// Framed, so it can be drawn.
+    drawn: bool,
     placed: bool,
     running: bool,
 }
@@ -1396,6 +1427,7 @@ fn wires(
 ) -> impl IntoElement {
     let Fitting {
         ready: ready_to_fit,
+        drawn,
         placed,
         running,
     } = fitting;
@@ -1449,16 +1481,29 @@ fn wires(
                     let _ = entity.update(cx, |_, cx| cx.notify());
                 });
             }
-            if ready_to_fit && !view.fitted {
+            // A zoom while the board was read counts as fitted, and it is
+            // still to be framed.
+            if ready_to_fit && !(view.fitted && view.framed) {
                 let entity = entity.clone();
                 cx.defer(move |cx| {
                     let _ = entity.update(cx, |page, cx| {
-                        if page.generation == generation && !page.canvas.fitted {
+                        if page.generation == generation
+                            && !(page.canvas.fitted && page.canvas.framed)
+                        {
                             // Laid out for the board as it now is, and
                             // framed so.
-                            if let Some(m) = page.state.relay.clone() {
+                            let frozen = page.run.frozen.clone().filter(|_| running);
+                            if let Some(m) = frozen.or_else(|| page.state.relay.clone()) {
+                                page.canvas.laid = Some(page.canvas.room());
                                 let board = page.shown_board(&m, running, cx);
-                                page.canvas.open(&board, READABLE, false);
+                                page.canvas.open(&board, board::READABLE, false);
+                                page.canvas.framed |= page.canvas.fitted;
+                                // An empty board has no Flow beside it, so
+                                // its room is no other board's.
+                                let has_cards = !board.cards.is_empty();
+                                if !running && has_cards && !page.is_card_panel_open() {
+                                    page.state.set_room(page.canvas.room());
+                                }
                             }
                             if page.canvas.fitted {
                                 cx.notify();
@@ -1466,6 +1511,9 @@ fn wires(
                         }
                     });
                 });
+            }
+            if !drawn {
+                return;
             }
             let z = view.zoom;
             let at = |p: (f32, f32)| {
@@ -1538,7 +1586,10 @@ fn paint_wire(
 }
 
 const MINI_WIDTH: f32 = 72.;
-const MINI_MARK: f32 = 5.;
+/// Both lines of its row.
+const MINI_HEIGHT: f32 = 40.;
+/// The least a card is drawn, however long its board.
+const MINI_MARK: f32 = 2.5;
 /// The small graph never draws larger than a tenth of the board.
 const MINI_ZOOM_MAX: f32 = 0.1;
 /// At list size, only the card silhouettes and wires survive.
@@ -1575,15 +1626,29 @@ pub(super) fn miniature(
                 );
             }
             for c in &board.cards {
-                let centre = at((c.x + c.w / 2., c.y + c.h / 2.));
-                let (colour, radius) = match c.kind {
-                    board::Kind::Gate => (gate, size::RADIUS_TAG * z),
-                    board::Kind::Step => (step, size::RADIUS_TAG / 2.),
-                    board::Kind::End => (end, MINI_MARK),
-                    _ => (work, MINI_MARK),
+                // As on the board: a gate is its gatehouse on the way
+                // through, and an end the mark its name stands beside.
+                let (x, y, w, h) = match c.kind {
+                    board::Kind::Gate => {
+                        let f = board::gate_frame("");
+                        let line = c.y + f.line_y;
+                        let (from, to) = (at((c.x, line)), at((c.x + c.w, line)));
+                        let way = Bounds::new(from, gpui::size(to.x - from.x, px(WIRE)));
+                        window.paint_quad(gpui::fill(way, work));
+                        (c.x + f.house.x, c.y + f.house.y, f.house.w, f.house.h)
+                    }
+                    board::Kind::End => (c.x, c.y, c.h, c.h),
+                    _ => (c.x, c.y, c.w, c.h),
                 };
-                let w = (c.w * z).max(MINI_MARK);
-                let h = (c.h * z).max(MINI_MARK);
+                let centre = at((x + w / 2., y + h / 2.));
+                let w = (w * z).max(MINI_MARK);
+                let h = (h * z).max(MINI_MARK);
+                let (colour, radius) = match c.kind {
+                    board::Kind::Gate => (gate, 0.),
+                    board::Kind::Step => (step, size::RADIUS_TAG / 2.),
+                    board::Kind::End => (end, h / 2.),
+                    _ => (work, h / 2.),
+                };
                 let bounds = Bounds::new(
                     point(centre.x - px(w / 2.), centre.y - px(h / 2.)),
                     gpui::size(px(w), px(h)),
@@ -1594,7 +1659,7 @@ pub(super) fn miniature(
     )
     .flex_none()
     .w(px(MINI_WIDTH))
-    .h(px(size::ROW))
+    .h(px(MINI_HEIGHT))
 }
 
 /// A course of straight runs, its corners rounded to `radius` (less where a
@@ -2416,7 +2481,15 @@ impl RelaysPage {
     /// nothing follows yet, else after the Input: wired, so the common
     /// case needs no wiring by hand.
     pub(super) fn add_card(&mut self, kind: board::Kind, cx: &mut Context<Self>) {
-        let editing = self.editor.as_ref().map(|e| e.id.as_str());
+        let left = self.card_left.take();
+        let after = left.clone();
+        if self.leaves_first(move |p, cx| {
+            p.card_left = after;
+            p.add_card(kind, cx);
+        }) {
+            return;
+        }
+        let editing = (self.editor.as_ref().map(|e| e.id.as_str())).or(left.as_deref());
         let after = match (kind, self.state.relay.as_ref()) {
             (board::Kind::Step, Some(m)) => step_after(m, editing),
             // A Limit caps the step being edited, else the last step.
@@ -2435,6 +2508,10 @@ impl RelaysPage {
     }
 
     fn place_card(&mut self, kind: board::Kind, after: Option<&str>, cx: &mut Context<Self>) {
+        let beside = after.map(str::to_owned);
+        if self.leaves_first(move |p, cx| p.place_card(kind, beside.as_deref(), cx)) {
+            return;
+        }
         let Some(relay) = self.state.relay.clone() else {
             return;
         };
@@ -2469,7 +2546,7 @@ impl RelaysPage {
         self.canvas.show((spot.0, spot.1, size.0, size.1));
         let (x, y) = (spot.0 as i64, spot.1 as i64);
         let patch = place_patch(kind, after, x, y);
-        if matches!(kind, board::Kind::Step | board::Kind::End) {
+        if !self.writing && matches!(kind, board::Kind::Step | board::Kind::End) {
             self.new_step = Some((kind, beside.and_then(|c| leaving_port(&relay, &c.id))));
         }
         self.write_board(patch, WriteMode::Edit, cx);

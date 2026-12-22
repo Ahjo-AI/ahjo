@@ -79,6 +79,8 @@ pub mod size {
     pub const PANEL_WIDE: f32 = 900.;
     /// The least a page keeps beside a panel dragged wide.
     pub const PANEL_PAGE_MIN: f32 = 400.;
+    /// How far a press may stray and still be a click, not a drag.
+    pub const DRAG_SLOP: f32 = 3.;
     /// A grip on an edge dragged to size what it edges
     /// ([`crate::widgets::kit::grip`]): the line it lights, centred on the
     /// edge, and how wide a centred grip is caught across it; a column's grip

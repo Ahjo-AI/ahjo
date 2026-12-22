@@ -99,11 +99,24 @@ pub enum Shape {
     /// The shell draws a card (as it draws a popup's frame) at the top of
     /// the room, or in its middle; the view draws only what is in it, and
     /// the close control stands at the card's top right. A press outside
-    /// the card closes the layer when `closes_outside`.
+    /// the card, anywhere in the window, closes the layer when
+    /// `closes_outside`.
     Card { middle: bool, closes_outside: bool },
     /// An edit made in place, such as a rename in its own field: Enter and
     /// Escape settle it, and a close control there would be clutter.
     InPlace,
+}
+
+impl Shape {
+    fn closes_outside(self) -> bool {
+        matches!(
+            self,
+            Shape::Card {
+                closes_outside: true,
+                ..
+            }
+        )
+    }
 }
 
 /// A layer on the dismissal stack: what it draws, what has the keyboard
@@ -176,7 +189,8 @@ impl Layer {
         self
     }
 
-    /// A press outside its card closes it.
+    /// A press outside its card, anywhere in the window, closes it, and
+    /// does nothing else, as one outside a popup does.
     pub fn closes_outside(mut self) -> Self {
         if let Shape::Card { closes_outside, .. } = &mut self.shape {
             *closes_outside = true;
@@ -1023,6 +1037,12 @@ pub fn stack(
     }
     let mut out = vec![];
     for (depth, s) in surfaces.into_iter().enumerate() {
+        if cover == Cover::Window
+            && let Surface::Layer(l) = &s
+            && l.shape.closes_outside()
+        {
+            out.push(outside(frame, l.name.clone(), depth));
+        }
         match s {
             Surface::Layer(l) if l.cover == cover => {
                 let id = l.view.entity_id().as_u64() as usize;
@@ -1060,6 +1080,29 @@ pub fn stack(
         out.push(web_views(frame));
     }
     out
+}
+
+/// What takes a press outside the card of layer `name`, `depth` on the
+/// stack: the whole window under it, the bars and columns a page's own room
+/// leaves out too, and over all that opened before it.
+fn outside(frame: &Entity<AppFrame>, name: String, depth: usize) -> AnyElement {
+    let mut cover = div()
+        .absolute()
+        .inset_0()
+        .debug_selector(|| "layer-outside".into())
+        .occlude();
+    for button in [MouseButton::Left, MouseButton::Right] {
+        let (frame, name) = (frame.clone(), name.clone());
+        cover = cover.on_mouse_down(button, move |_, _, cx| {
+            cx.stop_propagation();
+            frame.update(cx, |f, cx| f.close(&name, cx))
+        });
+    }
+    // Just under its own layer. Drawn after what is under it, it lies over
+    // that at the same priority.
+    deferred(cover)
+        .with_priority(STACK + depth - 1)
+        .into_any_element()
 }
 
 /// Drawn after the whole stack, every frame: each web view shows where it
@@ -1148,24 +1191,14 @@ fn render_layer(frame: &Entity<AppFrame>, layer: Layer, cx: &mut App) -> AnyElem
                     .right(px(COVER_CLOSE_INSET)),
             )
             .into_any_element(),
-        Shape::Card {
-            middle,
-            closes_outside,
-        } => {
-            let mut room = drops(div())
+        Shape::Card { middle, .. } => {
+            let room = drops(div())
                 .absolute()
                 .inset_0()
                 .flex()
                 .justify_center()
                 .when(middle, |d| d.items_center())
                 .when(!middle, |d| d.items_start().pt(px(card_top(layer.cover))));
-            if closes_outside {
-                let frame = frame.clone();
-                let name = layer.name.clone();
-                room = room.on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    frame.update(cx, |f, cx| f.close(&name, cx))
-                });
-            }
             // The card occludes the room under it, so it takes drops too.
             let drawn = record(frame, layer.name.clone(), cx);
             room.child(

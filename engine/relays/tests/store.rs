@@ -121,6 +121,38 @@ fn a_relay_is_read_only_as_strict_toml_of_current_schema() {
     );
 }
 
+/// The app's lists draw a board placed by hand where its cards stand; a
+/// layout that cannot be read takes only that away.
+#[test]
+fn a_listed_board_has_the_places_its_user_gave() {
+    use ahjo_relay_model::LAYOUT_SCHEMA;
+    let scratch = Scratch::new("places");
+    scratch.write("relays/hello.relay.toml", HELLO);
+    let store = scratch.store();
+    let shape = || store.list_boards().unwrap()[0].shape.clone().unwrap();
+    assert!(shape().positions.is_empty(), "no layout");
+    let relay = store.relay_edit("hello").unwrap().relay;
+    let id = &relay.steps[0].id;
+    let layout = |by_hand: bool| {
+        format!(
+            "schema = {LAYOUT_SCHEMA}\nrelay_id = \"{}\"\nrelay_rev = 1\nby_hand = {by_hand}\n\n[[card]]\nid = \"{id}\"\nx = 40\ny = -70\n",
+            relay.id
+        )
+    };
+    scratch.write("layout/hello.layout.toml", &layout(false));
+    assert!(shape().positions.is_empty(), "arranged by Ahjo");
+    scratch.write("layout/hello.layout.toml", &layout(true));
+    let placed: Vec<_> = shape().positions.into_iter().flatten().collect();
+    assert_eq!(placed, [(40, -70)]);
+    let plain = store.list_relays().unwrap()[0].shape.clone().unwrap();
+    assert!(
+        plain.positions.is_empty(),
+        "only the app's lists read layouts"
+    );
+    scratch.write("layout/hello.layout.toml", "not a layout");
+    assert!(shape().positions.is_empty());
+}
+
 #[test]
 fn one_unreadable_relay_never_hides_the_rest() {
     let scratch = Scratch::new("broken");

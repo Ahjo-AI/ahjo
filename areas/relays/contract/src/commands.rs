@@ -34,7 +34,7 @@ pub struct RelayPurge {
     pub archive_id: String,
 }
 
-/// Create an empty relay, a rough sketch, or a copy of an example.
+/// Create an empty relay, a rough sketch, or a copy of an example or a relay.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RelayCreate {
@@ -42,6 +42,9 @@ pub struct RelayCreate {
     pub title: Option<String>,
     /// Copy a staffed, wired example from relay list-examples.
     pub example: Option<String>,
+    /// Copy this relay with its layout, without its comments and runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_of: Option<String>,
     /// Rough steps, one per line or separated by semicolons, chained from Input to Done.
     pub steps: Option<String>,
     /// What the relay is for, kept as an annotation on it.

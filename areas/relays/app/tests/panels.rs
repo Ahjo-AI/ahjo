@@ -211,6 +211,126 @@ fn clicking_a_gate_opens_its_panel_where_its_attempts_are_set(cx: &mut TestAppCo
     until(cx, "Close puts it away", |cx| !has(cx, "card-panel"));
 }
 
+/// A card's panel is about that card: a click elsewhere on the page puts it
+/// away, its edits saved, one on another card shows that card, and a pan
+/// keeps it. A step added by that click comes after the card.
+#[gpui::test]
+fn a_click_outside_the_panel_closes_it(cx: &mut TestAppContext) {
+    let running = start(false);
+    let cx = open(cx, &running);
+    open_relay(cx, &running);
+    click(cx, "relay-card-gate_review");
+    until(cx, "the gate's panel", |cx| has(cx, "decider-judge"));
+    let empty = |cx: &mut VisualTestContext| {
+        let board = bounds(cx, "relays-board").expect("the board");
+        board.bottom_left() + gpui::point(px(30.), px(-90.))
+    };
+    // Moving the board is work beside the panel.
+    let from = empty(cx);
+    let to = from + gpui::point(px(40.), px(0.));
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(has(cx, "card-panel"), "a pan keeps the panel");
+    // Another card takes its place.
+    click(cx, "relay-card-fmn_fix");
+    until(cx, "the step's panel", |cx| {
+        has(cx, "step-title") && !has(cx, "decider-judge")
+    });
+    let at = empty(cx);
+    cx.simulate_click(at, gpui::Modifiers::none());
+    until(cx, "a click beside it closes it", |cx| {
+        !has(cx, "card-panel")
+    });
+    // Clicked away from right after typing: saved, and the other card opens.
+    let retitle = |cx: &mut VisualTestContext, title: &str| {
+        click(cx, "relay-card-fmn_fix");
+        until(cx, "the step's panel", |cx| {
+            has(cx, "step-title") && !has(cx, "input-start")
+        });
+        click(cx, "step-title");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(title);
+    };
+    retitle(cx, "Repair");
+    click(cx, "canvas-start-inp_bug");
+    until(cx, "the input's panel in its place", |cx| {
+        has(cx, "input-start")
+    });
+    assert!(saved(&running, r#"title = "Repair""#));
+    // Undo works on the open card, which stays.
+    until(cx, "undo ready", |cx| has(cx, "undo"));
+    click(cx, "undo");
+    until(cx, "the title put back", |_| {
+        !saved(&running, r#"title = "Repair""#)
+    });
+    assert!(has(cx, "card-panel"), "Undo leaves the panel open");
+    // Add step closes the open step's panel too, and goes after that step.
+    until(cx, "redo ready", |cx| has(cx, "redo"));
+    retitle(cx, "Mend");
+    click(cx, "new-step");
+    until(cx, "a step after the one that was open", |_| {
+        let relay = std::fs::read_to_string(&running.relay).unwrap();
+        relay.matches(r#"from = "fmn_fix:port_out""#).count() == 2
+    });
+    assert!(saved(&running, r#"title = "Mend""#));
+    // So does what the head's menu adds, though the menu's click closed the
+    // panel: the limit is on the step that was open, not on the last one.
+    until(cx, "the new step's panel", |cx| {
+        has(cx, "card-panel") && has(cx, "board-ready")
+    });
+    click(cx, "relay-card-fmn_fix");
+    until(cx, "the first step's panel", |cx| {
+        has(cx, "step-title") && has(cx, "board-ready")
+    });
+    click(cx, "relay-more");
+    until(cx, "the head's menu", |cx| has(cx, "menu-label-Add limit"));
+    click(cx, "menu-label-Add limit");
+    until(cx, "a limit on the step that was open", |_| {
+        let relay = std::fs::read_to_string(&running.relay).unwrap();
+        relay.matches(r#"scope = "fmn_fix""#).count() == 2
+    });
+}
+
+/// What a click elsewhere has no way to save keeps the panel open, which
+/// says why.
+#[gpui::test]
+fn a_click_outside_keeps_what_was_not_saved(cx: &mut TestAppContext) {
+    let running = start(false);
+    let cx = open(cx, &running);
+    open_relay(cx, &running);
+    let beside = |cx: &mut VisualTestContext| {
+        let board = bounds(cx, "relays-board").expect("the board");
+        let at = board.bottom_left() + gpui::point(px(30.), px(-90.));
+        cx.simulate_click(at, gpui::Modifiers::none());
+    };
+    // Tall, so that the ports at the panel's foot can be clicked.
+    cx.simulate_resize(size(px(1366.), px(2000.)));
+    // A label for a port that was never added is in no write.
+    click(cx, "relay-card-fmn_fix");
+    until(cx, "the step's panel", |cx| has(cx, "step-more"));
+    click(cx, "step-more");
+    until(cx, "the port's label", |cx| has(cx, "port-label"));
+    click(cx, "port-label");
+    cx.simulate_input("Notes");
+    cx.simulate_keystrokes("ctrl-a ctrl-c");
+    let typed = cx.read_from_clipboard().and_then(|v| v.text());
+    assert_eq!(typed.as_deref(), Some("Notes"));
+    beside(cx);
+    until(cx, "the port said to be missing", |cx| {
+        has(
+            cx,
+            "step-error-The new port is not added yet. Press + Input port or + Output port, or clear its label and kind.",
+        )
+    });
+    assert!(has(cx, "card-panel"));
+    click(cx, "port-label");
+    cx.simulate_keystrokes("ctrl-a backspace");
+    beside(cx);
+    until(cx, "closed once it is cleared", |cx| !has(cx, "card-panel"));
+}
+
 #[gpui::test]
 fn a_runs_gate_says_which_attempt_the_work_is_on(cx: &mut TestAppContext) {
     let running = start(true);

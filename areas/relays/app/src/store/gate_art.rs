@@ -71,6 +71,8 @@ pub struct Frame {
     pub fail_x: f32,
     /// The gate's centre across the card.
     pub gate_x: f32,
+    /// The gatehouse itself, without its words.
+    pub house: Rect,
     /// Where the comment mark sits, on the gate's own corner.
     pub pin: (f32, f32),
 }
@@ -135,6 +137,12 @@ pub fn frame(lines: usize) -> Frame {
         line_y,
         fail_x,
         gate_x,
+        house: Rect {
+            x: gate_x - HALF,
+            y: line_y - ABOVE,
+            w: HALF * 2.,
+            h: ABOVE + BELOW,
+        },
         pin: (gate_x - HALF - 4., line_y - 39.),
     }
 }

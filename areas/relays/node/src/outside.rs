@@ -1,5 +1,6 @@
-//! Hears a relay file written outside Ahjo, by an editor or a git pull, so
-//! an open page shows it as it shows Ahjo's own writes.
+//! Hears a relay or its layout written outside Ahjo, by an editor or a git pull, so
+//! the lists show it as they show Ahjo's own writes, and an open relay is
+//! read again when its own file changed.
 //!
 //! Only the file system's events wake it. A relay file may be a symlink, as
 //! a project that keeps its relays in its own repository links them: the
@@ -37,16 +38,19 @@ struct Heard {
     replaced: BTreeSet<PathBuf>,
 }
 
-/// Sends on `changes` whenever a file of `store`'s relays folder, or one it
-/// links to, changes on disk. Ahjo's own writes are heard too, and tell the
+/// Sends on `changes` whenever a file of `store`'s relays or layout folder,
+/// or one a relay file links to, changes on disk. Ahjo's own writes are heard too, and tell the
 /// pages a second time what they show already.
 pub fn watch(store: &Store, changes: broadcast::Sender<()>) -> notify::Result<Watch> {
     let folder = store.root().join("relays");
-    std::fs::create_dir_all(&folder).map_err(notify::Error::io)?;
+    let layouts = store.root().join("layout");
+    for folder in [&folder, &layouts] {
+        std::fs::create_dir_all(folder).map_err(notify::Error::io)?;
+    }
     // One pending wake is enough: the listing reads the files as they are.
     let (tx, mut rx) = mpsc::channel::<()>(1);
     let heard = Arc::new(Mutex::new(Heard::default()));
-    let (here, hearing) = (folder.clone(), heard.clone());
+    let (here, laid, hearing) = (folder.clone(), layouts.clone(), heard.clone());
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let wakes = match event {
             // Reading the files is an event too: only a change wakes it.
@@ -62,12 +66,14 @@ pub fn watch(store: &Store, changes: broadcast::Sender<()>) -> notify::Result<Wa
                 let mut wakes = event.need_rescan();
                 for path in &event.paths {
                     let is_above = *path == here
+                        || *path == laid
                         || (heard.targets.iter())
                             .any(|file| file != path && file.starts_with(path));
                     if is_above && is_put {
                         heard.replaced.insert(path.clone());
                     }
                     wakes |= path.parent() == Some(&here)
+                        || path.parent() == Some(&laid)
                         || heard.targets.contains(path)
                         || (is_above && is_put);
                 }
@@ -81,6 +87,7 @@ pub fn watch(store: &Store, changes: broadcast::Sender<()>) -> notify::Result<Wa
         }
     })?;
     watcher.watch(&folder, RecursiveMode::NonRecursive)?;
+    watcher.watch(&layouts, RecursiveMode::NonRecursive)?;
     // A watch goes with its folder: the one above hears a new one put there.
     watcher.watch(store.root(), RecursiveMode::NonRecursive)?;
     let mut beside = BTreeSet::new();
@@ -125,10 +132,10 @@ fn follow(
             .replaced,
     );
     for dir in replaced {
-        if dir == folder {
-            let _ = watcher.unwatch(folder);
+        if dir == folder || dir == folder.with_file_name("layout") {
+            let _ = watcher.unwatch(&dir);
             // While there is none, its return is heard from above.
-            let _ = watcher.watch(folder, RecursiveMode::NonRecursive);
+            let _ = watcher.watch(&dir, RecursiveMode::NonRecursive);
         } else if beside.remove(&dir) {
             let _ = watcher.unwatch(&dir);
         }
@@ -186,6 +193,10 @@ mod tests {
         // Listing reads every file; reading is no change.
         let quiet = SETTLE * 4;
         assert!(tokio::time::timeout(quiet, rx.recv()).await.is_err());
+
+        // A layout is on the boards the lists draw.
+        std::fs::write(root.join("layout/a.layout.toml"), "by_hand = true\n").unwrap();
+        heard(&mut rx).await;
 
         let project = root.join("project");
         std::fs::create_dir_all(&project).unwrap();

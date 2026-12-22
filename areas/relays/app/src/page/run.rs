@@ -349,7 +349,12 @@ impl RelaysPage {
     }
     /// Start at the Input card whose play control was used.
     pub(super) fn prepare_card_run(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !self.relay_input_runnable(id) {
+        let card = id.to_owned();
+        if self.leaves_first(move |p, cx| p.prepare_card_run(&card, cx)) {
+            return;
+        }
+        // Not while the relay as saved a moment ago is still being checked.
+        if !self.relay_input_runnable(id) && !self.canvas_findings().is_empty() {
             // What it lacks, listed under the board and marked on it.
             self.run_tried = true;
             self.todo_open = true;
@@ -499,6 +504,10 @@ impl RelaysPage {
             .update(cx, |form, cx| form.fill(inputs, "", cx));
     }
     pub(super) fn prepare_step_run(&mut self, id: String, cx: &mut Context<Self>) {
+        let step = id.clone();
+        if self.leaves_first(move |p, cx| p.prepare_step_run(step, cx)) {
+            return;
+        }
         if self.start_uncertain(cx) {
             return;
         }

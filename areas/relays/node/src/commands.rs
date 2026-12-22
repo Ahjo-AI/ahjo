@@ -154,7 +154,19 @@ fn create(m: &Relays, args: RelayCreate) -> Result<RelayCreated, Error> {
     let given_slug = args.slug.trim();
     let requested_title = args.title.as_deref().unwrap_or_default().trim();
     let unnamed = given_slug.is_empty() && requested_title.is_empty();
-    let title = if unnamed {
+    let source = match args.copy_of.as_deref().filter(|s| !s.is_empty()) {
+        Some(_) if args.example.is_some() || args.steps.is_some() => {
+            return Err(bad(
+                "--copy-of copies a whole relay; leave out --example and --steps",
+            ));
+        }
+        Some(source) => Some(m.store.relay_edit(source)?.relay),
+        None => None,
+    };
+    let copy_title = source.as_ref().map(|s| format!("{} copy", s.title));
+    let title = if let Some(title) = copy_title.as_deref().filter(|_| requested_title.is_empty()) {
+        title
+    } else if unnamed {
         "Untitled relay"
     } else if requested_title.is_empty() && args.example.is_none() {
         given_slug
@@ -190,9 +202,10 @@ fn create(m: &Relays, args: RelayCreate) -> Result<RelayCreated, Error> {
         } else {
             format!("{title} {suffix}")
         };
-        let result = match &args.example {
-            Some(example) => m.store.create_example(&name, &display, example, actor),
-            None => m.store.create_relay(&name, &display, actor),
+        let result = match (&args.example, &source) {
+            (Some(example), _) => m.store.create_example(&name, &display, example, actor),
+            (_, Some(source)) => m.store.copy_relay(&name, &display, &source.slug, actor),
+            _ => m.store.create_relay(&name, &display, actor),
         };
         match result {
             Ok(edit) => {

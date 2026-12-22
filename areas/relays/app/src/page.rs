@@ -53,6 +53,8 @@ const TAB_GAP: f32 = 6.;
 const EDGE: f32 = 2.;
 /// How long after the last keystroke the drawer applies an edit.
 const APPLY_AFTER: std::time::Duration = std::time::Duration::from_millis(600);
+/// How long a relay is read before the page says that it is.
+const READING_SAID: std::time::Duration = std::time::Duration::from_millis(400);
 /// Flow, the relay in words, as a panel beside its board.
 const FLOW_W: f32 = 380.;
 /// The least a detail opens with Flow beside the board in: the board keeps
@@ -159,6 +161,22 @@ pub struct RelaysPage {
     /// The user asked to run this relay while it could not: what it
     /// still lacks now reads as a problem rather than as a to-do.
     run_tried: bool,
+    /// The card or a run's step whose panel this very click on the page
+    /// closed: a step it adds comes after that card, and the way back to a
+    /// run it leaves remembers that step.
+    card_left: Option<String>,
+    /// That click while the card's edits are being saved: its panel closes
+    /// once they are, and then what was clicked happens.
+    leaving: Option<Leaving>,
+    /// The last press was on Undo or Redo: they work on the open card,
+    /// which stays.
+    history_pressed: bool,
+    /// The open relay's layout is on its way: its board waits for it.
+    layout_reading: bool,
+    /// The relay has been read for long enough to say so.
+    is_reading_slow: bool,
+    /// The head's "…" button, where a key's question about the relay opens.
+    head_more: popup::Opener,
     /// What was picked for each seat while another write was in flight, one
     /// entry per seat, put on that seat in turn as writes end.
     staff_pending: Vec<staffing::StaffPick>,
@@ -225,6 +243,15 @@ struct Editor {
     keep_open: bool,
     /// Counts edits, so only the last of a burst saves.
     edits: u64,
+}
+type Next = Box<dyn FnOnce(&mut RelaysPage, &mut Context<RelaysPage>)>;
+/// A card left by a click elsewhere while its edits are saved.
+#[derive(Default)]
+struct Leaving {
+    /// They were sent, so an error now is theirs.
+    is_saving: bool,
+    /// What that click asks for, once they are.
+    next: Option<Next>,
 }
 impl RelaysPage {
     pub fn new(host: Host, _: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -303,6 +330,12 @@ impl RelaysPage {
             flow_places: Default::default(),
             new_step: None,
             run_tried: false,
+            card_left: None,
+            leaving: None,
+            history_pressed: false,
+            layout_reading: false,
+            is_reading_slow: false,
+            head_more: Default::default(),
             staff_pending: Vec::new(),
             seen_run_snapshots: Default::default(),
         };
@@ -515,10 +548,7 @@ impl RelaysPage {
             return Some(reason);
         }
         if let Some(editor) = &self.editor
-            && editor
-                .baseline
-                .as_ref()
-                .is_some_and(|base| *base != self.editor_snapshot(editor, cx))
+            && self.is_editor_dirty(cx)
         {
             return Some(format!("Relay card {}", editor.id));
         }
@@ -663,6 +693,7 @@ impl RelaysPage {
             self.todo_open = false;
         }
         self.reveal_card = None;
+        self.leaving = None;
         self.generation += 1;
         self.state.selected = Some((node.clone(), slug.clone()));
         self.agents = None;
@@ -689,6 +720,19 @@ impl RelaysPage {
         self.load_history(node.clone(), slug.clone(), cx);
         self.read_relay(node.clone(), slug.clone(), cx);
         self.read_layout(node, slug, cx);
+        // Most reads are over before words about them could be read.
+        self.is_reading_slow = false;
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(READING_SAID).await;
+            let _ = this.update(cx, |page, cx| {
+                if page.generation == generation && page.state.relay.is_none() {
+                    page.is_reading_slow = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
     /// Reads the open relay's definition. Why it could not is said in
@@ -725,6 +769,7 @@ impl RelaysPage {
     fn read_layout(&mut self, node: String, slug: String, cx: &mut Context<Self>) {
         let generation = self.generation;
         self.state.unread.layout = None;
+        self.layout_reading = true;
         let layout = self.host.call(NodeId(node), LayoutShow { relay: slug }, cx);
         cx.spawn(async move |this, cx| {
             let layout = layout.await;
@@ -732,6 +777,7 @@ impl RelaysPage {
                 if page.generation != generation {
                     return;
                 }
+                page.layout_reading = false;
                 match layout {
                     Ok(v) => page.state.set_layout(v.layout, v.etag),
                     Err(error) => page.state.unread.layout = Some(error.message),
@@ -752,6 +798,7 @@ impl RelaysPage {
             self.read_relay(node.clone(), slug.clone(), cx);
         }
         if self.state.unread.layout.is_some() {
+            self.canvas.invalidate_fit();
             self.read_layout(node, slug, cx);
         }
         cx.notify();
@@ -817,6 +864,10 @@ impl RelaysPage {
         // the one marked in Flow when the editor closes.
         self.canvas.follow(Some(id.to_owned()));
         self.flow_focus = Some(id.to_owned());
+        let card = id.to_owned();
+        if self.leaves_first(move |p, cx| p.edit_step(&card, cx)) {
+            return;
+        }
         if self.writing || self.editor.as_ref().is_some_and(|e| e.busy) {
             return;
         }
@@ -1493,7 +1544,7 @@ impl RelaysPage {
     /// room for its comments, and keeps doing so as the relay grows, until a
     /// card is placed by hand. Undone as a move is, and framed again.
     fn arrange(&mut self, cx: &mut Context<Self>) {
-        if self.writing {
+        if self.leaves_first(|p, cx| p.arrange(cx)) || self.writing {
             return;
         }
         let Some(m) = self.state.relay.clone() else {
@@ -1975,7 +2026,11 @@ impl RelaysPage {
                             ));
                         }
                         d = d
-                            .child(div().child(self.port_label.clone()))
+                            .child(
+                                div()
+                                    .debug_selector(|| "port-label".into())
+                                    .child(self.port_label.clone()),
+                            )
                             .child(div().child(self.port_kind.clone()))
                             .child(left(
                                 kit::button(&t, "port-add-in", "+ Input port", Kind::Quiet)
@@ -2248,17 +2303,116 @@ impl RelaysPage {
     /// Puts the open card's panel away, unless its draft is unsaved, and
     /// gives the keyboard back to the board.
     pub(crate) fn close_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.unsaved(cx).is_none() {
+        if self.close_card(cx) {
+            window.focus(&self.focus, cx);
+        }
+    }
+    /// Closes the open card or wire; one with an unsaved draft stays and
+    /// says so. Whether it closed.
+    pub(crate) fn close_card(&mut self, cx: &mut Context<Self>) -> bool {
+        let closes = self.unsaved(cx).is_none();
+        if closes {
             self.editor = None;
             self.canvas.wire = None;
             self.run.inspect = None;
             self.follow_seats(false, cx);
             self.resolve_wanted(cx);
-            window.focus(&self.focus, cx);
         } else {
             self.state.error = Some("Save or discard the current draft first.".into());
         }
         cx.notify();
+        closes
+    }
+    /// The page beside the open card's panel was clicked. The panel closes,
+    /// its edits saved first: they save themselves a moment after the last
+    /// key, so there is nothing to ask. What cannot be saved keeps it open.
+    pub(crate) fn leave_card(&mut self, cx: &mut Context<Self>) {
+        if self.history_pressed {
+            return;
+        }
+        let left = (self.editor.as_ref().map(|e| e.id.clone())).or(self.run.inspect.clone());
+        if self.editor.is_some() && (self.writing || self.is_editor_dirty(cx)) {
+            self.leaving = Some(Leaving::default());
+            // One that stands once the writes are done is theirs.
+            self.state.error = None;
+            self.go_on_leaving(cx);
+        } else {
+            self.close_card(cx);
+        }
+        // For this click alone.
+        self.card_left = left;
+        let page = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = page.update(cx, |page, _| page.card_left = None);
+        });
+    }
+    /// Whether `next` waits for the card being left to be saved.
+    fn leaves_first(&mut self, next: impl FnOnce(&mut Self, &mut Context<Self>) + 'static) -> bool {
+        let Some(leaving) = &mut self.leaving else {
+            return false;
+        };
+        leaving.next = Some(Box::new(next));
+        true
+    }
+    /// [`Self::leaves_first`], for what needs the window.
+    fn leaves_first_in(
+        &mut self,
+        window: &Window,
+        next: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> bool {
+        let window = window.window_handle();
+        self.leaves_first(move |_, cx| {
+            let page = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    let _ = page.update(cx, |page, cx| next(page, window, cx));
+                });
+            });
+        })
+    }
+    /// Goes on with leaving the open card once no write is under way: saves
+    /// what is still unsaved, else closes it and does what was clicked.
+    fn go_on_leaving(&mut self, cx: &mut Context<Self>) {
+        if self.leaving.is_none() || self.writing {
+            return;
+        }
+        // A choice made on the card was refused: it stays open, the reason
+        // shown, and what was clicked is not done.
+        if self.state.error.is_some() {
+            self.leaving = None;
+            cx.notify();
+            return;
+        }
+        let has_failed = self.editor.as_ref().is_some_and(|e| e.error.is_some());
+        let is_first = self.leaving.as_ref().is_some_and(|l| !l.is_saving);
+        if self.is_editor_dirty(cx) && (is_first || !has_failed) {
+            if let Some(leaving) = &mut self.leaving {
+                leaving.is_saving = true;
+            }
+            if let Some(editor) = &mut self.editor {
+                editor.keep_open = true;
+            }
+            self.save_editor_merged(cx);
+            if self.writing {
+                return;
+            }
+        }
+        let next = self.leaving.take().and_then(|leaving| leaving.next);
+        let generation = self.generation;
+        if self.editor.as_ref().is_some_and(|e| e.error.is_some()) || !self.close_card(cx) {
+            cx.notify();
+            return;
+        }
+        // Closing it may have opened a relay that was asked for meanwhile,
+        // which the click was not about.
+        if let Some(next) = next.filter(|_| self.generation == generation) {
+            next(self, cx);
+        }
+    }
+    fn is_editor_dirty(&self, cx: &gpui::App) -> bool {
+        self.editor.as_ref().is_some_and(|editor| {
+            (editor.baseline.as_ref()).is_some_and(|b| *b != self.editor_snapshot(editor, cx))
+        })
     }
     fn save_step(&mut self, cx: &mut Context<Self>) {
         if let Some(editor) = &mut self.editor {
@@ -2445,10 +2599,16 @@ impl Render for RelaysPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_validation(cx);
         let t = theme(cx).clone();
-        let listing = self.listing(cx);
         self.lend_card_panel(cx);
         let side = self.host.side_room(cx);
         let room = f32::from(window.viewport_size().width) - side - size::LIST;
+        if !self.state.has_room() {
+            // No board has been open yet: the room one would have.
+            let flow = if room >= FLOW_AT { FLOW_W } else { 0. };
+            let tall = f32::from(window.viewport_size().height) - size::TAB_BAR * 2.;
+            self.state.set_room(canvas::less_margin(room - flow, tall));
+        }
+        let listing = self.listing(cx);
         // A step's panel and the list together can leave what is between
         // them a word wide: the list gives way until the panel closes.
         let list = if !self.is_card_panel_open() || room >= size::PANEL_PAGE_MIN {
@@ -2581,11 +2741,17 @@ impl Render for RelaysPage {
                 div().flex().flex_col().gap(px(size::HEAD_GAP)).child(error),
             )
         } else if self.state.selected.is_some() {
-            pane::detail(
-                &t,
-                "relays-detail",
-                pane::head(&t),
-                pane::meta(&t, "Reading the relay…", None),
+            // The head and the board's ground stay where they are from one
+            // relay to the next.
+            let title = (self.state.selected.as_ref())
+                .and_then(|(n, s)| listing.iter().find(|g| g.node == *n && g.slug == *s))
+                .map_or(String::new(), |g| g.title.clone());
+            let slow = self.is_reading_slow;
+            pane::detail_frame(
+                pane::head(&t).child(pane::title(&t, title)),
+                div().size_full().bg(t.bg).p(px(size::PAD)).when(slow, |d| {
+                    d.child(pane::meta(&t, "Reading the relay…", None))
+                }),
             )
         } else {
             // A failing feed is said on the overview, not hidden by the landing.
@@ -2628,6 +2794,8 @@ impl Render for RelaysPage {
         pane::page(&t, list, detail)
             .id("relays-root")
             .track_focus(&self.focus)
+            // A press on Undo or Redo sets it again.
+            .capture_any_mouse_down(cx.listener(|page, _, _, _| page.history_pressed = false))
             .relative()
             .on_mouse_down(
                 MouseButton::Left,
@@ -2658,6 +2826,18 @@ impl Render for RelaysPage {
                     }
                     cx.stop_propagation();
                     cx.notify();
+                } else if (key.key == "f2" || key.key == "delete")
+                    && !key.modifiers.modified()
+                    && window.focused(cx).is_some_and(|focus| focus == page.focus)
+                    && !page.is_showing_run()
+                    && !page.is_card_panel_open()
+                {
+                    // The open relay's own, as its menu's rows say.
+                    match key.key.as_str() {
+                        "f2" => page.rename_open(window, cx),
+                        _ => page.delete_open(cx),
+                    }
+                    cx.stop_propagation();
                 } else if key.key == "escape" {
                     // What is open in place on the page; what opened over
                     // it is the shell's to close.

@@ -211,10 +211,15 @@ impl RelaysPage {
     }
 
     /// Every write's end calls this once `writing` is false: the picks made
-    /// for a seat while it was in flight go on that seat as the write left
-    /// it. With no relay to write them on, the user is told they were
-    /// not saved.
+    /// for a seat while it was in flight go on that seat, then a card being
+    /// left saves the rest of its edits and closes.
     pub(super) fn staff_picked_meanwhile(&mut self, cx: &mut Context<Self>) {
+        self.write_staff_picked(cx);
+        self.go_on_leaving(cx);
+    }
+    /// The next pick made for a seat goes on it as the last write left it.
+    /// With no relay to write them on, the user is told they were not saved.
+    fn write_staff_picked(&mut self, cx: &mut Context<Self>) {
         if self.staff_pending.is_empty() {
             return;
         }

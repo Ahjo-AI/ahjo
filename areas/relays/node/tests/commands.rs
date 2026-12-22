@@ -426,6 +426,59 @@ async fn each_listed_example_starts_a_relay() {
     node.stop().await;
 }
 
+/// A copy is the whole relay as it stands, its cards where they were
+/// placed, and is nobody else's: its own id and name, its own edits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copied_relay_keeps_its_board_and_leaves_the_original() {
+    let node = Node::start(&[sessions::LISTING, ahjo_issue::LISTING, LAB], "")
+        .await
+        .unwrap();
+    let call = |name: &'static str, args: serde_json::Value| {
+        let node = &node;
+        async move { node.call(name, args).await.unwrap() }
+    };
+    call(
+        "relay_create",
+        json!({"slug":"pair","title":"Pair","example":"write-and-review"}),
+    )
+    .await;
+    let original = call("relay_show", json!({"relay":"pair","full":true})).await;
+    let step = original["relay"]["step"][0]["id"].clone();
+    call(
+        "layout_edit",
+        json!({"relay":"pair","change":{"cards":[{"id":step,"x":1234,"y":567}]}}),
+    )
+    .await;
+    let original = call("relay_show", json!({"relay":"pair","full":true})).await;
+    let placed = call("layout_show", json!({"relay":"pair"})).await;
+
+    for name in ["Pair copy", "Pair copy 2"] {
+        let made = call("relay_create", json!({"slug":"", "copy_of":"pair"})).await;
+        let slug = made["created"].clone();
+        let copy = call("relay_show", json!({"relay":slug,"full":true})).await;
+        assert_eq!(copy["relay"]["title"], name);
+        assert_ne!(copy["relay"]["id"], original["relay"]["id"]);
+        for part in ["input_card", "step", "gate", "end", "wire"] {
+            assert_eq!(copy["relay"][part], original["relay"][part], "{part}");
+        }
+        let layout = call("layout_show", json!({"relay":slug})).await;
+        assert_eq!(layout["layout"]["card"], placed["layout"]["card"]);
+        assert_eq!(layout["layout"]["by_hand"], placed["layout"]["by_hand"]);
+        assert_eq!(layout["layout"]["relay_id"], copy["relay"]["id"]);
+    }
+    assert_eq!(
+        call("relay_show", json!({"relay":"pair","full":true})).await["relay"],
+        original["relay"]
+    );
+    for args in [
+        json!({"slug":"", "copy_of":"pair","steps":"Write"}),
+        json!({"slug":"", "copy_of":"nowhere"}),
+    ] {
+        assert!(node.call("relay_create", args).await.is_err());
+    }
+    node.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn relay_edit_rejects_an_unknown_agent_and_uses_work_in_both_brief_operations() {
     let node = Node::start(&[sessions::LISTING, ahjo_issue::LISTING, LAB], "")

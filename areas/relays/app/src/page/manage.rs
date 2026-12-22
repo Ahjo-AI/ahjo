@@ -1,14 +1,19 @@
-//! Creating, renaming and deleting a relay: New opens a popup beside
-//! the button it came from, Delete asks beside the button its menu came
-//! from, and a rename edits the name in the relay's head.
+//! Creating, renaming, copying and deleting a relay: New opens a popup
+//! beside the button it came from, Delete asks on its row of the menu,
+//! and a rename edits the name where the menu was, in the relay's head or on
+//! its row of the list.
 use super::*;
+use crate::store::navigator::Group;
 use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::popup::{self, Outside, Popup, PopupId};
 use ahjo_app_kit::theme::Theme;
 use ahjo_app_kit::theme::theme;
 use ahjo_app_kit::widgets::inline_edit::{InlineEdit, InlineEditEvent};
-use ahjo_relays_contract::commands::{RelayCreate, RelayDelete, RelayEdited};
+use ahjo_relays_contract::commands::{RelayCreate, RelayDelete, RelayEdit, RelayEdited};
 use gpui::{AnyElement, Focusable, FontWeight, SharedString};
+
+/// What a deleted relay leaves behind, said where Delete is.
+const DELETE_KEEPS: &str = "Its node keeps an archive of it, and its runs stay.";
 
 /// New's form, in its popup.
 struct Form {
@@ -25,13 +30,42 @@ struct Form {
     busy: bool,
     popup: Option<PopupId>,
 }
-/// The relay's name, edited in its head.
+/// Where a relay's menu is, and so where its name is edited.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Place {
+    Head,
+    List,
+    /// Its heading over its recent runs.
+    Runs,
+}
+/// A relay something is done to, open or not.
+#[derive(Clone)]
+pub(super) struct Target {
+    node: String,
+    slug: String,
+    title: String,
+    /// The revision it was read or listed at: a relay changed since is
+    /// refused, not written over.
+    rev: Option<i64>,
+    /// Its file's version, known once it is read.
+    etag: Option<String>,
+    broken: Option<String>,
+}
+impl Target {
+    fn is(&self, node: &str, slug: &str) -> bool {
+        self.node == node && self.slug == slug
+    }
+}
+/// What a row of a relay's menu does.
+type Act = fn(&mut RelaysPage, Target, Place, &mut Window, &mut Context<RelaysPage>);
+/// A relay's name as it is edited.
 struct Rename {
     node: String,
     slug: String,
     title: String,
     rev: i64,
-    etag: String,
+    etag: Option<String>,
+    place: Place,
     edit: Entity<InlineEdit>,
     problem: Option<String>,
     busy: bool,
@@ -45,10 +79,13 @@ pub(super) struct Manage {
 impl RelaysPage {
     pub(super) fn manage_unsaved(&self, cx: &gpui::App) -> Option<String> {
         if let Some(rename) = &self.manage.rename {
-            if rename.busy {
+            // Another relay's new name is on its way: nothing here waits.
+            let is_open = (self.state.selected.as_ref())
+                .is_some_and(|(n, s)| *n == rename.node && *s == rename.slug);
+            if rename.busy && is_open {
                 return Some("Saving relay".into());
             }
-            if rename.edit.read(cx).text(cx) != rename.title {
+            if !rename.busy && rename.edit.read(cx).text(cx) != rename.title {
                 return Some("Relay name".into());
             }
         }
@@ -69,6 +106,11 @@ impl RelaysPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.leaves_first_in(window, move |p, window, cx| {
+            p.open_relay_create(at, window, cx)
+        }) {
+            return;
+        }
         if self.unsaved(cx).is_some() {
             self.state.error = Some("Save or discard the current draft first.".into());
             cx.notify();
@@ -81,22 +123,162 @@ impl RelaysPage {
         };
         self.open_manage(node, at, window, cx);
     }
-    pub(super) fn open_relay_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// What the relay open now is called by a menu, a key or a write.
+    fn open_target(&self) -> Option<Target> {
+        let (node, slug) = self.state.selected.clone()?;
+        let relay = self.state.relay.as_ref()?;
+        Some(Target {
+            node,
+            slug,
+            title: relay.title.clone(),
+            rev: Some(relay.rev),
+            etag: Some(self.state.relay_etag.clone()?),
+            broken: None,
+        })
+    }
+    /// A listed relay: the open one as it was read, another as it is listed.
+    pub(super) fn listed_target(&self, group: &Group) -> Target {
+        self.open_target()
+            .filter(|open| open.is(&group.node, &group.slug))
+            .unwrap_or_else(|| Target {
+                node: group.node.clone(),
+                slug: group.slug.clone(),
+                title: group.title.clone(),
+                rev: group.rev,
+                etag: None,
+                broken: group.broken.clone(),
+            })
+    }
+    /// What can be done to a relay itself, wherever it is shown: its row in
+    /// the list and its head's "…" menu have the same rows and keys. Rename
+    /// edits the name in `place`; Delete asks on its row.
+    pub(super) fn relay_rows(
+        &self,
+        relay: Target,
+        place: Place,
+        cx: &Context<Self>,
+    ) -> Vec<MenuRow> {
+        let page = cx.weak_entity();
+        let with = |act: Act| {
+            let (page, relay) = (page.clone(), relay.clone());
+            move |window: &mut Window, cx: &mut gpui::App| {
+                let relay = relay.clone();
+                let _ = page.update(cx, |p, cx| p.on_relay(relay, place, act, window, cx));
+            }
+        };
+        let mut rows = vec![];
+        if place != Place::Head {
+            rows.push(
+                MenuRow::new(
+                    "Open",
+                    with(|p, r, _, _, cx| p.choose_relay(r.node, r.slug, cx)),
+                )
+                .key("o"),
+            );
+        }
+        let name = relay.title.clone();
+        let mut rename = MenuRow::new(
+            "Rename",
+            with(|p, r, place, window, cx| p.start_rename(r, place, window, cx)),
+        )
+        .key("r");
+        // F2 is the open relay's.
+        if (self.state.selected.as_ref()).is_some_and(|(n, s)| relay.is(n, s)) {
+            rename = rename.chord("F2");
+        }
+        rows.extend([
+            rename,
+            MenuRow::new("Duplicate", with(|p, r, _, _, cx| p.duplicate(r, cx))).key("d"),
+            MenuRow::new("Copy name", move |_, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(name.clone()))
+            })
+            .key("cp"),
+            MenuRow::new("Delete", with(|p, r, _, _, cx| p.delete_relay(r, cx)))
+                .hint(DELETE_KEEPS)
+                .danger()
+                .delete_key(),
+        ]);
+        if relay.broken.is_some() {
+            // Its file has to be put right before Ahjo can write to it.
+            for row in &mut rows {
+                if ["Rename", "Duplicate", "Delete"].contains(&row.label.as_str()) {
+                    *row = MenuRow::new(row.label.clone(), |_, _| {})
+                        .refused("Its file cannot be read");
+                }
+            }
+        }
+        rows
+    }
+    /// Does what a relay's menu row does, on the relay as it is once a card
+    /// left for that menu is saved.
+    fn on_relay(
+        &mut self,
+        relay: Target,
+        place: Place,
+        act: Act,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on = relay.clone();
+        if self.leaves_first_in(window, move |p, window, cx| {
+            p.on_relay(on, place, act, window, cx)
+        }) {
+            return;
+        }
+        let relay = self
+            .open_target()
+            .filter(|open| open.is(&relay.node, &relay.slug))
+            .unwrap_or(relay);
+        act(self, relay, place, window, cx);
+    }
+    /// The open relay's rows, for its head's menu.
+    pub(super) fn open_relay_rows(&self, cx: &Context<Self>) -> Vec<MenuRow> {
+        self.open_target()
+            .map(|relay| self.relay_rows(relay, Place::Head, cx))
+            .unwrap_or_default()
+    }
+    /// F2 on the open relay: its name is edited in the head.
+    pub(super) fn rename_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(relay) = self.open_target() {
+            self.start_rename(relay, Place::Head, window, cx);
+        }
+    }
+    /// The Delete key on the open relay: asks at the head's "…" button.
+    pub(super) fn delete_open(&mut self, cx: &mut Context<Self>) {
+        let Some(relay) = self.open_target() else {
+            return;
+        };
+        let page = cx.weak_entity();
+        self.head_more.clone().when_drawn(
+            cx,
+            move |spot, _, cx| {
+                let _ = page.update(cx, |p, cx| p.ask_delete(relay, spot, cx));
+            },
+            |_| {},
+        );
+    }
+    fn start_rename(
+        &mut self,
+        relay: Target,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.unsaved(cx).is_some() {
             self.state.error = Some("Save or discard the current draft first.".into());
             cx.notify();
             return;
         }
-        let (Some((node, slug)), Some(relay), Some(etag)) = (
-            self.state.selected.clone(),
-            self.state.relay.as_ref(),
-            self.state.relay_etag.clone(),
-        ) else {
+        if self.manage.rename.as_ref().is_some_and(|r| r.busy) {
+            self.state.error = Some("The last new name is still being saved.".into());
+            cx.notify();
+            return;
+        }
+        let Some(rev) = relay.rev else {
             self.state.error = Some("The relay is still loading.".into());
             cx.notify();
             return;
         };
-        let (title, rev) = (relay.title.clone(), relay.rev);
         let edit =
             cx.new(|cx| InlineEdit::new("What it does, such as Write the changelog", window, cx));
         // Enter or a click elsewhere renames it; Esc keeps the name.
@@ -104,13 +286,14 @@ impl RelaysPage {
             InlineEditEvent::Committed(name) => page.submit_rename(name.trim(), cx),
             InlineEditEvent::Reverted => page.end_rename(cx),
         });
-        edit.update(cx, |edit, cx| edit.start(&title, window, cx));
+        edit.update(cx, |edit, cx| edit.start(&relay.title, window, cx));
         self.manage.rename = Some(Rename {
-            node,
-            slug,
-            title,
+            node: relay.node,
+            slug: relay.slug,
+            title: relay.title,
             rev,
-            etag,
+            etag: relay.etag,
+            place,
             edit,
             problem: None,
             busy: false,
@@ -118,6 +301,47 @@ impl RelaysPage {
         });
         self.state.error = None;
         cx.notify();
+    }
+    /// A copy of the relay under the next free name, opened.
+    fn duplicate(&mut self, relay: Target, cx: &mut Context<Self>) {
+        if !self.can_leave(cx) {
+            return;
+        }
+        let asked = self.host.call(
+            NodeId(relay.node.clone()),
+            RelayCreate {
+                slug: String::new(),
+                title: None,
+                example: None,
+                copy_of: Some(relay.slug),
+                steps: None,
+                about: None,
+                updated_by: Some("user".into()),
+            },
+            cx,
+        );
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let result = asked.await;
+            let _ = this.update(cx, |page, cx| {
+                match result {
+                    // Gone on to something else meanwhile: the copy is listed.
+                    Ok(_) if page.generation != generation || page.unsaved(cx).is_some() => {}
+                    Ok(made) => page.open(relay.node, made.created, cx),
+                    // A node from before copies refuses the word itself.
+                    Err(error) if error.message.contains("copy_of") => {
+                        page.state.error =
+                            Some("Update the node this relay is on to copy it.".into());
+                    }
+                    Err(error) => {
+                        page.state.error =
+                            Some(format!("The relay was not copied: {}", error.message));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
     /// Esc, or the rename asked of the node done: the head shows the name.
     fn end_rename(&mut self, cx: &mut Context<Self>) {
@@ -154,40 +378,50 @@ impl RelaysPage {
         rename.busy = true;
         rename.problem = None;
         let previous_title = rename.title.clone();
+        let (node, slug, title) = (rename.node.clone(), rename.slug.clone(), title.to_owned());
         let asked = self.host.call(
-            NodeId(rename.node.clone()),
-            edits::board_edit(
-                rename.slug.clone(),
-                vec![rename_patch(title)],
-                rename.rev,
-                rename.etag.clone(),
-            ),
+            NodeId(node.clone()),
+            RelayEdit {
+                etag: rename.etag.clone(),
+                ..edits::board_edit(
+                    slug.clone(),
+                    vec![rename_patch(&title)],
+                    rename.rev,
+                    String::new(),
+                )
+            },
             cx,
         );
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
             let result: Result<RelayEdited, _> = asked.await;
             let _ = this.update(cx, |page, cx| {
-                if page.generation != generation {
-                    return;
-                }
-                let Some(rename) = page.manage.rename.as_mut() else {
+                let is_open = page.generation == generation
+                    && page.state.selected.as_ref() == Some(&(node.clone(), slug.clone()));
+                let Some(rename) = (page.manage.rename.as_mut())
+                    .filter(|r| r.busy && r.node == node && r.slug == slug)
+                else {
                     return;
                 };
                 rename.busy = false;
                 match result {
                     Ok(edit) => {
-                        page.history.wrote(undo::Version {
-                            rev: edit.definition.relay.rev,
-                            layout: Some(edit.layout_etag.clone()),
-                        });
-                        page.history.record(undo::Entry {
-                            label: "relay name".into(),
-                            steps: vec![undo::Step::board(rename_patch(&previous_title))],
-                        });
-                        page.state.relay_etag = Some(edit.definition.etag);
-                        page.state.relay = Some(edit.definition.relay);
-                        page.state.set_layout(edit.layout, edit.layout_etag);
+                        let rev = edit.definition.relay.rev;
+                        if is_open {
+                            page.history.wrote(undo::Version {
+                                rev: edit.definition.relay.rev,
+                                layout: Some(edit.layout_etag.clone()),
+                            });
+                            page.history.record(undo::Entry {
+                                label: "relay name".into(),
+                                steps: vec![undo::Step::board(rename_patch(&previous_title))],
+                            });
+                            page.state.relay_etag = Some(edit.definition.etag);
+                            page.state.relay = Some(edit.definition.relay);
+                            page.state.set_layout(edit.layout, edit.layout_etag);
+                        }
+                        // The list says so now, not once the node lists it.
+                        page.state.set_listed_title(&node, &slug, &title, rev);
                         page.end_rename(cx);
                     }
                     Err(error) => {
@@ -207,74 +441,62 @@ impl RelaysPage {
         .detach();
         cx.notify();
     }
-    /// Asks to delete the relay, beside `at`, the button its menu came
-    /// from.
-    pub(super) fn open_relay_archive(&mut self, at: Spot, _: &mut Window, cx: &mut Context<Self>) {
-        if self.unsaved(cx).is_some() {
+    /// Asks to delete the relay, at `at`: the Delete key's question.
+    fn ask_delete(&mut self, relay: Target, at: Spot, cx: &mut Context<Self>) {
+        let page = cx.entity().downgrade();
+        let title = relay.title.clone();
+        let row = MenuRow::new("Delete relay", move |_, cx| {
+            let relay = relay.clone();
+            let _ = page.update(cx, |p, cx| p.delete_relay(relay, cx));
+        })
+        .hint(format!("“{title}”: {DELETE_KEEPS}"));
+        self.host.confirm(at, row, cx);
+    }
+    fn delete_relay(&mut self, relay: Target, cx: &mut Context<Self>) {
+        let is_open = (self.state.selected.as_ref()).is_some_and(|(n, s)| relay.is(n, s));
+        if is_open && self.unsaved(cx).is_some() {
             self.state.error = Some("Save or discard the current draft first.".into());
             cx.notify();
             return;
         }
-        let (Some((node, slug)), Some(relay), Some(etag)) = (
-            self.state.selected.clone(),
-            self.state.relay.as_ref(),
-            self.state.relay_etag.clone(),
-        ) else {
-            self.state.error = Some("The relay is still loading.".into());
-            cx.notify();
-            return;
-        };
-        let (title, rev) = (relay.title.clone(), relay.rev);
-        let page = cx.entity().downgrade();
-        let row = MenuRow::new("Delete relay", move |_, cx| {
-            let (node, slug, etag) = (node.clone(), slug.clone(), etag.clone());
-            let _ = page.update(cx, |p, cx| p.delete_relay(node, slug, rev, etag, cx));
-        })
-        .hint(format!(
-            "“{title}” is deleted for good, with its layout and comments. Its runs stay."
-        ));
-        self.host.confirm(at, row, cx);
-    }
-    fn delete_relay(
-        &mut self,
-        node: String,
-        slug: String,
-        rev: i64,
-        etag: String,
-        cx: &mut Context<Self>,
-    ) {
         let asked = self.host.call(
-            NodeId(node),
+            NodeId(relay.node.clone()),
             RelayDelete {
-                relay: slug.clone(),
-                rev: Some(rev),
-                etag: Some(etag),
+                relay: relay.slug.clone(),
+                rev: relay.rev,
+                etag: relay.etag.clone(),
             },
             cx,
         );
-        let generation = self.generation;
         cx.spawn(async move |this, cx| {
             let result = asked.await;
             let _ = this.update(cx, |page, cx| {
-                if page.generation != generation
-                    || page.state.selected.as_ref().is_none_or(|(_, s)| *s != slug)
-                {
-                    return;
-                }
                 match result {
                     Ok(_) => {
-                        page.state.selected = None;
-                        page.state.relay = None;
-                        page.state.relay_etag = None;
-                        page.state.clear_layout();
-                        page.comments = None;
-                        page.editor = None;
-                        page.history = undo::History::default();
-                        page.reset_run(cx);
+                        let open = page.state.selected.as_ref();
+                        let is_open = open.is_some_and(|(n, s)| relay.is(n, s));
+                        if is_open && page.unsaved(cx).is_some() {
+                            // Opened and edited while it was being deleted.
+                            page.state.error = Some(format!(
+                                "“{}” is deleted. Copy what you need from your draft, then discard it.",
+                                relay.title
+                            ));
+                        } else if is_open {
+                            page.state.selected = None;
+                            page.state.relay = None;
+                            page.state.relay_etag = None;
+                            page.state.clear_layout();
+                            page.comments = None;
+                            page.editor = None;
+                            page.history = undo::History::default();
+                            page.reset_run(cx);
+                        }
                     }
                     Err(error) => {
-                        page.state.error =
-                            Some(format!("The relay was not deleted: {}", error.message));
+                        page.state.error = Some(format!(
+                            "“{}” was not deleted: {}",
+                            relay.title, error.message
+                        ));
                     }
                 }
                 cx.notify();
@@ -361,7 +583,7 @@ impl RelaysPage {
     pub(super) fn manage_is_open(&self) -> bool {
         self.manage.form.is_some() || self.manage.rename.is_some()
     }
-    /// The rename in the head is open: Escape lets it go.
+    /// A rename is open: Escape lets it go.
     pub(super) fn is_renaming(&self) -> bool {
         self.manage.rename.is_some()
     }
@@ -449,6 +671,7 @@ impl RelaysPage {
                 slug: String::new(),
                 title: Some(title),
                 example: example.map(|e| e.name.to_owned()),
+                copy_of: None,
                 about: Some(intent),
                 steps: Some(steps),
                 updated_by: Some("user".into()),
@@ -617,34 +840,51 @@ impl RelaysPage {
 
     /// The relay's name in its head, or the field it is renamed in there.
     pub(super) fn relay_title(&self, t: &Theme, title: String) -> Div {
-        let Some(rename) = self.manage.rename.as_ref() else {
-            return pane::title(t, title);
-        };
-        div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(TAB_GAP))
-            .child(
-                div()
-                    .debug_selector(|| "relay-form-name".into())
-                    .w(px(size::NOTICE))
-                    .flex_shrink_1()
-                    .min_w_0()
-                    .child(rename.edit.clone()),
-            )
-            .when_some(rename.problem.clone(), |d, problem| {
-                d.child(
-                    div()
-                        .debug_selector(|| "relay-form-error".into())
-                        .min_w_0()
-                        .truncate()
-                        .text_color(t.error)
-                        .child(ahjo_app_kit::widgets::select::label("form-error", problem)),
-                )
-            })
+        let rename = self.manage.rename.as_ref();
+        match rename.filter(|r| r.place == Place::Head) {
+            Some(rename) => rename_field(t, rename)
+                .flex_1()
+                .flex()
+                .items_center()
+                .gap(px(TAB_GAP)),
+            None => pane::title(t, title),
+        }
     }
+    /// The field a relay's name is edited in where it is listed at `place`.
+    pub(super) fn row_rename(
+        &self,
+        t: &Theme,
+        place: Place,
+        node: &str,
+        slug: &str,
+    ) -> Option<Div> {
+        let rename = self.manage.rename.as_ref()?;
+        (rename.place == place && rename.node == node && rename.slug == slug)
+            .then(|| rename_field(t, rename).w_full())
+    }
+}
+
+fn rename_field(t: &Theme, rename: &Rename) -> Div {
+    div()
+        .min_w_0()
+        .child(
+            div()
+                .debug_selector(|| "relay-form-name".into())
+                .when(rename.place == Place::Head, |d| d.w(px(size::NOTICE)))
+                .flex_shrink_1()
+                .min_w_0()
+                .child(rename.edit.clone()),
+        )
+        .when_some(rename.problem.clone(), |d, problem| {
+            d.child(
+                div()
+                    .debug_selector(|| "relay-form-error".into())
+                    .min_w_0()
+                    .when(rename.place == Place::Head, |d| d.truncate())
+                    .text_color(t.error)
+                    .child(ahjo_app_kit::widgets::select::label("form-error", problem)),
+            )
+        })
 }
 
 fn rename_patch(title: &str) -> RelayChange {

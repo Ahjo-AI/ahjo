@@ -1,9 +1,10 @@
 //! The sidebar and overview read the same groups. Only an explicit choice
 //! or reveal opens a definition or run.
+use super::manage::Place;
 use super::run_summary::RunSummary;
 use super::*;
 use crate::store::{navigator as model, words};
-use ahjo_app_kit::popup::{self, OpensPopupOnClick};
+use ahjo_app_kit::popup::{self, OpensPopup, OpensPopupOnClick};
 use ahjo_app_kit::theme::Theme;
 use gpui::SharedString;
 
@@ -39,6 +40,10 @@ impl RelaysPage {
         id: String,
         cx: &mut Context<Self>,
     ) {
+        let (n, s, run) = (node.clone(), slug.clone(), id.clone());
+        if self.leaves_first(move |p, cx| p.choose_run(n, s, run, cx)) {
+            return;
+        }
         if self.state.selected.as_ref() != Some(&(node.clone(), slug.clone())) {
             self.open(node.clone(), slug.clone(), cx);
         }
@@ -64,6 +69,10 @@ impl RelaysPage {
     }
 
     pub(super) fn choose_relay(&mut self, node: String, slug: String, cx: &mut Context<Self>) {
+        let (n, s) = (node.clone(), slug.clone());
+        if self.leaves_first(move |p, cx| p.choose_relay(n, s, cx)) {
+            return;
+        }
         if self.state.selected.as_ref() != Some(&(node.clone(), slug.clone())) {
             self.open(node, slug, cx);
             return;
@@ -73,7 +82,7 @@ impl RelaysPage {
         }
         self.navigator.back = self.run.selected.clone().map(|run| ReturnToRun {
             run,
-            step: self.run.inspect.clone(),
+            step: (self.run.inspect.clone()).or_else(|| self.card_left.take()),
             reveal: self.run.reveal_step.clone(),
             graph: self.run.graph,
         });
@@ -97,24 +106,28 @@ impl RelaysPage {
         Some(
             pane::act(t, "return-run", format!("Run {}", row.number))
                 .debug_selector(|| "return-run".into())
-                .on_click(cx.listener(|p, _, _, cx| {
-                    if !p.can_leave(cx) {
-                        return;
-                    }
-                    if let Some(back) = p.navigator.back.take() {
-                        p.editor = None;
-                        p.canvas.wire = None;
-                        p.run.graph = back.graph;
-                        p.reveal_run(back.run, back.reveal, cx);
-                        if let Some(step) = back.step {
-                            p.open_run_card(&step, cx);
-                        }
-                    }
-                })),
+                .on_click(cx.listener(|p, _, _, cx| p.back_to_run(cx))),
         )
+    }
+    fn back_to_run(&mut self, cx: &mut Context<Self>) {
+        if self.leaves_first(|p, cx| p.back_to_run(cx)) || !self.can_leave(cx) {
+            return;
+        }
+        if let Some(back) = self.navigator.back.take() {
+            self.editor = None;
+            self.canvas.wire = None;
+            self.run.graph = back.graph;
+            self.reveal_run(back.run, back.reveal, cx);
+            if let Some(step) = back.step {
+                self.open_run_card(&step, cx);
+            }
+        }
     }
 
     fn show_overview(&mut self, cx: &mut Context<Self>) {
+        if self.leaves_first(move |p, cx| p.show_overview(cx)) {
+            return;
+        }
         if !self.can_leave(cx) || self.manage_is_open() {
             return;
         }
@@ -200,6 +213,8 @@ impl RelaysPage {
                     n => format!("{n} steps"),
                 }
             };
+            let renaming = self.row_rename(t, Place::List, &node, &slug);
+            let is_renaming = renaming.is_some();
             rows = rows.child(
                 pane::row(t, SharedString::from(selector.clone()), chosen)
                     .py(px(size::ROW_INSET))
@@ -214,11 +229,11 @@ impl RelaysPage {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(
+                            .child(renaming.unwrap_or_else(|| {
                                 pane::cell(group.title.clone())
                                     .flex_none()
-                                    .text_color(t.text),
-                            )
+                                    .text_color(t.text)
+                            }))
                             .child(pane::meta(
                                 t,
                                 subtitle,
@@ -229,9 +244,12 @@ impl RelaysPage {
                                 },
                             )),
                     )
-                    .on_click(cx.listener(move |p, _, _, cx| {
-                        p.choose_relay(node.clone(), slug.clone(), cx)
-                    })),
+                    .on_popup(MouseButton::Right, self.relay_menu(group, Place::List, cx))
+                    .when(!is_renaming, |d| {
+                        d.on_click(cx.listener(move |p, _, _, cx| {
+                            p.choose_relay(node.clone(), slug.clone(), cx)
+                        }))
+                    }),
             );
         }
         if groups.is_empty() {
@@ -260,6 +278,19 @@ impl RelaysPage {
         pane::list(t, "relays-list", head, rows).debug_selector(|| "relays-rail".into())
     }
 
+    /// A right click on a relay where it is listed: what can be done to it.
+    fn relay_menu(
+        &self,
+        group: &model::Group,
+        place: Place,
+        cx: &Context<Self>,
+    ) -> impl Fn(Spot, &mut Window, &mut gpui::App) + 'static {
+        let group = group.clone();
+        (self.host).menu_from(cx.weak_entity(), move |p: &mut Self, _, cx| {
+            p.relay_rows(p.listed_target(&group), place, cx)
+        })
+    }
+
     pub(super) fn overview(
         &self,
         t: &Theme,
@@ -280,6 +311,8 @@ impl RelaysPage {
         let mut columns = Vec::new();
         for group in &active {
             let (node, slug) = (group.node.clone(), group.slug.clone());
+            let renaming = self.row_rename(t, Place::Runs, &node, &slug);
+            let is_renaming = renaming.is_some();
             let mut column = div()
                 .min_w_0()
                 .flex()
@@ -293,17 +326,20 @@ impl RelaysPage {
                     )
                     .mx_0()
                     .px_0()
-                    .child(
+                    .child(renaming.unwrap_or_else(|| {
                         pane::cell(format!("{}  ›", group.title))
                             .text_color(t.text)
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
+                            .font_weight(FontWeight::SEMIBOLD)
+                    }))
                     .when_some(group.rev, |d, rev| {
                         d.child(pane::meta(t, format!("Board v{rev}"), None))
                     })
-                    .on_click(cx.listener(move |p, _, _, cx| {
-                        p.choose_relay(node.clone(), slug.clone(), cx)
-                    })),
+                    .on_popup(MouseButton::Right, self.relay_menu(group, Place::Runs, cx))
+                    .when(!is_renaming, |d| {
+                        d.on_click(cx.listener(move |p, _, _, cx| {
+                            p.choose_relay(node.clone(), slug.clone(), cx)
+                        }))
+                    }),
                 );
             for r in group
                 .runs

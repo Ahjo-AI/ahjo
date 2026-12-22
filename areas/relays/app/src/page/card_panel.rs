@@ -1,6 +1,7 @@
 //! The open card in the window's panel, on the Relays page only: the
 //! panel squeezes the board beside it, and its header carries the card's
-//! head. Close and Escape put it away once its draft is saved.
+//! head. Close and Escape put it away once its draft is
+//! saved, and a click on the page beside it saves the draft and puts it away.
 use super::RelaysPage;
 use gpui::{AnyElement, Context, Render, Subscription, WeakEntity, Window, div, prelude::*};
 
@@ -36,6 +37,10 @@ impl ahjo_app_kit::panel::PanelView for CardPanel {
                 !page.is_card_panel_open()
             })
             .unwrap_or(true)
+    }
+    fn clicked_outside(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        // The keyboard stays where the click put it.
+        let _ = self.page.update(cx, |page, cx| page.leave_card(cx));
     }
 }
 

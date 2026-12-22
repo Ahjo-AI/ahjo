@@ -79,12 +79,35 @@ impl Store {
 
     /// Every relay file by slug, the unreadable ones marked broken.
     pub fn list_relays(&self) -> Result<Vec<RelayListing>, Error> {
+        self.listings(|_, relay| ahjo_relay_model::flow::shape(relay))
+    }
+
+    /// [`Self::list_relays`], each board's shape with the places its user
+    /// gave its cards. A layout that cannot be read is said where the board
+    /// is opened; here its board has no places.
+    pub fn list_boards(&self) -> Result<Vec<RelayListing>, Error> {
+        self.listings(|slug, relay| {
+            let layout = crate::links::read_definition(&self.layout_path(slug))
+                .ok()
+                .and_then(|raw| ahjo_relay_model::Layout::parse(&raw).ok());
+            ahjo_relay_model::flow::shape_placed(relay, layout.as_ref())
+        })
+    }
+
+    pub(crate) fn layout_path(&self, slug: &str) -> PathBuf {
+        self.root.join("layout").join(format!("{slug}.layout.toml"))
+    }
+
+    fn listings(
+        &self,
+        shape: impl Fn(&str, &Relay) -> Option<ahjo_relay_model::flow::BoardShape>,
+    ) -> Result<Vec<RelayListing>, Error> {
         let names = list_names(&self.root.join("relays"), RELAY_SUFFIX)?;
         Ok(names
             .into_iter()
             .map(|slug| match self.read_relay(&slug) {
                 Ok(relay) => RelayListing {
-                    shape: ahjo_relay_model::flow::shape(&relay),
+                    shape: shape(&slug, &relay),
                     steps: relay.steps.len(),
                     id: relay.id,
                     title: relay.title,

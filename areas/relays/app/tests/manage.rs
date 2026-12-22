@@ -67,7 +67,7 @@ fn creates_and_renames_a_relay_with_cancel_and_conflict_guard(cx: &mut TestAppCo
     };
     until(cx, "release shown", |cx| has(cx, "pane-title-Release"));
     // The name is edited where it stands, in the head.
-    menu(cx, "Rename…");
+    menu(cx, "Rename");
     until(cx, "rename in the head", |cx| has(cx, "relay-form-name"));
     let field = cx.debug_bounds("relay-form-name").unwrap();
     let head = cx.debug_bounds("relay-more").unwrap();
@@ -83,7 +83,7 @@ fn creates_and_renames_a_relay_with_cancel_and_conflict_guard(cx: &mut TestAppCo
     until(cx, "name kept", |cx| has(cx, "pane-title-Release"));
     // A click elsewhere renames it, as Enter does. Focus leaving a field
     // is seen only in a window drawn active with the field focused.
-    menu(cx, "Rename…");
+    menu(cx, "Rename");
     until(cx, "rename in the head", |cx| has(cx, "relay-form-name"));
     cx.update(|window, _| window.activate_window());
     cx.update(|window, _| window.refresh());
@@ -93,7 +93,7 @@ fn creates_and_renames_a_relay_with_cancel_and_conflict_guard(cx: &mut TestAppCo
     until(cx, "renamed by a click elsewhere", |cx| {
         !has(cx, "relay-form-name") && has(cx, "pane-title-Clicked")
     });
-    menu(cx, "Rename…");
+    menu(cx, "Rename");
     until(cx, "rename in the head again", |cx| {
         has(cx, "relay-form-name")
     });
@@ -116,7 +116,7 @@ fn creates_and_renames_a_relay_with_cancel_and_conflict_guard(cx: &mut TestAppCo
         })
     };
     assert_eq!(read()["relay"]["title"], "Renamed");
-    menu(cx, "Rename…");
+    menu(cx, "Rename");
     until(cx, "rename again", |cx| has(cx, "relay-form-name"));
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Draft name");
@@ -147,8 +147,8 @@ fn creates_and_renames_a_relay_with_cancel_and_conflict_guard(cx: &mut TestAppCo
     until(cx, "second relay created", |cx| !has(cx, "relay-form"));
     let listed = format!("relay-{}-scratch", running.id);
     until(cx, "scratch shown", |cx| has(cx, "pane-title-Scratch"));
-    menu(cx, "Delete…");
-    until(cx, "delete asked", |cx| has(cx, "menu-label-Delete relay"));
+    menu(cx, "Delete");
+    until(cx, "delete asked", |cx| has(cx, "menu-armed"));
     // Beside the "…" it was asked for from, not across the window.
     let asked = cx.debug_bounds("popup").unwrap();
     let more = cx.debug_bounds("relay-more").unwrap();
@@ -160,11 +160,9 @@ fn creates_and_renames_a_relay_with_cancel_and_conflict_guard(cx: &mut TestAppCo
     cx.simulate_keystrokes("escape");
     until(cx, "delete let go", |cx| !has(cx, "popup"));
     assert!(has(cx, &listed), "Escape deletes nothing");
-    menu(cx, "Delete…");
-    until(cx, "delete asked again", |cx| {
-        has(cx, "menu-label-Delete relay")
-    });
-    click(cx, "menu-label-Delete relay");
+    menu(cx, "Delete");
+    until(cx, "delete asked again", |cx| has(cx, "menu-armed"));
+    click(cx, "menu-label-Delete");
     until(cx, "relay deleted", |cx| {
         !has(cx, "popup") && !has(cx, &listed)
     });
@@ -180,6 +178,74 @@ fn creates_and_renames_a_relay_with_cancel_and_conflict_guard(cx: &mut TestAppCo
             .is_err()
         );
     });
+}
+
+/// A right click on a relay in the list has what its head's menu has, for a
+/// relay that is not the open one too, and the open one stays open.
+#[gpui::test]
+fn the_list_renames_copies_and_deletes_a_relay_that_is_not_open(cx: &mut TestAppContext) {
+    let running = start();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let client = NodeClient::new(Some(&format!("{}/", running.url))).unwrap();
+    let call =
+        |name: &str, args: serde_json::Value| runtime.block_on(common::call(&client, name, args));
+    for (slug, title) in [("open", "Open"), ("other", "Other")] {
+        let args = serde_json::json!({"slug":slug, "title":title, "steps":"Write; Review"});
+        call("relay_create", args).unwrap();
+    }
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(&[ahjo_relays_app::build], Some(url), None, window, cx)
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(1000.)));
+    let row = |slug: &str| format!("relay-{}-{slug}", running.id);
+    let (open, other) = (row("open"), row("other"));
+    until(cx, "both listed", |cx| has(cx, &open) && has(cx, &other));
+    click(cx, &open);
+    until(cx, "the relay open", |cx| has(cx, "pane-title-Open"));
+    let menu = |cx: &mut VisualTestContext, row: &str| {
+        let selector: &'static str = Box::leak(row.to_owned().into_boxed_str());
+        let at = cx.debug_bounds(selector).expect("the row").center();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        until(cx, "its menu", |cx| has(cx, "menu-label-Delete"));
+    };
+
+    // R picks Rename: the name is edited on its own row.
+    menu(cx, &other);
+    cx.simulate_keystrokes("r");
+    until(cx, "renamed in the list", |cx| has(cx, "relay-form-name"));
+    let field = cx.debug_bounds("relay-form-name").unwrap();
+    let selector: &'static str = Box::leak(other.clone().into_boxed_str());
+    let at = cx.debug_bounds(selector).unwrap();
+    assert!(at.contains(&field.center()), "{field:?} in {at:?}");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Second");
+    cx.simulate_keystrokes("enter");
+    until(cx, "saved", |cx| !has(cx, "relay-form-name"));
+    let shown = |slug: &str| call("relay_show", serde_json::json!({"relay":slug, "full":true}));
+    assert_eq!(shown("other").unwrap()["relay"]["title"], "Second");
+    assert_eq!(shown("open").unwrap()["relay"]["title"], "Open");
+    assert!(has(cx, "pane-title-Open"), "the open relay stays open");
+
+    // D copies it, and the copy opens.
+    menu(cx, &other);
+    cx.simulate_keystrokes("d");
+    until(cx, "the copy open", |cx| has(cx, "pane-title-Second copy"));
+    let copy = row("second-copy");
+    until(cx, "the copy listed", |cx| has(cx, &copy));
+
+    // Delete asks first, and leaves the open relay where it is.
+    menu(cx, &other);
+    cx.simulate_keystrokes("delete");
+    until(cx, "asked", |cx| has(cx, "menu-armed"));
+    assert!(shown("other").is_ok(), "nothing is deleted before the yes");
+    cx.simulate_keystrokes("delete");
+    until(cx, "gone from the list", |cx| !has(cx, &other));
+    assert!(shown("other").is_err());
+    assert!(has(cx, "pane-title-Second copy"));
 }
 
 #[gpui::test]

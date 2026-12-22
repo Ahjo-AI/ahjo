@@ -1,9 +1,9 @@
 //! The pin layer (ADR 0008): a frozen picture of the screen in a window
 //! of its own laid over it, where the user points at what a report is
 //! about. A click drops a pin on a spot, a drag marks an area, a pin drags
-//! to move and a right click takes it away. Before the first pin, the
-//! window under the pointer shows its outline and the project it would go
-//! to. The owner's report box stands beside the first pin, on the side
+//! to move and a right click takes it away. Nothing else follows the pointer
+//! or lies over the picture but one line of help at the top until the first
+//! pin. The owner's report box stands beside the first pin, on the side
 //! where it covers no pin, and keeps the keyboard. Escape leaves.
 //!
 //! The owner opens it with the picture taken before anything drew
@@ -631,75 +631,11 @@ impl Render for PinLayer {
                 inset: true,
             },
         ];
-        // Before the first pin: the window under the pointer, and where
-        // a report on it would go.
-        let outline = self
-            .pointer
-            .filter(|_| self.marks.is_empty())
-            .and_then(|at| self.window_at(at))
-            .map(|w| {
-                let b = w.bounds;
-                let named = match &w.project {
-                    Some(project) => format!("{}  →  {project}", w.title),
-                    None => w.title.to_string(),
-                };
-                div()
-                    .debug_selector(|| "pin-outline".into())
-                    .absolute()
-                    .left(b.origin.x - px(4.))
-                    .top(b.origin.y - px(4.))
-                    .w(b.size.width + px(8.))
-                    .h(b.size.height + px(8.))
-                    .border_2()
-                    .border_color(t.accent)
-                    .rounded(px(size::RADIUS_PANEL))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(-2.))
-                            .top(px(-30.))
-                            .px(px(9.))
-                            .py(px(5.))
-                            .rounded(px(size::RADIUS))
-                            .bg(t.accent)
-                            .text_color(t.bg)
-                            .text_size(px(size::SMALL))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .whitespace_nowrap()
-                            .child(named),
-                    )
-            });
         let unmarked = self.picture.is_some() && self.marks.is_empty();
-        let without = (unmarked && self.press.is_none()).then(|| {
-            use crate::widgets::kit;
-            div()
-                .absolute()
-                .bottom(px(24.))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(
-                    kit::button(
-                        &t,
-                        "without-screenshot",
-                        "File without screenshot",
-                        kit::Kind::Primary,
-                    )
-                    .debug_selector(|| "without-screenshot".into())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|layer, _, window, cx| {
-                        layer.picture = None;
-                        layer.windows.clear();
-                        if let Some(focus) = &layer.report_focus {
-                            window.focus(focus, cx);
-                        }
-                        cx.emit(PinLayerEvent::WithoutScreenshot);
-                        cx.notify();
-                    })),
-                )
-        });
-        let hint = unmarked.then(|| {
+        // One slim line at the top, gone while a press is held, so nothing
+        // lies over what the user points at (ahjo-upe9).
+        let hint = (unmarked && self.press.is_none()).then(|| {
+            use crate::widgets::pane;
             div()
                 .debug_selector(|| "pin-hint".into())
                 .absolute()
@@ -711,14 +647,31 @@ impl Render for PinLayer {
                 .child(
                     div()
                         .px(px(14.))
-                        .py(px(7.))
+                        .py(px(3.))
+                        .flex()
+                        .items_center()
+                        .gap(px(size::HEAD_GAP))
                         .rounded_full()
                         .bg(t.surface.opacity(0.92))
                         .border_1()
                         .border_color(t.divider)
                         .text_color(t.text2)
                         .text_size(px(size::NOTE))
-                        .child("click the spot · drag an area · Esc back to work"),
+                        .child("click the spot · drag an area · Esc back to work")
+                        .child(
+                            pane::act(&t, "without-screenshot", "File without screenshot")
+                                .debug_selector(|| "without-screenshot".into())
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|layer, _, window, cx| {
+                                    layer.picture = None;
+                                    layer.windows.clear();
+                                    if let Some(focus) = &layer.report_focus {
+                                        window.focus(focus, cx);
+                                    }
+                                    cx.emit(PinLayerEvent::WithoutScreenshot);
+                                    cx.notify();
+                                })),
+                        ),
                 )
         });
         let area = match (self.press, self.pointer) {
@@ -834,9 +787,7 @@ impl Render for PinLayer {
                     .bg(t.bg.opacity(VEIL))
                     .shadow(edge_light),
             )
-            .children(outline)
             .children(hint)
-            .children(without)
             .children(area)
             .children(pins)
             .children(report)

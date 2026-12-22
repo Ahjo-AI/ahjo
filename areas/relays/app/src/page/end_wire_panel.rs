@@ -197,6 +197,10 @@ impl RelaysPage {
     /// Opens wire `id`'s panel in place of a card's, unless a card's
     /// draft is unsaved.
     pub(super) fn open_wire(&mut self, id: String, cx: &mut Context<Self>) {
+        let wire = id.clone();
+        if self.leaves_first(move |p, cx| p.open_wire(wire, cx)) {
+            return;
+        }
         if self.unsaved(cx).is_some() {
             self.state.error = Some("Save or discard the current draft first.".into());
         } else {

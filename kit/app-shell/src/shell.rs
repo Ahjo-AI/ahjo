@@ -11,10 +11,12 @@ use ahjo_app_kit::chords::{self, Chord, KeyLike, Keyboard, Run, Verdict};
 use ahjo_app_kit::frame::{self, Cover, FrameEvent, Layer};
 use ahjo_app_kit::hub::HubEvent;
 use ahjo_app_kit::page::Meta;
+use ahjo_app_kit::theme::size;
 use ahjo_app_kit::{Build, Error, Host, Hub, Mounted, declared, mount as mount_page};
 use ahjo_core::frame::{overlap, reserved};
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, KeyDownEvent, Subscription, Task, Window,
+    App, AppContext, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseUpEvent, Pixels, Point, Subscription, Task, Window,
 };
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -53,6 +55,8 @@ pub struct Shell {
     panel_was: Option<String>,
     /// The panel's area: the keyboard is in the panel while it is within.
     pub(crate) panel_focus: FocusHandle,
+    /// Where the page beside the open panel is pressed now.
+    page_press: Option<Point<Pixels>>,
     /// This app's updates, when it runs from an install (`update`).
     pub(crate) updates: Option<Entity<ahjo_app_kit::update::Updates>>,
     _subscriptions: Vec<Subscription>,
@@ -214,6 +218,7 @@ impl Shell {
             panel_slide: Default::default(),
             panel_was: None,
             panel_focus: cx.focus_handle(),
+            page_press: None,
             updates: None,
             _subscriptions: subscriptions,
         }
@@ -249,6 +254,46 @@ impl Shell {
         };
         if top.may_close(window, cx) {
             self.hub.update(cx, |h, cx| h.set_panel_open(false, cx));
+        }
+    }
+
+    /// A press on the page beside an open panel, which its release may make
+    /// a click outside the panel. One while something is open over the page
+    /// is that thing's.
+    pub(crate) fn page_pressed(
+        &mut self,
+        e: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hub = self.hub.read(cx);
+        let is_beside = hub.panel.open
+            && hub
+                .panel_on(self.shown_page().unwrap_or_default())
+                .is_some()
+            && hub.frame.read(cx).stack.top().is_none();
+        self.page_press = (is_beside && e.button == MouseButton::Left).then_some(e.position);
+    }
+
+    /// Its release, in the capture phase: the panel's content hears of the
+    /// click before the page acts on it.
+    pub(crate) fn page_released(
+        &mut self,
+        e: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(from) = self.page_press.take() else {
+            return;
+        };
+        let d = e.position - from;
+        if e.button != MouseButton::Left || f32::from(d.x).hypot(f32::from(d.y)) > size::DRAG_SLOP {
+            return;
+        }
+        let shown = self.shown_page().unwrap_or_default();
+        let hub = self.hub.read(cx);
+        if let Some(top) = hub.panel_on(shown).filter(|_| hub.panel.open).cloned() {
+            top.clicked_outside(window, cx);
         }
     }
 

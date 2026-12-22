@@ -150,4 +150,41 @@ fn saving_merges_untouched_concurrent_fields_and_refuses_a_same_field_change(
         cx.read_from_clipboard().and_then(|v| v.text()).as_deref(),
         Some("My second goal")
     );
+    // A click beside the panel saves too; refused, the panel stays with
+    // what was typed.
+    let board = cx.debug_bounds("relays-board").unwrap();
+    let beside = board.bottom_left() + gpui::point(gpui::px(30.), gpui::px(-90.));
+    cx.simulate_input("My third goal");
+    // The title is changed on both sides too, so this refusal reads unlike
+    // the one already shown.
+    rt.block_on(async {
+        let doc = common::call(&client, "relay_show", json!({"relay":"hello","full":true}))
+            .await
+            .unwrap();
+        common::call(
+            &client,
+            "relay_edit",
+            json!({
+                "relay":"hello", "rev":doc["relay"]["rev"],
+                "changes":[{"update_step":{"id":"fmn_work","title":"Other title"}}]
+            }),
+        )
+        .await
+        .unwrap();
+    });
+    let point = cx.debug_bounds("step-title").unwrap().center();
+    cx.simulate_click(point, Modifiers::none());
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("My title");
+    cx.simulate_click(beside, Modifiers::none());
+    until(cx, "that save refused", |cx| {
+        cx.debug_bounds("step-error-The title was changed elsewhere while this window was open. Close it and open the card again to see the change.; The brief was changed elsewhere while this window was open. Close it and open the card again to see the change.").is_some()
+    });
+    let point = cx.debug_bounds("step-goal").unwrap().center();
+    cx.simulate_click(point, Modifiers::none());
+    cx.simulate_keystrokes("ctrl-a ctrl-c");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|v| v.text()).as_deref(),
+        Some("My third goal")
+    );
 }

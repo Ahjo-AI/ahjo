@@ -99,7 +99,7 @@ impl Store {
     }
 
     pub fn create_relay(&self, slug: &str, title: &str, actor: &str) -> Result<Edit, Error> {
-        self.create_from(DocumentMut::new(), slug, title, actor)
+        self.create_from(DocumentMut::new(), None, slug, title, actor)
     }
 
     /// A new relay that starts as a copy of one of the
@@ -118,12 +118,44 @@ impl Store {
         } else {
             title
         };
-        self.create_from(doc, slug, title, actor)
+        self.create_from(doc, None, slug, title, actor)
     }
 
+    /// A new relay that starts as a copy of relay `source`, placed as it is,
+    /// under its own id, slug and title. Its comments, history and runs stay
+    /// the source's.
+    pub fn copy_relay(
+        &self,
+        slug: &str,
+        title: &str,
+        source: &str,
+        actor: &str,
+    ) -> Result<Edit, Error> {
+        let source = self.resolve(source)?;
+        // The relay and its layout as they stand together.
+        let (raw, laid) = {
+            let locks = crate::write::locks(self.root(), &format!("relay:{source}"));
+            let _document_guard = locks.document.lock().unwrap_or_else(|e| e.into_inner());
+            let laid = match crate::links::read_definition(&self.layout_path(&source)) {
+                Ok(raw) => Some(raw),
+                Err(error) if error.code == "not_found" => None,
+                Err(error) => return Err(error),
+            };
+            (crate::links::read_definition(&path(self, &source))?, laid)
+        };
+        let original = Relay::parse(&raw)?;
+        refuse_new_user_gates(None, &original)?;
+        refuse_new_waiting_limits(None, &original)?;
+        let laid = laid.map(|raw| parse_document(&raw)).transpose()?;
+        self.create_from(parse_document(&raw)?, laid, slug, title, actor)
+    }
+
+    /// Writes `doc` as the new relay `slug`, with `layout` as its own, both
+    /// or neither.
     fn create_from(
         &self,
         mut doc: DocumentMut,
+        layout: Option<DocumentMut>,
         slug: &str,
         title: &str,
         actor: &str,
@@ -160,7 +192,19 @@ impl Store {
         let raw = doc.to_string();
         let result = edit(&raw)?;
         crate::relay_history::record(self.root(), slug, &raw)?;
-        crate::write::atomic(&target, raw.as_bytes()).map_err(crate::error::io)?;
+        if let Some(mut layout) = layout {
+            let table = layout.as_table_mut();
+            crate::write::set(table, "relay_id", value(result.relay.id.as_str()));
+            crate::write::set(table, "relay_rev", value(result.relay.rev));
+            let layout = layout.to_string();
+            crate::write::pair(
+                (&target, raw.as_bytes()),
+                (&self.layout_path(slug), layout.as_bytes()),
+            )
+        } else {
+            crate::write::atomic(&target, raw.as_bytes())
+        }
+        .map_err(crate::error::io)?;
         Ok(result)
     }
 

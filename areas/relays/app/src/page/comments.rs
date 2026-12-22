@@ -341,6 +341,10 @@ impl RelaysPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let on = target.clone();
+        if self.leaves_first_in(window, |p, window, cx| p.open_comments(on, window, cx)) {
+            return;
+        }
         if self.comment_saving
             || self.comment_draft.read(cx).text != self.comment_base
             || self.editor.is_some() && self.unsaved(cx).is_some()

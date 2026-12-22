@@ -311,6 +311,15 @@ impl RelaysPage {
                         _ => id.into(),
                     })
                     .on_click(cx.listener(move |p, _, _, cx| act.run(p, cx)));
+                let shown = if matches!(act, HeadAct::Undo | HeadAct::Redo) {
+                    // They work on the open card, so its panel stays.
+                    shown.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|p, _, _, _| p.history_pressed = true),
+                    )
+                } else {
+                    shown
+                };
                 let shown = match act {
                     HeadAct::Send => shown.tooltip(kit::tip("Send it to a session")),
                     HeadAct::Activity { .. } => shown.tooltip(kit::tip(
@@ -367,17 +376,24 @@ impl RelaysPage {
                 // steps; renaming and deleting rarer still.
                 pane::act(t, "relay-more", "…")
                     .debug_selector(|| "relay-more".into())
+                    .child(self.head_more.track())
                     .tooltip(kit::tip(
-                        "Add a gate, a limit or an end, comment on the relay, rename or delete it",
+                        "Add a gate, a limit or an end, comment on the relay, rename, copy or delete it",
                     ))
                     .on_popup_click(popup::to_page(
                         cx.entity().downgrade(),
                         move |p, at, _, cx| {
                             let page = cx.entity().downgrade();
+                            // The card this click closed: what is added goes
+                            // to it, as from the head itself.
+                            let left = p.card_left.clone();
                             let add = |label: &'static str, kind: board::Kind| {
-                                let page = page.clone();
+                                let (page, left) = (page.clone(), left.clone());
                                 MenuRow::new(label, move |_, cx| {
-                                    let _ = page.update(cx, |p, cx| p.add_card(kind, cx));
+                                    let _ = page.update(cx, |p, cx| {
+                                        p.card_left.clone_from(&left);
+                                        p.add_card(kind, cx);
+                                    });
                                 })
                             };
                             let mut rows: Vec<MenuRow> = Vec::new();
@@ -424,20 +440,18 @@ impl RelaysPage {
                                     });
                                 }));
                             }
-                            let rename = page.clone();
-                            rows.push(MenuRow::new("Rename…", move |window, cx| {
-                                let _ = rename.update(cx, |p, cx| p.open_relay_rename(window, cx));
-                            }));
-                            let for_folded = page.clone();
-                            rows.push(MenuRow::new("Delete…", move |window, cx| {
-                                let _ =
-                                    page.update(cx, |p, cx| p.open_relay_archive(at, window, cx));
-                            }));
+                            rows.push(MenuRow::rule());
+                            rows.extend(p.open_relay_rows(cx));
+                            let for_folded = page;
                             // First, together, what the head had no room for.
                             let folded = |act: HeadAct| {
-                                let page = for_folded.clone();
+                                let (page, left) = (for_folded.clone(), left.clone());
                                 MenuRow::new(act.label(), move |_, cx| {
-                                    let _ = page.update(cx, |p, cx| act.run(p, cx));
+                                    let _ = page.update(cx, |p, cx| {
+                                        p.card_left.clone_from(&left);
+                                        act.run(p, cx);
+                                        p.card_left = None;
+                                    });
                                 })
                             };
                             let rows = fold.menu(folded, rows);

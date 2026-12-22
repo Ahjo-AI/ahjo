@@ -285,10 +285,10 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Details card | a thing's details and acts in a popup beside it | `popup::card`, `popup::CardAct` |
 | Menu | a list of acts with keys, rules, refused rows and submenus | `Host::menu_on`, `menu_from`, `menu_keyed`, `menu_armed`; `menu::MenuRow` |
 | Confirm | a dangerous act asked about before it runs: one armed row | `Host::confirm` |
-| Layer | a surface across the page or window, such as Overview or Peek | `Host::layer`, `frame::Layer`, `frame::Shape` |
+| Layer | a surface across the page or window, such as Overview or Peek; one shown as a card may close on a press outside it, anywhere in the window | `Host::layer`, `frame::Layer`, `frame::Shape`, `Layer::closes_outside` |
 | Close control | the one small × on every surface that opens, except a menu, a confirm, an edit in place and a toast; `kit::cross` for removing something | `kit::close`, `kit::cross` |
 | Escape and the stack | Escape closes only the top popup, menu or layer; a layer that keeps Escape for its content does not close on it (Peek closes on Shift+Escape), and a popup may refuse to close | `frame::key`, `frame::dismiss_top`, `Layer::keeps_escape`, `Popup::may_close` |
-| Panel | content opened beside the page | `Host::show_panel`, `panel::Panel`, `panel::PanelView` |
+| Panel | content opened beside the page; it stays while the user works on the page, unless it is about one thing there and closes on a click outside it | `Host::show_panel`, `panel::Panel`, `panel::PanelView`, `PanelView::clicked_outside` |
 | Edge column | a column at the window's edge in an app without the shell | `panel::EdgeColumn` |
 | Side section | a page's part of the shell's left column | `Host::lend_side`, `SideOn` |
 | Drag | the pointer held from a press until it is let go | `widgets::drag::Held`, `drag::held` |

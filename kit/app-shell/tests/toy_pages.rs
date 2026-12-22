@@ -167,6 +167,8 @@ struct Note {
     focus: gpui::FocusHandle,
     unsaved: bool,
     asked: usize,
+    /// Clicks on the page beside it that it heard.
+    outside: usize,
 }
 
 impl Note {
@@ -176,6 +178,7 @@ impl Note {
             focus: cx.focus_handle(),
             unsaved: false,
             asked: 0,
+            outside: 0,
         }
     }
 }
@@ -202,6 +205,9 @@ impl ahjo_app_kit::panel::PanelView for Note {
     fn may_close(&mut self, _: &mut Window, _: &mut Context<Self>) -> bool {
         self.asked += 1;
         !self.unsaved
+    }
+    fn clicked_outside(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.outside += 1;
     }
     fn focus(&self, _: &gpui::App) -> Option<gpui::FocusHandle> {
         Some(self.focus.clone())
@@ -1125,6 +1131,24 @@ fn the_panel_shows_one_content_beside_the_page_and_never_keeps_the_keys(cx: &mut
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(cx.debug_bounds("note-1").is_some(), "still open");
+    let heard = |cx: &mut VisualTestContext| first.read_with(cx, |n, _| n.outside);
+    assert_eq!(heard(cx), 1, "its content heard the click");
+    // A drag on the page is no click, and a click in the panel is not one
+    // outside it.
+    let from = page.bottom_left() + point(px(20.), px(-20.));
+    let to = from + point(px(0.), px(-40.));
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+    click(cx, "note-1");
+    assert_eq!(heard(cx), 1);
+    // What is open over the page takes a press outside itself.
+    // (The click that opens it is one on the page.)
+    click(cx, "toy-menu");
+    assert_eq!(heard(cx), 2);
+    cx.simulate_click(from, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(heard(cx), 2, "that click closed the menu alone");
 
     // What holds unsaved work keeps the panel when asked to close.
     first.update(cx, |n, _| n.unsaved = true);

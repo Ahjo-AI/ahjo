@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub struct Feed {
     /// Each board's small graph by slug, with the shape it was routed from.
-    /// Routed again only when that shape changes, never while typing or
+    /// Routed again only when that shape or the board's room changes, never while typing or
     /// following a run; the shape, not the revision, decides, since a file
     /// edited by hand can keep its revision.
     miniatures: BTreeMap<
@@ -62,6 +62,9 @@ pub struct Store {
     pub layout_arranged: bool,
     pub error: Option<String>,
     pub unread: Unread,
+    /// The room a board opens in, which small graphs are laid out for as the
+    /// board itself is.
+    room: (f32, f32),
 }
 
 /// Why the open relay or its layout could not be read, until a read of it
@@ -98,6 +101,31 @@ impl Store {
         self.layout_etag = Some(etag);
         self.layout_arranged = !layout.by_hand;
         self.layout = Some(layout);
+    }
+    /// Relay `slug` was renamed here, before its node lists it so.
+    pub fn set_listed_title(&mut self, node: &str, slug: &str, title: &str, rev: i64) {
+        let listed = (self.nodes.get_mut(node))
+            .and_then(|feed| feed.relays.as_mut())
+            .and_then(|relays| relays.iter_mut().find(|r| r.slug == slug));
+        if let Some(relay) = listed {
+            relay.title = title.to_owned();
+            relay.rev = Some(rev);
+        }
+    }
+    /// Boards open in this much room now: the small graphs follow.
+    pub fn set_room(&mut self, room: (f32, f32)) {
+        if self.room == room {
+            return;
+        }
+        self.room = room;
+        for feed in self.nodes.values_mut() {
+            for (shape, board) in feed.miniatures.values_mut() {
+                *board = std::rc::Rc::new(canvas::miniature(shape, room));
+            }
+        }
+    }
+    pub fn has_room(&self) -> bool {
+        self.room != (0., 0.)
     }
     pub fn clear_layout(&mut self) {
         self.layout_etag = None;
@@ -168,6 +196,7 @@ impl Store {
     }
 
     pub(crate) fn apply_frame(&mut self, node: &str, frame: Frame) {
+        let room = self.room;
         let feed = self.nodes.entry(node.to_owned()).or_default();
         match frame {
             Frame::Relays(snapshot) => {
@@ -181,7 +210,8 @@ impl Store {
                             .remove(&relay.slug)
                             .filter(|(was, _)| was == shape);
                         let routed = kept.unwrap_or_else(|| {
-                            (shape.clone(), std::rc::Rc::new(canvas::miniature(shape)))
+                            let board = canvas::miniature(shape, room);
+                            (shape.clone(), std::rc::Rc::new(board))
                         });
                         Some((relay.slug.clone(), routed))
                     })

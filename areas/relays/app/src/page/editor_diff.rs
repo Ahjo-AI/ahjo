@@ -379,6 +379,12 @@ impl RelaysPage {
                         return;
                     }
                 };
+                // With no port selected, a port's label and kind are for one
+                // not added yet: no write carries them.
+                let mut held = draft.clone();
+                if port.is_none() {
+                    held.accept_fields(&base, 14..16);
+                }
                 let ops = operations(
                     kind,
                     &id,
@@ -406,18 +412,24 @@ impl RelaysPage {
                         let unchanged = page
                             .editor
                             .as_ref()
-                            .is_none_or(|editor| page.editor_snapshot(editor, cx) == draft);
+                            .is_none_or(|editor| page.editor_snapshot(editor, cx) == held);
                         let keep = page.editor.as_ref().is_some_and(|e| e.keep_open);
+                        let is_closing = !keep || page.leaving.is_some();
                         if unchanged && !keep {
                             page.editor = None;
                             page.resolve_wanted(cx);
                         } else if let Some(editor) = &mut page.editor {
                             editor.busy = false;
+                            if is_closing && held != draft {
+                                editor.error = Some("The new port is not added yet. Press + Input port or + Output port, or clear its label and kind.".into());
+                            }
+                            // The relay already says all of it.
+                            editor.baseline = Some(held);
                         }
                         page.staff_picked_meanwhile(cx);
                         cx.notify();
                     }
-                    Ok(steps) => page.write_editor_steps(node, slug, steps, draft, cx),
+                    Ok(steps) => page.write_editor_steps(node, slug, steps, held, cx),
                 }
             });
         })

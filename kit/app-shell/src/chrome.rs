@@ -568,6 +568,8 @@ impl Render for Shell {
                     .child(
                         div()
                             .id("page")
+                            .capture_any_mouse_down(cx.listener(Self::page_pressed))
+                            .capture_any_mouse_up(cx.listener(Self::page_released))
                             .flex_1()
                             .min_w_0()
                             .h_full()

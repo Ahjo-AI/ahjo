@@ -5,7 +5,9 @@
 //! header (Back where it applies, the content's head, close control) and its edge,
 //! dragged to size it and kept. Close, Escape with the keyboard in it
 //! and the content's own key put it away; a click outside it takes
-//! the keyboard away and leaves it open. What opened over another goes
+//! the keyboard away and leaves it open, unless its content is about one
+//! thing on the page and closes itself then ([`PanelView::clicked_outside`]).
+//! What opened over another goes
 //! back to it with Back, or when its page closes it.
 
 use crate::chords::Run;
@@ -45,6 +47,13 @@ pub trait PanelView: Render {
         true
     }
 
+    /// The page beside was clicked (pressed and let go in place with the
+    /// left button, nothing open over it), heard before the page acts on
+    /// the click. Content the user works beside, as most is, stays: it does
+    /// nothing here. Content about one thing on that page closes itself, so
+    /// the click may open the next thing in its place.
+    fn clicked_outside(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+
     /// Where the keyboard goes when this content comes back into view
     /// with the keyboard in the panel (what opened over it closed).
     fn focus(&self, _: &App) -> Option<FocusHandle> {
@@ -72,6 +81,7 @@ pub struct Panel {
     pub(crate) can_go_back: Rc<dyn Fn(&App) -> bool>,
     pub(crate) go_back: Run,
     pub(crate) may_close: MayClose,
+    pub(crate) clicked_outside: Run,
     pub(crate) focus: Focus,
 }
 
@@ -79,7 +89,8 @@ impl Panel {
     /// `view` as content named `name` (unique within its page). Its page
     /// is set by [`crate::Host::show_panel`].
     pub fn new<T: PanelView>(name: &str, view: Entity<T>) -> Self {
-        let (head, back, go, close, focus) = (
+        let (head, back, go, close, outside, focus) = (
+            view.downgrade(),
             view.downgrade(),
             view.downgrade(),
             view.downgrade(),
@@ -106,6 +117,9 @@ impl Panel {
                 close
                     .update(cx, |v, cx| v.may_close(window, cx))
                     .unwrap_or(true)
+            }),
+            clicked_outside: Rc::new(move |window, cx| {
+                let _ = outside.update(cx, |v, cx| v.clicked_outside(window, cx));
             }),
             focus: Rc::new(move |cx| focus.upgrade().and_then(|v| v.read(cx).focus(cx))),
         }
@@ -139,6 +153,10 @@ impl Panel {
 
     pub fn may_close(&self, window: &mut Window, cx: &mut App) -> bool {
         (self.may_close)(window, cx)
+    }
+
+    pub fn clicked_outside(&self, window: &mut Window, cx: &mut App) {
+        (self.clicked_outside)(window, cx)
     }
 
     pub fn focus(&self, cx: &App) -> Option<FocusHandle> {

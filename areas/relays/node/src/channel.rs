@@ -88,7 +88,7 @@ impl Connection {
         }
         self.initial = false;
         snapshot(&RelaySnapshot {
-            relays: self.relays.store.list_relays().unwrap_or_default(),
+            relays: self.relays.store.list_boards().unwrap_or_default(),
         })
     }
     fn runs_snapshot(&mut self) -> Vec<u8> {

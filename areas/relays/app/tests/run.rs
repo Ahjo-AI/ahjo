@@ -40,6 +40,10 @@ struct Lab {
     hold_answer: AtomicBool,
     fail_answer: AtomicBool,
     answer_go: tokio::sync::Notify,
+    /// Edits of a relay are held until `edit_go`, then refused.
+    refuse_edits: AtomicBool,
+    edits_held: std::sync::atomic::AtomicUsize,
+    edit_go: tokio::sync::Notify,
 }
 impl Lab {
     fn new(release: mpsc::Receiver<()>) -> Arc<Lab> {
@@ -56,6 +60,9 @@ impl Lab {
             hold_answer: AtomicBool::new(false),
             fail_answer: AtomicBool::new(false),
             answer_go: tokio::sync::Notify::new(),
+            refuse_edits: AtomicBool::new(false),
+            edits_held: Default::default(),
+            edit_go: tokio::sync::Notify::new(),
         })
     }
 }
@@ -89,6 +96,22 @@ impl ahjo_node_kit::Area for ObservedArea {
                                 let go = lab.start_go.notified();
                                 lab.starts_held.fetch_add(1, Ordering::SeqCst);
                                 go.await;
+                            }
+                            original(args).await
+                        })
+                    });
+                }
+                if command.name == "relay_edit" {
+                    let original = command.call.clone();
+                    let lab = self.1.clone();
+                    command.call = Arc::new(move |args| {
+                        let (lab, original) = (lab.clone(), original.clone());
+                        Box::pin(async move {
+                            if lab.refuse_edits.load(Ordering::SeqCst) {
+                                let go = lab.edit_go.notified();
+                                lab.edits_held.fetch_add(1, Ordering::SeqCst);
+                                go.await;
+                                return Err(ahjo_core::Error::new("test_edit", "edit refused"));
                             }
                             original(args).await
                         })
@@ -360,10 +383,6 @@ fn starts_a_run_sees_active_step_answers_gate_and_shows_admission_findings(
             .read_with(cx, |s, cx| s.hub().read(cx).unsaved(cx))
             .is_empty()
     );
-    click(cx, "prepare-run");
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("run-input-brief").is_none());
-    assert!(cx.debug_bounds("step-goal").is_some());
     assert!(!cx.simulate_close());
     cx.run_until_parked();
     assert!(cx.debug_bounds("close-guard").is_some());
@@ -413,6 +432,14 @@ fn starts_a_run_sees_active_step_answers_gate_and_shows_admission_findings(
             "Deliver reviewed work"
         );
     });
+    // Start right after typing: saved, then the run is set up.
+    click(cx, "relay-card-fmn_work");
+    until(cx, "the step's panel", |cx| {
+        cx.debug_bounds("step-title").is_some()
+    });
+    click(cx, "step-title");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Typed");
     click(cx, "prepare-run");
     until(cx, "brief field", |cx| {
         cx.debug_bounds("run-input-brief").is_some()
@@ -453,7 +480,7 @@ fn starts_a_run_sees_active_step_answers_gate_and_shows_admission_findings(
     click(cx, "run-start");
     until(cx, "active step", |cx| {
         cx.debug_bounds("run-step-fmn_work-running").is_some()
-            && cx.debug_bounds("run-sentence-running Work").is_some()
+            && cx.debug_bounds("run-sentence-running Typed").is_some()
     });
     for _ in 0..8 {
         let y = f32::from(cx.debug_bounds("run-abort").unwrap().center().y);
@@ -594,7 +621,7 @@ fn starts_a_run_sees_active_step_answers_gate_and_shows_admission_findings(
     until(cx, "gate request", |cx| {
         cx.debug_bounds("gate-request-loaded").is_some()
     });
-    assert!(cx.debug_bounds("gate-source-Work").is_some());
+    assert!(cx.debug_bounds("gate-source-Typed").is_some());
     assert!(
         cx.debug_bounds("gate-question-Review the result and decide whether to approve it.")
             .is_some()
@@ -994,6 +1021,70 @@ fn an_unanswered_start_refuses_close(cx: &mut TestAppContext) {
         cx.debug_bounds("start-dialog").is_none() && cx.debug_bounds("run-abort").is_some()
     });
     release.send(()).unwrap();
+}
+
+/// A choice on a card, still on its way to the node when the user clicks
+/// elsewhere: refused, the card stays open with the reason, and what was
+/// clicked is not done.
+#[gpui::test]
+fn a_choice_refused_after_a_click_elsewhere_keeps_its_card(cx: &mut TestAppContext) {
+    let (_release, receiver) = mpsc::channel();
+    let lab = Lab::new(receiver);
+    let running = start(false, &lab);
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        ahjo_app_shell::prepare(cx);
+        cx.set_app_identity("io.ahjo.test", "Ahjo test");
+    });
+    let url = running.url.clone();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(
+            &[ahjo_relays_app::build, other],
+            Some(url),
+            None,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(gpui::size(px(1366.), px(768.)));
+    shell.update(cx, |s, cx| {
+        Host::new(s.hub())
+            .for_page("test", &[])
+            .ask(
+                Ask::Reveal {
+                    what: "relay".into(),
+                    id: "gated".into(),
+                    node: Some(NodeId(running.id.clone())),
+                    part: None,
+                    beside: false,
+                },
+                cx,
+            )
+            .unwrap();
+    });
+    until(cx, "the relay on its board", |cx| {
+        cx.debug_bounds("relay-card-gate_review").is_some()
+    });
+    click(cx, "relay-card-gate_review");
+    until(cx, "the gate's panel", |cx| {
+        cx.debug_bounds("decider-judge").is_some()
+    });
+    lab.refuse_edits.store(true, Ordering::SeqCst);
+    click(cx, "decider-judge");
+    until(cx, "the choice sent", |_| {
+        lab.edits_held.load(Ordering::SeqCst) == 1
+    });
+    click(cx, "relay-card-fmn_work");
+    assert!(cx.debug_bounds("relays-error").is_none());
+    lab.edit_go.notify_one();
+    until(cx, "the refusal", |cx| {
+        cx.debug_bounds("relays-error").is_some()
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("decider-judge").is_some(),
+        "the gate's panel stays, and the step's does not open"
+    );
 }
 
 /// A gate's answer in its details card: dim while it is out, a second
