@@ -338,14 +338,16 @@ impl Server {
 
 /// Waits on its stdin, which only this process writes to; once that closes
 /// without the warden being stopped first, the test is gone, and the
-/// warden ends the server on the socket in `dir` and removes `dir`. The
-/// pipe's end here closes on exec, so no process the test starts holds it.
+/// warden ends the server on the socket in `dir` and removes `dir`. It
+/// ends it by its process id, as [`Server::stop`] does: a host's `tmux` may
+/// be a wrapper that refuses `kill-server` (ahjo-q7j5). The pipe's end here
+/// closes on exec, so no process the test starts holds it.
 fn warden(dir: &Path) -> Child {
     use std::os::unix::process::CommandExt;
     Command::new("sh")
         .args([
             "-c",
-            r#"read _; "$0" -S "$1/tmux" kill-server 2>/dev/null; sleep 1; rm -rf -- "$1""#,
+            r#"read _; pid=$("$0" -S "$1/tmux" display-message -p '#{pid}') && kill "$pid"; sleep 1; rm -rf -- "$1""#,
         ])
         .arg(program())
         .arg(dir)
