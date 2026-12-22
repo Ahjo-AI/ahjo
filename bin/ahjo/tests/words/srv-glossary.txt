@@ -7,7 +7,7 @@ _Avoid_: Ahjo (for the company), Ahjo-AI (that is its GitHub organisation).
 **Ahjo**:
 **Inner ring**:
 **Project**:
-_Avoid_: workstream, initiative, thread (for a project), area (for a project)
+_Avoid_: workstream, thread (for a project), area (for a project)
 **Store**:
 **Core doc**:
 _Avoid_: current direction, now page
