@@ -2229,10 +2229,18 @@ impl FilesPage {
                     && !p.drafts.contains_key(&new_key)
                 {
                     p.close_now(new_key, cx);
+                    // The next tab takes the keyboard: only from the file
+                    // that closed, never from where the user went meanwhile.
                     let page = cx.entity();
                     cx.defer(move |cx| {
                         let _ = window.update(cx, |_, w, cx| {
-                            page.update(cx, |p, cx| p.after_close(w, cx));
+                            page.update(cx, |p, cx| {
+                                let elsewhere = p.query.read(cx).is_focused(w)
+                                    || w.focused(cx).is_some() && !p.focus.contains_focused(w, cx);
+                                if here && p.place.is_none() && !elsewhere {
+                                    p.after_close(w, cx);
+                                }
+                            });
                         });
                     });
                     cx.notify();
