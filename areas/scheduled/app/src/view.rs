@@ -731,10 +731,12 @@ impl ScheduledPage {
                         key.kind,
                         if band.failed > 0 {
                             State::Failed
-                        } else if band.done == 0 && !band.unsent.is_empty() {
+                        } else if band.done > 0 {
+                            State::Done
+                        } else if !band.unsent.is_empty() {
                             State::Unsent
                         } else {
-                            State::Done
+                            State::Coming
                         },
                         band.name.clone(),
                         band.words.clone(),

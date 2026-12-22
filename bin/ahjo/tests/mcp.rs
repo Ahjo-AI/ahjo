@@ -302,7 +302,7 @@ async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
 
 /// The commands `swarm_search` leaves out on purpose, being for the app:
 /// they run by name like any other.
-const UNSEARCHED: &[&str] = &["scheduled_list_capabilities"];
+const UNSEARCHED: &[&str] = &["scheduled_list_capabilities", "scheduled_show_session"];
 
 /// Every command the node lists can be done through each connector's tool
 /// set: by the tool of its name, or named to swarm_read or swarm_change,
