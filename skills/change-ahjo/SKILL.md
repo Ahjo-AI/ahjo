@@ -43,7 +43,23 @@ git -C /srv/ahjo fetch origin
 git -C /srv/ahjo worktree add /srv/ahjo-worktrees/<name> -b <name> origin/main
 ```
 
-Run these checks there, one build at a time, through `heavy`. `tmux`
+Before a change goes to main it passes one full set of checks. Choose either
+(AH184):
+
+- **CI on your branch**, which takes 10 to 15 minutes and none of this
+  machine's `heavy` slots. Run `cargo fmt --check`, commit, then:
+
+  ```sh
+  git push -u origin <name>
+  gh run list -R Ahjo-AI/ahjo --branch <name> --commit "$(git rev-parse HEAD)"
+  gh run watch -R Ahjo-AI/ahjo <run id> --exit-status
+  ```
+
+  It is done when that run is green.
+- **The local checks** below, quicker for a small crate when `heavy status`
+  shows a free slot.
+
+Run the local checks one build at a time, through `heavy`. `tmux`
 on `PATH` here is a wrapper that refuses `kill-server`, so give the tests the
 real one, and the app crates the system `pkg-config`. The last line runs the
 guards in `bin/ahjo/tests` (`layout.rs`: dependencies, kit interactions,
@@ -63,7 +79,7 @@ heavy run --memory 8 -- cargo nextest run -p ahjo --test layout --test areas --t
 
 Make style edits before the checks: a recheck waits for `heavy` again.
 
-When they pass, push and bring the shared checkout up to it, which only
+When either set passes, push to main and bring the shared checkout up to it, which only
 moves `/srv/ahjo` when it is on `main` with no tracked file changed.
 Untracked files do not count: a fast-forward refuses to overwrite one, and
 the user keeps some there, so counting them would block every
@@ -79,7 +95,8 @@ test "$(git -C /srv/ahjo branch --show-current)" = main \
 Then look at the CI run for your commit (`gh run list -R Ahjo-AI/ahjo`).
 Afterwards remove what you made:
 `git -C /srv/ahjo worktree remove /srv/ahjo-worktrees/<name>` and
-`git -C /srv/ahjo branch -D <name>`.
+`git -C /srv/ahjo branch -D <name>`, and the branch on GitHub if you pushed
+one, once it is merged: `git -C /srv/ahjo push origin --delete <name>`.
 
 ## See it on screen
 

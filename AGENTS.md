@@ -42,7 +42,7 @@ reaches, or who can reach a node, goes to the user.
 
 You own an outcome, such as a page being good on its journeys, and keep going
 until it is. Fix what the assigned outcome requires, wherever the cause lives. Push to main
-when the crates you changed pass the checks; CI runs the whole workspace, and a
+when the change passes the checks; CI runs the whole workspace on main too, and a
 red main is fixed forward by whoever broke it. Tell the other owners only when
 you change a `contract` or `kit/` interface they use. File unrelated findings separately.
 
@@ -57,8 +57,9 @@ is good.
 
 ## Checks
 
-Before pushing, run the full checklist in `skills/change-ahjo/SKILL.md`
-(Build and check), including the source guards even for a single-crate change.
+Before pushing to main, one full set of checks passes: GitHub's CI on your
+branch, or the local checklist, source guards included even for a single-crate
+change (`skills/change-ahjo/SKILL.md`, Build and check).
 Write a test for behaviour that could break again, not for how something looks.
 A red CI run is never rerun to green: chase a flake by reading the code and
 making the test deterministic, whoever's change it surfaced on.
