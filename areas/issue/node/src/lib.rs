@@ -150,7 +150,20 @@ async fn file_report(
         notes: None,
         design: None,
     };
-    let reference = work.create(&request).await?;
+    let reference = work.create(&request).await.map_err(|error| {
+        if error.code != ahjo_issue_contract::CHANGE_UNKNOWN {
+            return error;
+        }
+        Error::new(
+            error.code,
+            format!(
+                "the Beads store in {project} is busy and did not say whether it made the issue. \
+                 The report is kept as {}. Look for \"{}\" there in a minute; if it is missing, \
+                 file the kept report with report_move, not a new one",
+                report.id, request.title
+            ),
+        )
+    })?;
     reports.filed(&report.id, &project, &reference)
 }
 impl Area for WorkArea {
@@ -262,7 +275,7 @@ impl Area for WorkArea {
             let (work, node) = (work.clone(), node.clone());
             async move {
                 let item = work.edit(&args).await?;
-                shown(&work, node, item).await
+                shown_changed(&work, node, item).await
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
@@ -272,7 +285,7 @@ impl Area for WorkArea {
                 let item = work
                     .claim(&args.reference, args.assignee.as_deref())
                     .await?;
-                shown(&work, node, item).await
+                shown_changed(&work, node, item).await
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
@@ -280,7 +293,7 @@ impl Area for WorkArea {
             let (work, node) = (work.clone(), node.clone());
             async move {
                 let item = work.release(&args.reference).await?;
-                shown(&work, node, item).await
+                shown_changed(&work, node, item).await
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
@@ -296,7 +309,7 @@ impl Area for WorkArea {
                 let item = work
                     .comment(&args.reference, &args.text, args.author.as_deref())
                     .await?;
-                shown(&work, node, item).await
+                shown_changed(&work, node, item).await
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
@@ -304,7 +317,7 @@ impl Area for WorkArea {
             let (work, node) = (work.clone(), node.clone());
             async move {
                 let item = work.link(&args.reference, &args.to, args.kind).await?;
-                shown(&work, node, item).await
+                shown_changed(&work, node, item).await
             }
         });
         let (work, node) = (self.work.clone(), self.node.to_string());
@@ -312,7 +325,7 @@ impl Area for WorkArea {
             let (work, node) = (work.clone(), node.clone());
             async move {
                 let item = work.unlink(&args.reference, &args.to, args.kind).await?;
-                shown(&work, node, item).await
+                shown_changed(&work, node, item).await
             }
         });
         let work = self.work.clone();
@@ -442,6 +455,14 @@ async fn shown(work: &Issues, node: String, item: Item) -> Result<IssueShown, Er
         comments,
         earlier_comments,
     })
+}
+/// As [`shown`], for an item just changed: a failure here leaves the change
+/// made, and says so.
+async fn shown_changed(work: &Issues, node: String, item: Item) -> Result<IssueShown, Error> {
+    let reference = item.reference.clone();
+    shown(work, node, item)
+        .await
+        .map_err(|error| issues::change_stands(&reference, &error))
 }
 struct Socket(issues::Channel);
 impl Channel for Socket {

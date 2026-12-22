@@ -35,6 +35,9 @@ pub fn snapshot(snapshot: &Snapshot) -> Vec<u8> {
 
 pub const BAD_REQUEST: &str = "bad_request";
 pub const TRACKER_ERROR: &str = "tracker_error";
+/// A change its tracker never answered: it may have been made or not, so look
+/// before making it again.
+pub const CHANGE_UNKNOWN: &str = "change_unknown";
 /// A reference that names no item this node can place: not a reference, a
 /// Bead id no configured store's prefix matches, or one several share.
 pub const INVALID_REFERENCE: &str = "invalid_reference";

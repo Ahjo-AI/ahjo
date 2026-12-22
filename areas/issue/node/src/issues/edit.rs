@@ -7,10 +7,11 @@ use ahjo_core::Error;
 use ahjo_issue_contract::commands::{EditIssue, IssueComment, IssueLinkKind, SHOWN_COMMENTS};
 use ahjo_issue_contract::issue_ref::IssueRef;
 use ahjo_issue_contract::{
-    BAD_REQUEST, CLAIMED, CYCLE, INVALID_REFERENCE, INVALID_VALUE, LINK_CONFLICT, NO_STORE,
-    NOT_CLAIMABLE, NOT_FOUND, NOT_LINKED, NOT_SUPPORTED, OTHER_STORE, TRACKER_ERROR,
+    BAD_REQUEST, CHANGE_UNKNOWN, CLAIMED, CYCLE, INVALID_REFERENCE, INVALID_VALUE, LINK_CONFLICT,
+    NO_STORE, NOT_CLAIMABLE, NOT_FOUND, NOT_LINKED, NOT_SUPPORTED, OTHER_STORE, TRACKER_ERROR,
 };
 
+use super::beads::{TRY_AGAIN, change_unknown};
 use super::item::Item;
 use super::poller::Issues;
 use super::{MissingItem, NoStore};
@@ -69,19 +70,11 @@ impl Issues {
         self.item(reference).await.map_err(refused)
     }
 
-    /// The item after a change to it was made. When it cannot be read back,
-    /// the refusal says that the change stands, so nobody makes it twice.
+    /// The item after a change to it was made.
     async fn changed(&self, reference: &IssueRef) -> Result<Item, Error> {
-        self.read(reference).await.map_err(|error| {
-            Error::new(
-                error.code.clone(),
-                format!(
-                    "the change to {reference} was made, so do not repeat it; reading it back \
-                     failed: {}",
-                    error.message
-                ),
-            )
-        })
+        self.read(reference)
+            .await
+            .map_err(|error| change_stands(&reference.to_string(), &error))
     }
 
     /// Changes the fields `edit` gives and leaves the rest as they are.
@@ -575,6 +568,19 @@ pub(crate) fn github_lacks(fields: &[(&str, bool)]) -> Result<(), Error> {
     Ok(())
 }
 
+/// The refusal when a change to `reference` was made but could not be read
+/// back: it says that the change stands, so nobody makes it twice.
+pub(crate) fn change_stands(reference: &str, error: &Error) -> Error {
+    let why = error.message.trim_end_matches(TRY_AGAIN);
+    Error::new(
+        error.code.clone(),
+        format!(
+            "the change to {reference} was made, so do not repeat it; only reading it back \
+             failed ({why}), and issue_show shows it in a minute"
+        ),
+    )
+}
+
 /// What a tracker's refusal means: the contract's code for it, with the
 /// tracker's words and the safe next step.
 pub(crate) fn refused(error: anyhow::Error) -> Error {
@@ -588,6 +594,9 @@ pub(crate) fn refused(error: anyhow::Error) -> Error {
             NO_STORE,
             "make the store with bd init in that folder, or remove the project from [issue] projects",
         )
+    } else if change_unknown(&error) {
+        // Its words say what to look at.
+        (CHANGE_UNKNOWN, "")
     } else if has("would create a cycle") {
         (
             CYCLE,

@@ -26,6 +26,7 @@ mod tree;
 pub use beads::Bd;
 pub use channel::Channel;
 pub use config::{ADDING, Config};
+pub(crate) use edit::change_stands;
 pub use github::Gh;
 pub use poller::Issues;
 

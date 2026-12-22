@@ -518,14 +518,14 @@ impl Report {
         self.away = true;
         if std::mem::take(&mut self.held) {
             let why = "it was closed before its picture was checked for private sessions";
-            self.not_filed(why, self.words(cx), cx);
+            self.not_filed(format!("Report not filed: {why}"), self.words(cx), cx);
         }
     }
 
-    /// Says on the status line that a report no longer open was not filed,
-    /// and offers its words, which its box no longer holds.
-    fn not_filed(&self, why: &str, words: String, cx: &mut Context<Self>) {
-        let status = Status::failure(format!("Report not filed: {why}"));
+    /// Says on the status line how a report no longer open failed, and offers
+    /// its words, which its box no longer holds.
+    fn not_filed(&self, said: String, words: String, cx: &mut Context<Self>) {
+        let status = Status::failure(said);
         let status = status.action("Copy its text", move |_, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(words.clone()));
         });
@@ -666,7 +666,14 @@ impl Report {
                         report.host.report(status, cx);
                     }
                     Err(error) if is_this && !report.away => report.error = Some(error.message),
-                    Err(error) => report.not_filed(&error.message, words, cx),
+                    Err(error) => {
+                        let what = if error.code == ahjo_issue_contract::CHANGE_UNKNOWN {
+                            "Report may not have been filed"
+                        } else {
+                            "Report not filed"
+                        };
+                        report.not_filed(format!("{what}: {}", error.message), words, cx);
+                    }
                 }
                 cx.notify();
             });

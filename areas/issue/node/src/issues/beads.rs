@@ -20,6 +20,9 @@ pub struct Bd {
     timeout: Duration,
 }
 
+/// What a read given up on asks for.
+pub(super) const TRY_AGAIN: &str = "; try again in a minute";
+
 /// What a bd call does to its store, which decides what a call that never
 /// answered may have left behind.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,19 +45,27 @@ impl std::fmt::Display for Busy {
         let Busy { folder, waited, .. } = self;
         write!(
             f,
-            "the Beads store in {folder} is busy: bd gave no answer in {} s; ",
+            "the Beads store in {folder} is busy: bd gave no answer in {} s",
             waited.as_secs()
         )?;
         f.write_str(match self.does {
-            Does::Read => "try again in a minute",
+            Does::Read => TRY_AGAIN,
             Does::Change => {
-                "the change may have been made or not, so look at the store before trying again \
+                "; the change may have been made or not, so look at the store before trying again \
                  (issue_show the item, or issue_search a new item's title)"
             }
         })
     }
 }
 impl std::error::Error for Busy {}
+
+/// Whether `error` is a change bd never answered, made or not.
+pub(super) fn change_unknown(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .filter_map(|e| e.downcast_ref::<Busy>())
+        .any(|busy| busy.does == Does::Change)
+}
 
 impl Default for Bd {
     fn default() -> Bd {

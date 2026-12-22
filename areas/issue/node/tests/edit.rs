@@ -619,11 +619,12 @@ async fn pages_hold_every_item_exactly_once() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// As [`build`], giving up on bd after 3 s.
+/// As [`build`], giving up on bd sooner than the 30 s a node waits.
 fn build_impatient(setup: &Setup) -> anyhow::Result<Built> {
     ahjo_issue::build_with(
         setup,
-        ahjo_issue::Bd::new(BD.get().unwrap()).giving_up_after(std::time::Duration::from_secs(3)),
+        ahjo_issue::Bd::new(BD.get().unwrap())
+            .giving_up_after(ahjo_testkit::timeout(std::time::Duration::from_secs(8))),
         ahjo_issue::Gh::new("/nonexistent/gh-must-not-run"),
     )
 }
@@ -635,9 +636,9 @@ async fn a_busy_store_is_named_with_what_became_of_the_change() {
         ..ahjo_issue::LISTING
     };
     let (node, dir) = start_as(area, "busy", "bz", 1).await;
-    let refused = async |command: &str, args: Value| {
+    let refused = async |code: &str, command: &str, args: Value| {
         let error = node.call(command, args).await.unwrap_err();
-        assert_eq!(error.code, "tracker_error", "{}", error.message);
+        assert_eq!(error.code, code, "{}", error.message);
         assert!(error.message.contains("is busy"), "{}", error.message);
         error.message
     };
@@ -646,27 +647,53 @@ async fn a_busy_store_is_named_with_what_became_of_the_change() {
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .find(|name| name.starts_with("bz-"))
         .unwrap();
+    let busy = dir.join(".beads/busy");
 
-    // The change was made, and only reading it back got no answer.
-    std::fs::write(dir.join(".beads/busy-after-change"), "list").unwrap();
-    let said = refused("issue_edit", json!({"ref": id, "title": "Changed"})).await;
-    assert!(said.contains("was made, so do not repeat it"), "{said}");
-    assert_eq!(stored(&dir, &id, "title").trim(), "Changed");
+    // The change was made, and only reading back the item, then its
+    // comments, got no answer.
+    for unread in ["list", "comments"] {
+        let _ = std::fs::remove_file(&busy);
+        std::fs::write(dir.join(".beads/busy-after-change"), unread).unwrap();
+        let edit = json!({"ref": id, "title": format!("Not {unread}")});
+        let said = refused("tracker_error", "issue_edit", edit).await;
+        assert!(said.contains("was made, so do not repeat it"), "{said}");
+        assert!(!said.contains("try again"), "{said}");
+        assert_eq!(stored(&dir, &id, "title").trim(), format!("Not {unread}"));
+    }
 
-    // A read changes nothing, so it can simply be asked again.
-    let said = refused("issue_show", json!({"ref": id})).await;
-    assert!(said.contains("try again in a minute"), "{said}");
-    assert!(!said.contains("change"), "{said}");
-
-    // Nobody can tell whether a change given up on was made.
-    std::fs::write(dir.join(".beads/busy"), "update").unwrap();
-    let said = refused("issue_edit", json!({"ref": id, "title": "Again"})).await;
-    assert!(said.contains("may have been made or not"), "{said}");
-    std::fs::write(dir.join(".beads/busy"), "create").unwrap();
-    let said = refused(
-        "issue_create",
-        json!({"project": dir.display().to_string(), "title": "New", "description": "D", "type": "task"}),
-    )
-    .await;
-    assert!(said.contains("issue_search a new item's title"), "{said}");
+    // Nobody can tell whether a change given up on was made; a read changes
+    // nothing, so it can simply be asked again.
+    std::fs::write(&busy, "update\ncreate\ncomments\n").unwrap();
+    let project = dir.display().to_string();
+    let (edited, created, reported, shown) = tokio::join!(
+        refused(
+            "change_unknown",
+            "issue_edit",
+            json!({"ref": id, "title": "Again"})
+        ),
+        refused(
+            "change_unknown",
+            "issue_create",
+            json!({"project": project, "title": "New", "description": "D", "type": "task"}),
+        ),
+        refused(
+            "change_unknown",
+            "report_create",
+            json!({"text": "It broke", "project": project}),
+        ),
+        refused("tracker_error", "issue_show", json!({"ref": id})),
+    );
+    assert!(edited.contains("may have been made or not"), "{edited}");
+    assert!(
+        created.contains("issue_search a new item's title"),
+        "{created}"
+    );
+    assert!(shown.contains("try again in a minute"), "{shown}");
+    assert!(!shown.contains("change"), "{shown}");
+    let kept = node.call("report_list", json!({})).await.unwrap();
+    let report = kept["reports"][0]["id"].as_str().unwrap();
+    assert!(reported.contains(report), "{reported}");
+    assert!(reported.contains("report_move"), "{reported}");
+    node.stop().await;
+    std::fs::remove_dir_all(dir).unwrap();
 }

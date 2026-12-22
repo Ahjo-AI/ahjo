@@ -220,7 +220,14 @@ impl Issues {
                     .await
             }
         }
-        .map_err(|e| Error::new("tracker_error", format!("{e:#}")))?;
+        .map_err(|e| {
+            let code = if beads::change_unknown(&e) {
+                ahjo_issue_contract::CHANGE_UNKNOWN
+            } else {
+                ahjo_issue_contract::TRACKER_ERROR
+            };
+            Error::new(code, format!("{e:#}"))
+        })?;
         self.refresh();
         Ok(reference)
     }
