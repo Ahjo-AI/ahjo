@@ -50,6 +50,18 @@ async fn an_agents_session_is_used_again_and_a_namesake_is_left_alone() {
     let fakes = server.dir().join("fakes");
     std::fs::create_dir(&fakes).unwrap();
     write_script(&fakes.join("pi"), "#!/bin/sh\nexec /bin/sleep 600\n");
+    // The launcher starts it through a wrapper, which notes its words and
+    // then runs what follows its `--`.
+    let through = server.dir().join("through");
+    write_script(
+        &fakes.join("wrap"),
+        &format!(
+            "#!/bin/sh\necho \"$1 $2 $3\" >>'{}'\nshift 2\nexec \"$@\"\n",
+            through.display()
+        ),
+    );
+    let launcher = server.dir().join("launch.conf");
+    std::fs::write(&launcher, "harness pi wrap auto -- pi --mine\n").unwrap();
     // A session takes the PATH of the node that starts it, which is this
     // process: the fake must come first or the real harness would run.
     // SAFETY: this file's only test, before anything reads the environment.
@@ -71,7 +83,10 @@ async fn an_agents_session_is_used_again_and_a_namesake_is_left_alone() {
         .trim()
         .to_owned();
 
-    let config = format!("[terminals]\nsocket = {:?}\n", server.socket_path());
+    let config = format!(
+        "[terminals]\nsocket = {:?}\nlaunch = {launcher:?}\n",
+        server.socket_path()
+    );
     let node = Node::start(&[ahjo_terminals::LISTING], &config)
         .await
         .unwrap();
@@ -123,6 +138,8 @@ async fn an_agents_session_is_used_again_and_a_namesake_is_left_alone() {
         (server.display("demo-reviewer", "#{pane_current_command}") == "sleep").then_some(())
     })
     .await;
+    let noted = std::fs::read_to_string(&through).unwrap();
+    assert!(noted.lines().all(|line| line == "auto -- pi"), "{noted:?}");
 
     // Another attempt wants the reviewer while the first holds it: it gets
     // a session of its own, which ends with it.
