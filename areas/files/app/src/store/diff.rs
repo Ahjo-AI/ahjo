@@ -211,8 +211,8 @@ pub fn fold(
         let keep_tail = if k < lines.len() { CONTEXT } else { 0 };
         let run = k - start;
         let hide = run.saturating_sub(keep_head + keep_tail);
-        let from = lines[start + keep_head.min(run)];
-        if hide <= FOLD_LEAST || open.contains(&from) {
+        // Something is hidden, so the line after the head's context exists.
+        if hide <= FOLD_LEAST || open.contains(&lines[start + keep_head]) {
             out.extend(lines[start..k].iter().map(|&i| Shown::Line(i)));
             continue;
         }
@@ -231,6 +231,18 @@ pub fn fold(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A short run after the last change ended past the lines, and took the
+    /// app with it (ahjo-rlje).
+    #[test]
+    fn a_change_at_any_distance_from_the_end_is_shown() {
+        for after in 0..12 {
+            let mut changed = vec![false; 20 + after + 1];
+            changed[20] = true;
+            let shown = fold(&changed, &[], &Default::default());
+            assert!(shown.contains(&Shown::Line(20)), "{after} lines after");
+        }
+    }
 
     #[test]
     fn unchanged_runs_fold_to_their_context_and_open_on_asking() {

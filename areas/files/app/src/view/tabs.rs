@@ -476,7 +476,7 @@ impl FilesPage {
 
     /// A tab with unsaved changes asked to close.
     pub(super) fn closing_line(&self, t: &Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let key = self.closing.as_ref()?;
+        let key = self.asked_to_close()?;
         Some(
             div()
                 .flex_none()

@@ -261,6 +261,8 @@ pub struct FilesPage {
     pub(crate) repos: HashMap<String, Vec<ahjo_files_contract::FileState>>,
     no_repo: std::collections::HashSet<String>,
     status_asked: std::collections::HashSet<String>,
+    /// Repositories that changed while they were being read: read again.
+    status_due: std::collections::HashSet<String>,
     pub states: HashMap<String, char>,
     pub(crate) renames: HashMap<String, Rename>,
     pub holding: std::collections::HashSet<String>,
@@ -806,6 +808,7 @@ impl FilesPage {
             repos: HashMap::new(),
             no_repo: Default::default(),
             status_asked: Default::default(),
+            status_due: Default::default(),
             states: HashMap::new(),
             renames: HashMap::new(),
             holding: Default::default(),
@@ -2041,8 +2044,16 @@ impl FilesPage {
         cx.notify()
     }
     pub(crate) fn finish_edit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.asked_to_close().is_some() {
+            self.close_cancel(cx);
+            return;
+        }
+        if self.confirm_close_panel {
+            self.cancel_close_panel(cx);
+            return;
+        }
         if self.opened.as_ref().is_some_and(|o| !o.editing) {
-            if self.naming_new() {
+            if self.naming_shown() {
                 self.stop_naming(w, cx);
             } else if self.is_panel {
                 self.close_panel(w, cx);
@@ -2059,8 +2070,6 @@ impl FilesPage {
         if self.confirm_discard {
             // Esc on the question is its safe answer.
             self.keep_editing(w, cx);
-        } else if self.closing.is_some() {
-            self.close_cancel(cx);
         } else if self.conflict {
             self.cancel_conflict(w, cx);
         } else if dirty && self.opened.as_ref().is_some_and(|o| o.saving) {
@@ -2197,9 +2206,13 @@ impl FilesPage {
                     }
                 }
                 p.tabs.moved(&key, new_key.clone());
-                // Asked while the save was on its way: nothing is left to ask.
-                if p.closing.as_ref() == Some(&key) && !p.drafts.contains_key(&new_key) {
-                    p.closing = None;
+                // Asked while the save was on its way: about what was typed
+                // since, if anything was.
+                if p.closing.as_ref() == Some(&key) {
+                    p.closing = Some(new_key.clone()).filter(|k| p.drafts.contains_key(k));
+                }
+                if p.drafts.is_empty() {
+                    p.confirm_close_panel = false;
                 }
                 // Our own write is not a change to show.
                 p.seen.remove(&target);
@@ -2433,6 +2446,8 @@ impl FilesPage {
     }
     pub fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_discard = false;
+        // No edit is left to save, as a copy or over theirs.
+        self.conflict = false;
         if let Some(opened) = self.opened.as_mut() {
             self.drafts.remove(&opened.key());
             let saved = opened.saved.clone();
@@ -2508,6 +2523,15 @@ impl FilesPage {
     /// A new file's or folder's name is being given, in the find's place.
     pub(crate) fn naming_new(&self) -> bool {
         matches!(self.naming, Some(Naming::File(_) | Naming::Folder(_)))
+    }
+    /// That name's box is on screen: the list's head draws it, and the panel
+    /// shows either its list or a file.
+    pub(crate) fn naming_shown(&self) -> bool {
+        self.naming_new()
+            && match self.is_panel {
+                true => self.opened.is_none(),
+                false => self.side != Side::Hidden,
+            }
     }
     pub fn stop_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.naming = None;

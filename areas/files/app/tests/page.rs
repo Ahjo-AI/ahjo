@@ -2608,6 +2608,93 @@ fn the_closing_question_ends_with_esc_or_a_save(cx: &mut TestAppContext) {
         b"my draft"
     );
     assert_eq!(std::fs::read(root.join("note.txt")).unwrap(), b"other edit");
+
+    // The discard question goes with a save too.
+    click(cx, "file-view-note (mine).txt");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("more");
+    until(cx, "unsaved again", |cx| {
+        cx.debug_bounds("files-unsaved").is_some()
+    });
+    cx.simulate_keystrokes("escape");
+    until(cx, "asked before discarding", |cx| {
+        cx.debug_bounds("files-keep-editing").is_some()
+    });
+    cx.simulate_keystrokes("ctrl-s");
+    until(cx, "saved, and nothing asked", |cx| {
+        cx.debug_bounds("files-keep-editing").is_none()
+            && std::fs::read(root.join("note (mine).txt")).unwrap() == b"more"
+    });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The question before a tab closes shows over that tab's file only, so
+/// its Save cannot save another; and discarding an edit that met another's
+/// takes the offers to save it along (ahjo-2aoy).
+#[gpui::test]
+fn a_question_about_an_edit_goes_where_the_edit_goes(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-question-place");
+    std::fs::write(root.join("one.txt"), "one").unwrap();
+    std::fs::write(root.join("two.txt"), "two").unwrap();
+    let running = start(root.clone());
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[ahjo_files_app::build], Some(url), None, w, cx)
+    });
+    tree(cx, "file-row-one.txt");
+    for name in ["two", "one"] {
+        click(cx, &format!("file-row-{name}.txt"));
+        until(cx, "shown to read", |cx| {
+            cx.debug_bounds(if name == "one" {
+                "file-view-one.txt"
+            } else {
+                "file-view-two.txt"
+            })
+            .is_some()
+                && cx.debug_bounds("files-edit").is_some()
+        });
+        click(cx, "files-edit");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("edited");
+        until(cx, "unsaved", |cx| {
+            cx.debug_bounds("files-unsaved").is_some()
+        });
+    }
+    cx.simulate_keystrokes("ctrl-w");
+    until(cx, "asked before closing", |cx| {
+        cx.debug_bounds("files-closing").is_some()
+    });
+    click(cx, "files-tab-two.txt");
+    until(cx, "the other file, not asked about", |cx| {
+        cx.debug_bounds("file-view-two.txt").is_some() && cx.debug_bounds("files-closing").is_none()
+    });
+    click(cx, "files-tab-one.txt");
+    until(cx, "asked over its own file", |cx| {
+        cx.debug_bounds("files-closing").is_some()
+    });
+    click(cx, "files-close-save");
+    until(cx, "saved and closed", |cx| {
+        std::fs::read(root.join("one.txt")).unwrap() == b"edited"
+            && cx.debug_bounds("files-tab-one.txt").is_none()
+    });
+    assert_eq!(std::fs::read(root.join("two.txt")).unwrap(), b"two");
+
+    until(cx, "the other edit shown", |cx| {
+        cx.debug_bounds("files-discard").is_some()
+    });
+    std::fs::write(root.join("two.txt"), "theirs").unwrap();
+    click(cx, "files-save");
+    until(cx, "conflict", |cx| {
+        cx.debug_bounds("conflict-copy").is_some()
+    });
+    click(cx, "files-discard");
+    until(cx, "theirs to read, nothing offered", |cx| {
+        cx.debug_bounds("files-edit").is_some() && cx.debug_bounds("conflict-copy").is_none()
+    });
+    assert_eq!(std::fs::read(root.join("two.txt")).unwrap(), b"theirs");
     drop(running);
     std::fs::remove_dir_all(root).unwrap();
 }

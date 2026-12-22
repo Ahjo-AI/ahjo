@@ -351,9 +351,10 @@ impl FilesPage {
 
     /// The tab asked to close with unsaved changes: saved first, or not.
     pub fn close_saving(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = self.closing.take() else {
+        let Some(key) = self.asked_to_close().cloned() else {
             return;
         };
+        self.closing = None;
         if save {
             self.close_after_save = Some(key);
             self.save(cx);
@@ -363,6 +364,13 @@ impl FilesPage {
             self.after_close(window, cx);
         }
         cx.notify();
+    }
+
+    /// The tab asked about before it closes, while its file is the one
+    /// shown: over another file, Save would save that one.
+    pub(crate) fn asked_to_close(&self) -> Option<&Key> {
+        let shown = self.opened.as_ref()?.key();
+        self.closing.as_ref().filter(|k| **k == shown)
     }
 
     pub fn close_cancel(&mut self, cx: &mut Context<Self>) {
@@ -626,8 +634,8 @@ impl FilesPage {
         match k.key.as_str() {
             "tab" if ctrl && !alt => self.switch_step(!shift, cx),
             "escape" if self.switching.is_some() => self.switch_done(false, window, cx),
-            "escape" if self.closing.is_some() => self.close_cancel(cx),
-            "escape" if self.naming_new() => self.stop_naming(window, cx),
+            "escape" if self.asked_to_close().is_some() => self.close_cancel(cx),
+            "escape" if self.naming_shown() => self.stop_naming(window, cx),
             // The editor saves by itself; its find and replace fields do not.
             "s" if ctrl
                 && !alt
@@ -997,8 +1005,12 @@ impl FilesPage {
             },
             move |p, answer, cx| {
                 p.status_asked.remove(&folder);
+                let due = p.status_due.remove(&folder);
                 if p.tree.node != node {
                     return;
+                }
+                if due && p.status_asked.insert(folder.clone()) {
+                    p.read_status(folder.clone(), cx);
                 }
                 if answer.as_ref().is_err_and(|error| {
                     matches!(
@@ -1058,6 +1070,9 @@ impl FilesPage {
         for repo in repos {
             if self.status_asked.insert(repo.clone()) {
                 self.read_status(repo, cx);
+            } else {
+                // The answer on its way may be from before the change.
+                self.status_due.insert(repo);
             }
         }
     }
