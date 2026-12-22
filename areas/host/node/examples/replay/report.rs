@@ -136,10 +136,10 @@ impl Breach {
     }
 }
 
-/// More than any build held above its highest two-second sample: 1.1 GiB
-/// was the most, by a reader that looked every 0.1 s (ahjo-ceh0,
-/// 2026-12-23).
-const MISSED: u64 = 3 * GIB / 2;
+/// More than any job held above its highest two-second sample: 1.6 GiB
+/// was the most of 111 jobs, by a reader that looked every 0.1 s
+/// (ahjo-ceh0, 2026-12-23).
+const MISSED: u64 = 2 * GIB;
 
 /// The meter's own step.
 const STEP_MS: u64 = 2_000;
