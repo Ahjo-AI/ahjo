@@ -95,7 +95,7 @@ fn a_gone_session_s_answer_starts_a_fresh_session_in_its_project(cx: &mut gpui::
     );
     assert!(brief.contains("Desk: WisQi answered AH93"), "{brief}");
     assert!(
-        brief.contains("His answer: Use the smaller index."),
+        brief.contains("The answer: Use the smaller index."),
         "{brief}"
     );
     assert!(brief.contains("`desk take AH93`"), "{brief}");

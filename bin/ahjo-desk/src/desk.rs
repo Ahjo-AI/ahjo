@@ -1079,14 +1079,14 @@ pub fn handover(config: &Config, ask: &Ask, gone: &str) -> String {
     );
     let comment = ask.answer.as_ref().map(|a| a.comment.trim()).unwrap_or("");
     if !comment.is_empty() {
-        words.push_str(&format!("\n\nHis answer: {comment}"));
+        words.push_str(&format!("\n\nThe answer: {comment}"));
     }
     words.push_str(&match config.command() {
         Some(command) => format!(
-            "\n\nRead the ask and his whole answer with `{command} show {id}`, run `{command} take {id}` here so the desk ties it to this session, then carry on with the work it was for.",
+            "\n\nRead the ask and the whole answer with `{command} show {id}`, run `{command} take {id}` here so the desk ties it to this session, then carry on with the work it was for.",
             id = ask.id
         ),
-        None => "\n\nRead the ask and his whole answer on the desk, then carry on with the work it was for.".into(),
+        None => "\n\nRead the ask and the whole answer on the desk, then carry on with the work it was for.".into(),
     });
     words
 }
@@ -1117,7 +1117,7 @@ fn said(ask: &Ask) -> String {
                 a.answers.len(),
                 ask.questions.len()
             ),
-            _ => "answered in his words".into(),
+            _ => "answered in words".into(),
         })
         .unwrap_or_else(|| "answered".into())
 }
@@ -1768,7 +1768,7 @@ mod handover_tests {
             "{brief}"
         );
         assert!(
-            brief.contains("His answer: Use the smaller index."),
+            brief.contains("The answer: Use the smaller index."),
             "{brief}"
         );
         assert!(
@@ -1825,10 +1825,10 @@ mod handover_tests {
         assert!(!c.is_his("WisQi") && !c.is_his(""));
     }
 
-    /// With Perttu's settings the words read as they did when his name and
-    /// the command were written into them (ahjo-lo6p.2).
+    /// The user's name and the command come from the settings (ahjo-lo6p.2);
+    /// no word says who the user is beyond that.
     #[test]
-    fn what_desk_types_with_his_settings_reads_as_before() {
+    fn what_desk_types_takes_the_name_and_the_command_from_the_settings() {
         let c = landmass();
         let a = answered();
         let said = said(&a);
@@ -1841,7 +1841,7 @@ mod handover_tests {
         assert_eq!(
             handover(&c, &a, "s"),
             format!(
-                "[from Ahjo Desk · WisQi's answer to AH93 · ctx-rhn]\nDesk: WisQi answered AH93 \"Retrieval quality\" ({said}). The session that asked it, s, is gone, so the ask is yours now.\n\nHis answer: Use the smaller index.\n\nRead the ask and his whole answer with `desk show AH93`, run `desk take AH93` here so the desk ties it to this session, then carry on with the work it was for."
+                "[from Ahjo Desk · WisQi's answer to AH93 · ctx-rhn]\nDesk: WisQi answered AH93 \"Retrieval quality\" ({said}). The session that asked it, s, is gone, so the ask is yours now.\n\nThe answer: Use the smaller index.\n\nRead the ask and the whole answer with `desk show AH93`, run `desk take AH93` here so the desk ties it to this session, then carry on with the work it was for."
             )
         );
         assert!(c.is_his("WisQi") && !c.is_his("ahjo-lead"));

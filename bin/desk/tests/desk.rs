@@ -981,16 +981,12 @@ fn a_development_desk_runs_beside_the_installed_one() {
 /// script called `claude`, which finds its prompt in the file `prompt`.
 #[cfg(unix)]
 fn checked_home(script: &str, check: &str) -> Home {
-    use std::os::unix::fs::PermissionsExt;
     let home = Home::new(&format!("[desk]\nuser = \"Robin\"\n{check}"));
-    let at = |name: &str| home.dir.path().join(name);
-    std::fs::create_dir(at("bin")).unwrap();
     let script = format!(
-        "#!/bin/sh\ncat > '{0}/prompt'\necho \"$*\" > '{0}/flags'\n{script}\n",
+        "cat > '{0}/prompt'\necho \"$*\" > '{0}/flags'\n{script}",
         home.dir.path().display()
     );
-    std::fs::write(at("bin/claude"), script).unwrap();
-    std::fs::set_permissions(at("bin/claude"), PermissionsExt::from_mode(0o755)).unwrap();
+    home.program("claude", &script);
     std::fs::write(
         home.config().join("rules.md"),
         "Never ask about a wood by its Latin name.\n",
