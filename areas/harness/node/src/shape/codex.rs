@@ -657,6 +657,12 @@ fn hooks_file(p: &Path) -> Result<Value, Error> {
     }
 }
 
+/// The file with each hook's switch and trust: a change to any `hooks.json`
+/// writes it too.
+pub fn switches(roots: &Roots) -> PathBuf {
+    codex_home(roots).join("config.toml")
+}
+
 /// Changes a hook in a `hooks.json`. Codex keys each hook's switch and
 /// trust by its place in the file, so when hooks move, their entries in
 /// `[hooks.state]` move with them.
@@ -668,8 +674,8 @@ pub fn hook_edit(roots: &Roots, e: &HookEdit) -> Result<HookEdited, Error> {
             "Codex hooks are changed in a hooks.json",
         ));
     }
-    let config = codex_home(roots).join("config.toml");
-    let mut v = hooks_file(&file)?;
+    let config = switches(roots);
+    let v = hooks_file(&file)?;
     let mut doc = read_doc(&config)?;
     let key_file = shown(&file);
     // Each handler of the events touched, with its state, by place.
@@ -679,6 +685,8 @@ pub fn hook_edit(roots: &Roots, e: &HookEdit) -> Result<HookEdited, Error> {
         HookChange::Remove { at, .. } | HookChange::Switch { at, .. } => vec![at.event.clone()],
     };
     events.dedup();
+    let touched: Vec<&str> = events.iter().map(String::as_str).collect();
+    let mut v = edit::formed(&file, v, &touched)?;
     let mut states: Vec<(String, Value, Option<toml_edit::Item>)> = vec![];
     for event in &events {
         let groups = v["hooks"][event].as_array().cloned().unwrap_or_default();
@@ -697,48 +705,21 @@ pub fn hook_edit(roots: &Roots, e: &HookEdit) -> Result<HookEdited, Error> {
     match &e.change {
         HookChange::Add { hook } => {
             edit::known_event("codex", &hook.event)?;
-            let mut h = json!({"type": "command", "command": hook.command.trim()});
-            if hook.command.trim().is_empty() {
-                return Err(Error::new(INVALID, "a hook needs a command"));
-            }
-            if let Some(t) = hook.timeout {
-                h["timeout"] = json!(t);
-            }
-            let matcher = hook
-                .matcher
-                .as_deref()
-                .map(str::trim)
-                .filter(|m| !m.is_empty());
-            edit::insert(&mut v, &hook.event, matcher, h);
+            let (matcher, h) = edit::new_hook(hook)?;
+            edit::insert(&mut v, &hook.event, matcher.as_deref(), h);
         }
         HookChange::Set { at, was, hook } => {
             edit::known_event("codex", &hook.event)?;
-            let (_, mut old) = edit::take(&mut v, at, was)?;
-            if hook.command.trim().is_empty() {
-                return Err(Error::new(INVALID, "a hook needs a command"));
-            }
-            old["command"] = json!(hook.command.trim());
-            match hook.timeout {
-                Some(t) => old["timeout"] = json!(t),
-                None => {
-                    if let Some(o) = old.as_object_mut() {
-                        o.remove("timeout");
-                    }
-                }
-            }
-            let matcher = hook
-                .matcher
-                .as_deref()
-                .map(str::trim)
-                .filter(|m| !m.is_empty());
-            edit::insert(&mut v, &hook.event, matcher, old);
+            let old = edit::take(&mut v, &key_file, at, was)?;
+            let (matcher, h) = edit::changed(hook, &key_file, &at.event, old)?;
+            edit::insert(&mut v, &hook.event, matcher.as_deref(), h);
         }
         HookChange::Remove { at, was } => {
-            edit::take(&mut v, at, was)?;
+            edit::take(&mut v, &key_file, at, was)?;
         }
         HookChange::Switch { at, was, on } => {
             let h = &v["hooks"][&at.event][at.group]["hooks"][at.index];
-            if super::claude::hook("", Origin::User, &at.event, None, h, true, 0, 0).run != *was {
+            if !edit::runs(&key_file, &at.event, h, was) {
                 return Err(Error::new(
                     STALE,
                     "the hook changed since it was read; read it again",
@@ -765,7 +746,16 @@ pub fn hook_edit(roots: &Roots, e: &HookEdit) -> Result<HookEdited, Error> {
                                 t.remove("enabled");
                             }
                         } else {
-                            table["enabled"] = toml_edit::value(false);
+                            let table = table.as_table_like_mut().ok_or_else(|| {
+                                Error::new(
+                                    INVALID,
+                                    format!(
+                                        "{} has this hook's state in a form Ahjo does not know: change the file itself",
+                                        config.display()
+                                    ),
+                                )
+                            })?;
+                            table.insert("enabled", toml_edit::value(false));
                         }
                         if table.as_table_like().is_some_and(|t| t.is_empty()) {
                             item = None;
@@ -796,10 +786,9 @@ pub fn hook_edit(roots: &Roots, e: &HookEdit) -> Result<HookEdited, Error> {
 fn read_doc(p: &Path) -> Result<Option<toml_edit::DocumentMut>, Error> {
     match std::fs::read_to_string(p) {
         Ok(t) => t.parse::<toml_edit::DocumentMut>().map(Some).map_err(|e| {
-            Error::new(
-                INVALID,
-                format!("{} does not read as TOML: {e}", p.display()),
-            )
+            // Its own words quote the line, which may hold a secret.
+            let what = format!("TOML{}", super::line_of(&t, e.span()));
+            Error::new(INVALID, super::unread(p, &what))
         }),
         Err(_) => Ok(None),
     }

@@ -22,6 +22,13 @@ use gpui::{
 };
 use serde_json::Value;
 
+/// Beside a hook's field whose text is not shown.
+const HIDDEN_PART: &str =
+    "Hidden because it may hold a secret. Leave it to keep it, or type a whole new one.";
+
+/// Beside a setting's value with something in it that is not shown.
+const HIDDEN_VALUE: &str = "(set, not shown …) stands for a value that may be a secret. Leave it to keep the value, or type a new one in its place.";
+
 /// The entities the Agent and Skills views type into, made once.
 pub(crate) struct Inputs {
     pub folder: Entity<TextField>,
@@ -261,7 +268,7 @@ impl HarnessPage {
                     // What the other harness, or the folder before a
                     // change on disk, had open is not this one's: the
                     // reader follows what is shown.
-                    if !v.editing && !sh::holds(&shape, &v.pick) {
+                    if !v.editing && !v.stays_open(&shape) {
                         v.pick = Pick::None;
                         v.file = None;
                     }
@@ -270,8 +277,10 @@ impl HarnessPage {
                     let first = (v.pick == Pick::None && !v.editing)
                         .then(|| sh::opening(&shape))
                         .flatten();
-                    v.shape = Some(shape);
                     v.error = None;
+                    let before = page.may_be_hidden();
+                    page.shape.shape = Some(shape);
+                    page.refill(before, cx);
                     if let Some(path) = first {
                         page.shape.pick = Pick::File(path.clone());
                         page.file_read(path, cx);
@@ -285,6 +294,31 @@ impl HarnessPage {
             cx.notify();
         });
         cx.notify();
+    }
+
+    /// The open hook's or setting's fields that can hold what is not shown,
+    /// each with the text it was given.
+    fn may_be_hidden(&self) -> Vec<(Entity<TextField>, String)> {
+        let i = &self.inputs;
+        let mut out = vec![];
+        if let Some(h) = self.shape.hook() {
+            out.push((i.command.clone(), h.run.clone()));
+            out.push((i.matcher.clone(), h.matcher.clone().unwrap_or_default()));
+        }
+        if let Some(s) = self.shape.setting() {
+            out.push((i.value.clone(), sh::value_words(&s.value)));
+        }
+        out
+    }
+
+    /// What is not shown gets another tag when it changes or the node starts
+    /// again, and the old one is refused: a field left alone gets the new.
+    fn refill(&mut self, before: Vec<(Entity<TextField>, String)>, cx: &mut Context<Self>) {
+        for ((field, old), (_, new)) in before.into_iter().zip(self.may_be_hidden()) {
+            if old != new && field.read(cx).text == old {
+                field.update(cx, |f, cx| f.set(&new, false, cx));
+            }
+        }
     }
 
     pub(crate) fn shape_pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
@@ -460,7 +494,7 @@ impl HarnessPage {
                     file,
                     event: hook.event,
                     matcher: hook.matcher,
-                    command: hook.command,
+                    command: hook.command.unwrap_or_default(),
                     timeout: hook.timeout,
                 },
                 cx,
@@ -542,7 +576,7 @@ impl HarnessPage {
         let hook = sh::HookSpec {
             event,
             matcher: (!matcher.is_empty()).then_some(matcher),
-            command,
+            command: Some(command),
             timeout,
         };
         match self.shape.pick.clone() {
@@ -721,6 +755,7 @@ impl HarnessPage {
         if !v.dir.is_empty() {
             head = head.child(
                 pane::act(t, "shape-refresh", "Refresh")
+                    .debug_selector(|| "shape-refresh".into())
                     .tooltip(kit::tip("Read the folder again"))
                     .on_click(cx.listener(|s, _, _, cx| s.shape_load(cx))),
             );
@@ -1119,10 +1154,11 @@ impl HarnessPage {
                 let row = self
                     .part(
                         t,
-                        SharedString::from(id),
+                        SharedString::from(id.clone()),
                         Pick::Hook(h.file.clone(), at),
                         cx,
                     )
+                    .debug_selector(move || id)
                     .items_start()
                     .py(px(tokens::P4))
                     .child(
@@ -1141,7 +1177,14 @@ impl HarnessPage {
                                         |m| {
                                             kit::badge(
                                                 t,
-                                                SharedString::from(format!("m-{}", h.run)),
+                                                SharedString::from(format!(
+                                                    "m-{}-{}-{}-{}-{}",
+                                                    h.file,
+                                                    h.at.event,
+                                                    h.at.parked,
+                                                    h.at.group,
+                                                    h.at.index
+                                                )),
                                                 m,
                                                 "Its matcher".into(),
                                             )
@@ -1496,14 +1539,20 @@ impl HarnessPage {
                     ));
                 }
                 let events = sh::events(&shape.harness).join(", ");
+                let hidden = |shown: Option<&str>, or: &str| {
+                    let hidden = shown.is_some_and(sh::not_shown);
+                    if hidden { HIDDEN_PART } else { or }.to_owned()
+                };
+                let matcher = hook.as_ref().and_then(|h| h.matcher.as_deref());
+                let run = hook.as_ref().map(|h| h.run.as_str());
                 for (label, field, hint) in [
                     ("When", &i.event, events),
                     (
                         "Matching",
                         &i.matcher,
-                        "Empty matches every one".to_string(),
+                        hidden(matcher, "Empty matches every one"),
                     ),
-                    ("Run", &i.command, String::new()),
+                    ("Run", &i.command, hidden(run, "")),
                     ("Timeout", &i.timeout, String::new()),
                 ] {
                     let selector = format!("shape-hook-field-{label}");
@@ -1595,6 +1644,10 @@ impl HarnessPage {
                         label,
                         div().debug_selector(move || selector).child(field.clone()),
                     ));
+                }
+                let hidden = current.is_some_and(|s| sh::not_shown(&s.value.to_string()));
+                if hidden && !new {
+                    body = body.child(kit::note(t, HIDDEN_VALUE, Some(t.dim)));
                 }
                 body = body.child(kit::note(
                     t,

@@ -618,6 +618,245 @@ async fn a_harness_that_is_only_shown_is_not_edited() {
     ended(node, &w).await;
 }
 
+/// What may be a secret in Claude Code's and Codex's files is in no answer,
+/// and what holds it can still be changed without it: beside it, over it, and
+/// the right one of two that show the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hidden_value_is_shown_nowhere_and_outlives_an_edit() {
+    let w = world();
+    let claude = w.home.join(".claude/settings.json");
+    let config = w.home.join(".codex/config.toml");
+    let codex_hooks = w.home.join(".codex/hooks.json");
+    let hook = |run: &str| json!({"type": "command", "command": run});
+    let secret_hooks = json!({"Stop": [{"matcher": "", "hooks": [
+        hook("curl -u me:wren one"), hook("curl -u me:wren two"),
+        {"type": "prompt", "prompt": "Say done."},
+    ]}]});
+    put(
+        &claude,
+        &json!({
+            "env": {"PLACE": "wren", "OTHER": "wren too"},
+            "permissions": {"allow": ["Bash(API_KEY=wren deploy:*)", "WebFetch"]},
+            "hooks": secret_hooks,
+        })
+        .to_string(),
+    );
+    put(
+        &config,
+        "[model_providers.corp]\nbase_url = \"https://a.example\"\n\n\
+         [model_providers.corp.http_headers]\nX-Team = \"wren\"\n\n\
+         [mcp_servers.mail]\ncommand = \"mail\"\nargs = [\"--token\", \"wren\"]\n",
+    );
+    put(&codex_hooks, &json!({"hooks": secret_hooks}).to_string());
+    let node = started(&w).await;
+    let shape = |harness: &'static str| {
+        let asked = json!({"dir": w.dir, "harness": harness});
+        let answer = node.call("harness_show_shape", asked);
+        async move {
+            let shape = answer.await.unwrap();
+            assert!(!shape.to_string().contains("wren"), "{shape:#}");
+            shape
+        }
+    };
+    let setting = |shape: &Value, key: &str| {
+        let all = shape["settings"].as_array().unwrap();
+        let found = all.iter().find(|s| s["key"] == key);
+        found.unwrap_or_else(|| panic!("{key} in {shape:#}"))["value"].clone()
+    };
+    let saved = |file: &Path| std::fs::read_to_string(file).unwrap();
+    let json_in = |file: &Path| serde_json::from_str::<Value>(&saved(file)).unwrap();
+
+    // A list with a hidden rule in it, and an object with a hidden header.
+    let seen = shape("claude").await;
+    let mut allow = setting(&seen, "permissions.allow");
+    allow.as_array_mut().unwrap().push(json!("Read"));
+    let set = |harness: &str, file: &Path, key: &str, value: &Value| {
+        node.call(
+            "harness_edit_setting",
+            json!({"harness": harness, "file": file, "key": key, "value": value.to_string()}),
+        )
+    };
+    set("claude", &claude, "permissions.allow", &allow)
+        .await
+        .unwrap();
+    assert_eq!(
+        json_in(&claude)["permissions"]["allow"],
+        json!(["Bash(API_KEY=wren deploy:*)", "WebFetch", "Read"])
+    );
+    let mut corp = setting(&shape("codex").await, "model_providers.corp");
+    corp["base_url"] = json!("https://b.example");
+    set("codex", &config, "model_providers.corp", &corp)
+        .await
+        .unwrap();
+    let text = saved(&config);
+    assert!(text.contains("base_url = \"https://b.example\""), "{text}");
+    let at = text.find("X-Team").expect("the header");
+    assert!(text[at..].starts_with("X-Team = \"wren\""), "{text}");
+
+    // What stands for a value is written nowhere it does not stand for it.
+    let place = setting(&seen, "env.PLACE");
+    let project = w.dir.join(".claude/settings.json");
+    let before = (saved(&claude), saved(&project));
+    for (file, key) in [
+        (&claude, "env.OTHER"),
+        (&claude, "model"),
+        (&project, "env.PLACE"),
+    ] {
+        let refused = set("claude", file, key, &place).await.unwrap_err();
+        assert_eq!(refused.code, "harness_stale", "{key}: {refused:?}");
+    }
+    let place = place.as_str().unwrap();
+    let new = json!({"harness": "claude", "file": claude, "event": "Stop"});
+    for (command, matcher) in [(place, "Bash"), ("say", place)] {
+        let mut new = new.clone();
+        (new["command"], new["matcher"]) = (json!(command), json!(matcher));
+        let refused = node.call("harness_create_hook", new).await.unwrap_err();
+        assert_eq!(refused.code, "harness_stale", "{refused:?}");
+    }
+    let named = format!("env.{place}");
+    let refused = set("claude", &claude, &named, &json!("x")).await;
+    assert_eq!(refused.unwrap_err().code, "harness_invalid");
+    assert_eq!((saved(&claude), saved(&project)), before);
+    // Over it: the new value needs nothing of the old.
+    set("claude", &claude, "env.PLACE", &json!("here"))
+        .await
+        .unwrap();
+    assert_eq!(json_in(&claude)["env"]["PLACE"], "here");
+
+    for (harness, file) in [("claude", &claude), ("codex", &codex_hooks)] {
+        let seen = shape(harness).await;
+        let run = |index: usize| {
+            let all = seen["hooks"].as_array().unwrap();
+            let at = |h: &&Value| h["at"]["event"] == "Stop" && h["at"]["index"] == index;
+            all.iter().find(at).unwrap()["run"].clone()
+        };
+        let at = |index: usize, was: Value, more: Value| {
+            let mut input = json!({"harness": harness, "file": file, "event": "Stop",
+                                   "group": 0, "index": index, "was": was});
+            let more = more.as_object().unwrap().clone();
+            input.as_object_mut().unwrap().extend(more);
+            input
+        };
+        let hooks = || json_in(file)["hooks"]["Stop"][0]["hooks"].clone();
+        // A prompt does not become a command.
+        let edit = at(2, run(2), json!({"new_command": "Say done now."}));
+        let refused = node.call("harness_edit_hook", edit).await.unwrap_err();
+        assert_eq!(refused.code, "harness_invalid", "{refused:?}");
+        // The timeout alone, the command left out or given back as shown.
+        // The changed hook goes last, so the next is at its place.
+        let edit = at(0, run(0), json!({"new_timeout": 5}));
+        node.call("harness_edit_hook", edit).await.unwrap();
+        let edit = at(0, run(1), json!({"new_timeout": 6, "new_command": run(1)}));
+        node.call("harness_edit_hook", edit).await.unwrap();
+        // A hook that is a prompt stays one.
+        let edit = at(0, run(2), json!({"new_timeout": 7}));
+        node.call("harness_edit_hook", edit).await.unwrap();
+        assert_eq!(
+            hooks(),
+            json!([
+                {"type": "command", "command": "curl -u me:wren one", "timeout": 5},
+                {"type": "command", "command": "curl -u me:wren two", "timeout": 6},
+                {"type": "prompt", "prompt": "Say done.", "timeout": 7},
+            ]),
+            "{harness}"
+        );
+        // Switched by what it shows, off and on.
+        let off = at(0, run(0), json!({"on": false}));
+        node.call("harness_switch_hook", off).await.unwrap();
+        let seen = shape(harness).await;
+        let all = seen["hooks"].as_array().unwrap();
+        let off = all.iter().find(|h| h["on"] == false).unwrap();
+        let mut on = at(0, off["run"].clone(), json!({"on": true}));
+        for part in ["group", "index", "parked"] {
+            on[part] = off["at"][part].clone();
+        }
+        node.call("harness_switch_hook", on).await.unwrap();
+        let seen = shape(harness).await;
+        let all = seen["hooks"].as_array().unwrap();
+        assert!(all.iter().all(|h| h["on"] == true), "{seen:#}");
+        assert!(saved(file).contains("me:wren one"), "{harness}");
+        // The first is removed; a stale page's second try takes no other.
+        let last = hooks().as_array().unwrap().len() - 1;
+        let first = (0..=last)
+            .find(|n| hooks()[*n]["timeout"] == 5)
+            .expect("the first hook");
+        let gone = at(first, run(0), json!({}));
+        node.call("harness_delete_hook", gone.clone())
+            .await
+            .unwrap();
+        for index in 0..last {
+            let mut again = gone.clone();
+            again["index"] = json!(index);
+            let refused = node.call("harness_delete_hook", again).await.unwrap_err();
+            assert_eq!(refused.code, "harness_stale", "{refused:?}");
+        }
+        assert_eq!(hooks().as_array().unwrap().len(), last, "{harness}");
+    }
+    ended(node, &w).await;
+}
+
+/// An edit keeps a matcher that is not shown, takes the command as the file
+/// has it too, and moves Codex's switch and trust along with the hook.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hidden_matcher_and_codex_trust_outlive_an_edit() {
+    let w = world();
+    let file = w.home.join(".codex/hooks.json");
+    let config = w.home.join(".codex/config.toml");
+    let hook = |run: &str| json!({"type": "command", "command": run});
+    let group = json!({"matcher": "TOKEN=wren",
+                       "hooks": [hook("curl -u me:wren one"), hook("two")]});
+    put(&file, &json!({"hooks": {"Stop": [group]}}).to_string());
+    let key = |index: usize| format!("{}:stop:0:{index}", file.to_string_lossy());
+    let state = format!(
+        "[hooks.state.{:?}]\nenabled = false\ntrusted_hash = \"kept\"\n",
+        key(0)
+    );
+    put(&config, &state);
+    let node = started(&w).await;
+    let asked = json!({"dir": w.dir, "harness": "codex"});
+    let seen = node.call("harness_show_shape", asked).await.unwrap();
+    assert!(!seen.to_string().contains("wren"), "{seen:#}");
+    let matcher = &seen["hooks"][0]["matcher"];
+    let edit = json!({"harness": "codex", "file": file, "event": "Stop", "group": 0, "index": 0,
+                      "was": "curl -u me:wren one", "new_matcher": matcher, "new_timeout": 5});
+    node.call("harness_edit_hook", edit).await.unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let mut changed = hook("curl -u me:wren one");
+    changed["timeout"] = json!(5);
+    assert_eq!(
+        saved["hooks"]["Stop"],
+        json!([{"matcher": "TOKEN=wren", "hooks": [hook("two"), changed]}])
+    );
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains(&key(1)) && !text.contains(&key(0)), "{text}");
+    assert!(text.contains("trusted_hash = \"kept\""), "{text}");
+    ended(node, &w).await;
+}
+
+/// A hook switched off is kept with its file's full path, however the file
+/// was named: whether a chat may see it goes by that path.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_switched_off_names_its_file_in_full() {
+    let w = world();
+    let node = started(&w).await;
+    let mut switch = json!({"harness": "claude", "file": "~/.claude/settings.json",
+                            "event": "PreToolUse", "group": 0, "index": 0, "was": "guard",
+                            "on": false});
+    let call = |input: Value| node.call("harness_switch_hook", input);
+    call(switch.clone()).await.unwrap();
+    let asked = json!({"dir": w.dir, "harness": "claude"});
+    let seen = node.call("harness_show_shape", asked).await.unwrap();
+    let hooks = seen["hooks"].as_array().unwrap();
+    let off = hooks.iter().find(|h| h["at"]["parked"] == true).unwrap();
+    assert_eq!(off["file"], json!(w.home.join(".claude/settings.json")));
+    (switch["on"], switch["parked"]) = (json!(true), json!(true));
+    switch["index"] = off["at"]["index"].clone();
+    call(switch).await.unwrap();
+    let text = std::fs::read_to_string(w.home.join(".claude/settings.json")).unwrap();
+    assert!(text.contains("guard"), "{text}");
+    ended(node, &w).await;
+}
+
 /// A file that does not read is named with the line at fault, and nothing
 /// of the line is quoted: it may hold a secret.
 #[tokio::test(flavor = "multi_thread")]
@@ -642,6 +881,93 @@ async fn a_broken_file_is_named_and_not_quoted() {
             .unwrap();
         assert!(shape["notes"].to_string().contains(said), "{shape:#}");
         assert!(!shape.to_string().contains("wren"), "{shape:#}");
+        // Nor does the refusal of an edit.
+        let file = w.home.join(match harness {
+            "codex" => ".codex/config.toml",
+            _ => ".claude/settings.json",
+        });
+        let edit = json!({"harness": harness, "file": file, "key": "model", "value": "x"});
+        let refused = node.call("harness_edit_setting", edit).await.unwrap_err();
+        assert!(refused.message.contains(said), "{refused:?}");
+        assert!(!refused.message.contains("wren"), "{refused:?}");
+    }
+    ended(node, &w).await;
+}
+
+/// Given back as it was answered, a command or a prompt stays as the file has
+/// it, down to its last newline. Hooks in a form no harness reads are
+/// refused, and the file stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_untouched_command_stays_whole_and_odd_hooks_are_refused() {
+    let w = world();
+    let claude = w.home.join(".claude/settings.json");
+    let codex = w.home.join(".codex/hooks.json");
+    let node = started(&w).await;
+    let edit = |harness: &str, file: &Path, was: &str| {
+        let edit = json!({"harness": harness, "file": file, "event": "Stop", "group": 0,
+                          "index": 0, "was": was, "new_command": was, "new_timeout": 5});
+        node.call("harness_edit_hook", edit)
+    };
+    for hook in [
+        json!({"type": "command", "command": "cat <<'E'\nhi\nE\n"}),
+        json!({"type": "prompt", "prompt": "Say if it is done.\n"}),
+    ] {
+        put(
+            &claude,
+            &json!({"hooks": {"Stop": [{"hooks": [hook]}]}}).to_string(),
+        );
+        let asked = json!({"dir": w.dir, "harness": "claude"});
+        let seen = node.call("harness_show_shape", asked).await.unwrap();
+        let run = seen["hooks"][0]["run"].as_str().unwrap().to_owned();
+        edit("claude", &claude, &run).await.unwrap();
+        let text = std::fs::read_to_string(&claude).unwrap();
+        let saved: Value = serde_json::from_str(&text).unwrap();
+        let mut now = hook.clone();
+        now["timeout"] = json!(5);
+        assert_eq!(saved["hooks"]["Stop"][0]["hooks"][0], now);
+    }
+    // Nor is a state of Codex's own that is no table.
+    put(
+        &codex,
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}}"#,
+    );
+    let config = w.home.join(".codex/config.toml");
+    let state = format!("[hooks.state]\n\"{}:stop:0:0\" = true\n", codex.display());
+    put(&config, &state);
+    let off = json!({"harness": "codex", "file": codex, "event": "Stop", "group": 0,
+                     "index": 0, "was": "x", "on": false});
+    let refused = node.call("harness_switch_hook", off).await.unwrap_err();
+    assert_eq!(refused.code, "harness_invalid", "{refused:?}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), state);
+    std::fs::remove_file(&config).unwrap();
+    // What else the file has under `hooks` is not in the way.
+    put(&claude, r#"{"hooks":{"_note":"mine"}}"#);
+    let new = json!({"harness": "claude", "file": claude, "event": "Stop", "command": "x"});
+    node.call("harness_create_hook", new).await.unwrap();
+    let text = std::fs::read_to_string(&claude).unwrap();
+    assert!(text.contains("_note") && text.contains("Stop"), "{text}");
+    for odd in [
+        "[]",
+        r#"{"hooks":[]}"#,
+        r#"{"hooks":{"Stop":{}}}"#,
+        r#"{"hooks":{"Stop":["x"]}}"#,
+        r#"{"hooks":{"Stop":[{"hooks":["x"]}]}}"#,
+    ] {
+        for (harness, file) in [("claude", &claude), ("codex", &codex)] {
+            put(file, odd);
+            let refused = edit(harness, file, "x").await.unwrap_err();
+            assert_eq!(
+                refused.code, "harness_invalid",
+                "{harness} {odd}: {refused:?}"
+            );
+            let new = json!({"harness": harness, "file": file, "event": "Stop", "command": "x"});
+            let refused = node.call("harness_create_hook", new).await.unwrap_err();
+            assert_eq!(
+                refused.code, "harness_invalid",
+                "{harness} {odd}: {refused:?}"
+            );
+            assert_eq!(std::fs::read_to_string(file).unwrap(), odd);
+        }
     }
     ended(node, &w).await;
 }

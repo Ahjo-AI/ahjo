@@ -123,17 +123,17 @@ pub struct EditHook {
     pub group: usize,
     /// The hook’s index within its group.
     pub index: usize,
-    /// The command the hook ran when it was read.
+    /// The command as harness show-shape gave it, or as the file has it.
     pub was: String,
     /// Whether the hook was switched off and kept aside.
     pub parked: Option<bool>,
     /// The replacement event. Omit it to keep the current event.
     pub new_event: Option<String>,
-    /// The optional match condition for the event.
+    /// The match condition for the event. Omit it for none.
     pub new_matcher: Option<String>,
-    /// The command to run.
-    pub new_command: String,
-    /// The hook timeout in seconds.
+    /// The command to run. Omit it to keep the current one.
+    pub new_command: Option<String>,
+    /// The hook timeout in seconds. Omit it for none.
     pub new_timeout: Option<u64>,
 }
 
@@ -151,7 +151,7 @@ pub struct DeleteHook {
     pub group: usize,
     /// The hook’s index within its group.
     pub index: usize,
-    /// The command the hook ran when it was read.
+    /// The command as harness show-shape gave it, or as the file has it.
     pub was: String,
     /// Whether the hook was switched off and kept aside.
     pub parked: Option<bool>,
@@ -171,7 +171,7 @@ pub struct SwitchHook {
     pub group: usize,
     /// The hook’s index within its group.
     pub index: usize,
-    /// The command the hook ran when it was read.
+    /// The command as harness show-shape gave it, or as the file has it.
     pub was: String,
     /// Whether the hook was switched off and kept aside.
     pub parked: Option<bool>,
@@ -189,7 +189,8 @@ pub struct EditSetting {
     pub file: String,
     /// The dotted setting key.
     pub key: String,
-    /// The new value. On the command line, pass JSON or plain words.
+    /// The new value. On the command line, pass JSON or plain words. A part
+    /// given as show-shape gave it, `(set, not shown …)`, keeps its value.
     pub value: Option<serde_json::Value>,
     /// Remove this key from the file.
     pub unset: Option<bool>,

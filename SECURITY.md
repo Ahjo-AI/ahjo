@@ -119,9 +119,10 @@ The deployment provides:
 - **Some files are withheld from chats.** The files and folders in
   `[files] withheld_from_connectors` are neither read, listed, found,
   written, moved, deleted nor reported as changed for a call through the
-  door, by their own path, through a link or through the harness's file
-  commands, and a folder above one cannot be moved or deleted; a path in
-  `served_to_connectors` inside them is served by its own path. The app,
+  door, by their own path, through a link or through the harness's file,
+  hook and setting commands, and a folder above one cannot be moved or
+  deleted; a path in `served_to_connectors` inside them is served by its
+  own path. The app,
   the command line and this machine's agents reach them as before. This
   keeps a chat from reading a secret by accident. It does not stop a chat
   that sets out to read one: `session_launch` starts an agent that can

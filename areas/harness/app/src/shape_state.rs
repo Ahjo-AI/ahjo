@@ -62,6 +62,23 @@ impl ShapeView {
         harness(&self.harness).map_or("Claude Code", |h| h.name)
     }
 
+    /// Whether what is open is part of `shape` too, which was just read. A
+    /// hook is known by its place alone, so another one there is not it: its
+    /// form would mix the two.
+    pub fn stays_open(&self, shape: &Shape) -> bool {
+        let filled = |h: &Hook| {
+            let matcher = h.matcher.as_deref().map(untagged);
+            (h.kind.clone(), matcher, untagged(&h.run), h.timeout)
+        };
+        let same = |open: &Hook| {
+            let now = |h: &&Hook| h.file == open.file && h.at == open.at;
+            shape.hooks.iter().find(now).map(filled) == Some(filled(open))
+        };
+        // After a failed read there is nothing to tell the open hook by.
+        let hook = || !matches!(self.pick, Pick::Hook(..)) || self.hook().is_some_and(same);
+        holds(shape, &self.pick) && hook()
+    }
+
     pub fn hook(&self) -> Option<&Hook> {
         let Pick::Hook(file, at) = &self.pick else {
             return None;
@@ -266,6 +283,17 @@ pub fn opening(shape: &Shape) -> Option<String> {
         .map(|i| i.path.clone())
 }
 
+/// `text` without the tags of what is not shown.
+fn untagged(text: &str) -> String {
+    let mut parts = text.split(NOT_SHOWN);
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        out.push_str(NOT_SHOWN);
+        out.push_str(part.split_once(')').map_or("", |(_, rest)| rest));
+    }
+    out
+}
+
 /// Whether what is picked is part of `shape`: a file it reads or a skill
 /// it sees, a hook or setting it has, or a new one for a file it reads.
 /// What another harness or folder showed is not, and is not kept open.
@@ -442,6 +470,30 @@ mod tests {
             assert!(holds(&shape("claude"), &pick));
             assert!(!holds(&shape("grok"), &pick));
         }
+    }
+
+    #[test]
+    fn an_open_hook_stays_only_while_it_is_known_to_be_the_same() {
+        let shape = |run: &str| Shape {
+            hooks: vec![Hook {
+                file: "/f".into(),
+                run: run.into(),
+                ..Hook::default()
+            }],
+            ..Shape::default()
+        };
+        let mut view = ShapeView {
+            pick: Pick::Hook("/f".into(), Hook::default().at),
+            shape: Some(shape("a")),
+            ..ShapeView::default()
+        };
+        assert!(view.stays_open(&shape("a")));
+        assert!(!view.stays_open(&shape("b")));
+        // A read that failed left nothing to compare with.
+        view.shape = None;
+        assert!(!view.stays_open(&shape("a")));
+        view.pick = Pick::None;
+        assert!(view.stays_open(&shape("a")));
     }
 
     #[test]

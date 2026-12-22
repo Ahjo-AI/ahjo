@@ -124,6 +124,64 @@ fn agent_view_reads_a_folder_and_saves_an_instruction_in_place(cx: &mut TestAppC
     until(cx, "the hook on disk", |_| {
         std::fs::read_to_string(&settings_file).is_ok_and(|s| s.contains("echo started"))
     });
+    let closed = |cx: &mut VisualTestContext, what: &str| {
+        until(cx, what, |cx| cx.debug_bounds("shape-hook-save").is_none());
+    };
+    closed(cx, "the new hook's form");
+    // One whose command is not shown keeps it when it is saved untouched.
+    let secret =
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"curl -u me:wren x"}]}]}}"#;
+    std::fs::write(&settings_file, secret).unwrap();
+    click(cx, "shape-refresh");
+    click(cx, "shape-hook-Stop-0-0");
+    click(cx, "shape-hook-field-Timeout");
+    cx.simulate_input("7");
+    click(cx, "shape-hook-save");
+    until(cx, "the timeout on disk", |_| {
+        std::fs::read_to_string(&settings_file).is_ok_and(|s| s.contains("\"timeout\": 7"))
+    });
+    let saved = std::fs::read_to_string(&settings_file).unwrap();
+    assert!(saved.contains("curl -u me:wren x"), "{saved}");
+    closed(cx, "the form after a save");
+    // Open while its command changes to another that is not shown, it keeps
+    // that one; open while another hook takes its place, it closes.
+    // A second hook, on another event each time, tells that the page has read
+    // the file again.
+    let file = settings_file.clone();
+    let reload = |cx: &mut VisualTestContext, matcher: &str, run: &str, second: &'static str| {
+        let hook = |run: &str| serde_json::json!({"type": "command", "command": run});
+        let event = second.split('-').nth(2).unwrap();
+        let hooks = serde_json::json!({
+            "Stop": [{"matcher": matcher, "hooks": [hook(run)]}],
+            event: [{"hooks": [hook("x")]}],
+        });
+        let text = serde_json::json!({"hooks": hooks}).to_string();
+        std::fs::write(&file, text).unwrap();
+        click(cx, "shape-refresh");
+        until(cx, second, |cx| cx.debug_bounds(second).is_some());
+    };
+    reload(cx, "", "curl -u me:wren x", "shape-hook-PreCompact-0-0");
+    click(cx, "shape-hook-Stop-0-0");
+    reload(cx, "", "curl -u me:robin x", "shape-hook-SessionEnd-0-0");
+    click(cx, "shape-hook-field-Timeout");
+    cx.simulate_input("8");
+    click(cx, "shape-hook-save");
+    until(cx, "the second timeout on disk", |_| {
+        std::fs::read_to_string(&settings_file)
+            .is_ok_and(|s| s.contains("\"timeout\": 8") && s.contains("me:robin"))
+    });
+    closed(cx, "the form after its save");
+    click(cx, "shape-hook-Stop-0-0");
+    until(cx, "the hook open", |cx| {
+        cx.debug_bounds("shape-hook-save").is_some()
+    });
+    reload(
+        cx,
+        "Bash",
+        "curl -u me:robin x",
+        "shape-hook-SubagentStop-0-0",
+    );
+    closed(cx, "the hook whose place another took");
     // The folder is remembered for the next start.
     until(cx, "the folder kept in app.json", |cx| {
         cx.executor().advance_clock(Duration::from_millis(300));

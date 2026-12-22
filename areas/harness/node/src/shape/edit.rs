@@ -3,15 +3,17 @@
 //! file whole (a new file beside it, renamed over it), keeps its
 //! permissions, and goes through a link to the file it leads to. A text
 //! write names the version it replaces; a hook names what it ran when it
-//! was read, so nothing changed meanwhile is overwritten.
+//! was read, so nothing changed meanwhile is overwritten. What was read may
+//! be a stand-in for a value that is not shown: it is taken for that value
+//! where it was read, and refused anywhere else ([`kept`]).
 
-use super::{Roots, claude, codex, shown};
+use super::{Roots, claude, codex, kept, shown};
 use ahjo_core::Error;
 use ahjo_harness_contract::commands::{HookEdited, SettingEdited};
 use ahjo_harness_contract::shape::Hook;
 use ahjo_harness_contract::shape::{
     Harness, HookAt, HookChange, HookEdit, HookSpec, INVALID, NOT_FOUND, Origin, STALE,
-    SettingEdit, Text, Write,
+    SettingEdit, Text, Write, not_shown,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -136,11 +138,19 @@ struct Parked {
     hook: Value,
 }
 
+/// Each names its file in full, as what a chat may see goes by it; one kept
+/// under `~/` is expanded.
 fn parked_list(roots: &Roots) -> Vec<Parked> {
-    std::fs::read_to_string(&roots.parked)
-        .ok()
+    let text = std::fs::read_to_string(&roots.parked).ok();
+    let mut list: Vec<Parked> = text
         .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    for p in &mut list {
+        if let Ok(full) = path(roots, &p.file) {
+            p.file = shown(&full);
+        }
+    }
+    list
 }
 
 fn save_parked(roots: &Roots, list: &[Parked]) -> Result<(), Error> {
@@ -183,14 +193,62 @@ fn origin_of(roots: &Roots, file: &str) -> Origin {
     }
 }
 
-fn handler(spec: &HookSpec, old: Option<&Value>) -> Result<Value, Error> {
-    if spec.command.trim().is_empty() {
+/// Whether `h`, a hook of `event` in `file`, runs `was`: what it was
+/// answered to run, or what the file has.
+pub fn runs(file: &str, event: &str, h: &Value, was: &str) -> bool {
+    let run = claude::hook("", Origin::User, event, None, h, true, 0, 0).run;
+    let same = |shown: &str| shown.trim() == was.trim();
+    same(&run) || same(&kept::command(file, event, &run))
+}
+
+/// A new hook with its matcher.
+pub fn new_hook(spec: &HookSpec) -> Result<(Option<String>, Value), Error> {
+    let mut h = json!({});
+    set_command(&mut h, spec.command.as_deref().unwrap_or_default())?;
+    set_timeout(&mut h, spec.timeout);
+    Ok((matcher_of(spec, None)?, h))
+}
+
+/// The hook `h` of `event` in `file`, with its matcher, changed to what
+/// `spec` asks. What `spec` leaves out or gives back as it was answered
+/// stays, a hook that is no command too.
+pub fn changed(
+    spec: &HookSpec,
+    file: &str,
+    event: &str,
+    (matcher, mut h): (Option<String>, Value),
+) -> Result<(Option<String>, Value), Error> {
+    if let Some(command) = spec.command.as_deref().map(str::trim)
+        && !runs(file, event, &h, command)
+    {
+        let kind = h["type"].as_str().unwrap_or("command");
+        if kind != "command" {
+            return Err(invalid(format!(
+                "this hook is of the kind {kind} and runs no command: change it in {file}, where it is while it is switched on"
+            )));
+        }
+        set_command(&mut h, command)?;
+    }
+    set_timeout(&mut h, spec.timeout);
+    let now = matcher.map(|m| (kept::matcher(file, event, &m), m));
+    Ok((matcher_of(spec, now)?, h))
+}
+
+fn set_command(h: &mut Value, command: &str) -> Result<(), Error> {
+    let command = command.trim();
+    if command.is_empty() {
         return Err(invalid("a hook needs a command"));
     }
-    let mut h = old.cloned().unwrap_or_else(|| json!({"type": "command"}));
+    if not_shown(command) {
+        return Err(kept::unknown());
+    }
     h["type"] = json!("command");
-    h["command"] = json!(spec.command.trim());
-    match spec.timeout {
+    h["command"] = json!(command);
+    Ok(())
+}
+
+fn set_timeout(h: &mut Value, timeout: Option<u64>) {
+    match timeout {
         Some(t) => h["timeout"] = json!(t),
         None => {
             if let Some(o) = h.as_object_mut() {
@@ -198,15 +256,48 @@ fn handler(spec: &HookSpec, old: Option<&Value>) -> Result<Value, Error> {
             }
         }
     }
-    Ok(h)
 }
 
-fn matcher_of(spec: &HookSpec) -> Option<String> {
-    spec.matcher
+/// The matcher `spec` asks for. `now` is the present one, as it is answered
+/// and as the file has it.
+fn matcher_of(spec: &HookSpec, now: Option<(String, String)>) -> Result<Option<String>, Error> {
+    let asked = spec
+        .matcher
         .as_deref()
         .map(str::trim)
-        .filter(|m| !m.is_empty() && *m != "*")
-        .map(str::to_owned)
+        .filter(|m| !m.is_empty() && *m != "*");
+    match (asked, now) {
+        (Some(asked), Some((shown, has))) if asked == shown => Ok(Some(has)),
+        (Some(asked), _) if not_shown(asked) => Err(kept::unknown()),
+        (asked, _) => Ok(asked.map(str::to_owned)),
+    }
+}
+
+/// The settings value `v` of the file `p`, if its hooks on `events` are in
+/// the form an edit goes by.
+pub fn formed(p: &Path, v: Value, events: &[&str]) -> Result<Value, Error> {
+    let none_or = |v: &Value, each: fn(&Value) -> bool| {
+        v.is_null() || v.as_array().is_some_and(|list| list.iter().all(each))
+    };
+    let hooks = &v["hooks"];
+    let good = v.is_object()
+        && (hooks.is_null() || hooks.is_object())
+        && events.iter().all(|event| {
+            let groups = &hooks[*event];
+            none_or(groups, Value::is_object)
+                && groups
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .all(|group| none_or(&group["hooks"], Value::is_object))
+        });
+    if good {
+        return Ok(v);
+    }
+    Err(invalid(format!(
+        "{} has hooks in a form Ahjo does not know: change the file itself",
+        p.display()
+    )))
 }
 
 /// Puts `h` under `event` in a settings value: in the group with the same
@@ -237,9 +328,14 @@ pub fn insert(v: &mut Value, event: &str, matcher: Option<&str>, h: Value) {
     }
 }
 
-/// Takes the hook at `at` out of a settings value, if it still runs
-/// `was`, with its matcher. Empty groups and events go with it.
-pub fn take(v: &mut Value, at: &HookAt, was: &str) -> Result<(Option<String>, Value), Error> {
+/// Takes the hook at `at` out of the settings value `v` of `file`, if it
+/// still runs `was`, with its matcher. Empty groups and events go with it.
+pub fn take(
+    v: &mut Value,
+    file: &str,
+    at: &HookAt,
+    was: &str,
+) -> Result<(Option<String>, Value), Error> {
     let gone = || {
         Error::new(
             STALE,
@@ -257,7 +353,7 @@ pub fn take(v: &mut Value, at: &HookAt, was: &str) -> Result<(Option<String>, Va
         .map(str::to_owned);
     let list = group["hooks"].as_array_mut().ok_or_else(gone)?;
     let h = list.get(at.index).ok_or_else(gone)?;
-    if claude::hook("", Origin::User, &at.event, None, h, true, 0, 0).run != was {
+    if !runs(file, &at.event, h, was) {
         return Err(gone());
     }
     let h = list.remove(at.index);
@@ -300,11 +396,10 @@ fn edited(named: &str, file: &str) -> Result<&'static Harness, Error> {
 
 fn claude_hook(roots: &Roots, edit: &HookEdit) -> Result<HookEdited, Error> {
     let file = path(roots, &edit.file)?;
+    let named = shown(&file);
     let parked_at = |at: &HookAt, was: &str, list: &[Parked]| -> Result<usize, Error> {
         let p = list.get(at.index).filter(|p| {
-            p.harness == "claude"
-                && p.file == edit.file
-                && claude::hook("", Origin::User, &p.event, None, &p.hook, false, 0, 0).run == was
+            p.harness == "claude" && p.file == named && runs(&p.file, &p.event, &p.hook, was)
         });
         p.map(|_| at.index).ok_or_else(|| {
             Error::new(
@@ -316,33 +411,26 @@ fn claude_hook(roots: &Roots, edit: &HookEdit) -> Result<HookEdited, Error> {
     match &edit.change {
         HookChange::Add { hook } => {
             known_event("claude", &hook.event)?;
-            let mut v = json_value(&file)?;
-            insert(
-                &mut v,
-                &hook.event,
-                matcher_of(hook).as_deref(),
-                handler(hook, None)?,
-            );
+            let mut v = formed(&file, json_value(&file)?, &[&hook.event])?;
+            let (matcher, h) = new_hook(hook)?;
+            insert(&mut v, &hook.event, matcher.as_deref(), h);
             save_json(&file, &v)?;
         }
         HookChange::Set { at, was, hook } if at.parked => {
             let mut list = parked_list(roots);
             let i = parked_at(at, was, &list)?;
-            list[i].hook = handler(hook, Some(&list[i].hook))?;
-            list[i].matcher = matcher_of(hook);
-            list[i].event = hook.event.clone();
+            let p = &mut list[i];
+            let old = (p.matcher.take(), p.hook.take());
+            (p.matcher, p.hook) = changed(hook, &p.file, &p.event, old)?;
+            p.event = hook.event.clone();
             save_parked(roots, &list)?;
         }
         HookChange::Set { at, was, hook } => {
             known_event("claude", &hook.event)?;
-            let mut v = json_value(&file)?;
-            let (_, old) = take(&mut v, at, was)?;
-            insert(
-                &mut v,
-                &hook.event,
-                matcher_of(hook).as_deref(),
-                handler(hook, Some(&old))?,
-            );
+            let mut v = formed(&file, json_value(&file)?, &[&at.event, &hook.event])?;
+            let old = take(&mut v, &named, at, was)?;
+            let (matcher, h) = changed(hook, &named, &at.event, old)?;
+            insert(&mut v, &hook.event, matcher.as_deref(), h);
             save_json(&file, &v)?;
         }
         HookChange::Remove { at, was } if at.parked => {
@@ -352,26 +440,26 @@ fn claude_hook(roots: &Roots, edit: &HookEdit) -> Result<HookEdited, Error> {
             save_parked(roots, &list)?;
         }
         HookChange::Remove { at, was } => {
-            let mut v = json_value(&file)?;
-            take(&mut v, at, was)?;
+            let mut v = formed(&file, json_value(&file)?, &[&at.event])?;
+            take(&mut v, &named, at, was)?;
             save_json(&file, &v)?;
         }
         HookChange::Switch { at, was, on: true } if at.parked => {
             let mut list = parked_list(roots);
             let i = parked_at(at, was, &list)?;
             let p = list.remove(i);
-            let mut v = json_value(&file)?;
+            let mut v = formed(&file, json_value(&file)?, &[&p.event])?;
             insert(&mut v, &p.event, p.matcher.as_deref(), p.hook);
             save_json(&file, &v)?;
             save_parked(roots, &list)?;
         }
         HookChange::Switch { at, was, on: false } if !at.parked => {
-            let mut v = json_value(&file)?;
-            let (matcher, h) = take(&mut v, at, was)?;
+            let mut v = formed(&file, json_value(&file)?, &[&at.event])?;
+            let (matcher, h) = take(&mut v, &named, at, was)?;
             let mut list = parked_list(roots);
             list.push(Parked {
                 harness: "claude".into(),
-                file: edit.file.clone(),
+                file: named.clone(),
                 event: at.event.clone(),
                 matcher,
                 hook: h,
@@ -400,16 +488,31 @@ pub fn setting_edit(roots: &Roots, edit: &SettingEdit) -> Result<SettingEdited, 
     if keys.is_empty() {
         return Err(invalid("a setting needs a key"));
     }
+    if not_shown(&edit.key) {
+        return Err(invalid(
+            "a key that is not shown cannot be named: change the file itself",
+        ));
+    }
     let harness = edited(&edit.harness, &edit.file)?;
     let _guard = lock();
+    let put_back = |all: Option<Value>| {
+        let now = all
+            .as_ref()
+            .and_then(|v| keys.iter().try_fold(v, |v, k| v.get(k)));
+        kept::put_back(&shown(&file), &keys.join("."), &edit.value, now)
+    };
     match harness.id {
-        "codex" => codex::setting_edit(&file, &keys, &edit.value)?,
+        "codex" => {
+            let value = put_back(super::toml_file(&file, &mut vec![]))?;
+            codex::setting_edit(&file, &keys, &value)?
+        }
         _ => {
             if keys[0] == "hooks" {
                 return Err(invalid("hooks are changed as hooks"));
             }
             let mut v = json_value(&file)?;
-            set_json(&mut v, &keys, &edit.value);
+            let value = put_back(Some(v.clone()))?;
+            set_json(&mut v, &keys, &value);
             save_json(&file, &v)?;
         }
     }
@@ -496,10 +599,10 @@ mod tests {
             index,
             ..HookAt::default()
         };
-        assert_eq!(take(&mut v, &at(0, 0), "b").unwrap_err().code, STALE);
-        take(&mut v, &at(1, 0), "c").unwrap();
-        take(&mut v, &at(0, 1), "b").unwrap();
-        let (m, h) = take(&mut v, &at(0, 0), "a").unwrap();
+        assert_eq!(take(&mut v, "", &at(0, 0), "b").unwrap_err().code, STALE);
+        take(&mut v, "", &at(1, 0), "c").unwrap();
+        take(&mut v, "", &at(0, 1), "b").unwrap();
+        let (m, h) = take(&mut v, "", &at(0, 0), "a").unwrap();
         assert_eq!((m.as_deref(), &h["command"]), (Some("Bash"), &json!("a")));
         assert_eq!(v, json!({"model": "x"}));
     }

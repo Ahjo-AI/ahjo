@@ -1,12 +1,18 @@
 //! What a result shows of a value that may be a secret. Everything a harness
-//! that is only shown answers with passes through [`hide`], whatever its
-//! reader put there; the file itself, which the result names, is where the
-//! user reads the rest. A secret is told by the names on the way to it, by
-//! where it stands and by its look, and what is in doubt is hidden. One case
-//! cannot be told: a short word under a key that says nothing. A reader
-//! leaves out a setting it knows to hold a secret under such a key.
-//! Its own words pass here too, so it writes `the key x` and not `key: x`.
+//! answers with passes through [`hide`], whatever its reader put there; the
+//! file itself, which the result names, is where the user reads the rest. A
+//! secret is told by the names on the way to it, by where it stands and by
+//! its look. One case cannot be told: a short word under a key that says
+//! nothing. A reader leaves out a setting it knows to hold a secret under
+//! such a key. Its own words pass here too, so it writes `the key x` and not
+//! `key: x`.
+//!
+//! Of a harness that is only shown, what is in doubt is hidden. Of one Ahjo
+//! edits, the user needs the text: its settings, hooks and servers are given
+//! as the file has them but for what does tell a secret ([`super::kept`]).
+//! There a secret that is a bare word of a command (`login wren`) is shown.
 
+use super::kept;
 use ahjo_harness_contract::shape::Shape;
 use serde_json::Value;
 use std::path::Path;
@@ -15,10 +21,11 @@ use std::path::Path;
 pub const HIDDEN: &str = "(set, not shown)";
 
 /// What stands for a command whose program cannot be told from the rest.
-const COMMAND: &str = "a command, not shown";
+pub const COMMAND: &str = "a command, not shown";
 
-/// Takes what may be a secret out of `shape`.
-pub fn hide(shape: &mut Shape) {
+/// Takes what may be a secret out of `shape`, whose hooks and settings Ahjo
+/// `edits` or only shows.
+pub fn hide(shape: &mut Shape, edits: bool) {
     let said = |text: &mut Option<String>| {
         if let Some(text) = text {
             *text = prose(text);
@@ -31,20 +38,33 @@ pub fn hide(shape: &mut Shape) {
         said(&mut s.why);
     }
     for h in &mut shape.hooks {
-        h.run = run(&h.run);
-        said(&mut h.matcher);
+        if edits {
+            h.run = kept::command(&h.file, &h.at.event, &h.run);
+            let matcher = h.matcher.take();
+            h.matcher = matcher.map(|m| kept::matcher(&h.file, &h.at.event, &m));
+        } else {
+            h.run = run(&h.run);
+            said(&mut h.matcher);
+        }
         said(&mut h.status);
         said(&mut h.note);
         said(&mut h.at.name);
     }
     for s in &mut shape.settings {
-        s.value = setting(&s.key, &s.value);
-        s.key = prose(&s.key);
+        if edits {
+            s.value = kept::setting(&s.file, &s.key, &s.value);
+            s.key = kept::name(&s.key);
+        } else {
+            s.value = setting(&s.key, &s.value);
+            s.key = prose(&s.key);
+        }
         said(&mut s.why);
     }
     for s in &mut shape.servers {
         s.name = prose(&s.name);
-        s.run = run(&s.run);
+        if !edits || tells_secret(&s.run) {
+            s.run = run(&s.run);
+        }
         said(&mut s.why);
     }
     for f in &mut shape.facts {
@@ -67,13 +87,12 @@ pub fn hide(shape: &mut Shape) {
 
 /// The value of the setting `key` (dotted), its secrets hidden at any depth.
 fn setting(key: &str, value: &Value) -> Value {
-    let under = key.split('.').fold(Under::default(), Under::key);
-    inside(value, under)
+    inside(value, Under::at(key))
 }
 
 /// What the keys on the way to a value say about it.
 #[derive(Clone, Copy, Default)]
-struct Under {
+pub struct Under {
     /// Every value here may be a secret, whatever its own key is
     /// (`env`, `headers`).
     whole: bool,
@@ -81,52 +100,146 @@ struct Under {
     named: bool,
     /// The last one tells about a secret and is none: `auth_type`.
     plain: bool,
-    /// It counts tokens: `max_tokens`, `token_limit`.
+    /// A key speaks of tokens.
+    tokens: bool,
+    /// A number here counts or measures: `max_tokens`, `timeout_ms`.
     counted: bool,
     /// It asks for the name of a variable: `env_key`.
     variable: bool,
     /// The value is a command line.
-    command: bool,
-    /// The keys here are those of a keyboard.
+    pub command: bool,
+    /// The keys here are a keyboard's.
     keyboard: bool,
+    /// The keys right here are names someone gave to skills.
+    skills: bool,
+    /// The setting holds none, whatever its key and look say.
+    known: bool,
 }
 
 impl Under {
-    fn key(self, key: &str) -> Under {
+    /// Where the setting `key` (dotted) stands.
+    pub fn at(key: &str) -> Under {
+        let within = |known: &&str| {
+            let rest = key.strip_prefix(*known);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        };
+        if NAMED_ALIKE.iter().any(within) {
+            return Under {
+                known: key == "forceLoginOrgUUID",
+                ..Under::default()
+            };
+        }
+        key.split('.').fold(Under::default(), Under::key)
+    }
+
+    pub fn key(self, key: &str) -> Under {
+        // `~/.aws/credentials`, `**/*.env`: a path a rule is about.
+        let path = key.starts_with(['/', '~', '*', '.']) && key.contains(['/', '.']);
+        if path && !key.contains(':') {
+            return self;
+        }
         let parts = parts(key);
         let is = |words: &[&str]| parts.iter().any(|p| words.contains(&p.as_str()));
         let last = parts.last().map(String::as_str).unwrap_or_default();
-        let keyboard = self.keyboard
-            || is(&[
-                "keybinding",
-                "keybindings",
-                "keymap",
-                "shortcuts",
-                "hotkeys",
-            ]);
+        let runs = COMMANDS.contains(&last) || COMMANDS_BY_NAME.contains(&key);
+        let keyboard = self.keyboard || is(KEYBOARD);
+        let tokens = self.tokens || is(&["token", "tokens"]);
         Under {
+            // `shell_environment_policy` holds rules, and what it sets.
             whole: self.whole
-                || is(&["env", "envs", "environment"])
-                || is(&["header", "headers", "args", "argv", "arguments"]),
-            named: self.named || names_secret(key) || !keyboard && names_key(key),
-            plain: PLAIN.contains(&last),
-            counted: self.counted || is(&["tokens"]) || is(&["token"]) && last != "token",
-            variable: !self.whole && parts.len() > 1 && is(&["env"]),
-            command: self.command || is(COMMANDS),
+                || !self.skills
+                    && is(&["env", "envs", "environment"])
+                    && !is(&["policy", "instructions"])
+                || is(&["header", "headers", "args", "argv", "arguments"]) && !runs
+                || key == "set",
+            named: self.named || !self.skills && (names_secret(key) || !keyboard && names_key(key)),
+            plain: runs || PLAIN.contains(&last) || KNOWN.contains(&key),
+            tokens,
+            counted: MEASURES.contains(&last) || tokens && is(AMOUNTS),
+            variable: self.variable || !self.whole && parts.len() > 1 && is(&["env"]),
+            command: self.command || runs || is(COMMANDS),
             keyboard,
+            skills: key == "skillOverrides",
+            known: self.known,
+        }
+    }
+
+    /// As for the items of a list here: what the key says of one value it
+    /// does not say of many.
+    pub fn in_list(self) -> Under {
+        Under {
+            plain: false,
+            ..self
         }
     }
 
     /// Whether a text or number here is a secret by where it stands.
-    fn hides(self) -> bool {
+    pub fn hides(self) -> bool {
         self.whole || self.named && !self.plain
     }
+
+    /// Whether `value` is shown, by where it stands; none when that is told
+    /// by its look, or by what is in it.
+    pub fn shows(self, value: &Value) -> Option<bool> {
+        match value {
+            Value::Null | Value::Bool(_) => Some(true),
+            Value::String(_) if self.known => Some(true),
+            Value::String(text) if !self.whole && VERDICTS.contains(&text.as_str()) => Some(true),
+            Value::Number(_) => Some(!self.hides() || self.counted && !self.whole),
+            Value::String(text) if self.variable && is_variable(text) => Some(true),
+            Value::String(_) if self.hides() => Some(false),
+            _ => None,
+        }
+    }
 }
+
+const KEYBOARD: &[&str] = &[
+    "keybinding",
+    "keybindings",
+    "keymap",
+    "shortcuts",
+    "hotkeys",
+];
+
+/// What the key of a number that counts tokens speaks of beside them.
+const AMOUNTS: &[&str] = &[
+    "max", "min", "limit", "budget", "count", "thinking", "output", "input", "context",
+];
+
+/// What the key of a number that measures ends with.
+const MEASURES: &[&str] = &["ms", "seconds", "secs", "timeout", "interval", "port"];
+
+/// Settings of Claude Code and Codex, dotted, whose keys read as a secret's
+/// and are none. What is in them still goes by its look, but for the
+/// organisation's id.
+const NAMED_ALIKE: &[&str] = &[
+    "autoMode.environment",
+    "otel.environment",
+    "remote.defaultEnvironmentId",
+    "sandbox.credentials",
+    "forceLoginOrgUUID",
+];
+
+/// What a rule says of the thing its key names: `"auth.x.example" = "allow"`.
+const VERDICTS: &[&str] = &["allow", "deny", "ask", "none", "read", "write", "on", "off"];
+
+/// Keys of theirs that name a secret and hold none.
+const KNOWN: &[&str] = &[
+    "awsAuthRefresh",
+    "awsCredentialExport",
+    "gcpAuthRefresh",
+    "cli_auth_credentials_store",
+    "mcp_oauth_credentials_store",
+    "client-private-key",
+];
+
+/// Those of them whose value is a command line.
+const COMMANDS_BY_NAME: &[&str] = &["awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh"];
 
 /// What a key ends with that tells about a secret and is none: `auth_type`,
 /// `token_file`.
 const PLAIN: &[&str] = &[
-    "type", "method", "mode", "provider", "kind", "path", "file", "dir", "url", "endpoint",
+    "type", "method", "mode", "provider", "kind", "path", "file", "dir", "cwd", "url", "endpoint",
 ];
 
 /// Keys whose value is a command line.
@@ -135,19 +248,14 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn inside(value: &Value, under: Under) -> Value {
+    if let Some(shown) = under.shows(value) {
+        return if shown { value.clone() } else { HIDDEN.into() };
+    }
     match value {
-        Value::Null | Value::Bool(_) => value.clone(),
-        Value::Number(_) if !under.hides() || under.counted && !under.whole => value.clone(),
-        Value::Number(_) => HIDDEN.into(),
-        Value::String(text) if under.variable && is_variable(text) => value.clone(),
-        Value::String(_) if under.hides() => HIDDEN.into(),
         Value::String(text) if under.command => run(text).into(),
         Value::String(text) => words(text).into(),
         Value::Array(list) => {
-            let under = Under {
-                plain: false,
-                ..under
-            };
+            let under = under.in_list();
             let option = |x: &Value| x.as_str().is_some_and(is_option);
             let arguments = under.command || list.iter().any(option);
             match list.first() {
@@ -167,6 +275,7 @@ fn inside(value: &Value, under: Under) -> Value {
             .map(|(k, x)| (prose(k), inside(x, under.key(k))))
             .collect::<serde_json::Map<_, _>>()
             .into(),
+        _ => value.clone(),
     }
 }
 
@@ -182,7 +291,7 @@ fn is_variable(text: &str) -> bool {
 
 /// A command line or URL: the program and how much follows it, or the
 /// address without its path. An argument can hold a secret in any form.
-fn run(text: &str) -> String {
+pub fn run(text: &str) -> String {
     let mut parts = text.split_whitespace();
     let Some(first) = parts.next() else {
         return String::new();
@@ -216,19 +325,190 @@ fn words(text: &str) -> String {
 /// see what is allowed, unless an option in it can sign in. None for any
 /// other text.
 fn rule(text: &str) -> Option<String> {
-    let (tool, asked) = text.strip_suffix(')')?.split_once('(')?;
-    if tool.is_empty() || !tool.chars().all(|c| c.is_alphanumeric() || c == '_') {
-        return None;
-    }
+    let (tool, asked) = asked(text)?;
     // `-u me:x`, `-px`, `-H "Name: x"`.
     let signs_in =
         |word: &str| word.starts_with("-u") || word.starts_with("-p") || word.starts_with("-H");
-    let asked = asked.strip_suffix(":*").unwrap_or(asked);
     if asked.split_whitespace().any(signs_in) || looks_secret(asked) {
         return Some(format!("{tool}({COMMAND})"));
     }
     let shown: Vec<String> = text.split_whitespace().map(|w| address(w, true)).collect();
     Some(shown.join(" "))
+}
+
+/// A permission rule's tool and what it is asked: `Bash` and `rm -rf`.
+fn asked(rule: &str) -> Option<(&str, &str)> {
+    let (tool, asked) = rule.strip_suffix(')')?.split_once('(')?;
+    let named = !tool.is_empty() && tool.chars().all(|c| c.is_alphanumeric() || c == '_');
+    named.then(|| (tool, asked.strip_suffix(":*").unwrap_or(asked)))
+}
+
+/// Whether a text the user edits tells a secret: a value set to a name that
+/// says so, what signs in, an address only its holder knows, or a key by its
+/// look. What is merely in doubt does not count, as in [`words`].
+pub fn tells_secret(text: &str) -> bool {
+    let text = asked(text).map_or(text, |(_, asked)| asked);
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .map(|w| w.trim_matches(['"', '\'']))
+        .collect();
+    let program = |named: &str| words.iter().any(|w| w.rsplit('/').next() == Some(named));
+    let passwords: Vec<&Password> = PASSWORDS.iter().filter(|p| program(p.0)).collect();
+    // `Basic $(echo -n me:x | base64)` has the login in the open.
+    let encodes = text.contains("base64");
+    looks_secret(text)
+        || words.iter().enumerate().any(|(at, word)| {
+            let next = words.get(at + 1).copied().unwrap_or_default();
+            let rest = words.get(at + 1..).unwrap_or_default();
+            // `-u me:x`, `-ume:x`, `-su me:x`, `--user=me:x`.
+            let login = match word.split_once('=') {
+                Some(("--user" | "--proxy-user", login)) => is_login(login),
+                _ if ["--user", "--proxy-user"].contains(word) || ends_cluster(word, "uU") => {
+                    is_login(next)
+                }
+                _ => ["-u", "-U"]
+                    .iter()
+                    .any(|option| word.strip_prefix(option).is_some_and(is_login)),
+            };
+            let encoded = encodes && !word.contains("://") && is_login(word);
+            // `-H "X-Team: x"` and as above.
+            let header = match word.split_once('=') {
+                Some(("--header", header)) => is_own_header(header, rest),
+                _ if *word == "--header" || ends_cluster(word, "H") => {
+                    is_own_header(next, rest.get(1..).unwrap_or_default())
+                }
+                _ => word
+                    .strip_prefix("-H")
+                    .is_some_and(|h| is_own_header(h, rest)),
+            };
+            let password = passwords.iter().any(|Password(_, option, apart)| {
+                let given = match word.strip_prefix(option) {
+                    Some("") if *apart => next,
+                    Some(attached) => attached,
+                    None => "",
+                };
+                // `gh auth login -p https`, `docker run -p 80:80 mongo`,
+                // `curl -b cookies.txt`.
+                let port = |c: char| c.is_ascii_digit() || c == '.' || c == ':';
+                let other = matches!(given, "" | "https" | "ssh")
+                    || given.contains(':') && given.chars().all(port)
+                    || option.ends_with(['b', 'e']) && !given.contains('=');
+                !other && !given.starts_with('-') && !is_reference(given)
+            });
+            // `aws configure set aws_secret_access_key x`, `git config
+            // --global x.token y`.
+            let before = words[..at].iter().rfind(|w| !w.starts_with('-'));
+            let set = matches!(before, Some(&"set" | &"config"))
+                && names_secret(word)
+                && *word != "credential.helper"
+                && !matches!(next, "" | "&&" | "||" | ";" | "|");
+            login
+                || encoded
+                || header
+                || password
+                || set && !is_reference(next)
+                || is_private_address(word)
+        })
+}
+
+/// A program, its option for a password, and whether that may stand apart
+/// from it.
+struct Password(&'static str, &'static str, bool);
+
+const PASSWORDS: &[Password] = &[
+    Password("mysql", "-p", false),
+    Password("mysqladmin", "-p", false),
+    Password("mysqldump", "-p", false),
+    Password("mariadb", "-p", false),
+    Password("sshpass", "-p", true),
+    // A cookie signs in as a password does.
+    Password("curl", "-b", true),
+    Password("curl", "--cookie", true),
+    // `docker login`.
+    Password("login", "-p", true),
+    Password("twine", "-p", true),
+    Password("mongo", "-p", true),
+    Password("mongosh", "-p", true),
+    Password("mongodump", "-p", true),
+    Password("mongorestore", "-p", true),
+    Password("sqlcmd", "-P", true),
+    Password("redis-cli", "-a", true),
+    Password("mosquitto_pub", "-P", true),
+    Password("mosquitto_sub", "-P", true),
+    Password("http", "-a", true),
+    Password("https", "-a", true),
+    Password("xh", "-a", true),
+];
+
+/// `-u` and `-su`: short options in one word, the last of them of `letters`.
+fn ends_cluster(word: &str, letters: &str) -> bool {
+    word.strip_prefix('-').is_some_and(|options| {
+        options.chars().all(|c| c.is_ascii_alphabetic())
+            && options.ends_with(|c| letters.contains(c))
+    })
+}
+
+/// `me:password`; not the numbers of a user and a group, `1000:1000`.
+fn is_login(word: &str) -> bool {
+    word.split_once(':').is_some_and(|(user, password)| {
+        !password.is_empty()
+            && !is_reference(password)
+            && !(user.parse::<u32>().is_ok() && password.parse::<u32>().is_ok())
+    })
+}
+
+/// A header whose value may sign in, by its name: `X-Team: x`, the value in
+/// the same word or in the `next` ones, after its scheme.
+fn is_own_header(header: &str, next: &[&str]) -> bool {
+    const PLAIN: &[&str] = &["accept", "content-type", "user-agent"];
+    let header = header.trim_start_matches(['"', '\'']);
+    header.split_once(':').is_some_and(|(name, value)| {
+        let scheme = |w: &&&str| {
+            w.is_empty() || w.eq_ignore_ascii_case("bearer") || w.eq_ignore_ascii_case("basic")
+        };
+        let value = [value];
+        let value = value.iter().chain(next).find(|w| !scheme(w));
+        !PLAIN.contains(&name.to_lowercase().as_str()) && !value.is_some_and(|v| is_reference(v))
+    })
+}
+
+/// An address with a password in it, or one that whoever has it may use.
+fn is_private_address(word: &str) -> bool {
+    let Some((scheme, rest)) = word.split_once("://") else {
+        return false;
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (place, after) = rest.split_at(end);
+    // A password holding a `/` leaves its first half where the port stands.
+    let port = place.rsplit_once(':').map_or("", |(_, port)| port);
+    let broken = after.contains('@') && !port.chars().all(|c| c.is_ascii_digit());
+    // `ssh://git@host` names a user; a web address with one signs in.
+    let signs_in = place.rsplit_once('@').is_some_and(|(user, _)| {
+        let password = user.split_once(':').map(|(_, password)| password);
+        let web = ["http", "https", "ws", "wss"]
+            .iter()
+            .any(|s| scheme.ends_with(s));
+        !is_reference(password.unwrap_or(user)) && (password.is_some() || web)
+    });
+    let (path, query) = after.split_once('?').unwrap_or((after, ""));
+    let steps: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let some = steps.iter().any(|s| !s.contains('*'));
+    let posts = some && (place.starts_with("hooks.") || path.contains("webhook"));
+    // `/bot123:x/send`, `/with/key/x`, `?code=x`.
+    let bot = |s: &&str| {
+        let id = s.strip_prefix("bot").and_then(|s| s.split_once(':'));
+        id.is_some_and(|(id, _)| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+    };
+    let after_key =
+        |pair: &[&str]| ["key", "token", "apikey"].contains(&pair[0]) && !is_reference(pair[1]);
+    signs_in
+        || broken
+        || posts
+        || steps.iter().any(bot)
+        || steps.windows(2).any(after_key)
+        || query
+            .split('&')
+            .any(|q| q.strip_prefix("code=").is_some_and(|v| !v.is_empty()))
 }
 
 /// What a reader says in its own words, and names from a file. A page it
@@ -290,7 +570,7 @@ fn address(word: &str, cut: bool) -> String {
 }
 
 /// `--token`, `-u`; not a dash in a sentence or a number below zero.
-fn is_option(word: &str) -> bool {
+pub fn is_option(word: &str) -> bool {
     word.len() > 1 && word.starts_with('-') && word.parse::<f64>().is_err()
 }
 
@@ -308,6 +588,7 @@ fn names_secret(name: &str) -> bool {
         "pat",
         "pin",
         "pwd",
+        "sig",
     ];
     /// Also as the end of one word: `authtoken`, `dbpassword`.
     const ENDS: &[&str] = &[
@@ -320,17 +601,24 @@ fn names_secret(name: &str) -> bool {
         "password",
         "passwd",
         "passphrase",
+        "passcode",
+        "pass",
+        "auth",
+        "creds",
         "credential",
         "credentials",
     ];
+    /// Words with such an end that are none.
+    const OTHERS: &[&str] = &["oauth", "bypass", "compass"];
     /// Before `key` or `keys`, wherever in the name they are.
     const KEYS_TO: &[&str] = &[
         "access", "api", "app", "client", "master", "private", "secret", "service", "signing",
     ];
-    let parts = parts(name);
-    parts
-        .iter()
-        .any(|p| WORDS.contains(&p.as_str()) || ENDS.iter().any(|end| p.ends_with(end)))
+    let parts = unnumbered(name);
+    let tells = |p: &str| {
+        WORDS.contains(&p) || ENDS.iter().any(|end| p.ends_with(end)) && !OTHERS.contains(&p)
+    };
+    parts.iter().any(|p| tells(p))
         || parts.windows(2).any(|pair| {
             KEYS_TO.contains(&pair[0].as_str()) && matches!(pair[1].as_str(), "key" | "keys")
         })
@@ -338,9 +626,19 @@ fn names_secret(name: &str) -> bool {
 
 /// A name that ends in a key: `exa_key`, `keys`. Of a keyboard it is none.
 fn names_key(name: &str) -> bool {
-    let parts = parts(name);
+    let parts = unnumbered(name);
     let last = parts.last().map(String::as_str).unwrap_or_default();
     last.ends_with("key") || last.ends_with("keys")
+}
+
+/// [`parts`], each without a number at its end: `apiKey2` as `api`, `key`.
+fn unnumbered(name: &str) -> Vec<String> {
+    let mut parts = parts(name);
+    for part in &mut parts {
+        part.truncate(part.trim_end_matches(|c: char| c.is_numeric()).len());
+    }
+    parts.retain(|p| !p.is_empty());
+    parts
 }
 
 /// `maxTokens`, `max_tokens` and `--max-tokens` as `max`, `tokens`.
@@ -364,21 +662,60 @@ fn parts(name: &str) -> Vec<String> {
 
 fn looks_secret(text: &str) -> bool {
     let words: Vec<&str> = text.split_whitespace().collect();
-    // `password: x`, `password = x`.
-    let named_before = |pair: &[&str]| {
-        let name = pair[0].trim_end_matches([':', '=']);
-        let sets = name.len() < pair[0].len() || matches!(pair[1], ":" | "=");
-        sets && (names_secret(name) || names_key(name))
+    // What a name before word `at` sets: `password: x`, `password = Bearer x`.
+    let given = |at: usize| {
+        let scheme = |w: &&&str| {
+            ["bearer", "basic", "="]
+                .iter()
+                .any(|s| w.eq_ignore_ascii_case(s))
+        };
+        let rest = words.get(at..).unwrap_or_default();
+        rest.iter()
+            .find(|w| !scheme(w))
+            .copied()
+            .unwrap_or_default()
     };
+    // `--max-tokens 4000`.
+    let counts = |word: &str| {
+        let parts = parts(word);
+        let is = |words: &[&str]| parts.iter().any(|p| words.contains(&p.as_str()));
+        is(AMOUNTS) && is(&["token", "tokens"])
+    };
+    let says = |name: &str| names_secret(name) || names_key(name);
     text.contains("-----BEGIN")
-        || words.windows(2).any(named_before)
-        || words.iter().any(|word| {
-            is_option(word) && (names_secret(word) || names_key(word))
-                || word.eq_ignore_ascii_case("bearer")
+        || words.iter().enumerate().any(|(at, word)| {
+            let name = word.trim_end_matches([':', '=']);
+            let next = words.get(at + 1).copied().unwrap_or_default();
+            let sets = name.len() < word.len() || matches!(next, ":" | "=");
+            let option = is_option(word) && !word.contains('=') && !counts(word) && says(word);
+            let named = sets && !next.is_empty() && says(name)
+                || option
+                || word.eq_ignore_ascii_case("bearer");
+            named && !is_reference(given(at + 1))
                 || assigns_secret(word)
                 || signs_in(word)
                 || is_key(word)
         })
+}
+
+/// `$TOKEN`, `${token}` or `$(pass x)`: where a secret is, and not the secret.
+/// Small letters after the `$` may as well be a password, and `${TOKEN:-x}`
+/// or `$TOKEN-x` has text of its own.
+fn is_reference(word: &str) -> bool {
+    let around = |c: char| "\"',;)".contains(c);
+    let Some(rest) = word.trim_matches(around).strip_prefix('$') else {
+        return false;
+    };
+    let is_name = |name: &str| {
+        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let is_loud = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+    rest.starts_with('(')
+        || rest
+            .strip_prefix('{')
+            .and_then(|r| r.strip_suffix('}'))
+            .is_some_and(is_name)
+        || is_name(rest) && rest.chars().all(is_loud)
 }
 
 /// What parts a word that sets something: `a=b`, `Server=x;Password=y`,
@@ -391,12 +728,17 @@ fn assigns_secret(word: &str) -> bool {
     while let Some(at) = rest.find(SETS) {
         let (name, after) = rest.split_at(at);
         // `src/auth.rs:20` and `https://…` set nothing.
-        let path = after.starts_with(':') && name.contains('/');
+        // Nor does what a variable holds: `-v $PWD:/w`.
+        let path = after.starts_with(':') && (name.contains('/') || name.starts_with('$'));
         let name = name.rsplit('/').next().unwrap_or(name);
-        if after.len() > 1 && !path && (names_secret(name) || names_key(name)) {
+        rest = &after[1..];
+        if !rest.is_empty()
+            && !path
+            && !is_reference(rest)
+            && (names_secret(name) || names_key(name))
+        {
             return true;
         }
-        rest = &after[1..];
     }
     false
 }
@@ -430,15 +772,29 @@ fn is_key(word: &str) -> bool {
         "ghp_",
         "gho_",
         "ghs_",
+        "ghu_",
+        "ghr_",
         "github_pat_",
         "glpat-",
         "xai-",
         "xoxb-",
         "xoxp-",
+        "xoxa-",
+        "xapp-",
         "AIza",
-        "AKIA",
         "eyJ",
+        "hvs.",
+        "whsec_",
+        "SG.",
     ];
+    /// Of these, what follows must be long: `hf_hub_download` is a name.
+    const LONG_STARTS: &[(&str, usize)] = &[("AKIA", 16), ("ASIA", 16), ("hf_", 20)];
+    let long = |part: &str| {
+        LONG_STARTS.iter().any(|(start, least)| {
+            let rest = part.strip_prefix(start).unwrap_or_default();
+            rest.len() >= *least && rest.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+    };
     const LONGEST_NAME: usize = 23;
     let mixed = |run: &str| {
         run.contains(|c: char| c.is_ascii_digit())
@@ -455,6 +811,7 @@ fn is_key(word: &str) -> bool {
     };
     word.split(SETS).any(|part| {
         STARTS.iter().any(|s| part.starts_with(s))
+            || long(part)
             || uuid(part)
             || part
                 .split(|c: char| !c.is_ascii_alphanumeric())
@@ -484,6 +841,14 @@ mod tests {
             ("api_keys", json!([PLANTED])),
             ("keys", json!({"exa": PLANTED})),
             ("api_key_prod", json!(PLANTED)),
+            ("apiKey2", json!(PLANTED)),
+            ("token1", json!(PLANTED)),
+            ("creds", json!(PLANTED)),
+            ("dbpass", json!(PLANTED)),
+            ("passcode", json!(PLANTED)),
+            ("basicauth", json!(PLANTED)),
+            ("overrides", json!({"password": PLANTED})),
+            ("after", json!("OPENAI_API_KEY2=wren notify")),
             ("extra_header", json!("X-Team: wren")),
             ("auth", json!({"provider": {"value": PLANTED}})),
             ("auth", json!({"path": [PLANTED]})),
@@ -533,7 +898,9 @@ mod tests {
             assert!(value.to_string().contains(PLANTED), "{key}: {value}");
             assert!(!shown.contains(PLANTED), "{key}: {value} gives {shown}");
         }
-        assert_eq!(setting("password", &json!(482_913)), json!(HIDDEN));
+        for key in ["password", "tokens.pin", "auth_token_pin"] {
+            assert_eq!(setting(key, &json!(482_913)), json!(HIDDEN), "{key}");
+        }
     }
 
     #[test]
@@ -587,7 +954,7 @@ mod tests {
             notes: vec!["auth_token=wren is not read".into()],
             ..Shape::default()
         };
-        hide(&mut shape);
+        hide(&mut shape, false);
         let text = serde_json::to_string_pretty(&shape).unwrap();
         assert!(!text.contains(PLANTED), "{text}");
     }
@@ -601,6 +968,8 @@ mod tests {
             "a1b2c3d4e5f6a7b8c9d0e1f2",
             "8f14e45f-ceea-467f-9c2c-0123456789ab",
             "ctx7sk-8f14e45f-ceea-467f-9c2c-0123456789ab",
+            "AKIAABCDEFGHIJKLMNOP",
+            "hf_abcdefghijklmnopqrstuv",
             "-----BEGIN PRIVATE KEY-----",
         ] {
             assert_eq!(tidy(text, true), HIDDEN, "{text}");
@@ -615,6 +984,10 @@ mod tests {
             ("tokens", json!({"budget": 32000})),
             ("tool_output_token_limit", json!(10000)),
             ("tokenBudget", json!(2000)),
+            ("auth.timeout_ms", json!(5000)),
+            ("mcp_oauth_callback_port", json!(4000)),
+            ("bypass", json!("no")),
+            ("hub", json!("hf_hub_download")),
             ("env_key", json!("XAI_API_KEY")),
             ("bearer_token_env_var", json!("X_TOKEN")),
             ("model", json!("vertex:claude-sonnet-4-5@20250929")),

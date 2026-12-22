@@ -26,6 +26,7 @@ pub mod commands;
 pub mod edit;
 mod freehand;
 mod grok;
+mod kept;
 mod pi;
 mod secret;
 
@@ -105,11 +106,7 @@ pub fn read(roots: &Roots, dir: &str, named: &str) -> Result<Shape, Error> {
             fact.from = shown(&roots.home.dir.join(rest));
         }
     }
-    // An edit names the text it replaces, so a harness Ahjo edits is given
-    // as its files have it (ahjo-3chx).
-    if !harness.edits {
-        secret::hide(&mut shape);
-    }
+    secret::hide(&mut shape, harness.edits);
     shape.dir = dir.to_string_lossy().into_owned();
     shape.harness = harness.id.to_owned();
     shape.home_dir = roots.home.dir.to_string_lossy().into_owned();
@@ -413,13 +410,18 @@ pub fn unread(path: &Path, what: &str) -> String {
 }
 
 /// The files a note names: the one [`unread`] is about, or every full path
-/// among a reader's own words. `/clear` is a command and no file.
+/// among a reader's own words. `/clear` is a command and no file; a pattern
+/// (`/srv/p/vendor/**`) names the folder it starts in.
 pub fn noted(note: &str) -> Vec<&str> {
     if let Some((path, _)) = note.split_once(UNREAD) {
         return vec![path];
     }
     note.split_whitespace()
-        .map(|word| word.trim_matches(|c: char| ".,:;()'\"".contains(c)))
+        .map(|word| word.trim_matches(|c: char| ".,:;()'\"`".contains(c)))
+        .map(|word| match word.find('*') {
+            Some(star) => word[..star].rsplit_once('/').map_or("", |(dir, _)| dir),
+            None => word,
+        })
         .filter(|word| Path::new(word).is_absolute() && Path::new(word).components().count() > 2)
         .collect()
 }
@@ -444,14 +446,18 @@ pub fn toml_file(path: &Path, notes: &mut Vec<String>) -> Option<serde_json::Val
     match toml::from_str::<toml::Value>(&text) {
         Ok(v) => serde_json::to_value(v).ok(),
         Err(e) => {
-            let at = e.span().map(|span| {
-                let before = text.get(..span.start).unwrap_or(&text);
-                format!(": line {}", before.matches('\n').count() + 1)
-            });
-            notes.push(unread(path, &format!("TOML{}", at.unwrap_or_default())));
+            notes.push(unread(path, &format!("TOML{}", line_of(&text, e.span()))));
             None
         }
     }
+}
+
+/// `: line 3`, where `span` begins in `text`.
+fn line_of(text: &str, span: Option<std::ops::Range<usize>>) -> String {
+    span.map_or_else(String::new, |span| {
+        let before = text.get(..span.start).unwrap_or(text);
+        format!(": line {}", before.matches('\n').count() + 1)
+    })
 }
 
 /// The `@path` imports in an instruction file's text, outside code: a
@@ -542,6 +548,19 @@ pub fn with_imports(home: &Home, file: Instruction, hops: usize, out: &mut Vec<I
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_names_whole_files_and_the_folder_a_pattern_starts_in() {
+        assert_eq!(
+            noted("shadowed by `/srv/p/a.md`, not by /clear"),
+            ["/srv/p/a.md"]
+        );
+        assert_eq!(
+            noted("left out by claudeMdExcludes /srv/p/vendor/**/*.md in /home/u/s.json"),
+            ["/srv/p/vendor", "/home/u/s.json"]
+        );
+        assert!(noted("left out by claudeMdExcludes **/x.md or /**").is_empty());
+    }
 
     #[test]
     fn globs_cross_folders_only_with_two_stars() {

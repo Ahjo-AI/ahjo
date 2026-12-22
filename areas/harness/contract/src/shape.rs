@@ -322,7 +322,8 @@ pub struct Hook {
     pub matcher: Option<String>,
     /// `command`, `prompt`, `http`, …: what the harness runs.
     pub kind: String,
-    /// The command, prompt or URL.
+    /// The command, prompt or URL. `(set, not shown …)` stands for what may
+    /// be a secret.
     pub run: String,
     pub timeout: Option<u64>,
     pub status: Option<String>,
@@ -362,6 +363,7 @@ pub struct HookAt {
 pub struct Setting {
     /// Its key, dotted: `permissions.deny`, `model`.
     pub key: String,
+    /// `(set, not shown …)` in it stands for what may be a secret.
     pub value: serde_json::Value,
     pub file: String,
     pub origin: Origin,
@@ -437,13 +439,29 @@ pub struct Write {
     pub etag: String,
 }
 
+/// How what stands for a value that is not shown begins. A tag may follow, by
+/// which an edit that gives it back unchanged keeps the value.
+pub const NOT_SHOWN: &str = "(set, not shown";
+
+/// Whether something in `text` stands for a value that is not shown, or did
+/// until it was damaged: `not shown` and a tag.
+pub fn not_shown(text: &str) -> bool {
+    const WORDS: &str = "not shown ";
+    text.contains(NOT_SHOWN)
+        || text.match_indices(WORDS).any(|(at, _)| {
+            let tag: Vec<char> = text[at + WORDS.len()..].chars().take(8).collect();
+            tag.len() == 8 && tag.iter().all(char::is_ascii_hexdigit)
+        })
+}
+
 /// A hook as the page writes it.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(default)]
 pub struct HookSpec {
     pub event: String,
     pub matcher: Option<String>,
-    pub command: String,
+    /// None keeps what a hook that is there runs.
+    pub command: Option<String>,
     pub timeout: Option<u64>,
 }
 

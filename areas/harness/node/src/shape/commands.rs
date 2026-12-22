@@ -46,114 +46,158 @@ pub fn commands(roots: Option<Arc<Roots>>, node: String, files: Commands) -> Vec
         cx.shape(),
         cx.on_path(
             Effect::Reads,
-            |a: &ReadFile| &a.path,
+            |_, a: &ReadFile| vec![a.path.clone()],
             |r, a: ReadFile| edit::read_text(r, &a.path),
         ),
         skill_search,
         skill_read,
         cx.on_path(
             Effect::Destroys,
-            |a: &Write| &a.path,
+            |_, a: &Write| vec![a.path.clone()],
             |r, a: Write| edit::write_text(r, &a),
         ),
-        cx.command(Effect::Writes, |r, a: CreateHook| {
-            change_hook(
-                r,
-                a.harness,
-                a.file,
-                HookChange::Add {
-                    hook: HookSpec {
-                        event: a.event,
-                        matcher: a.matcher,
-                        command: a.command,
-                        timeout: a.timeout,
+        cx.on_path(
+            Effect::Writes,
+            |r, a: &CreateHook| hook_files(r, &a.harness, &a.file),
+            |r, a: CreateHook| {
+                change_hook(
+                    r,
+                    a.harness,
+                    a.file,
+                    HookChange::Add {
+                        hook: HookSpec {
+                            event: a.event,
+                            matcher: a.matcher,
+                            command: Some(a.command),
+                            timeout: a.timeout,
+                        },
                     },
-                },
-            )
-        }),
-        cx.command(Effect::Sets, |r, a: EditHook| {
-            change_hook(
-                r,
-                a.harness,
-                a.file,
-                HookChange::Set {
-                    at: HookAt {
-                        event: a.event.clone(),
-                        group: a.group,
-                        index: a.index,
-                        parked: a.parked.unwrap_or_default(),
-                        name: None,
+                )
+            },
+        ),
+        cx.on_path(
+            Effect::Sets,
+            |r, a: &EditHook| hook_files(r, &a.harness, &a.file),
+            |r, a: EditHook| {
+                change_hook(
+                    r,
+                    a.harness,
+                    a.file,
+                    HookChange::Set {
+                        at: HookAt {
+                            event: a.event.clone(),
+                            group: a.group,
+                            index: a.index,
+                            parked: a.parked.unwrap_or_default(),
+                            name: None,
+                        },
+                        was: a.was,
+                        hook: HookSpec {
+                            event: a.new_event.unwrap_or(a.event),
+                            matcher: a.new_matcher,
+                            command: a.new_command,
+                            timeout: a.new_timeout,
+                        },
                     },
-                    was: a.was,
-                    hook: HookSpec {
-                        event: a.new_event.unwrap_or(a.event),
-                        matcher: a.new_matcher,
-                        command: a.new_command,
-                        timeout: a.new_timeout,
+                )
+            },
+        ),
+        cx.on_path(
+            Effect::Destroys,
+            |r, a: &DeleteHook| hook_files(r, &a.harness, &a.file),
+            |r, a: DeleteHook| {
+                change_hook(
+                    r,
+                    a.harness,
+                    a.file,
+                    HookChange::Remove {
+                        at: HookAt {
+                            event: a.event,
+                            group: a.group,
+                            index: a.index,
+                            parked: a.parked.unwrap_or_default(),
+                            name: None,
+                        },
+                        was: a.was,
                     },
-                },
-            )
-        }),
-        cx.command(Effect::Destroys, |r, a: DeleteHook| {
-            change_hook(
-                r,
-                a.harness,
-                a.file,
-                HookChange::Remove {
-                    at: HookAt {
-                        event: a.event,
-                        group: a.group,
-                        index: a.index,
-                        parked: a.parked.unwrap_or_default(),
-                        name: None,
-                    },
-                    was: a.was,
-                },
-            )
-        }),
-        cx.command(Effect::Sets, |r, a: SwitchHook| {
-            change_hook(
-                r,
-                a.harness,
-                a.file,
-                HookChange::Switch {
-                    at: HookAt {
-                        event: a.event,
-                        group: a.group,
-                        index: a.index,
-                        parked: a.parked.unwrap_or_default(),
-                        name: None,
-                    },
-                    was: a.was,
-                    on: a.on,
-                },
-            )
-        }),
-        cx.command(Effect::Sets, |r, a: EditSetting| {
-            let value = if a.unset.unwrap_or_default() {
-                Value::Null
-            } else {
-                let value = a
-                    .value
-                    .ok_or_else(|| Error::new(INVALID, "value is required, or unset"))?;
-                match value {
-                    Value::String(text) => {
-                        serde_json::from_str(&text).unwrap_or(Value::String(text))
-                    }
-                    other => other,
+                )
+            },
+        ),
+        cx.on_path(
+            Effect::Sets,
+            |r, a: &SwitchHook| {
+                let mut files = hook_files(r, &a.harness, &a.file);
+                // Codex's switch is in a file of its own. Where that is not
+                // there yet, this makes it in its folder.
+                if files.len() == 1 && is_codex(&a.harness) {
+                    let switches = super::codex::switches(r);
+                    let there = switches.ancestors().find(|p| p.exists());
+                    files.extend(there.map(super::shown));
                 }
-            };
-            edit::setting_edit(
-                r,
-                &SettingEdit {
-                    harness: a.harness,
-                    file: a.file,
-                    key: a.key,
-                    value,
-                },
-            )
-        }),
+                files
+            },
+            |r, a: SwitchHook| {
+                change_hook(
+                    r,
+                    a.harness,
+                    a.file,
+                    HookChange::Switch {
+                        at: HookAt {
+                            event: a.event,
+                            group: a.group,
+                            index: a.index,
+                            parked: a.parked.unwrap_or_default(),
+                            name: None,
+                        },
+                        was: a.was,
+                        on: a.on,
+                    },
+                )
+            },
+        ),
+        cx.on_path(
+            Effect::Sets,
+            |_, a: &EditSetting| vec![a.file.clone()],
+            |r, a: EditSetting| {
+                let value = if a.unset.unwrap_or_default() {
+                    Value::Null
+                } else {
+                    let value = a
+                        .value
+                        .ok_or_else(|| Error::new(INVALID, "value is required, or unset"))?;
+                    match value {
+                        Value::String(text) => {
+                            serde_json::from_str(&text).unwrap_or(Value::String(text))
+                        }
+                        other => other,
+                    }
+                };
+                edit::setting_edit(
+                    r,
+                    &SettingEdit {
+                        harness: a.harness,
+                        file: a.file,
+                        key: a.key,
+                        value,
+                    },
+                )
+            },
+        ),
     ]
+}
+
+/// The files a change to a hook in `file` writes.
+fn hook_files(roots: &Roots, harness: &str, file: &str) -> Vec<String> {
+    let mut files = vec![file.to_owned()];
+    let switches = super::codex::switches(roots);
+    if is_codex(harness) && switches.exists() {
+        files.push(super::shown(&switches));
+    }
+    files
+}
+
+fn is_codex(harness: &str) -> bool {
+    super::known(harness).is_ok_and(|h| h.id == "codex")
 }
 
 fn change_hook(
@@ -214,33 +258,13 @@ async fn served_to_this_call(files: &Commands, roots: &Roots, written: &str) -> 
 }
 
 impl CommandContext {
-    /// The command `C` names: `work` on the node's roots, its answer
-    /// stamped with the node.
-    fn command<C, O>(&self, effect: Effect, work: fn(&Roots, C) -> Result<O, Error>) -> Command
-    where
-        C: TypedCommand<Output = AtNode<O>> + JsonSchema + Send + 'static,
-        O: Serialize + JsonSchema + Send + 'static,
-    {
-        let (roots, node) = (self.roots.clone(), self.node.clone());
-        Command::for_request(effect, move |input| {
-            let (roots, node) = (roots.clone(), node.clone());
-            async move {
-                let roots =
-                    roots.ok_or_else(|| Error::new(FAILED, "this node has no home folder"))?;
-                let result = blocking(move || work(&roots, input)).await?;
-                Ok(AtNode { result, node })
-            }
-        })
-        .with_error_status(failure_status)
-    }
-
-    /// As [`Self::command`], for a command on the path `named` gives:
-    /// refused to a chat where Files would not serve it
-    /// ([`served_to_this_call`]).
+    /// The command `C` names: `work` on the node's roots, its answer stamped
+    /// with the node. Refused to a chat where Files would not serve it one of
+    /// the files `named` gives ([`served_to_this_call`]).
     fn on_path<C, O>(
         &self,
         effect: Effect,
-        named: fn(&C) -> &String,
+        named: fn(&Roots, &C) -> Vec<String>,
         work: fn(&Roots, C) -> Result<O, Error>,
     ) -> Command
     where
@@ -253,7 +277,9 @@ impl CommandContext {
             async move {
                 let roots =
                     roots.ok_or_else(|| Error::new(FAILED, "this node has no home folder"))?;
-                served_to_this_call(&files, &roots, named(&input)).await?;
+                for file in named(&roots, &input) {
+                    served_to_this_call(&files, &roots, &file).await?;
+                }
                 let result = blocking(move || work(&roots, input)).await?;
                 Ok(AtNode { result, node })
             }
@@ -278,7 +304,7 @@ impl CommandContext {
                     super::read(&roots, &input.dir, harness)
                 })
                 .await?;
-                let from = sources(&result);
+                let from = sources(&mut result);
                 let kept = served(&files, from.clone()).await?;
                 let withheld = from
                     .into_iter()
@@ -328,8 +354,21 @@ impl CommandContext {
     }
 }
 
-/// The files on this machine that what `shape` holds comes from.
-fn sources(shape: &Shape) -> Vec<String> {
+/// What is said about the parts of `shape`: why one is as it is.
+fn said(shape: &mut Shape) -> impl Iterator<Item = &mut Option<String>> {
+    let instructions = shape.instructions.iter_mut().map(|i| &mut i.why);
+    let skills = shape.skills.iter_mut().map(|s| &mut s.why);
+    let hooks = shape.hooks.iter_mut().map(|h| &mut h.note);
+    let settings = shape.settings.iter_mut().map(|s| &mut s.why);
+    let servers = shape.servers.iter_mut().map(|s| &mut s.why);
+    let facts = shape.facts.iter_mut().map(|f| &mut f.why);
+    let first = instructions.chain(skills).chain(hooks);
+    first.chain(settings).chain(servers).chain(facts)
+}
+
+/// The files on this machine that what `shape` holds comes from or names.
+fn sources(shape: &mut Shape) -> Vec<String> {
+    let whys: Vec<String> = said(shape).filter_map(|why| why.clone()).collect();
     let mut out = BTreeSet::new();
     out.extend(shape.instructions.iter().map(|i| &i.path));
     out.extend(shape.skills.iter().map(|s| &s.path));
@@ -339,9 +378,13 @@ fn sources(shape: &Shape) -> Vec<String> {
     out.extend(shape.facts.iter().map(|f| &f.from));
     out.extend(shape.files.iter().filter(|f| f.present).map(|f| &f.path));
     out.extend(shape.instructions.iter().filter_map(|i| i.from.as_ref()));
+    // Where a link leads.
+    out.extend(shape.instructions.iter().filter_map(|i| i.target.as_ref()));
+    out.extend(shape.skills.iter().filter_map(|s| s.target.as_ref()));
+    let words = shape.notes.iter().chain(&whys);
     out.into_iter()
         .map(String::as_str)
-        .chain(shape.notes.iter().flat_map(|note| super::noted(note)))
+        .chain(words.flat_map(|words| super::noted(words)))
         .filter(|path| Path::new(path).is_absolute())
         .map(str::to_owned)
         .collect::<BTreeSet<_>>()
@@ -361,8 +404,11 @@ fn leave_out(shape: &mut Shape, withheld: &BTreeSet<String>) {
         before - of.len()
     }
     let gone = |path: &String| withheld.contains(path);
+    let leads_away = |target: &Option<String>| target.as_ref().is_some_and(gone);
     let left_out = keep_instructions(&mut shape.instructions, withheld)
-        + keep(&mut shape.skills, |s| !gone(&s.path))
+        + keep(&mut shape.skills, |s| {
+            !gone(&s.path) && !leads_away(&s.target)
+        })
         + keep(&mut shape.hooks, |h| !gone(&h.file))
         + keep(&mut shape.settings, |s| !gone(&s.file))
         + keep(&mut shape.servers, |s| !gone(&s.file))
@@ -370,17 +416,11 @@ fn leave_out(shape: &mut Shape, withheld: &BTreeSet<String>) {
     shape.files.retain(|f| !gone(&f.path));
     let named = |text: &str| withheld.iter().any(|path| text.contains(path.as_str()));
     shape.notes.retain(|note| !named(note));
-    let said = |text: &mut Option<String>| {
+    for text in said(shape) {
         if text.as_deref().is_some_and(named) {
             *text = Some("by a file that is not served to a chat".into());
         }
-    };
-    shape.instructions.iter_mut().for_each(|i| said(&mut i.why));
-    shape.skills.iter_mut().for_each(|s| said(&mut s.why));
-    shape.hooks.iter_mut().for_each(|h| said(&mut h.note));
-    shape.settings.iter_mut().for_each(|s| said(&mut s.why));
-    shape.servers.iter_mut().for_each(|s| said(&mut s.why));
-    shape.facts.iter_mut().for_each(|f| said(&mut f.why));
+    }
     shape.notes.push(format!(
         "Files that are not served to a chat shape this agent too; {left_out} of its parts are left out here"
     ));
@@ -394,7 +434,11 @@ fn keep_instructions(of: &mut Vec<Instruction>, withheld: &BTreeSet<String>) -> 
     let mut lost = withheld.clone();
     loop {
         let (out, kept): (Vec<_>, Vec<_>) = std::mem::take(of).into_iter().partition(|i| {
-            withheld.contains(&i.path) || i.from.as_ref().is_some_and(|from| lost.contains(from))
+            [Some(&i.path), i.target.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|path| withheld.contains(path))
+                || i.from.as_ref().is_some_and(|from| lost.contains(from))
         });
         *of = kept;
         if out.is_empty() {
@@ -537,4 +581,83 @@ fn read_skill(roots: &Roots, skill: SeenSkill) -> Result<SkillRead, Error> {
         text: text.text,
         files,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ahjo_harness_contract::shape::{Fact, Hook, Server, Setting};
+
+    /// A withheld file is named nowhere, also where nothing but a reason or a
+    /// link names it.
+    #[test]
+    fn a_withheld_file_is_named_in_no_reason_and_reached_by_no_link() {
+        const AWAY: &str = "/srv/away/x.md";
+        let why = || Some(format!("shadowed by {AWAY} (first)"));
+        let mut shape = Shape {
+            instructions: vec![
+                Instruction {
+                    path: "/srv/p/AGENTS.md".into(),
+                    why: why(),
+                    ..Instruction::default()
+                },
+                Instruction {
+                    path: "/srv/p/link.md".into(),
+                    target: Some(AWAY.into()),
+                    ..Instruction::default()
+                },
+            ],
+            skills: vec![
+                SeenSkill {
+                    path: "/srv/p/a/SKILL.md".into(),
+                    why: why(),
+                    ..SeenSkill::default()
+                },
+                SeenSkill {
+                    path: "/srv/p/b/SKILL.md".into(),
+                    target: Some(AWAY.into()),
+                    ..SeenSkill::default()
+                },
+            ],
+            hooks: vec![Hook {
+                file: "/srv/p/h.json".into(),
+                note: why(),
+                ..Hook::default()
+            }],
+            settings: vec![Setting {
+                file: "/srv/p/s.json".into(),
+                why: why(),
+                ..Setting::default()
+            }],
+            servers: vec![Server {
+                file: "/srv/p/s.json".into(),
+                why: why(),
+                ..Server::default()
+            }],
+            facts: vec![Fact {
+                about: "trust".into(),
+                value: None,
+                basis: ahjo_harness_contract::shape::Basis::Inferred,
+                from: "/srv/p/s.json".into(),
+                why: why(),
+                modes: vec![],
+            }],
+            ..Shape::default()
+        };
+        let named = sources(&mut shape);
+        assert!(named.iter().any(|path| path == AWAY), "{named:?}");
+        leave_out(&mut shape, &BTreeSet::from([AWAY.to_owned()]));
+        let left = serde_json::to_value(&shape).unwrap();
+        assert!(!left.to_string().contains(AWAY), "{left:#}");
+        for part in [
+            "instructions",
+            "skills",
+            "hooks",
+            "settings",
+            "servers",
+            "facts",
+        ] {
+            assert_eq!(left[part].as_array().unwrap().len(), 1, "{part}: {left:#}");
+        }
+    }
 }

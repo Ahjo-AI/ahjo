@@ -875,6 +875,9 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
         .to_string(),
     )
     .unwrap();
+    let codex_config = dir.join(".codex/config.toml");
+    std::fs::create_dir_all(dir.join(".codex")).unwrap();
+    std::fs::write(&codex_config, "model = \"open\"\n").unwrap();
     // A skill whose folder is outside the files roots.
     let hidden = std::env::temp_dir().join(format!("ahjo-unserved-skill-{}", std::process::id()));
     std::fs::create_dir_all(&hidden).unwrap();
@@ -899,16 +902,18 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     git(&["commit", "-qm", "old"]);
     git(&["mv", "secrets/old.env", "moved.env"]);
     let more = format!(
-        "withheld_from_connectors = [{:?}, {:?}, {:?}, {:?}, {:?}, {:?}]\nserved_to_connectors = [{:?}, {:?}]\n\
-         [node]\nconnectors = {{ listen = \"127.0.0.1:0\" }}\n",
+        "withheld_from_connectors = [{:?}, {:?}, {:?}, {:?}, {:?}, {:?}, {:?}]\nserved_to_connectors = [{:?}, {:?}]\n\
+         [node]\nconnectors = {{ listen = \"127.0.0.1:0\" }}\n[harness]\nhome = {:?}\npath = []\n",
         secrets,
         dir.join("creds.json"),
         chest.join("shut.env"),
         local,
         own_notes,
         unread,
+        codex_config,
         secrets.join("handy.env"),
         secrets.join("alias.env"),
+        dir,
     );
     let (_tmux, node) = node_on(tmux, &more);
     let door = node.door();
@@ -1119,6 +1124,52 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
         assert!(!text.contains(kept), "{kept} in {some}");
     }
     assert!(text.contains("not served to a chat"), "{some}");
+    // Nor is a hook or a setting in one changed, and Codex keeps each hook's
+    // switch in a file of its own, withheld here.
+    let codex_hooks = dir.join(".codex/hooks.json");
+    let hooks = json!({ "hooks": { "Stop": [hook("say open")] } }).to_string();
+    std::fs::write(&codex_hooks, &hooks).unwrap();
+    for (harness, file, was) in [
+        ("claude", &local, "say wren"),
+        ("codex", &codex_hooks, "say open"),
+    ] {
+        let before = std::fs::read_to_string(file).unwrap();
+        let at = json!({ "harness": harness, "file": file, "event": "Stop",
+                         "group": 0, "index": 0, "was": was });
+        let with = |more: Value| {
+            let mut at = at.clone();
+            let more = more.as_object().unwrap().clone();
+            at.as_object_mut().unwrap().extend(more);
+            at
+        };
+        let new = json!({ "harness": harness, "file": file, "event": "Stop", "command": "x" });
+        for (command, arguments) in [
+            ("harness_create_hook", new),
+            ("harness_edit_hook", with(json!({ "new_command": "x" }))),
+            ("harness_switch_hook", with(json!({ "on": false }))),
+            ("harness_delete_hook", with(json!({}))),
+        ] {
+            let refused = change(door, "/mcp/assistant", command, arguments).await;
+            assert_eq!(code(&refused), "outside_roots", "{command}: {refused}");
+        }
+        assert_eq!(std::fs::read_to_string(file).unwrap(), before);
+    }
+    for (harness, file) in [("claude", &local), ("codex", &codex_config)] {
+        let before = std::fs::read_to_string(file).unwrap();
+        let set = json!({ "harness": harness, "file": file, "key": "model", "value": "x" });
+        let refused = change(door, "/mcp/assistant", "harness_edit_setting", set).await;
+        assert_eq!(code(&refused), "outside_roots", "{refused}");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), before);
+    }
+    let open = json!({ "harness": "claude", "file": settings, "key": "model", "value": "x" });
+    let hook = json!({ "harness": "claude", "file": settings, "event": "Stop", "command": "x" });
+    for (command, arguments) in [
+        ("harness_edit_setting", open),
+        ("harness_create_hook", hook),
+    ] {
+        let changed = change(door, "/mcp/assistant", command, arguments).await;
+        assert_eq!(changed["isError"], false, "{changed}");
+    }
     // A chat reads a skill and the names of its served files only.
     let read = call(
         door,
