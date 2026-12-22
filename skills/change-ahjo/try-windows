@@ -223,10 +223,10 @@ fi
 say "building $short: node in $LINUX, apps in $WIN"
 win_crates=()
 for a in "${apps[@]}"; do win_crates+=(-p "ahjo-app-$a"); done
-(cd "$LINUX" && heavy run --memory 8 --note "try-windows node $short" -- \
+(cd "$LINUX" && heavy run --memory 7.5 --note "try-windows node $short" -- \
   env PKG_CONFIG=/usr/bin/pkg-config cargo build --release -p ahjo) > "$out/build-node.log" 2>&1 &
 node_build=$!
-(cd "$WIN" && heavy run --memory 8 --note "try-windows apps $short" -- \
+(cd "$WIN" && heavy run --memory 7.5 --note "try-windows apps $short" -- \
   "$CARGO_EXE" build --release "${win_crates[@]}") > "$out/build-apps.log" 2>&1 &
 apps_build=$!
 wait $node_build || die "node build failed: $out/build-node.log"
