@@ -391,6 +391,10 @@ fn a_command_a_crash_cut_short_is_killed_and_waits_for_a_person() {
         .trim()
         .parse()
         .unwrap();
+    // The child may be there before the engine has recorded the start.
+    node.until(&node.root.0, &id, "the command's start", |e| {
+        !started(e).is_empty()
+    });
     // The node's state as a crash leaves it, with the command's group still
     // running: the command started and nothing after.
     let crashed = node.root.0.parent().unwrap().join("crashed");
