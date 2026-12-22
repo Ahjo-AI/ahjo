@@ -46,8 +46,8 @@ git -C /srv/ahjo worktree add /srv/ahjo-worktrees/<name> -b <name> origin/main
 Before a change goes to main it passes one full set of checks. Choose either
 (AH184):
 
-- **CI on your branch**, which takes 10 to 15 minutes and none of this
-  machine's `heavy` slots. Run `cargo fmt --check`, commit, then:
+- **CI on your branch** takes 10 to 15 minutes and uses no `heavy` slot on
+  this machine. Run `cargo fmt --check`, commit, then:
 
   ```sh
   git push -u origin <name>
@@ -55,7 +55,9 @@ Before a change goes to main it passes one full set of checks. Choose either
   gh run watch -R Ahjo-AI/ahjo <run id> --exit-status
   ```
 
-  It is done when that run is green.
+  If the list is empty, wait 10 seconds and run it again. Run the watch as a
+  background job, since it can outlast your tool's time limit. The checks pass
+  when that run is green.
 - **The local checks** below, quicker for a small crate when `heavy status`
   shows a free slot.
 
@@ -95,8 +97,9 @@ test "$(git -C /srv/ahjo branch --show-current)" = main \
 Then look at the CI run for your commit (`gh run list -R Ahjo-AI/ahjo`).
 Afterwards remove what you made:
 `git -C /srv/ahjo worktree remove /srv/ahjo-worktrees/<name>` and
-`git -C /srv/ahjo branch -D <name>`, and the branch on GitHub if you pushed
-one, once it is merged: `git -C /srv/ahjo push origin --delete <name>`.
+`git -C /srv/ahjo branch -D <name>`. If you pushed the branch to GitHub,
+delete it there once your change is on main, even if the rebase gave the
+commit a new hash: `git -C /srv/ahjo push origin --delete <name>`.
 
 ## See it on screen
 
