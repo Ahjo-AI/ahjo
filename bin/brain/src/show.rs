@@ -3,7 +3,7 @@
 use ahjo_brain_contract::pages::{
     BrainStatus, Direction, EntityShown, FoundPage, KeptCleared, KeptFiles, PageLine, PageShown,
     PageVersions, PageWritten, PagesChecked, PagesCommitted, PagesFound, PagesPulled,
-    RelationsListed,
+    QuestionAnswered, RelationsListed,
 };
 
 /// How long a page holds, or that it no longer does.
@@ -45,6 +45,36 @@ fn section(title: &str, lines: Vec<String>) -> String {
         true => String::new(),
         false => format!("\n\n--- {title}\n  {}", lines.join("\n  ")),
     }
+}
+
+/// The claims with what each rests on, then what the brain does not hold and
+/// what was left out.
+pub fn answer(answered: &QuestionAnswered) -> String {
+    let claims = answered.claims.iter().map(|claim| {
+        let sources = claim.sources.iter().map(|source| {
+            let (slug, page) = (&source.page.slug, &source.page);
+            // On one line, whatever the page's own are.
+            let quote: Vec<&str> = source.quote.split_whitespace().collect();
+            format!("\n  [[{slug}]]{}  \"{}\"", until(page), quote.join(" "))
+        });
+        format!("{}{}", claim.text, sources.collect::<String>())
+    });
+    let mut parts: Vec<String> = claims.collect();
+    if parts.is_empty() {
+        parts.push("The brain does not hold this.".into());
+    }
+    if !answered.missing.is_empty() {
+        parts.push(format!("Not in the brain: {}", answered.missing));
+    }
+    if !answered.unsupported.is_empty() {
+        let claims = answered.unsupported.iter();
+        let lines = claims.map(|claim| format!("\n  {} ({})", claim.text, claim.why.join("; ")));
+        parts.push(format!(
+            "Left out, as no page bears it out:{}",
+            lines.collect::<String>()
+        ));
+    }
+    parts.join("\n\n")
 }
 
 /// What there is to say of a search besides the pages it found.

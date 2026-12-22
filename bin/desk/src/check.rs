@@ -4,15 +4,13 @@
 //! nothing: the one who asks reads what it found and posts again with
 //! `--no-review`.
 
-use std::path::Path;
 use std::time::Duration;
 
 use ahjo_desk_contract::{Agent, Draft, DraftChoice, DraftMedia, Reader, Text};
-use ahjo_node_kit::program::{self, Ran};
+use ahjo_node_kit::agent;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::process::Command;
 
 /// Most passages it is asked for.
 const PASSAGES: usize = 5;
@@ -209,82 +207,16 @@ async fn read<T: DeserializeOwned>(
     prompt: &str,
     schema: &Value,
 ) -> Result<T, String> {
-    // It reads words another agent wrote, so it gets no tools of the
-    // user's, and a folder with nothing in it.
-    let folder = tempfile::Builder::new()
-        .prefix("desk-check-")
-        .tempdir()
-        .map_err(|error| format!("no folder for the check: {error}"))?;
-    let folder = folder.path();
-    let name = match reader.agent {
-        Agent::Claude => "claude",
-        Agent::Codex => "codex",
+    let agent = agent::Agent {
+        kind: match reader.agent {
+            Agent::Claude => agent::Kind::Claude,
+            Agent::Codex => agent::Kind::Codex,
+        },
+        model: reader.model.clone(),
+        effort: reader.effort.clone(),
+        within: Duration::from_secs(reader.seconds),
     };
-    let mut command = match reader.agent {
-        Agent::Claude => claude(reader, schema),
-        Agent::Codex => codex(reader, schema, folder)?,
-    };
-    command.current_dir(folder);
-    let within = Duration::from_secs(reader.seconds);
-    let Ran {
-        status,
-        said,
-        complained,
-    } = program::run(command, name, prompt.as_bytes(), within).await?;
-    let answer = match reader.agent {
-        Agent::Claude => serde_json::from_slice(&said)
-            .ok()
-            .and_then(|mut all: Value| Some(all.get_mut("structured_output")?.take())),
-        Agent::Codex => std::fs::read(folder.join(ANSWER))
-            .ok()
-            .and_then(|text| serde_json::from_slice(&text).ok()),
-    };
-    answer
-        .filter(|_| status.success())
-        .and_then(|answer| serde_json::from_value(answer).ok())
-        .ok_or_else(|| {
-            let said = [complained, said].concat();
-            let said = String::from_utf8_lossy(&said);
-            let lines: Vec<&str> = said.trim().lines().collect();
-            let last = lines[lines.len().saturating_sub(3)..].join(" | ");
-            let last: String = last.chars().take(600).collect();
-            format!("{name} gave no answer ({status}): {last}")
-        })
-}
-
-fn claude(reader: &Reader, schema: &Value) -> Command {
-    let mut command = Command::new("claude");
-    command.args(["-p", "--output-format", "json", "--tools", ""]);
-    command.args(["--setting-sources", "", "--strict-mcp-config"]);
-    command.arg("--no-session-persistence");
-    command.args(["--json-schema", &schema.to_string()]);
-    if let Some(model) = &reader.model {
-        command.args(["--model", model]);
-    }
-    if let Some(effort) = &reader.effort {
-        command.args(["--effort", effort]);
-    }
-    command
-}
-
-/// What Codex writes its answer to, in its folder.
-const ANSWER: &str = "answer.json";
-
-fn codex(reader: &Reader, schema: &Value, folder: &Path) -> Result<Command, String> {
-    let file = folder.join("schema.json");
-    std::fs::write(&file, schema.to_string())
-        .map_err(|error| format!("{}: {error}", file.display()))?;
-    let mut command = Command::new("codex");
-    command.args(["exec", "--ephemeral", "--ignore-user-config"]);
-    command.args(["--ignore-rules", "--sandbox", "read-only"]);
-    command.arg("--skip-git-repo-check");
-    if let Some(model) = &reader.model {
-        command.args(["--model", model]);
-    }
-    if let Some(effort) = &reader.effort {
-        command.args(["-c", &format!("model_reasoning_effort={}", json!(effort))]);
-    }
-    command.arg("--output-schema").arg(&file);
-    command.args(["--output-last-message", ANSWER, "-"]);
-    Ok(command)
+    // The ask holds words another agent wrote, and it needs no tool to read
+    // them.
+    agent.ask(prompt, schema, None).await
 }

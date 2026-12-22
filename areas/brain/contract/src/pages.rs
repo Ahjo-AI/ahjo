@@ -11,6 +11,11 @@ pub const UNKNOWN_PAGE: &str = "unknown_page";
 /// The page is there and its file does not read.
 pub const UNREADABLE_PAGE: &str = "unreadable_page";
 
+/// No coding agent is set up to answer with.
+pub const NO_AGENT: &str = "no_agent";
+/// The coding agent gave no answer that can be used.
+pub const AGENT_FAILED: &str = "agent_failed";
+
 /// A named file is staged in Git in another version than it is.
 pub const STAGED_OTHERWISE: &str = "staged_otherwise";
 /// Another program, or a merge under way, kept the repository too long.
@@ -65,6 +70,14 @@ pub struct PageSearch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 100))]
     pub limit: Option<usize>,
+}
+
+/// Answer a question from the pages, each claim with the words it rests on,
+/// or say that the brain does not hold it. The user's own coding agent on the
+/// server's machine reads the pages, and the server checks every quote.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct QuestionAsk {
+    pub question: String,
 }
 
 /// List the typed relationships around a page.
@@ -334,6 +347,39 @@ pub enum Settling {
 pub enum Direction {
     Out,
     In,
+}
+
+/// What the brain says to a question. With no claims, it does not hold the
+/// answer.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct QuestionAnswered {
+    pub claims: Vec<Claim>,
+    /// What was asked and the brain does not hold, as the agent put it.
+    /// Nothing checks it.
+    pub missing: String,
+    /// What the agent claimed and no page bears out, left out of the claims.
+    pub unsupported: Vec<UnsupportedClaim>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Claim {
+    pub text: String,
+    /// At least one.
+    pub sources: Vec<Citation>,
+}
+
+/// Words that a page has, as the server found them there.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct Citation {
+    pub page: PageLine,
+    pub quote: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct UnsupportedClaim {
+    pub text: String,
+    /// Why each source it named is none.
+    pub why: Vec<String>,
 }
 
 /// A page as a list names it.
@@ -710,11 +756,17 @@ const COMMITTING: Duration = Duration::from_secs(120);
 /// A pull waits for a push under way, then fetches and pushes, and the server
 /// gives each two minutes.
 const PULLING: Duration = Duration::from_secs(500);
+/// The most a coding agent may be given to answer a question in. Agents' tools
+/// wait 300 s for any answer.
+pub const ANSWERING: Duration = Duration::from_secs(270);
+/// And the server checks what it said.
+const ASKING: Duration = Duration::from_secs(300);
 
 ahjo_core::typed_commands! {
     names NAMES;
     PageShow => "page_show", PageShown;
     PageSearch => "page_search", PagesFound;
+    QuestionAsk => "question_ask", QuestionAnswered, timeout ASKING;
     RelationList => "relation_list", RelationsListed;
     EntityList => "entity_list", EntitiesListed;
     EntityShow => "entity_show", EntitiesShown;

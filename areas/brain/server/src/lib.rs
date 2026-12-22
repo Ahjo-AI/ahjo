@@ -6,23 +6,30 @@
 //! pages = "~/notes"          # the folder of Markdown; else the server's own
 //! sources = "~/sources"      # files kept beside it; else the server's own
 //! model = "~/brain-model"    # what it searches by meaning with; else $XDG_DATA_HOME/ahjo/brain-model
+//!
+//! [brain.ask]                # who answers questions, all of it optional
+//! agent = "claude"           # or "codex"; else the one that is installed
+//! model = "sonnet"
+//! effort = "medium"
+//! seconds = 240
 //! ```
 
 mod agent;
+mod ask;
 mod settings;
 mod wire;
 
 use std::sync::Arc;
 
 use ahjo_brain_contract::pages::{
-    BASE_REQUIRED, BrainStatus, COMMIT_UNCLEAR, EDIT_UNCLEAR, EntitiesListed, EntitiesShown,
-    EntityList, EntityShow, GIT_BUSY, KeptClear, KeptCleared, KeptList, MapShow, MapShown, NAMES,
-    PAGE_CHANGED, PAGE_EDITED, PAGE_EXISTS, PageCheck, PageCommit, PageDelete, PageEdit,
-    PageHistory, PageMade, PageMove, PageNew, PagePull, PageSearch, PageShow, PageVersionShow,
-    PageVersionShown, PageVersions, PageWrite, PageWritten, PagesChecked, PagesCommitted,
-    PagesPulled, RelationList, RelationsListed, STAGED_OTHERWISE, Settling, SourceAdd, StatusShow,
-    UNKNOWN_EDIT, UNKNOWN_PAGE, UNKNOWN_VERSION, UNKNOWN_WRITE, UNREADABLE_PAGE, WRITE_STOPPED,
-    WriteSettle,
+    AGENT_FAILED, BASE_REQUIRED, BrainStatus, COMMIT_UNCLEAR, EDIT_UNCLEAR, EntitiesListed,
+    EntitiesShown, EntityList, EntityShow, GIT_BUSY, KeptClear, KeptCleared, KeptList, MapShow,
+    MapShown, NAMES, NO_AGENT, PAGE_CHANGED, PAGE_EDITED, PAGE_EXISTS, PageCheck, PageCommit,
+    PageDelete, PageEdit, PageHistory, PageMade, PageMove, PageNew, PagePull, PageSearch, PageShow,
+    PageVersionShow, PageVersionShown, PageVersions, PageWrite, PageWritten, PagesChecked,
+    PagesCommitted, PagesPulled, QuestionAnswered, QuestionAsk, RelationList, RelationsListed,
+    STAGED_OTHERWISE, Settling, SourceAdd, StatusShow, UNKNOWN_EDIT, UNKNOWN_PAGE, UNKNOWN_VERSION,
+    UNKNOWN_WRITE, UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
 };
 use ahjo_brain_engine::{Brain, From, Message, Settle};
 use ahjo_core::{Error, TypedCommand};
@@ -44,12 +51,15 @@ pub const LISTING: Listing = Listing {
 
 struct Server {
     brain: Arc<Brain>,
+    asker: Arc<ask::Asker>,
 }
 
 fn build(setup: &Setup) -> anyhow::Result<Built> {
     let places = Places::read(&setup.config, &setup.dir)?;
     places.prepare()?;
+    let asker = ask::Asker::new(settings::Ask::read(&setup.config)?, setup.address);
     Built::now(Server {
+        asker: Arc::new(asker),
         brain: Arc::new(Brain::open(&ahjo_brain_engine::Places {
             pages: places.pages,
             sources: places.sources,
@@ -85,6 +95,7 @@ impl Area for Server {
                 }
                 Ok(wire::found(brain.search(&wire::search(asked))?))
             }),
+            self.asks(|asked: QuestionAsk| asked.question),
             self.reads(|brain, asked: RelationList| {
                 let hops = asked.hops.unwrap_or(1);
                 if ![1, 2].contains(&hops) {
@@ -223,6 +234,22 @@ impl Area for Server {
 }
 
 impl Server {
+    /// The command that has the user's coding agent answer. When nobody
+    /// waits for the answer any more, the agent is ended.
+    fn asks<C>(&self, question: fn(C) -> String) -> Command
+    where
+        C: TypedCommand<Output = QuestionAnswered> + JsonSchema + Send,
+    {
+        let (brain, asker) = (self.brain.clone(), self.asker.clone());
+        Command::for_request(Effect::Reads, move |asked: C| {
+            let (brain, asker) = (brain.clone(), asker.clone());
+            async move { asker.answer(brain, &question(asked)).await }
+        })
+        // The agent's model is not on this machine.
+        .open_world()
+        .with_error_status(status)
+    }
+
     /// The command whose answer `run` reads from the pages.
     fn reads<C, F>(&self, run: F) -> Command
     where
@@ -321,8 +348,9 @@ fn status(error: &Error) -> Option<StatusCode> {
         UNKNOWN_PAGE | UNKNOWN_VERSION | UNKNOWN_EDIT | UNKNOWN_WRITE => StatusCode::NOT_FOUND,
         STAGED_OTHERWISE | GIT_BUSY | COMMIT_UNCLEAR | PAGE_CHANGED | PAGE_EXISTS | PAGE_EDITED
         | EDIT_UNCLEAR | WRITE_STOPPED | "no_repository" | "no_remote" | "pull_refused"
-        | "merge_conflict" => StatusCode::CONFLICT,
+        | "merge_conflict" | NO_AGENT => StatusCode::CONFLICT,
         BASE_REQUIRED => StatusCode::PRECONDITION_REQUIRED,
+        AGENT_FAILED => StatusCode::BAD_GATEWAY,
         UNREADABLE_PAGE | "no_pages_folder" | "index_failed" | "brain_failed" | "git_failed"
         | "source_failed" | "commit_unfinished" => StatusCode::INTERNAL_SERVER_ERROR,
         _ => return None,

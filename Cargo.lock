@@ -398,6 +398,7 @@ dependencies = [
  "axum",
  "schemars",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
 ]

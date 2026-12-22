@@ -61,9 +61,10 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         connection::GROUP
     );
     anyhow::ensure!(
-        !names.contains(&mcp::AGENT),
-        "an area is named {}, which is the tools for agents",
-        mcp::AGENT
+        !names.contains(&mcp::AGENT) && !names.contains(&mcp::READ),
+        "an area is named {} or {}, which are the tools for agents",
+        mcp::AGENT,
+        mcp::READ
     );
     instance.config.known(&names)?;
     let here = instance.here()?;
@@ -87,8 +88,13 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         commands: Commands::default(),
     };
     let (built, off) = serve::build(&setup, areas)?;
-    let offered = built.iter().filter_map(|(_, area)| area.agent_tools());
-    let offered = offered.collect();
+    let offered = || built.iter().filter_map(|(_, area)| area.agent_tools());
+    let reading = offered().map(|mut area| {
+        // An agent that answers a question from these is not to ask another.
+        (area.tools).retain(|tool| tool.effect.reads() && !tool.open_world);
+        area
+    });
+    let (offered, reading) = (offered().collect(), reading.collect());
     // Its own commands, beside its areas': its connections to the
     // products it uses.
     let mut groups = serve::groups(&built)?;
@@ -112,7 +118,7 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         &[],
         &NodeSection::default(),
     );
-    let mcp = Arc::new(mcp.offer(offered)?);
+    let mcp = Arc::new(mcp.offer(mcp::AGENT, offered)?.offer(mcp::READ, reading)?);
     serve::fill(&setup, &mcp, areas, &off);
     let shared = Arc::new(Shared {
         node,

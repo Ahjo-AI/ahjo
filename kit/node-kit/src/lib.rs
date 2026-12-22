@@ -4,6 +4,7 @@
 //! and the interfaces areas fill for one another.
 
 pub mod address;
+pub mod agent;
 mod area;
 pub mod bytes;
 pub mod checkout;

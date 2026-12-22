@@ -7,7 +7,9 @@
 use std::sync::Arc;
 
 use ahjo_brain_contract::CHECK_REFUSED;
-use ahjo_brain_contract::pages::{Finding, PageEdit, PageWrite, PageWritten, TextEdit};
+use ahjo_brain_contract::pages::{
+    Finding, PageEdit, PageWrite, PageWritten, QuestionAnswered, TextEdit,
+};
 use ahjo_brain_engine::{Brain, Document, Page, Results, Search as Asked, Shown, Sorts, Unread};
 use ahjo_core::Error;
 use ahjo_node_kit::{AgentTools, Command, Effect};
@@ -31,6 +33,16 @@ const INSTRUCTIONS: &str = "Ahjo Brain: what the user and their agents know, as 
     topics. edit_page corrects a page and write_page makes one. propose_context hands over what \
     you do not know the place of, and ingest_source a whole document. Each write is a Git commit, \
     so page_history shows it and it can be undone.";
+
+/// Ask the Brain a question that needs several pages put together. The user's own coding agent reads
+/// them, which takes a minute or more: search is faster when a page or two would do. Each claim
+/// comes with the words of the page it rests on; open that with show. `missing` is what the Brain
+/// does not hold.
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct AskContext {
+    /// A specific question to answer from the Brain.
+    question: String,
+}
 
 /// Search the Brain: what is known across projects and domains (methods, research, lessons) and
 /// the original records behind it. Returns pages ranked best first. Each result has its slug (use
@@ -385,6 +397,7 @@ ahjo_core::typed_commands! {
     Entity => "entity", EntityAnswer;
     ReadSource => "read_source", SourceText;
     Map => "map", MapAnswer;
+    AskContext => "ask_context", QuestionAnswered;
     EditPage => "edit_page", Receipt;
     WritePage => "write_page", Receipt;
     PageHistory => "page_history", HistoryAnswer;
@@ -408,6 +421,7 @@ pub fn tools(server: &Server) -> AgentTools {
             entity,
             server.reads(read_source),
             server.reads(map),
+            server.asks(|asked: AskContext| asked.question),
             server.runs(writes, |brain, asked: EditPage| {
                 let request = PageEdit {
                     page: asked.slug,

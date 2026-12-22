@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use ahjo_brain_contract::pages::{
-    Direction, EntityList, EntityShow, MapShow, PageCheck, PageSearch, PageShow, RelationList,
-    UNKNOWN_PAGE,
+    Direction, EntityList, EntityShow, MapShow, PageCheck, PageSearch, PageShow, QuestionAsk,
+    RelationList, UNKNOWN_PAGE,
 };
 use ahjo_brain_server::{LISTING, Places, repair};
 use ahjo_core::Error;
@@ -28,6 +28,9 @@ usage:
                                           folder at the top, such as --notes, or in the archive;
                                           --brief: a line each, and what else is said on error output
   brain show PAGE                         a page, what it names and what names it
+  brain ask QUESTION                      the answer from the pages, each claim with the words of the
+                                          page it rests on, or that the brain does not hold it. Your
+                                          own Claude Code or Codex, where the server is, reads them
   brain relations PAGE [--out|--in] [--hops 1|2]
                                           its typed relationships, and the pages that hold them
   brain entity [NAME] [--type TYPE]       the Entities the pages declare; with a name, that one
@@ -224,7 +227,10 @@ async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
         "settle" => write::settle(words).await,
         "status" => write::status(words).await,
         "pull" => write::pull(words).await,
-        "ask" => Err(not_yet(command)),
+        "ask" => {
+            let what = "say what you want to know";
+            ask(Args::read(words, &[COMMON], 1..=usize::MAX, what)?).await
+        }
         "reads" | "sessions" | "transcripts" => Err(Failed::said(format!(
             "{command} reads agents' session transcripts, which is not part of Ahjo Brain"
         ))),
@@ -413,6 +419,16 @@ async fn search(words: &[String]) -> Result<ExitCode, Failed> {
         print(&args, &found, lines.join("\n"))?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn ask(args: Args) -> Result<ExitCode, Failed> {
+    let question = args.named().join(" ");
+    let answered = meant(None)?.call(&QuestionAsk { question }).await?;
+    print(&args, &answered, show::answer(&answered))?;
+    Ok(match answered.claims.is_empty() {
+        true => ExitCode::from(NOT_SO),
+        false => ExitCode::SUCCESS,
+    })
 }
 
 async fn relations(args: Args) -> Result<ExitCode, Failed> {

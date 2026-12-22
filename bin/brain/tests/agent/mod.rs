@@ -12,12 +12,13 @@ use super::corpus::{GOOD, POLICY};
 use super::{Home, NOTE, holds, in_git};
 
 const CARE: &str = "knowledge/boats/boat-care.md";
-const TOOLS: [&str; 11] = [
+const TOOLS: [&str; 12] = [
     "search",
     "show",
     "entity",
     "read_source",
     "map",
+    "ask_context",
     "edit_page",
     "write_page",
     "page_history",
@@ -27,7 +28,7 @@ const TOOLS: [&str; 11] = [
 ];
 
 /// A client that started the brain's tools as a process, as agents do.
-struct Agent {
+pub(super) struct Agent {
     child: Child,
     to: Option<ChildStdin>,
     from: BufReader<ChildStdout>,
@@ -35,7 +36,7 @@ struct Agent {
 }
 
 impl Agent {
-    fn at(home: &Home) -> Agent {
+    pub(super) fn at(home: &Home) -> Agent {
         Agent::starts(home, &["mcp"])
     }
 
@@ -87,7 +88,7 @@ impl Agent {
 
     /// What a call that must succeed answers.
     #[track_caller]
-    fn calls(&mut self, tool: &str, arguments: Value) -> Value {
+    pub(super) fn calls(&mut self, tool: &str, arguments: Value) -> Value {
         let answer = self.asks("tools/call", json!({"name": tool, "arguments": arguments}));
         let result = &answer["result"];
         assert_ne!(result["isError"], true, "{tool}: {answer}");
@@ -165,7 +166,14 @@ fn an_agent_searches_reads_and_writes() {
     );
     for tool in &tools {
         let name = tool["name"].as_str().unwrap();
-        let reads = ["search", "show", "entity", "read_source", "map"];
+        let reads = [
+            "search",
+            "show",
+            "entity",
+            "read_source",
+            "map",
+            "ask_context",
+        ];
         let is_read = reads.contains(&name) || name == "page_history";
         assert_eq!(tool["annotations"]["readOnlyHint"], is_read, "{name}");
     }
@@ -442,11 +450,23 @@ fn an_agent_on_another_machine_has_them_and_waits_out_a_restart() {
 /// One message to the tools as Swarm forwards it: a POST on its own, with no
 /// `initialize` before it. Its status and its answer.
 fn posts(at: &str, host: &str, more: &str, method: &str, params: Value) -> (u16, Value) {
+    posts_to("agent", at, host, more, method, params)
+}
+
+/// The same to the tools at `/mcp/<set>`.
+fn posts_to(
+    set: &str,
+    at: &str,
+    host: &str,
+    more: &str,
+    method: &str,
+    params: Value,
+) -> (u16, Value) {
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string();
     let mut stream = TcpStream::connect(at).unwrap();
     write!(
         stream,
-        "POST /mcp/agent HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+        "POST /mcp/{set} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
          Accept: application/json\r\n{more}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
@@ -487,4 +507,34 @@ fn swarm_forwards_them_and_only_a_named_host_reaches_them_from_outside() {
     assert_eq!(status(&at, away, ""), 200);
     assert_eq!(status(&at, away, elsewhere), 403);
     assert_eq!(status(&at, "other.tail1.ts.net", ""), 403);
+}
+
+#[test]
+fn an_agent_that_may_only_read_is_offered_and_allowed_nothing_that_writes() {
+    let home = in_git(GOOD);
+    let _serving = home.serve();
+    let at = listens(&home);
+    let ask = |method, params| posts_to("read", &at, &at, "", method, params).1;
+    let listed = ask("tools/list", json!({}));
+    let reading = [
+        "search",
+        "show",
+        "entity",
+        "read_source",
+        "map",
+        "page_history",
+    ];
+    let tools = names(listed["result"]["tools"].as_array().unwrap());
+    assert_eq!(tools, reading);
+    let write =
+        json!({"path": "knowledge/boats/new.md", "content": "# New", "new": true, "message": "x"});
+    let refused = ask(
+        "tools/call",
+        json!({"name": "write_page", "arguments": write}),
+    );
+    assert!(
+        refused["error"].is_object() || refused["result"]["isError"] == true,
+        "{refused}"
+    );
+    assert!(!home.pages().join("knowledge/boats/new.md").exists());
 }

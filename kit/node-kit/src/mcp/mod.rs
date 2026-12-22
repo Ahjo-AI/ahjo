@@ -139,6 +139,10 @@ pub async fn blocking<R: Send + 'static>(
 /// ([`crate::Area::agent_tools`]); no area has the name.
 pub const AGENT: &str = "agent";
 
+/// Those of the tools of [`AGENT`] that change nothing, for an agent that
+/// may only read; no area has the name.
+pub const READ: &str = "read";
+
 /// The group the node's own commands ([`crate::own`]) are served in. No
 /// area takes this name: it is the config's `[node]` section.
 pub const NODE: &str = crate::config::NODE;
@@ -324,7 +328,7 @@ impl Mcp {
                     && name
                         .bytes()
                         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-                    && ![AGENT, NODE].contains(&name.as_str())
+                    && ![AGENT, READ, NODE].contains(&name.as_str())
                     && !areas.contains(&name.as_str())
                     && self.sets.iter().all(|other| other.name != *name),
                 "invalid or duplicate connector set name {name:?}"
@@ -358,7 +362,9 @@ impl Mcp {
                 let base = self
                     .sets
                     .iter()
-                    .find(|s| s.files.is_none() && s.name != AGENT && s.name == *base)
+                    .find(|s| {
+                        s.files.is_none() && ![AGENT, READ].contains(&&*s.name) && s.name == *base
+                    })
                     .ok_or_else(|| {
                         anyhow::anyhow!("connector {name}'s base {base} is no compiled tool set")
                     })?;
@@ -419,12 +425,12 @@ impl Mcp {
         self
     }
 
-    /// Serves `offered`, if there is any, as [`AGENT`].
-    pub(crate) fn offer(mut self, offered: Vec<AgentTools>) -> Result<Mcp, Error> {
+    /// Serves `offered`, if there is any, as `name`: [`AGENT`] or [`READ`].
+    pub(crate) fn offer(mut self, name: &str, offered: Vec<AgentTools>) -> Result<Mcp, Error> {
         let (instructions, tools) = together(offered)?;
         if !tools.is_empty() {
             self.sets.push(Set {
-                name: AGENT.into(),
+                name: name.into(),
                 files: None,
                 instructions,
                 tools,

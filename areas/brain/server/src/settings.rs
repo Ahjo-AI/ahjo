@@ -2,8 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
+use ahjo_brain_contract::pages::ANSWERING;
 use ahjo_core::Error;
 use ahjo_node_kit::Config;
+use ahjo_node_kit::agent::Kind;
 use serde::Deserialize;
 
 /// The area's section of the instance's file.
@@ -13,6 +15,34 @@ struct Section {
     pages: Option<PathBuf>,
     sources: Option<PathBuf>,
     model: Option<PathBuf>,
+    ask: Ask,
+}
+
+/// Who answers questions: the user's coding agent on this machine.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ask {
+    /// The one that is installed when left out, Claude Code before Codex.
+    pub agent: Option<Kind>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// How long it may take.
+    pub seconds: Option<u64>,
+}
+
+impl Ask {
+    pub fn read(config: &Config) -> Result<Ask, Error> {
+        let ask = config.section::<Section>(crate::SECTION)?.ask;
+        let most = ANSWERING.as_secs();
+        if ask
+            .seconds
+            .is_some_and(|given| !(1..=most).contains(&given))
+        {
+            let message = format!("[brain.ask] seconds is from 1 to {most}");
+            return Err(Error::new("bad_config", message));
+        }
+        Ok(ask)
+    }
 }
 
 /// The folder of what it searches by meaning with (`scripts/brain-model`).

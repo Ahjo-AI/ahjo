@@ -2,6 +2,7 @@
 //! but `brain` and, for what is staged, Git.
 
 mod agent;
+mod ask;
 mod corpus;
 mod writes;
 
@@ -104,10 +105,11 @@ impl Home {
     }
 
     fn serve(&self) -> Serving {
-        let child = (self.command(&["serve"]))
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        self.serve_by(self.command(&["serve"]))
+    }
+
+    fn serve_by(&self, mut command: Command) -> Serving {
+        let child = command.stderr(Stdio::null()).spawn().unwrap();
         let serving = Serving(child);
         let started = Instant::now();
         while self.run(&["map"]).2 != 0 {
@@ -681,13 +683,14 @@ fn read_only_reads_and_refuses_every_write() {
 #[test]
 fn what_is_not_there_yet_says_so_and_a_wrong_line_is_told_apart() {
     let home = Home::new();
-    let (_, err, code) = home.run(&["ask", "x"]);
-    let said = "brain: this brain does not have ask yet\n";
+    let (_, err, code) = home.run(&["map", "--write"]);
+    let said = "brain: this brain does not have map --write yet\n";
     assert_eq!((err.as_str(), code), (said, 1));
     for wrong in [
         &["shwo"][..],
         &["show"],
         &["search"],
+        &["ask"],
         &["search", "x", "--boats", "--crew"],
         &["search", "x", "--limit", "-1"],
         &["map", "a", "b"],
