@@ -2008,12 +2008,21 @@ async fn a_desk_is_installed_from_a_backup_or_not_at_all() {
     let args = [&args[..], &["--from", broken.to_str().unwrap()]].concat();
     new.refused(&new.product(&build, &args), "install_unhealthy");
     nothing("grove");
-    // An empty data folder that was there stays, and stays empty.
+    // An empty data folder that was there stays, itself and empty, also
+    // behind a link.
     let mounted = new.dir.join("mounted");
     std::fs::create_dir(&mounted).unwrap();
-    let there = [&args[..], &["--data", mounted.to_str().unwrap()]].concat();
-    new.refused(&new.product(&build, &there), "install_unhealthy");
-    assert_eq!(std::fs::read_dir(&mounted).unwrap().count(), 0);
+    let link = new.dir.join("link");
+    std::os::unix::fs::symlink(&mounted, &link).unwrap();
+    let inode = || std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&mounted).unwrap());
+    let before = inode();
+    for data in [&mounted, &link] {
+        let there = [&args[..], &["--data", data.to_str().unwrap()]].concat();
+        new.refused(&new.product(&build, &there), "install_unhealthy");
+        assert_eq!(std::fs::read_dir(&mounted).unwrap().count(), 0);
+        assert_eq!(inode(), before, "the folder was made anew");
+        assert_eq!(std::fs::read_link(&link).unwrap(), mounted);
+    }
     let whole = folder.join("backup.json");
     let sound = std::fs::read_to_string(&whole).unwrap();
     std::fs::write(&whole, sound.replace("\"records\": \"", "\"records\": \"0")).unwrap();

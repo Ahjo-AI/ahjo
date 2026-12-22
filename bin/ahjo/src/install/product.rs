@@ -337,9 +337,26 @@ async fn from_backup(flags: &Flags, folder: &Path) -> Result<Value, Error> {
     };
     gone(std::fs::remove_file(&unit), &unit);
     gone(std::fs::remove_file(&file), &file);
-    gone(std::fs::remove_dir_all(&data), &data);
-    if had_data {
-        gone(std::fs::create_dir(&data), &data);
+    // The folder that was there may be a mount or a link, with its own
+    // owner and rights: it stays, and is emptied.
+    let made = match had_data {
+        true => std::fs::read_dir(&data)
+            .and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
+            .map(|all| all.into_iter().map(|entry| entry.path()).collect()),
+        false => Ok(vec![data.clone()]),
+    };
+    match made {
+        Ok(made) => {
+            for path in made {
+                let is_dir = std::fs::symlink_metadata(&path).is_ok_and(|it| it.is_dir());
+                let removed = match is_dir {
+                    true => std::fs::remove_dir_all(&path),
+                    false => std::fs::remove_file(&path),
+                };
+                gone(removed, &path);
+            }
+        }
+        Err(e) => gone(Err(e), &data),
     }
     if !had_program && let Some((program, _)) = recorded(&self::folder(product)?) {
         gone(std::fs::remove_file(&program), &program);
