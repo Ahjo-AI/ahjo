@@ -70,6 +70,17 @@ pub(super) fn stuck_reason(state: &str, screen: Option<&ahjo_term::Screen>) -> S
     }
 }
 
+/// Why a seat whose session ended before it took its brief stopped the step,
+/// with what its screen last said.
+pub(super) fn ended_reason(said: &str) -> String {
+    let why = "the agent's session ended before it took its brief";
+    if said.is_empty() {
+        why.into()
+    } else {
+        format!("{why}. Its screen last said: {said}")
+    }
+}
+
 /// How much of a seat's last reply a block carries.
 const REPLY_CHARS: usize = 500;
 /// Why a seat that stopped without its done line, even after the reminders,

@@ -68,12 +68,18 @@ pub(super) async fn stage_guarded(
     let mut trust_presses = 0;
     let mut seen_ready = false;
     let mut waits = super::state::WaitTracker::new(Instant::now());
+    // Its screen goes with the session, and may have said why it ended.
+    let mut said = String::new();
     loop {
         if canceled.load(Ordering::Acquire) {
             return Err("canceled".into());
         }
         let screen = engine.screen(pane);
         if let Some(screen) = screen {
+            let words = super::state::screen_words(&screen);
+            if !words.is_empty() {
+                said = words;
+            }
             seen_ready |= adapter.ready(&screen);
             let dialog = if !trust_finished && harness::input(kind, &screen).is_none() {
                 adapter.trust_dialog(&screen)
@@ -151,7 +157,7 @@ pub(super) async fn stage_guarded(
             .iter()
             .any(|session| session.panes.iter().any(|p| p.id == pane))
         {
-            return Err("the agent's session ended before it took its brief".into());
+            return Err(super::state::ended_reason(&said));
         }
         let state = if staged {
             "brief_not_taken"
@@ -181,7 +187,7 @@ pub(super) async fn stage_guarded(
                     return Err(if listed {
                         "seat stream closed".into()
                     } else {
-                        "the agent's session ended before it took its brief".into()
+                        super::state::ended_reason(&said)
                     });
                 }
             },

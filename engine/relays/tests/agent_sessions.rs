@@ -55,13 +55,21 @@ async fn an_agents_session_is_used_again_and_a_namesake_is_left_alone() {
     let through = server.dir().join("through");
     write_script(
         &fakes.join("wrap"),
-        &format!(
+        format!(
             "#!/bin/sh\necho \"$1 $2 $3\" >>'{}'\nshift 2\nexec \"$@\"\n",
             through.display()
         ),
     );
     let launcher = server.dir().join("launch.conf");
-    std::fs::write(&launcher, "harness pi wrap auto -- pi --mine\n").unwrap();
+    std::fs::write(
+        &launcher,
+        "harness pi wrap auto -- pi --mine\nharness grok refuse auto -- grok\n",
+    )
+    .unwrap();
+    write_script(
+        &fakes.join("refuse"),
+        "#!/bin/sh\necho 'no account has quota left'\nsleep 3\nexit 1\n",
+    );
     // A session takes the PATH of the node that starts it, which is this
     // process: the fake must come first or the real harness would run.
     // SAFETY: this file's only test, before anything reads the environment.
@@ -140,6 +148,30 @@ async fn an_agents_session_is_used_again_and_a_namesake_is_left_alone() {
     .await;
     let noted = std::fs::read_to_string(&through).unwrap();
     assert!(noted.lines().all(|line| line == "auto -- pi"), "{noted:?}");
+
+    // A wrapper that will not start the program takes the session with it;
+    // the step still says what it said.
+    let mut refused = dispatch("dsp_refused", "demo-refused", false);
+    refused.harness = "grok-build".into();
+    seats.dispatch(refused).await.unwrap();
+    let pane = seat("dsp_refused").session.pane_id;
+    let sessions = node.sessions();
+    eventually("the refused seat's pane", || {
+        sessions.follow(pane).map(|_| ())
+    })
+    .await;
+    let error = ahjo_relay_engine::stage_pointer(
+        &*sessions,
+        pane,
+        ahjo_term::waiting::harness::Harness::Grok,
+        &ahjo_relay_engine::Grok,
+        "Read the brief.",
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("no account has quota left"), "{error}");
 
     // Another attempt wants the reviewer while the first holds it: it gets
     // a session of its own, which ends with it.

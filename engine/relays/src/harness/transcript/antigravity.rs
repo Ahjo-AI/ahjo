@@ -299,6 +299,23 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn a_conversation_held_in_an_accounts_own_data_folder_is_seen() {
+        let dir = std::env::temp_dir().join(format!("ahjo-twnd-held-{}", std::process::id()));
+        let presence = dir.join("agy-own/presence");
+        std::fs::create_dir_all(&presence).unwrap();
+        // This process holds the lock, as a pane's agy does.
+        let lock = std::fs::File::create(presence.join("c0ffee.lock")).unwrap();
+        let main = dir.canonicalize().unwrap().join("antigravity-cli");
+        assert_eq!(
+            held(&main, std::process::id()),
+            BTreeSet::from(["c0ffee".to_owned()])
+        );
+        drop(lock);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn a_pane_holds_the_conversation_its_agy_has_open_under_its_shell() {
         let dir = std::env::temp_dir().join(format!("ahjo-z81-held-{}", std::process::id()));
         let root = dir.join("agy");
