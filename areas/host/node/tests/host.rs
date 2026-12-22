@@ -558,12 +558,17 @@ async fn socket_subscription_starts_with_state_streams_readings_and_stops() {
         .send(Message::Binary(contract::encode_on(false).into()))
         .await
         .unwrap();
-    // Two sampling ticks pass while the subscription is off.
-    assert!(
-        tokio::time::timeout(Duration::from_millis(2500), socket.next())
-            .await
-            .is_err()
-    );
+    // A frame already on its way when the node takes the stop may still
+    // come. Then two sampling ticks pass with nothing sent; a node that goes
+    // on sends one every second, so it is never quiet that long.
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while let Ok(frame) = tokio::time::timeout(Duration::from_millis(2500), socket.next()).await
+        {
+            frame.expect("the socket stays open").unwrap();
+        }
+    })
+    .await
+    .expect("quiet once the subscription is off");
     socket
         .send(Message::Binary(contract::encode_on(true).into()))
         .await
