@@ -992,8 +992,7 @@ fn uninstall(flags: &Flags) -> Result<Value, Error> {
     let unit_file = unit_dir(flags.unit_dir.as_deref())?.join(&unit_name);
     let mut did = Vec::new();
     if unit_file.exists() {
-        if state(&unit_name) == "active" {
-            systemctl(&["stop", &unit_name])?;
+        if super::stop(&unit_name)? {
             did.push(format!("stopped {unit_name}"));
         }
         systemctl(&["disable", "--quiet", &unit_name])?;

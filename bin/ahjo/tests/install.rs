@@ -3452,6 +3452,20 @@ async fn a_follower_turned_off_stays_put_and_catches_up_when_turned_on() {
     assert_eq!(off["automatic"], false, "{off}");
     assert!(follower.watch_pid().is_none(), "the watch still runs");
     assert_eq!(follower.follows()["automatic"], false);
+    // A watch that read it first ends by itself, and systemd would start it
+    // again each minute: turning updates off stops that too.
+    let watch = format!("{UNIT}-follow.service");
+    follower.systemctl(&["start", &watch]);
+    let pid = follower.watch_pid().unwrap();
+    within(30, "the watch to end by itself", || {
+        (!Path::new(&format!("/proc/{pid}")).exists()).then_some(())
+    })
+    .await;
+    follower.succeeded(&follower.ahjo(&follower.installed(), "upgrade", &["--automatic", "off"]));
+    assert!(
+        follower.watch_pid().is_none(),
+        "systemd still starts the watch again"
+    );
     let (two, app_two) = (home.deployable("two"), home.app("app-two"));
     home.deploy(&two, &app_two);
     assert!(follower.runs(&one), "a follower turned off updated");

@@ -508,8 +508,8 @@ pub fn stop_watch(flags: &Flags, remove: bool) -> Result<Vec<String>, Error> {
     if !file.exists() {
         return Ok(did);
     }
-    if super::state(&service) == "active" {
-        systemctl(&["stop", &service])?;
+    // The watch may have read that updates are off, and ended, already.
+    if super::stop(&service)? {
         did.push(format!("stopped {service}"));
     }
     systemctl(&["disable", "--quiet", &service])?;

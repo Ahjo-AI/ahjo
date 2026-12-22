@@ -16,10 +16,11 @@ use std::process::{Child, Command, Stdio};
 /// manager does not answer. With a file `<unit>.restart-fails`, restarting
 /// that unit fails and leaves it as it was, and with `<unit>.stop-fails` so
 /// does stopping it; a script `<unit>.on-stop` runs after that unit's
-/// process has stopped. With a file `<unit>.restarts`, a process of that
-/// unit that ended without being stopped is started again, as
-/// `Restart=on-failure` does: `is-active` says `activating` meanwhile,
-/// as systemd does through `RestartSec`, and starts it.
+/// process has stopped. A process that ended without being stopped is
+/// started again when its unit says `Restart=always`, or, with a file
+/// `<unit>.restarts`, as `Restart=on-failure` does: `is-active` says
+/// `activating` meanwhile, as systemd does through `RestartSec`, and
+/// starts it.
 pub const FAKE_SYSTEMCTL: &str = r#"#!/bin/sh
 echo "$*" >> "$FAKE_SYSTEMD/calls"
 # With a file `watch` naming a path, each call notes what that path holds.
@@ -38,6 +39,7 @@ shift
 while [ "${1#--}" != "$1" ]; do shift; done
 service=$1
 pidfile="$FAKE_SYSTEMD/$service.pid"
+restarts() { [ -e "$FAKE_SYSTEMD/$service.restarts" ] || grep -qs '^Restart=always' "$FAKE_SYSTEMD_UNITS/$service"; }
 running() { [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; }
 start() {
   line=$(sed -n 's/^ExecStart=//p' "$FAKE_SYSTEMD_UNITS/$service")
@@ -67,7 +69,7 @@ case $command in
     if [ -f "$FAKE_SYSTEMD/$service.on-stop" ]; then sh "$FAKE_SYSTEMD/$service.on-stop"; fi ;;
   is-active)
     if running; then echo active
-    elif [ -f "$pidfile" ] && [ -e "$FAKE_SYSTEMD/$service.restarts" ]; then start; echo activating; exit 3
+    elif [ -f "$pidfile" ] && restarts; then start; echo activating; exit 3
     else echo inactive; exit 3; fi ;;
   show)
     [ -e "$FAKE_SYSTEMD/show-fails" ] && { echo "Failed to connect to bus" >&2; exit 1; }

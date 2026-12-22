@@ -485,6 +485,17 @@ fn systemctl(args: &[&str]) -> Result<String, Error> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// Stops `service` unless it is down, and answers whether it did. One that
+/// ended by itself and waits for systemd to start it again (`activating`)
+/// is not down: left alone, it would come back.
+fn stop(service: &str) -> Result<bool, Error> {
+    if matches!(&*state(service), "inactive" | "failed" | "unknown") {
+        return Ok(false);
+    }
+    systemctl(&["stop", service])?;
+    Ok(true)
+}
+
 /// `active`, `inactive`, `failed`, `activating`... as systemd says. Not
 /// an error when it is not active.
 fn state(service: &str) -> String {
@@ -924,8 +935,7 @@ fn uninstall(flags: &Flags) -> Result<Value, Error> {
     if follow::forget()? {
         did.push("this machine no longer follows a node".into());
     }
-    if state(&service) == "active" {
-        systemctl(&["stop", &service])?;
+    if stop(&service)? {
         did.push(format!("stopped {service}"));
     }
     systemctl(&["disable", "--quiet", &service])?;
