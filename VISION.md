@@ -126,12 +126,13 @@ These come after Swarm is finished:
 - an agent arranging the user's view.
 
 There is no phone app. A client in the inner ring (ChatGPT, Grok, Claude,
-Gemini on the user's own subscriptions) reaches Swarm through MCP. It is meant
-to get everything meaningful in the ecosystem done, through capabilities
-deliberately exposed to it and by handing work to agents. Today each connected
-client uses its connector's tool set: a change runs through a tool of its own
-or through the one change command, which the client confirms each time;
-what a chat says and does is marked as the chat's.
+Gemini and Muse on the user's own subscriptions) reaches Swarm through MCP. It
+is meant to get everything meaningful in the ecosystem done, itself and by
+handing work to agents. Today each connected client uses its connector's tool
+set: a change runs through a tool of its own or through the one change command.
+Swarm tells the client which commands change something; whether the client asks
+the user first is up to the client, and some do not. What a chat says and does
+is marked as the chat's.
 
 The data model is built for a fleet of machines from the start. Every resource
 is named by its node and a local id. So these can be added without rebuilding

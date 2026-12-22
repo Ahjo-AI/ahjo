@@ -30,10 +30,10 @@ pub const TOOL_SETS: &[ToolSet] = &[MUSE, ASSISTANT];
 /// What a connector runs: a coding agent launched with a brief and followed,
 /// the issues and the host, files and the images agents leave, and the rest
 /// of Swarm found with `swarm_search` and run with `swarm_read` or
-/// `swarm_change`, which the client confirms each time. A chat is a
-/// copilot the user steers and may change what an agent on this machine
-/// may (Perttu, 2026-12-15, AH135); its words and actors say it was the
-/// chat ([`mark_arrival`]), and every call is recorded.
+/// `swarm_change`. Whether the client asks the user before a change is up to
+/// the client. A chat is a copilot the user steers and may change what an
+/// agent on this machine may (Perttu, 2026-12-15, AH135); its words and
+/// actors say it was the chat ([`mark_arrival`]), and every call is recorded.
 const CONNECTOR_TOOLS: &[&str] = &[
     "attention_show",
     "media_make",

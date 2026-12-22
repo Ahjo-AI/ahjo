@@ -11,7 +11,7 @@
 //! - `swarm_read` runs one that only reads, so a client need not ask the
 //!   user first; it refuses one that changes anything.
 //! - `swarm_change` runs one that changes something, and is marked as a tool
-//!   that may destroy, so the client asks; it refuses one that only reads.
+//!   that may destroy, so the client can ask; it refuses one that only reads.
 //!
 //! A set without `swarm_change` changes nothing but through the tools it
 //! names: `swarm_search` finds the writes among those, each with its own

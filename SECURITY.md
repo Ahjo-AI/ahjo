@@ -128,6 +128,16 @@ The deployment provides:
   still print the file (`areas/files/node/src/roots.rs`,
   `withheld_from_connectors`; `bin/ahjo/tests/mcp.rs`,
   `what_is_withheld_from_connectors_is_hidden_from_chats_alone`).
+- **An assistant may work from a computer of its own.** Muse does, on one
+  that Meta runs. Its GitHub account has no rights on this repository: it
+  sends changes from a fork, and an agent on the user's machine reviews them
+  and adds them to main. If it holds a key to a private repository, that key
+  can only read. So a GitHub key taken from that computer cannot change this
+  code. The connector is different: through it Muse may start agents and
+  open a terminal on the node, as other chats may. The node refuses a chat
+  the files the user has withheld when it asks for them, but not in a
+  terminal. There, only Muse's instructions keep it from opening them, and
+  the calls it made are recorded afterwards.
 
 ## What is recorded and told
 
