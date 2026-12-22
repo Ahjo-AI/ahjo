@@ -30,12 +30,12 @@ use ahjo_host_contract::commands::{LoadShow, LoadShown};
 use ahjo_host_contract::record::{HourLoad, LoadGroup, MinuteLoad};
 use gpui::{AnyElement, App, Context, Div, IntoElement, SharedString, div, prelude::*, px};
 
-/// The two graphs side by side down to this width each; the grids three
-/// to a row down to theirs.
+/// The two graphs side by side down to this width each.
 const GRAPH_MIN: f32 = 360.;
-const GRID_MIN: f32 = 300.;
-/// The dials' card, so five stand side by side.
-const NOW_MIN: f32 = 384.;
+/// The dials and the grids: as many to a row as this fits, so five dials
+/// stand side by side, and never more than three.
+const CARD_MIN: f32 = 384.;
+const ACROSS: usize = 3;
 /// The top users an hour's popup names, and its width.
 const TOP: usize = 5;
 const HOUR_W: f32 = 340.;
@@ -144,8 +144,14 @@ impl HostPage {
         self.host.popup(Popup::beside(spot, view), cx);
     }
 
-    /// The load section of a node's machine.
-    pub(crate) fn load_section(&self, t: &Theme, node: &str, cx: &mut Context<Self>) -> Div {
+    /// The load section of a node's machine, `room` wide.
+    pub(crate) fn load_section(
+        &self,
+        t: &Theme,
+        node: &str,
+        room: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let section = pane::section(t, "Load").debug_selector(|| "load".into());
         let state = self.load.nodes.get(node);
         let shown = state.and_then(|s| s.shown.as_ref());
@@ -153,7 +159,8 @@ impl HostPage {
         // What the machine does now is told with or without its records.
         let now_card = self
             .now_card(t, node, beside, cx)
-            .map(|c| c.flex_1().min_w(px(NOW_MIN)));
+            .map(|c| c.size_full().into_any_element());
+        let cards = |cards| pane::grid(room, CARD_MIN, ACROSS, cards);
         let Some(shown) = shown else {
             let words = match state.and_then(|s| s.error.as_ref()) {
                 // A node that keeps no records has no load to show.
@@ -168,7 +175,7 @@ impl HostPage {
             return section
                 .gap(px(size::SECTION_GAP))
                 .child(words)
-                .children(now_card);
+                .child(cards(now_card.into_iter().collect()));
         };
         let notes: Vec<Div> = state
             .map(NodeLoad::notes)
@@ -181,7 +188,7 @@ impl HostPage {
             return section
                 .gap(px(size::SECTION_GAP))
                 .children(notes)
-                .children(now_card);
+                .child(cards(now_card.into_iter().collect()));
         }
         let now = now_ms();
         let zone = zone();
@@ -262,11 +269,7 @@ impl HostPage {
             .into_iter()
             .map(|d| store::day_label(d, &zone).into())
             .collect();
-        let mut grids = div()
-            .flex()
-            .flex_wrap()
-            .gap(px(size::SECTION_GAP))
-            .children(now_card);
+        let mut grids: Vec<AnyElement> = now_card.into_iter().collect();
         for m in Measure::ALL {
             let squares = store::squares(shown, m, now, &zone);
             let rows: Vec<(SharedString, [Hour; 24])> =
@@ -294,12 +297,12 @@ impl HostPage {
                     let spot = Spot::point(window.mouse_position());
                     let _ = press_page.update(cx, |p, cx| p.open_hour(&node, hour, spot, cx));
                 });
-            grids = grids.child(
+            grids.push(
                 card(t, title)
                     .debug_selector(move || format!("load-{}", m.key()))
-                    .flex_1()
-                    .min_w(px(GRID_MIN))
-                    .child(grid),
+                    .size_full()
+                    .child(grid)
+                    .into_any_element(),
             );
         }
         let page = cx.entity().downgrade();
@@ -327,7 +330,7 @@ impl HostPage {
             .children(notes)
             .child(graphs)
             .child(legend)
-            .child(grids)
+            .child(cards(grids))
     }
 
     /// A graph of the last day's hours from `start`, each opening as its

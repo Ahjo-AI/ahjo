@@ -14,7 +14,7 @@ use ahjo_app_kit::{
 use gpui::{Context, Div, KeyDownEvent, MouseButton, Window, div, prelude::*, px};
 
 impl Render for HostPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme::theme(cx).clone();
         let nodes = self.host.nodes(cx);
         let chosen = self.chosen(cx);
@@ -23,7 +23,12 @@ impl Render for HostPage {
             .and_then(|c| nodes.iter().find(|n| n.id.as_str() == c));
         let switcher = self.switcher(&t, &nodes, chosen.as_deref(), cx);
         let detail = match node {
-            Some(node) => self.machine(&t, node, switcher, cx),
+            Some(node) => {
+                let content = f32::from(window.viewport_size().width)
+                    - self.host.side_room(cx)
+                    - size::PAD * 2.;
+                self.machine(&t, node, switcher, content, cx)
+            }
             // No node answers, in the words the other pages use.
             None => pane::detail(
                 &t,

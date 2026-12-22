@@ -791,6 +791,16 @@ fn host_journeys(cx: &mut TestAppContext) {
         !shows(cx, "machine-disks-card")
     });
 
+    // However wide, the dials and the grids stand three to a row.
+    cx.simulate_resize(gpui::size(gpui::px(2438.), gpui::px(1304.)));
+    cx.run_until_parked();
+    let at_y = |cx: &mut gpui::VisualTestContext, name: &'static str| {
+        cx.debug_bounds(name).expect(name).origin.y
+    };
+    let first = at_y(cx, "now");
+    assert_eq!(at_y(cx, "load-linux"), first, "the third card");
+    assert!(at_y(cx, "load-windows") > first, "the fourth, below");
+
     // A window where the column still stands beside the load but the
     // card is wider than the room on its left: it opens under its entry.
     cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(1200.)));

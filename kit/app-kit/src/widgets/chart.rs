@@ -813,6 +813,7 @@ impl RenderOnce for HourGrid {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .whitespace_nowrap()
                     .text_size(px(size::SMALL))
                     .text_color(t.dim)
                     .when(h % 6 == 0, |d| d.child(format!("{h:02}"))),

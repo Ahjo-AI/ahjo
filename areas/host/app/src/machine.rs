@@ -43,12 +43,14 @@ impl HostPage {
     }
 
     /// The machine across the page, its node named in the head's title;
-    /// `switcher`, beside the title, chooses another of several nodes.
+    /// `switcher`, beside the title, chooses another of several nodes;
+    /// `content` is the width the page has.
     pub(crate) fn machine(
         &self,
         t: &Theme,
         node: &Node,
         switcher: Option<Div>,
+        content: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         let id = node.id.as_str();
@@ -82,6 +84,13 @@ impl HostPage {
         let reference = store::reference(&node.device, &node.environment, s, now);
         let head = head.child(pane::send(t, "host-send", &self.host, reference));
         let troubles = store::troubles(s, now);
+        // What the column leaves, or all of it where the column stands above.
+        let beside = content - size::ASIDE - size::SECTION_GAP;
+        let room = if beside < size::MEASURE_MIN {
+            content
+        } else {
+            beside
+        };
         let mut main = div()
             .flex_grow(1.)
             .flex_shrink(1.)
@@ -90,7 +99,7 @@ impl HostPage {
             .flex()
             .flex_col()
             .gap(px(size::SECTION_GAP))
-            .child(self.load_section(t, id, cx));
+            .child(self.load_section(t, id, room, cx));
         // Named only while something weighs on the machine.
         let weighing = store::weighing(s.latest.as_ref().expect("a reading"));
         if !weighing.is_empty() {
