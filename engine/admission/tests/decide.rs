@@ -374,7 +374,8 @@ fn jobs_share_the_card_the_first_of_them_found_free() {
 fn a_reading_that_does_not_answer_never_grants_and_never_refuses() {
     let old = asks("old", 60, on_card(CardNeed::Memory(GIB)));
     type Silence = fn(&mut Readings);
-    let silent: [(Limit, Silence); 4] = [
+    let silent: [(Limit, Silence); 5] = [
+        (Limit::Pool, |read| read.pool_other = None),
         (Limit::WslFloor, |read| read.wsl_available = None),
         (Limit::WindowsFloor, |read| read.windows_available = None),
         (Limit::Card, |read| read.card_total = None),
@@ -421,12 +422,14 @@ fn a_reading_that_does_not_answer_costs_an_old_request_no_place() {
 
 #[test]
 fn a_job_that_needs_the_whole_pool_starts_in_an_empty_one() {
+    let whole = asks("whole", 60, memory(16));
+    grants(&ledger(&[], &[]), &readings(), &whole);
+    // What no granted job holds counts, granted jobs or none, and is
+    // waited for: it may go.
     let mut read = readings();
-    read.pool_other = Some(GIB / 8);
-    let whole = asks("whole", 0, memory(16));
-    grants(&ledger(&[], &[]), &read, &whole);
-    // Beside a running job, what ended ones left counts.
-    let running = [runs("running", memory(8))];
+    read.pool_other = Some(7 * GIB);
+    waits(&ledger(&[], &[]), &read, &whole, Limit::Pool, false);
+    let running = [runs("running", memory(2))];
     let half = asks("half", 0, memory(8));
     waits(&ledger(&running, &[]), &read, &half, Limit::Pool, false);
 }
@@ -454,6 +457,26 @@ fn what_the_user_holds_back_is_waited_for_however_long() {
         &endless,
         Limit::WindowsFloor,
         false,
+    );
+}
+
+#[test]
+fn an_old_request_for_card_memory_other_programs_use_is_refused() {
+    let mut read = readings();
+    read.card_free = Some(8 * GIB);
+    let need = on_card(CardNeed::Memory(12 * GIB));
+    waits(
+        &ledger(&[], &[]),
+        &read,
+        &asks("new", 0, need.clone()),
+        Limit::Card,
+        false,
+    );
+    refuses(
+        &ledger(&[], &[]),
+        &read,
+        &asks("old", 10, need),
+        Limit::Card,
     );
 }
 

@@ -90,7 +90,9 @@ pub struct Readings {
     /// Memory each granted job holds that cannot be dropped, by its id: 0
     /// for one that has not begun. A job missing here did not answer.
     pub held: BTreeMap<String, u64>,
-    /// Memory in the pool that belongs to no granted job.
+    /// Memory in the pool that belongs to no granted job. With no process
+    /// in the pool, what the kernel keeps of ended jobs is not to be
+    /// counted: a job that needs the whole pool would never start.
     pub pool_other: Option<u64>,
     pub wsl_available: Option<u64>,
     pub windows_available: Option<u64>,
@@ -130,8 +132,9 @@ pub enum Answer {
         behind_another: bool,
     },
     /// It can never start, or could not even with every granted job gone.
-    /// What only the user holds back is waited for: the card they reserved,
-    /// the memory their Windows programs use.
+    /// The card the user reserved and main memory their Windows programs
+    /// use are waited for. Card memory those programs use is not: the
+    /// asker is told, and can ask for less.
     Refuse(Shortfall),
 }
 
@@ -301,10 +304,7 @@ impl Machine<'_> {
 
         let hold = needs.hold + kept.iter().map(|kept| kept.hold).sum::<u64>();
         let taken = jobs.iter().map(|job| job.needs.hold.max(self.held(job)));
-        // What ended jobs left in an empty pool is the kernel's bookkeeping:
-        // counted, a job that needs the whole pool would never start.
         let other = match self.readings.pool_other {
-            _ if jobs.is_empty() => 0,
             Some(other)
                 if jobs
                     .iter()
@@ -420,6 +420,7 @@ impl Machine<'_> {
             readings.wsl_available = None; // what would come free is not known
         }
         readings.held.clear();
+        readings.pool_other = Some(0);
         readings.wsl_available = readings.wsl_available.map(|free| free + held);
         readings.windows_available = readings
             .windows_available

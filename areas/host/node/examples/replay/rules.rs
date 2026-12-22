@@ -238,9 +238,6 @@ impl<'a> Replay<'a> {
     }
 
     fn pool_used(&self) -> u64 {
-        if self.running.is_empty() {
-            return 0; // heavy counts nothing that ended jobs left in an empty pool
-        }
         let of = |(&job, &started): (&usize, &u64)| self.heavys_count(job, started);
         self.running.iter().map(of).sum::<u64>() + self.pool_other()
     }
@@ -249,8 +246,12 @@ impl<'a> Replay<'a> {
         self.jobs[job].used_by_heavys_count(self.now - started, self.active_percent)
     }
 
-    /// heavy counts whole mebibytes, and what finished jobs left rounded up.
+    /// heavy counts whole mebibytes, and what finished jobs left rounded up,
+    /// but nothing of theirs in an empty pool.
     fn pool_other(&self) -> u64 {
+        if self.running.is_empty() {
+            return 0;
+        }
         self.machine.pool_other(self.now).div_ceil(MIB) * MIB
     }
 

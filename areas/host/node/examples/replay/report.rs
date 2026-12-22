@@ -16,8 +16,9 @@ const UTC_OFFSET_MS: u64 = 2 * 3_600_000;
 const WAITED_MS: u64 = 5_000;
 
 /// heavy wrote down what running jobs had still to take at each decision.
-/// Over 536 of those looks, the median share of unmapped file pages it had
-/// counted as used was 64 % (quartiles 36 and 92).
+/// Over the 263 of 536 looks with file pages enough to tell, the median
+/// share of unmapped ones it had counted as used was 64 % (quartiles 36 and
+/// 92).
 const OLD: Rule = Rule::HeavyAndGpuLock { active_percent: 64 };
 const OLD_LOW: Rule = Rule::HeavyAndGpuLock { active_percent: 0 };
 const OLD_HIGH: Rule = Rule::HeavyAndGpuLock {
@@ -315,7 +316,9 @@ pub fn print(record: &Record, loads: &[String]) -> Result<()> {
         );
     }
     let never: Vec<usize> = outcomes.iter().map(|(o, _)| never_started(o)).collect();
-    println!("\nJobs that never started, run by run: {never:?}");
+    println!(
+        "\nNever started, run by run (the 5th and 6th hold the vanished, who left): {never:?}"
+    );
 
     let mut by_day: BTreeMap<u64, [u64; 3]> = BTreeMap::new();
     let new = waits(jobs, &outcomes[1].0, Some(&old));
@@ -350,7 +353,21 @@ pub fn print(record: &Record, loads: &[String]) -> Result<()> {
         println!();
     }
 
-    println!("## Furthest over what Host reserved\n");
+    for (name, at) in [("Host", 1), ("Host, largest of all earlier", 2)] {
+        let whole = |(job, hold): &(&Job, &u64)| **hold == job.declared;
+        let holds = jobs.iter().zip(&outcomes[at].0.hold);
+        let far = outcomes[at]
+            .1
+            .furthest
+            .iter()
+            .filter(|(over, _)| *over > GIB);
+        println!(
+            "- {name}: {} jobs reserve all they declared; {} held over 1 GiB more than reserved",
+            holds.filter(whole).count(),
+            far.count()
+        );
+    }
+    println!("\n## Furthest over what Host reserved\n");
     for &(over, job) in outcomes[1].1.furthest.iter().take(10) {
         let gib = |bytes: u64| bytes as f64 / GIB as f64;
         println!(
@@ -534,6 +551,11 @@ fn why_no_estimates(jobs: &[Job], machine: &Machine, settings: &Settings) {
         pool: settings.pool + GIB / 4,
         ..settings.clone()
     };
+    let both = &Settings {
+        pool: larger.pool,
+        ..half.clone()
+    };
+    let all = Rule::Host(Estimate::All);
     println!("\n## What the front does, and the pool\n");
     println!(
         "| Run | Total h | Without card jobs h | Median s | p90 s | p99 s | Longest s | Over 5 s | Refused |"
@@ -553,10 +575,21 @@ fn why_no_estimates(jobs: &[Job], machine: &Machine, settings: &Settings) {
         ("no room kept: Host", jobs, never, host),
         ("WSL floor 0.5 GiB lower: old rules", jobs, half, OLD),
         ("WSL floor 0.5 GiB lower: Host", jobs, half, host),
+        (
+            "WSL floor 0.5 GiB lower: Host, all earlier",
+            jobs,
+            half,
+            all,
+        ),
         ("WSL floor 1 GiB lower: old rules", jobs, whole, OLD),
         ("WSL floor 1 GiB lower: Host", jobs, whole, host),
+        ("WSL floor 1 GiB lower: Host, all earlier", jobs, whole, all),
         ("pool 256 MiB larger: old rules", jobs, larger, OLD),
         ("pool 256 MiB larger: Host", jobs, larger, host),
+        ("pool 256 MiB larger: Host, all earlier", jobs, larger, all),
+        ("both, floor 0.5 GiB: old rules", jobs, both, OLD),
+        ("both, floor 0.5 GiB: Host", jobs, both, host),
+        ("both, floor 0.5 GiB: Host, all earlier", jobs, both, all),
     ] {
         let outcome = replay(jobs, machine, settings, rule);
         row(
