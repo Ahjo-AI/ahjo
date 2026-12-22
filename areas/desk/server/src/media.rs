@@ -81,6 +81,16 @@ impl Media {
         }
     }
 
+    /// Clears away the copies that came a day ago or more and that no ask or
+    /// answer names. The desk does without: what is left is only disk.
+    pub fn clear_unnamed(store: &Store, copies: &Copies) {
+        match store.clear_unnamed(copies) {
+            Ok(0) => {}
+            Ok(count) => eprintln!("desk: cleared away {count} files that no ask names"),
+            Err(error) => eprintln!("desk: clearing files away: {}", error.message),
+        }
+    }
+
     /// What needs the user, a line each.
     pub fn needs(&self) -> Vec<String> {
         let waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);

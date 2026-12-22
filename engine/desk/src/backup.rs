@@ -87,10 +87,8 @@ impl Store {
     ) -> Result<Backed, Error> {
         let said = |error: io::Error| at(folder, error);
         own(folder, &source.id)?;
-        let from = self.db().path().map(PathBuf::from).unwrap_or_default();
-        // A connection of its own: the desk's is not held up by a slow disk.
-        let from =
-            Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(failed)?;
+        // The desk's own is not held up by a slow disk.
+        let from = self.beside()?;
         let part = NamedTempFile::with_prefix_in(PART, folder).map_err(said)?;
         let now = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S+00:00");
         let mut records = Connection::open(part.path()).map_err(failed)?;
@@ -157,6 +155,31 @@ impl Store {
         written(&folder.join(WHOLE), &text).map_err(said)?;
         clear(folder, &backed).map_err(said)?;
         Ok(backed)
+    }
+
+    /// Clears away the copies that came more than a day ago and that no
+    /// round or answer of any desk names, and says how many. Those that were
+    /// there before the first record stay: new records may stand beside the
+    /// copies of lost ones, whose database may yet be found.
+    pub fn clear_unnamed(&self, copies: &Copies) -> Result<usize, Error> {
+        // The desk goes on meanwhile, as when it is backed up.
+        let records = self.beside()?;
+        let first: Option<String> = records
+            .query_row("SELECT min(at) FROM record", [], |row| row.get(0))
+            .map_err(failed)?;
+        let Some(first) = first else {
+            return Ok(0);
+        };
+        let first: jiff::Timestamp = first.parse().map_err(failed)?;
+        let named = named(&records)?;
+        let named = named.into_iter().map(|(_, file)| file.hash).collect();
+        copies.clear(&named, first.into())
+    }
+
+    /// A connection of its own, which only reads.
+    fn beside(&self) -> Result<Connection, Error> {
+        let path = self.db().path().map(PathBuf::from).unwrap_or_default();
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(failed)
     }
 }
 
@@ -324,9 +347,15 @@ fn named(db: &Connection) -> Result<Vec<(String, Copied)>, Error> {
             "imported" => {
                 let came: Came = serde_json::from_str(&content).map_err(unread)?;
                 let answers = came.rounds.iter().filter_map(|round| round.answer.as_ref());
-                let answered = answers.flat_map(|answer| answer.attachments.clone());
-                let shown = came.rounds.iter().flat_map(|round| shown(&round.posted));
-                shown.chain(answered).collect()
+                let mut files: Vec<Copied> = answers
+                    .flat_map(|answer| answer.attachments.clone())
+                    .collect();
+                files.extend(came.rounds.iter().flat_map(|round| shown(&round.posted)));
+                // What came with an answer that no round here could take.
+                let is_new = |file: &&Copied| files.iter().all(|it| it.hash != file.hash);
+                let others: Vec<Copied> = came.files.values().filter(is_new).cloned().collect();
+                files.extend(others);
+                files
             }
             _ => {
                 let answer: Answer = serde_json::from_str(&content).map_err(unread)?;

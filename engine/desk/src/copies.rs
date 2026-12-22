@@ -6,13 +6,16 @@
 //! keeps copies elsewhere (another drive), it is moved there afterwards, and
 //! waits in the data folder while that is away: posting never needs it.
 //! Where a copy is says what is left to do, so nothing else is recorded.
+//!
+//! A copy comes before the ask or answer that names it, and is cleared away
+//! ([`Copies::clear`]) when a day later still none does.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use ahjo_core::Error;
 use serde::{Deserialize, Serialize};
@@ -26,6 +29,8 @@ const ELSEWHERE: &str = "media.json";
 /// The file in the folder elsewhere that says whose it is. A drive that is
 /// not there may leave an empty folder in its place, which lacks this.
 const MARKER: &str = "ahjo-desk-media";
+/// How long a copy may wait for the ask or answer that names it.
+const UNNAMED: Duration = Duration::from_secs(24 * 60 * 60);
 /// How the name of a copy that has not arrived whole starts.
 pub(crate) const PART: &str = ".part-";
 
@@ -40,12 +45,26 @@ struct Elsewhere {
 /// A file as it was when its content was last read.
 type State = (PathBuf, u64, Option<SystemTime>, (u64, i64, i64));
 
+/// When each copy last came or was asked for. Whoever is told that a copy is
+/// here may be about to name it, however old it is.
+type Wanted = Arc<Mutex<HashMap<String, SystemTime>>>;
+
+/// One dated ahead of this clock has not waited a day.
+fn is_old(at: SystemTime) -> bool {
+    at.elapsed().is_ok_and(|since| since > UNNAMED)
+}
+
+fn wanted(all: &Wanted) -> MutexGuard<'_, HashMap<String, SystemTime>> {
+    all.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub struct Copies {
     near: PathBuf,
     record: PathBuf,
     far: Option<PathBuf>,
     /// The copies read and found to be what they are named for.
     sound: Mutex<HashMap<String, State>>,
+    wanted: Wanted,
     /// One move at a time.
     moving: Mutex<()>,
 }
@@ -76,6 +95,7 @@ impl Copies {
             record: data.join(ELSEWHERE),
             far,
             sound: Mutex::default(),
+            wanted: Wanted::default(),
             moving: Mutex::default(),
         })
     }
@@ -92,6 +112,8 @@ impl Copies {
         if !is_hash(hash) {
             return Err(Error::new("no_copy", format!("{hash} names no copy")));
         }
+        // Before it is looked for: from here on it is not cleared away.
+        wanted(&self.wanted).insert(hash.to_owned(), SystemTime::now());
         let mut changed = None;
         let mut look = |folder: &Path| {
             let path = place(folder, hash);
@@ -143,6 +165,7 @@ impl Copies {
             read: Sha256::new(),
             hash: hash.map(str::to_owned),
             near: self.near.clone(),
+            wanted: self.wanted.clone(),
         })
     }
 
@@ -153,17 +176,9 @@ impl Copies {
             return Ok(Waiting::default());
         }
         let _one = self.moving.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut waiting = Vec::new();
-        for folder in fs::read_dir(&self.near).map_err(failed)? {
-            let folder = folder.map_err(failed)?.path();
-            if folder.is_dir() {
-                for copy in fs::read_dir(folder).map_err(failed)? {
-                    waiting.push(copy.map_err(failed)?.path());
-                }
-            }
-        }
         let (mut copies, mut why) = (0, String::new());
-        for copy in waiting {
+        for copy in all(&self.near) {
+            let copy = copy.map_err(failed)?;
             let moved = (self.claim()).and_then(|far| self.move_one(&copy, &far));
             if let Err(error) = moved {
                 copies += 1;
@@ -185,6 +200,39 @@ impl Copies {
             }
         }
         fs::remove_file(copy).map_err(said)
+    }
+
+    /// Removes the copies that came after `first`, that none of `named` names
+    /// and that nobody sent or asked for within a day, and says how many.
+    /// `named` is read before this is called: what an ask names since was
+    /// asked for as it was posted. Those in a folder that is away stay until
+    /// a later time.
+    pub(crate) fn clear(&self, named: &HashSet<String>, first: SystemTime) -> Result<usize, Error> {
+        let _one = self.moving.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cleared = 0;
+        for folder in [Some(self.near.clone()), self.far().ok().flatten()] {
+            for copy in folder.iter().flat_map(|folder| all(folder)) {
+                let copy = copy.map_err(failed)?;
+                let hash = copy.file_name().unwrap_or_default().to_string_lossy();
+                if is_hash(&hash) && !named.contains(&*hash) {
+                    cleared += usize::from(self.clear_one(&hash, &copy, first).map_err(failed)?);
+                }
+            }
+        }
+        wanted(&self.wanted).retain(|_, at| !is_old(*at));
+        Ok(cleared)
+    }
+
+    fn clear_one(&self, hash: &str, copy: &Path, first: SystemTime) -> io::Result<bool> {
+        // Held until it is gone: whoever asks for it next is told it is.
+        let wanted = wanted(&self.wanted);
+        let came = fs::metadata(copy)?.modified()?;
+        let is_wanted = wanted.get(hash).is_some_and(|at| !is_old(*at));
+        if came < first || !is_old(came) || is_wanted {
+            return Ok(false);
+        }
+        fs::remove_file(copy)?;
+        Ok(true)
     }
 
     /// The folder elsewhere, if there is one, or why it cannot be used now.
@@ -283,6 +331,7 @@ pub struct Incoming {
     read: Sha256,
     hash: Option<String>,
     near: PathBuf,
+    wanted: Wanted,
 }
 
 impl Incoming {
@@ -299,6 +348,8 @@ impl Incoming {
         let folder = place.parent().unwrap_or(Path::new("."));
         fs::create_dir_all(folder).map_err(failed)?;
         self.part.as_file().sync_all().map_err(failed)?;
+        // First: one like it that waited long is then not cleared away.
+        wanted(&self.wanted).insert(came.clone(), SystemTime::now());
         (self.part.persist(&place)).map_err(|error| failed(error.error))?;
         synced(folder)
             .and_then(|()| synced(folder.parent().unwrap_or(folder)))
@@ -317,6 +368,20 @@ impl Write for Incoming {
     fn flush(&mut self) -> io::Result<()> {
         self.part.flush()
     }
+}
+
+/// Every file in the folders [`place`] makes in `folder`.
+fn all(folder: &Path) -> Vec<io::Result<PathBuf>> {
+    let paths = |folder: &Path| match fs::read_dir(folder) {
+        Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
+        Err(error) => vec![Err(error)],
+    };
+    let within = |entry: io::Result<PathBuf>| match entry {
+        Ok(path) if path.is_dir() => paths(&path),
+        Ok(_) => Vec::new(),
+        Err(error) => vec![Err(error)],
+    };
+    paths(folder).into_iter().flat_map(within).collect()
 }
 
 /// Writes what `from` holds to its place in `folder`, whole or not at all.

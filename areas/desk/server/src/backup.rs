@@ -13,6 +13,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::blocking;
+use crate::media::Media;
 use crate::settings::BackupSection;
 
 /// The file in the data folder that says how the last one went.
@@ -146,6 +147,7 @@ impl Backups {
             self.keep(&last)?;
         }
         let backed = made?;
+        Media::clear_unnamed(&self.store, &self.copies);
         let lacks = backed.lacks.into_iter().map(|lack| NotBackedUp {
             ask: lack.ask,
             name: lack.name,

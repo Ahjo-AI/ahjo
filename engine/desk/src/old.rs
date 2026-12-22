@@ -32,7 +32,7 @@ pub(crate) struct Came {
     /// Oldest first.
     pub rounds: Vec<Round>,
     /// The files that came with its answers, by what each was called there.
-    files: BTreeMap<String, Copied>,
+    pub files: BTreeMap<String, Copied>,
     /// The ask as it was.
     was: Map<String, Value>,
 }

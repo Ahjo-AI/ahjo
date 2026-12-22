@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ahjo_core::Error;
 use ahjo_desk_contract::{Target, Undelivered};
@@ -23,6 +23,8 @@ use crate::settings::{BrainSection, Settings};
 /// The file in the data folder that is replaced after each answer. It only
 /// says "look": what was answered is read from the desk.
 const LAST_ANSWER: &str = "last-answer";
+/// How long after a failed read of a Beads store it is read once more.
+const A_MOMENT: Duration = Duration::from_millis(500);
 /// How long `bd` and `brain` may take.
 const BD: Duration = Duration::from_secs(30);
 const PAGE: Duration = Duration::from_secs(120);
@@ -328,13 +330,32 @@ impl Deliveries {
             return Ok(());
         }
         let shown = folder.display().to_string();
-        let show = ["show", bead, "--json"].map(str::to_owned).to_vec();
-        bd(folder, show).await.map(drop).map_err(|why| {
-            refused(format!(
+        let show = || {
+            let args = ["show", bead, "--json"].map(str::to_owned).to_vec();
+            bd(folder.clone(), args)
+        };
+        let is_missing = |why: &str| why.contains("no issue found");
+        let began = Instant::now();
+        let mut found = show().await;
+        // A store another agent is writing to is there a moment later. One
+        // that is slow to say so is not asked twice: whoever posts waits.
+        if (found.as_ref()).is_err_and(|why| !is_missing(why)) && began.elapsed() < BD / 2 {
+            tokio::time::sleep(A_MOMENT).await;
+            found = show().await;
+        }
+        found.map_err(|why| match is_missing(&why) {
+            true => refused(format!(
                 "{bead} is not in the Beads store at {shown}, so an answer could not reach it; \
                  nothing was posted. If it lives in another project's store, add that store to \
                  the desk's stores (prefix = \"its folder\"). {why}"
-            ))
+            )),
+            false => Error::new(
+                "beads_unread",
+                format!(
+                    "The Beads store at {shown} could not be read, so whether it holds {bead} is \
+                     not known; nothing was posted. Post it again. {why}"
+                ),
+            ),
         })?;
         held(&self.found).insert(its);
         Ok(())

@@ -7,7 +7,9 @@ mod home;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ahjo_desk_contract::{Ask, AskCreate, MEDIA_PATH, SHOWN_PATH};
+use ahjo_desk_contract::{
+    ATTACHED_PATH, Ask, AskAnswer, AskCreate, Copied, MEDIA_PATH, SHOWN_PATH,
+};
 use home::{Home, PATIENCE, Page, Serving, http};
 use serde_json::json;
 
@@ -355,4 +357,131 @@ fn a_clip_is_made_to_play_and_kept_as_posted_too() {
     let (out, _, code) = home.run_alone(&[ASK, &["walk.webm"]].concat());
     assert!(code == 0 && out.contains("ffprobe is not on PATH"), "{out}");
     assert_eq!(names("Q3"), ["walk.webm"]);
+}
+
+/// Sends a file as the user attaches one, before the answer that names it.
+fn attach(home: &Home, text: &str) -> Copied {
+    let length = text.len();
+    let request = format!("POST {ATTACHED_PATH}?name={text}.txt\nContent-Length: {length}");
+    let page = http(home, &request, text.as_bytes());
+    serde_json::from_slice(&page.body).unwrap()
+}
+
+/// What the copies under `folder` hold, in order.
+fn texts(folder: &Path) -> Vec<String> {
+    let is_copy = |path: &PathBuf| path.file_name().is_some_and(|name| name.len() == 64);
+    let copies = files(folder).into_iter().filter(is_copy);
+    let mut texts: Vec<String> = copies
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .collect();
+    texts.sort();
+    texts
+}
+
+/// Every copy under `folder` that holds one of `texts` came two days ago.
+fn age(folder: &Path, texts: &[&str]) {
+    let then = std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    for path in files(folder) {
+        let text = std::fs::read_to_string(&path).unwrap();
+        if texts.contains(&&*text) {
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(then).unwrap();
+        }
+    }
+}
+
+/// An ask from long ago, Q1, brought in from the program before.
+fn old_ask(home: &Home) {
+    let at = "2026-01-02T03:04:00.000+00:00";
+    let ask = json!({
+        "id": "Q1", "bead": "", "kind": "look", "title": "Lit?", "question": "Lit?",
+        "recommend": "", "project": "Lamps", "asked_by": "kim", "media": [], "options": [],
+        "status": "open", "comments": [], "marks": [], "round": 1, "history": [],
+        "answer": null, "created_at": at, "updated_at": at, "revision": 1,
+    });
+    let state = json!({"next": 2, "sequence": 1, "version": "x", "asks": {"Q1": ask},
+                       "cursors": {}, "outbox": [], "brain": []});
+    home.file("old/state.json", state.to_string());
+    let old = home.dir.path().join("old");
+    home.desk(&["import", old.to_str().unwrap()]);
+}
+
+#[test]
+fn a_file_from_before_the_first_ask_is_not_cleared_away() {
+    let home = Home::new("");
+    let folder = home.config().join("data/media");
+    let server = home.serve();
+    attach(&home, "fir");
+    drop(server);
+    age(&folder, &["fir"]);
+    let _server = home.serve();
+    home.file("oak.txt", "oak");
+    post(&home, &["oak.txt"]);
+    let place = tempfile::tempdir().unwrap();
+    home.desk(&["backup", place.path().join("one").to_str().unwrap()]);
+    assert_eq!(texts(&folder), ["fir", "oak"]);
+}
+
+#[test]
+fn a_file_no_ask_or_answer_names_is_cleared_away_after_a_day() {
+    for is_elsewhere in [false, true] {
+        let home = Home::new(if is_elsewhere {
+            "[desk]\nmedia = \"drive\"\n"
+        } else {
+            ""
+        });
+        let folder = home
+            .config()
+            .join(if is_elsewhere { "drive" } else { "data/media" });
+        if is_elsewhere {
+            std::fs::create_dir(&folder).unwrap();
+        }
+        let holds = |what: &str, wanted: &[&str]| {
+            home.until(what, || {
+                texts(&folder) == wanted && (!is_elsewhere || near(&home).is_empty())
+            });
+        };
+        old_ask(&home);
+        let server = home.serve();
+        // Shown by a round that is no longer the current one; attached to an
+        // answer; and two that nothing names, one of them new.
+        home.file("oak.txt", "oak");
+        home.file("elm.txt", "elm");
+        post(&home, &["oak.txt"]);
+        home.desk(&[ASK, &["elm.txt", "--round", "Q2"]].concat());
+        let ash = attach(&home, "ash");
+        let answer = json!({"id": "Q2", "round": 2, "verdict": "send back", "comment": "This.", "attachments": [ash]});
+        let answer: AskAnswer = serde_json::from_value(answer).unwrap();
+        home.call(&answer).unwrap();
+        attach(&home, "fir");
+        attach(&home, "yew");
+        holds("all came", &["ash", "elm", "fir", "oak", "yew"]);
+        drop(server);
+        age(&folder, &["ash", "elm", "fir", "oak"]);
+        let server = home.serve();
+        holds("the old one went", &["ash", "elm", "oak", "yew"]);
+
+        // At a backup too, but for one that somebody has just asked for: the
+        // command that posts sends no file the desk says it has.
+        let place = tempfile::tempdir().unwrap();
+        attach(&home, "fir");
+        holds("it came", &["ash", "elm", "fir", "oak", "yew"]);
+        drop(server);
+        let _server = home.serve();
+        let backup = |name: &str| {
+            home.desk(&["backup", place.path().join(name).to_str().unwrap()]);
+        };
+        age(&folder, &["fir", "yew"]);
+        let yew = home.file("yew.txt", "yew");
+        let hash =
+            ahjo_desk_server::hash(&mut std::fs::File::open(yew).unwrap(), &mut std::io::sink());
+        let asked = ahjo_desk_contract::MediaCheck {
+            hashes: vec![hash.unwrap()],
+        };
+        assert!(home.call(&asked).unwrap().missing.is_empty());
+        backup("one");
+        assert_eq!(texts(&folder), ["ash", "elm", "oak", "yew"]);
+        post(&home, &["yew.txt"]);
+        assert_eq!(shown(&home, "Q3/1/m1").body, b"yew");
+    }
 }

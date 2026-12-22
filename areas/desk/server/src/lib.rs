@@ -207,6 +207,8 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
     if settings.media.is_some() {
         tasks.spawn(media.clone().keep_moving());
     }
+    let (named, copies) = (store.clone(), media.copies.clone());
+    tasks.spawn_blocking(move || Media::clear_unnamed(&named, &copies));
     let backups = Arc::new(Backups::open(
         store.clone(),
         media.copies.clone(),

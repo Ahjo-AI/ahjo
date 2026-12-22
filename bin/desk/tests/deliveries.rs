@@ -120,6 +120,21 @@ fn an_ask_on_a_bead_its_store_does_not_hold_is_not_posted() {
         assert!(err.contains(bead), "{err}");
     }
     assert_eq!(home.desk(&["list"]), "\n");
+    // A store that cannot be read says nothing of what it holds.
+    home.file("bd-fails", "the database is locked\n");
+    let (out, err, code) = home.run(&["ask", "--bead", "lamps-1", "--title", "Which?"]);
+    assert_eq!((out.as_str(), code), ("", 1));
+    assert!(
+        err.contains("could not be read") && err.contains("the database is locked"),
+        "{err}"
+    );
+    assert!(!err.contains("is not in the Beads store"), "{err}");
+    assert_eq!(home.desk(&["list"]), "\n");
+    std::fs::remove_file(home.dir.path().join("bd-fails")).unwrap();
+    // One that was busy for a moment is read again.
+    home.file("bd-fails-once", "the database is locked\n");
+    ask(&home, "lamps-1", &[]);
+    assert!(!has(&home, "bd-fails-once"));
     // The longest name a Bead starts with says where it is.
     home.beads(&["oil-can-1"]);
     std::fs::create_dir(home.dir.path().join("cans")).unwrap();
