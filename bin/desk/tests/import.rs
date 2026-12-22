@@ -212,7 +212,8 @@ fn a_page_whose_folder_cannot_be_brought_comes_alone_and_that_is_said() {
         alone.contains("L6 m1: ") && alone.contains("L9 m1: "),
         "{said}"
     );
-    assert!(!lacks.contains("L6"), "{said}");
+    // Not "L6" alone: the folder's random name may hold that.
+    assert!(!lacks.contains("L6 m1: "), "{said}");
     let _server = home.serve();
     let page = format!("GET {SHOWN_PATH}/lamps/L6/1/m1/index.html");
     assert!(http(&home, &page, b"").body.starts_with(b"<p>page"));
