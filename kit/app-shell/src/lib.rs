@@ -4,6 +4,7 @@
 
 mod chrome;
 mod close;
+mod kept;
 mod keys;
 mod settings_page;
 pub mod shell;

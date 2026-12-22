@@ -74,6 +74,72 @@ pub struct ViewSend {
     pub text: String,
 }
 
+/// List the settings of each connected Ahjo Swarm app (its theme, zoom,
+/// shortcuts and what each page keeps): each with its value now and what it
+/// takes. config show has the node's own configuration.
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SettingList {
+    /// Only this app, by its number in view show.
+    pub app: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct SettingsListed {
+    pub apps: Vec<AppSettings>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct AppSettings {
+    pub app: u64,
+    pub settings: Vec<SettingShown>,
+    /// Why this app gave none, as one of an older build does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A setting of an Ahjo Swarm app.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct SettingShown {
+    /// Its name, whose it is first: app.theme.
+    pub setting: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    pub value: Value,
+    /// The values it takes, when it takes only some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+}
+
+/// Change a setting of an open Ahjo Swarm app, such as app.theme, as its
+/// Settings page does; it applies at once. app.node, the node the app talks
+/// to, changes on that page only.
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SettingEdit {
+    /// The setting, as setting list names it.
+    pub setting: String,
+    /// Its new value: on or off, a number, one of its choices, or text.
+    pub value: String,
+    /// The app to change, by its number in view show; needed when several
+    /// are connected.
+    pub app: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct SettingEdited {
+    pub app: u64,
+    #[serde(flatten)]
+    pub setting: SettingShown,
+}
+
 /// List Ahjo's versions this node's build reaches, newest first, each with
 /// the notes on what moved for the user; and which one the node runs.
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
@@ -95,6 +161,8 @@ crate::typed_commands! {
     ViewShow => "view_show", ViewsShown;
     ViewOpen => "view_open", View;
     ViewSend => "view_send", View;
+    SettingList => "setting_list", SettingsListed;
+    SettingEdit => "setting_edit", SettingEdited;
     VersionList => "version_list", VersionsListed;
 }
 

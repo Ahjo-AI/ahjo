@@ -274,7 +274,7 @@ impl Shell {
         self.shown.map(|i| self.pages[i].meta.id)
     }
 
-    fn index_of(&self, id: &str) -> Option<usize> {
+    pub(crate) fn index_of(&self, id: &str) -> Option<usize> {
         self.pages.iter().position(|p| p.meta.id == id)
     }
 

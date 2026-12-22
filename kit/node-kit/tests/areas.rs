@@ -962,6 +962,8 @@ async fn each_area_is_an_mcp_server_and_the_cli_sees_them_all() {
             "view_show",
             "view_open",
             "view_send",
+            "setting_list",
+            "setting_edit",
             "version_list",
             "connection_list",
             "connection_create",
@@ -982,6 +984,8 @@ async fn each_area_is_an_mcp_server_and_the_cli_sees_them_all() {
             "view_show",
             "view_open",
             "view_send",
+            "setting_list",
+            "setting_edit",
             "version_list",
             "connection_list",
             "connection_create",
@@ -1503,7 +1507,14 @@ async fn config_show_answers_the_file_and_each_section() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    for own in ["config_show", "view_show", "view_open", "view_send"] {
+    for own in [
+        "config_show",
+        "view_show",
+        "view_open",
+        "view_send",
+        "setting_list",
+        "setting_edit",
+    ] {
         assert!(names.contains(&own), "{names:?}");
     }
     node.stop().await.unwrap();
@@ -1667,6 +1678,119 @@ async fn view_open_reaches_the_app_and_answers_its_answer() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert_eq!(shown, json!({"apps": []}));
+    node.stop().await.unwrap();
+}
+
+/// An app of view control, played by the test: it says it shows `page`.
+async fn app(address: std::net::SocketAddr, page: &str) -> App {
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{address}/ws"))
+        .await
+        .unwrap();
+    ws.next().await.unwrap().unwrap(); // the hello
+    let shown = [&[0xb0][..], json!({ "page": page }).to_string().as_bytes()].concat();
+    ws.send(Message::Binary(shown.into())).await.unwrap();
+    App(ws)
+}
+
+struct App(
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+);
+
+impl App {
+    /// The next view command, which it answers with `answer`.
+    async fn answers(&mut self, answer: Value) -> Value {
+        let told = self.0.next().await.unwrap().unwrap().into_data();
+        assert_eq!(told[0], 0xb8);
+        let done = [&[0xb1][..], &told[1..5], answer.to_string().as_bytes()].concat();
+        self.0.send(Message::Binary(done.into())).await.unwrap();
+        serde_json::from_slice(&told[5..]).unwrap()
+    }
+}
+
+/// The settings are the apps' own: each app answers for itself, one of an
+/// older build says it cannot, and a change goes to one app only, named
+/// when several are connected.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setting_is_listed_and_changed_in_the_app_that_keeps_it() {
+    let node = start(&[], "").await.unwrap();
+    let url = format!("http://{}/", node.address);
+    let client = NodeClient::new(Some(&url)).unwrap();
+    let list = async |arguments: Value| tool(&client, "setting_list", arguments).await;
+    let edit = async |arguments: Value| tool(&client, "setting_edit", arguments).await;
+    let saga = json!({ "setting": "app.theme", "value": "saga" });
+    assert_eq!(list(json!({})).await.unwrap_err(), "no_app");
+    assert_eq!(edit(saga.clone()).await.unwrap_err(), "no_app");
+
+    let connected = async |count: usize| {
+        for _ in 0..500 {
+            let shown = tool(&client, "view_show", json!({})).await.unwrap();
+            let apps = shown["apps"].as_array().unwrap().clone();
+            if apps.len() == count {
+                return apps;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("never {count} apps");
+    };
+    let mut desk = app(node.address, "sessions").await;
+    let first = connected(1).await[0]["app"].clone();
+    let theme = |value: &str| json!({ "setting": "app.theme", "label": "Theme", "value": value });
+    let (changed, told) = tokio::join!(
+        edit(saga.clone()),
+        desk.answers(json!({ "ok": true, "setting": theme("saga") }))
+    );
+    assert_eq!(
+        told,
+        json!({ "do": "set", "setting": "app.theme", "value": "saga" })
+    );
+    let mut said = theme("saga");
+    said["app"] = first.clone();
+    assert_eq!(changed, Ok(said));
+
+    let mut older = app(node.address, "files").await;
+    let apps = connected(2).await;
+    let second = apps.iter().find(|a| a["app"] != first).unwrap()["app"].clone();
+    assert_eq!(edit(saga.clone()).await.unwrap_err(), "several_apps");
+    let old = json!({ "ok": false, "error": "this app does not do \"settings\"" });
+    let (listed, told, _) = tokio::join!(
+        list(json!({})),
+        desk.answers(json!({ "ok": true, "settings": [theme("saga")] })),
+        older.answers(old.clone())
+    );
+    assert_eq!(told, json!({ "do": "settings" }));
+    assert_eq!(
+        listed,
+        Ok(json!({ "apps": [
+            { "app": first, "settings": [theme("saga")] },
+            { "app": second, "settings": [], "error": "this app does not do \"settings\"" },
+        ] }))
+    );
+    // One that goes before it answers leaves the other's settings.
+    let mut going = app(node.address, "relays").await;
+    connected(3).await;
+    let (listed, _, _, _) = tokio::join!(
+        list(json!({})),
+        desk.answers(json!({ "ok": true, "settings": [theme("saga")] })),
+        older.answers(old.clone()),
+        async {
+            going.0.next().await.unwrap().unwrap();
+            going.0.close(None).await.unwrap();
+        }
+    );
+    let listed = listed.unwrap();
+    assert_eq!(listed["apps"][0]["settings"], json!([theme("saga")]));
+    let gone = listed["apps"][2]["error"].as_str().unwrap();
+    assert!(gone.contains("went before it answered"), "{gone}");
+    connected(2).await;
+    // Asked for alone, its refusal is the answer.
+    let (refused, _) = tokio::join!(list(json!({ "app": second })), older.answers(old));
+    assert_eq!(refused.unwrap_err(), "view_refused");
+    let mut named = saga;
+    named["app"] = first;
+    let refusal = json!({ "ok": false, "error": "Theme takes one of night, saga" });
+    let (refused, _) = tokio::join!(edit(named), desk.answers(refusal));
+    assert_eq!(refused.unwrap_err(), "view_refused");
+    assert_eq!(list(json!({ "app": 9999 })).await.unwrap_err(), "no_app");
     node.stop().await.unwrap();
 }
 

@@ -123,6 +123,41 @@ impl Setting {
         }
     }
 
+    /// The value `text` names, or what this setting takes instead: a switch
+    /// is on or off, a number stands on a step within its bounds, a choice
+    /// is one of its options by value or by the words it shows as.
+    pub fn parse(&self, text: &str) -> Result<Value, String> {
+        let text = text.trim();
+        let refused =
+            |takes: String| format!("{} takes {takes}, not \u{201c}{text}\u{201d}", self.label);
+        match self.control {
+            Control::Toggle { .. } => match text.to_ascii_lowercase().as_str() {
+                "on" | "true" | "yes" => Ok(Value::from(true)),
+                "off" | "false" | "no" => Ok(Value::from(false)),
+                _ => Err(refused("on or off".into())),
+            },
+            Control::Number { min, max, step, .. } => {
+                let number = text.trim_end_matches('%').parse::<f64>().ok();
+                let fits = |n: &f64| {
+                    let steps = (n - min) / step;
+                    (min..=max).contains(n) && (steps - steps.round()).abs() < 1e-6
+                };
+                number.filter(fits).map(Value::from).ok_or_else(|| {
+                    refused(format!("a number from {min} to {max} in steps of {step}"))
+                })
+            }
+            Control::Text { .. } => Ok(Value::from(text)),
+            Control::Choice { options, .. } => options
+                .iter()
+                .find(|(value, words)| *value == text || words.eq_ignore_ascii_case(text))
+                .map(|(value, _)| Value::from(*value))
+                .ok_or_else(|| {
+                    let values: Vec<&str> = options.iter().map(|(value, _)| *value).collect();
+                    refused(format!("one of {}", values.join(", ")))
+                }),
+        }
+    }
+
     /// A number `steps` steps from `value`, kept within its bounds.
     pub fn stepped(&self, value: &Value, steps: f64) -> Value {
         let Control::Number { min, max, step, .. } = self.control else {
@@ -145,6 +180,25 @@ pub fn twice(settings: &[Setting]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_setting_reads_words_as_it_takes_them_and_says_what_it_takes() {
+        let size = Setting::number("size", "Size", 14.0, (8.0, 16.0, 2.0));
+        assert_eq!(size.parse(" 10 "), Ok(Value::from(10.0)));
+        assert_eq!(size.parse("10%"), Ok(Value::from(10.0)));
+        for refused in ["11", "18", "big", "NaN", ""] {
+            let said = size.parse(refused).unwrap_err();
+            assert!(said.contains("from 8 to 16 in steps of 2"), "{said}");
+        }
+        let loud = Setting::toggle("loud", "Loud", true);
+        assert_eq!(loud.parse("Off"), Ok(Value::from(false)));
+        assert!(loud.parse("quiet").unwrap_err().contains("on or off"));
+        let look = Setting::choice("look", "Look", "a", &[("a", "Plain"), ("b", "Bold")]);
+        assert_eq!(look.parse("bold"), Ok(Value::from("b")));
+        assert!(look.parse("c").unwrap_err().contains("one of a, b"));
+        let folder = Setting::text("folder", "Folder", "");
+        assert_eq!(folder.parse(" /a b "), Ok(Value::from("/a b")));
+    }
 
     #[test]
     fn a_setting_reads_its_kind_or_its_default_and_steps_within_bounds() {

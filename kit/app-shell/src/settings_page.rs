@@ -8,6 +8,7 @@
 //! shows, and shown as named settings; it changes by editing its file.
 //! Typing in the search shows every setting that matches, from every group.
 
+use crate::kept::{self, APP, Owner};
 use ahjo_app_kit::ask::{Answers, Ask};
 use ahjo_app_kit::frame::Status;
 use ahjo_app_kit::link::client::LinkState;
@@ -15,7 +16,7 @@ use ahjo_app_kit::page::Meta;
 use ahjo_app_kit::popup::{Opener, OpensPopup, Spot};
 use ahjo_app_kit::settings::DEFAULT_NODE;
 use ahjo_app_kit::text::fuzzy;
-use ahjo_app_kit::theme::{Direction, Theme, size, theme};
+use ahjo_app_kit::theme::{Theme, size, theme};
 use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
 use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::pane;
@@ -38,39 +39,6 @@ use std::collections::HashMap;
 /// The page's id, which no other page may take.
 pub const ID: &str = "settings";
 
-/// The shell's own settings, kept outside any page's section.
-const APP: &[Setting] = &[
-    Setting::choice("theme", "Theme", "night", Direction::CHOICES)
-        .note("Odin's ravens three ways, or a colour theme from your editor."),
-    Setting::number("size", "Zoom", 100., (75., 200., 5.)).note(
-        "The whole app's text and spacing. Ctrl+wheel, Ctrl+= or Ctrl+- anywhere without a zoom of its own; Ctrl+0 resets. Terminals keep their own text size.",
-    ),
-    Setting::text("node", "Node", DEFAULT_NODE)
-        .note("The node this app talks to, as http://host:port. Enter connects."),
-    Setting::toggle("keys", "Shortcuts", true)
-        .note("Ahjo Swarm's shortcuts are Ctrl+Shift and a letter, and Ctrl with a digit, Tab or a function key; they take their keys before the terminal does, and every Alt key is the terminal's. Off, only Ctrl+Shift+K still answers."),
-    Setting::toggle("show_keys", "Show shortcut keys", false)
-        .note("Each shortcut's keys show at the foot of the window for a moment."),
-    Setting::choice("panel_edge", "Panel", "right", &[("right", "Right"), ("left", "Left")])
-        .note("The edge of the window the panel stands at: what opens beside the page (a file, an item, Send). Each content's own key shows and hides it."),
-];
-
-/// Whose a setting is: the shell's, or a page's.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Owner {
-    App,
-    Page(&'static str),
-}
-
-impl Owner {
-    fn name(self) -> &'static str {
-        match self {
-            Owner::App => "app",
-            Owner::Page(id) => id,
-        }
-    }
-}
-
 /// A group in the list: the shell's own, a page's, or the node's.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
@@ -91,6 +59,9 @@ pub struct SettingsPage {
     pages: Vec<Meta>,
     /// A field for each text setting.
     fields: HashMap<(Owner, &'static str), Entity<TextField>>,
+    /// What each field was last given: one that holds anything else is
+    /// being typed in.
+    given: HashMap<(Owner, &'static str), String>,
     _fields: Vec<Subscription>,
     /// The theme picker, while it is open.
     picker: Option<WeakEntity<ThemePicker>>,
@@ -115,7 +86,7 @@ impl Page for SettingsPage {
             let _ = picker.update(cx, |p, cx| p.close(cx));
         }
         if shown {
-            self.refresh(cx);
+            self.refresh(true, cx);
             self.read_node_config(cx);
         }
     }
@@ -132,9 +103,10 @@ impl Page for SettingsPage {
         }
     }
 
-    /// The settings were read again from the file.
+    /// Settings were read again from the file, or changed by a command: a
+    /// field the user is typing in keeps what they typed.
     fn settings_changed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.refresh(cx);
+        self.refresh(false, cx);
         cx.notify();
     }
 
@@ -201,12 +173,7 @@ impl SettingsPage {
             .collect();
         let mut fields = HashMap::new();
         let mut subscriptions = vec![];
-        let declared = APP.iter().map(|s| (Owner::App, s)).chain(
-            pages
-                .iter()
-                .flat_map(|p| p.settings.iter().map(|s| (Owner::Page(p.id), s))),
-        );
-        for (owner, setting) in declared {
+        for (owner, setting) in kept::declared(&pages) {
             let Control::Text { default } = setting.control else {
                 continue;
             };
@@ -243,6 +210,7 @@ impl SettingsPage {
             node_config: None,
             pages,
             fields,
+            given: HashMap::new(),
             _fields: subscriptions,
             picker: None,
             theme_at: Opener::default(),
@@ -539,50 +507,42 @@ impl SettingsPage {
         parts
     }
 
-    /// Each field shows what is kept now.
-    fn refresh(&mut self, cx: &mut Context<Self>) {
-        for (&(owner, key), field) in &self.fields {
-            let kept = self.value(owner, key, cx);
-            let text = kept.as_str().unwrap_or_default().to_string();
-            field.update(cx, |f, cx| f.set(&text, false, cx));
+    /// Each field shows what is kept now; one being typed in only with
+    /// `drafts`.
+    fn refresh(&mut self, drafts: bool, cx: &mut Context<Self>) {
+        let all: Vec<_> = self.fields.keys().copied().collect();
+        for at in all {
+            let given = self.given.get(&at).map_or("", String::as_str);
+            if drafts || self.fields[&at].read(cx).text == given {
+                self.fill(at, cx);
+            }
         }
+    }
+
+    /// The field at `at` shows what is kept for it.
+    fn fill(&mut self, at: (Owner, &'static str), cx: &mut Context<Self>) {
+        let kept = self.value(at.0, at.1, cx);
+        let text = kept.as_str().unwrap_or_default().to_string();
+        // One that shows it already keeps its cursor and what can be undone.
+        if self.fields[&at].read(cx).text != text {
+            self.fields[&at].update(cx, |f, cx| f.set(&text, false, cx));
+        }
+        self.given.insert(at, text);
     }
 
     /// What is kept for `key` now, or its default.
     fn value(&self, owner: Owner, key: &str, cx: &App) -> Value {
-        let hub = self.hub.read(cx);
-        match owner {
-            Owner::App => match key {
-                "node" => Value::from(hub.settings.node.clone()),
-                "show_keys" => Value::from(hub.settings.show_keys),
-                "panel_edge" => Value::from(hub.settings.panel_edge.clone()),
-                "theme" => Value::from(hub.settings.theme.clone()),
-                "size" => Value::from(hub.settings.size),
-                _ => Value::from(hub.settings.keys),
-            },
-            Owner::Page(id) => {
-                let declared = self.declared(owner, key);
-                declared.read(hub.settings.value(id, key))
-            }
-        }
+        kept::value(self.hub.read(cx), owner, self.declared(owner, key))
     }
 
     fn declared(&self, owner: Owner, key: &str) -> &'static Setting {
-        let list: &'static [Setting] = match owner {
-            Owner::App => APP,
-            Owner::Page(id) => {
-                self.pages
-                    .iter()
-                    .find(|p| p.id == id)
-                    .expect("a listed page")
-                    .settings
-            }
-        };
-        list.iter().find(|s| s.key == key).expect("a declared key")
+        kept::declared(&self.pages)
+            .find(|(whose, setting)| *whose == owner && setting.key == key)
+            .expect("a declared setting")
+            .1
     }
 
-    /// Keeps a new value: the shell's own take effect here, a page's go
-    /// into its section and the page hears it.
+    /// Keeps a new value ([`kept::keep`]).
     fn write(&mut self, owner: Owner, key: &'static str, value: Value, cx: &mut Context<Self>) {
         let value = if owner == Owner::App && key == "node" {
             match node_address(value.as_str().unwrap_or_default()) {
@@ -597,32 +557,10 @@ impl SettingsPage {
         } else {
             value
         };
-        self.hub.update(cx, |h, cx| match owner {
-            Owner::App => {
-                if key == "node" {
-                    h.settings.node = value.as_str().unwrap_or_default().into();
-                    h.connect(cx);
-                } else if key == "theme" {
-                    h.settings.theme = value.as_str().unwrap_or_default().into();
-                    h.apply_theme(cx);
-                } else if key == "panel_edge" {
-                    h.settings.panel_edge = value.as_str().unwrap_or_default().into();
-                } else if key == "show_keys" {
-                    h.settings.show_keys = value.as_bool().unwrap_or(false);
-                } else if key == "size" {
-                    let size = value.as_u64().unwrap_or(100);
-                    h.settings.size = u16::try_from(size).unwrap_or(u16::MAX);
-                } else {
-                    h.settings.keys = value.as_bool().unwrap_or(true);
-                }
-                h.save(cx);
-                cx.notify();
-            }
-            Owner::Page(id) => h.set_value(id, key, value, cx),
-        });
-        if owner == Owner::App && key == "node" {
-            let node = self.hub.read(cx).settings.node.clone();
-            self.fields[&(owner, key)].update(cx, |f, cx| f.set(&node, false, cx));
+        self.hub
+            .update(cx, |h, cx| kept::keep(h, owner, key, value, cx));
+        if self.fields.contains_key(&(owner, key)) {
+            self.fill((owner, key), cx);
         }
         cx.notify();
     }

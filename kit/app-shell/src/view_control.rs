@@ -4,16 +4,22 @@
 //! names a page by its id and at most one thing to show on it, which goes
 //! to the page as an ask to reveal it. A `send` command (another app's
 //! Send, through the node) goes as an ask to send to the page that sends to
-//! sessions, which comes forward with the window.
+//! sessions, which comes forward with the window. `settings` and `set` read
+//! and change the app's settings where it stands, as the Settings page does.
 
+use crate::kept;
 use crate::shell::Shell;
 use ahjo_app_kit::Ask;
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::link::socket::LinkId;
+use ahjo_app_kit::page::Meta;
 use ahjo_core::view as frames;
-use ahjo_core::{NodeId, commands::View};
+use ahjo_core::{
+    NodeId,
+    commands::{SettingShown, View},
+};
 use gpui::{Context, Task, Window};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::time::{Duration, Instant};
 
 /// The serving node hears of changes at most this often.
@@ -68,6 +74,29 @@ pub fn send(json: &[u8]) -> Result<Option<String>, String> {
     match v["reference"].as_str() {
         Some(r) if !r.trim().is_empty() => Ok(Some(r.to_string())),
         _ => Err("send names what to send".into()),
+    }
+}
+
+/// A command about the app's settings.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Settings {
+    List,
+    Set { setting: String, value: String },
+}
+
+/// A `settings` or `set` command, or `None` for any other.
+pub fn setting(json: &[u8]) -> Result<Option<Settings>, String> {
+    let v: Value = serde_json::from_slice(json).map_err(|e| format!("not a view command: {e}"))?;
+    match v["do"].as_str() {
+        Some("settings") => Ok(Some(Settings::List)),
+        Some("set") => match (v["setting"].as_str(), v["value"].as_str()) {
+            (Some(setting), Some(value)) => Ok(Some(Settings::Set {
+                setting: setting.into(),
+                value: value.into(),
+            })),
+            _ => Err("set names a setting and its value".into()),
+        },
+        _ => Ok(None),
     }
 }
 
@@ -148,20 +177,59 @@ impl Shell {
             log::warn!("a view command frame too short to answer was ignored");
             return;
         };
-        let done = match send(json) {
-            Ok(Some(reference)) => self.view_send(reference, window, cx),
-            Ok(None) => command(json).and_then(|open| self.view_open(open, window, cx)),
+        let done = match setting(json) {
+            Ok(Some(Settings::List)) => Ok(json!({ "ok": true, "settings": self.settings(cx) })),
+            Ok(Some(Settings::Set { setting, value })) => self
+                .setting_edit(&setting, &value, window, cx)
+                .map(|setting| json!({ "ok": true, "setting": setting })),
+            Ok(None) => match send(json) {
+                Ok(Some(reference)) => self.view_send(reference, window, cx),
+                Ok(None) => command(json).and_then(|open| self.view_open(open, window, cx)),
+                Err(e) => Err(e),
+            }
+            .map(|view| json!({ "ok": true, "view": view })),
             Err(e) => Err(e),
         };
         let answer = match done {
-            Ok(view) => serde_json::json!({ "ok": true, "view": view }),
-            Err(error) => serde_json::json!({ "ok": false, "error": error }),
+            Ok(answer) => answer,
+            Err(error) => json!({ "ok": false, "error": error }),
         };
         self.hub
             .read(cx)
             .fleet
             .here()
             .send(frames::done(id, &answer));
+    }
+
+    fn metas(&self) -> Vec<Meta> {
+        self.pages.iter().map(|page| page.meta).collect()
+    }
+
+    /// Every setting of the app, with its value now.
+    fn settings(&self, cx: &Context<Self>) -> Vec<SettingShown> {
+        let hub = self.hub.read(cx);
+        kept::declared(&self.metas())
+            .map(|(owner, setting)| kept::shown(hub, owner, setting))
+            .collect()
+    }
+
+    /// Keeps `text` for the setting `named`, and answers it as it is then.
+    /// Nothing comes forward: the user sees the change where they are.
+    fn setting_edit(
+        &mut self,
+        named: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<SettingShown, String> {
+        let (owner, setting, value) = kept::asked(&self.metas(), named, text)?;
+        self.hub
+            .update(cx, |hub, cx| kept::keep(hub, owner, setting.key, value, cx));
+        // The Settings page's fields show what is kept now.
+        if let Some(i) = self.index_of(crate::settings_page::ID) {
+            self.pages[i].settings_changed(window, cx);
+        }
+        Ok(kept::shown(self.hub.read(cx), owner, setting))
     }
 
     /// Another app's Send: the page that sends to sessions comes forward,

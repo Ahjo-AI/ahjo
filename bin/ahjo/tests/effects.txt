@@ -154,6 +154,8 @@ config_show reads
 view_show reads
 view_open sets
 view_send writes
+setting_list reads
+setting_edit sets
 version_list reads
 connection_list reads
 connection_create writes

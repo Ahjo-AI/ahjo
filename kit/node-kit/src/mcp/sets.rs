@@ -603,7 +603,21 @@ fn find(
                 (score > 0.0).then(|| (score, at, *command, why.join(", ")))
             })
             .collect();
-        scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        // Of two that match equally well, the one whose name says less that
+        // was not asked for. Scores are compared rounded: what rounding error
+        // leaves between equal sums is no order.
+        let near = |score: f64| (score * 1e6).round();
+        scored.sort_by(|a, b| {
+            near(b.0)
+                .total_cmp(&near(a.0))
+                .then_with(|| {
+                    a.2.name
+                        .split('_')
+                        .count()
+                        .cmp(&b.2.name.split('_').count())
+                })
+                .then(a.1.cmp(&b.1))
+        });
         // A match much weaker than the best is noise on the first page:
         // once a noun and a verb matched, the noun alone is not enough.
         // It is still a match, on the pages after.
@@ -922,6 +936,22 @@ mod tests {
                 "Start an agent on a brief.",
             ),
         ]
+    }
+
+    /// Of two commands a query matches equally well, the one whose name
+    /// says less besides comes first, wherever each is listed.
+    #[test]
+    fn a_tie_goes_to_the_name_that_says_less_besides() {
+        let every = [
+            command(
+                "relay_list_repositories",
+                Effect::Reads,
+                "Where its runs work.",
+            ),
+            command("run_list", Effect::Reads, "Those of a relay."),
+        ];
+        let found = search(&every, json!({ "query": "list relay runs" }));
+        assert_eq!(names(&found), ["run_list", "relay_list_repositories"]);
     }
 
     /// A command left unsearched is not found, by its words or its name.

@@ -1,6 +1,7 @@
 //! View control, the node's side (docs/protocol.md, View): each connected
 //! app reports the page it shows (0xb0); `view_open` and `view_send` send it
-//! a view command (0xb8) and answer with the app's answer (0xb1).
+//! a view command (0xb8) and answer with the app's answer (0xb1), and so do
+//! `setting_list` and `setting_edit` for the app's own settings.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -10,9 +11,12 @@ use std::time::Duration;
 use ahjo_core::view::{self, DONE, SHOWN};
 use ahjo_core::{
     Error, NodeId,
-    commands::{AppView, View, ViewOpen, ViewSend, ViewShow, ViewsShown},
+    commands::{
+        AppSettings, AppView, SettingEdit, SettingEdited, SettingList, SettingShown,
+        SettingsListed, View, ViewOpen, ViewSend, ViewShow, ViewsShown,
+    },
 };
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -42,7 +46,7 @@ struct App {
     shown: View,
     down: mpsc::UnboundedSender<Vec<u8>>,
     /// Who waits for the answer to each view command sent to it.
-    waiting: HashMap<u32, mpsc::UnboundedSender<Result<View, Error>>>,
+    waiting: HashMap<u32, mpsc::UnboundedSender<Result<Value, Error>>>,
 }
 
 impl Views {
@@ -71,15 +75,86 @@ impl Views {
         }
     }
 
-    /// Sends `command` to every app and answers the first answer.
+    /// Sends `command` to every app and answers what the first to answer
+    /// shows.
     async fn open(&self, command: Value) -> Result<View, Error> {
+        let mut answer = self.ask(command, None).await?;
+        read(answer["view"].take(), "what it shows")
+    }
+
+    /// Every app's settings, or those of `only`.
+    async fn settings(&self, only: Option<u64>) -> Result<SettingsListed, Error> {
+        let asked = match only {
+            Some(app) => vec![app],
+            None => self.connected(),
+        };
+        if asked.is_empty() {
+            return Err(no_app());
+        }
+        let apps = asked.into_iter().map(async |app| {
+            let answer = self.ask(json!({ "do": "settings" }), Some(app)).await;
+            let settings: Result<Vec<SettingShown>, Error> =
+                answer.and_then(|mut answer| read(answer["settings"].take(), "its settings"));
+            match settings {
+                Ok(settings) => Ok(AppSettings {
+                    app,
+                    settings,
+                    error: None,
+                }),
+                Err(error) if only.is_some() => Err(error),
+                Err(error) => Ok(AppSettings {
+                    app,
+                    settings: Vec::new(),
+                    error: Some(error.message),
+                }),
+            }
+        });
+        let apps = futures_util::future::try_join_all(apps).await?;
+        Ok(SettingsListed { apps })
+    }
+
+    /// Changes a setting in the app `edit` names, else in the only one.
+    async fn set(&self, edit: SettingEdit) -> Result<SettingEdited, Error> {
+        let app = match (edit.app, self.connected().as_slice()) {
+            (Some(app), _) => app,
+            (None, []) => return Err(no_app()),
+            (None, [app]) => *app,
+            (None, several) => {
+                let several: Vec<String> = several.iter().map(u64::to_string).collect();
+                return Err(Error::new(
+                    "several_apps",
+                    format!(
+                        "Several Ahjo Swarm apps are connected; give app, one of {} \
+                         (view show says which page each is on).",
+                        several.join(", ")
+                    ),
+                ));
+            }
+        };
+        let command = json!({ "do": "set", "setting": edit.setting, "value": edit.value });
+        let mut answer = self.ask(command, Some(app)).await?;
+        let setting = read(answer["setting"].take(), "the setting it changed")?;
+        Ok(SettingEdited { app, setting })
+    }
+
+    /// The apps' numbers.
+    fn connected(&self) -> Vec<u64> {
+        self.apps.lock().expect("views").keys().copied().collect()
+    }
+
+    /// Sends `command` to every app, or to `only`, and answers the first
+    /// answer.
+    async fn ask(&self, command: Value, only: Option<u64>) -> Result<Value, Error> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (answer, mut answered) = mpsc::unbounded_channel();
         let frame = view::command(id, &command);
         let sent = {
             let mut apps = self.apps.lock().expect("views");
             let mut sent = 0;
-            for app in apps.values_mut() {
+            let asked = apps
+                .iter_mut()
+                .filter(|(id, _)| only.is_none_or(|only| only == **id));
+            for (_, app) in asked {
                 if app.down.send(frame.clone()).is_ok() {
                     app.waiting.insert(id, answer.clone());
                     sent += 1;
@@ -89,10 +164,13 @@ impl Views {
         };
         drop(answer);
         if sent == 0 {
-            return Err(Error::new(
-                "no_app",
-                "No Ahjo Swarm app is connected to this node.",
-            ));
+            return Err(match only {
+                Some(app) if !self.connected().is_empty() => Error::new(
+                    "no_app",
+                    format!("No app {app} is connected; view show lists those that are."),
+                ),
+                _ => no_app(),
+            });
         }
         let got = tokio::time::timeout(WAIT, answered.recv()).await;
         for app in self.apps.lock().expect("views").values_mut() {
@@ -165,36 +243,39 @@ impl Drop for Link {
     }
 }
 
-#[derive(Deserialize)]
-struct Answer {
-    ok: bool,
-    view: Option<View>,
-    error: Option<String>,
+fn no_app() -> Error {
+    Error::new("no_app", "No Ahjo Swarm app is connected to this node.")
 }
 
-fn read_answer(body: &[u8]) -> Result<View, Error> {
-    let answer: Answer = serde_json::from_slice(body).map_err(|error| {
+/// An app's answer: what it answered, or why it refused.
+fn read_answer(body: &[u8]) -> Result<Value, Error> {
+    let answer: Value = serde_json::from_slice(body).map_err(|error| {
         Error::new(
             "view_refused",
             format!("The app's answer did not read: {error}"),
         )
     })?;
-    if answer.ok {
-        return answer
-            .view
-            .ok_or_else(|| Error::new("view_refused", "The app did not say what it shows."));
+    if answer["ok"] == true {
+        return Ok(answer);
     }
-    Err(Error::new(
-        "view_refused",
-        answer.error.unwrap_or_else(|| "The app refused it.".into()),
-    ))
+    let why = answer["error"].as_str().unwrap_or("The app refused it.");
+    Err(Error::new("view_refused", why))
 }
 
-/// `view_show`, `view_open` and `view_send`. A thing opened is on `node`.
+/// The part of an app's answer that says `what`.
+fn read<T: DeserializeOwned>(part: Value, what: &str) -> Result<T, Error> {
+    serde_json::from_value(part)
+        .map_err(|_| Error::new("view_refused", format!("The app did not say {what}.")))
+}
+
+/// `view_show`, `view_open` and `view_send`, a thing opened being on
+/// `node`, and `setting_list` and `setting_edit`.
 pub(crate) fn commands(views: &Arc<Views>, node: NodeId) -> Vec<Command> {
     let shown = views.clone();
     let opening = views.clone();
     let sending = views.clone();
+    let listing = views.clone();
+    let setting = views.clone();
     vec![
         Command::for_request(Effect::Reads, move |_: ViewShow| {
             let answer = shown.show();
@@ -218,6 +299,14 @@ pub(crate) fn commands(views: &Arc<Views>, node: NodeId) -> Vec<Command> {
                     .open(json!({ "do": "send", "reference": args.text }))
                     .await
             }
+        }),
+        Command::for_request(Effect::Reads, move |args: SettingList| {
+            let views = listing.clone();
+            async move { views.settings(args.app).await }
+        }),
+        Command::for_request(Effect::Sets, move |args: SettingEdit| {
+            let views = setting.clone();
+            async move { views.set(args).await }
         }),
     ]
 }
