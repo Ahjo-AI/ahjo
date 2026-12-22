@@ -11,6 +11,8 @@
 # someone else holds or a closed one. While .beads/busy names a command
 # on a line of its own, a call of it gets no answer; .beads/busy-after-change becomes that file once an
 # update is made.
+# A test holds back a create with .beads/held, until it takes it away, and
+# has one refused with .beads/refuses.
 set -eu
 actor=node-user
 while :; do
@@ -101,6 +103,8 @@ case "$1" in
     printf '{"value":"%s"}\n' "$prefix"
     ;;
   create)
+    while [ -e .beads/held ]; do sleep 0.02; done
+    [ ! -e .beads/refuses ] || { printf 'Error: the store is locked\n' >&2; exit 1; }
     title=$2
     [ "$3" = --stdin ]
     description=$(cat; printf x)

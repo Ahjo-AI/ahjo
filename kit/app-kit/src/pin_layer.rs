@@ -19,7 +19,7 @@ use gpui::{
     EventEmitter, FocusHandle, Focusable, Image, ImageFormat, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Render,
     SharedString, Size, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, canvas, div,
-    ease_out_quint, img, point, prelude::*, px, size as sz,
+    ease_in_out, ease_out_quint, img, point, prelude::*, px, size as sz,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -34,21 +34,42 @@ const NUMBER: f32 = 20.;
 const RAVEN: f32 = 84.;
 /// The same flying, wings open.
 const FLYING: f32 = 110.;
-/// How long he takes to land, to cool once landed and to leave, in
-/// milliseconds.
+/// How long he takes to land and to cool once landed, in milliseconds.
 const LAND: u64 = 520;
 const COOL: u64 = 20_000;
-const LEAVE: u64 = 380;
-/// How far off he starts and ends his flight, across and up.
+/// How far off he starts his landing, across and up.
 const FLIGHT: (f32, f32) = (150., 110.);
+/// While he lands, when the perched pictures come in and, once they are
+/// whole, the flying one goes: he is never less than one solid bird.
+const PERCHES: (f32, f32) = (250., 310.);
+const FOLDS: (f32, f32) = (310., 390.);
+/// Carrying the report: how long he takes to reach the pin's number and
+/// then to climb off the screen with it, in milliseconds.
+const GRAB: f32 = 140.;
+const AWAY: f32 = 460.;
+/// As he sets off, when the flying picture comes in and the perched one goes.
+const OPENS: (f32, f32) = (0., 30.);
+const LIFTS: (f32, f32) = (20., 50.);
+/// How long he takes to point up, once he climbs.
+const TURN: f32 = 130.;
+/// Each climbing picture is the flying one turned this much further up, in
+/// degrees, on a canvas this much larger, for his beak and tail.
+const TURNED: f32 = 13.;
+const CLIMBING: f32 = FLYING * 560. / 440.;
+/// The tip of his beak from the flying picture's middle.
+const BEAK: (f32, f32) = (51.7, 40.7);
+/// How far across he goes for each step up.
+const SLANT: f32 = 0.62;
 
 /// Huginn, the raven of iron from the forge: perched with his beak and
-/// wing tips still hot, the same cooled, and flying.
+/// wing tips still hot, the same cooled, flying, and climbing, each
+/// picture turned further up than the last.
 #[derive(Clone)]
 struct Raven {
     hot: Arc<Image>,
     cold: Arc<Image>,
     flying: Arc<Image>,
+    climbing: [Arc<Image>; 4],
 }
 
 impl Raven {
@@ -58,8 +79,78 @@ impl Raven {
             hot: png(include_bytes!("../assets/art/huginn-hot.png")),
             cold: png(include_bytes!("../assets/art/huginn-cold.png")),
             flying: png(include_bytes!("../assets/art/huginn-flying.png")),
+            climbing: [
+                png(include_bytes!("../assets/art/huginn-climbing-1.png")),
+                png(include_bytes!("../assets/art/huginn-climbing-2.png")),
+                png(include_bytes!("../assets/art/huginn-climbing-3.png")),
+                png(include_bytes!("../assets/art/huginn-climbing-4.png")),
+            ],
         }
     }
+
+    /// Has every picture decoded before he needs it: one still decoding
+    /// draws nothing, and he would blink.
+    fn make_ready(&self, window: &mut Window, cx: &mut App) {
+        for image in [&self.hot, &self.cold, &self.flying]
+            .into_iter()
+            .chain(&self.climbing)
+        {
+            let _ = image.clone().use_render_image(window, cx);
+        }
+    }
+}
+
+/// How far `at` is from `from` to `to`, between 0 and 1.
+fn ramp(at: f32, (from, to): (f32, f32)) -> f32 {
+    ((at - from) / (to - from)).clamp(0., 1.)
+}
+
+/// Where the raven is `at` milliseconds after he set off with the number:
+/// his picture's middle, how many turns up he has made, and how far the
+/// ring has closed on the number. `perch` is his middle perched and
+/// `number` the number's. None once he is off the screen.
+fn carried(at: f32, perch: Point<Pixels>, number: Point<Pixels>) -> Option<Carried> {
+    let grab = number - point(px(BEAK.0), px(BEAK.1));
+    if at < GRAB {
+        let k = ease_in_out(at / GRAB);
+        return Some(Carried {
+            middle: point(
+                perch.x + (grab.x - perch.x) * k,
+                perch.y + (grab.y - perch.y) * k,
+            ),
+            turns: 0,
+            closed: ease_in_out(ramp(at, (50., GRAB))),
+            number,
+        });
+    }
+    let k = (at - GRAB) / AWAY;
+    if k >= 1. {
+        return None;
+    }
+    let turns = (ease_in_out(ramp(at - GRAB, (0., TURN))) * 4.).round();
+    let up = (grab.y + px(CLIMBING)).max(px(0.)) * k.powf(1.7);
+    let middle = point(grab.x + up * SLANT, grab.y - up);
+    let (sin, cos) = (-turns * TURNED).to_radians().sin_cos();
+    Some(Carried {
+        middle,
+        turns: turns as usize,
+        closed: 1.,
+        number: middle
+            + point(
+                px(BEAK.0 * cos - BEAK.1 * sin),
+                px(BEAK.0 * sin + BEAK.1 * cos),
+            ),
+    })
+}
+
+/// A moment of his flight with the number; see [`carried`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Carried {
+    middle: Point<Pixels>,
+    turns: usize,
+    closed: f32,
+    /// The number's middle: on the pin until he has it, then in his beak.
+    number: Point<Pixels>,
 }
 /// The report box's room from its pin, and from an area.
 const BOX_GAP_SPOT: f32 = 56.;
@@ -181,8 +272,9 @@ pub struct PinLayer {
     report_size: Rc<Cell<Option<Size<Pixels>>>>,
     focus: FocusHandle,
     raven: Raven,
-    /// He is flying off: the report was filed or the user left.
-    leaving: bool,
+    /// The report is being filed: the raven takes it, and the pins stay as
+    /// they were sent.
+    carrying: bool,
     /// Its own window, which [`close`] removes.
     window: Option<gpui::AnyWindowHandle>,
 }
@@ -233,7 +325,7 @@ pub fn open(
                 report_size: Rc::new(Cell::new(None)),
                 focus: cx.focus_handle(),
                 raven,
-                leaving: false,
+                carrying: false,
                 window: Some(window.window_handle()),
             });
             let focus = layer.read(cx).focus.clone();
@@ -259,36 +351,14 @@ pub fn open(
 }
 
 /// Closes the layer, as filing does, once its window has finished what
-/// it is doing (filing is heard while its report box handles a key) and
-/// the raven, when a pin has him there, has flown off. A layer already
-/// gone is left so.
+/// it is doing (filing is heard while its report box handles a key). It
+/// never waits for the raven. A layer already gone is left so.
 pub fn close(layer: &Entity<PinLayer>, cx: &mut App) {
-    let Some((window, flies)) = layer.update(cx, |l, cx| {
-        let window = l.window.take()?;
-        l.leaving = true;
-        cx.notify();
-        Some((window, !l.marks.is_empty()))
-    }) else {
-        return;
-    };
-    if flies {
-        remove_after_flight(window, cx);
-    } else {
+    if let Some(window) = layer.update(cx, |l, _| l.window.take()) {
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         });
     }
-}
-
-/// Removes `window` when the raven has had time to leave it.
-fn remove_after_flight(window: gpui::AnyWindowHandle, cx: &mut App) {
-    cx.spawn(async move |cx| {
-        cx.background_executor()
-            .timer(Duration::from_millis(LEAVE))
-            .await;
-        let _ = window.update(cx, |_, window, _| window.remove_window());
-    })
-    .detach();
 }
 
 impl PinLayer {
@@ -297,6 +367,15 @@ impl PinLayer {
     pub fn set_report(&mut self, view: AnyView, focus: FocusHandle, cx: &mut Context<Self>) {
         self.report = Some(view);
         self.report_focus = Some(focus);
+        cx.notify();
+    }
+
+    /// Whether the report is being filed. The raven takes the first pin's
+    /// number and flies off with it while it is; when it stops with the
+    /// layer still open, filing failed: the pin is whole and he lands again.
+    pub fn set_carrying(&mut self, carrying: bool, cx: &mut Context<Self>) {
+        self.carrying = carrying;
+        self.press = None;
         cx.notify();
     }
 
@@ -345,21 +424,16 @@ impl PinLayer {
     }
 
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(handle) = self.window.take() else {
-            return;
-        };
-        cx.emit(PinLayerEvent::Left);
-        if self.marks.is_empty() {
+        if self.window.take().is_some() {
+            cx.emit(PinLayerEvent::Left);
             window.remove_window();
-        } else {
-            self.leaving = true;
-            cx.notify();
-            remove_after_flight(handle, cx);
         }
     }
 
     fn pressed(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.leaving {
+        if self.carrying {
+            // The keyboard stays with the report's text.
+            window.prevent_default();
             return;
         }
         self.press = Some(Press::Pointing(e.position));
@@ -397,7 +471,7 @@ impl PinLayer {
     }
 
     fn take_away(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index < self.marks.len() {
+        if index < self.marks.len() && !self.carrying {
             self.marks.remove(index);
             if self.marks.is_empty() {
                 window.focus(&self.focus, cx);
@@ -451,29 +525,161 @@ impl PinLayer {
     }
 }
 
-/// The ring, number and raven of pin `index`.
+/// A picture of the raven, `size` across, about `middle`.
+fn bird(image: &Arc<Image>, size: f32, middle: Point<Pixels>, opacity: f32) -> gpui::Div {
+    div()
+        .absolute()
+        .left(middle.x - px(size / 2.))
+        .top(middle.y - px(size / 2.))
+        .size(px(size))
+        .opacity(opacity)
+        .child(img(image.clone()).size_full())
+}
+
+/// The middle of the raven perched at a pin: up and to the left of it, or
+/// under it near the top edge, never over what it marks.
+fn perch(mark: Mark) -> Point<Pixels> {
+    let b = mark.bounds();
+    let (x, y) = if b.top() < px(RAVEN + EDGE) {
+        (b.left(), b.bottom() + px(EDGE))
+    } else if b.left() < px(RAVEN + EDGE) {
+        (b.right(), b.top() - px(RAVEN))
+    } else {
+        (
+            b.left() - px(RAVEN) + px(EDGE),
+            b.top() - px(RAVEN) + px(EDGE),
+        )
+    };
+    point(x + px(RAVEN / 2.), y + px(RAVEN / 2.))
+}
+
+/// The middle of a pin's number: on its ring's top right, or an area's top
+/// left corner.
+fn number_at(mark: Mark) -> Point<Pixels> {
+    let b = mark.bounds();
+    match mark {
+        Mark::Spot(_) => point(b.right(), b.top()),
+        Mark::Area(_) => b.origin,
+    }
+}
+
+fn number(t: &Theme, index: usize, middle: Point<Pixels>) -> gpui::Div {
+    div()
+        .absolute()
+        .left(middle.x - px(NUMBER / 2.))
+        .top(middle.y - px(NUMBER / 2.))
+        .h(px(NUMBER))
+        .min_w(px(NUMBER))
+        .px(px(6.))
+        .rounded_full()
+        .bg(t.accent)
+        .text_color(t.bg)
+        .text_size(px(size::SMALL))
+        .font_weight(gpui::FontWeight::BOLD)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child((index + 1).to_string())
+}
+
+/// The light round a pin's ring.
+fn ring_light(t: &Theme) -> Vec<BoxShadow> {
+    let light = |color, blur: f32, spread: f32| BoxShadow {
+        color,
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    vec![
+        light(t.bg.opacity(0.6), 0., 2.),
+        light(t.accent.opacity(0.55), 18., 0.),
+    ]
+}
+
+/// The raven landing beside the first pin, hot from the forge, and cooling
+/// there while the user writes.
+fn landing(raven: &Raven, mark: Mark) -> impl IntoElement + use<> {
+    let (raven, perch) = (raven.clone(), perch(mark));
+    div().debug_selector(|| "pin-raven".into()).with_animation(
+        "pin-raven-landing",
+        Animation::new(Duration::from_millis(LAND + COOL)),
+        move |d, k| {
+            let at = k * (LAND + COOL) as f32;
+            let land = LAND as f32;
+            let perched = ramp(at, PERCHES);
+            let heat = 1. - ramp(at, (land, land + COOL as f32));
+            let off = 1. - ease_out_quint()((at / land).min(1.));
+            let flying = perch - point(px(FLIGHT.0 * off), px(FLIGHT.1 * off));
+            d.child(bird(&raven.cold, RAVEN, perch, perched))
+                .child(bird(&raven.hot, RAVEN, perch, perched * heat))
+                .when(at < FOLDS.1, |d| {
+                    d.child(bird(&raven.flying, FLYING, flying, 1. - ramp(at, FOLDS)))
+                })
+        },
+    )
+}
+
+/// The raven taking the first pin's number and flying off the top of the
+/// screen with it, while its ring closes on the number.
+fn carrying(t: &Theme, raven: &Raven, mark: Mark) -> impl IntoElement + use<> {
+    let (t, raven) = (t.clone(), raven.clone());
+    let (perch, badge, b) = (perch(mark), number_at(mark), mark.bounds());
+    div()
+        .debug_selector(|| "pin-raven-carrying".into())
+        .with_animation(
+            "pin-raven-carrying",
+            Animation::new(Duration::from_millis((GRAB + AWAY) as u64)),
+            move |d, k| {
+                let at = k * (GRAB + AWAY);
+                let Some(now) = carried(at, perch, badge) else {
+                    return d;
+                };
+                let left = 1. - now.closed;
+                let ring = Bounds::new(
+                    badge + (b.origin - badge) * left,
+                    sz(b.size.width * left, b.size.height * left),
+                );
+                let (image, size) = match now.turns {
+                    0 => (&raven.flying, FLYING),
+                    n => (&raven.climbing[n - 1], CLIMBING),
+                };
+                d.when(left > 0., |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(ring.origin.x)
+                            .top(ring.origin.y)
+                            .w(ring.size.width)
+                            .h(ring.size.height)
+                            .border_2()
+                            .border_color(t.accent)
+                            .shadow(ring_light(&t))
+                            .map(|d| match mark {
+                                Mark::Spot(_) => d.rounded_full(),
+                                Mark::Area(_) => d.rounded(px(size::RADIUS)),
+                            }),
+                    )
+                })
+                // He was perched, and the heat comes back as he sets off.
+                .when(at < LIFTS.1, |d| {
+                    d.child(bird(&raven.hot, RAVEN, perch, 1. - ramp(at, LIFTS)))
+                })
+                .child(number(&t, 0, now.number))
+                .child(bird(image, size, now.middle, ramp(at, OPENS)))
+            },
+        )
+}
+
+/// The ring and number of pin `index`, and the raven where he is given.
 fn pin(
     t: &Theme,
     index: usize,
     mark: Mark,
-    raven: Option<(&Raven, bool)>,
+    raven: Option<&Raven>,
     cx: &mut Context<PinLayer>,
 ) -> gpui::AnyElement {
     let b = mark.bounds();
-    let glow = BoxShadow {
-        color: t.accent.opacity(0.55),
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(18.),
-        spread_radius: px(0.),
-        inset: false,
-    };
-    let halo = BoxShadow {
-        color: t.bg.opacity(0.6),
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(2.),
-        inset: false,
-    };
     let ring = div()
         .id(("pin", index))
         .debug_selector(move || format!("pin-{index}"))
@@ -484,7 +690,7 @@ fn pin(
         .h(b.size.height)
         .border_2()
         .border_color(t.accent)
-        .shadow(vec![halo, glow])
+        .shadow(ring_light(t))
         .cursor_grab()
         .occlude()
         .map(|d| match mark {
@@ -495,6 +701,9 @@ fn pin(
             MouseButton::Left,
             cx.listener(move |layer, e: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
+                if layer.carrying {
+                    return;
+                }
                 if let Some(was) = layer.marks.get(index).copied() {
                     layer.press = Some(Press::Moving {
                         index,
@@ -511,102 +720,10 @@ fn pin(
                 layer.take_away(index, window, cx);
             }),
         );
-    let number_at = match mark {
-        Mark::Spot(_) => point(b.right() - px(NUMBER / 2.), b.top() - px(NUMBER / 2.)),
-        Mark::Area(_) => point(b.left() - px(NUMBER / 2.), b.top() - px(NUMBER / 2.)),
-    };
-    let number = div()
-        .absolute()
-        .left(number_at.x)
-        .top(number_at.y)
-        .h(px(NUMBER))
-        .min_w(px(NUMBER))
-        .px(px(6.))
-        .rounded_full()
-        .bg(t.accent)
-        .text_color(t.bg)
-        .text_size(px(size::SMALL))
-        .font_weight(gpui::FontWeight::BOLD)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child((index + 1).to_string());
-    // Perched up and to the left of the pin, or under it near the top
-    // edge, never over what it marks.
-    let raven = raven.map(|(raven, leaving)| {
-        let (x, y) = if b.top() < px(RAVEN + EDGE) {
-            (b.left(), b.bottom() + px(EDGE))
-        } else if b.left() < px(RAVEN + EDGE) {
-            (b.right(), b.top() - px(RAVEN))
-        } else {
-            (
-                b.left() - px(RAVEN) + px(EDGE),
-                b.top() - px(RAVEN) + px(EDGE),
-            )
-        };
-        let shown = |image: &Arc<Image>, size: f32| {
-            div()
-                .absolute()
-                .left(x)
-                .top(y)
-                .size(px(size))
-                .child(img(image.clone()).size_full())
-        };
-        // His wings need more room than he does perched, about his middle.
-        let (x_flying, y_flying) = (x - px((FLYING - RAVEN) / 2.), y - px((FLYING - RAVEN) / 2.));
-        let millis = Duration::from_millis;
-        // How far through his landing he has settled: the flying picture
-        // gives way to the perched ones over its last part.
-        let settled = |k: f32| ((k - 0.75) / 0.25).clamp(0., 1.);
-        if leaving {
-            // Up and away with it, the heat back in his feathers.
-            return div().child(shown(&raven.flying, FLYING).with_animation(
-                "pin-raven-leaving",
-                Animation::new(millis(LEAVE)),
-                move |d, k| {
-                    d.left(x_flying + px(FLIGHT.0 * k * k))
-                        .top(y_flying - px(FLIGHT.1 * k))
-                        .opacity(1. - k * k)
-                },
-            ));
-        }
-        div()
-            .child(
-                shown(&raven.cold, RAVEN)
-                    .debug_selector(|| "pin-raven".into())
-                    .with_animation(
-                        "pin-raven-cold",
-                        Animation::new(millis(LAND)),
-                        move |d, k| d.opacity(settled(k)),
-                    ),
-            )
-            // Hot from the forge as he lands, cooling while the user writes.
-            .child(shown(&raven.hot, RAVEN).with_animation(
-                "pin-raven-hot",
-                Animation::new(millis(LAND + COOL)),
-                move |d, k| {
-                    let at = k * (LAND + COOL) as f32;
-                    d.opacity(if at < LAND as f32 {
-                        settled(at / LAND as f32)
-                    } else {
-                        1. - (at - LAND as f32) / COOL as f32
-                    })
-                },
-            ))
-            .child(shown(&raven.flying, FLYING).with_animation(
-                "pin-raven-landing",
-                Animation::new(millis(LAND)).with_easing(ease_out_quint()),
-                move |d, k| {
-                    d.left(x_flying - px(FLIGHT.0 * (1. - k)))
-                        .top(y_flying - px(FLIGHT.1 * (1. - k)))
-                        .opacity(1. - settled(k))
-                },
-            ))
-    });
     div()
         .child(ring)
-        .child(number)
-        .when_some(raven, |d, r| d.child(r))
+        .child(number(t, index, number_at(mark)))
+        .children(raven.map(|raven| landing(raven, mark)))
         .into_any_element()
 }
 
@@ -615,6 +732,10 @@ impl Render for PinLayer {
         let t = theme(cx).clone();
         let screen = window.viewport_size();
         let me = cx.entity();
+        self.raven.make_ready(window, cx);
+        // Still, he stays on his perch and the pin where it is.
+        let carried = self.marks.first().copied();
+        let carried = carried.filter(|_| self.carrying && !cx.reduce_motion());
         let edge_light = vec![
             BoxShadow {
                 color: t.accent.opacity(0.55),
@@ -631,7 +752,7 @@ impl Render for PinLayer {
                 inset: true,
             },
         ];
-        let unmarked = self.picture.is_some() && self.marks.is_empty();
+        let unmarked = self.picture.is_some() && self.marks.is_empty() && !self.carrying;
         // One slim line at the top, gone while a press is held, so nothing
         // lies over what the user points at (ahjo-upe9).
         let hint = (unmarked && self.press.is_none()).then(|| {
@@ -700,60 +821,55 @@ impl Render for PinLayer {
             .clone()
             .into_iter()
             .enumerate()
-            .map(|(i, m)| {
-                let raven = (i == 0).then_some((&self.raven, self.leaving));
-                pin(&t, i, m, raven, cx)
-            })
+            .skip(usize::from(carried.is_some()))
+            .map(|(i, m)| pin(&t, i, m, (i == 0).then_some(&self.raven), cx))
             .collect();
-        let report = self
-            .report
-            .clone()
-            .filter(|_| !self.leaving)
-            .and_then(|view| {
-                let layout = if self.picture.is_none() {
-                    div()
-                        .absolute()
-                        .inset_0()
+        let carried = carried.map(|mark| carrying(&t, &self.raven, mark));
+        let report = self.report.clone().and_then(|view| {
+            let layout = if self.picture.is_none() {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+            } else {
+                let at = self.report_at(screen)?;
+                div().absolute().left(at.x).top(at.y)
+            };
+            let measured = self.report_size.clone();
+            Some(
+                layout.child(
+                    crate::widgets::kit::panel(&t)
+                        .debug_selector(|| "pin-report".into())
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .flex()
-                        .items_center()
-                        .justify_center()
-                } else {
-                    let at = self.report_at(screen)?;
-                    div().absolute().left(at.x).top(at.y)
-                };
-                let measured = self.report_size.clone();
-                Some(
-                    layout.child(
-                        crate::widgets::kit::panel(&t)
-                            .debug_selector(|| "pin-report".into())
-                            .occlude()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .flex()
-                            .items_start()
-                            .child(div().min_w_0().child(view))
-                            .child(
-                                crate::widgets::kit::close(&t, "pin-close", Some("Esc"))
-                                    .m(px(size::POPUP_GAP))
-                                    .on_click(
-                                        cx.listener(|layer, _, window, cx| layer.leave(window, cx)),
-                                    ),
+                        .items_start()
+                        .child(div().min_w_0().child(view))
+                        .child(
+                            crate::widgets::kit::close(&t, "pin-close", Some("Esc"))
+                                .m(px(size::POPUP_GAP))
+                                .on_click(
+                                    cx.listener(|layer, _, window, cx| layer.leave(window, cx)),
+                                ),
+                        )
+                        .child(
+                            canvas(
+                                move |bounds, window, _| {
+                                    if measured.get() != Some(bounds.size) {
+                                        measured.set(Some(bounds.size));
+                                        window.refresh();
+                                    }
+                                },
+                                |_, _, _, _| {},
                             )
-                            .child(
-                                canvas(
-                                    move |bounds, window, _| {
-                                        if measured.get() != Some(bounds.size) {
-                                            measured.set(Some(bounds.size));
-                                            window.refresh();
-                                        }
-                                    },
-                                    |_, _, _, _| {},
-                                )
-                                .absolute()
-                                .inset_0(),
-                            ),
-                    ),
-                )
-            });
+                            .absolute()
+                            .inset_0(),
+                        ),
+                ),
+            )
+        });
         div()
             .id("pin-layer")
             .debug_selector(|| "pin-layer".into())
@@ -791,6 +907,7 @@ impl Render for PinLayer {
             .children(area)
             .children(pins)
             .children(report)
+            .children(carried)
             // The pointer and a held press are the window's, wherever
             // they go: over a pin, over the report box, off a pin's ring.
             .child(
@@ -828,5 +945,47 @@ mod tests {
         assert_eq!(spot.in_picture(1.5), (150, 75, 0, 0));
         let area = Mark::Area(Bounds::new(point(px(10.), px(20.)), sz(px(30.), px(40.))));
         assert_eq!(area.in_picture(2.), (20, 40, 60, 80));
+    }
+
+    /// The number is in his beak from the moment he has it, he only ever
+    /// climbs, and he and the number are off the screen when he is done.
+    #[test]
+    fn he_takes_the_number_off_the_top_of_the_screen() {
+        let at_top = Mark::Spot(point(px(300.), px(5.)));
+        let area = Mark::Area(Bounds::new(
+            point(px(500.), px(600.)),
+            sz(px(300.), px(90.)),
+        ));
+        for mark in [Mark::Spot(point(px(620.), px(498.))), at_top, area] {
+            let (perch, number) = (perch(mark), number_at(mark));
+            let moments: Vec<Carried> = (0..(GRAB + AWAY) as u32)
+                .map(|at| carried(at as f32, perch, number).expect("still flying"))
+                .collect();
+            assert_eq!(moments[0].middle, perch);
+            for pair in moments[GRAB as usize..].windows(2) {
+                assert!(pair[1].middle.y <= pair[0].middle.y);
+            }
+            let reach = |c: &Carried| {
+                let by = c.number - c.middle;
+                f32::from(by.x).hypot(f32::from(by.y))
+            };
+            for held in &moments[GRAB as usize..] {
+                assert!((reach(held) - BEAK.0.hypot(BEAK.1)).abs() < 0.1);
+            }
+            let last = moments.last().unwrap();
+            assert!(last.middle.y < px(-CLIMBING / 2.), "{last:?}");
+            assert!(last.number.y < px(-NUMBER / 2.), "{last:?}");
+            assert_eq!(carried(GRAB + AWAY, perch, number), None);
+        }
+    }
+
+    /// While he lands, the perched pictures are whole before the flying one
+    /// starts to go.
+    #[test]
+    fn he_never_fades_out_while_he_lands() {
+        for at in 0..=LAND {
+            let at = at as f32;
+            assert!(ramp(at, PERCHES).max(1. - ramp(at, FOLDS)) >= 1., "{at}");
+        }
     }
 }

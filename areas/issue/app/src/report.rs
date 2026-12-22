@@ -579,6 +579,9 @@ impl Report {
         self.filing = true;
         self.error = None;
         let (opened, words) = (self.opened, text.clone());
+        if let Some(layer) = &self.layer {
+            layer.update(cx, |l, cx| l.set_carrying(true, cx));
+        }
         cx.notify();
         cx.spawn(async move |this, cx| {
             let (mut picture, mut attached, mut crops) = (None, String::new(), Vec::new());
@@ -665,7 +668,13 @@ impl Report {
                         };
                         report.host.report(status, cx);
                     }
-                    Err(error) if is_this && !report.away => report.error = Some(error.message),
+                    Err(error) if is_this && !report.away => {
+                        report.error = Some(error.message);
+                        report.refocus = true;
+                        if let Some(layer) = &report.layer {
+                            layer.update(cx, |l, cx| l.set_carrying(false, cx));
+                        }
+                    }
                     Err(error) => {
                         let what = if error.code == ahjo_issue_contract::CHANGE_UNKNOWN {
                             "Report may not have been filed"

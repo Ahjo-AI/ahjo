@@ -195,6 +195,11 @@ fn filed(store: &std::path::Path, n: usize) -> String {
         .expect("the issue was filed")
 }
 
+/// The title the `n`th issue was filed under.
+fn filed_title(store: &std::path::Path, n: usize) -> String {
+    std::fs::read_to_string(store.join(format!(".beads/evidence-{n}/title"))).unwrap()
+}
+
 /// The type the `n`th issue was filed as.
 fn filed_type(store: &std::path::Path, n: usize) -> String {
     std::fs::read_to_string(store.join(format!(".beads/evidence-{n}/type"))).unwrap()
@@ -250,7 +255,16 @@ fn file_report(
 ) {
     input_cx.simulate_input(input);
     input_cx.simulate_keystrokes("ctrl-enter");
-    until(cx, "filed", |cx| {
+    said(cx, shell, "Filed evidence-");
+}
+
+/// Waits for the status line to say what starts with `words`, and clears it.
+fn said(
+    cx: &mut gpui::VisualTestContext,
+    shell: &gpui::Entity<ahjo_app_shell::Shell>,
+    words: &str,
+) {
+    until(cx, words, |cx| {
         shell.read_with(cx, |s, cx| {
             s.hub()
                 .read(cx)
@@ -258,7 +272,7 @@ fn file_report(
                 .read(cx)
                 .status
                 .as_ref()
-                .is_some_and(|s| s.text.starts_with("Filed evidence-"))
+                .is_some_and(|s| s.text.starts_with(words))
         })
     });
     shell.update(cx, |s, cx| {
@@ -626,6 +640,83 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     drop(held);
     gone(cx);
     assert!(!running.store.join(".beads/evidence-10").exists());
+
+    // While it files, the raven has the pin; refused, the pin is back and
+    // Enter sends the same words again (ahjo-wjk8).
+    let (held, refuses) = (".beads/held", ".beads/refuses");
+    let (held, refuses) = (running.store.join(held), running.store.join(refuses));
+    std::fs::write(&held, "").unwrap();
+    std::fs::write(&refuses, "").unwrap();
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    let mut frozen = layer(cx);
+    pin(&mut frozen);
+    to_project(&mut frozen);
+    frozen.simulate_input("Said once");
+    frozen.simulate_keystrokes("ctrl-enter");
+    until(&mut frozen, "the raven has the pin", |cx| {
+        cx.debug_bounds("pin-raven-carrying").is_some() && cx.debug_bounds("pin-0").is_none()
+    });
+    // A click on the picture meanwhile leaves the keyboard in the text.
+    frozen.simulate_click(
+        gpui::point(gpui::px(700.), gpui::px(550.)),
+        gpui::Modifiers::none(),
+    );
+    frozen.simulate_input(", twice sent");
+    std::fs::remove_file(&held).unwrap();
+    until(&mut frozen, "the pin is back", |cx| {
+        cx.debug_bounds("pin-raven").is_some()
+            && cx.debug_bounds("pin-0").is_some()
+            && cx.debug_bounds("pin-raven-carrying").is_none()
+    });
+    std::fs::remove_file(&refuses).unwrap();
+    file_report(cx, &mut frozen, &shell, "");
+    gone(cx);
+    assert_eq!(filed_title(&running.store, 10), "Said once, twice sent");
+
+    // Refused after Escape from the text, the status line says so.
+    std::fs::write(&held, "").unwrap();
+    std::fs::write(&refuses, "").unwrap();
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    let mut frozen = layer(cx);
+    pin(&mut frozen);
+    to_project(&mut frozen);
+    frozen.simulate_input("Left, then refused");
+    frozen.simulate_keystrokes("ctrl-enter");
+    until(&mut frozen, "filing", |cx| {
+        cx.debug_bounds("pin-raven-carrying").is_some()
+    });
+    frozen.simulate_keystrokes("escape");
+    gone(cx);
+    std::fs::remove_file(&held).unwrap();
+    said(cx, &shell, "Report not filed: ");
+    std::fs::remove_file(&refuses).unwrap();
+
+    // Escape while it files gives the window back at once. The answer that
+    // comes after leaves the report opened since alone.
+    std::fs::write(&held, "").unwrap();
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    let mut frozen = layer(cx);
+    pin(&mut frozen);
+    to_project(&mut frozen);
+    frozen.simulate_input("Left while filing");
+    frozen.simulate_keystrokes("ctrl-enter");
+    until(&mut frozen, "filing", |cx| {
+        cx.debug_bounds("pin-raven-carrying").is_some()
+    });
+    frozen.simulate_keystrokes("escape");
+    gone(cx);
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    let mut newer = layer(cx);
+    pin(&mut newer);
+    to_project(&mut newer);
+    newer.simulate_input("The newer one");
+    std::fs::remove_file(&held).unwrap();
+    said(cx, &shell, "Filed evidence-11");
+    assert_eq!(cx.windows().len(), 2, "the newer report stays open");
+    file_report(cx, &mut newer, &shell, " stays");
+    gone(cx);
+    assert_eq!(filed_title(&running.store, 11), "Left while filing");
+    assert_eq!(filed_title(&running.store, 12), "The newer one stays");
 }
 
 /// Focuses `name` on the Sessions page as a reveal does, once its node lists
@@ -730,11 +821,8 @@ fn monitor(
     })
 }
 
-/// Waits for the frozen window to go. With a pin on it the raven flies off
-/// first, on the app's clock, which a test moves on by hand.
+/// Waits for the frozen window to go. The app's clock stands still, so
+/// nothing it waits for by time, the raven's flight say, holds it.
 fn gone(cx: &mut gpui::VisualTestContext) {
-    until(cx, "the frozen window gone", |cx| {
-        cx.executor().advance_clock(Duration::from_millis(100));
-        cx.windows().len() == 1
-    });
+    until(cx, "the frozen window gone", |cx| cx.windows().len() == 1);
 }
