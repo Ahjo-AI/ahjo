@@ -3,6 +3,7 @@
 
 mod agent;
 mod ask;
+mod connector;
 mod corpus;
 mod writes;
 

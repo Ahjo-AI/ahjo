@@ -19,8 +19,10 @@ mod ask;
 mod settings;
 mod wire;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use ahjo_brain_contract::CHECK_REFUSED;
 use ahjo_brain_contract::pages::{
     AGENT_FAILED, BASE_REQUIRED, BrainStatus, COMMIT_UNCLEAR, EDIT_UNCLEAR, EntitiesListed,
     EntitiesShown, EntityList, EntityShow, GIT_BUSY, KeptClear, KeptCleared, KeptList, MapShow,
@@ -33,7 +35,7 @@ use ahjo_brain_contract::pages::{
 };
 use ahjo_brain_engine::{Brain, From, Message, Settle};
 use ahjo_core::{Error, TypedCommand};
-use ahjo_node_kit::{AgentTools, Area, Built, Command, Effect, Listing, Setup};
+use ahjo_node_kit::{AgentTools, Area, Built, Command, Effect, Listing, Setup, mcp};
 use axum::http::StatusCode;
 use schemars::JsonSchema;
 
@@ -52,13 +54,22 @@ pub const LISTING: Listing = Listing {
 struct Server {
     brain: Arc<Brain>,
     asker: Arc<ask::Asker>,
+    /// This machine's folders that a refusal may name, the longest first.
+    folders: Arc<[String]>,
 }
 
 fn build(setup: &Setup) -> anyhow::Result<Built> {
     let places = Places::read(&setup.config, &setup.dir)?;
     places.prepare()?;
     let asker = ask::Asker::new(settings::Ask::read(&setup.config)?, setup.address);
+    let own = [&places.pages, &places.sources, &places.index, &setup.dir];
+    let own: Vec<&PathBuf> = own.into_iter().chain(&setup.home).collect();
+    // Git names them without the links on the way.
+    let real: Vec<PathBuf> = (own.iter())
+        .filter_map(|folder| folder.canonicalize().ok())
+        .collect();
     Built::now(Server {
+        folders: folders(own.into_iter().chain(&real)),
         asker: Arc::new(asker),
         brain: Arc::new(Brain::open(&ahjo_brain_engine::Places {
             pages: places.pages,
@@ -241,9 +252,14 @@ impl Server {
         C: TypedCommand<Output = QuestionAnswered> + JsonSchema + Send,
     {
         let (brain, asker) = (self.brain.clone(), self.asker.clone());
+        let folders = self.folders.clone();
         Command::for_request(Effect::Reads, move |asked: C| {
             let (brain, asker) = (brain.clone(), asker.clone());
-            async move { asker.answer(brain, &question(asked)).await }
+            let folders = folders.clone();
+            async move {
+                let answer = asker.answer(brain, &question(asked)).await;
+                answer.map_err(|error| told(error, &folders))
+            }
         })
         // The agent's model is not on this machine.
         .open_world()
@@ -269,16 +285,67 @@ impl Server {
         F: Fn(&Brain, C) -> Result<C::Output, Error> + Send + Sync + 'static,
     {
         let (brain, run) = (self.brain.clone(), Arc::new(run));
+        let folders = self.folders.clone();
         Command::for_request(effect, move |asked: C| {
-            let (brain, run) = (brain.clone(), run.clone());
+            let (brain, run, folders) = (brain.clone(), run.clone(), folders.clone());
             async move {
-                tokio::task::spawn_blocking(move || run(&brain, asked))
+                // The chat that a call is from goes with it.
+                mcp::blocking(move || run(&brain, asked))
                     .await
                     .unwrap_or_else(|error| Err(Error::new("brain_failed", error.to_string())))
+                    .map_err(|error| told(error, &folders))
             }
         })
         .with_error_status(status)
     }
+}
+
+/// The folders `own` and those above them that are more than a disk's top,
+/// the longest first.
+fn folders<'a>(own: impl Iterator<Item = &'a PathBuf>) -> Arc<[String]> {
+    let mut all: Vec<String> = own
+        .flat_map(|folder| {
+            (folder.ancestors()).filter(move |it| {
+                let is_own = it == folder && it.parent().is_some();
+                is_own || it.components().count() > 2
+            })
+        })
+        .map(|folder| folder.display().to_string())
+        .collect();
+    all.sort_by_key(|folder| std::cmp::Reverse(folder.len()));
+    all.dedup();
+    all.into()
+}
+
+/// `error` as its caller is told it: a chat outside this machine hears of no
+/// folder on it.
+fn told(mut error: Error, folders: &[String]) -> Error {
+    if !mcp::through_connectors() {
+        return error;
+    }
+    // These have what Git said, or how the user mends it on this machine.
+    let words = match error.code.as_str() {
+        GIT_BUSY => "nothing was changed: the brain is busy with another change; try again soon",
+        STAGED_OTHERWISE => {
+            "nothing was changed: somebody has begun another change to this page in Git; try again \
+             once it is committed"
+        }
+        WRITE_STOPPED => {
+            "nothing was changed: an earlier write to this page was stopped, and waits for the \
+             user to settle it"
+        }
+        COMMIT_UNCLEAR => {
+            "nothing was changed: an earlier commit was cut off, and waits for the user to settle it"
+        }
+        "no_repository" => "nothing was changed: the brain's pages are not in Git",
+        _ => {
+            for folder in folders {
+                error.message = error.message.replace(folder, "…");
+            }
+            return error;
+        }
+    };
+    Error::new(error.code, words)
 }
 
 fn write(brain: &Brain, asked: PageWrite) -> Result<PageWritten, Error> {
@@ -349,6 +416,9 @@ fn status(error: &Error) -> Option<StatusCode> {
         STAGED_OTHERWISE | GIT_BUSY | COMMIT_UNCLEAR | PAGE_CHANGED | PAGE_EXISTS | PAGE_EDITED
         | EDIT_UNCLEAR | WRITE_STOPPED | "no_repository" | "no_remote" | "pull_refused"
         | "merge_conflict" | NO_AGENT => StatusCode::CONFLICT,
+        "no_inbox" => StatusCode::CONFLICT,
+        "no_source" => StatusCode::NOT_FOUND,
+        CHECK_REFUSED => StatusCode::UNPROCESSABLE_ENTITY,
         BASE_REQUIRED => StatusCode::PRECONDITION_REQUIRED,
         AGENT_FAILED => StatusCode::BAD_GATEWAY,
         UNREADABLE_PAGE | "no_pages_folder" | "index_failed" | "brain_failed" | "git_failed"

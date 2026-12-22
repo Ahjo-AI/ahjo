@@ -22,6 +22,7 @@ pub const LAMPS: Product = Product {
         serves: "1.0.0",
     },
     uses: &[],
+    door: true,
 };
 
 /// Lamps as its release `number`, 1 to 3, has it; 0 is the first release

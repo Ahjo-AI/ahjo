@@ -220,7 +220,7 @@ impl Call {
 
 /// A new call's id: twelve hex digits, unique enough to find one call in
 /// years of calls.
-pub(super) fn call_id() -> String {
+pub(crate) fn call_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.write_u128(jiff::Timestamp::now().as_nanosecond() as u128);

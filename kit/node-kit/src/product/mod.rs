@@ -7,10 +7,13 @@
 //! [`Args`] reads it.
 //!
 //! What is Swarm's alone stays out: the node's own commands and view
-//! control, the apps it hands out, the connectors' door and naming a node.
+//! control, the apps it hands out, its connectors' door and naming a node. A
+//! product's own door for chats ([`Product::door`]) is another: each chat has
+//! a token there.
 
 mod args;
 mod call;
+mod chats;
 mod instance;
 mod server;
 
@@ -43,6 +46,9 @@ pub struct Product {
     /// The products whose servers its server connects to
     /// ([`crate::connection`]).
     pub uses: &'static [Product],
+    /// Whether the user may open a door in it for chats outside their
+    /// machines, with `[server] connectors` ([`chats`]).
+    pub door: bool,
 }
 
 /// Which release a build is of, and the ones it works with.
@@ -68,6 +74,7 @@ pub const DESK: Product = Product {
     port: 7320,
     release: Release::THIS,
     uses: &[BRAIN],
+    door: false,
 };
 
 /// Ahjo Brain: the `brain` command and its server.
@@ -77,6 +84,7 @@ pub const BRAIN: Product = Product {
     port: 7330,
     release: Release::THIS,
     uses: &[],
+    door: true,
 };
 
 /// The products with a server of their own, which `ahjo install` sets up.

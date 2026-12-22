@@ -10,6 +10,7 @@
 mod addressed;
 pub mod apps;
 mod authority;
+mod bounded;
 pub mod followers;
 mod hello;
 mod socket;

@@ -14,9 +14,10 @@ anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
 http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-jiff = "0.2"
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = ["server-graceful", "service", "tokio"] }
+getrandom = { version = "0.3", features = ["std"] }
+jiff = { version = "0.2", features = ["serde"] }
 schemars.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_ignored = "0.1"

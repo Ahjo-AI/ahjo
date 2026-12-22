@@ -6,6 +6,7 @@
 //! data = "~/desk"                    # required
 //! listen = "127.0.0.1:7320"          # else the product's port on loopback
 //! hosts = ["rig.tail1.ts.net"]     # else only this machine reaches it
+//! connectors = "127.0.0.1:7331"      # else no chat outside has a way in
 //! ```
 //!
 //! On another machine of the user's, the file of the same name says only
@@ -42,6 +43,7 @@ struct Section {
     data: Option<PathBuf>,
     listen: Option<SocketAddr>,
     hosts: Option<Vec<String>>,
+    connectors: Option<SocketAddr>,
 }
 
 #[derive(Clone, Debug)]
@@ -72,6 +74,9 @@ pub struct Here {
     /// What other machines call this one. Empty keeps the server to this
     /// machine.
     pub hosts: Vec<String>,
+    /// Where chats that have a token are answered ([`super::chats`]), and
+    /// nothing else is. None keeps that door closed.
+    pub connectors: Option<SocketAddr>,
 }
 
 impl Instance {
@@ -94,13 +99,17 @@ impl Instance {
         let config = Config::of_product(SECTION, path)?;
         let section: Section = config.section(SECTION).map_err(said)?;
         let place = match (section.home, section.data) {
-            (Some(home), None) if section.listen.is_none() && section.hosts.is_none() => {
+            (Some(home), None)
+                if section.listen.is_none()
+                    && section.hosts.is_none()
+                    && section.connectors.is_none() =>
+            {
                 Place::Home(home_at(&home, product.port).map_err(said)?)
             }
             (Some(_), _) => {
                 return Err(said(bad(
-                    "home says the server is on another machine, so data, listen and hosts \
-                     are in the file there"
+                    "home says the server is on another machine, so data, listen, hosts \
+                     and connectors are in the file there"
                         .into(),
                 )));
             }
@@ -115,6 +124,7 @@ impl Instance {
                     config.path(&data),
                     section.listen,
                     section.hosts.unwrap_or_default(),
+                    section.connectors,
                     product,
                 )
                 .map_err(said)?,
@@ -219,26 +229,43 @@ impl Here {
         data: PathBuf,
         listen: Option<SocketAddr>,
         hosts: Vec<String>,
+        connectors: Option<SocketAddr>,
         product: Product,
     ) -> Result<Here, Error> {
         let listen =
             listen.unwrap_or_else(|| SocketAddr::from((Ipv4Addr::LOCALHOST, product.port)));
         Trust::only(&hosts)?;
         // It answers only to what `hosts` names, its own address included.
-        let is_named = match listen.ip() {
+        let is_named = |at: SocketAddr| match at.ip() {
             ip if ip.is_loopback() => true,
             ip if ip.is_unspecified() => !hosts.is_empty(),
             ip => hosts.iter().any(|host| host.parse() == Ok(ip)),
         };
-        if !is_named {
-            return Err(bad(format!(
-                "listen is {listen}, which other machines reach, and hosts does not name it"
-            )));
+        for (name, at) in [("listen", Some(listen)), ("connectors", connectors)] {
+            if let Some(at) = at.filter(|at| !is_named(*at)) {
+                return Err(bad(format!(
+                    "{name} is {at}, which other machines reach, and hosts does not name it"
+                )));
+            }
+        }
+        if let Some(at) = connectors {
+            if !product.door {
+                return Err(bad(format!(
+                    "{} has no door for chats, so it takes no connectors",
+                    product.title
+                )));
+            }
+            if at.port() != 0 && at.port() == listen.port() {
+                return Err(bad(format!(
+                    "connectors is {at}, whose port is the server's own; chats need another"
+                )));
+            }
         }
         Ok(Here {
             data,
             listen,
             hosts,
+            connectors,
         })
     }
 }
@@ -405,6 +432,7 @@ mod tests {
         port: 7399,
         release: crate::product::Release::THIS,
         uses: &[],
+        door: false,
     };
 
     fn written(folder: &Path, name: &str, text: &str) -> PathBuf {

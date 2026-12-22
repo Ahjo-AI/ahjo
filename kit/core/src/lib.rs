@@ -6,6 +6,7 @@ pub mod apps;
 mod command;
 pub mod commands;
 pub mod connection;
+pub mod connector;
 mod error;
 pub mod fleet;
 pub mod frame;

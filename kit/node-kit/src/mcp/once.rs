@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use ahjo_core::Error;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::{Command, Effect};
@@ -48,18 +49,42 @@ type Outcome = Option<Result<Value, Error>>;
 type Key = (Option<String>, &'static str, String);
 
 struct Kept {
-    arguments: Value,
+    /// The hash of its arguments, which may be a whole page.
+    arguments: [u8; 32],
     at: Instant,
     outcome: watch::Receiver<Outcome>,
 }
 
+/// The refusal of a key that was used for another request.
+pub(crate) const CONFLICT: &str = "idempotency_conflict";
+
 /// The keys this node remembers, by command and key.
-#[derive(Default)]
 pub(crate) struct Once {
     kept: std::sync::Arc<Mutex<HashMap<Key, Kept>>>,
+    most: usize,
+}
+
+impl Default for Once {
+    fn default() -> Once {
+        Once::of(MOST)
+    }
+}
+
+fn hashed(arguments: &Value) -> [u8; 32] {
+    let mut arguments = arguments.clone();
+    arguments.sort_all_objects();
+    Sha256::digest(arguments.to_string()).into()
 }
 
 impl Once {
+    /// One that remembers at most `most` keys.
+    pub(crate) fn of(most: usize) -> Once {
+        Once {
+            kept: std::sync::Arc::default(),
+            most,
+        }
+    }
+
     /// Runs `command` with `arguments`, at most once per key they name.
     /// `run` is how it runs (the node's own call path), given the
     /// arguments without the key.
@@ -87,14 +112,15 @@ impl Once {
             return run(arguments).await;
         }
         let namespace = super::connector_set();
+        let hash = hashed(&arguments);
         let waiting = {
             let mut kept = self.kept.lock().unwrap();
             let now = Instant::now();
             kept.retain(|_, k| now.duration_since(k.at) < KEPT);
             match kept.get(&(namespace.clone(), command.name, key.clone())) {
-                Some(first) if first.arguments != arguments => {
+                Some(first) if first.arguments != hash => {
                     return Err(Error::new(
-                        "idempotency_conflict",
+                        CONFLICT,
                         format!(
                             "{KEY} {key} was used for {} with other arguments; use a new key \
                              for a different request",
@@ -106,7 +132,7 @@ impl Once {
                 None => {
                     // Past the bound the oldest answered key goes; one still
                     // running stays, or its repeat would run it again.
-                    if kept.len() >= MOST
+                    if kept.len() >= self.most
                         && let Some(oldest) = kept
                             .iter()
                             .filter(|(_, k)| k.outcome.borrow().is_some())
@@ -119,7 +145,7 @@ impl Once {
                     kept.insert(
                         (namespace.clone(), command.name, key.clone()),
                         Kept {
-                            arguments: arguments.clone(),
+                            arguments: hash,
                             at: now,
                             outcome,
                         },
@@ -271,6 +297,24 @@ mod tests {
                 )
                 .await;
             assert_eq!(refused.unwrap_err().code, "guard_paused");
+            assert_eq!(runs.load(Ordering::SeqCst), expected);
+        }
+    }
+
+    /// The oldest key goes, and an argument's place among the others is
+    /// nothing to a repeat.
+    #[tokio::test]
+    async fn so_many_keys_are_kept_whatever_order_their_arguments_come_in() {
+        let (once, runs) = (Once::of(2), Arc::new(AtomicUsize::new(0)));
+        for (asked, expected) in [
+            (json!({ "a": 1, "b": 2, KEY: "one" }), 1),
+            (json!({ "b": 2, KEY: "one", "a": 1 }), 1),
+            (json!({ KEY: "two" }), 2),
+            (json!({ KEY: "three" }), 3),
+            (json!({ KEY: "two" }), 3),
+            (json!({ "a": 1, "b": 2, KEY: "one" }), 4),
+        ] {
+            (light(&once, Effect::Writes, asked, &runs, Duration::ZERO).await).unwrap();
             assert_eq!(runs.load(Ordering::SeqCst), expected);
         }
     }

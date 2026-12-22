@@ -11,7 +11,7 @@ use super::corpus::{self, GOOD};
 use super::{Duration, Home, Instant, PATIENCE, POLICY, Serving, holds};
 
 /// Serves `home` with `script` as the only coding agent it finds.
-fn serve_with(home: &Home, script: &str, ask: &str) -> Serving {
+pub(super) fn serve_with(home: &Home, script: &str, ask: &str) -> Serving {
     let bin = home.dir.path().join(".local/bin");
     std::fs::create_dir_all(&bin).unwrap();
     let at = home.dir.path().display();

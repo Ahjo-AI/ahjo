@@ -87,12 +87,28 @@ async fn message(mcp: &Mcp, reach: &Reach, connector: bool, request: Request) ->
     let Ok(body) = axum::body::to_bytes(body, MAX_MESSAGE).await else {
         return (StatusCode::PAYLOAD_TOO_LARGE, "the message is too large").into_response();
     };
-    let caller = Caller {
+    answer(mcp, reach, connector, &parts, &body).await
+}
+
+/// Answers one message, whose request `parts` are the rest of.
+pub(super) async fn answer(
+    mcp: &Mcp,
+    reach: &Reach,
+    connector: bool,
+    parts: &Parts,
+    body: &[u8],
+) -> Response {
+    let mut caller = Caller {
         set: mcp.set_name(reach).map(str::to_owned),
         connector,
-        context: connector.then(|| context(&parts, &body)),
-        ..caller(&parts, "mcp")
+        context: connector.then(|| context(parts, body)),
+        ..caller(parts, "mcp")
     };
+    if connector && matches!(mcp.server, super::Server::Product { .. }) {
+        // What a chat says it is may be anything, and is not for the log:
+        // its token says who it is.
+        caller.who = peer_of(parts).map_or_else(|| "?".to_owned(), |peer| peer.to_string());
+    }
     if connector {
         mcp.arrived(reach, &caller.who, &parts.headers);
     }
@@ -101,7 +117,7 @@ async fn message(mcp: &Mcp, reach: &Reach, connector: bool, request: Request) ->
         method: said(&parts.headers, "mcp-method"),
         name: said(&parts.headers, "mcp-name"),
     };
-    let answer = match crate::json::unique(&body) {
+    let answer = match crate::json::unique(body) {
         Ok(message) => rpc::answer(mcp, reach, &caller, &message, &said).await,
         Err(error) => Some(rpc::Answered {
             body: rpc::unreadable(&error),
@@ -123,7 +139,7 @@ async fn call(State(mcp): State<Arc<Mcp>>, Path(name): Path<String>, request: Re
     // A product's command may be of another release than this server, and
     // acts on a refusal only when it is told that nothing was done.
     let is_products = request.headers().contains_key(product::SERVER);
-    match called(&mcp, &name, request, is_products).await {
+    match run(&mcp, &name, request, is_products).await {
         Ok(answer) => Json(answer).into_response(),
         Err(Refused { failure, taken }) if taken || !is_products => failure.into_response(),
         Err(Refused { failure, .. }) => {
@@ -138,7 +154,7 @@ struct Refused {
     taken: bool,
 }
 
-async fn called(
+async fn run(
     mcp: &Arc<Mcp>,
     name: &str,
     request: Request,
@@ -151,7 +167,8 @@ async fn called(
     let (parts, body) = request.into_parts();
     let caller = caller(&parts, "api");
     let reach = mcp.everything();
-    let Some(command) = mcp.command(&reach, name) else {
+    let untooled = || mcp.untooled.iter().find(|command| command.name == name);
+    let Some(command) = mcp.command(&reach, name).or_else(untooled) else {
         call_log::record(
             mcp.server.name(),
             &caller,
@@ -195,9 +212,21 @@ async fn called(
         })
 }
 
+/// The tool that the message `body` calls, if it calls one.
+pub(crate) fn called(body: &[u8]) -> Option<String> {
+    let message: Value = serde_json::from_slice(body).ok()?;
+    let is_call = message["method"] == "tools/call";
+    is_call.then(|| {
+        message["params"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    })
+}
+
 /// Statuses for error codes shared by areas. A command can supply the status
 /// for its own codes.
-fn status(error: &Error) -> StatusCode {
+pub(crate) fn status(error: &Error) -> StatusCode {
     match error.code.as_str() {
         "bad_request" | "invalid_argument" => StatusCode::BAD_REQUEST,
         "forbidden" | "permission_denied" => StatusCode::FORBIDDEN,
@@ -211,13 +240,14 @@ fn status(error: &Error) -> StatusCode {
     }
 }
 
+fn peer_of(parts: &Parts) -> Option<SocketAddr> {
+    let info = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+    info.map(|info| info.0)
+}
+
 fn caller(parts: &Parts, transport: &'static str) -> Caller {
-    let peer = parts
-        .extensions
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|info| info.0);
     Caller {
-        who: who(peer, &parts.headers),
+        who: who(peer_of(parts), &parts.headers),
         transport,
         set: None,
         connector: false,

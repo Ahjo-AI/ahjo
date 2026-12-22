@@ -50,7 +50,7 @@ use commits::{Made, Turn};
 pub use expiry::Part;
 use folder::{Folder, Moment};
 use follow::Follower;
-pub use inbox::Document;
+pub use inbox::{Document, signed};
 use index::Index;
 use meaning::Meaning;
 pub use meaning::NotReady;

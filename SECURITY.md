@@ -6,8 +6,10 @@ stand, and what it does not defend against. A review holds the code to it.
 ## Whom a node acts for
 
 **A node acts for one user, and everything that reaches it acts as that
-user.** Swarm adds no logins, no per-user checks and no permission checks of
-its own (`VISION.md`, No permissions inside Swarm). An agent has the access
+user.** The one exception is a Brain server's door for chats, below, where
+each chat has a token and may do only what the user said when they made it.
+Swarm adds no logins, no per-user checks and no permission checks of its own
+(`VISION.md`, No permissions inside Swarm). An agent has the access
 it already has on the machine. A remote tool set runs every command as the
 user.
 
@@ -51,6 +53,39 @@ The deployment provides:
 - **Tunnels.** A remote connector's tunnel is routed to the connectors' door,
   never to the node's own port. A Cloudflare tunnel is not Funnel: whom it
   lets through is Cloudflare Access's decision.
+
+## A Brain server's door for chats
+
+A Brain server can let a chat outside this machine, such as ChatGPT, use the
+brain without Ahjo Swarm. This door is closed until the user opens it with
+`[server] connectors` in the brain's file. It is a second address that chats
+use to call the brain's tools (over MCP, the Model Context Protocol), and it
+answers nothing else. The server's own address asks for no token and is for
+the programs of this machine, so the route from the internet (a tunnel) must
+never lead to it.
+
+- **Every chat has its own token.** The user makes it with `brain connector
+  add`, sees it once, and says what it may do: read, ask, write, or several of
+  these. It ends after a year unless the user says otherwise. A call with no
+  token, a wrong one, an ended one or a revoked one gets the same refusal.
+- **Read is the whole brain, pages about the user included.** What a chat
+  reads may leave the machine through it.
+- **Ask has the user's own coding agent answer from the pages.** It spends the
+  user's quota with that agent.
+- **Write changes any page.** A chat that was misled by something it read can
+  spoil pages. Each write is one Git commit under the chat's name, so it can
+  be seen and undone. No chat is offered a way to delete or move a page.
+- **Revoking works at once.** A call that had begun is finished; none begins
+  after.
+- **Each call is recorded without its content**: which chat, which tool, when,
+  how it ended, and the page and commit of a write. A write that cannot be
+  recorded is refused.
+
+Whoever holds a token is that chat to the server. It does not notice a token
+used from another place; `brain connector list` says when each was last used.
+
+Chats that reach the brain through Ahjo Swarm's connectors' door use Swarm's
+rules and no tokens, as before.
 
 ## What a remote client can run
 

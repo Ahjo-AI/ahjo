@@ -101,6 +101,7 @@ pub trait Area: Send + Sync + 'static {
 }
 
 /// An area's tools for agents ([`Area::agent_tools`]).
+#[derive(Clone)]
 pub struct AgentTools {
     /// What an agent is told when it connects. Its first 512 characters stand
     /// on their own, as a client may show no more.

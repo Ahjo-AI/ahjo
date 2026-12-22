@@ -11,6 +11,7 @@ mod calls;
 mod http;
 mod notice;
 mod once;
+pub(crate) use once::{CONFLICT as IDEMPOTENCY_CONFLICT, Once};
 mod rpc;
 mod sets;
 mod stdio;
@@ -18,13 +19,16 @@ mod upstream;
 
 use ahjo_core::{Error, NodeId};
 use axum::Router;
+use axum::http::request::Parts;
+use axum::response::Response;
 use serde_json::{Value, json};
 
 use crate::{AgentTools, Command, Effect};
 
 pub use calls::Commands;
 pub use http::PATH;
-pub(crate) use notice::Door;
+pub(crate) use http::{called, status};
+pub(crate) use notice::{Door, call_id};
 pub use sets::{Arrival, Client, Reads, Renamed, SET_TOOLS, ToolSet, Vocabulary, chat_name, check};
 pub use stdio::stdio;
 pub(crate) use stdio::{Relay, relay};
@@ -212,9 +216,12 @@ impl Server {
 pub(crate) struct Mcp {
     server: Server,
     node: NodeId,
-    /// The idempotency keys calls named ([`once`]).
-    once: std::sync::Arc<once::Once>,
+    /// The idempotency keys calls named ([`once`]), unless its commands keep
+    /// their own ([`Mcp::unkeyed`]).
+    once: Option<std::sync::Arc<once::Once>>,
     groups: Vec<Group>,
+    /// Commands that are no tool on any server here ([`Mcp::untooled`]).
+    untooled: Vec<Command>,
     sets: Vec<Set>,
     /// Areas the config turned off, named when a client asks for one.
     off: Vec<&'static str>,
@@ -299,8 +306,9 @@ impl Mcp {
         Mcp {
             server,
             node,
-            once,
+            once: Some(once),
             groups,
+            untooled: Vec::new(),
             sets,
             off,
             door: None,
@@ -425,22 +433,42 @@ impl Mcp {
         self
     }
 
+    /// Takes `commands` for the command line and the app alone: no agent is
+    /// offered them as tools, so none is talked into one by what it reads.
+    pub(crate) fn untooled(mut self, commands: Vec<Command>) -> Mcp {
+        self.untooled = commands;
+        self
+    }
+
+    /// Leaves the idempotency keys in the arguments, for commands that keep
+    /// them themselves.
+    pub(crate) fn unkeyed(mut self) -> Mcp {
+        self.once = None;
+        self
+    }
+
     /// Serves `offered`, if there is any, as `name`: [`AGENT`] or [`READ`].
-    pub(crate) fn offer(mut self, name: &str, offered: Vec<AgentTools>) -> Result<Mcp, Error> {
-        let (instructions, tools) = together(offered)?;
-        if !tools.is_empty() {
-            self.sets.push(Set {
-                name: name.into(),
-                files: None,
-                instructions,
-                tools,
-                leaves: Vec::new(),
-                forward: None,
-                mark: None,
-                renamed: &[],
-                clients: &[],
-            });
+    pub(crate) fn offer(self, name: &str, offered: Vec<AgentTools>) -> Result<Mcp, Error> {
+        match offered.iter().all(|area| area.tools.is_empty()) {
+            true => Ok(self),
+            false => self.with_set(name, offered),
         }
+    }
+
+    /// Serves `offered` as `name`, also when there is no tool in it.
+    pub(crate) fn with_set(mut self, name: &str, offered: Vec<AgentTools>) -> Result<Mcp, Error> {
+        let (instructions, tools) = together(offered)?;
+        self.sets.push(Set {
+            name: name.into(),
+            files: None,
+            instructions,
+            tools,
+            leaves: Vec::new(),
+            forward: None,
+            mark: None,
+            renamed: &[],
+            clients: &[],
+        });
         Ok(self)
     }
 
@@ -451,6 +479,16 @@ impl Mcp {
     /// The connectors' door: the tool sets alone ([`crate::config::Connectors`]).
     pub(crate) fn connector_routes(self: std::sync::Arc<Self>) -> Router {
         http::connector_routes(self)
+    }
+
+    /// Whether the one tool set it serves has a tool called `name`.
+    pub(crate) fn offers(&self, name: &str) -> bool {
+        (self.sets.iter()).any(|set| set.tools.iter().any(|tool| tool.name == name))
+    }
+
+    /// Answers one message of a chat that has the one tool set it serves.
+    pub(crate) async fn answers_chat(&self, parts: &Parts, body: &[u8]) -> Response {
+        http::answer(self, &Reach::Set(0), true, parts, body).await
     }
 
     /// The tool set `reach` is, if it is one.
@@ -710,10 +748,16 @@ impl Mcp {
                 }
                 // Marked once the guard has kept the arguments as sent, so a
                 // retry with the same key is the same call.
-                let run = self.once.run(command, args, |mut args| {
+                let run = |mut args| {
                     self.mark(caller, command.name, &id, &mut args);
                     (command.call)(args)
-                });
+                };
+                let run = async move {
+                    match &self.once {
+                        Some(once) => once.run(command, args, run).await,
+                        None => run(args).await,
+                    }
+                };
                 let files = if caller.connector {
                     self.sets
                         .iter()

@@ -30,6 +30,8 @@ pub struct Document {
     pub origin: Option<String>,
     /// What it is about.
     pub subject: Option<String>,
+    /// The chat that hands it over, where that is not the user's own agent.
+    pub by: Option<String>,
 }
 
 /// A page for the inbox.
@@ -40,17 +42,20 @@ struct Unplaced<'a> {
     fields: Vec<(&'a str, String)>,
     body: &'a str,
     origin: Option<&'a str>,
+    by: Option<&'a str>,
 }
 
 impl Brain {
     /// Puts `text` in the inbox as a note called `title`, and says where that
-    /// is. The same note twice on a day is one.
+    /// is. The same note twice on a day is one. `by` is the chat it is from,
+    /// where that is not the user's own agent: the page and its commit say so.
     pub fn propose(
         &self,
         title: &str,
         summary: &str,
         text: &str,
         origin: Option<&str>,
+        by: Option<&str>,
     ) -> Result<Written, Error> {
         self.unplaced(&Unplaced {
             kind: "note",
@@ -59,6 +64,7 @@ impl Brain {
             fields: Vec::new(),
             body: text,
             origin,
+            by,
         })
     }
 
@@ -97,6 +103,7 @@ impl Brain {
             ],
             body: &described(&document.text),
             origin: document.origin.as_deref(),
+            by: document.by.as_deref(),
         })?;
         Ok((written, hash))
     }
@@ -110,6 +117,7 @@ impl Brain {
             ("summary", one(&cut(page.summary, SUMMARY))),
         ];
         fields.extend(page.fields.iter().map(|(name, value)| (*name, one(value))));
+        fields.extend(page.by.map(|by| ("origin", one(by))));
         fields.push(("updated", one(&day)));
         let origin = (page.origin.map(|origin| cut(origin, 500)))
             .filter(|origin| !origin.is_empty())
@@ -140,12 +148,34 @@ impl Brain {
             if of_slug.any(|other| other.path != path) {
                 continue;
             }
-            let message = format!("Inbox: {}", cut(&title, NAME));
+            let message = signed(&format!("Inbox: {}", cut(&title, NAME)), page.by);
             match self.write(&path, &text, message.as_str(), From::Nothing) {
                 Err(error) if error.code == "page_exists" => {}
                 done => return done,
             }
         }
+    }
+}
+
+/// The message of a commit by the chat `by`, whose name its subject ends in.
+pub fn signed(message: &str, by: Option<&str>) -> String {
+    let Some(by) = by else {
+        return message.to_owned();
+    };
+    let mut lines = message.trim().lines();
+    // Git's subject is every line up to the first empty one.
+    let subject: Vec<&str> = (lines.by_ref())
+        .take_while(|line| !line.trim().is_empty())
+        .flat_map(|line| line.split(char::is_control))
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    let rest: Vec<&str> = lines.collect();
+    match (subject.join(" "), rest.join("\n")) {
+        // No message is refused as one, not made of the name.
+        (subject, _) if subject.is_empty() => String::new(),
+        (subject, rest) if rest.is_empty() => format!("{subject} ({by})"),
+        (subject, rest) => format!("{subject} ({by})\n\n{rest}"),
     }
 }
 
@@ -195,6 +225,22 @@ fn fence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chats_commit_ends_its_subject_in_its_name() {
+        assert_eq!(signed("Mend it", None), "Mend it");
+        assert_eq!(signed(" Mend it\n", Some("pine")), "Mend it (pine)");
+        assert_eq!(signed("Mend\n\nWhy.", Some("pine")), "Mend (pine)\n\nWhy.");
+        assert_eq!(signed(" ", Some("pine")), "");
+        assert_eq!(signed("\u{1}", Some("pine")), "");
+        // The name is the end of what Git takes for the subject.
+        let two = "Mend it\nas asked (oak)\n \nWhy.\nHow.";
+        assert_eq!(
+            signed(two, Some("pine")),
+            "Mend it as asked (oak) (pine)\n\nWhy.\nHow."
+        );
+        assert_eq!(signed("Mend\rit", Some("pine")), "Mend it (pine)");
+    }
 
     #[test]
     fn a_line_is_cut_by_letters_and_a_fence_outlasts_its_text() {

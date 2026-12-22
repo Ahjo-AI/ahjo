@@ -211,3 +211,37 @@ Then start a new session and ask the agent to search the brain. Where
 `brain map` works, `brain mcp` does. An agent started with `BRAIN_READ_ONLY=1`
 gets no tools this way, because some of them write; it reads with the `brain`
 command.
+
+## Let ChatGPT use the brain
+
+A chat that does not run on your machines can use the brain once you open a
+door for chats and give the chat a token. `SECURITY.md` says what that lets it
+do; read it first.
+
+1. On the brain's home, add a line under `[server]` in the brain's file, and
+   start the brain's server again:
+
+   ```toml
+   connectors = "127.0.0.1:7331"
+   ```
+
+2. Make the chat's token. Name what it may do: `read`, `ask` (your own coding
+   agent answers it, on your quota), `write`, or several:
+
+   ```sh
+   brain connector add chatgpt --may read
+   ```
+
+3. ChatGPT cannot send a token itself, so OpenAI's `tunnel-client` sends it.
+   Write `Bearer`, a space and the token into a file that only you can read,
+   and start the tunnel you made at OpenAI with:
+
+   ```sh
+   MCP_EXTRA_HEADERS="Authorization: file:/path/to/that/file" \
+     tunnel-client run --mcp.server-url http://127.0.0.1:7331/mcp ...
+   ```
+
+   Lead no tunnel to the brain's own address: it asks for no token.
+
+`brain connector list` says what each chat may do and when it last called.
+`brain connector revoke chatgpt` ends one at once.

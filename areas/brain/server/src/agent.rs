@@ -10,9 +10,11 @@ use ahjo_brain_contract::CHECK_REFUSED;
 use ahjo_brain_contract::pages::{
     Finding, PageEdit, PageWrite, PageWritten, QuestionAnswered, TextEdit,
 };
-use ahjo_brain_engine::{Brain, Document, Page, Results, Search as Asked, Shown, Sorts, Unread};
+use ahjo_brain_engine::{
+    Brain, Document, NotReady, Page, Results, Search as Asked, Shown, Sorts, Unread, signed,
+};
 use ahjo_core::Error;
-use ahjo_node_kit::{AgentTools, Command, Effect};
+use ahjo_node_kit::{AgentTools, Command, Effect, mcp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -426,7 +428,7 @@ pub fn tools(server: &Server) -> AgentTools {
                 let request = PageEdit {
                     page: asked.slug,
                     edits: asked.edits,
-                    message: asked.message,
+                    message: signed(&asked.message, mcp::connector_set().as_deref()),
                     local: false,
                 };
                 let done = crate::edit(brain, request)?;
@@ -441,7 +443,7 @@ pub fn tools(server: &Server) -> AgentTools {
                 let request = PageWrite {
                     path: asked.path,
                     text: asked.content,
-                    message: asked.message,
+                    message: signed(&asked.message, mcp::connector_set().as_deref()),
                     base: asked.base.filter(|_| !is_first),
                     new: asked.new == Some(true) || is_first,
                     replace: asked.replace == Some(true),
@@ -467,7 +469,9 @@ pub fn tools(server: &Server) -> AgentTools {
             server.runs(writes, |brain, asked: ProposeContext| {
                 let text = said("text", &asked.text)?;
                 let origin = asked.provenance.as_deref();
-                let done = brain.propose(first_sentence(text), text, text, origin)?;
+                let chat = mcp::connector_set();
+                let done =
+                    brain.propose(first_sentence(text), text, text, origin, chat.as_deref())?;
                 filed(wire::written(brain, done), None)
             }),
             server.runs(writes, |brain, asked: RecordContextGap| {
@@ -479,7 +483,8 @@ pub fn tools(server: &Server) -> AgentTools {
                     said("missing", &asked.missing)?
                 );
                 let summary = format!("Missing context: {subject}");
-                let done = brain.propose(&format!("Gap: {subject}"), &summary, &body, None)?;
+                let (title, chat) = (format!("Gap: {subject}"), mcp::connector_set());
+                let done = brain.propose(&title, &summary, &body, None, chat.as_deref())?;
                 filed(wire::written(brain, done), None)
             }),
             server.runs(writes, |brain, asked: IngestSource| {
@@ -490,6 +495,7 @@ pub fn tools(server: &Server) -> AgentTools {
                     name: asked.filename,
                     origin: asked.provenance,
                     subject: asked.subject,
+                    by: mcp::connector_set(),
                 })?;
                 filed(wire::written(brain, done), Some(hash))
             }),
@@ -616,7 +622,13 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
             partial.done, partial.of
         ));
     }
-    told.extend(not_by_meaning.map(|why| why.told()));
+    told.extend(not_by_meaning.map(|why| match why {
+        // Its words name files of this machine.
+        NotReady::Failed(_) if mcp::through_connectors() => {
+            "Searching by meaning does not work, so this went by the words alone.".to_owned()
+        }
+        why => why.told(),
+    }));
     if !has_match {
         told.push("Nothing matches closely. Try other words or an alias.".into());
     }
@@ -812,6 +824,20 @@ fn map(brain: &Brain, asked: Map) -> Result<MapAnswer, Error> {
     })
 }
 
+/// Of what a check `found`, what the caller that wrote `path` hears: a chat
+/// outside this machine nothing of what others wrote, nor what Git said.
+fn heard(found: Vec<Finding>, path: &str) -> Vec<Finding> {
+    match mcp::through_connectors() {
+        true => about(found, path),
+        false => found,
+    }
+}
+
+fn about(mut found: Vec<Finding>, path: &str) -> Vec<Finding> {
+    found.retain(|finding| finding.paths.iter().any(|it| it == path));
+    found
+}
+
 /// What a write's answer says to whoever wrote: a problem is its refusal.
 fn receipt(
     done: PageWritten,
@@ -822,19 +848,25 @@ fn receipt(
         found.into_iter().map(|finding| finding.text).collect()
     };
     if !done.problems.is_empty() {
-        let problems = lines(done.problems).join("\n");
+        let mut problems = lines(heard(done.problems, &done.path)).join("\n");
+        if problems.is_empty() {
+            problems = "it found what only the brain's user can see and mend".into();
+        }
         let message = format!("brain check refuses this change; nothing was changed:\n{problems}");
         return Err(Error::new(CHECK_REFUSED, message));
     }
     let mut receipt = told(&done.path, done.commit.as_deref());
-    let mut warnings = lines(done.warnings);
+    let mut warnings = lines(heard(done.warnings, &done.path));
     if !warnings.is_empty() {
         receipt.push_str(&format!(
             " The brain check warns, fix it now: {}",
             warnings.join("; ")
         ));
     }
-    warnings.extend(done.unpushed.map(|unpushed| unpushed.text));
+    // Why a push failed is the user's own, in Git's words.
+    if !mcp::through_connectors() {
+        warnings.extend(done.unpushed.map(|unpushed| unpushed.text));
+    }
     Ok(Receipt {
         path: done.path,
         committed: done.commit.is_some(),
@@ -867,6 +899,22 @@ fn filed(done: PageWritten, sha256: Option<String>) -> Result<Receipt, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chat_hears_what_a_check_says_of_its_page() {
+        let finding = |paths: &[&str], text: &str| Finding {
+            paths: paths.iter().map(ToString::to_string).collect(),
+            text: text.into(),
+        };
+        let found = vec![
+            finding(&["a.md"], "mine"),
+            finding(&["b.md"], "theirs"),
+            finding(&[], "nobody's"),
+            finding(&["b.md", "a.md"], "of both"),
+        ];
+        let heard: Vec<String> = about(found, "a.md").into_iter().map(|it| it.text).collect();
+        assert_eq!(heard, ["mine", "of both"]);
+    }
 
     #[test]
     fn a_text_is_read_in_parts_that_meet() {

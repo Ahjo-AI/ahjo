@@ -3,6 +3,7 @@
 //! on: 0 done; 1 no such page, a check that found problems, or a command
 //! that failed; 2 the command line was wrong.
 
+mod connector;
 mod show;
 mod write;
 
@@ -76,6 +77,11 @@ usage:
   brain where [--pages|--sources|--index] where its folders are; with a flag, that one bare path
   brain serve [NAME|FILE]                 run a brain server here, in the foreground
   brain serve --dev [FOLDER]              run one of its own for development (default ./.brain-dev)
+  brain connector add NAME --may read,ask,write [--days N]
+                                          let a chat outside this machine, such as ChatGPT, use the
+                                          brain for what you name, and get its token
+  brain connector list                    those chats, what each may do and when it was last used
+  brain connector revoke NAME             end a chat's use of the brain, at once and for good
   brain mcp                               the brain as tools for an agent, over stdio: an agent
                                           starts it, as in claude mcp add brain -- brain mcp
   brain --version                         this build's version
@@ -178,7 +184,8 @@ const COMMON: &[&str] = &["--json"];
 async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
     let is_read_only = std::env::var("BRAIN_READ_ONLY").is_ok_and(|set| set == "1");
     let is_map_write = command == "map" && words.iter().any(|word| word == "--write");
-    let is_list = command == "kept" && words.iter().all(|word| word == "--json");
+    let is_list = command == "kept" && words.iter().all(|word| word == "--json")
+        || command == "connector" && connector::is_list(words);
     if is_read_only && (is_map_write || !(is_list || READS.contains(&command))) {
         let write = if is_map_write { " --write" } else { "" };
         return Err(Failed::usage(format!(
@@ -227,6 +234,7 @@ async fn run(command: &str, words: &[String]) -> Result<ExitCode, Failed> {
         "settle" => write::settle(words).await,
         "status" => write::status(words).await,
         "pull" => write::pull(words).await,
+        "connector" => connector::run(words).await,
         "ask" => {
             let what = "say what you want to know";
             ask(Args::read(words, &[COMMON], 1..=usize::MAX, what)?).await

@@ -1,0 +1,543 @@
+//! Chats outside this machine: the door they have, what each may do there,
+//! and what is kept of it.
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+
+use serde_json::{Value, json};
+
+use super::corpus::GOOD;
+use super::{Home, Instant, NOTE, PATIENCE, Serving, holds, in_git};
+
+const READS: [&str; 6] = [
+    "search",
+    "show",
+    "entity",
+    "read_source",
+    "map",
+    "page_history",
+];
+const WRITES: [&str; 5] = [
+    "edit_page",
+    "write_page",
+    "propose_context",
+    "record_context_gap",
+    "ingest_source",
+];
+/// Words that no line of the record or of the server's own may have.
+const PRIVATE: &str = "marzipan-lighthouse";
+
+/// A brain whose file opens the door, on a port of its own.
+fn with_door(home: Home) -> Home {
+    let file = home.config().join("main.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let text = text.replace("[brain]", "connectors = \"127.0.0.1:0\"\n[brain]");
+    std::fs::write(&file, text).unwrap();
+    home
+}
+
+/// Where its chats are answered.
+fn door(home: &Home) -> String {
+    let listed = home.json(&["connector", "list"]);
+    let url = listed["url"].as_str().unwrap();
+    let at = url.strip_prefix("http://").unwrap();
+    at.strip_suffix("/mcp").unwrap().to_owned()
+}
+
+/// Makes a connector and gives its token.
+fn add(home: &Home, name: &str, may: &str) -> String {
+    let added = home.json(&["connector", "add", name, "--may", may]);
+    added["token"].as_str().unwrap().to_owned()
+}
+
+fn record(home: &Home) -> String {
+    std::fs::read_to_string(home.config().join("data/connector-calls.jsonl")).unwrap()
+}
+
+/// The calls in the record that ended, oldest first.
+fn calls(home: &Home) -> Vec<Value> {
+    (record(home).lines())
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|line| line["tool"].is_string() && line["outcome"] != "began")
+        .collect()
+}
+
+/// One request as written: its status and all of the answer.
+fn sends(at: &str, first: &str, headers: &str, body: &str) -> (u16, String) {
+    let mut stream = TcpStream::connect(at).unwrap();
+    write!(
+        stream,
+        "{first} HTTP/1.1\r\nHost: {at}\r\nContent-Type: application/json\r\n\
+         Accept: application/json\r\n{headers}Content-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut said = String::new();
+    stream.read_to_string(&mut said).unwrap();
+    let status = said.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, said)
+}
+
+fn bearer(token: &str) -> String {
+    format!("Authorization: Bearer {token}\r\n")
+}
+
+/// A chat with a token.
+struct Chat {
+    at: String,
+    token: String,
+}
+
+impl Chat {
+    fn new(home: &Home, name: &str, may: &str) -> Chat {
+        Chat {
+            token: add(home, name, may),
+            at: door(home),
+        }
+    }
+
+    fn asks(&self, method: &str, params: Value) -> (u16, Value) {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let headers = bearer(&self.token);
+        let (status, said) = sends(&self.at, "POST /mcp", &headers, &body.to_string());
+        let body = said.split_once("\r\n\r\n").unwrap().1;
+        (status, serde_json::from_str(body).unwrap_or(Value::Null))
+    }
+
+    fn tools(&self) -> Vec<String> {
+        let (_, listed) = self.asks("tools/list", json!({}));
+        (listed["result"]["tools"].as_array().unwrap().iter())
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// A call's answer, or the code and words of its refusal.
+    fn calls(&self, tool: &str, arguments: Value) -> Result<Value, (String, String)> {
+        let params = json!({"name": tool, "arguments": arguments});
+        let (_, answer) = self.asks("tools/call", params);
+        let result = &answer["result"];
+        let said = result["content"][0]["text"].as_str();
+        let said = said.unwrap_or_else(|| panic!("{tool}: {answer}"));
+        let said: Value = serde_json::from_str(said).unwrap();
+        let word = |name: &str| said[name].as_str().unwrap().to_owned();
+        match result["isError"] == true {
+            true => Err((word("code"), word("message"))),
+            false => Ok(said),
+        }
+    }
+}
+
+fn new_page(slug: &str) -> Value {
+    json!({"path": format!("knowledge/boats/{slug}.md"), "content": NOTE, "new": true,
+        "message": "Add a note"})
+}
+
+#[test]
+fn the_door_is_closed_until_the_brains_file_opens_it() {
+    let home = in_git(GOOD);
+    let _serving = home.serve();
+    let (out, _, code) = home.run(&["connector", "add", "pine", "--may", "read"]);
+    assert_eq!(code, 0);
+    let file = home.config().join("main.toml");
+    let how = [
+        "answers no chats yet",
+        "connectors = \"127.0.0.1:",
+        &file.display().to_string(),
+    ];
+    holds(&out, &how);
+    holds(&home.brain(&["connector", "list"]), &how);
+    assert_eq!(home.json(&["connector", "list"])["url"], Value::Null);
+}
+
+#[test]
+fn the_door_answers_the_tools_to_a_token_and_nothing_else() {
+    let home = with_door(in_git(GOOD));
+    let _serving = home.serve();
+    let chat = Chat::new(&home, "pine", "read");
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
+
+    // One refusal for every way of having no token that counts.
+    let gone = add(&home, "gone", "read");
+    home.brain(&["connector", "revoke", "gone"]);
+    let mut near = chat.token.clone();
+    let last = near.pop().unwrap();
+    near.push(if last == '0' { '1' } else { '0' });
+    let refused: Vec<(u16, String)> = [
+        String::new(),
+        bearer(""),
+        bearer("wrong"),
+        bearer(&near),
+        bearer(&gone),
+        format!("Authorization: Basic {}\r\n", chat.token),
+        format!("Authorization: {}\r\n", chat.token),
+        format!("X-Token: {}\r\n", chat.token),
+    ]
+    .iter()
+    .map(|headers| {
+        let (status, said) = sends(&chat.at, "POST /mcp", headers, &ping);
+        let undated = said.lines().filter(|line| !line.starts_with("date: "));
+        (status, undated.collect())
+    })
+    .collect();
+    assert_eq!(refused[0].0, 401);
+    assert!(refused.iter().all(|one| one == &refused[0]), "{refused:?}");
+
+    // Nothing else is there, with the token or without.
+    let ours = bearer(&chat.token);
+    assert_eq!(sends(&chat.at, "POST /mcp", &ours, &ping).0, 200);
+    assert_eq!(sends(&chat.at, "GET /mcp", &ours, "").0, 405);
+    for path in [
+        "GET /",
+        "GET /api/health",
+        "POST /api/call/page_show",
+        "POST /api/call/connector_add",
+        "POST /mcp/agent",
+        "POST /mcp/read",
+        "POST /mcp/pine",
+    ] {
+        assert_eq!(sends(&chat.at, path, &ours, "{}").0, 404, "{path}");
+        assert_eq!(sends(&chat.at, path, "", "{}").0, 404, "{path}");
+    }
+    let foreign = format!("{ours}Origin: https://evil.example\r\n");
+    assert_eq!(sends(&chat.at, "POST /mcp", &foreign, &ping).0, 403);
+    let funnel = format!("{ours}Tailscale-Funnel-Request: ?1\r\n");
+    assert_eq!(sends(&chat.at, "POST /mcp", &funnel, &ping).0, 403);
+    let large = "x".repeat((1 << 20) + 1);
+    assert_eq!(sends(&chat.at, "POST /mcp", &ours, &large).0, 413);
+
+    // No connector is made or ended by an agent's own tools either.
+    let own = std::fs::read_to_string(home.config().join("data/listen")).unwrap();
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
+    let make = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "connector_add", "arguments": {"name": "sly", "may": ["write"]}}})
+    .to_string();
+    for path in ["POST /mcp/agent", "POST /mcp"] {
+        let (status, said) = sends(own.trim(), path, "", &list);
+        assert_eq!(status, 200);
+        assert!(!said.contains("\"connector_"), "{said}");
+        assert!(!sends(own.trim(), path, "", &make).1.contains("ahjo_brain_"));
+    }
+    assert!(!home.brain(&["connector", "list"]).contains("sly"));
+}
+
+#[test]
+fn a_chat_is_offered_and_allowed_only_what_it_was_let() {
+    let home = with_door(in_git(GOOD));
+    let _serving = home.serve();
+    let before = home.git(&["rev-parse", "HEAD"]);
+    let ask = ["ask_context"];
+    let all = [&READS[..], &ask, &WRITES].concat();
+    for (name, may, has) in [
+        ("reader", "read", &READS[..]),
+        ("asker", "ask", &ask),
+        ("reads-and-asks", "ask,read", &[&READS[..], &ask].concat()),
+    ] {
+        let chat = Chat::new(&home, name, may);
+        let mut offered = chat.tools();
+        let mut has: Vec<&str> = has.to_vec();
+        offered.sort();
+        has.sort();
+        assert_eq!(offered, has, "{name}");
+        for tool in all.iter().filter(|tool| !has.contains(tool)) {
+            let params = json!({"name": tool, "arguments": new_page("sneaked")});
+            let (_, answer) = chat.asks("tools/call", params);
+            assert!(answer["error"].is_object(), "{name} {tool}: {answer}");
+        }
+    }
+    assert_eq!(home.git(&["rev-parse", "HEAD"]), before);
+
+    let writer = Chat::new(&home, "writer", "write");
+    let mut offered = writer.tools();
+    let mut writes = WRITES.to_vec();
+    offered.sort();
+    writes.sort_unstable();
+    assert_eq!(offered, writes);
+    let (_, hello) = writer.asks("initialize", json!({"protocolVersion": "2025-06-18"}));
+    let told = hello["result"]["instructions"].as_str().unwrap();
+    holds(told, &["you have only", "edit_page"]);
+}
+
+#[test]
+fn what_a_chat_writes_has_its_name_in_the_history() {
+    let home = with_door(in_git(GOOD));
+    let _serving = home.serve();
+    let chat = Chat::new(&home, "pine", "read,write");
+    let subject = || home.git(&["log", "-1", "--format=%s"]).trim().to_owned();
+
+    let made = chat.calls("write_page", new_page("caulk")).unwrap();
+    assert_eq!(subject(), "Add a note (pine)");
+    assert_eq!(made["revision"], home.git(&["rev-parse", "HEAD"]).trim());
+    let edits = json!([{"old_text": "# A note", "new_text": "# A better note"}]);
+    let edit = json!({"slug": "caulk", "message": "Name it", "edits": edits});
+    chat.calls("edit_page", edit).unwrap();
+    assert_eq!(subject(), "Name it (pine)");
+    let note = json!({"text": "Tar keeps well in the cold."});
+    let filed = chat.calls("propose_context", note).unwrap();
+    assert_eq!(subject(), "Inbox: Tar keeps well in the cold. (pine)");
+    let page = home.git(&["show", &format!("HEAD:{}", filed["path"].as_str().unwrap())]);
+    holds(&page, &["origin: pine\n"]);
+
+    // The same change asked for again under its key is not made again.
+    let mut asked = new_page("keyed");
+    asked["idempotency_key"] = "one-key".into();
+    let first = chat.calls("write_page", asked.clone()).unwrap();
+    assert_eq!(chat.calls("write_page", asked.clone()).unwrap(), first);
+    // Another chat's key is its own.
+    asked["content"] = NOTE.replace("# A note", "# Another").into();
+    let other = Chat::new(&home, "oak", "write");
+    let (code, _) = other.calls("write_page", asked.clone()).unwrap_err();
+    assert_eq!(code, "page_exists");
+    // Its own, for another change, it is told to leave.
+    let (code, said) = chat.calls("write_page", asked).unwrap_err();
+    assert_eq!(code, "idempotency_conflict");
+    holds(&said, &["use a new key"]);
+
+    let ended = calls(&home);
+    assert_eq!(ended[0]["connector"], "pine");
+    assert_eq!(ended[0]["tool"], "write_page");
+    assert_eq!(ended[0]["outcome"], "ok");
+    assert_eq!(ended[0]["page"], made["path"]);
+    assert_eq!(ended[0]["commit"], made["revision"]);
+}
+
+#[test]
+fn a_revoked_or_ended_token_stops_working_at_once_and_after_a_restart() {
+    let home = with_door(in_git(GOOD));
+    let serving = home.serve();
+    let mut chat = Chat::new(&home, "pine", "read");
+    let mut stays = Chat::new(&home, "oak", "read");
+    assert_eq!(chat.asks("ping", json!({})).0, 200);
+    home.brain(&["connector", "revoke", "pine"]);
+    assert_eq!(chat.asks("ping", json!({})).0, 401);
+    // Its name stays its own in the history, so nobody else gets it.
+    let (_, err, code) = home.run(&["connector", "add", "pine", "--may", "read"]);
+    assert_eq!(code, 1);
+    holds(&err, &["take another name"]);
+    assert_eq!(home.run(&["connector", "revoke", "elm"]).2, 1);
+    drop(serving);
+
+    let _serving = home.serve();
+    (chat.at, stays.at) = (door(&home), door(&home));
+    assert_eq!(chat.asks("ping", json!({})).0, 401);
+    assert_eq!(stays.asks("ping", json!({})).0, 200);
+    let listed = home.brain(&["connector", "list"]);
+    holds(&listed, &["pine  read  revoked ", "oak  read  until "]);
+
+    drop(_serving);
+    let file = home.config().join("data/connectors.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut kept: Value = serde_json::from_str(&text).unwrap();
+    kept["connectors"][1]["expires"] = "2020-01-01T00:00:00Z".into();
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let _serving = home.serve();
+    stays.at = door(&home);
+    assert_eq!(stays.asks("ping", json!({})).0, 401);
+    holds(&home.brain(&["connector", "list"]), &["ended 2020-01-01"]);
+}
+
+#[test]
+fn a_list_that_does_not_read_lets_nobody_in_and_is_not_written_over() {
+    let home = with_door(in_git(GOOD));
+    let serving = home.serve();
+    let mut chat = Chat::new(&home, "pine", "read");
+    let at = chat.at.clone();
+    drop(serving);
+    let file = home.config().join("data/connectors.json");
+    std::fs::write(&file, "{ half").unwrap();
+    // The door's port is new, and no list can tell it.
+    let config = home.config().join("main.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        text.replace(
+            "connectors = \"127.0.0.1:0\"",
+            &format!("connectors = \"{at}\""),
+        ),
+    )
+    .unwrap();
+    let _serving = home.serve();
+    chat.at = at;
+    assert_eq!(chat.asks("ping", json!({})).0, 401);
+    let (_, err, code) = home.run(&["connector", "add", "oak", "--may", "read"]);
+    assert_eq!(code, 1);
+    holds(&err, &["connectors.json does not read"]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ half");
+    holds(&home.health()["needs"].to_string(), &["No chat is let in"]);
+    // The brain itself goes on.
+    holds(&home.brain(&["show", "hull"]), &["hull"]);
+}
+
+#[test]
+fn a_change_that_cannot_be_recorded_is_not_made() {
+    let home = with_door(in_git(GOOD));
+    let serving = home.serve();
+    let mut chat = Chat::new(&home, "pine", "read,write");
+    drop(serving);
+    let file = home.config().join("data/connector-calls.jsonl");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let _serving = home.serve();
+    chat.at = door(&home);
+    let before = home.git(&["rev-parse", "HEAD"]);
+    let (code, said) = chat.calls("write_page", new_page("lost")).unwrap_err();
+    assert_eq!(code, "record_failed");
+    holds(&said, &["nothing was done"]);
+    assert_eq!(home.git(&["rev-parse", "HEAD"]), before);
+    assert!(!home.pages().join("knowledge/boats/lost.md").exists());
+}
+
+#[test]
+fn neither_tokens_nor_what_was_said_are_kept_or_told_outside() {
+    let home = with_door(in_git(GOOD));
+    let page = format!("{NOTE}\n{PRIVATE}\n");
+    home.write("knowledge/boats/secret.md", &page);
+    home.git(&["add", "-A"]);
+    home.git(&["commit", "-q", "-m", "secret"]);
+    let log = home.dir.path().join("log");
+    let mut command = home.command(&["serve"]);
+    command.stderr(std::fs::File::create(&log).unwrap());
+    let child = command.spawn().unwrap();
+    let _serving = Serving(child);
+    let started = Instant::now();
+    while home.run(&["map"]).2 != 0 {
+        assert!(started.elapsed() < PATIENCE, "the server never answered");
+    }
+    let chat = Chat::new(&home, "pine", "read,write");
+    chat.calls("search", json!({"query": PRIVATE})).unwrap();
+    chat.calls("show", json!({"slug": "secret"})).unwrap();
+    chat.calls("show", json!({"slug": PRIVATE})).unwrap_err();
+    let _ = chat.asks("tools/call", json!({"name": PRIVATE, "arguments": {}}));
+    let _ = chat.asks(PRIVATE, json!({}));
+    let wrong = bearer(PRIVATE);
+    assert_eq!(sends(&chat.at, "POST /mcp", &wrong, PRIVATE).0, 401);
+    let named = format!("{}User-Agent: {PRIVATE}\r\n", bearer(&chat.token));
+    let params = json!({"name": "map", "arguments": {}});
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params});
+    let body = body.to_string();
+    assert_eq!(sends(&chat.at, "POST /mcp", &named, &body).0, 200);
+    let mut text = new_page("told");
+    text["content"] = page.clone().into();
+    text["message"] = PRIVATE.into();
+    chat.calls("write_page", text).unwrap();
+
+    let kept = std::fs::read_to_string(home.config().join("data/connectors.json")).unwrap();
+    let said = std::fs::read_to_string(&log).unwrap();
+    for (name, text) in [("record", record(&home)), ("list", kept), ("log", said)] {
+        for word in [PRIVATE, &chat.token] {
+            assert!(!text.contains(word), "the {name} has {word}:\n{text}");
+        }
+    }
+    holds(&record(&home), &["\"unknown_tool\"", "\"refused\""]);
+    #[cfg(unix)]
+    for file in ["connectors.json", "connector-calls.jsonl"] {
+        use std::os::unix::fs::PermissionsExt;
+        let file = home.config().join("data").join(file);
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{}", file.display());
+    }
+
+    // A refusal that names a folder here does not do so outside.
+    std::fs::write(home.pages().join(".git/index.lock"), "").unwrap();
+    let asked = new_page("late");
+    let (code, said) = chat.calls("write_page", asked).unwrap_err();
+    assert_eq!(code, "git_busy");
+    let here = home.dir.path().display().to_string();
+    for word in [here.as_str(), "lock"] {
+        assert!(!said.contains(word), "{said}");
+    }
+    std::fs::remove_file(home.pages().join(".git/index.lock")).unwrap();
+}
+
+/// What is wrong elsewhere in the brain stops a write, and is not the chat's
+/// to read.
+#[test]
+fn a_chat_hears_only_of_its_own_page() {
+    let home = with_door(in_git(GOOD));
+    let policy = std::fs::read_to_string(home.pages().join("brain.toml")).unwrap_or_default();
+    let glossary = format!("/nowhere/{PRIVATE}.md");
+    home.write(
+        "brain.toml",
+        &format!("glossaries = [\"{glossary}\"]\n{policy}"),
+    );
+    home.git(&["add", "-A"]);
+    home.git(&["commit", "-q", "-m", "a glossary"]);
+    let _serving = home.serve();
+    let chat = Chat::new(&home, "pine", "read,write");
+    let (code, said) = chat.calls("write_page", new_page("late")).unwrap_err();
+    assert_eq!(code, "check_refused");
+    holds(&said, &["nothing was changed", "only the brain's user"]);
+    assert!(!said.contains(PRIVATE), "{said}");
+}
+
+#[test]
+fn a_connector_is_made_only_with_a_good_name_and_something_to_do() {
+    let home = with_door(in_git(GOOD));
+    let _serving = home.serve();
+    let refused = |args: &[&str], word: &str| {
+        let (out, err, code) = home.run(&[&["connector"], args].concat());
+        assert_ne!(code, 0, "{args:?}: {out}");
+        holds(&err, &[word]);
+    };
+    refused(&[], "usage: brain connector");
+    refused(&["add", "pine"], "--may");
+    refused(&["add", "pine", "--may", "delete"], "read, ask and write");
+    refused(&["add", "Pine Tree", "--may", "read"], "lowercase");
+    refused(&["add", "pine", "--may", "read", "--days", "0"], "days");
+    refused(&["add", "pine", "--may", "read", "--days", "4000"], "days");
+    let out = home.brain(&["connector", "list"]);
+    holds(&out, &["No chat outside this machine may use this brain."]);
+    let out = home.brain(&["connector", "add", "pine", "--may", "read,ask"]);
+    holds(
+        &out,
+        &["pine may read, ask until ", "ahjo_brain_", "Bearer"],
+    );
+    assert_eq!(
+        home.json(&["connector", "list"])["connectors"][0]["works"],
+        true
+    );
+}
+
+/// Asking spends the user's quota, so one question at a time, and it ends
+/// when its chat goes.
+#[cfg(unix)]
+#[test]
+fn one_question_is_answered_at_a_time_and_one_begun_outlives_no_chat() {
+    let home = with_door(in_git(GOOD));
+    let begun = home.dir.path().join("begun");
+    let script = format!("touch '{}'\nsleep 600", begun.display());
+    let _serving = super::ask::serve_with(&home, &script, "");
+    let chat = Chat::new(&home, "pine", "read,ask");
+    let question = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "ask_context", "arguments": {"question": PRIVATE}}})
+    .to_string();
+    let mut waits = TcpStream::connect(&chat.at).unwrap();
+    write!(
+        waits,
+        "POST /mcp HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n\
+         Accept: application/json\r\n{}Content-Length: {}\r\n\r\n{question}",
+        chat.at,
+        bearer(&chat.token),
+        question.len()
+    )
+    .unwrap();
+    let started = Instant::now();
+    let wait = |done: &dyn Fn() -> bool, what: &str| {
+        while !done() {
+            assert!(started.elapsed() < PATIENCE, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    wait(&|| begun.exists(), "the agent never began");
+    let (code, _) = chat
+        .calls("ask_context", json!({"question": "x"}))
+        .unwrap_err();
+    assert_eq!(code, "busy");
+    chat.calls("show", json!({"slug": "hull"})).unwrap();
+    drop(waits);
+    wait(
+        &|| calls(&home).iter().any(|call| call["outcome"] == "left"),
+        "it still works",
+    );
+    assert!(!record(&home).contains(PRIVATE));
+}

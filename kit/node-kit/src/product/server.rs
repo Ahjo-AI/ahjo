@@ -17,6 +17,7 @@ use axum::{Extension, Json, Router};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
+use super::chats::{self, Chats};
 use super::{Instance, Product, SECTION, SERVER};
 use crate::config::NodeSection;
 use crate::connection;
@@ -33,8 +34,12 @@ const LOCK: &str = "lock";
 /// An instance's server, serving until stopped.
 pub struct Server {
     pub address: SocketAddr,
+    /// Where chats are answered ([`chats`]), when its file opens that door.
+    pub connectors: Option<SocketAddr>,
+    chats: Option<Arc<Chats>>,
     shared: Arc<Shared>,
     serving: Serving,
+    connectors_serving: Option<Serving>,
     recorded: address::Recorded,
     lock: File,
     /// Ends once no connection or request is left: each holds the sender,
@@ -66,6 +71,11 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         mcp::AGENT,
         mcp::READ
     );
+    anyhow::ensure!(
+        !names.contains(&chats::GROUP),
+        "an area is named {}, which is the server's connectors",
+        chats::GROUP
+    );
     instance.config.known(&names)?;
     let here = instance.here()?;
     let lock = take(instance.product, &here.data)?;
@@ -73,6 +83,13 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         .await
         .with_context(|| format!("listening on {}", here.listen))?;
     let address = listener.local_addr()?;
+    let door = match here.connectors {
+        Some(at) => Some(
+            (TcpListener::bind(at).await)
+                .with_context(|| format!("listening for chats on {at}"))?,
+        ),
+        None => None,
+    };
     let node = Identity::load(&here.data, None)?;
     let setup = Setup {
         node: node.clone(),
@@ -94,7 +111,17 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         (area.tools).retain(|tool| tool.effect.reads() && !tool.open_world);
         area
     });
-    let (offered, reading) = (offered().collect(), reading.collect());
+    let (offered, reading): (Vec<_>, _) = (offered().collect(), reading.collect());
+    let chats = match instance.product.door {
+        true => Some(Chats::open(
+            instance.product,
+            &instance.name,
+            node.id.clone(),
+            &here.data,
+            offered.clone(),
+        )?),
+        false => None,
+    };
     // Its own commands, beside its areas': its connections to the
     // products it uses.
     let mut groups = serve::groups(&built)?;
@@ -117,7 +144,8 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         off.clone(),
         &[],
         &NodeSection::default(),
-    );
+    )
+    .untooled(chats.iter().flat_map(|chats| chats.commands()).collect());
     let mcp = Arc::new(mcp.offer(mcp::AGENT, offered)?.offer(mcp::READ, reading)?);
     serve::fill(&setup, &mcp, areas, &off);
     let shared = Arc::new(Shared {
@@ -129,15 +157,37 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         _mcp: mcp.clone(),
     });
     let label: Arc<str> = instance.label().into();
-    let trust = Trust::only(&here.hosts)?;
+    let trust = Arc::new(Trust::only(&here.hosts)?);
     let (under_way, drained) = oneshot::channel::<()>();
+    let under_way = Arc::new(under_way);
+    let connectors = door.as_ref().map(TcpListener::local_addr).transpose()?;
+    let connectors_serving = match (&chats, door, connectors) {
+        (Some(chats), Some(door), Some(at)) => {
+            let routes = chats
+                .routes(at)
+                .layer(middleware::from_fn_with_state(trust.clone(), guard))
+                .layer(Extension(under_way.clone()));
+            Some(Serving::bounded(
+                door,
+                routes,
+                chats::MOST_CONNECTIONS,
+                chats::COMES_WITHIN,
+            ))
+        }
+        _ => None,
+    };
     let routes = Router::new()
         .route("/api/health", get(health))
-        .with_state((shared.clone(), instance.product, instance.name.clone()))
+        .with_state(Arc::new(Health {
+            shared: shared.clone(),
+            chats: chats.clone(),
+            product: instance.product,
+            instance: instance.name.clone(),
+        }))
         .merge(shared.routes(&mcp))
         .layer(middleware::from_fn_with_state(label.clone(), meant))
-        .layer(middleware::from_fn_with_state(Arc::new(trust), guard))
-        .layer(Extension(Arc::new(under_way)));
+        .layer(middleware::from_fn_with_state(trust, guard))
+        .layer(Extension(under_way));
     let version = instance.product.release.version;
     let recorded = address::record(&here.data, address)?;
     setup.events.record(
@@ -149,10 +199,19 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
         "{}: {label} {version} serving http://{address}",
         instance.product.name,
     );
+    if let Some(at) = connectors {
+        eprintln!(
+            "{}: {label} answers chats that have a token on http://{at}",
+            instance.product.name,
+        );
+    }
     Ok(Server {
         address,
+        connectors,
+        chats,
         shared,
         serving: Serving::start(listener, routes),
+        connectors_serving,
         recorded,
         lock,
         drained,
@@ -165,8 +224,12 @@ impl Server {
     /// another server on what it writes. This waits a moment for that, and
     /// leaves it under way past it; the process ending ends it all.
     pub async fn stop(self) -> Result<()> {
+        if let Some(door) = self.connectors_serving {
+            door.stop().await?;
+        }
         self.serving.stop().await?;
         let Server {
+            chats,
             shared,
             recorded,
             lock,
@@ -175,6 +238,9 @@ impl Server {
         } = self;
         let ending = tokio::spawn(async move {
             let _ = drained.await;
+            if let Some(chats) = chats {
+                chats.rest().await;
+            }
             shared.stop_areas().await;
             // Before the lock: the next server records its own.
             drop(recorded);
@@ -262,19 +328,27 @@ pub(crate) async fn meant(State(label): State<Arc<str>>, request: Request, next:
     }
 }
 
+/// What `GET /api/health` tells of.
+struct Health {
+    shared: Arc<Shared>,
+    chats: Option<Arc<Chats>>,
+    product: Product,
+    instance: String,
+}
+
 /// `GET /api/health`: which server answers, its release and the oldest it
 /// works with, which areas it turned off, what needs a person and its
 /// process id. A command asks it first on every connection (`call`).
-async fn health(
-    State((shared, product, instance)): State<(Arc<Shared>, Product, String)>,
-) -> Response {
+async fn health(State(told): State<Arc<Health>>) -> Response {
+    let (shared, product) = (&told.shared, told.product);
     let needs: Vec<String> = (shared.areas.iter())
         .flat_map(|(_, area)| area.needs())
+        .chain(told.chats.iter().flat_map(|chats| chats.needs()))
         .collect();
     Json(serde_json::json!({
         "status": "ok",
         "product": product.name,
-        "instance": instance,
+        "instance": told.instance,
         "version": product.release.version,
         "serves": product.release.serves,
         "protocol": PROTOCOL,
