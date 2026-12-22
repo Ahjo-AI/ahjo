@@ -80,6 +80,28 @@ struct Fixture {
     private: PathBuf,
     /// The Beads store the fake bd files into.
     store: PathBuf,
+    /// The process id of the terminals' tmux server.
+    tmux: String,
+}
+
+/// A process held still, let go on when dropped.
+struct Held(String);
+impl Held {
+    fn still(pid: &str) -> Self {
+        signal("-STOP", pid);
+        Self(pid.into())
+    }
+}
+impl Drop for Held {
+    fn drop(&mut self) {
+        signal("-CONT", &self.0);
+    }
+}
+fn signal(name: &str, pid: &str) {
+    let sent = std::process::Command::new("kill")
+        .args([name, pid])
+        .status();
+    assert!(sent.is_ok_and(|s| s.success()), "kill {name} {pid}");
 }
 
 /// What the private session printed: no report may carry it.
@@ -161,6 +183,7 @@ fn start() -> Option<Served<Fixture>> {
             Fixture {
                 private: list,
                 store,
+                tmux: tmux.run(&["display-message", "-p", "#{pid}"]).trim().into(),
             },
         )
         .then(move || drop(tmux))
@@ -569,6 +592,27 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     assert!(!path.join("screen.png").exists());
     assert!(!path.join("pin-1.png").exists());
     gone(cx);
+
+    // Put away while its node has yet to say whether what it shows is
+    // private, a report is not filed, and the status line says so.
+    let held = Held::still(&running.tmux);
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    let mut frozen = layer(cx);
+    pin(&mut frozen);
+    to_project(&mut frozen);
+    frozen.simulate_input("Closed too soon");
+    frozen.simulate_keystrokes("ctrl-enter");
+    frozen.simulate_keystrokes("escape");
+    until(cx, "the report said not to be filed", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let frame = s.hub().read(cx).frame.read(cx);
+            (frame.status.as_ref())
+                .is_some_and(|s| s.failure && s.text.starts_with("Report not filed: "))
+        })
+    });
+    drop(held);
+    gone(cx);
+    assert!(!running.store.join(".beads/evidence-10").exists());
 }
 
 /// Focuses `name` on the Sessions page as a reveal does, once its node lists

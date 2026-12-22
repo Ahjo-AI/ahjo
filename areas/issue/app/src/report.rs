@@ -273,11 +273,15 @@ impl Report {
         self.guessed_from = None;
         let nodes = self.host.nodes(cx);
         self.pending_projects = nodes.len();
+        let opened = self.opened;
         for node in nodes {
             let task = self.host.call(node.id.clone(), ListIssues::default(), cx);
             cx.spawn(async move |this, cx| {
                 let result = task.await;
                 let _ = this.update(cx, |report, cx| {
+                    if report.opened != opened {
+                        return;
+                    }
                     let parsed = result.ok();
                     if let Some(list) = parsed {
                         report.projects.extend(list.projects.into_iter().map(|p| {
@@ -508,15 +512,38 @@ impl Report {
     }
 
     /// Puts the report away: the frozen screen it stands on, or its layer.
-    /// It is off the screen: nothing held back is filed, and what is still
-    /// being filed is said on the status line.
-    fn put_away(&mut self) {
-        self.held = false;
+    /// It is off the screen, its pins with it: one held back is not filed,
+    /// which the status line says, as it says how one being filed ends.
+    fn put_away(&mut self, cx: &mut Context<Self>) {
         self.away = true;
+        if std::mem::take(&mut self.held) {
+            let why = "it was closed before its picture was checked for private sessions";
+            self.not_filed(why, self.words(cx), cx);
+        }
+    }
+
+    /// Says on the status line that a report no longer open was not filed,
+    /// and offers its words, which its box no longer holds.
+    fn not_filed(&self, why: &str, words: String, cx: &mut Context<Self>) {
+        let status = Status::failure(format!("Report not filed: {why}"));
+        let status = status.action("Copy its text", move |_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(words.clone()));
+        });
+        self.host.report(status, cx);
+    }
+
+    /// The user's words, with what the report is about under them.
+    fn words(&self, cx: &App) -> String {
+        let text = self.field.read(cx).text.trim().to_owned();
+        match &self.about {
+            Some(about) if text.is_empty() => format!("About: {}", about.what),
+            Some(about) => format!("{text}\n\nAbout: {}", about.what),
+            None => text,
+        }
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
-        self.put_away();
+        self.put_away(cx);
         match self.layer.take() {
             Some(layer) => pin_layer::close(&layer, cx),
             None => self.host.close_layer(LAYER, cx),
@@ -540,13 +567,7 @@ impl Report {
             return;
         }
         let node = project.node.clone();
-        let text = self.field.read(cx).text.trim().to_owned();
-        // What it is about goes with it, under the user's words.
-        let text = match &self.about {
-            Some(about) if text.is_empty() => format!("About: {}", about.what),
-            Some(about) => format!("{text}\n\nAbout: {}", about.what),
-            None => text,
-        };
+        let text = self.words(cx);
         let evidence = self.evidence.clone();
         let pins = self.pins(cx);
         let kind = self.kind;
@@ -645,13 +666,7 @@ impl Report {
                         report.host.report(status, cx);
                     }
                     Err(error) if is_this && !report.away => report.error = Some(error.message),
-                    Err(error) => {
-                        let said = format!("Report not filed: {}", error.message);
-                        let status = Status::failure(said).action("Copy its text", move |_, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(words.clone()));
-                        });
-                        report.host.report(status, cx);
-                    }
+                    Err(error) => report.not_filed(&error.message, words, cx),
                 }
                 cx.notify();
             });
@@ -1129,7 +1144,7 @@ impl Issue {
                             match event {
                                 PinLayerEvent::Left => {
                                     report.layer = None;
-                                    report.put_away();
+                                    report.put_away(cx);
                                 }
                                 PinLayerEvent::Marked => report.guess(cx),
                                 PinLayerEvent::WithoutScreenshot => {
@@ -1156,7 +1171,7 @@ impl Issue {
                 .keeps_escape()
                 .focus(focus.clone())
                 .on_dismiss(move |window, cx| {
-                    let _ = put_away.update(cx, |r, _| r.put_away());
+                    let _ = put_away.update(cx, |r, cx| r.put_away(cx));
                     if let Some(opener) = &opener {
                         window.focus(opener, cx);
                     }
