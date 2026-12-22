@@ -201,7 +201,12 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
             let (found, size) = search(address, query).await;
             bytes += size;
             let top: Vec<&str> = found.iter().take(3).map(String::as_str).collect();
-            at1 += usize::from(top.first().is_some_and(|n| answers.contains(n)));
+            if top.first().is_some_and(|n| answers.contains(n)) {
+                at1 += 1;
+            } else {
+                // Said when the test fails, to see which query moved.
+                println!("{name}, not first: {query} -> {top:?}");
+            }
             let hits = top.iter().filter(|n| answers.contains(n)).count();
             at3 += usize::from(hits > 0);
             if hits == 0 {
