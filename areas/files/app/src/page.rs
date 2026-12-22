@@ -2042,7 +2042,9 @@ impl FilesPage {
     }
     pub(crate) fn finish_edit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.opened.as_ref().is_some_and(|o| !o.editing) {
-            if self.is_panel {
+            if self.naming_new() {
+                self.stop_naming(w, cx);
+            } else if self.is_panel {
                 self.close_panel(w, cx);
             } else {
                 w.focus(&self.focus, cx);
@@ -2057,6 +2059,8 @@ impl FilesPage {
         if self.confirm_discard {
             // Esc on the question is its safe answer.
             self.keep_editing(w, cx);
+        } else if self.closing.is_some() {
+            self.close_cancel(cx);
         } else if self.conflict {
             self.cancel_conflict(w, cx);
         } else if dirty && self.opened.as_ref().is_some_and(|o| o.saving) {
@@ -2094,6 +2098,11 @@ impl FilesPage {
             return;
         }
         opened.saving = true;
+        // A save answers what was asked about the unsaved edit.
+        self.confirm_discard = false;
+        if self.closing.as_ref() == Some(&opened.key()) {
+            self.closing = None;
+        }
         let node = opened.node.clone();
         let path = opened.path.clone();
         let base = opened.base.clone();
@@ -2188,6 +2197,10 @@ impl FilesPage {
                     }
                 }
                 p.tabs.moved(&key, new_key.clone());
+                // Asked while the save was on its way: nothing is left to ask.
+                if p.closing.as_ref() == Some(&key) && !p.drafts.contains_key(&new_key) {
+                    p.closing = None;
+                }
                 // Our own write is not a change to show.
                 p.seen.remove(&target);
                 p.seen.remove(&folder);
@@ -2492,6 +2505,10 @@ impl FilesPage {
             self.name_edit.update(cx, |edit, cx| edit.resume(cx));
         }
     }
+    /// A new file's or folder's name is being given, in the find's place.
+    pub(crate) fn naming_new(&self) -> bool {
+        matches!(self.naming, Some(Naming::File(_) | Naming::Folder(_)))
+    }
     pub fn stop_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.naming = None;
         self.name_edit.update(cx, |edit, cx| edit.revert(cx));
@@ -2615,6 +2632,7 @@ impl FilesPage {
                 p.list(folder.clone(), cx);
                 p.tree.select(&made);
                 p.pick = Some(Pick::Node(made.clone()));
+                p.refresh_status(cx);
                 p.refresh_recent(cx);
                 p.keep(cx);
                 // A new file opens, to be written.
@@ -2661,6 +2679,7 @@ impl FilesPage {
                     }
                     p.tree.open.remove(&path);
                     p.list(paths::parent(&path), cx);
+                    p.refresh_status(cx);
                     p.refresh_recent(cx);
                 }
                 cx.notify()
@@ -3370,6 +3389,10 @@ impl FilesPage {
     /// The find takes the keyboard: in the list, or (Reader) opened over
     /// the file.
     pub fn find_anywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The name stands where the find does: a find puts it away.
+        if self.naming_new() {
+            self.stop_naming(window, cx);
+        }
         if self.side == Side::Hidden && !self.is_panel {
             self.palette = true;
         }

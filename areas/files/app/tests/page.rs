@@ -2562,6 +2562,139 @@ fn conflicting_save_can_write_a_separate_copy(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Esc on the question before an edited tab closes keeps the tab and the
+/// edit, asking nothing more; a save puts the question away, so none is
+/// left about a file already saved (ahjo-2jmy).
+#[gpui::test]
+fn the_closing_question_ends_with_esc_or_a_save(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-closing-question");
+    std::fs::write(root.join("note.txt"), "before").unwrap();
+    let running = start(root.clone());
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[ahjo_files_app::build], Some(url), None, w, cx)
+    });
+    tree(cx, "file-row-note.txt");
+    click(cx, "file-row-note.txt");
+    until(cx, "viewer", |cx| cx.debug_bounds("files-edit").is_some());
+    click(cx, "files-edit");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("my draft");
+    let asked = |cx: &mut VisualTestContext| cx.debug_bounds("files-closing").is_some();
+    cx.simulate_keystrokes("ctrl-w");
+    until(cx, "asked before closing", asked);
+    cx.simulate_keystrokes("escape");
+    until(cx, "the question put away", |cx| !asked(cx));
+    assert!(cx.debug_bounds("files-keep-editing").is_none());
+    assert!(cx.debug_bounds("files-unsaved").is_some());
+
+    cx.simulate_keystrokes("ctrl-w");
+    until(cx, "asked again", asked);
+    std::fs::write(root.join("note.txt"), "other edit").unwrap();
+    cx.simulate_keystrokes("ctrl-s");
+    until(cx, "conflict", |cx| {
+        cx.debug_bounds("conflict-copy").is_some()
+    });
+    click(cx, "conflict-copy");
+    until(cx, "the copy saved and shown", |cx| {
+        cx.debug_bounds("file-view-note (mine).txt").is_some()
+    });
+    assert!(!asked(cx));
+    assert!(cx.debug_bounds("files-keep-editing").is_none());
+    assert_eq!(
+        std::fs::read(root.join("note (mine).txt")).unwrap(),
+        b"my draft"
+    );
+    assert_eq!(std::fs::read(root.join("note.txt")).unwrap(), b"other edit");
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Ctrl+S saves with the keyboard in the replace field, and it stays there
+/// (ahjo-z0f7).
+#[gpui::test]
+fn ctrl_s_saves_from_the_replace_field(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-save-from-replace");
+    std::fs::write(root.join("note.txt"), "one tide, two tide").unwrap();
+    let running = start(root.clone());
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[observed_files], Some(url), None, w, cx)
+    });
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    tree(cx, "file-row-note.txt");
+    click(cx, "file-row-note.txt");
+    until(cx, "viewer", |cx| cx.debug_bounds("files-edit").is_some());
+    cx.simulate_keystrokes("ctrl-h");
+    cx.simulate_input("tide");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("wave");
+    click(cx, "files-replace-all");
+    until(cx, "replaced", |cx| {
+        cx.debug_bounds("files-unsaved").is_some()
+    });
+    page.update_in(cx, |p, w, cx| {
+        ahjo_app_kit::widgets::field::focus(&p.infile_with, w, cx)
+    });
+    cx.simulate_keystrokes("ctrl-s");
+    until(cx, "saved", |_| {
+        std::fs::read(root.join("note.txt")).ok().as_deref() == Some(b"one wave, two wave")
+    });
+    assert!(page.update_in(cx, |p, w, cx| p.infile_with.read(cx).is_focused(w)));
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The box for a new file's name, left by a click elsewhere, goes away
+/// with Esc, and a find takes its place (ahjo-suep).
+#[gpui::test]
+fn a_new_name_left_behind_gives_the_find_its_place_back(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-name-left");
+    std::fs::write(root.join("note.txt"), "before").unwrap();
+    let running = start(root.clone());
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[observed_files], Some(url), None, w, cx)
+    });
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    tree(cx, "file-row-note.txt");
+    click(cx, "file-row-note.txt");
+    until(cx, "viewer", |cx| cx.debug_bounds("files-edit").is_some());
+    let naming = |cx: &mut VisualTestContext| cx.debug_bounds("files-name").is_some();
+    for (place, key) in [
+        ("the list", "escape"),
+        ("the text", "escape"),
+        ("the text", "ctrl-p"),
+    ] {
+        click(cx, "files-new");
+        menu(cx, "New file");
+        cx.simulate_input("left.txt");
+        until(cx, "naming", naming);
+        page.update_in(cx, |p, w, cx| match place {
+            "the list" => w.focus(&p.focus, cx),
+            _ => ahjo_app_kit::widgets::code::Code::focus(&p.code, w, cx),
+        });
+        cx.simulate_keystrokes(key);
+        until(cx, "the find in its place", |cx| {
+            !naming(cx) && cx.debug_bounds("files-search").is_some()
+        });
+    }
+    cx.simulate_input("note");
+    assert_eq!(
+        page.read_with(cx, |p, cx| p.query.read(cx).text.clone()),
+        "note"
+    );
+    assert!(!root.join("left.txt").exists());
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A save answered after another file was opened still lands on its own
 /// tab: coming back finds it saved, and the next save is not a conflict
 /// with the app's own write.

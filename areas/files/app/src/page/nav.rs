@@ -627,6 +627,16 @@ impl FilesPage {
             "tab" if ctrl && !alt => self.switch_step(!shift, cx),
             "escape" if self.switching.is_some() => self.switch_done(false, window, cx),
             "escape" if self.closing.is_some() => self.close_cancel(cx),
+            "escape" if self.naming_new() => self.stop_naming(window, cx),
+            // The editor saves by itself; its find and replace fields do not.
+            "s" if ctrl
+                && !alt
+                && !shift
+                && self.infile_focused(window, cx)
+                && self.opened.as_ref().is_some_and(|o| o.editing) =>
+            {
+                self.save(cx)
+            }
             "pageup" | "pagedown" if ctrl && !alt && !shift => {
                 self.step_tab(if k.key == "pageup" { -1 } else { 1 }, window, cx)
             }
