@@ -340,8 +340,16 @@ impl Ops {
             if coming {
                 sends.extend(day.coming);
             }
-            // A day in which more were missed than are named is a band too.
-            let more = gaps.iter().any(|&(a, b)| a < until && from < b);
+            // A day in which more were missed than are named is a band too:
+            // one its schedule sends on between those named.
+            let more = gaps.iter().any(|&(a, b)| {
+                let after = a + SignedDuration::from_nanos(1);
+                let (from, until) = (from.max(after), until.min(b));
+                from < until
+                    && !schedule::sends_between(&sends_by, Some(a), from, until, 1)
+                        .0
+                        .is_empty()
+            });
             if day.frequent || more {
                 let missed = missed.iter().filter(|t| from <= **t && **t < until);
                 let unsent = match (more, missed.count()) {
@@ -814,6 +822,39 @@ mod tests {
         );
         let single = |o: &&Occurrence| o.state == State::Unsent && ops.marked(o);
         assert_eq!(ops.occurrences.iter().filter(single).count(), 0);
+    }
+
+    /// Hourly on weekdays, down from Friday 4 to Wednesday 9 December: the
+    /// weekend, on which nothing was due, says nothing.
+    #[test]
+    fn a_day_with_nothing_due_in_a_long_outage_has_no_band() {
+        let mut p = daily();
+        p.schedule.expression = "0 9-17 * * 1-5".into();
+        let due: Vec<_> = [4, 7, 8, 9]
+            .iter()
+            .flat_map(|day| (9..=17).map(move |h| at(&format!("2026-12-{day:02}T{h:02}:00:00Z"))))
+            .collect();
+        p.audit.push(ahjo_scheduled_contract::AuditEntry {
+            at: at("2026-12-09T18:00:00Z"),
+            actor: String::new(),
+            action: "missed".into(),
+            message: ahjo_scheduled_contract::late::missed_words(&due, "were lost").unwrap(),
+        });
+        let ops = Ops::gather(
+            &Read {
+                prompts: vec![("n", &p)],
+                ..Read::default()
+            },
+            window(),
+        );
+        let bands: Vec<_> = (ops.bands.iter())
+            .filter(|b| !b.unsent.is_empty())
+            .map(|b| b.from)
+            .collect();
+        assert!(bands.contains(&at("2026-12-04T00:00:00Z")), "{bands:?}");
+        for weekend in ["2026-12-05T00:00:00Z", "2026-12-06T00:00:00Z"] {
+            assert!(!bands.contains(&at(weekend)), "{bands:?}");
+        }
     }
 
     #[test]
