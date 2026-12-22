@@ -7,6 +7,12 @@ on:
   pull_request:
   workflow_call:
 
+# A newer push to a branch ends that branch's older run, which would only hold
+# a runner others wait for. Every commit on main keeps its own full run.
+concurrency:
+  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   rust:
     runs-on: ubuntu-latest
