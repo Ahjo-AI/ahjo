@@ -110,7 +110,8 @@ bin/
     desk/        Ahjo Desk's server and the `desk` command
     brain/       Ahjo Brain's server and the `brain` command
 engine/         terminal engine, session holder, issue references, relay model and engine,
-                an ask's model and the desk's records, the brain's pages
+                an ask's model and the desk's records, the brain's pages, Host's
+                decision on what may start
 vendor/         patched upstream crates (`Cargo.toml`, `[patch.crates-io]`)
 ```
 

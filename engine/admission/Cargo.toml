@@ -1,0 +1,12 @@
+[package]
+name = "ahjo-admission"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+description = "Whether a job may start on this machine now: Host's decision and its estimates, as pure functions. No I/O."
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

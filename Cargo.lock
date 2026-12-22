@@ -166,6 +166,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahjo-admission"
+version = "0.0.1"
+
+[[package]]
 name = "ahjo-app-brain"
 version = "0.1.0"
 dependencies = [
@@ -604,6 +608,7 @@ dependencies = [
 name = "ahjo-host"
 version = "0.1.0"
 dependencies = [
+ "ahjo-admission",
  "ahjo-core",
  "ahjo-host-contract",
  "ahjo-node-kit",
