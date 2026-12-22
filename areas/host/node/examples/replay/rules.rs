@@ -18,8 +18,13 @@ const MIB: u64 = 1 << 20;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rule {
     /// heavy's and gpu-lock's, as `/srv/tools/heavy/heavy` (`admit`) and
-    /// `/srv/gpu-lock/gpu_claims.py` (`decide`) have them.
-    HeavyAndGpuLock,
+    /// `/srv/gpu-lock/gpu_claims.py` (`decide`) had them on 2026-12-22. Left
+    /// out: what gpu-lock does about a lock held by a program it does not
+    /// manage, and its three passes.
+    HeavyAndGpuLock {
+        /// [`Job::used_by_heavys_count`].
+        active_percent: u64,
+    },
     Host(Estimate),
 }
 
@@ -63,6 +68,7 @@ struct Replay<'a> {
     /// heavy's queue: who holds its lock.
     in_front: Option<usize>,
     card_shared: u64,
+    active_percent: u64,
     outcome: Outcome,
 }
 
@@ -77,6 +83,7 @@ pub fn replay(jobs: &[Job], machine: &Machine, settings: &Settings, rule: Rule) 
         ended: HashMap::new(),
         in_front: None,
         card_shared: 0,
+        active_percent: 0,
         outcome: Outcome {
             started: vec![None; jobs.len()],
             hold: jobs.iter().map(|job| job.declared).collect(),
@@ -117,7 +124,10 @@ pub fn replay(jobs: &[Job], machine: &Machine, settings: &Settings, rule: Rule) 
             .waiting
             .retain(|waiting| jobs[waiting.job].left_at.is_none_or(|left| now < left));
         match rule {
-            Rule::HeavyAndGpuLock => replay.old_tools(),
+            Rule::HeavyAndGpuLock { active_percent } => {
+                replay.active_percent = active_percent;
+                replay.old_tools();
+            }
             Rule::Host(estimate) => replay.host(estimate),
         }
     }
@@ -228,8 +238,15 @@ impl<'a> Replay<'a> {
     }
 
     fn pool_used(&self) -> u64 {
-        let of = |(&job, &started): (&usize, &u64)| self.jobs[job].held(self.now - started);
+        if self.running.is_empty() {
+            return 0; // heavy counts nothing that ended jobs left in an empty pool
+        }
+        let of = |(&job, &started): (&usize, &u64)| self.heavys_count(job, started);
         self.running.iter().map(of).sum::<u64>() + self.pool_other()
+    }
+
+    fn heavys_count(&self, job: usize, started: u64) -> u64 {
+        self.jobs[job].used_by_heavys_count(self.now - started, self.active_percent)
     }
 
     /// heavy counts whole mebibytes, and what finished jobs left rounded up.
@@ -244,6 +261,7 @@ impl<'a> Replay<'a> {
             .filter(|&(_, &started)| self.now - started < self.settings.windows_ramp_ms)
             .map(|(&running, _)| self.jobs[running].windows)
             .sum();
+        let ramping = if job.windows > 0 { ramping } else { 0 };
         let needed = self.settings.windows_floor + job.windows + ramping;
         // Not asked is no reason to wait, to heavy.
         let available = self.machine.windows_available(self.now);
@@ -252,10 +270,8 @@ impl<'a> Replay<'a> {
 
     fn heavy_fits(&self, job: &Job) -> bool {
         let held = |(&running, &started): (&usize, &u64)| {
-            let running = &self.jobs[running];
-            running
-                .declared
-                .saturating_sub(running.held(self.now - started))
+            let used = self.heavys_count(running, started);
+            self.jobs[running].declared.saturating_sub(used)
         };
         let pending: u64 = self.running.iter().map(held).sum();
         self.pool_used() + pending + job.declared <= self.settings.pool
@@ -409,7 +425,7 @@ impl<'a> Replay<'a> {
         let card_free = self.machine.card_free_without_jobs(self.now);
         Readings {
             held: self.running.iter().map(held).collect(),
-            pool_other: self.pool_other(),
+            pool_other: Some(self.pool_other()),
             wsl_available: Some(self.wsl_available()),
             windows_available: self.machine.windows_available(self.now),
             card_total: Some(self.machine.card_total),

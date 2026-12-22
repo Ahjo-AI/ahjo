@@ -22,6 +22,8 @@ pub struct Sample {
     pub hard: u64,
     pub swap: u64,
     pub mapped: u64,
+    /// File pages mapped into no process.
+    pub cache: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -70,6 +72,14 @@ impl Job {
 
     pub fn hard(&self, after_ms: u64) -> u64 {
         self.sample(after_ms).map_or(0, |s| s.hard)
+    }
+
+    /// What heavy counts a job to use: file pages the kernel calls active
+    /// too. The record does not tell those apart, so a share of the file
+    /// pages no process maps stands for them.
+    pub fn used_by_heavys_count(&self, after_ms: u64, active_percent: u64) -> u64 {
+        self.sample(after_ms)
+            .map_or(0, |s| s.hard + s.mapped + s.cache * active_percent / 100)
     }
 
     pub fn held(&self, after_ms: u64) -> u64 {
@@ -140,8 +150,7 @@ pub struct Record {
     pub counts: BTreeMap<&'static str, usize>,
 }
 
-/// Each line of a file of the record, `None` for one that does not parse.
-/// Empty lines are none.
+/// The lines of a file of the record that are not empty.
 fn lines(path: &Path) -> Result<impl Iterator<Item = Vec<u8>>> {
     let file = File::open(path).with_context(|| path.display().to_string())?;
     let read: Box<dyn Read> = if path.extension().is_some_and(|e| e == "gz") {
@@ -328,6 +337,8 @@ fn job(
                 hard: read(&sample.anon) + read(&sample.shmem) + read(&sample.kernel),
                 swap: read(&sample.swap),
                 mapped: read(&sample.file_mapped),
+                cache: read(&sample.file)
+                    .saturating_sub(read(&sample.shmem) + read(&sample.file_mapped)),
             });
             job.memory_peak = job.memory_peak.max(read(&sample.memory_peak));
             job.was_held_down |= read(&sample.ceiling_hits) > 0;

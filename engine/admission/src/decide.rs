@@ -87,12 +87,11 @@ pub struct Ledger {
 /// What was read just before deciding; `None` where nothing answered.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Readings {
-    /// Memory each granted job holds that cannot be dropped, by its id. A
-    /// job missing here is taken to hold nothing yet, so all it was
-    /// promised is kept for it.
+    /// Memory each granted job holds that cannot be dropped, by its id: 0
+    /// for one that has not begun. A job missing here did not answer.
     pub held: BTreeMap<String, u64>,
     /// Memory in the pool that belongs to no granted job.
-    pub pool_other: u64,
+    pub pool_other: Option<u64>,
     pub wsl_available: Option<u64>,
     pub windows_available: Option<u64>,
     pub card_total: Option<u64>,
@@ -131,6 +130,8 @@ pub enum Answer {
         behind_another: bool,
     },
     /// It can never start, or could not even with every granted job gone.
+    /// What only the user holds back is waited for: the card they reserved,
+    /// the memory their Windows programs use.
     Refuse(Shortfall),
 }
 
@@ -154,9 +155,18 @@ pub fn decide(
     let is_old = |r: &Request| now.saturating_sub(r.asked_at) >= settings.front_after_ms;
     let alone = machine.shortfall(&[], &request.needs);
     if let Some(short) = alone {
+        let unreserved = Ledger {
+            card_reserved: None,
+            ..ledger.clone()
+        };
+        let unreserved = Machine {
+            ledger: &unreserved,
+            ..machine
+        };
         if is_old(request)
-            && let Some(short) = machine.shortfall_if_empty(&request.needs)
+            && let Some(short) = unreserved.shortfall_if_empty(&request.needs)
             && short.available.is_some()
+            && short.limit != Limit::WindowsFloor
         {
             return Answer::Refuse(short);
         }
@@ -182,18 +192,20 @@ pub fn decide(
         // could start once running jobs end.
         if machine.shortfall(&kept, &other.needs).is_none() {
             kept.push(other.needs.clone());
-        } else if is_old(other) && machine.shortfall_if_empty(&other.needs).is_none() {
+        } else if is_old(other) && machine.may_start_if_empty(&other.needs) {
             let card = other.needs.card;
-            let lacks_card = card.and_then(|card| machine.card_shortfall(&kept, card));
+            let lacks_card = card
+                .and_then(|card| machine.card_shortfall(&kept, card))
+                .is_some_and(|short| short.available.is_some());
             kept.push(match lacks_card {
-                Some(_) => Needs {
+                true => Needs {
                     hold: 0,
                     ceiling: 0,
                     windows: 0,
                     all_cores: false,
                     card,
                 },
-                None => other.needs.clone(),
+                false => other.needs.clone(),
             });
         }
     }
@@ -233,6 +245,7 @@ fn above_machine(settings: &Settings, readings: &Readings, needs: &Needs) -> Opt
         })
 }
 
+#[derive(Clone, Copy)]
 struct Machine<'a> {
     ledger: &'a Ledger,
     readings: &'a Readings,
@@ -288,7 +301,20 @@ impl Machine<'_> {
 
         let hold = needs.hold + kept.iter().map(|kept| kept.hold).sum::<u64>();
         let taken = jobs.iter().map(|job| job.needs.hold.max(self.held(job)));
-        let taken = taken.sum::<u64>() + self.readings.pool_other;
+        // What ended jobs left in an empty pool is the kernel's bookkeeping:
+        // counted, a job that needs the whole pool would never start.
+        let other = match self.readings.pool_other {
+            _ if jobs.is_empty() => 0,
+            Some(other)
+                if jobs
+                    .iter()
+                    .all(|job| self.readings.held.contains_key(&job.id)) =>
+            {
+                other
+            }
+            _ => return short(Limit::Pool, hold, None),
+        };
+        let taken = taken.sum::<u64>() + other;
         if taken + hold > pool {
             return short(Limit::Pool, hold, Some(pool.saturating_sub(taken)));
         }
@@ -304,10 +330,12 @@ impl Machine<'_> {
         let ramping = jobs
             .iter()
             .filter(|job| self.now.saturating_sub(job.granted_at) < self.settings.windows_ramp_ms)
-            .map(|job| job.needs.windows)
-            .sum::<u64>();
-        let windows = needs.windows + kept.iter().map(|kept| kept.windows).sum::<u64>();
-        let needed = windows_floor + ramping + windows;
+            .map(|job| job.needs.windows);
+        // No limit of the machine bounds what a job says it needs of Windows.
+        let needed = ramping.chain(kept.iter().map(|kept| kept.windows)).fold(
+            windows_floor.saturating_add(needs.windows),
+            u64::saturating_add,
+        );
         if self
             .readings
             .windows_available
@@ -326,30 +354,30 @@ impl Machine<'_> {
                 available,
             })
         };
-        let (Some(total), Some(free)) = (self.readings.card_total, self.readings.card_free) else {
-            let needed = match need {
-                CardNeed::Whole => 0,
-                CardNeed::Memory(need) => need,
-            };
-            return short(needed, None);
-        };
         let jobs = self.ledger.granted.iter().filter_map(|job| job.needs.card);
         let kept_jobs = kept.iter().filter_map(|kept| kept.card);
         let others: Vec<CardNeed> = jobs
             .chain(kept_jobs)
             .chain(self.ledger.card_reserved)
             .collect();
+        let needed = match need {
+            CardNeed::Whole => self.readings.card_total.unwrap_or(0),
+            CardNeed::Memory(need) => need,
+        };
+        // Whose the card is needs no reading.
+        if need == CardNeed::Whole && !others.is_empty() || others.contains(&CardNeed::Whole) {
+            return short(needed, Some(0));
+        }
+        let (Some(_), Some(free)) = (self.readings.card_total, self.readings.card_free) else {
+            return short(needed, None);
+        };
         let CardNeed::Memory(need) = need else {
-            return if others.is_empty() {
-                None
-            } else {
-                short(total, Some(0))
-            };
+            return None;
         };
         let mut claimed = 0;
         for other in others {
             match other {
-                CardNeed::Whole => return short(need, Some(0)),
+                CardNeed::Whole => {}
                 CardNeed::Memory(memory) => claimed += memory,
             }
         }
@@ -373,16 +401,29 @@ impl Machine<'_> {
         })
     }
 
+    /// Whether `needs` would fit with every granted job gone, as far as the
+    /// readings tell: one that did not answer costs nobody their place.
+    fn may_start_if_empty(&self, needs: &Needs) -> bool {
+        let short = self.shortfall_if_empty(needs);
+        short.is_none_or(|short| short.available.is_none())
+    }
+
     /// The limit `needs` would not fit under even with every granted job
     /// gone and what they held given back.
     fn shortfall_if_empty(&self, needs: &Needs) -> Option<Shortfall> {
         let jobs = &self.ledger.granted;
         let held: u64 = jobs.iter().map(|job| self.held(job)).sum();
-        let windows: u64 = jobs.iter().map(|job| job.needs.windows).sum();
+        let windows = jobs.iter().map(|job| job.needs.windows);
+        let windows = windows.fold(0, u64::saturating_add);
         let mut readings = self.readings.clone();
+        if jobs.iter().any(|job| !readings.held.contains_key(&job.id)) {
+            readings.wsl_available = None; // what would come free is not known
+        }
         readings.held.clear();
         readings.wsl_available = readings.wsl_available.map(|free| free + held);
-        readings.windows_available = readings.windows_available.map(|free| free + windows);
+        readings.windows_available = readings
+            .windows_available
+            .map(|free| free.saturating_add(windows));
         if self.uses_card() {
             let shared = self.ledger.card_shared + self.settings.card_headroom;
             readings.card_free = readings.card_free.map(|free| free.max(shared));

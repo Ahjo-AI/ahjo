@@ -4,7 +4,7 @@
 //! no clock: the caller brings the ledger, the readings and the time.
 //!
 //! Nothing that runs on the machine calls this yet: heavy and gpu-lock
-//! admit jobs. The replay (`areas/host/node/examples/replay.rs`) tries it on
+//! admit jobs. The replay (`areas/host/node/examples/replay`) tries it on
 //! what they recorded. What Host is for is in `areas/host/README.md`.
 
 mod decide;

@@ -15,6 +15,15 @@ const DAY_MS: u64 = 86_400_000;
 const UTC_OFFSET_MS: u64 = 2 * 3_600_000;
 const WAITED_MS: u64 = 5_000;
 
+/// heavy wrote down what running jobs had still to take at each decision.
+/// Over 536 of those looks, the median share of unmapped file pages it had
+/// counted as used was 64 % (quartiles 36 and 92).
+const OLD: Rule = Rule::HeavyAndGpuLock { active_percent: 64 };
+const OLD_LOW: Rule = Rule::HeavyAndGpuLock { active_percent: 0 };
+const OLD_HIGH: Rule = Rule::HeavyAndGpuLock {
+    active_percent: 100,
+};
+
 fn settings(machine: &Machine) -> Settings {
     Settings {
         pool: 16 * GIB,
@@ -51,6 +60,11 @@ fn waits(jobs: &[Job], outcome: &Outcome, instead: Option<&[u64]>) -> Vec<u64> {
         waits[job] = instead.map_or(at - jobs[job].asked_at, |instead| instead[job]);
     }
     waits
+}
+
+fn never_started(outcome: &Outcome) -> usize {
+    let waiting = outcome.started.iter().filter(|started| started.is_none());
+    waiting.count() - outcome.refused.len()
 }
 
 fn hours(waits: impl IntoIterator<Item = u64>) -> f64 {
@@ -90,6 +104,8 @@ struct Safety {
     ceilings: Breach,
     /// Jobs that came to hold more than was reserved for them.
     over_hold: usize,
+    /// By how much, the furthest first.
+    furthest: Vec<(u64, usize)>,
 }
 
 #[derive(Default, Debug)]
@@ -187,10 +203,15 @@ fn safety(jobs: &[Job], machine: &Machine, settings: &Settings, outcome: &Outcom
         }
     }
     let most = |job: &Job| job.samples.iter().map(|s| s.hard + s.mapped).max();
-    found.over_hold = order
-        .iter()
-        .filter(|&&(_, job)| most(&jobs[job]).unwrap_or(0) > outcome.hold[job])
-        .count();
+    let over = |job: usize| {
+        most(&jobs[job])
+            .unwrap_or(0)
+            .saturating_sub(outcome.hold[job])
+    };
+    let over = order.iter().map(|&(_, job)| (over(job), job));
+    found.furthest = over.filter(|(over, _)| *over > 0).collect();
+    found.furthest.sort_unstable_by(|a, b| b.cmp(a));
+    found.over_hold = found.furthest.len();
     found
 }
 
@@ -213,12 +234,14 @@ pub fn print(record: &Record, loads: &[String]) -> Result<()> {
 
     let host = Rule::Host(Estimate::LastTen);
     let runs = [
-        (Rule::HeavyAndGpuLock, false),
+        (OLD, false),
         (host, false),
         (Rule::Host(Estimate::All), false),
         (Rule::Host(Estimate::Declared), false),
-        (Rule::HeavyAndGpuLock, true),
+        (OLD, true),
         (host, true),
+        (OLD_LOW, false),
+        (OLD_HIGH, false),
     ];
     let outcomes: Vec<(Outcome, Safety)> = std::thread::scope(|threads| {
         let with_vanished = &with_vanished;
@@ -275,11 +298,24 @@ pub fn print(record: &Record, loads: &[String]) -> Result<()> {
         let waits = waits(jobs, outcome, Some(&old));
         row(name, jobs, &waits, outcome.refused.len());
     }
-    for (name, (outcome, _)) in ["old rules", "Host"].iter().zip(&outcomes[4..]) {
+    for (name, (outcome, _)) in ["old rules", "Host"].iter().zip(&outcomes[4..6]) {
         let waits = waits(&with_vanished, outcome, None);
         let name = format!("{name}, with the vanished");
         row(&name, &with_vanished, &waits, outcome.refused.len());
     }
+
+    let ends = [("0 %", &outcomes[6].0), ("100 %", &outcomes[7].0)]
+        .map(|(share, outcome)| (share, waits(jobs, outcome, Some(&real))));
+    for (share, waits) in &ends {
+        row(
+            &format!("old rules, {share} of file cache counted as used"),
+            jobs,
+            waits,
+            0,
+        );
+    }
+    let never: Vec<usize> = outcomes.iter().map(|(o, _)| never_started(o)).collect();
+    println!("\nJobs that never started, run by run: {never:?}");
 
     let mut by_day: BTreeMap<u64, [u64; 3]> = BTreeMap::new();
     let new = waits(jobs, &outcomes[1].0, Some(&old));
@@ -314,7 +350,19 @@ pub fn print(record: &Record, loads: &[String]) -> Result<()> {
         println!();
     }
 
-    println!("## Bars\n\n| Bar | Numbers | |\n|---|---|---|");
+    println!("## Furthest over what Host reserved\n");
+    for &(over, job) in outcomes[1].1.furthest.iter().take(10) {
+        let gib = |bytes: u64| bytes as f64 / GIB as f64;
+        println!(
+            "- {}: {:.1} GiB reserved of {:.1} declared, held {:.1} more",
+            jobs[job].kind,
+            gib(outcomes[1].0.hold[job]),
+            gib(jobs[job].declared),
+            gib(over)
+        );
+    }
+
+    println!("\n## Bars\n\n| Bar | Numbers | |\n|---|---|---|");
     let total = |waits: &[u64]| hours(waits.iter().copied());
     let miss = |real: f64, old: f64| (old - real).abs() / real;
     let missed = miss(total(&real), total(&old));
@@ -401,6 +449,28 @@ pub fn print(record: &Record, loads: &[String]) -> Result<()> {
         least >= 0.15,
         format!("{:.1} % without {}", least * 100.0, day_name(day)),
     );
+    for (share, old) in &ends {
+        let missed = miss(total(&real), total(old));
+        let gain = saved(total(old), total(&new));
+        verdict(
+            &format!("the gain against the old rules at {share}"),
+            gain >= 0.25 && gain > missed,
+            format!("{:.1} %, a miss of {:.1} %", gain * 100.0, missed * 100.0),
+        );
+        for (day, sums) in heaviest {
+            let on_day = jobs
+                .iter()
+                .zip(old)
+                .filter(|(job, _)| crate::report::day(job) == **day);
+            let old: u64 = on_day.map(|(_, wait)| wait).sum();
+            let missed = miss(sums[0] as f64, old as f64);
+            println!(
+                "| miss at {share} on {} | {:.1} % | not barred |",
+                day_name(**day),
+                missed * 100.0
+            );
+        }
+    }
     let both: Vec<u64> = heaviest.iter().map(|(day, _)| **day).collect();
     println!(
         "| without both heaviest days | {:.1} % | not barred |",
@@ -424,6 +494,21 @@ pub fn print(record: &Record, loads: &[String]) -> Result<()> {
     for load in loads {
         made_up(jobs, machine, settings, load, &both)?;
     }
+    println!(
+        "\n## Each job\n\nclaim\tasked at\treally ms\told rules ms\tHost ms\tHost reserved\tdeclared"
+    );
+    for (index, job) in jobs.iter().enumerate() {
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            job.claim,
+            job.asked_at,
+            real[index],
+            old[index],
+            new[index],
+            outcomes[1].0.hold[index],
+            job.declared
+        );
+    }
     Ok(())
 }
 
@@ -437,18 +522,25 @@ fn why_no_estimates(jobs: &[Job], machine: &Machine, settings: &Settings) {
     };
     let declared = Rule::Host(Estimate::Declared);
     let host = Rule::Host(Estimate::LastTen);
-    println!("\n## What the front does\n");
+    // Between two minute lines WSL's free memory is guessed: real jobs
+    // caught short highs that the guess leaves out.
+    let lower = |by: u64| Settings {
+        wsl_floor: settings.wsl_floor - by,
+        ..settings.clone()
+    };
+    let (half, whole) = (&lower(GIB / 2), &lower(GIB));
+    // Two jobs of 8 GiB miss the pool by what ended ones left in it.
+    let larger = &Settings {
+        pool: settings.pool + GIB / 4,
+        ..settings.clone()
+    };
+    println!("\n## What the front does, and the pool\n");
     println!(
         "| Run | Total h | Without card jobs h | Median s | p90 s | p99 s | Longest s | Over 5 s | Refused |"
     );
     println!("|---|---|---|---|---|---|---|---|---|");
     for (name, jobs, settings, rule) in [
-        (
-            "no card jobs: old rules",
-            &builds[..],
-            settings,
-            Rule::HeavyAndGpuLock,
-        ),
+        ("no card jobs: old rules", &builds[..], settings, OLD),
         (
             "no card jobs: Host, no estimates",
             &builds,
@@ -456,14 +548,15 @@ fn why_no_estimates(jobs: &[Job], machine: &Machine, settings: &Settings) {
             declared,
         ),
         ("no card jobs: Host", &builds, settings, host),
-        (
-            "no room kept: old rules",
-            jobs,
-            never,
-            Rule::HeavyAndGpuLock,
-        ),
+        ("no room kept: old rules", jobs, never, OLD),
         ("no room kept: Host, no estimates", jobs, never, declared),
         ("no room kept: Host", jobs, never, host),
+        ("WSL floor 0.5 GiB lower: old rules", jobs, half, OLD),
+        ("WSL floor 0.5 GiB lower: Host", jobs, half, host),
+        ("WSL floor 1 GiB lower: old rules", jobs, whole, OLD),
+        ("WSL floor 1 GiB lower: Host", jobs, whole, host),
+        ("pool 256 MiB larger: old rules", jobs, larger, OLD),
+        ("pool 256 MiB larger: Host", jobs, larger, host),
     ] {
         let outcome = replay(jobs, machine, settings, rule);
         row(
@@ -532,6 +625,7 @@ fn made_up(
             hard: numbers[2] + numbers[6],
             swap: 0,
             mapped: numbers[7],
+            cache: numbers[3].saturating_sub(numbers[6] + numbers[7]),
         });
     }
     let model = Job {
@@ -556,7 +650,7 @@ fn made_up(
     };
     println!("\n## Made up: {load}\n");
     println!(
-        "Stated to hold {:.1} GiB and touch {:.1}; the old rules reserve the whole pool. Once an hour on the two heaviest days.\n",
+        "Stated to hold {:.1} GiB and touch {:.1}; the old rules reserve all it declares. Once an hour on the two heaviest days.\n",
         hold as f64 / GIB as f64,
         touches as f64 / GIB as f64
     );
@@ -564,15 +658,19 @@ fn made_up(
         "| Rule | Started | Turned away | Total wait h | Times over the pool | Others' extra wait h |"
     );
     println!("|---|---|---|---|---|---|");
-    for (name, rule) in [
-        ("old rules", Rule::HeavyAndGpuLock),
-        ("Host", Rule::Host(Estimate::LastTen)),
+    for (name, rule, declared) in [
+        ("old rules, 16 GiB declared", OLD, 16 * GIB),
+        ("old rules, 11 GiB declared", OLD, 11 * GIB),
+        ("Host", Rule::Host(Estimate::LastTen), 16 * GIB),
     ] {
+        let model = &Job {
+            declared,
+            ..model.clone()
+        };
         let hours_asked = days
             .iter()
             .flat_map(|day| (0..24).map(move |h| day * DAY_MS - UTC_OFFSET_MS + h * 3_600_000));
         let results: Vec<[f64; 5]> = std::thread::scope(|threads| {
-            let model = &model;
             let running: Vec<_> = hours_asked
                 .map(|at| {
                     threads.spawn(move || one_made_up(jobs, machine, settings, model, rule, at))

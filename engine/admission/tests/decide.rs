@@ -29,6 +29,7 @@ fn readings() -> Readings {
         windows_available: Some(12 * GIB),
         card_total: Some(16 * GIB),
         card_free: Some(14 * GIB),
+        pool_other: Some(0),
         ..Readings::default()
     }
 }
@@ -87,8 +88,14 @@ fn all_held(granted: &[Granted]) -> Readings {
     readings
 }
 
+/// The answer when every granted job answers: with 0 where `readings`
+/// says nothing of it.
 fn answer(ledger: &Ledger, readings: &Readings, request: &Request) -> Answer {
-    decide(ledger, readings, &settings(), request, NOW)
+    let mut readings = readings.clone();
+    for job in &ledger.granted {
+        readings.held.entry(job.id.clone()).or_insert(0);
+    }
+    decide(ledger, &readings, &settings(), request, NOW)
 }
 
 #[track_caller]
@@ -378,6 +385,99 @@ fn a_reading_that_does_not_answer_never_grants_and_never_refuses() {
         silence(&mut read);
         waits(&ledger(&[], &[]), &read, &old, limit, false);
     }
+}
+
+#[test]
+fn a_running_job_that_does_not_answer_grants_nothing_and_refuses_nothing() {
+    let running = [runs("a", memory(2))];
+    let now = ledger(&running, &[]);
+    let old = asks("old", 60, memory(10));
+    let mut no_job = readings();
+    no_job.wsl_available = Some(14 * GIB);
+    let mut no_pool = all_held(&running);
+    no_pool.pool_other = None;
+    for read in [no_job, no_pool] {
+        match decide(&now, &read, &settings(), &old, NOW) {
+            Answer::Wait { short, .. } => {
+                assert_eq!((short.limit, short.available), (Limit::Pool, None));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_reading_that_does_not_answer_costs_an_old_request_no_place() {
+    let running = [runs("running", memory(7))];
+    let render = Needs {
+        card: Some(CardNeed::Memory(GIB)),
+        ..memory(11)
+    };
+    let now = ledger(&running, &[asks("render", 60, render)]);
+    let mut read = all_held(&running);
+    read.card_free = None;
+    waits(&now, &read, &asks("build", 0, memory(8)), Limit::Pool, true);
+}
+
+#[test]
+fn a_job_that_needs_the_whole_pool_starts_in_an_empty_one() {
+    let mut read = readings();
+    read.pool_other = Some(GIB / 8);
+    let whole = asks("whole", 0, memory(16));
+    grants(&ledger(&[], &[]), &read, &whole);
+    // Beside a running job, what ended ones left counts.
+    let running = [runs("running", memory(8))];
+    let half = asks("half", 0, memory(8));
+    waits(&ledger(&running, &[]), &read, &half, Limit::Pool, false);
+}
+
+#[test]
+fn what_the_user_holds_back_is_waited_for_however_long() {
+    let mut reserved = ledger(&[], &[]);
+    reserved.card_reserved = Some(CardNeed::Whole);
+    for need in [CardNeed::Whole, CardNeed::Memory(GIB)] {
+        let old = asks("old", 600, on_card(need));
+        waits(&reserved, &readings(), &old, Limit::Card, false);
+    }
+    let mut read = readings();
+    read.windows_available = Some(3 * GIB);
+    let old = asks("old", 600, memory(2));
+    waits(&ledger(&[], &[]), &read, &old, Limit::WindowsFloor, false);
+    let endless = Needs {
+        windows: u64::MAX,
+        ..memory(1)
+    };
+    let endless = asks("endless", 0, endless);
+    waits(
+        &ledger(&[], &[]),
+        &readings(),
+        &endless,
+        Limit::WindowsFloor,
+        false,
+    );
+}
+
+#[test]
+fn two_jobs_that_use_every_core_run_at_once() {
+    let build = Needs {
+        all_cores: true,
+        ..memory(2)
+    };
+    let running = [runs("a", build.clone()), runs("b", build.clone())];
+    let third = asks("c", 0, build);
+    waits(
+        &ledger(&running, &[]),
+        &readings(),
+        &third,
+        Limit::Cores,
+        false,
+    );
+    grants(&ledger(&running[..1], &[]), &readings(), &third);
+    grants(
+        &ledger(&running, &[]),
+        &readings(),
+        &asks("d", 0, memory(2)),
+    );
 }
 
 #[test]
