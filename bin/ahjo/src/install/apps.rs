@@ -45,14 +45,33 @@ pub fn in_data(unit: &Unit) -> Result<PathBuf, Error> {
         .ok_or_else(|| Error::new("no_home", "no folder for the apps the node hands out"))
 }
 
-/// Removes what the node handed out from `apps`, and the folder when that
-/// leaves it empty: `[node] apps` may name a folder that holds more.
+/// Removes the builds in a platform's folder `dir`, all but `keep`'s: the
+/// folders with a manifest, and what a publish that was cut short left. What
+/// else is there is not Ahjo's, as `[node] apps` may name any folder.
+fn clear(dir: &Path, keep: Option<&str>) -> Result<(), Error> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let (path, name) = (entry.path(), entry.file_name());
+        let name = name.to_string_lossy();
+        let cut_short =
+            name.starts_with('.') && (name.ends_with(".new") || name.ends_with(".previous"));
+        if Some(&*name) != keep && (cut_short || path.join(MANIFEST).is_file()) {
+            std::fs::remove_dir_all(&path).map_err(|e| io("removing", &path, e))?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes what the node handed out from `apps` ([`clear`]), and each folder
+/// that leaves empty: `[node] apps` may name a folder that holds more.
 pub fn remove_all(apps: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut removed = Vec::new();
     for name in [PLATFORM, LINUX] {
         let path = apps.join(name);
-        if path.is_dir() {
-            std::fs::remove_dir_all(&path).map_err(|e| io("removing", &path, e))?;
+        clear(&path, None)?;
+        if std::fs::remove_dir(&path).is_ok() {
             removed.push(path);
         }
     }
@@ -134,17 +153,7 @@ pub fn put(from: &Path, apps: &Path, version: &str) -> Result<PathBuf, Error> {
 
 /// Removes every version's apps under `apps` but `keep`'s.
 pub fn prune(apps: &Path, keep: &str) -> Result<(), Error> {
-    let dir = apps.join(PLATFORM);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Ok(());
-    };
-    for entry in entries.flatten() {
-        if entry.file_name() != keep {
-            let path = entry.path();
-            std::fs::remove_dir_all(&path).map_err(|e| io("removing", &path, e))?;
-        }
-    }
-    Ok(())
+    clear(&apps.join(PLATFORM), Some(keep))
 }
 
 /// Removes `version`'s apps, as a failed upgrade does.
@@ -328,16 +337,36 @@ impl Published {
     /// Keeps it as the only Linux build handed out, removing the others and
     /// what it replaced.
     pub fn keep(self) -> Result<(), Error> {
-        let dir = self.apps.join(LINUX);
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return Ok(());
-        };
-        for entry in entries.flatten() {
-            if entry.file_name() != self.version.as_str() {
-                let path = entry.path();
-                std::fs::remove_dir_all(&path).map_err(|e| io("removing", &path, e))?;
-            }
+        clear(&self.apps.join(LINUX), Some(&self.version))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `[node] apps` may name a folder with the user's own files in it.
+    #[test]
+    fn only_builds_are_pruned_and_removed() {
+        let apps = ahjo_testkit::fresh_dir("ahjo-apps-clear");
+        let linux = apps.join(LINUX);
+        for build in ["1.0.0", "2.0.0", ".3.0.0.7.new"] {
+            std::fs::create_dir_all(linux.join(build)).unwrap();
         }
-        Ok(())
+        for build in ["1.0.0", "2.0.0"] {
+            std::fs::write(linux.join(build).join(MANIFEST), "{}").unwrap();
+        }
+        let mine = linux.join("backups/notes.txt");
+        std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
+        std::fs::write(&mine, "mine").unwrap();
+
+        clear(&linux, Some("2.0.0")).unwrap();
+        let there = |name: &str| linux.join(name).exists();
+        assert!(!there("1.0.0") && !there(".3.0.0.7.new") && there("2.0.0"));
+
+        remove_all(&apps).unwrap();
+        assert!(!there("2.0.0"));
+        assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine");
+        std::fs::remove_dir_all(&apps).unwrap();
     }
 }
