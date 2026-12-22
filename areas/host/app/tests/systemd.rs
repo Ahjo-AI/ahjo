@@ -1,7 +1,8 @@
-//! A disposable user unit exercised through the Processes page and the
-//! CLI on a testkit node, against the user's own systemd: a unit linked for
-//! this run only, removed after. The page's events come from a journalctl
-//! the test writes, which can read nothing: the real journal is not read.
+//! A user's service exercised through the Processes page and the CLI on a
+//! testkit node, against a systemctl the test writes, which keeps the
+//! service's state in the test's folder: the user's own systemd is neither
+//! read nor changed. The page's events come from a journalctl the test
+//! writes too, which can read nothing.
 #![cfg(target_os = "linux")]
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_node_kit::{NodeClient, cli};
@@ -10,55 +11,52 @@ use ahjo_testkit::node::Node;
 use ahjo_testkit::tmux::{stubbed_path, write_script};
 use gpui::TestAppContext;
 use serde_json::{Value, json};
-use std::{path::PathBuf, process::Command};
+use std::path::PathBuf;
 
-struct Unit {
-    name: String,
-    dir: PathBuf,
-}
-impl Unit {
-    fn new() -> Self {
-        let dir = ahjo_testkit::fresh_dir("host-service-unit");
-        let name = format!(
-            "ahjo-test-{}.service",
-            dir.file_name().unwrap().to_string_lossy()
-        );
-        let file = dir.join(&name);
-        std::fs::write(
-            &file,
-            "[Service]\nType=exec\nExecStart=/usr/bin/sleep 3600\n",
-        )
-        .unwrap();
-        let out = Command::new("systemctl")
-            .args(["--user", "link", "--runtime"])
-            .arg(file)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        Self { name, dir }
-    }
-}
-impl Drop for Unit {
-    fn drop(&mut self) {
-        for args in [
-            vec!["stop", self.name.as_str()],
-            vec!["disable", "--runtime", self.name.as_str()],
-            vec!["reset-failed", self.name.as_str()],
-        ] {
-            let _ = Command::new("systemctl").arg("--user").args(args).output();
-        }
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
+/// The one service there is.
+const UNIT: &str = "ahjo-test-fixture.service";
+
+/// A systemctl whose user manager holds [`UNIT`], linked and not enabled,
+/// and whose system manager holds nothing. The unit's file is said to be in
+/// a runtime folder, where a linked one is, and is not there. Beside it,
+/// `state` says whether the service runs, and `actions` lists what it was
+/// told to do.
+const SYSTEMCTL: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+if [ "$1" != --user ]; then echo '[]'; exit 0; fi
+shift
+unit=ahjo-test-fixture.service
+case "$1" in
+list-unit-files) echo "[{\"unit_file\":\"$unit\",\"state\":\"linked-runtime\",\"preset\":null}]" ;;
+list-units) echo '[]' ;;
+show)
+  shift
+  for a; do
+    case "$a" in
+    -*) ;;
+    "$unit")
+      if [ "$(cat "$here/state")" = running ]; then active=active sub=running; else active=inactive sub=dead; fi
+      printf 'Id=%s\nDescription=Fixture\nLoadState=loaded\nActiveState=%s\nSubState=%s\nResult=success\nFragmentPath=%s\nUnitFileState=linked-runtime\nTransient=no\n\n' "$unit" "$active" "$sub" "/run/ahjo-test/systemd/user/$unit" ;;
+    *) printf 'Id=%s\nLoadState=not-found\nActiveState=inactive\n\n' "$a" ;;
+    esac
+  done ;;
+start | restart | stop)
+  if [ "$2" != "$unit" ]; then echo "Unit $2 not found." >&2; exit 5; fi
+  echo "$1" >>"$here/actions"
+  if [ "$1" = stop ]; then echo stopped >"$here/state"; else echo running >"$here/state"; fi ;;
+*) echo "refused" >&2; exit 1 ;;
+esac
+"#;
+
 struct Fixture {
     config: PathBuf,
+    /// Where the fake systemctl keeps its files.
+    fakes: PathBuf,
 }
 fn start() -> Served<Fixture> {
     let fakes = ahjo_testkit::fresh_dir("ahjo-host-systemd-fakes");
+    write_script(&fakes.join("systemctl"), SYSTEMCTL);
+    std::fs::write(fakes.join("state"), "stopped\n").unwrap();
     write_script(
         &fakes.join("journalctl"),
         "#!/bin/sh\necho 'No journal files were opened.' >&2\nexit 1\n",
@@ -72,7 +70,7 @@ fn start() -> Served<Fixture> {
     serve(move || async move {
         let node = Node::start(&[ahjo_host::LISTING], &config).await.unwrap();
         let config = node.dir().join("config.toml");
-        Started::new(node, Fixture { config })
+        Started::new(node, Fixture { config, fakes })
     })
 }
 fn selector(s: String) -> &'static str {
@@ -119,8 +117,7 @@ fn refused(url: &str, path: &str, id: &str) -> String {
     .unwrap()
 }
 #[gpui::test]
-fn disposable_systemd_service_and_host_health_journey(cx: &mut TestAppContext) {
-    let unit = Unit::new();
+fn a_user_service_and_host_health_journey(cx: &mut TestAppContext) {
     let node = start();
     let temp = ahjo_testkit::fresh_dir("host-service-app");
     cx.executor().allow_parking();
@@ -141,9 +138,9 @@ fn disposable_systemd_service_and_host_health_journey(cx: &mut TestAppContext) {
             s.hub().read(cx).fleet.here().state == LinkState::Open
         })
     });
-    // Linked for this run only and not enabled: set up but off, folded
-    // under the card of the processes no project owns.
-    let id = format!("user/{}", unit.name);
+    // Linked and not enabled: set up but off, folded under the card of the
+    // processes no project owns.
+    let id = format!("user/{UNIT}");
     let row = selector(format!("process-row-{}-{id}", node.id));
     let state = |s: &str| selector(format!("process-state-{}-{id}-{s}", node.id));
     let fold = selector(format!("processes-fold-{}-unknown", node.id));
@@ -203,8 +200,17 @@ fn disposable_systemd_service_and_host_health_journey(cx: &mut TestAppContext) {
         let answer = command(&node.url, "service", &[verb, &id]);
         assert_eq!(answer["outcome"], "done", "{answer}");
     }
+    // Each press and each command reached systemctl, once and in order.
+    let actions = std::fs::read_to_string(node.fakes.join("actions")).unwrap();
+    let actions: Vec<&str> = actions.lines().collect();
+    assert_eq!(
+        actions,
+        [
+            "start", "restart", "stop", "start", "restart", "stop", "start", "stop"
+        ]
+    );
     // A unit with no file is no process: asked for, it is not found.
-    let missing = format!("user/missing-{}", unit.name);
+    let missing = format!("user/missing-{UNIT}");
     let answer = refused(&node.url, "/api/call/process_restart", &missing);
     assert!(answer.contains("No process"), "{answer}");
     let host = command(&node.url, "host", &["show", "--full"]);
@@ -235,7 +241,7 @@ fn disposable_systemd_service_and_host_health_journey(cx: &mut TestAppContext) {
     click(cx, "tab-host");
     let stopped = selector(format!(
         "host-event-{} stopped",
-        unit.name.trim_end_matches(".service")
+        UNIT.trim_end_matches(".service")
     ));
     until(cx, "the action in the machine's events", |cx| {
         cx.debug_bounds(stopped).is_some()
@@ -266,4 +272,5 @@ fn disposable_systemd_service_and_host_health_journey(cx: &mut TestAppContext) {
         shell.read_with(cx, |s, cx| s.hub().read(cx).settings.keys)
     });
     let _ = std::fs::remove_dir_all(temp);
+    let _ = std::fs::remove_dir_all(&node.fakes);
 }
