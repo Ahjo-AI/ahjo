@@ -49,6 +49,15 @@ pub trait Backend: Send + Sync + 'static {
     /// Kill only if the server generation still matches.
     fn kill_session<'a>(&'a self, session: &'a crate::SessionRef) -> Reply<'a, ()>;
 
+    /// End the session with this id, whoever started it, and what runs in
+    /// it. A job its shell detached, or never hangs up, keeps running.
+    fn end_session<'a>(&'a self, session: &'a str) -> Reply<'a, ()> {
+        Box::pin(async move {
+            self.command(&["kill-session", "-t", session]).await?;
+            Ok(())
+        })
+    }
+
     /// Run a command and collect its reply.
     fn command<'a>(&'a self, args: &'a [&'a str]) -> Reply<'a, String>;
 

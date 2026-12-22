@@ -561,13 +561,14 @@ pub async fn mouse(backend: &dyn Backend, on: bool) -> Result<()> {
     Ok(())
 }
 
-/// Kills exactly the session with this id.
+/// Ends exactly the session with this id and what runs in it.
 pub async fn delete(backend: &dyn Backend, session: &str) -> Result<()> {
     if !is_session_id(session) {
         bail!("{session:?} is not a session id");
     }
-    run(backend, &["kill-session", "-t", session]).await?;
-    Ok(())
+    tokio::time::timeout(TMUX_TIMEOUT, backend.end_session(session))
+        .await
+        .context("ending the session took too long")?
 }
 
 /// Renames exactly the session with this id. tmux refuses a name another

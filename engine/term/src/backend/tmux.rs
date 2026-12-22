@@ -76,6 +76,36 @@ impl Socket {
     }
 }
 
+/// How the session `id` ends: the shell script that hangs up what its panes
+/// run, the condition that it is still there then, and the command that
+/// ends it.
+///
+/// `kill-session` alone closes each pane's terminal, and the kernel wakes a
+/// shell reading it before it sends the hangup. On a busy machine the shell
+/// exits in between, and a shell such as bash passes only a hangup, not an
+/// end of input, on to its background jobs: they stayed running
+/// (ahjo-1vye). So the hangup goes first. The server runs the script, as
+/// its own user and with its own panes' pids; a window that is in another
+/// session too lives on and is left alone.
+///
+/// `run-shell` takes some other session when its target is gone, so the
+/// script names pids only where the id matches.
+fn ending(id: &str) -> anyhow::Result<[String; 3]> {
+    if id
+        .strip_prefix('$')
+        .is_none_or(|n| n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        bail!("invalid session id");
+    }
+    let is_it = format!("#{{==:#{{session_id}},{id}}}");
+    let panes = "#{W:#{?window_linked,,#{P:#{?pane_dead,,#{pane_pid} }}}}";
+    Ok([
+        format!("for pid in #{{?{is_it},{panes},}}; do kill -HUP $pid; done >/dev/null 2>&1; true"),
+        is_it,
+        format!("kill-session -t {id}"),
+    ])
+}
+
 impl Backend for Socket {
     fn has_pane_modes(&self) -> bool {
         true
@@ -163,18 +193,15 @@ impl Backend for Socket {
     fn kill_session<'a>(&'a self, session: &'a crate::SessionRef) -> Reply<'a, ()> {
         Box::pin(async move {
             let id = &session.session_id;
-            if id
-                .strip_prefix('$')
-                .is_none_or(|n| n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()))
-            {
-                bail!("invalid session id");
-            }
+            let [hang_up, still_there, kill] = ending(id)?;
             let generation = session.generation;
             let condition = format!(
                 "#{{&&:#{{==:#{{pid}},{}}},#{{==:#{{start_time}},{}}}}}",
                 generation.pid, generation.start_time
             );
-            let kill = format!("kill-session -t {id}");
+            let kill = format!(
+                "has-session -t {id} ; run-shell -t {id} '{hang_up}' ; if-shell -F -t {id} '{still_there}' '{kill}'"
+            );
             let reply = self
                 .run(&[
                     "if-shell",
@@ -187,6 +214,31 @@ impl Backend for Socket {
             if reply.trim() == "generation-changed" {
                 bail!("server generation changed");
             }
+            Ok(())
+        })
+    }
+
+    fn end_session<'a>(&'a self, session: &'a str) -> Reply<'a, ()> {
+        Box::pin(async move {
+            let [hang_up, still_there, kill] = ending(session)?;
+            self.run(&[
+                "has-session",
+                "-t",
+                session,
+                ";",
+                "run-shell",
+                "-t",
+                session,
+                &hang_up,
+                ";",
+                "if-shell",
+                "-F",
+                "-t",
+                session,
+                &still_there,
+                &kill,
+            ])
+            .await?;
             Ok(())
         })
     }

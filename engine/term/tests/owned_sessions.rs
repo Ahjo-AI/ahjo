@@ -1,4 +1,5 @@
 #![cfg(unix)]
+use ahjo_term::backend::Backend;
 use ahjo_term::{Engine, SessionSpec};
 use ahjo_testkit::tmux::{Server, capture, eventually};
 
@@ -245,5 +246,160 @@ async fn output_keeps_active_style_after_attach_and_resize_reseed() {
         screen.rows[0][11].dim,
         "output after reseeding lost dim style"
     );
+    engine.stop().await;
+}
+
+/// A shell that hangs up its background jobs when it is hung up. `sh` need
+/// not: dash leaves them running.
+const BASH: [&str; 4] = ["bash", "--noprofile", "--norc", "-i"];
+
+/// Starts a job in the background of `session`'s shell and answers its pid.
+async fn background_job(server: &Server, session: &str) -> String {
+    let file = server.dir().join(format!("{session}.pid"));
+    let line = format!("sleep 100 & echo $! > {}", file.display());
+    server.run(&["send-keys", "-t", &format!("={session}:"), &line, "Enter"]);
+    eventually(&format!("the background job in {session}"), || {
+        let pid = std::fs::read_to_string(&file).ok()?;
+        (!pid.trim().is_empty()).then(|| pid.trim().to_owned())
+    })
+    .await
+}
+
+fn bash_session(server: &Server, name: &str) {
+    server.run(&["new-session", "-d", "-s", name, &BASH.join(" ")]);
+}
+
+fn runs(pid: &str) -> bool {
+    let kill = std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status();
+    kill.unwrap().success()
+}
+
+/// Holds every `kill-session` on the server until its file exists. Dropped,
+/// it lets go, so a failed test's server can end.
+struct Held(std::path::PathBuf);
+
+impl Held {
+    fn new(server: &Server) -> Held {
+        let release = server.dir().join("release");
+        let hold = format!(
+            "kill-session=run-shell 'until [ -e {} ]; do sleep 0.05; done' ; kill-session",
+            release.display()
+        );
+        server.run(&["set-option", "-s", "command-alias[100]", &hold]);
+        Held(release)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = std::fs::write(&self.0, "");
+    }
+}
+
+/// The kernel wakes a shell whose terminal closes before it hangs it up,
+/// and one that exits in between leaves its background jobs running
+/// (ahjo-1vye). Here the terminal is held open until the job is gone, so
+/// only a hangup sent before the session is killed can end it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_ends_with_its_shells_background_jobs() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    bash_session(&server, "keep");
+    let kept = background_job(&server, "keep").await;
+    // The session outlives its shell, so that `kill-session` has one to end.
+    server.run(&["set-option", "-g", "remain-on-exit", "on"]);
+    let engine = Engine::start(server.socket());
+    let shell = SessionSpec {
+        command: BASH.map(Into::into).into(),
+        ..spec("owned")
+    };
+    let owned = engine.create_session(shell).await.unwrap();
+    bash_session(&server, "theirs");
+    let theirs = server.display("=theirs:", "#{session_id}");
+    let socket = server.socket();
+    for name in ["owned", "theirs"] {
+        let _ = std::fs::remove_file(server.dir().join("release"));
+        let held = Held::new(&server);
+        let job = background_job(&server, name).await;
+        let ending = async {
+            match name {
+                "owned" => engine.kill_session(&owned).await,
+                _ => socket.end_session(&theirs).await,
+            }
+        };
+        let released = async {
+            let what = format!("the job in {name} to end before its terminal closes");
+            eventually(&what, || (!runs(&job)).then_some(())).await;
+            drop(held);
+        };
+        let (ended, ()) = tokio::join!(ending, released);
+        ended.unwrap();
+        let left = server.run(&["list-sessions", "-F", "#{session_name}"]);
+        assert!(!left.lines().any(|left| left == name), "{left}");
+    }
+    assert!(runs(&kept), "another session's job is left alone");
+    engine.stop().await;
+}
+
+/// Ending a session closes no window that is in another session too, and
+/// ending the server's last session is no failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_shared_with_another_session_outlives_the_one_that_ends() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let socket = server.socket();
+    bash_session(&server, "ends");
+    bash_session(&server, "other");
+    let job = background_job(&server, "ends").await;
+    server.run(&["link-window", "-d", "-s", "=ends:0", "-t", "=other:5"]);
+    let id = |name: &str| server.display(&format!("={name}:"), "#{session_id}");
+    let (ends, other) = (id("ends"), id("other"));
+    socket.end_session(&ends).await.unwrap();
+    // The shell answers, so no hangup is on its way to it.
+    server.run(&["send-keys", "-t", "=other:5", "echo $((40 + 2))", "Enter"]);
+    eventually("the shared window's shell to answer", || {
+        let screen = server.run(&["capture-pane", "-p", "-t", "=other:5"]);
+        screen.lines().any(|line| line == "42").then_some(())
+    })
+    .await;
+    assert!(runs(&job));
+    socket.end_session(&other).await.unwrap();
+    eventually("the shared window's job ends with its last session", || {
+        (!runs(&job)).then_some(())
+    })
+    .await;
+}
+
+/// tmux gives a command whose session is gone an attached client's session
+/// instead, which must not be hung up in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn ending_a_session_that_is_gone_leaves_the_others_alone() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let engine = Engine::start(server.socket());
+    let gone = engine.create_session(spec("gone")).await.unwrap();
+    bash_session(&server, "keep");
+    let job = background_job(&server, "keep").await;
+    engine.kill_session(&gone).await.unwrap();
+    eventually("the engine to attach to the session that is left", || {
+        (server.display("=keep:", "#{session_attached}") != "0").then_some(())
+    })
+    .await;
+    let socket = server.socket();
+    assert!(engine.kill_session(&gone).await.is_err());
+    assert!(socket.end_session(&gone.session_id).await.is_err());
+    server.run(&["send-keys", "-t", "=keep:", "echo $((40 + 2))", "Enter"]);
+    eventually("the shell that is left to answer", || {
+        let screen = server.run(&["capture-pane", "-p", "-t", "=keep:"]);
+        screen.lines().any(|line| line == "42").then_some(())
+    })
+    .await;
+    assert!(runs(&job));
     engine.stop().await;
 }
