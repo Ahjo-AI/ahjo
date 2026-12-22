@@ -1924,6 +1924,7 @@ impl Terminals {
     ) {
         // Another session's history does not carry over.
         self.leave_history(PEEK_SLOT, cx);
+        self.acted = true;
         self.peek = Some(Peek { key: k, pane });
         self.open(Surface::Peek, window, cx);
         self.sync(cx);
@@ -2224,7 +2225,7 @@ impl Page for Terminals {
 
 impl Render for Terminals {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.see_focused(window);
+        self.see_in_front(window, cx);
         // An empty window's keys are its launcher's: the terminal would drop
         // them, having no session to type into.
         let w = self.settings.workspace.focus;

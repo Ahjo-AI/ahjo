@@ -3287,6 +3287,67 @@ fn clicking_a_marked_session_clears_its_mark(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
+/// A report is seen in Peek as in a window, over another page and with the
+/// session in no window: looking at it there clears what it asked, and so
+/// does a key pressed there after a later report.
+#[gpui::test]
+fn a_report_is_seen_in_peek_over_another_page(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-mark-peek") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "mark-peek", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    let key = Key {
+        node: running.node.clone(),
+        user: String::new(),
+        name: "beta".into(),
+    };
+    let id = page.read_with(cx, |p, _| p.fleet.session(&key).unwrap().id.clone());
+    let asks = || {
+        let url = format!(
+            "{}/api/agent/event?session=%24{}&event=needs-input",
+            running.url,
+            &id[1..]
+        );
+        ahjo_node_kit::hook::report(&[url, "{\"message\":\"May I?\"}".into()]);
+    };
+    // What the node says of the session, as every device and the CLI hear it.
+    let news = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, _| {
+            p.fleet
+                .session(&key)
+                .and_then(|s| s.event.as_ref())
+                .map(|e| (e.at, e.seen))
+        })
+    };
+    click(cx, "tab-toy".into());
+    asks();
+    until(cx, "beta asks", |cx| {
+        news(cx).is_some_and(|(_, seen)| !seen)
+    });
+    click(cx, format!("row-{}::beta", running.node));
+    until(cx, "beta in Peek", |cx| {
+        cx.debug_bounds("peek-body").is_some()
+    });
+    until(cx, "looking in Peek is seen", |cx| {
+        news(cx).is_some_and(|(_, seen)| seen)
+    });
+    let (first, _) = news(cx).unwrap();
+    asks();
+    until(cx, "beta asks again", |cx| {
+        news(cx).is_some_and(|(at, _)| at > first)
+    });
+    cx.simulate_input("y");
+    until(cx, "the answer in Peek is seen", |cx| {
+        news(cx).is_some_and(|(at, seen)| at > first && seen)
+    });
+    assert!(
+        page.read_with(cx, |p, _| p.settings.workspace.bound(&key).is_none()),
+        "beta was never put in a window"
+    );
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
 /// Ctrl+Shift+N with all eight windows of the tab holding a session opens the
 /// launcher in a new tab and leaves those windows as they were.
 #[gpui::test]

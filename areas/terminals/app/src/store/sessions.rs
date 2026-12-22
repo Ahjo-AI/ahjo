@@ -201,6 +201,7 @@ fn classify(command: Option<&str>) -> Running<'_> {
         Some("grok") => Running::Harness("grok"),
         Some("agy") => Running::Harness("agy"),
         Some("freehand") => Running::Harness("freehand"),
+        Some("pi") => Running::Harness("pi"),
         Some(c) => Running::Command(c),
     }
 }
@@ -587,6 +588,7 @@ mod tests {
             ("codex", Running::Harness("codex")),
             ("grok", Running::Harness("grok")),
             ("agy", Running::Harness("agy")),
+            ("pi", Running::Harness("pi")),
             ("bash", Running::Nothing),
             ("systemd-run", Running::Nothing),
             ("/usr/bin/systemd-run", Running::Nothing),

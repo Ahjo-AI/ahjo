@@ -1,16 +1,16 @@
 //! Telling the user what an agent reported (docs/protocol.md, Agent
 //! events), as CHROTE tells it: the status line always, the toast, a tone, a
 //! mark on the session's row and tab until he looks at it, and a desktop
-//! notification while the window is not the active one. Looking is the
-//! focused window of the terminal page showing the session while this window
-//! is active, or right after the user acted on the page or showed the
+//! notification while the window is not the active one. Looking is Peek, over
+//! whichever page, or else the focused window of the terminal page, showing
+//! the session while this window is active, or right after the user acted on the page or showed the
 //! session (which needs no window manager to tell); it tells the node, so
 //! every device agrees.
 
 use super::page::Terminals;
 use crate::store::sessions::{self, Key};
 use ahjo_terminals_contract::{AgentEvent, Session};
-use gpui::{Context, SystemNotification, Window};
+use gpui::{App, Context, SystemNotification, Window};
 
 impl Terminals {
     /// The sessions whose agent just reported.
@@ -65,14 +65,22 @@ impl Terminals {
         })
     }
 
-    /// Tells the node the user is looking at the focused session, once
-    /// per report. Runs as the window draws: a lookup and a compare.
-    pub fn see_focused(&mut self, window: &Window) {
+    /// Tells the node the user is looking at the session in front of them,
+    /// once per report: Peek's while it is open, over whichever page, else
+    /// the focused window's. Runs as the page or Peek draws: a lookup and
+    /// a compare.
+    pub fn see_in_front(&mut self, window: &Window, cx: &App) {
         let acted = std::mem::take(&mut self.acted);
-        if !self.shown || !(acted || window.is_window_active()) {
+        if !(acted || window.is_window_active()) {
             return;
         }
-        let Some(key) = self.focused_key() else {
+        let in_front = match &self.peek {
+            // Under another layer nobody sees it.
+            Some(peek) => self.peek_on_top(cx).then(|| peek.key.clone()),
+            None if self.shown => self.focused_key(),
+            None => None,
+        };
+        let Some(key) = in_front else {
             return;
         };
         let Some(s) = self.fleet.session(&key) else {

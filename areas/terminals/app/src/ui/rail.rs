@@ -687,9 +687,11 @@ impl Terminals {
     /// page under it).
     pub fn render_peek(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // Over another page only this draws, not the terminal page.
+        self.see_in_front(window, cx);
         let t = theme(cx).clone();
         let p = self.peek.as_ref()?;
         let key = p.key.clone();
@@ -791,6 +793,8 @@ impl Terminals {
                 .inset_0()
                 .occlude()
                 .track_focus(&self.peek_focus)
+                .capture_any_mouse_down(cx.listener(|s, _, _, _| s.acted = true))
+                .capture_key_down(cx.listener(|s, _, _, _| s.acted = true))
                 .on_key_down(cx.listener(Self::term_key))
                 .flex()
                 .items_center()
