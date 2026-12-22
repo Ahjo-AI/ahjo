@@ -300,6 +300,68 @@ async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
     }
 }
 
+/// Every command the node lists can be done through each connector's tool
+/// set: by the tool of its name, or named to swarm_read or swarm_change,
+/// whichever swarm_search says. Only the brain's are left to the brain's
+/// own tools, which a set forwards. Nothing runs: each is called with an
+/// argument no command takes, which the command itself refuses first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connector_reaches_every_command() {
+    let Some((_tmux, node)) = fresh_node("ahjo-parity") else {
+        return;
+    };
+    let every = list(node.address, "/mcp").await;
+    assert!(every.len() > 100, "{} commands", every.len());
+    let wrong = json!({ "no_such_argument": true });
+    let mut unreached = Vec::new();
+    for set in ahjo::TOOL_SETS {
+        let path = format!("/mcp/{}", set.name);
+        let own = list(node.address, &path).await;
+        for command in &every {
+            let name = command["name"].as_str().unwrap();
+            let run_with = if effect(command).starts_with("reads") {
+                "swarm_read"
+            } else if own.iter().any(|t| t["name"] == name) {
+                name
+            } else {
+                "swarm_change"
+            };
+            let relayed = json!({ "command": name, "arguments": wrong });
+            let forwarded = set
+                .forward
+                .is_some_and(|area| name.starts_with(&format!("{area}_")));
+            if forwarded {
+                let refused = error_of(&call(node.address, &path, run_with, relayed).await);
+                if refused["code"] != "unknown_command" {
+                    unreached.push(format!("{path} {name}: {run_with} answers {refused}"));
+                }
+                continue;
+            }
+            let mut routes = Vec::new();
+            if run_with != name {
+                routes.push((run_with, relayed));
+            }
+            if own.iter().any(|t| t["name"] == name) {
+                routes.push((name, wrong.clone()));
+            }
+            for (tool, arguments) in routes {
+                let refused = error_of(&call(node.address, &path, tool, arguments).await);
+                let says = refused["message"].as_str().unwrap();
+                if !says.starts_with("unknown arguments: no_such_argument") {
+                    unreached.push(format!("{path} {name}: {tool} answers {refused}"));
+                }
+            }
+            let query = json!({ "query": name });
+            let found = call(node.address, &path, "swarm_search", query).await;
+            let first = &found["structuredContent"]["commands"][0];
+            if first["name"] != name || first["run_with"] != run_with {
+                unreached.push(format!("{path} {name}: swarm_search answers {first}"));
+            }
+        }
+    }
+    assert!(unreached.is_empty(), "{}", unreached.join("\n"));
+}
+
 /// How a call fails says whose failure it is: an argument the command does
 /// not take is the command's error naming the fields it does take, through
 /// a set's relay too; a command's failure is a tool result marked isError,
@@ -697,11 +759,6 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
 /// names and error codes.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
-    // The door's port: one free now, as tests pick their own.
-    let door = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
     let Some(tmux) = Server::start_in("ahjo-withheld") else {
         return;
     };
@@ -758,13 +815,14 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     git(&["mv", "secrets/old.env", "moved.env"]);
     let more = format!(
         "withheld_from_connectors = [{:?}, {:?}]\nserved_to_connectors = [{:?}, {:?}]\n\
-         [node]\nconnectors = {{ listen = \"{door}\" }}\n",
+         [node]\nconnectors = {{ listen = \"127.0.0.1:0\" }}\n",
         secrets,
         dir.join("creds.json"),
         secrets.join("handy.env"),
         secrets.join("alias.env"),
     );
     let (_tmux, node) = node_on(tmux, &more);
+    let door = node.door();
     let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
     let voice = path(&secrets.join("voice.env"));
     let code = |result: &Value| {
@@ -1043,16 +1101,13 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
 /// it is asked.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
-    let door = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
     let Some(tmux) = Server::start_in("ahjo-chat-schedule") else {
         return;
     };
     tmux.new_session("probe-target", 80, 24);
-    let more = format!("[node]\nconnectors = {{ listen = \"{door}\" }}\n");
-    let (_tmux, _node) = node_on(tmux, &more);
+    let more = "[node]\nconnectors = { listen = \"127.0.0.1:0\" }\n";
+    let (_tmux, node) = node_on(tmux, more);
+    let door = node.door();
     let set = "/mcp/assistant";
     let change =
         |command: &str, arguments: Value| json!({ "command": command, "arguments": arguments });
@@ -1232,10 +1287,6 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn configured_connector_files_are_scoped_to_their_own_roots() {
-    let door = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
     let Some(tmux) = Server::start_in("ahjo-configured-connector") else {
         return;
     };
@@ -1251,7 +1302,7 @@ async fn configured_connector_files_are_scoped_to_their_own_roots() {
     let more = format!(
         r#"
 [node]
-connectors = {{ listen = "{door}" }}
+connectors = {{ listen = "127.0.0.1:0" }}
 [[node.connector_sets]]
 name = "private-set"
 instructions = {:?}
@@ -1260,7 +1311,8 @@ files = {{ roots = [{root:?}], withheld = [{hidden:?}] }}
 "#,
         dir.join("instructions")
     );
-    let (_tmux, _node) = node_on(tmux, &more);
+    let (_tmux, node) = node_on(tmux, &more);
+    let door = node.door();
     let list = call(door, "/mcp/private-set", "file_list", json!({"path": root})).await;
     assert!(list.to_string().contains("inside.txt"), "{list}");
     assert!(!list.to_string().contains("link.txt"), "{list}");
@@ -1290,10 +1342,6 @@ files = {{ roots = [{root:?}], withheld = [{hidden:?}] }}
 /// access; retreat-23v).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_configured_set_on_a_base_takes_its_tools_and_keeps_its_roots() {
-    let door = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
     let (bridge, _serving, _taken) = fake_bridge().await;
     let Some(tmux) = Server::start_in("ahjo-based-connector") else {
         return;
@@ -1308,7 +1356,7 @@ async fn a_configured_set_on_a_base_takes_its_tools_and_keeps_its_roots() {
 [brain]
 bridge = "http://{bridge}/mcp"
 [node]
-connectors = {{ listen = "{door}" }}
+connectors = {{ listen = "127.0.0.1:0" }}
 [[node.connector_sets]]
 name = "based-set"
 base = "muse"
@@ -1317,7 +1365,8 @@ files = {{ roots = [{root:?}] }}
 "#,
         dir.join("instructions")
     );
-    let (_tmux, _node) = node_on(tmux, &more);
+    let (_tmux, node) = node_on(tmux, &more);
+    let door = node.door();
     let names = |tools: Vec<Value>| -> Vec<String> {
         tools
             .iter()
@@ -1385,10 +1434,6 @@ files = {{ roots = [{root:?}] }}
 async fn a_client_known_to_read_one_copy_of_an_answer_gets_that_one() {
     const CHATGPT: &str = "openai-mcp/1.0.0";
     const GROK: &str = "grok-connectors-manager/0.1.0";
-    let door = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
     let (bridge, _serving, _taken) = fake_bridge().await;
     let Some(tmux) = Server::start_in("ahjo-one-copy") else {
         return;
@@ -1396,9 +1441,10 @@ async fn a_client_known_to_read_one_copy_of_an_answer_gets_that_one() {
     let root = tmux.dir().to_path_buf();
     std::fs::write(root.join("home.png"), png(4, 3)).unwrap();
     let more = format!(
-        "[brain]\nbridge = \"http://{bridge}/mcp\"\n[node]\nconnectors = {{ listen = \"{door}\" }}\n"
+        "[brain]\nbridge = \"http://{bridge}/mcp\"\n[node]\nconnectors = {{ listen = \"127.0.0.1:0\" }}\n"
     );
     let (_tmux, node) = node_on(tmux, &more);
+    let door = node.door();
     let ask = |address, agent, tool: &str, arguments: Value| {
         let params = json!({ "name": tool, "arguments": arguments });
         async move {
@@ -1457,10 +1503,6 @@ async fn a_client_known_to_read_one_copy_of_an_answer_gets_that_one() {
 /// (AH135, ahjo-htsh). A claim made for someone is theirs.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bead_a_chat_changes_names_the_chat() {
-    let door = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
     let Some(tmux) = Server::start_in("ahjo-chat-bead") else {
         return;
     };
@@ -1473,10 +1515,11 @@ async fn a_bead_a_chat_changes_names_the_chat() {
         include_str!("../../../areas/issue/node/tests/fixtures/work/fake-bd.sh"),
     );
     let more = format!(
-        "[issue]\nprojects = [\"beads {}\"]\n[node]\nconnectors = {{ listen = \"{door}\" }}\n",
+        "[issue]\nprojects = [\"beads {}\"]\n[node]\nconnectors = {{ listen = \"127.0.0.1:0\" }}\n",
         store.display()
     );
     let (_tmux, node) = node_on(tmux, &more);
+    let door = node.door();
     let kept = |path: &str| std::fs::read_to_string(store.join(".beads").join(path)).unwrap();
     // Each caller makes two Beads: wk-1 and wk-2, then wk-3 and wk-4, on.
     for (at, (address, agent, actor)) in [

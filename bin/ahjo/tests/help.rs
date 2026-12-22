@@ -192,13 +192,8 @@ fn own_commands_have_help_and_a_wrong_command_line_exits_2() {
 /// plain words or as the one JSON error shape.
 #[test]
 fn a_node_that_is_not_running_is_said_in_one_line_and_exits_3() {
-    // Bound and dropped: a port nothing listens on.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let node = format!("127.0.0.1:{port}");
+    // tcpmux: a port no test is ever given, and nothing serves.
+    let node = "127.0.0.1:1".to_owned();
     let started = std::time::Instant::now();
     let out = ahjo(&["session", "list", "--node", &node]);
     assert!(started.elapsed() < std::time::Duration::from_secs(30));

@@ -12,6 +12,8 @@ pub struct Node {
     pub child: Child,
     /// Where the node said it serves.
     pub address: SocketAddr,
+    /// Where it says its connectors' door serves ([`Node::door`]).
+    door: mpsc::Receiver<SocketAddr>,
     /// Its home, a folder of the test's own.
     home: std::path::PathBuf,
 }
@@ -44,6 +46,7 @@ impl Node {
             .expect("start ahjo serve");
         let stderr = child.stderr.take().unwrap();
         let (served, serving) = mpsc::channel();
+        let (opened, door) = mpsc::channel();
         // Its diagnostics stay in the test's output, and reading on keeps the
         // pipe from filling.
         std::thread::spawn(move || {
@@ -53,11 +56,15 @@ impl Node {
                 if let Some(address) = serving_on(&line) {
                     let _ = served.send(address);
                 }
+                if let Some(address) = door_on(&line) {
+                    let _ = opened.send(address);
+                }
             }
         });
         let mut node = Node {
             child,
             address: listen,
+            door,
             home,
         };
         match serving.recv_timeout(crate::timeout(Duration::from_secs(30))) {
@@ -80,6 +87,14 @@ impl Node {
         }
     }
 
+    /// The connectors' door, on the port it bound, of a node whose config
+    /// gives it `[node] connectors` with port 0. Asked once.
+    pub fn door(&self) -> SocketAddr {
+        self.door
+            .recv_timeout(crate::timeout(Duration::from_secs(30)))
+            .expect("the node says where its connectors' door serves")
+    }
+
     /// Kills the node and waits until it has exited.
     pub fn stop(&mut self) {
         let _ = self.child.kill();
@@ -92,6 +107,13 @@ impl Drop for Node {
         self.stop();
         let _ = std::fs::remove_dir_all(&self.home);
     }
+}
+
+/// The address in the line that says where the connectors' door serves.
+fn door_on(line: &str) -> Option<SocketAddr> {
+    line.strip_prefix("ahjo: connectors' door serving the tool sets on http://")?
+        .parse()
+        .ok()
 }
 
 /// The address in `ahjo: node ID (DEVICE, ENVIRONMENT) serving http://ADDRESS`.
