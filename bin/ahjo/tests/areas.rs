@@ -318,6 +318,29 @@ fn placeholder(word: &str) -> bool {
     word.contains(['<', '$', '…']) || word.contains("...")
 }
 
+/// The clean-machine check asks one thing of each noun and fails on one it
+/// has no question for: said here, in the change that adds the noun, and
+/// not first on a release already made.
+#[test]
+fn the_fresh_machine_check_asks_every_noun() {
+    let guest =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fresh-machine-guest");
+    let guest = std::fs::read_to_string(guest).unwrap();
+    let table = guest.split_once("local -A probes=(").unwrap().1;
+    let table = table.split_once("\n\t)").unwrap().0;
+    let asked: std::collections::BTreeSet<&str> = (table.lines())
+        .filter_map(|line| line.trim().strip_prefix('[')?.split_once(']'))
+        .map(|(noun, _)| noun)
+        .collect();
+    let nouns: std::collections::BTreeSet<&str> = ahjo::AREAS
+        .iter()
+        .flat_map(|area| area.commands.iter())
+        .chain(ahjo_node_kit::own::COMMANDS)
+        .map(|command| command.split_once('_').unwrap().0)
+        .collect();
+    assert_eq!(asked, nouns, "the probes in scripts/fresh-machine-guest");
+}
+
 /// Every example in `skills/ahjo` is a command line `ahjo` takes: its noun,
 /// verb, flags, required arguments and chosen values are the node's, read
 /// by the CLI's own reading of a command line (`cli::reading`). An example

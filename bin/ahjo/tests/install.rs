@@ -2068,6 +2068,36 @@ async fn a_desk_is_installed_from_a_backup_or_not_at_all() {
     assert_eq!(std::fs::read_to_string(&record).unwrap(), recorded);
     let kept = root.join("bin/.desk.before");
     assert!(!kept.exists());
+    // Where the recorded program's file is gone, the failed one's goes too.
+    std::fs::rename(&program, root.join("bin/away")).unwrap();
+    let said = new.refused(&new.product(&build, &failing), "install_unhealthy");
+    assert!(said.contains("nothing of it was left here"), "{said}");
+    assert!(!program.exists(), "the failed one's program was left");
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), recorded);
+    // A link the user put there is theirs, also one that leads nowhere.
+    std::os::unix::fs::symlink(root.join("nowhere"), &program).unwrap();
+    new.refused(&new.product(&build, &failing), "not_ours");
+    assert_eq!(std::fs::read_link(&program).unwrap(), root.join("nowhere"));
+    std::fs::remove_file(&program).unwrap();
+    std::fs::rename(root.join("bin/away"), &program).unwrap();
+    // An install cut off between the program and its record: still its own.
+    let sum = |path: &Path| {
+        let out = Command::new("sha256sum").arg(path).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()[..64].to_owned()
+    };
+    let cut =
+        serde_json::json!({ "program": program, "sha256": "0".repeat(64), "next": sum(&program) });
+    std::fs::write(&record, cut.to_string()).unwrap();
+    let another = new.dir.join("another/desk");
+    std::fs::create_dir_all(another.parent().unwrap()).unwrap();
+    let shell = format!("#!/bin/sh\nexec {} \"$@\"\n", desk_program().display());
+    write_script(&another, shell);
+    let with = ["install", "desk", "grove", "--root", root.to_str().unwrap()];
+    let with = [&with[..], &["--from", another.to_str().unwrap()]].concat();
+    new.succeeded(&new.product(&build, &with));
+    new.systemctl(&["stop", "ahjo-desk-grove.service"]);
+    new.succeeded(&new.install_desk(&build, "grove", &[]));
+    new.systemctl(&["stop", "ahjo-desk-grove.service"]);
     // One that was cut short left the only copy of another program: it stays.
     std::fs::copy(&broken, &kept).unwrap();
     let before = std::fs::read(&kept).unwrap();

@@ -245,10 +245,29 @@ pub(super) fn recorded(folder: &Path) -> Option<(PathBuf, String)> {
 }
 
 /// Whether `program` is still what install put there: the record names it
-/// and its bytes are the ones recorded.
+/// and its bytes are the ones recorded, or the ones about to be put there.
 pub(super) fn is_ours(folder: &Path, program: &Path) -> bool {
-    recorded(folder)
-        .is_some_and(|(path, sum)| path == program && sha256(program).as_deref() == Some(&sum))
+    recorded(folder).is_some_and(|(path, sum)| {
+        let now = sha256(program);
+        path == program && now.is_some() && (now == Some(sum) || now == next(folder))
+    })
+}
+
+/// The SHA-256 of what was about to be put in the program's place, when
+/// that was cut short.
+fn next(folder: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(folder.join(RECORD)).ok()?;
+    let record: Value = serde_json::from_str(&text).ok()?;
+    record["next"].as_str().map(str::to_owned)
+}
+
+/// Records that `from` is about to be put in `program`'s place, so that one
+/// cut off before [`record`] is known as install's own, whichever is there.
+fn expect(folder: &Path, program: &Path, from: &Path) -> Result<(), Error> {
+    let next = sha256(from);
+    let now = sha256(program).or_else(|| next.clone());
+    let record = json!({ "program": program, "sha256": now, "next": next });
+    write_text(&folder.join(RECORD), &format!("{record:#}\n"))
 }
 
 /// Records that install, or an upgrade, put `program` in place with the
@@ -305,6 +324,8 @@ async fn from_backup(flags: &Flags, folder: &Path) -> Result<Value, Error> {
         ));
     }
     let had_data = data.exists();
+    let record_file = self::folder(product)?.join(RECORD);
+    let record_before = std::fs::read_to_string(&record_file).ok();
     let shared = recorded(&self::folder(product)?).map(|(program, _)| program);
     // The program the desks here share, by a second name until this is done:
     // install puts another in its place with a rename.
@@ -320,8 +341,8 @@ async fn from_backup(flags: &Flags, folder: &Path) -> Result<Value, Error> {
                         format!(
                             "{kept} is there: the program {} was before an install from a \
                              backup that did not finish. To go back to it, run ahjo install {} \
-                             NAME --from {kept} for a desk here; then remove it and run this \
-                             again",
+                             NAME --from {kept} for a desk served here; then remove it and run \
+                             this again",
                             program.display(),
                             product.name,
                             kept = kept.display(),
@@ -417,27 +438,40 @@ async fn from_backup(flags: &Flags, folder: &Path) -> Result<Value, Error> {
         }
         Err(e) => gone(Err(e), &data),
     }
+    // A program put where there was none, or in another --root, goes.
+    // One the user has put there since, such as a link, is theirs.
+    let folder = self::folder(product)?;
+    let put = recorded(&folder).map(|(program, _)| program);
+    let put = put.filter(|put| kept.as_ref().is_none_or(|(program, _)| program != put));
+    if let Some(put) = put.filter(|put| is_ours(&folder, put)) {
+        gone(std::fs::remove_file(&put), &put);
+    }
+    let mut is_back = true;
     if let Some((program, kept)) = &kept {
         if same_bytes(kept, program) {
             gone(std::fs::remove_file(kept), kept);
         } else {
+            // The record knows both programs until this is done.
+            if let Err(e) = expect(&self::folder(product)?, program, kept) {
+                gone(Err(std::io::Error::other(e.message)), &record_file);
+            }
             let back = std::fs::rename(kept, program).map_err(|e| {
                 let why = format!("{} as it was, not put back: {e}", program.display());
                 std::io::Error::other(why)
             });
-            let is_back = back.is_ok();
+            is_back = back.is_ok();
             gone(back, kept);
-            if is_back && let Err(e) = record(&self::folder(product)?, program) {
-                gone(Err(std::io::Error::other(e.message)), program);
-            }
         }
     }
-    if shared.is_none()
-        && let Some((program, _)) = recorded(&self::folder(product)?)
-    {
-        gone(std::fs::remove_file(&program), &program);
-        let record = self::folder(product)?.join(RECORD);
-        gone(std::fs::remove_file(&record), &record);
+    if is_back {
+        match &record_before {
+            Some(text) => {
+                if let Err(e) = write_text(&record_file, text) {
+                    gone(Err(std::io::Error::other(e.message)), &record_file);
+                }
+            }
+            None => gone(std::fs::remove_file(&record_file), &record_file),
+        }
     }
     left.extend(systemctl(&["daemon-reload"]).err().map(|e| e.message));
     let after = match left.is_empty() {
@@ -726,6 +760,7 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
         did.push(format!("wrote {}", file.display()));
     }
     if program_changed {
+        expect(&folder, &program, &from)?;
         place(&from, &program)?;
         record(&folder, &program)?;
         did.push(format!("put {} at {}", from.display(), program.display()));
