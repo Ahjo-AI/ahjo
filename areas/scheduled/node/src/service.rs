@@ -101,6 +101,8 @@ pub enum Error {
     NotFound,
     Invalid(Invalid),
     TargetNotFound(String),
+    /// The session a send went to is not there to show: why, in full.
+    SessionGone(String),
     Conflict(String),
     /// The prompt is held and nothing was sent: why, in full.
     Held(String),
@@ -118,6 +120,7 @@ impl std::fmt::Display for Error {
             Error::NotFound => f.write_str("scheduled prompt not found"),
             Error::Invalid(i) => i.fmt(f),
             Error::TargetNotFound(m) => write!(f, "scheduled prompt target not found: {m}"),
+            Error::SessionGone(why) => f.write_str(why),
             Error::Conflict(id) => write!(f, "scheduled prompt is already being modified: {id}"),
             Error::Held(why) => write!(f, "{}: {why}", ahjo_scheduled_contract::HELD),
             Error::Stale(how) => f.write_str(how),
@@ -150,7 +153,7 @@ impl From<Error> for ahjo_core::Error {
         let code = match &e {
             Error::NotFound => NOT_FOUND,
             Error::Invalid(_) => BAD_REQUEST,
-            Error::TargetNotFound(_) => TARGET_NOT_FOUND,
+            Error::TargetNotFound(_) | Error::SessionGone(_) => TARGET_NOT_FOUND,
             Error::Conflict(_) | Error::Held(_) | Error::Stale(_) => CONFLICT,
             Error::UpdateRequired => UPDATE_REQUIRED,
             Error::Internal(_) => INTERNAL,
@@ -232,6 +235,14 @@ pub trait Runner: Send + Sync {
         session: Option<&'a str>,
         prompt: &'a str,
         deadline: Duration,
+    ) -> BoxFuture<'a, Result<String, String>>;
+    /// The node-wide id of the session that holds `pane` now, where it is
+    /// the pane a send that started at `sent` went to; why not otherwise.
+    fn holding<'a>(
+        &'a self,
+        target: &'a Target,
+        pane: &'a str,
+        sent: Timestamp,
     ) -> BoxFuture<'a, Result<String, String>>;
 }
 
@@ -1151,6 +1162,34 @@ impl Scheduled {
         match others.is_empty() {
             true => Ok(()),
             false => Err(others.join("; ")),
+        }
+    }
+
+    /// The session that the kept send `send` of prompt `id` reached as
+    /// `label`, as it stands now ([`Runner::holding`]).
+    pub async fn sent_to(&self, id: &str, send: &str, label: &str) -> Result<String> {
+        let prompt = self.get(id)?;
+        let gone = |why: String| Error::SessionGone(why);
+        let kept = (prompt.recent_sends.iter())
+            .find(|s| s.id == send)
+            .ok_or_else(|| gone("this send is no longer kept".into()))?;
+        let (target, reached) = (kept.targets.iter())
+            .map(|t| {
+                let target = Target {
+                    session_name: t.session_name.clone(),
+                    unix_user: t.unix_user.clone(),
+                };
+                (target, t)
+            })
+            .find(|(target, _)| target.label() == label)
+            .ok_or_else(|| gone(format!("this send had no session {label}")))?;
+        if reached.pane.is_empty() {
+            return Err(gone(format!("this send did not reach {label}")));
+        }
+        let asked = self.runner.holding(&target, &reached.pane, kept.started_at);
+        match tokio::time::timeout(VALIDATE_TIMEOUT, asked).await {
+            Ok(found) => found.map_err(gone),
+            Err(_) => Err(gone("the sessions took too long to answer".into())),
         }
     }
 

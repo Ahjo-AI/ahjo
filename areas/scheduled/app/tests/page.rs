@@ -1664,3 +1664,119 @@ fn a_path_in_a_prompt_or_its_result_opens_in_files_on_its_node(cx: &mut TestAppC
         }
     );
 }
+
+/// From a send's line the session it went to opens beside the page by one
+/// key, or by its own button where the send reached several; one that has
+/// closed since is said, and the session that took its name is not opened
+/// (ahjo-t7lk). The keyboard alone finds a paused send and its card
+/// (ahjo-9vgc).
+#[gpui::test]
+fn a_send_opens_the_session_it_went_to_and_no_other(cx: &mut TestAppContext) {
+    let running = serve(move || async move {
+        let prompts = ahjo_testkit::fresh_dir("scheduled-sent").join("prompts");
+        std::fs::create_dir_all(&prompts).unwrap();
+        let config = format!("[scheduled]\ndir = {prompts:?}\n");
+        let areas: &[Listing] = &[ahjo_testkit::sessions::LISTING, ahjo_scheduled::LISTING];
+        let node = Node::start(areas, &config).await.expect("a node");
+        let fakes = node.fake_sessions();
+        fakes.add("alpha");
+        let made = node
+            .call(
+                "scheduled_create",
+                json!({"name": "daily", "prompt": "hi", "sessions": ["alpha"],
+                       "cron": "0 12 * * *", "timezone": "UTC"}),
+            )
+            .await
+            .expect("a prompt");
+        let prompt = made["scheduled_prompt"]["id"].as_str().unwrap().to_owned();
+        node.call("scheduled_send", json!({"id": prompt}))
+            .await
+            .expect("sent to one");
+        node.call("scheduled_pause", json!({"id": prompt}))
+            .await
+            .expect("paused");
+        Started::new(
+            node,
+            Fixture {
+                prompt,
+                fakes: Some(fakes),
+            },
+        )
+    });
+    let fakes = running.fakes.clone().unwrap();
+    let alpha = sent_to(&running.url, &running.prompt);
+    let asked = Asked::default();
+    cx.update(|cx| cx.set_global(asked.clone()));
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let settings = settings_dir("sent").join("app.json");
+    std::fs::create_dir_all(settings_dir("sent")).expect("a folder");
+    let url = running.url.clone();
+    let (_shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(
+            &[ahjo_scheduled_app::build, toy_files],
+            Some(url),
+            Some(settings),
+            window,
+            cx,
+        )
+    });
+    // Next week holds only its paused sends: the keyboard goes to the
+    // first and opens its card.
+    let paused: &'static str = format!("occurrence-{}-Paused", running.prompt).leak();
+    until(cx, "the page", |cx| {
+        cx.debug_bounds("operations-on").is_some()
+    });
+    click(cx, "operations-on");
+    until(cx, "next week's sends", |cx| {
+        cx.debug_bounds(paused).is_some()
+    });
+    let mark: &'static str = format!("paused-mark-{}", running.prompt).leak();
+    assert!(cx.debug_bounds(mark).is_some());
+    // Up at the first stays on it, not off to another control.
+    cx.simulate_keystrokes("down up up enter");
+    // A press is taken as the key is let go.
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    until(cx, "its card, by the keyboard", |cx| {
+        cx.debug_bounds("card-pressed").is_some()
+    });
+
+    let open: &'static str = "send-open-0-:alpha";
+    until(cx, "the send's session", |cx| {
+        cx.debug_bounds(open).is_some()
+    });
+    cx.simulate_keystrokes("o");
+    until(cx, "the session asked for", |_| asked.len() == 1);
+    assert_eq!(
+        asked.last().unwrap(),
+        ahjo_app_kit::Ask::Reveal {
+            what: "session".into(),
+            id: alpha,
+            node: Some(ahjo_core::NodeId(running.id.clone())),
+            part: None,
+            beside: true,
+        }
+    );
+
+    fakes.close("alpha");
+    fakes.add("alpha");
+    click(cx, open);
+    until(cx, "it said to have closed", |cx| {
+        cx.debug_bounds("scheduled-banner-Not opened: the session alpha it went to has closed")
+            .is_some()
+    });
+    assert_eq!(asked.len(), 1, "the other alpha is not opened");
+}
+
+/// The node-wide id of the session the prompt's newest send went to.
+fn sent_to(url: &str, prompt: &str) -> String {
+    let shown = cli_call(url, &["show", prompt]);
+    let send = shown["scheduled_prompt"]["recent_sends"][0]["id"]
+        .as_str()
+        .expect("a send")
+        .to_owned();
+    let found = cli_call(url, &["show-session", prompt, &send, "alpha"]);
+    found["session"].as_str().expect("its session").to_owned()
+}

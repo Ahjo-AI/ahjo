@@ -54,15 +54,23 @@ const MESSAGES: [&str; 7] = [
 ];
 
 /// The host's own timers with their activations whose
-/// start is in [`from`, `until`) (Unix ms), by `zone`'s days, and what
-/// could not be read.
+/// start is in [`from`, `until`) (Unix ms), by `zone`'s days, what could
+/// not be read, and the managers none of whose timers could be.
 pub async fn list(
     processes: &Processes,
     from: u64,
     until: u64,
     zone: &TimeZone,
-) -> (Vec<HostTimer>, Vec<String>) {
-    let (rows, mut errors) = processes.timers().await;
+) -> (Vec<HostTimer>, Vec<String>, Vec<HostTimerScope>) {
+    let (rows, mut errors, managers) = processes.timers().await;
+    let mut unread: Vec<HostTimerScope> = managers
+        .iter()
+        .filter_map(|m| match m {
+            ProcessManager::User => Some(HostTimerScope::User),
+            ProcessManager::System => Some(HostTimerScope::System),
+            _ => None,
+        })
+        .collect();
     let window = Window { from, until, zone };
     let of = |m: ProcessManager| -> Vec<(&Process, bool)> {
         rows.iter()
@@ -75,17 +83,23 @@ pub async fn list(
         scope(HostTimerScope::System, of(ProcessManager::System), &window),
     );
     let mut timers = Vec::new();
-    for (name, read) in [("user", user), ("system", system)] {
+    for (name, scope, read) in [
+        ("user", HostTimerScope::User, user),
+        ("system", HostTimerScope::System, system),
+    ] {
         match read {
-            Ok((found, unread)) => {
+            Ok((found, notes)) => {
                 timers.extend(found);
-                errors.extend(unread);
+                errors.extend(notes);
             }
-            Err(error) => errors.push(format!("the {name} timers could not be read: {error}")),
+            Err(error) => {
+                errors.push(format!("the {name} timers could not be read: {error}"));
+                unread.push(scope);
+            }
         }
     }
     timers.sort_by(|a, b| a.unit.cmp(&b.unit));
-    (timers, errors)
+    (timers, errors, unread)
 }
 
 fn manager(scope: HostTimerScope) -> Manager {
@@ -459,6 +473,7 @@ fn days(
                     result: HostTimerResult::Coming,
                     exit_status: None,
                     failure: None,
+                    invocation: None,
                 }));
                 past
             };
@@ -655,7 +670,7 @@ fn activations(
         }
     }
     let mut by_service: BTreeMap<String, Vec<HostTimerActivation>> = BTreeMap::new();
-    for ((unit, _), one) in seen {
+    for ((unit, invocation), one) in seen {
         let Some(start) = one.start else { continue };
         let result = match (one.failed, one.end) {
             (true, _) => HostTimerResult::Failed,
@@ -671,6 +686,7 @@ fn activations(
                 result,
                 exit_status: one.exit_status,
                 failure: one.failure,
+                invocation: Some(invocation),
             });
     }
     for list in by_service.values_mut() {

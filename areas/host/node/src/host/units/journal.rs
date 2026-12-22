@@ -37,19 +37,45 @@ pub mod message {
     pub const OOMD: &str = "d989611b15e44c9dbf31e3c81256e4ed";
 }
 
-/// The last `lines` lines `unit` of `manager` logged, oldest first.
-pub async fn log(manager: &Manager, unit: &str, lines: usize) -> Result<Vec<LogLine>, String> {
+/// The last `lines` lines `unit` of `manager` logged, oldest first; with
+/// `invocation`, only those of that one activation: what its processes
+/// wrote and what systemd said of it.
+pub async fn log(
+    manager: &Manager,
+    unit: &str,
+    lines: usize,
+    invocation: Option<&str>,
+) -> Result<Vec<LogLine>, String> {
     let n = lines.min(LOG_MOST).to_string();
-    let args = [
-        "-n",
-        n.as_str(),
-        "-o",
-        "json",
-        "--no-pager",
-        "-q",
-        "-u",
-        unit,
-    ];
+    let mut args = vec!["-n", n.as_str(), "-o", "json", "--no-pager", "-q"];
+    // Each match names the unit as well, so an id of another unit's
+    // activation gives nothing.
+    let matches = invocation.map(|id| {
+        let (process, unit_field, id_field) = match manager {
+            Manager::System => ("_SYSTEMD_UNIT", "UNIT", "INVOCATION_ID"),
+            Manager::Own | Manager::User(_) => {
+                ("_SYSTEMD_USER_UNIT", "USER_UNIT", "USER_INVOCATION_ID")
+            }
+        };
+        [
+            format!("{process}={unit}"),
+            format!("_SYSTEMD_INVOCATION_ID={id}"),
+            "+".into(),
+            format!("{unit_field}={unit}"),
+            format!("{id_field}={id}"),
+        ]
+    });
+    match &matches {
+        None => args.extend(["-u", unit]),
+        Some(matches) => {
+            // Said, as without it a user who may not read the system's
+            // journal is shown nothing as if there were nothing.
+            if matches!(manager, Manager::System) {
+                args.push("--system");
+            }
+            args.extend(matches.iter().map(String::as_str));
+        }
+    }
     let c = call(manager, "journalctl", &args)?;
     let (out, _) = read(c, "journalctl", SYSTEMCTL).await?;
     Ok(out.lines().filter_map(journal_line).collect())

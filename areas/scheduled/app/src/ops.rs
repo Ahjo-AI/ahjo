@@ -12,12 +12,14 @@
 //! host's node for a timer, the schedule for a prompt
 //! ([`schedule::sends_by_day`]). The page draws what it is given.
 
+use std::collections::BTreeMap;
+
 use ahjo_app_kit::text::fuzzy;
 use ahjo_app_kit::widgets::calendar::Days;
 use ahjo_host_contract::{
     HostTimer, HostTimerActivation, HostTimerResult, HostTimerScope, ProcessState,
 };
-use ahjo_scheduled_contract::{SUCCESS, ScheduledPrompt, Target, schedule};
+use ahjo_scheduled_contract::{SUCCESS, Schedule, ScheduledPrompt, Target, schedule};
 use jiff::{SignedDuration, Timestamp};
 
 use crate::form;
@@ -154,6 +156,9 @@ impl Window {
 pub struct Read<'a> {
     pub prompts: Vec<(&'a str, &'a ScheduledPrompt)>,
     pub timers: Vec<(&'a str, &'a HostTimer)>,
+    /// The zone each node reads a schedule's `Local` in, by node, where
+    /// it says so.
+    pub zones: BTreeMap<&'a str, &'a str>,
 }
 
 /// Every operation, its occurrences in the window, and its frequent days'
@@ -169,7 +174,7 @@ impl Ops {
     pub fn gather(read: &Read, window: Window) -> Ops {
         let mut ops = Ops::default();
         for (node, prompt) in &read.prompts {
-            ops.prompt(node, prompt, &window);
+            ops.prompt(node, prompt, read.zones.get(node).copied(), &window);
         }
         for (node, timer) in &read.timers {
             ops.timer(node, timer, &window);
@@ -209,7 +214,7 @@ impl Ops {
         found.into_iter().map(|f| kept[f.index]).collect()
     }
 
-    fn prompt(&mut self, node: &str, p: &ScheduledPrompt, w: &Window) {
+    fn prompt(&mut self, node: &str, p: &ScheduledPrompt, zone: Option<&str>, w: &Window) {
         let key = OperationKey {
             node: node.into(),
             kind: Kind::Prompt,
@@ -246,16 +251,27 @@ impl Ops {
             }
         };
         let targets = p.targets.iter().map(Target::label).collect::<Vec<_>>();
+        // The schedule as its node reads it, whatever zone this computer is
+        // in, so a paused prompt's would-be sends stand where they would
+        // go. Where the node does not say its zone, all that is known of a
+        // `Local` cron is the next send the node itself gives.
+        let known = schedule::as_read_on(&p.schedule, zone);
+        let schedule = known.clone().unwrap_or_else(|| p.schedule.clone());
+        let sends_by = known.unwrap_or_else(|| Schedule {
+            kind: "once".into(),
+            at: p.next_send,
+            ..Schedule::default()
+        });
         self.operations.push(Operation {
             key: key.clone(),
             name: p.name.clone(),
             who: targets.join(", "),
             what: p.prompt.clone(),
-            when: form::describe(&p.schedule),
+            when: form::describe(&schedule),
             status,
             state,
             next: p
-                .next_scheduled_send(w.now)
+                .next_send_on(zone, w.now)
                 .ok()
                 .flatten()
                 .map(|send| send.effective),
@@ -299,7 +315,7 @@ impl Ops {
         } else {
             None
         };
-        let by_day = schedule::sends_by_day(&p.schedule, &changes, first, &kept, w.now, &days);
+        let by_day = schedule::sends_by_day(&sends_by, &changes, first, &kept, w.now, &days);
         let mut sends = vec![];
         for (&(from, until), day) in days.iter().zip(by_day) {
             if coming {
@@ -629,6 +645,7 @@ mod tests {
             result,
             exit_status: (result == HostTimerResult::Failed).then_some(2),
             failure: (result == HostTimerResult::Failed).then(|| "exit-code".into()),
+            invocation: None,
         }
     }
 
@@ -720,6 +737,55 @@ mod tests {
         );
         assert_eq!(coming(&ops), vec![State::Paused; 3]);
         assert_eq!(ops.operations[0].status, "Off");
+    }
+
+    /// A prompt "Local" to a UTC node goes at its nine o'clock, not at
+    /// this computer's, paused as live: pausing does not move where its
+    /// sends are drawn (ahjo-ky8r).
+    #[test]
+    fn a_local_prompts_sends_are_at_its_nodes_times_paused_or_not() {
+        let helsinki = jiff::tz::TimeZone::get("Europe/Helsinki").unwrap();
+        let coming = |paused: bool, zone: Option<&str>| -> Vec<Timestamp> {
+            let mut p = daily();
+            p.schedule.timezone = "Local".into();
+            p.recent_sends.clear();
+            p.paused = paused;
+            if paused {
+                p.next_send = None;
+            }
+            let ops = Ops::gather(
+                &Read {
+                    prompts: vec![("n", &p)],
+                    zones: zone.map(|z| ("n", z)).into_iter().collect(),
+                    ..Read::default()
+                },
+                week_in(helsinki.clone()),
+            );
+            ops.occurrences.iter().map(|o| o.start).collect()
+        };
+        let nines = [
+            at("2026-12-04T09:00:00Z"),
+            at("2026-12-05T09:00:00Z"),
+            at("2026-12-06T09:00:00Z"),
+        ];
+        assert_eq!(coming(false, Some("UTC")), nines);
+        assert_eq!(coming(true, Some("UTC")), nines);
+        // With a send moved, which goes next is worked out in that zone.
+        let mut moved = daily();
+        moved.schedule.timezone = "Local".into();
+        moved.changed_sends = serde_json::from_str(
+            r#"[{"nominal":"2026-12-04T09:00:00Z","change":{"move_to":"2026-12-05T15:00:00Z"}}]"#,
+        )
+        .unwrap();
+        let next = |zone| moved.next_send_on(zone, at("2026-12-03T12:00:00Z"));
+        assert_eq!(
+            next(Some("UTC")).unwrap().map(|s| s.effective),
+            Some(at("2026-12-05T09:00:00Z"))
+        );
+        assert!(next(None).is_err());
+        // A node that does not say its zone: only what it says itself.
+        assert_eq!(coming(false, None), nines[..1]);
+        assert_eq!(coming(true, None), []);
     }
 
     #[test]
@@ -835,6 +901,7 @@ mod tests {
             &Read {
                 prompts: vec![("n", &p)],
                 timers: vec![("n", &t)],
+                ..Read::default()
             },
             window(),
         );

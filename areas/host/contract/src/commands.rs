@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-use crate::{Event, Facts, HostTimer, Outcome, Process, Reading, Service};
+use crate::{Event, Facts, HostTimer, HostTimerScope, Outcome, Process, Reading, Service};
 
 /// Read this node's host facts and current reading.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -166,6 +166,9 @@ pub struct ServiceRead {
     pub id: String,
     /// How many lines to read. Defaults to 40 and is capped at 200.
     pub lines: Option<usize>,
+    /// Only what one activation logged: its `invocation` from `timer list`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation: Option<String>,
 }
 
 /// List the host's own systemd timers (transient ones too; not the
@@ -196,6 +199,11 @@ pub struct TimersListed {
     pub timers: Vec<HostTimer>,
     /// What could not be read, such as one manager's timers.
     pub errors: Vec<String>,
+    /// The managers none of whose timers could be read, so that none
+    /// listed is not taken for none there. Not said by an older node,
+    /// whose `errors` may mean that too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<Vec<HostTimerScope>>,
 }
 
 /// The most a timer list waits for systemd: each call has a deadline of

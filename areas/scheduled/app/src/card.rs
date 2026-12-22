@@ -13,14 +13,14 @@ use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::pane::{self, Col};
 use ahjo_core::NodeId;
 use ahjo_host_contract::{HostTimer, HostTimerScope};
-use ahjo_scheduled_contract::{SUCCESS, ScheduledPrompt};
+use ahjo_scheduled_contract::{SUCCESS, ScheduledPrompt, SendEntry, Target, TargetSend, schedule};
 use gpui::{AnyElement, App, Context, Div, MouseButton, SharedString, Window, div, prelude::*, px};
 use jiff::Timestamp;
 
 use crate::editor::{target_key, target_name};
 use crate::form;
 use crate::ops::{Band, Kind as OpKind, OperationKey, Ops, State};
-use crate::page::{Act, Pressed, ScheduledPage, local};
+use crate::page::{Act, FailureLog, Pressed, ScheduledPage, local};
 use crate::tokens::*;
 use crate::view::{kind_mark, state_colour, state_word};
 
@@ -66,6 +66,11 @@ impl ScheduledPage {
                     .child(op.name.clone()),
             );
         let several = self.host.nodes(cx).len() > 1;
+        // Why a prompt is held is said in full on a line of its own.
+        let held = (key.kind == OpKind::Prompt)
+            .then(|| self.readings.prompt(&key.node, &key.id))
+            .flatten()
+            .is_some_and(|p| !p.held.is_empty());
         let state = div()
             .flex()
             .items_center()
@@ -83,7 +88,7 @@ impl ScheduledPage {
                     &t,
                     "State",
                     state.when(
-                        !op.status.is_empty() && op.status != state_word(op.state),
+                        !held && !op.status.is_empty() && op.status != state_word(op.state),
                         |d| {
                             d.child(
                                 div()
@@ -97,8 +102,9 @@ impl ScheduledPage {
         let prompt = (key.kind == OpKind::Prompt)
             .then(|| self.readings.prompt(&key.node, &key.id).cloned())
             .flatten();
+        let opens = (prompt.as_ref()).map_or(vec![], |p| self.open_acts(&key.node, p, cx));
         let body = match (&prompt, key.kind) {
-            (Some(prompt), _) => self.prompt_body(&t, &key.node, prompt, lines, cx),
+            (Some(prompt), _) => self.prompt_body(&t, &key.node, prompt, lines, &opens, cx),
             (None, OpKind::Timer) => match self.readings.timer(&key.node, &key.id).cloned() {
                 Some(timer) => self.timer_body(&t, &timer, &ops, &key, lines, cx),
                 None => div(),
@@ -117,10 +123,11 @@ impl ScheduledPage {
             .children(self.notices(&t))
             .children(node)
             .child(body);
-        let (more, acts) = match &prompt {
+        let (more, mut acts) = match &prompt {
             Some(p) => self.prompt_acts(&t, &key.node, p, cx),
             None => (None, vec![]),
         };
+        acts.extend(opens.into_iter().flatten());
         popup::card(
             &t,
             "operation-card",
@@ -249,6 +256,59 @@ impl ScheduledPage {
         (Some(more), acts)
     }
 
+    /// For each kept send, newest first, an act for each session it
+    /// reached: Open, to see what came of it there. The keyboard runs those
+    /// of the send pressed, else of the newest that reached any: O where it
+    /// reached one session, else a digit each.
+    fn open_acts(
+        &self,
+        node: &str,
+        prompt: &ScheduledPrompt,
+        cx: &mut Context<Self>,
+    ) -> Vec<Vec<CardAct>> {
+        let went = |t: &TargetSend| t.status == SUCCESS && !t.pane.is_empty();
+        let sends = prompt.recent_sends.iter().enumerate();
+        let mut reaching = sends.clone().filter(|(_, s)| s.targets.iter().any(went));
+        let is_pressed = |at| matches!(self.pressed, Some(Pressed::At(p)) if p == at);
+        let keyed = (reaching.clone().find(|(_, s)| is_pressed(s.started_at)))
+            .or_else(|| reaching.next())
+            .map(|(i, _)| i);
+        let me = cx.entity().downgrade();
+        let of_send = |(i, send): (usize, &SendEntry)| {
+            let reached: Vec<Target> = (send.targets.iter())
+                .filter(|t| went(t))
+                .map(|t| Target {
+                    session_name: t.session_name.clone(),
+                    unix_user: t.unix_user.clone(),
+                })
+                .collect();
+            let one = reached.len() == 1;
+            let act = |(n, target): (usize, &Target)| {
+                let (me, node) = (me.clone(), node.to_string());
+                let (id, send, label) = (prompt.id.clone(), send.id.clone(), target.label());
+                let act = CardAct::new(
+                    format!("send-open-{i}-{}", target_key(target)),
+                    format!("Open {}", target_name(target)),
+                    move |_, cx| {
+                        let _ =
+                            me.update(cx, |page, cx| page.open_sent(&node, &id, &send, &label, cx));
+                    },
+                )
+                .in_body();
+                let letter = match one {
+                    true => Some('o'),
+                    false => char::from_digit(n as u32 + 1, 10),
+                };
+                match letter.filter(|_| Some(i) == keyed) {
+                    Some(letter) => act.key(letter),
+                    None => act,
+                }
+            };
+            reached.iter().enumerate().map(act).collect()
+        };
+        sends.map(of_send).collect()
+    }
+
     /// What the "⋯" offers: the acts a prompt needs now and then.
     /// Duplicate opens the editor where the card stood.
     fn prompt_menu(
@@ -282,17 +342,26 @@ impl ScheduledPage {
         node: &str,
         prompt: &ScheduledPrompt,
         lines: Div,
+        opens: &[Vec<CardAct>],
         cx: &mut Context<Self>,
     ) -> Div {
         let now = Timestamp::now();
-        let mut when = form::describe(&prompt.schedule);
-        let zone = &prompt.schedule.timezone;
-        // "Local" is the node's own zone, as CHROTE writes it.
-        if !zone.is_empty() && zone != "Local" && *zone != form::local_zone() {
-            when = format!("{when} · {zone}");
-        }
+        // The schedule as its node reads it: "Local" is the node's own
+        // zone, as CHROTE writes it, and is named where it is not this
+        // computer's.
+        let zone = self.readings.node_zone(node);
+        let when = match schedule::as_read_on(&prompt.schedule, zone) {
+            None => format!(
+                "{} · the time zone of its node, which does not say which",
+                form::describe(&prompt.schedule)
+            ),
+            Some(s) if schedule::is_local(&s.timezone) || s.timezone == form::local_zone() => {
+                form::describe(&s)
+            }
+            Some(s) => format!("{} · {}", form::describe(&s), s.timezone),
+        };
         // The next send as it goes, and where it was moved from.
-        let next = match prompt.next_scheduled_send(now) {
+        let next = match prompt.next_send_on(zone, now) {
             Err(e) => format!("Its changed sends do not read: {e}"),
             Ok(Some(send)) if prompt.live() => {
                 let mut next = format!(
@@ -319,7 +388,9 @@ impl ScheduledPage {
             .child(pane::line(
                 t,
                 "Schedule",
-                div().child(ahjo_app_kit::widgets::select::words(when)),
+                div()
+                    .debug_selector(|| "card-schedule".into())
+                    .child(ahjo_app_kit::widgets::select::words(when)),
             ))
             .child(pane::line(
                 t,
@@ -361,7 +432,23 @@ impl ScheduledPage {
                     t,
                     form::when(Some(r.started_at)),
                     if ok { State::Done } else { State::Failed },
-                    paths_text(t, format!("prompt-result-{i}"), result, node, cx),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .child(div().min_w_0().child(paths_text(
+                            t,
+                            format!("prompt-result-{i}"),
+                            result,
+                            node,
+                            cx,
+                        )))
+                        // Together, beside what happened; below it where
+                        // that is long.
+                        .when(!opens[i].is_empty(), |d| {
+                            let acts = opens[i].iter().map(|a| a.button(t));
+                            d.child(div().flex().flex_wrap().min_w_0().children(acts))
+                        }),
                 )
                 .debug_selector(move || selector)
                 .into_any_element()
@@ -497,6 +584,7 @@ impl ScheduledPage {
             .flex_col()
             .gap(px(size::SECTION_GAP))
             .child(lines)
+            .children(self.failure.as_ref().map(|f| failure_lines(t, f)))
             .when_some(timer.journal_error.clone(), |d, e| {
                 d.child(
                     div()
@@ -673,6 +761,38 @@ fn day_counts(t: &Theme, band: &Band) -> Div {
     );
     let day = band.from.to_zoned(local()).strftime("%b %-d, all day");
     time_row(t, day.to_string(), state, words).debug_selector(move || selector)
+}
+
+/// What a failure logged last, under when it started.
+fn failure_lines(t: &Theme, failure: &FailureLog) -> Div {
+    let started = Timestamp::from_millisecond(failure.start as i64).ok();
+    let said = |words: String, selector: &'static str| {
+        div()
+            .debug_selector(move || selector.into())
+            .whitespace_normal()
+            .text_color(t.text2)
+            .child(ahjo_app_kit::widgets::select::words(words))
+    };
+    let body = match &failure.lines {
+        None => said("Reading its last lines…".into(), "failure-reading"),
+        Some(Err(why)) => said(why.clone(), "failure-no-lines"),
+        Some(Ok(lines)) if lines.is_empty() => said("It logged nothing.".into(), "failure-silent"),
+        Some(Ok(lines)) => div()
+            .debug_selector(|| "failure-lines".into())
+            .p(px(size::ROW_PAD))
+            .rounded(px(size::RADIUS))
+            .border_1()
+            .border_color(t.divider)
+            .bg(t.bg)
+            .text_size(px(size::SMALL))
+            .whitespace_normal()
+            .child(ahjo_app_kit::widgets::select::words(lines.join("\n"))),
+    };
+    pane::section(
+        t,
+        format!("Last lines of the failure, {}", form::when(started)),
+    )
+    .child(body)
 }
 
 /// An operation's times, newest first, or why there are none.

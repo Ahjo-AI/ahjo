@@ -7,7 +7,7 @@
 use ahjo_app_kit::popup::{self, OpensPopup};
 use ahjo_app_kit::theme::{Theme, size, theme};
 use ahjo_app_kit::widgets::kit::{self, Kind};
-use ahjo_scheduled_contract::Target;
+use ahjo_scheduled_contract::{Target, schedule};
 use gpui::{AnyElement, Context, Div, MouseButton, SharedString, Window, div, prelude::*, px};
 
 use ahjo_app_kit::menu::MenuRow;
@@ -294,9 +294,18 @@ impl ScheduledPage {
         let mut rest = div().flex_none().flex().items_center().gap(px(TOGGLE_GAP));
         // "Every" counts minutes, which no zone changes.
         if s.mode != Mode::Every {
-            let zone = s.timezone.clone();
+            // `Local` is shown as the zone its node names for it.
+            let named = s.zone_name().to_string();
+            let zone = if schedule::is_local(&s.timezone) {
+                match &s.node_zone {
+                    Some(zone) => format!("The node's own zone: {zone}"),
+                    None => "The node's own zone, which it does not say".into(),
+                }
+            } else {
+                named.clone()
+            };
             rest = rest.child(
-                kit::button(t, "scheduled-zone", zone_short(&zone), Kind::Quiet)
+                kit::button(t, "scheduled-zone", zone_short(&named), Kind::Quiet)
                     .debug_selector(|| "scheduled-zone".into())
                     .tooltip(kit::tip(zone))
                     .on_popup(

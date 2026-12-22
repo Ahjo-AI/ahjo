@@ -43,6 +43,8 @@ struct State {
     next: u32,
     /// How often the servers restarted: their identity.
     restarts: u64,
+    /// When the servers now running started, Unix seconds.
+    started: u64,
 }
 
 /// The sessions a test says the node has, and what was delivered to them.
@@ -151,6 +153,9 @@ impl FakeSessions {
         state.sessions.clear();
         state.next = 0;
         state.restarts += 1;
+        state.started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
         drop(state);
         self.changed.send_modify(|n| *n += 1);
     }
@@ -282,8 +287,8 @@ impl Sessions for FakeSessions {
             let state = self.state.lock().unwrap();
             match state.sessions.iter().any(|s| s.id == session) {
                 true => Ok(Generation {
-                    pid: 1,
-                    start_time: state.restarts,
+                    pid: 1 + state.restarts as u32,
+                    start_time: state.started,
                 }),
                 false => bail!("no session {session}"),
             }

@@ -317,7 +317,8 @@ mod tests {
             timezone: "UTC".into(),
             ..Schedule::default()
         });
-        e.open(PromptForm::duplicate("n", &original), 0).unwrap();
+        e.open(PromptForm::duplicate("n", &original, None), 0)
+            .unwrap();
         let (id, _, save) = e.submit().unwrap();
         assert!(matches!(save, Save::Copy(..)), "{save:?}");
         e.copied(id, "tsk_copy");
@@ -339,7 +340,7 @@ mod tests {
             timezone: "Europe/Helsinki".into(),
             ..Schedule::default()
         });
-        e.open(PromptForm::edit("n", &p), 0).unwrap();
+        e.open(PromptForm::edit("n", &p, None), 0).unwrap();
         e.change(|f| f.prompt = "echo changed".into());
         match e.submit().unwrap().2 {
             Save::Edit(edit) => {
@@ -362,7 +363,7 @@ mod tests {
             every_minutes: 60,
             ..Schedule::default()
         });
-        let (id, _) = e.open(PromptForm::edit("n", &p), 0).unwrap();
+        let (id, _) = e.open(PromptForm::edit("n", &p, None), 0).unwrap();
         assert_eq!(e.deleted("tsk_other"), None);
         assert_eq!(e.deleted("tsk_a"), Some(id));
         assert!(!e.is_open());

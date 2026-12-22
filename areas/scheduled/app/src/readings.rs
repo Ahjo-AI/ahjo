@@ -25,13 +25,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use ahjo_app_kit::widgets::calendar::Days;
-use ahjo_host_contract::HostTimer;
 use ahjo_host_contract::commands::{TimerList, TimersListed};
+use ahjo_host_contract::{HostTimer, HostTimerScope};
 use ahjo_scheduled_contract::ScheduledPrompt;
 use ahjo_scheduled_contract::commands::{ListedPrompt, ScheduledListed};
 use jiff::Timestamp;
 
-use crate::ops::{self, Ops, Read};
+use crate::ops::{self, Kind, Ops, Read};
 
 /// How long after a timer's next start it is read again: systemd's next
 /// already holds its randomized delay, so this is only the moment the
@@ -84,6 +84,8 @@ pub enum Answer {
 #[derive(Default)]
 struct Prompts {
     list: Option<Vec<ScheduledPrompt>>,
+    /// The zone the node reads a schedule's `Local` in, where it says so.
+    zone: Option<String>,
     error: Option<String>,
     reading: bool,
     /// A change event came while the current read was on its way.
@@ -98,11 +100,33 @@ struct Timers {
     error: Option<String>,
     /// What the node could read only in part, as it said.
     notes: Vec<String>,
+    /// The managers none of whose timers the node could read; None where
+    /// it is too old to say which its notes are of.
+    unread: Option<Vec<HostTimerScope>>,
     reading: bool,
     asked: u64,
     /// The latest start that had passed and was read again for, Unix ms:
     /// a start still listed as passed is not read for twice.
     reread_for: u64,
+}
+
+/// Something a node could not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    /// What is missing, in a line.
+    pub words: String,
+    /// What the node or its systemd said of it, as it came.
+    pub detail: Vec<String>,
+}
+
+/// How much of a kind the nodes could read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coverage {
+    Whole,
+    /// Every one there is is listed; something of when they go is not.
+    Listed,
+    /// Some may be missing: none shown is not none there.
+    Partial,
 }
 
 pub struct Readings {
@@ -301,7 +325,8 @@ impl Readings {
                     return self.read_prompts(&stamp.node);
                 }
                 match answer.and_then(full) {
-                    Ok(list) => {
+                    Ok((zone, list)) => {
+                        p.zone = zone;
                         p.list = Some(list);
                         p.error = None;
                     }
@@ -321,11 +346,13 @@ impl Readings {
                     Ok(Some(listed)) => {
                         t.list = Some(listed.timers);
                         t.notes = listed.errors;
+                        t.unread = listed.unread;
                         t.error = None;
                     }
                     Ok(None) => {
                         t.list = Some(vec![]);
                         t.notes = vec![];
+                        t.unread = None;
                         t.error = None;
                     }
                     Err(e) => t.error = Some(e),
@@ -357,6 +384,18 @@ impl Readings {
             .find(|p| p.id == id)
     }
 
+    /// The zone `node` reads a schedule's `Local` in, where it says so.
+    pub fn node_zone(&self, node: &str) -> Option<&str> {
+        self.prompts.get(node)?.zone.as_deref()
+    }
+
+    fn zones(&self) -> BTreeMap<&str, &str> {
+        self.prompts
+            .iter()
+            .filter_map(|(node, p)| Some((node.as_str(), p.zone.as_deref()?)))
+            .collect()
+    }
+
     pub fn timer(&self, node: &str, unit: &str) -> Option<&HostTimer> {
         self.timers
             .get(node)?
@@ -377,8 +416,33 @@ impl Readings {
             || self.timers.values().any(|t| t.reading && t.list.is_none())
     }
 
-    /// What could not be read, a line each: the rest is shown.
-    pub fn problems(&self) -> Vec<String> {
+    /// How much of `kind` was read, across the nodes in reach.
+    pub fn coverage(&self, kind: Kind) -> Coverage {
+        let of = |t: &Timers| match (&t.error, &t.unread) {
+            (Some(_), _) => Coverage::Partial,
+            (None, Some(unread)) if !unread.is_empty() => Coverage::Partial,
+            (None, Some(_)) if !t.notes.is_empty() => Coverage::Listed,
+            (None, None) if !t.notes.is_empty() => Coverage::Partial,
+            _ => Coverage::Whole,
+        };
+        let each: Vec<Coverage> = match kind {
+            Kind::Timer => self.timers.values().map(of).collect(),
+            Kind::Prompt => (self.prompts.values())
+                .map(|p| match p.error {
+                    Some(_) => Coverage::Partial,
+                    None => Coverage::Whole,
+                })
+                .collect(),
+        };
+        [Coverage::Partial, Coverage::Listed]
+            .into_iter()
+            .find(|c| each.contains(c))
+            .unwrap_or(Coverage::Whole)
+    }
+
+    /// What could not be read, one for each node's prompts and timers: the
+    /// rest is shown.
+    pub fn problems(&self) -> Vec<Problem> {
         let several = self.prompts.len() > 1;
         let on = |node: &str| {
             if several {
@@ -390,19 +454,33 @@ impl Readings {
         let mut out = vec![];
         for (node, p) in &self.prompts {
             if let Some(e) = &p.error {
-                out.push(format!(
-                    "Scheduled prompts could not be read{}: {e}",
-                    on(node)
-                ));
+                out.push(Problem {
+                    words: format!("Scheduled prompts could not be read{}.", on(node)),
+                    detail: vec![e.clone()],
+                });
             }
         }
         for (node, t) in &self.timers {
-            if let Some(e) = &t.error {
-                out.push(format!("Timers could not be read{}: {e}", on(node)));
+            let detail: Vec<String> = t.error.iter().chain(&t.notes).cloned().collect();
+            if detail.is_empty() {
+                continue;
             }
-            for note in &t.notes {
-                out.push(format!("Some timers could not be read{}: {note}", on(node)));
-            }
+            let has = |scope| t.unread.iter().flatten().any(|s| *s == scope);
+            let which = if t.error.is_some() {
+                "Timers"
+            } else {
+                match (has(HostTimerScope::User), has(HostTimerScope::System)) {
+                    (true, true) => "The user's and the system's timers",
+                    (true, false) => "The user's timers",
+                    (false, true) => "The system's timers",
+                    (false, false) if t.unread.is_none() => "Some timers",
+                    (false, false) => "Some of what timers do",
+                }
+            };
+            out.push(Problem {
+                words: format!("{which} could not be read{}.", on(node)),
+                detail,
+            });
         }
         out
     }
@@ -490,7 +568,10 @@ impl Readings {
     /// The operations as gathered with `prompt` in place of `node`'s
     /// prompt of its id: what the week would show were it saved.
     pub fn gathered_with(&self, node: &str, prompt: &ScheduledPrompt) -> Ops {
-        let mut read = Read::default();
+        let mut read = Read {
+            zones: self.zones(),
+            ..Read::default()
+        };
         for (n, p) in &self.prompts {
             for each in p.list.iter().flatten() {
                 let swapped = n == node && each.id == prompt.id;
@@ -507,7 +588,10 @@ impl Readings {
     }
 
     fn gather(&mut self) {
-        let mut read = Read::default();
+        let mut read = Read {
+            zones: self.zones(),
+            ..Read::default()
+        };
         for (node, p) in &self.prompts {
             for prompt in p.list.iter().flatten() {
                 read.prompts.push((node.as_str(), prompt));
@@ -523,10 +607,11 @@ impl Readings {
     }
 }
 
-/// The prompts a node listed in full; listed without their text, they
+/// The zone a node reads `Local` in, and the prompts it listed in full; listed without their text, they
 /// cannot be shown.
-fn full(listed: ScheduledListed) -> Result<Vec<ScheduledPrompt>, String> {
-    listed
+fn full(listed: ScheduledListed) -> Result<(Option<String>, Vec<ScheduledPrompt>), String> {
+    let zone = listed.local_zone;
+    let prompts: Result<_, String> = listed
         .scheduled_prompts
         .into_iter()
         .map(|listed| match listed {
@@ -535,14 +620,14 @@ fn full(listed: ScheduledListed) -> Result<Vec<ScheduledPrompt>, String> {
                 Err("The node listed its prompts without their text.".to_string())
             }
         })
-        .collect()
+        .collect();
+    Ok((zone, prompts?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ahjo_core::NodeId;
-    use ahjo_host_contract::HostTimerScope;
 
     const NODE: &str = "n";
 
@@ -585,6 +670,7 @@ mod tests {
             .collect();
         Answer::Prompts(Ok(ScheduledListed {
             node: NodeId(NODE.into()),
+            local_zone: None,
             scheduled_prompts,
         }))
     }
@@ -615,6 +701,7 @@ mod tests {
             until: 0,
             timers,
             errors: errors.iter().map(|e| e.to_string()).collect(),
+            unread: None,
         })))
     }
 
@@ -953,9 +1040,19 @@ mod tests {
             noon(),
         );
         assert_eq!(week_of(&r), ["backup.timer", "standup"]);
+        let said = |r: &Readings| -> Vec<(String, Vec<String>)> {
+            r.problems()
+                .into_iter()
+                .map(|p| (p.words, p.detail))
+                .collect()
+        };
+        let one = |words: &str, detail: &[&str]| {
+            let detail = detail.iter().map(|d| d.to_string()).collect::<Vec<_>>();
+            (words.to_string(), detail)
+        };
         assert_eq!(
-            r.problems(),
-            ["Some timers could not be read: system: no bus"]
+            said(&r),
+            [one("Some timers could not be read.", &["system: no bus"])]
         );
 
         // A failed read keeps what was read before, with why.
@@ -964,11 +1061,10 @@ mod tests {
         r.finish(&t, Answer::Timers(Err("down".into())), noon());
         assert_eq!(week_of(&r), ["backup.timer", "standup"]);
         assert_eq!(
-            r.problems(),
+            said(&r),
             [
-                "Scheduled prompts could not be read: gone",
-                "Timers could not be read: down",
-                "Some timers could not be read: system: no bus",
+                one("Scheduled prompts could not be read.", &["gone"]),
+                one("Timers could not be read.", &["down", "system: no bus"]),
             ]
         );
 
@@ -976,7 +1072,66 @@ mod tests {
         let (_, t) = both(r.refresh(&nodes()));
         r.finish(&t, Answer::Timers(Ok(None)), noon());
         assert_eq!(week_of(&r), ["standup"]);
-        assert_eq!(r.problems(), ["Scheduled prompts could not be read: gone"]);
+        assert_eq!(
+            said(&r),
+            [one("Scheduled prompts could not be read.", &["gone"])]
+        );
+        assert_eq!(r.coverage(Kind::Prompt), Coverage::Partial);
+    }
+
+    /// No timers listed is none there only when both managers were read:
+    /// what was not read is named, and a read that works again says none
+    /// of it (ahjo-30ci).
+    #[test]
+    fn timers_that_could_not_be_read_are_not_taken_for_none() {
+        use HostTimerScope::{System, User};
+        let mut r = Readings::new(this_week(), noon());
+        let (p, _) = both(r.show(true, false, &nodes(), noon()));
+        r.finish(&p, prompts(&[]), noon());
+        let mut read = |unread: Option<Vec<HostTimerScope>>, notes: &[&str], names: &[&str]| {
+            let (p, t) = both(r.refresh(&nodes()));
+            r.finish(&p, prompts(&[]), noon());
+            let rows = names.iter().map(|n| timer(n, Some(noon()))).collect();
+            let Answer::Timers(Ok(Some(mut answer))) = listed(rows, notes) else {
+                unreachable!()
+            };
+            answer.unread = unread;
+            r.finish(&t, Answer::Timers(Ok(Some(answer))), noon());
+            let words: Vec<String> = r.problems().into_iter().map(|p| p.words).collect();
+            (r.coverage(Kind::Timer), words.join(" "), week_of(&r).len())
+        };
+        let whole = (Coverage::Whole, String::new(), 0);
+        assert_eq!(read(Some(vec![]), &[], &[]), whole);
+        assert_eq!(
+            read(Some(vec![User, System]), &["no bus", "no bus"], &[]),
+            (
+                Coverage::Partial,
+                "The user's and the system's timers could not be read.".into(),
+                0
+            )
+        );
+        assert_eq!(
+            read(Some(vec![System]), &["no bus"], &["backup.timer"]),
+            (
+                Coverage::Partial,
+                "The system's timers could not be read.".into(),
+                1
+            )
+        );
+        // Every timer is listed; when one goes next is what is missing.
+        assert_eq!(
+            read(
+                Some(vec![]),
+                &["backup.timer: no calendar"],
+                &["backup.timer"]
+            ),
+            (
+                Coverage::Listed,
+                "Some of what timers do could not be read.".into(),
+                1
+            )
+        );
+        assert_eq!(read(Some(vec![]), &[], &[]), whole, "read again, whole");
     }
 
     /// A node's full listing on the wire, one prompt as before and one

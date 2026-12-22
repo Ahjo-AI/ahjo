@@ -64,6 +64,7 @@ echo "$scope $*" >>"$here/journalctl.calls"
 # A unit's log: a line naming it.
 if [ "$1" = -n ]; then
   for unit; do :; done
+  case "$unit" in *INVOCATION_ID=*) unit="$scope activation ${unit#*=}" ;; esac
   printf '{"__REALTIME_TIMESTAMP":"1796000000000000","MESSAGE":"%s ran","PRIORITY":"6"}\n' "$unit"
   exit 0
 fi
@@ -592,6 +593,8 @@ async fn timers_are_the_hosts_own_with_what_the_journal_and_calendar_say() {
         .collect();
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].result, HostTimerResult::Failed);
+    assert!(failed[0].invocation.is_some(), "its lines can be asked for");
+    assert_eq!(listed.unread, Some(vec![]), "both managers were read");
     // A private transient timer says no description: the app titles it by
     // its name.
     let hidden = named(&listed, "run-r7.timer");
@@ -1259,6 +1262,44 @@ async fn a_service_a_timer_starts_has_its_log_read_unless_private() {
         !calls.contains("sweep") && !calls.contains("tidy"),
         "{calls}"
     );
+    // Of one activation: only its own lines are asked for, of that unit.
+    let id = "0123456789abcdef0123456789abcdef";
+    let read = node
+        .call(
+            "service_read",
+            json!({"id": "user/backup.service", "invocation": id}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        read["lines"][0]["text"],
+        format!("user activation {id} ran"),
+        "{read}"
+    );
+    let calls = std::fs::read_to_string(fakes.join("journalctl.calls")).unwrap();
+    assert!(
+        calls.lines().last().unwrap().ends_with(&format!(
+            "_SYSTEMD_USER_UNIT=backup.service _SYSTEMD_INVOCATION_ID={id} + \
+             USER_UNIT=backup.service USER_INVOCATION_ID={id}"
+        )),
+        "{calls}"
+    );
+    let refused = node
+        .call(
+            "service_read",
+            json!({"id": "user/backup.service", "invocation": "--file=/etc/passwd"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, ahjo_host_contract::BAD_REQUEST);
+    let refused = node
+        .call(
+            "service_read",
+            json!({"id": "user/sweep.service", "invocation": id}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, ahjo_host_contract::PRIVATE);
     // A service no shown unit starts is still no process.
     let gone = node
         .call(

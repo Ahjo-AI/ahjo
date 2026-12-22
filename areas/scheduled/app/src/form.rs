@@ -52,6 +52,9 @@ pub struct ScheduleForm {
     pub day_of_month: u8,
     pub cron: String,
     pub timezone: String,
+    /// The zone `Local` names, where `timezone` leaves it to the prompt's
+    /// node: the node's own, as it says it. None where it does not.
+    pub node_zone: Option<String>,
     /// The choices whose fields are the form's own while the editor is
     /// open: the one it opened as and each chosen since. Choosing one of
     /// them again finds its days as they were; the others start from the
@@ -137,6 +140,7 @@ impl Default for ScheduleForm {
             day_of_month: 1,
             cron: "0 9 * * *".into(),
             timezone: local_zone(),
+            node_zone: None,
             kept: vec![],
         }
     }
@@ -265,7 +269,9 @@ impl ScheduleForm {
         if let Some(why) = self.error() {
             return Err(why);
         }
-        let s = self.schedule();
+        let Some(s) = self.read_schedule() else {
+            return Ok(describe(&self.schedule()));
+        };
         let words = describe(&s);
         let next = match (self.mode, schedule::next_send(&s, now)) {
             (Mode::Once | Mode::Every, _) | (_, Err(_)) => return Ok(words),
@@ -310,6 +316,23 @@ impl ScheduleForm {
         }
     }
 
+    /// The schedule as its node reads it, `Local` named: what its times
+    /// are worked out from, never what is saved. None where they are not
+    /// known ([`schedule::as_read_on`]).
+    pub fn read_schedule(&self) -> Option<Schedule> {
+        schedule::as_read_on(&self.schedule(), self.node_zone.as_deref())
+    }
+
+    /// The zone its times are written in: its own, or the one its node
+    /// names for `Local`.
+    pub fn zone_name(&self) -> &str {
+        let zone = self.timezone.trim();
+        match &self.node_zone {
+            Some(node) if schedule::is_local(zone) => node,
+            _ => zone,
+        }
+    }
+
     /// Once's time: its date and time read in its zone. A time the clock
     /// skips or shows twice there is refused, as the node would.
     pub fn once_at(&self) -> Result<Timestamp, &'static str> {
@@ -319,7 +342,7 @@ impl ScheduleForm {
             .parse()
             .map_err(|_| "Date must be YYYY-MM-DD.")?;
         let (h, m) = parse_time(&self.time).ok_or("Time must be HH:MM.")?;
-        let zone = schedule::zone(self.timezone.trim()).map_err(|_| "Unknown timezone.")?;
+        let zone = schedule::zone(self.zone_name()).map_err(|_| "Unknown timezone.")?;
         let civil = date.at(h as i8, m as i8, 0, 0);
         zone.to_ambiguous_timestamp(civil)
             .unambiguous()
@@ -330,9 +353,11 @@ impl ScheduleForm {
     /// read in the schedule's zone: Once goes to that day and time; Daily
     /// and Weekdays keep their days at the new time; Weekly gives `from`'s
     /// weekday up for `to`'s; Monthly takes `to`'s day of the month.
-    /// Every and Cron do not move by dragging (`None`): edit them.
+    /// Every and Cron do not move by dragging, nor does a repeat whose
+    /// node does not say its zone (`None`): edit them.
     pub fn moved(&self, from: Timestamp, to: Timestamp) -> Option<ScheduleForm> {
-        let zone = schedule::zone(self.timezone.trim()).ok()?;
+        self.read_schedule()?;
+        let zone = schedule::zone(self.zone_name()).ok()?;
         let (from, to) = (from.to_zoned(zone.clone()), to.to_zoned(zone));
         let mut moved = self.clone();
         moved.time = format!("{:02}:{:02}", to.hour(), to.minute());
@@ -432,17 +457,22 @@ impl ScheduleForm {
         }
     }
 
-    /// The form for a schedule, its choice kept as it opened.
-    pub fn of(s: &Schedule) -> ScheduleForm {
-        let mut form = ScheduleForm::read(s);
+    /// The form for a schedule kept on a node whose own zone is
+    /// `node_zone`, its choice kept as it opened.
+    pub fn of(s: &Schedule, node_zone: Option<&str>) -> ScheduleForm {
+        let mut form = ScheduleForm::read(s, node_zone);
         form.kept = vec![form.mode];
         form
     }
 
-    fn read(s: &Schedule) -> ScheduleForm {
-        let base = ScheduleForm::default();
+    fn read(s: &Schedule, node_zone: Option<&str>) -> ScheduleForm {
+        let base = ScheduleForm {
+            node_zone: node_zone.map(str::to_owned),
+            ..ScheduleForm::default()
+        };
+        // A file that names no zone leaves it to the node, as `Local` does.
         let timezone = match s.timezone.trim() {
-            "" => base.timezone.clone(),
+            "" => "Local".to_string(),
             z => z.to_string(),
         };
         if s.kind == "interval" {
@@ -459,7 +489,11 @@ impl ScheduleForm {
             };
         }
         if let Some(at) = schedule::once(s) {
-            let local = schedule::zone(&timezone)
+            let named = ScheduleForm {
+                timezone: timezone.clone(),
+                ..base.clone()
+            };
+            let local = schedule::zone(named.zone_name())
                 .map(|z| at.to_zoned(z))
                 .unwrap_or_else(|_| at.to_zoned(jiff::tz::TimeZone::UTC));
             return ScheduleForm {
@@ -762,19 +796,20 @@ impl PromptForm {
     }
 
     /// A copy of `t`, named as its copy, saved paused.
-    pub fn duplicate(node: &str, t: &ScheduledPrompt) -> PromptForm {
+    pub fn duplicate(node: &str, t: &ScheduledPrompt, node_zone: Option<&str>) -> PromptForm {
         PromptForm {
             id: None,
             name: format!("{} (copy)", t.name),
             copy_of: Some(t.id.clone()),
-            ..PromptForm::edit(node, t)
+            ..PromptForm::edit(node, t, node_zone)
         }
     }
 
-    pub fn edit(node: &str, t: &ScheduledPrompt) -> PromptForm {
-        let mut schedule = ScheduleForm::of(&t.schedule);
+    /// `t` as `node`, whose own zone is `node_zone`, keeps it.
+    pub fn edit(node: &str, t: &ScheduledPrompt, node_zone: Option<&str>) -> PromptForm {
+        let mut schedule = ScheduleForm::of(&t.schedule, node_zone);
         // The Repeat choices read their day from the next send.
-        if let (Some(next), Ok(zone)) = (t.next_send, schedule::zone(&schedule.timezone))
+        if let (Some(next), Ok(zone)) = (t.next_send, schedule::zone(schedule.zone_name()))
             && schedule.mode != Mode::Once
         {
             schedule.date = next.to_zoned(zone).date().to_string();
@@ -1009,7 +1044,7 @@ mod tests {
                 "created_at":"2026-06-27T14:00:00Z","updated_at":"2026-06-27T14:00:00Z"}}"#
             ))
             .unwrap();
-            PromptForm::edit("n", &prompt)
+            PromptForm::edit("n", &prompt, None)
         };
         let mut weekly = opened(r#"{"type":"cron","expression":"0 9 * * 1,3,5","timezone":"UTC"}"#);
         weekly.schedule.choose(Mode::Monthly);
@@ -1058,7 +1093,7 @@ mod tests {
             "enabled":true,"paused":false,"created_at":"2026-06-27T14:00:00Z","updated_at":"2026-06-27T14:00:00Z"}"#,
         )
         .unwrap();
-        let mut form = PromptForm::edit("n", &prompt);
+        let mut form = PromptForm::edit("n", &prompt, None);
         assert_eq!(form.schedule.mode, Mode::Cron);
         let now: Timestamp = "2026-12-09T12:00:00Z".parse().unwrap();
         assert!(
@@ -1089,12 +1124,12 @@ mod tests {
             Save::Edit(e) => e.name.unwrap(),
             _ => unreachable!(),
         };
-        let mut form = PromptForm::edit("n", &prompt);
+        let mut form = PromptForm::edit("n", &prompt, None);
         form.prompt = "Check the GPU quota\nthen stop".into();
         assert_eq!(named(&form), "Check the GPU quota");
         let mut own = prompt.clone();
         own.name = "quota".into();
-        let mut form = PromptForm::edit("n", &own);
+        let mut form = PromptForm::edit("n", &own, None);
         form.prompt = "Check the GPU quota".into();
         assert_eq!(named(&form), "quota");
     }
@@ -1164,22 +1199,31 @@ mod tests {
         assert_eq!(f.schedule().every_minutes, 120);
         assert_eq!(f.schedule().kind, "interval");
 
-        let weekly = ScheduleForm::of(&cron("30 8 * * 1,3,5"));
+        let weekly = ScheduleForm::of(&cron("30 8 * * 1,3,5"), None);
         assert_eq!((weekly.mode, weekly.time.as_str()), (Mode::Weekly, "08:30"));
         assert_eq!(weekly.weekdays, [1, 3, 5]);
         // Monday to Friday is the Weekdays preset, however it is written.
-        let weekdays = ScheduleForm::of(&cron("30 8 * * 1,2,3,4,5"));
+        let weekdays = ScheduleForm::of(&cron("30 8 * * 1,2,3,4,5"), None);
         assert_eq!(
             (weekdays.mode, weekdays.time.as_str()),
             (Mode::Weekdays, "08:30")
         );
-        assert_eq!(ScheduleForm::of(&cron("0 16 * * *")).mode, Mode::Daily);
-        assert_eq!(ScheduleForm::of(&cron("*/5 * * * *")).mode, Mode::Cron);
-        let hours = ScheduleForm::of(&Schedule {
-            kind: "interval".into(),
-            every_minutes: 180,
-            ..Schedule::default()
-        });
+        assert_eq!(
+            ScheduleForm::of(&cron("0 16 * * *"), None).mode,
+            Mode::Daily
+        );
+        assert_eq!(
+            ScheduleForm::of(&cron("*/5 * * * *"), None).mode,
+            Mode::Cron
+        );
+        let hours = ScheduleForm::of(
+            &Schedule {
+                kind: "interval".into(),
+                every_minutes: 180,
+                ..Schedule::default()
+            },
+            None,
+        );
         assert_eq!((hours.every_value.as_str(), hours.every_hours), ("3", true));
     }
 
@@ -1194,7 +1238,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(describe(&prompt.schedule), "Every 24 hours");
-        let mut form = PromptForm::edit("n", &prompt);
+        let mut form = PromptForm::edit("n", &prompt, None);
         assert_eq!(
             (
                 form.schedule.every_value.as_str(),
@@ -1237,7 +1281,7 @@ mod tests {
             "enabled":false,"paused":false,"created_at":"2026-06-27T14:00:00Z","updated_at":"2026-06-27T14:00:00Z"}"#,
         )
         .unwrap();
-        let mut form = PromptForm::edit("n", &prompt);
+        let mut form = PromptForm::edit("n", &prompt, None);
         form.name = "renamed".into();
         let Save::Edit(edit) = form.save() else {
             panic!("an opened prompt saves as an edit")
@@ -1257,7 +1301,7 @@ mod tests {
             "enabled":true,"paused":false,"created_at":"2026-06-27T14:00:00Z","updated_at":"2026-06-27T14:00:00Z"}"#,
         )
         .unwrap();
-        let mut form = PromptForm::duplicate("n", &prompt);
+        let mut form = PromptForm::duplicate("n", &prompt, None);
         form.prompt = "p, changed".into();
         let Save::Copy(copy, edit) = form.save() else {
             panic!("a duplicate saves as the prompt's copy")
@@ -1382,7 +1426,7 @@ mod tests {
         ] {
             f.mode = mode;
             assert_eq!(
-                ScheduleForm::of(&f.schedule()).mode,
+                ScheduleForm::of(&f.schedule(), None).mode,
                 mode,
                 "{mode:?} opens as itself"
             );
@@ -1397,12 +1441,15 @@ mod tests {
     fn a_drop_moves_each_preset_in_its_own_zone() {
         let at = |s: &str| s.parse::<Timestamp>().unwrap();
         let of = |kind: &str, expression: &str, zone: &str| {
-            ScheduleForm::of(&Schedule {
-                kind: kind.into(),
-                expression: expression.into(),
-                timezone: zone.into(),
-                ..Schedule::default()
-            })
+            ScheduleForm::of(
+                &Schedule {
+                    kind: kind.into(),
+                    expression: expression.into(),
+                    timezone: zone.into(),
+                    ..Schedule::default()
+                },
+                None,
+            )
         };
         // Wednesday 2 December 2026 09:00 Helsinki (07:00Z) to Thursday
         // 10:30 Helsinki (08:30Z).
@@ -1432,20 +1479,26 @@ mod tests {
         );
         assert_eq!(moved(of("cron", "*/5 9 * * *", helsinki)), None);
         assert_eq!(
-            moved(ScheduleForm::of(&Schedule {
-                kind: "interval".into(),
-                every_minutes: 60,
-                timezone: helsinki.into(),
-                ..Schedule::default()
-            })),
+            moved(ScheduleForm::of(
+                &Schedule {
+                    kind: "interval".into(),
+                    every_minutes: 60,
+                    timezone: helsinki.into(),
+                    ..Schedule::default()
+                },
+                None
+            )),
             None
         );
-        let once = ScheduleForm::of(&Schedule {
-            kind: "once".into(),
-            at: Some(from),
-            timezone: helsinki.into(),
-            ..Schedule::default()
-        })
+        let once = ScheduleForm::of(
+            &Schedule {
+                kind: "once".into(),
+                at: Some(from),
+                timezone: helsinki.into(),
+                ..Schedule::default()
+            },
+            None,
+        )
         .moved(from, to)
         .unwrap();
         assert_eq!(once.schedule().at, Some(to));
@@ -1453,12 +1506,15 @@ mod tests {
 
     #[test]
     fn the_users_thursday_cron_opens_as_weekly() {
-        let f = ScheduleForm::of(&Schedule {
-            kind: "cron".into(),
-            expression: "0 3 * * 4".into(),
-            timezone: "Europe/Helsinki".into(),
-            ..Schedule::default()
-        });
+        let f = ScheduleForm::of(
+            &Schedule {
+                kind: "cron".into(),
+                expression: "0 3 * * 4".into(),
+                timezone: "Europe/Helsinki".into(),
+                ..Schedule::default()
+            },
+            None,
+        );
         assert_eq!(
             (f.mode, f.time.as_str(), f.weekdays.clone()),
             (Mode::Weekly, "03:00", vec![4])

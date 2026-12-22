@@ -97,6 +97,18 @@ pub struct Processes {
     cgroups: PathBuf,
 }
 
+/// One read of the host's processes.
+struct Read {
+    rows: Vec<Process>,
+    /// What could not be read, in words.
+    errors: Vec<String>,
+    /// The managers none of whose units could be read.
+    unread: Vec<ProcessManager>,
+    /// The ids of the rows that are a private workspace's
+    /// ([`Processes::hide_private`]).
+    private: BTreeSet<String>,
+}
+
 impl Processes {
     /// `setup` is the folder of the host's setup (`[host] setup`).
     pub fn new(setup: Option<PathBuf>, events: Arc<ahjo_node_kit::events::Log>) -> Processes {
@@ -128,37 +140,39 @@ impl Processes {
 
     /// Every process, and what could not be read.
     pub async fn list(&self) -> (Vec<Process>, Vec<String>) {
-        let (rows, errors, _) = self.read(&|_| true, units::Listing::All).await;
-        (rows, errors)
+        let read = self.read(&|_| true, units::Listing::All).await;
+        (read.rows, read.errors)
     }
 
     /// The timers of the system's and the node's own user's systemd, as
     /// [`Processes::list`] gives them, each with whether it is a private
-    /// workspace's (as the reader told it, failing closed), and what could
-    /// not be read: one state for a timer wherever it shows.
-    pub async fn timers(&self) -> (Vec<(Process, bool)>, Vec<String>) {
+    /// workspace's (as the reader told it, failing closed), what could not
+    /// be read, and the managers none of whose units could be: one state
+    /// for a timer wherever it shows.
+    pub async fn timers(&self) -> (Vec<(Process, bool)>, Vec<String>, Vec<ProcessManager>) {
         let wants = |m: &ProcessManager| matches!(m, ProcessManager::System | ProcessManager::User);
-        let (rows, errors, private) = self.read(&wants, units::Listing::Timers).await;
-        let rows = rows
+        let read = self.read(&wants, units::Listing::Timers).await;
+        let rows = read
+            .rows
             .into_iter()
             .filter(|p| p.kind == ProcessKind::Timer)
             .map(|p| {
-                let is_private = private.contains(&p.id);
+                let is_private = read.private.contains(&p.id);
                 (p, is_private)
             })
             .collect();
-        (rows, errors)
+        (rows, read.errors, read.unread)
     }
 
     /// The processes of the managers `wants` takes, their units as
-    /// `listing` reads them, what could not be read, and the ids of the
-    /// rows that are a private workspace's ([`Processes::hide_private`]).
+    /// `listing` reads them.
     async fn read(
         &self,
         wants: &(dyn Fn(&ProcessManager) -> bool + Sync),
         listing: units::Listing,
-    ) -> (Vec<Process>, Vec<String>, BTreeSet<String>) {
+    ) -> Read {
         let mut errors = Vec::new();
+        let mut unread = Vec::new();
         let boot = match &self.setup {
             Some(setup) => match setup::boot(setup, |u| units::uid_of(u).is_some()) {
                 Ok(boot) => Some(boot),
@@ -217,13 +231,16 @@ impl Processes {
                     );
                     out.extend(rows(&manager, &units, entries, &machine))
                 }
-                Some(Err(e)) => errors.push(format!(
-                    "the {} units could not be read: {e}",
-                    match manager {
-                        ProcessManager::System => "system's",
-                        _ => "user's",
-                    }
-                )),
+                Some(Err(e)) => {
+                    errors.push(format!(
+                        "the {} units could not be read: {e}",
+                        match manager {
+                            ProcessManager::System => "system's",
+                            _ => "user's",
+                        }
+                    ));
+                    unread.push(manager);
+                }
                 None => {}
             }
         }
@@ -253,7 +270,12 @@ impl Processes {
         let private = self
             .hide_private(&mut out, &transient, roots.as_deref())
             .await;
-        (out, errors, private)
+        Read {
+            rows: out,
+            errors,
+            unread,
+            private,
+        }
     }
 
     /// Where the list of private workspaces is.
@@ -344,7 +366,11 @@ impl Processes {
                 ),
             )
         })?;
-        let (found, errors, _) = self.read(&|m| *m == manager, units::Listing::All).await;
+        let Read {
+            rows: found,
+            errors,
+            ..
+        } = self.read(&|m| *m == manager, units::Listing::All).await;
         let starts = |p: &Process| {
             started
                 && p.starts
@@ -413,7 +439,20 @@ impl Processes {
     /// its own id. A private workspace's is refused, the timer's name and
     /// the service's both asked of; another's has what names a private
     /// workspace hidden ([`private::Private::scrub_log`]).
-    pub async fn log(&self, id: &str, lines: usize) -> Result<ServiceLog, Error> {
+    pub async fn log(
+        &self,
+        id: &str,
+        lines: usize,
+        invocation: Option<&str>,
+    ) -> Result<ServiceLog, Error> {
+        if let Some(i) = invocation
+            && !(i.len() == 32 && i.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(Error::new(
+                BAD_REQUEST,
+                format!("{i:?} is no invocation: give a past activation's from timer list"),
+            ));
+        }
         let process = self.found(id, true).await?;
         let manager = match &process.manager {
             ProcessManager::System => Manager::System,
@@ -435,22 +474,24 @@ impl Processes {
         // it logs: those words are hidden, and every path while the list
         // does not read.
         let private = private::Private::read(self.private.as_deref(), self.home.as_deref());
-        Ok(match units::journal::log(&manager, &unit, lines).await {
-            Ok(lines) => ServiceLog {
-                lines: lines
-                    .into_iter()
-                    .map(|line| LogLine {
-                        text: private.scrub_log(&line.text),
-                        ..line
-                    })
-                    .collect(),
-                errors: vec![],
+        Ok(
+            match units::journal::log(&manager, &unit, lines, invocation).await {
+                Ok(lines) => ServiceLog {
+                    lines: lines
+                        .into_iter()
+                        .map(|line| LogLine {
+                            text: private.scrub_log(&line.text),
+                            ..line
+                        })
+                        .collect(),
+                    errors: vec![],
+                },
+                Err(e) => ServiceLog {
+                    lines: vec![],
+                    errors: vec![private.scrub_log(&e)],
+                },
             },
-            Err(e) => ServiceLog {
-                lines: vec![],
-                errors: vec![private.scrub_log(&e)],
-            },
-        })
+        )
     }
 }
 

@@ -229,6 +229,27 @@ impl ScheduledPrompt {
         )
     }
 
+    /// The next send, as a reader on another computer works it out: with
+    /// its changed sends its times are its schedule's, read in the node's
+    /// own zone ([`schedule::as_read_on`]). Refused where that is needed
+    /// and the node does not say it.
+    pub fn next_send_on(
+        &self,
+        node_zone: Option<&str>,
+        now: Timestamp,
+    ) -> Result<Option<schedule::ScheduledSend>, schedule::Invalid> {
+        if self.changed_sends.is_empty() {
+            return self.next_scheduled_send(now);
+        }
+        let schedule = schedule::as_read_on(&self.schedule, node_zone)
+            .ok_or_else(|| schedule::Invalid::new("its node does not say its time zone"))?;
+        ScheduledPrompt {
+            schedule,
+            ..self.clone()
+        }
+        .next_scheduled_send(now)
+    }
+
     /// Its next send as it goes at `now`, with the time its schedule gives
     /// it: the node's `next_send` where no send is changed; with changes,
     /// the first send that goes after now, or from the node's `next_send` on

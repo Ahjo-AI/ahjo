@@ -83,6 +83,15 @@ impl Runner for Fake {
         })
     }
 
+    fn holding<'a>(
+        &'a self,
+        t: &'a Target,
+        _pane: &'a str,
+        _sent: Timestamp,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        Box::pin(async move { Ok(format!("${}", t.session_name)) })
+    }
+
     fn send<'a>(
         &'a self,
         t: &'a Target,

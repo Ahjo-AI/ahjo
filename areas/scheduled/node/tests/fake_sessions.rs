@@ -40,6 +40,7 @@ async fn mcp_lists_derived_scheduled_schemas_and_returns_the_structured_result()
         ("delete", "deleted"),
         ("list_capabilities", "moves"),
         ("move_send", "scheduled_prompt"),
+        ("show_session", "session"),
     ];
     assert_eq!(tools.len(), expected.len());
     for (verb, output_field) in expected {
@@ -377,6 +378,66 @@ async fn a_prompt_follows_its_session_onto_a_restarted_server() {
             .contains("ops is another session")
     );
     assert_eq!(fake.delivered().len(), 1);
+    node.stop().await;
+}
+
+/// The session a send went to is found by its pane: renamed it is still
+/// it, one of several is told from the others, and another session that
+/// took the name, or a restarted server's, is never answered with
+/// (ahjo-t7lk).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sends_session_is_the_one_it_went_to_or_none() {
+    let node = Node::start(AREAS, "").await.unwrap();
+    let fake = node.fake_sessions();
+    let (ops, logs) = (fake.add("ops"), fake.add("logs"));
+    let made = node
+        .call(
+            "scheduled_create",
+            json!({ "name": "nudge", "prompt": "morning", "sessions": ["ops", "logs"], "every": 60 }),
+        )
+        .await
+        .unwrap();
+    let id = made["scheduled_prompt"]["id"].as_str().unwrap().to_owned();
+    let sent = node
+        .call("scheduled_send", json!({ "id": id }))
+        .await
+        .unwrap();
+    let send = sent["send"]["id"].as_str().unwrap().to_owned();
+    let shown = |session: &'static str| {
+        let args = json!({ "id": id, "send": send, "session": session });
+        let node = &node;
+        async move {
+            node.call("scheduled_show_session", args)
+                .await
+                .map(|found| found["session"].as_str().unwrap().to_owned())
+                .map_err(|e| (e.code, e.message))
+        }
+    };
+    assert_eq!(shown("ops").await.unwrap(), ops);
+    assert_eq!(shown("logs").await.unwrap(), logs);
+    assert_eq!(
+        shown("beta").await.unwrap_err().0,
+        ahjo_scheduled_contract::TARGET_NOT_FOUND
+    );
+
+    // Renamed, with another session under the old name.
+    fake.rename("ops", "ops-old");
+    let other = fake.add("ops");
+    assert_ne!(other, ops);
+    assert_eq!(shown("ops").await.unwrap(), ops);
+
+    // Closed, while the other still has its name.
+    fake.close("ops-old");
+    let (code, why) = shown("ops").await.unwrap_err();
+    assert_eq!(code, ahjo_scheduled_contract::TARGET_NOT_FOUND);
+    assert!(why.contains("has closed"), "{why}");
+
+    // The server restarts: its panes are numbered from the start again.
+    fake.restart();
+    fake.add("ops");
+    fake.add("logs");
+    let (_, why) = shown("logs").await.unwrap_err();
+    assert!(why.contains("restarted"), "{why}");
     node.stop().await;
 }
 

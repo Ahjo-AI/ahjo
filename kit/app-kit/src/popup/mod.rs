@@ -614,6 +614,7 @@ pub struct CardAct {
     verb: bool,
     waiting: bool,
     pointed: bool,
+    in_body: bool,
     hover: Option<Hover>,
     run: Run,
 }
@@ -632,6 +633,7 @@ impl CardAct {
             verb: false,
             waiting: false,
             pointed: false,
+            in_body: false,
             hover: None,
             run: Rc::new(run),
         }
@@ -669,7 +671,16 @@ impl CardAct {
         self
     }
 
-    fn button(&self, t: &Theme) -> Stateful<Div> {
+    /// An act on one thing the card's body names, drawn beside it by the
+    /// page ([`CardAct::button`]) and not at the foot. Given to [`card`]
+    /// all the same, its letter runs it as any act's.
+    pub fn in_body(mut self) -> Self {
+        self.in_body = true;
+        self
+    }
+
+    /// The act as drawn: at the card's foot, or by the page in its body.
+    pub fn button(&self, t: &Theme) -> Stateful<Div> {
         let id = self.id.clone();
         let cap = self
             .key
@@ -738,8 +749,9 @@ pub fn card(
         .filter(|a| !a.waiting)
         .filter_map(|a| a.key.map(|k| (k, a.run.clone())))
         .collect();
-    let footer = (more.is_some() || !acts.is_empty()).then(|| {
-        let (verbs, others): (Vec<_>, Vec<_>) = acts.iter().partition(|a| a.verb);
+    let foot: Vec<&CardAct> = acts.iter().filter(|a| !a.in_body).collect();
+    let footer = (more.is_some() || !foot.is_empty()).then(|| {
+        let (verbs, others): (Vec<&CardAct>, Vec<&CardAct>) = foot.iter().partition(|a| a.verb);
         div()
             .mx(px(size::PAD))
             .py(px(size::PAD))

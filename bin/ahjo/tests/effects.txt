@@ -52,6 +52,7 @@ scheduled_send writes
 scheduled_delete destroys
 scheduled_list_capabilities reads
 scheduled_move_send sets
+scheduled_show_session reads
 host_show reads
 process_list reads
 process_show reads

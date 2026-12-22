@@ -534,7 +534,7 @@ pub fn movable(s: &Schedule) -> Result<(), Invalid> {
         ));
     }
     let zone = s.timezone.trim();
-    if zone.is_empty() || zone.eq_ignore_ascii_case("local") {
+    if is_local(zone) {
         return Err(Invalid::new(
             "a schedule on the node's own time zone cannot have a send moved; name its zone first",
         ));
@@ -583,10 +583,46 @@ pub fn interval(s: &Schedule) -> Result<SignedDuration, Invalid> {
 /// The zone a schedule names; `Local` (or nothing) is the node's own.
 pub fn zone(name: &str) -> Result<TimeZone, Invalid> {
     let name = name.trim();
-    if name.is_empty() || name.eq_ignore_ascii_case("local") {
+    if is_local(name) {
         return Ok(TimeZone::system());
     }
     ahjo_core::zone::named(name).ok_or_else(|| Invalid::new(format!("invalid timezone {name:?}")))
+}
+
+/// Whether a schedule's zone is left to its node: `Local`, or nothing.
+pub fn is_local(zone: &str) -> bool {
+    let zone = zone.trim();
+    zone.is_empty() || zone.eq_ignore_ascii_case("local")
+}
+
+/// The zone this machine reads `Local` in, by its IANA name; none where
+/// the machine's zone has no name to say.
+pub fn local_zone() -> Option<String> {
+    let zone = TimeZone::system();
+    // A machine that sets no zone runs in UTC, which jiff calls unknown.
+    if zone.is_unknown() {
+        return Some("UTC".into());
+    }
+    zone.iana_name().map(str::to_owned)
+}
+
+/// `s` as the node that keeps it reads it, for a reader elsewhere: `Local`
+/// named by the node's own zone (`node_zone`, as the node says it). None
+/// for a cron schedule left to a zone the node does not say (an older
+/// node): when it sends is then not known, and the reader's own zone is
+/// not a guess at it. An interval and a once send at the same instant in
+/// any zone, so they always read.
+pub fn as_read_on(s: &Schedule, node_zone: Option<&str>) -> Option<Schedule> {
+    if !is_local(&s.timezone) {
+        return Some(s.clone());
+    }
+    match node_zone {
+        Some(zone) => Some(Schedule {
+            timezone: zone.into(),
+            ..s.clone()
+        }),
+        None => (!s.kind.trim().eq_ignore_ascii_case("cron")).then(|| s.clone()),
+    }
 }
 
 /// Go's `time.ParseDuration`: decimal numbers with units, `1h30m`, `90s`.
@@ -949,6 +985,32 @@ mod tests {
             normalize(s),
             Err(Invalid::new("a once schedule needs its time, at"))
         );
+    }
+
+    /// "Local" is the zone of the prompt's own node, never the reader's:
+    /// where the node does not say it, no time is offered for it.
+    #[test]
+    fn a_local_schedule_is_read_in_its_nodes_zone() {
+        let mut nine = sched("cron", "0 9 * * *", 0);
+        nine.timezone = "Local".into();
+        let next = |s: &Schedule| next_send(s, at("2026-06-27T00:00:00Z")).unwrap();
+        for (zone, sends) in [
+            ("UTC", "2026-06-27T09:00:00Z"),
+            ("Europe/Helsinki", "2026-06-27T06:00:00Z"),
+        ] {
+            let read = as_read_on(&nine, Some(zone)).unwrap();
+            assert_eq!((read.timezone.as_str(), next(&read)), (zone, at(sends)));
+        }
+        assert_eq!(as_read_on(&nine, None), None);
+        // One that names its zone, and one the zone changes nothing of.
+        let named = sched("cron", "0 9 * * *", 0);
+        assert_eq!(as_read_on(&named, Some("Europe/Helsinki")), Some(named));
+        let mut every = sched("interval", "", 15);
+        every.timezone = "Local".into();
+        assert!(as_read_on(&every, None).is_some());
+        let mut once = once_at("2026-06-27T09:00:00Z");
+        once.timezone = "Local".into();
+        assert_eq!(as_read_on(&once, None).unwrap().at, once.at);
     }
 
     /// CHROTE's TestNextRunComputesIntervalAndCron.

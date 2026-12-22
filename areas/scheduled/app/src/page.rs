@@ -16,9 +16,11 @@ use ahjo_app_kit::widgets::finder::{Finder, FinderEvent};
 use ahjo_app_kit::{Host, Page};
 use ahjo_core::NodeId;
 use ahjo_core::TypedCommand;
+use ahjo_host_contract::commands::ServiceRead;
+use ahjo_host_contract::{HostTimer, HostTimerActivation, HostTimerResult, HostTimerScope};
 use ahjo_scheduled_contract::commands::{
     ScheduledCapabilities, ScheduledDelete, ScheduledList, ScheduledPause, ScheduledPromptResult,
-    ScheduledResume, ScheduledSend,
+    ScheduledResume, ScheduledSend, ScheduledShowSession,
 };
 use ahjo_scheduled_contract::{CHANGED, CHANGED_SENDS, ScheduledPrompt, SendEntry, Target, WATCH};
 use ahjo_terminals_contract::SessionList;
@@ -120,6 +122,8 @@ pub struct ScheduledPage {
     /// Itself, for its keys as the keys panel runs them.
     pub(crate) me: gpui::WeakEntity<Self>,
     pub(crate) look: Look,
+    /// What the nodes said of what they could not read is shown.
+    pub(crate) why_open: bool,
     /// The kinds shown; the rest are filtered out.
     pub(crate) kinds: Vec<Kind>,
     /// The operation the details card shows while it is open.
@@ -154,8 +158,13 @@ pub struct ScheduledPage {
     pub(crate) card: Option<(PopupId, Spot)>,
     /// Counts the cards opened, so a late dismissal leaves a newer card.
     cards_opened: u64,
+    /// The failure the open card is about, and what it logged last.
+    pub(crate) failure: Option<FailureLog>,
     /// Where the head's New was drawn, which N opens beside.
     pub(crate) new_button: popup::Opener,
+    /// What holds the week's or the agenda's times, along which Up and
+    /// Down move the keyboard.
+    pub(crate) times: FocusHandle,
     /// The card's keyboard, where its acts' letters are heard.
     pub(crate) card_focus: FocusHandle,
     /// What each node gave the page for the week shown, and the
@@ -241,6 +250,16 @@ impl Page for ScheduledPage {
             ),
             Chord::on_page("Right", "The week after", me(|p, _, cx| p.step_week(1, cx))),
             Chord::on_page("A", "Week or agenda", me(|p, _, cx| p.flip_look(cx))),
+            Chord::on_page(
+                "Down",
+                "The next send or start",
+                me(|p, w, cx| p.point(Window::focus_next, w, cx)),
+            ),
+            Chord::on_page(
+                "Up",
+                "The send or start before",
+                me(|p, w, cx| p.point(Window::focus_prev, w, cx)),
+            ),
         ]
     }
 }
@@ -333,6 +352,7 @@ impl ScheduledPage {
             focus: cx.focus_handle(),
             me: cx.weak_entity(),
             look: Look::Week,
+            why_open: false,
             kinds: Kind::ALL.to_vec(),
             chosen: None,
             pressed: None,
@@ -349,6 +369,8 @@ impl ScheduledPage {
             editor_popup: None,
             card: None,
             cards_opened: 0,
+            failure: None,
+            times: cx.focus_handle(),
             card_focus: cx.focus_handle(),
             new_button: popup::Opener::default(),
             readings: Readings::new(this_week(), Timestamp::now()),
@@ -435,6 +457,7 @@ impl ScheduledPage {
         self.pressed = pressed;
         self.cards_opened += 1;
         let opened = self.cards_opened;
+        self.read_failure(cx);
         let view = popup::drawn(&cx.entity(), |p: &mut Self, w, cx| Some(p.card(w, cx)), cx);
         let closed = cx.entity().downgrade();
         let id = self.host.popup(
@@ -447,6 +470,124 @@ impl ScheduledPage {
         );
         self.card = id.map(|id| (id, spot));
         window.focus(&self.card_focus, cx);
+        cx.notify();
+    }
+
+    /// Reads the last lines of the failure the card just opened is about
+    /// ([`failure_of`]), by its activation's own id: a later start's lines
+    /// are never taken for it. A private workspace's is not asked for.
+    fn read_failure(&mut self, cx: &mut Context<Self>) {
+        self.failure = None;
+        let Some(key) = self.chosen.clone().filter(|k| k.kind == Kind::Timer) else {
+            return;
+        };
+        let Some(timer) = self.readings.timer(&key.node, &key.id) else {
+            return;
+        };
+        let Some(failed) = failure_of(timer, self.pressed).filter(|_| !timer.is_private) else {
+            return;
+        };
+        let start = failed.start;
+        let Some(invocation) = failed.invocation.clone() else {
+            self.failure = Some(FailureLog {
+                start,
+                lines: Some(Err("Update Ahjo on its node to see what it logged.".into())),
+            });
+            return;
+        };
+        let manager = match timer.scope {
+            HostTimerScope::User => "user",
+            HostTimerScope::System => "system",
+        };
+        let read = ServiceRead {
+            id: format!("{manager}/{}", timer.service),
+            lines: Some(FAILURE_LINES),
+            invocation: Some(invocation),
+        };
+        self.failure = Some(FailureLog { start, lines: None });
+        let opened = self.cards_opened;
+        self.call(
+            &key.node,
+            read,
+            move |page, answer, cx| {
+                // Another card's, or none's now.
+                if page.cards_opened != opened {
+                    return;
+                }
+                if let Some(failure) = &mut page.failure {
+                    failure.lines = Some(match answer {
+                        Ok(read) if read.log.errors.is_empty() => {
+                            Ok(read.log.lines.into_iter().map(|l| l.text).collect())
+                        }
+                        Ok(read) => Err(format!(
+                            "What it logged could not be read: {}",
+                            read.log.errors.join("; ")
+                        )),
+                        Err(e) => Err(format!("What it logged could not be read: {e}")),
+                    });
+                    cx.notify();
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Opens the session `send` of prompt `id` reached as `label`, in Peek
+    /// over this page. The node finds it by the pane the send went to, so
+    /// one that closed is said so and another that has its name is never
+    /// opened.
+    pub(crate) fn open_sent(
+        &mut self,
+        node: &str,
+        id: &str,
+        send: &str,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.error = None;
+        self.state.notice = None;
+        let opened = self.cards_opened;
+        let on = NodeId(node.to_string());
+        let asked = self.host.call(
+            on.clone(),
+            ScheduledShowSession {
+                id: id.into(),
+                send: send.into(),
+                session: label.into(),
+            },
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let answer = asked.await;
+            let _ = this.update(cx, |page, cx| {
+                // The card was closed, or another opened, meanwhile.
+                if page.card.is_none() || page.cards_opened != opened {
+                    return;
+                }
+                match answer {
+                    Ok(found) => {
+                        let ask = ahjo_app_kit::Ask::Reveal {
+                            what: "session".into(),
+                            id: found.session,
+                            node: Some(on),
+                            part: None,
+                            beside: true,
+                        };
+                        let _ = page.host.ask(ask, cx);
+                    }
+                    Err(e) if e.code == "unknown_command" => {
+                        page.state.error = Some(
+                            "Update Ahjo on its node to open the session a send went to.".into(),
+                        );
+                    }
+                    Err(e) => {
+                        page.state.error = Some(format!("Not opened: {}", e.message));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -465,6 +606,7 @@ impl ScheduledPage {
     fn forget_card(&mut self) {
         self.chosen = None;
         self.pressed = None;
+        self.failure = None;
         self.state.notice = None;
         self.state.error = None;
     }
@@ -858,9 +1000,37 @@ impl ScheduledPage {
             "left" => self.step_week(-1, cx),
             "right" => self.step_week(1, cx),
             "a" => self.flip_look(cx),
+            "down" => self.point(Window::focus_next, window, cx),
+            "up" => self.point(Window::focus_prev, window, cx),
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    /// Moves the keyboard along the times shown, from outside them to the
+    /// first or the last, and at either end not at all; Enter then opens
+    /// the card of the one it is on.
+    fn point(&self, step: fn(&mut Window, &mut App), window: &mut Window, cx: &mut Context<Self>) {
+        let was = window.focused(cx);
+        let among = self.times.contains_focused(window, cx) && !self.times.is_focused(window);
+        let mut first = None;
+        loop {
+            step(window, cx);
+            let now = window.focused(cx);
+            if self.times.contains_focused(window, cx) {
+                break;
+            }
+            // Past an end of the times, or round the window without
+            // meeting any: the keyboard stays where it was.
+            if among || now.is_none() || now == first {
+                if let Some(was) = &was {
+                    window.focus(was, cx);
+                }
+                break;
+            }
+            first = first.or(now);
+        }
+        cx.notify();
     }
 
     /// The node a new prompt goes on: the chosen prompt's, else the first
@@ -930,7 +1100,8 @@ impl ScheduledPage {
         cx: &mut Context<Self>,
     ) {
         if let Some(prompt) = self.readings.prompt(node, id).cloned() {
-            self.open(PromptForm::edit(node, &prompt), spot, window, cx);
+            let form = PromptForm::edit(node, &prompt, self.readings.node_zone(node));
+            self.open(form, spot, window, cx);
         }
     }
 
@@ -1161,7 +1332,8 @@ impl ScheduledPage {
         let Some(prompt) = self.readings.prompt(node, id).cloned() else {
             return;
         };
-        self.open(PromptForm::duplicate(node, &prompt), spot, window, cx);
+        let form = PromptForm::duplicate(node, &prompt, self.readings.node_zone(node));
+        self.open(form, spot, window, cx);
     }
 
     /// Opens `path` on `node` in Files in the window's panel, beside the
@@ -1253,6 +1425,32 @@ impl ScheduledPage {
 pub enum Pressed {
     At(Timestamp),
     Day(Timestamp),
+}
+
+/// What a timer's failure logged last, as its card shows it.
+pub(crate) struct FailureLog {
+    /// When the activation that failed started, Unix ms.
+    pub start: u64,
+    /// Its lines, oldest first, or why they are not known; None while they
+    /// are read.
+    pub lines: Option<Result<Vec<String>, String>>,
+}
+
+/// How many of a failure's last lines its card shows.
+const FAILURE_LINES: usize = 20;
+
+/// The failure a card opened from `pressed` is about: the start pressed
+/// when that failed, the newest of a pressed day, else the timer's newest.
+fn failure_of(timer: &HostTimer, pressed: Option<Pressed>) -> Option<&HostTimerActivation> {
+    let ms = |at: Timestamp| at.as_millisecond() as u64;
+    timer
+        .days
+        .iter()
+        .filter(|d| !matches!(pressed, Some(Pressed::Day(day)) if ms(day) != d.start))
+        .flat_map(|d| &d.activations)
+        .filter(|a| a.result == HostTimerResult::Failed)
+        .filter(|a| !matches!(pressed, Some(Pressed::At(at)) if ms(at) != a.start))
+        .max_by_key(|a| a.start)
 }
 
 /// What a prompt's head offers to do to it now.

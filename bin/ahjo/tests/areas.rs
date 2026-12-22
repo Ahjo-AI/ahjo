@@ -624,6 +624,8 @@ const VERBS: &[&str] = &[
     "move_send",
     // What a node's area can do now (scheduled_list_capabilities).
     "list_capabilities",
+    // The session one send went to (scheduled_show_session).
+    "show_session",
     "edit_mouse",
     "mark_seen",
     "read_snapshot",

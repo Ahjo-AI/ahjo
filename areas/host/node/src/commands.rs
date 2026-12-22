@@ -136,7 +136,11 @@ pub(crate) fn commands(
             a_service(&args.id)?;
             let log = ctx
                 .processes
-                .log(&args.id, args.lines.unwrap_or(LOG_LINES))
+                .log(
+                    &args.id,
+                    args.lines.unwrap_or(LOG_LINES),
+                    args.invocation.as_deref(),
+                )
                 .await?;
             Ok(ServiceLogged {
                 node: ctx.node.clone(),
@@ -164,13 +168,14 @@ pub(crate) fn commands(
                     )
                 })?,
             };
-            let (timers, errors) = timers::list(&ctx.processes, from, until, &zone).await;
+            let (timers, errors, unread) = timers::list(&ctx.processes, from, until, &zone).await;
             Ok(TimersListed {
                 node: ctx.node.clone(),
                 from,
                 until,
                 timers,
                 errors,
+                unread: Some(unread),
             })
         }),
         command(&ctx, Effect::Reads, |ctx, args: LoadShow| async move {

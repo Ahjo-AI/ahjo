@@ -485,6 +485,7 @@ impl ProcessesPage {
                     ServiceRead {
                         id,
                         lines: Some(LOG_LINES),
+                        invocation: None,
                     },
                     cx,
                 );

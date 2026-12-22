@@ -178,6 +178,29 @@ pub struct ScheduledMoveSend {
     pub by: Option<String>,
 }
 
+/// Find the session one send went to, as it stands now: the one holding
+/// the pane the prompt was pasted into, whatever it is named since.
+/// Refused when that pane has closed or its tmux server has restarted,
+/// never answered with another session that has the name.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduledShowSession {
+    /// The scheduled prompt’s id, or its name if unique.
+    pub id: String,
+    /// The send's id, from the prompt's `recent_sends`.
+    pub send: String,
+    /// Which of the send's sessions, as it was named then: `name`, or `user/name`.
+    pub session: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ScheduledSessionShown {
+    #[schemars(with = "String")]
+    pub node: NodeId,
+    /// The session's id, as `session list` gives it.
+    pub session: String,
+}
+
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ScheduledCapable {
     #[schemars(with = "String")]
@@ -192,6 +215,10 @@ pub struct ScheduledCapable {
 pub struct ScheduledListed {
     #[schemars(with = "String")]
     pub node: NodeId,
+    /// The IANA zone this node reads a schedule's `Local` in. Not said by
+    /// an older node, nor where the machine's zone has no name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_zone: Option<String>,
     pub scheduled_prompts: Vec<ListedPrompt>,
 }
 
@@ -253,4 +280,5 @@ ahjo_core::typed_commands! {
     ScheduledDelete => "scheduled_delete", ScheduledDeleted;
     ScheduledCapabilities => "scheduled_list_capabilities", ScheduledCapable;
     ScheduledMoveSend => "scheduled_move_send", ScheduledPromptResult;
+    ScheduledShowSession => "scheduled_show_session", ScheduledSessionShown;
 }

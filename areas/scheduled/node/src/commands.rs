@@ -13,11 +13,11 @@ use ahjo_scheduled_contract::commands::{
     ListedPrompt, ScheduledCapabilities, ScheduledCapable, ScheduledCopy, ScheduledCreate,
     ScheduledDelete, ScheduledDeleted, ScheduledEdit, ScheduledList, ScheduledListed,
     ScheduledMoveSend, ScheduledPause, ScheduledPromptResult, ScheduledResume, ScheduledSend,
-    ScheduledSent, ScheduledShow, ScheduledSummary,
+    ScheduledSent, ScheduledSessionShown, ScheduledShow, ScheduledShowSession, ScheduledSummary,
 };
 use ahjo_scheduled_contract::{
     BAD_REQUEST, CHANGED_SENDS, CONFLICT, INTERNAL, MOVES_OFF, NOT_FOUND, Schedule,
-    TARGET_NOT_FOUND, Target, UPDATE_REQUIRED, actor_from, valid_actor,
+    TARGET_NOT_FOUND, Target, UPDATE_REQUIRED, actor_from, schedule, valid_actor,
 };
 use axum::http::StatusCode;
 use jiff::Timestamp;
@@ -172,6 +172,23 @@ pub(crate) fn commands(ctx: &Arc<Ctx>) -> Vec<Command> {
         // The app's question; an agent asks show or move-send.
         .unsearched(),
         command(ctx, Effect::Sets, move_send),
+        command(
+            ctx,
+            Effect::Reads,
+            |ctx, args: ScheduledShowSession| async move {
+                let id = prompt_id(&ctx, &args.id)?;
+                let session = ctx
+                    .scheduled
+                    .sent_to(&id, &args.send, &args.session)
+                    .await?;
+                Ok(ScheduledSessionShown {
+                    node: ctx.node.clone(),
+                    session,
+                })
+            },
+        )
+        // The app's question, before it opens the session.
+        .unsearched(),
     ]
 }
 
@@ -182,6 +199,7 @@ async fn list(ctx: Arc<Ctx>, full: bool) -> Result<ScheduledListed, Error> {
         prompts.iter_mut().for_each(for_reader);
         return Ok(ScheduledListed {
             node: ctx.node.clone(),
+            local_zone: schedule::local_zone(),
             scheduled_prompts: prompts
                 .into_iter()
                 .map(|prompt| ListedPrompt::Full(Box::new(prompt)))
@@ -213,6 +231,7 @@ async fn list(ctx: Arc<Ctx>, full: bool) -> Result<ScheduledListed, Error> {
         .collect();
     Ok(ScheduledListed {
         node: ctx.node.clone(),
+        local_zone: schedule::local_zone(),
         scheduled_prompts: prompts,
     })
 }

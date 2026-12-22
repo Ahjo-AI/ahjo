@@ -75,18 +75,26 @@ pub(crate) struct Proposal {
     pub every: Result<ScheduleForm, String>,
 }
 
+/// What a move depends on of the prompt's node.
+#[derive(Clone, Copy)]
+pub(crate) struct OnNode<'a> {
+    /// It moves a single send.
+    pub moves: bool,
+    /// Its own time zone, where it says.
+    pub zone: Option<&'a str>,
+}
+
 /// What a drop of `prompt`'s send (its own time `nominal`, going at
-/// `from`) on `dropped` proposes, on a node that moves single sends when
-/// `moves`. Refused with the words why when the drop names no one time
-/// (the clock skips it or shows it twice), a time gone, or a time
-/// neither answer can make.
+/// `from`) on `dropped` proposes, on `node`. Refused with the words why
+/// when the drop names no one time (the clock skips it or shows it
+/// twice), a time gone, or a time neither answer can make.
 pub(crate) fn propose(
     key: &OperationKey,
     prompt: &ScheduledPrompt,
     nominal: Timestamp,
     from: Timestamp,
     dropped: &Dropped,
-    moves: bool,
+    node: OnNode<'_>,
     now: Timestamp,
 ) -> Result<Proposed, String> {
     let to = dropped.instant()?;
@@ -97,7 +105,7 @@ pub(crate) fn propose(
     if at <= now {
         return Err(format!("{} has passed", to.strftime("%H:%M on %a %-d %b")));
     }
-    let form = ScheduleForm::of(&prompt.schedule);
+    let form = ScheduleForm::of(&prompt.schedule, node.zone);
     if form.mode == Mode::Once {
         return form
             .moved(from, at)
@@ -109,7 +117,7 @@ pub(crate) fn propose(
         prompt: prompt.clone(),
         nominal,
         from,
-        only: only(prompt, nominal, at, moves, now),
+        only: only(prompt, nominal, at, node.moves, now),
         every: every(prompt, &form, nominal, at),
         to,
     };
@@ -171,7 +179,9 @@ fn every(
     if let Some(why) = moved.error() {
         return Err(why.trim_end_matches('.').to_lowercase());
     }
-    let s = moved.schedule();
+    let s = moved
+        .read_schedule()
+        .ok_or("its node does not say its time zone")?;
     let before = to.checked_sub(SignedDuration::from_secs(1)).unwrap_or(to);
     if schedule::next_send(&s, before).ok() != Some(to) {
         return Err(format!("{} does not send then", describe(&s)));
@@ -187,7 +197,7 @@ fn every_edit(
     prompt: &ScheduledPrompt,
     moved: &ScheduleForm,
 ) -> Result<ScheduledEdit, &'static str> {
-    let mut form = PromptForm::edit(node, prompt);
+    let mut form = PromptForm::edit(node, prompt, moved.node_zone.as_deref());
     if *moved == form.schedule {
         return Err("its schedule would not change");
     }
@@ -214,7 +224,9 @@ impl Proposal {
             (Choice::Only, Ok(changes), _) => p.changed_sends = changes.clone(),
             (Choice::Every, _, Ok(form)) => {
                 p.schedule = form.schedule();
-                p.next_send = schedule::next_send(&p.schedule, now).ok();
+                p.next_send = form
+                    .read_schedule()
+                    .and_then(|s| schedule::next_send(&s, now).ok());
             }
             _ => {}
         }
@@ -292,7 +304,7 @@ impl ScheduledPage {
         if !p.live() || !p.held.is_empty() {
             return false;
         }
-        let form = ScheduleForm::of(&p.schedule);
+        let form = ScheduleForm::of(&p.schedule, self.readings.node_zone(&key.node));
         let preset = form.moved(start, start).is_some();
         let alone = self.capable.get(&key.node).is_some_and(|c| c.moves)
             && schedule::movable(&p.schedule).is_ok();
@@ -371,8 +383,17 @@ impl ScheduledPage {
         };
         let nominal = sent.nominal.unwrap_or(from);
         let moves = self.capable.get(&key.node).is_some_and(|c| c.moves);
+        let zone = self.readings.node_zone(&key.node);
         let now = Timestamp::now();
-        match propose(&key, &prompt, nominal, from, &dropped, moves, now) {
+        match propose(
+            &key,
+            &prompt,
+            nominal,
+            from,
+            &dropped,
+            OnNode { moves, zone },
+            now,
+        ) {
             Err(why) => self
                 .host
                 .report(Status::failure(format!("Not moved: {why}.")), cx),
@@ -691,6 +712,10 @@ mod tests {
     use super::*;
     use crate::ops::{Read, Window};
 
+    fn on(moves: bool) -> OnNode<'static> {
+        OnNode { moves, zone: None }
+    }
+
     fn helsinki() -> TimeZone {
         TimeZone::get("Europe/Helsinki").unwrap()
     }
@@ -739,7 +764,7 @@ mod tests {
     fn sends(p: &ScheduledPrompt) -> Vec<Timestamp> {
         let read = Read {
             prompts: vec![("n", p)],
-            timers: vec![],
+            ..Read::default()
         };
         Ops::gather(&read, Window::new(week(), at(NOW)))
             .occurrences
@@ -755,7 +780,7 @@ mod tests {
             at(nominal),
             at(nominal),
             &drop_on(to),
-            moves,
+            on(moves),
             at(NOW),
         ) {
             Ok(Proposed::Ask(proposal)) => *proposal,
@@ -788,7 +813,16 @@ mod tests {
         let p = prompt("30 7 * * *", "[]");
         let send = "2026-10-21T04:30:00Z";
         let refused = |to: &str| {
-            propose(&key(), &p, at(send), at(send), &drop_on(to), true, at(NOW)).unwrap_err()
+            propose(
+                &key(),
+                &p,
+                at(send),
+                at(send),
+                &drop_on(to),
+                on(true),
+                at(NOW),
+            )
+            .unwrap_err()
         };
         assert!(refused("2026-10-25T03:30").contains("twice"));
         let spring = "2026-03-29T03:30".parse::<DateTime>().unwrap();
@@ -868,7 +902,7 @@ mod tests {
             at(wed),
             at(wed),
             &drop_on("2026-10-21T10:00"),
-            false,
+            on(false),
             at(NOW),
         )
         .unwrap_err();
@@ -890,7 +924,7 @@ mod tests {
         };
         let send = at("2026-10-21T04:30:00Z");
         let to = drop_on("2026-10-21T10:00");
-        match propose(&key(), &once, send, send, &to, false, at(NOW)) {
+        match propose(&key(), &once, send, send, &to, on(false), at(NOW)) {
             Ok(Proposed::Once(form)) => {
                 assert_eq!(form.schedule().at, Some(at("2026-10-21T07:00:00Z")))
             }
@@ -899,7 +933,7 @@ mod tests {
         let daily = prompt("30 7 * * *", "[]");
         let here = drop_on("2026-10-21T07:30");
         assert!(matches!(
-            propose(&key(), &daily, send, send, &here, true, at(NOW)),
+            propose(&key(), &daily, send, send, &here, on(true), at(NOW)),
             Ok(Proposed::Nothing)
         ));
     }
@@ -917,7 +951,7 @@ mod tests {
             at(wed),
             at(wed),
             &drop_on("2026-10-22T07:30"),
-            true,
+            on(true),
             at(NOW),
         )
         .unwrap_err();
@@ -947,7 +981,7 @@ mod tests {
         let gathered = |p: &ScheduledPrompt| -> Vec<(Timestamp, crate::ops::State)> {
             let read = Read {
                 prompts: vec![("n", p)],
-                timers: vec![],
+                ..Read::default()
             };
             Ops::gather(&read, Window::new(week(), now))
                 .occurrences
@@ -962,7 +996,7 @@ mod tests {
             thu,
             thu,
             &drop_on("2026-10-22T10:00"),
-            true,
+            on(true),
             now,
         ) {
             Ok(Proposed::Ask(proposal)) => proposal,

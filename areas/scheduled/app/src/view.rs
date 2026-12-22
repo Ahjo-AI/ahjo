@@ -22,6 +22,7 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::ops::{Band, Kind, Occurrence, OperationKey, Ops, State};
 use crate::page::{Look, Pressed, STEP, ScheduledPage, local};
+use crate::readings::{Coverage, Problem};
 use crate::tokens::*;
 
 /// The head's acts that give way when it is narrow: each kind shown or
@@ -111,15 +112,21 @@ impl Render for ScheduledPage {
                         .border_color(t.divider)
                         .flex()
                         .flex_col()
-                        .children(problems.into_iter().enumerate().map(|(i, p)| {
-                            div()
-                                .debug_selector(|| "operations-problem".into())
-                                .text_color(t.error)
-                                .child(ahjo_app_kit::widgets::select::label(("problem", i), p))
-                        })),
+                        .children(
+                            problems
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, p)| self.problem(&t, i, p, cx)),
+                        ),
                 )
             })
-            .child(div().flex_1().min_h_0().child(body))
+            .child(
+                div()
+                    .track_focus(&self.times)
+                    .flex_1()
+                    .min_h_0()
+                    .child(body),
+            )
     }
 }
 
@@ -142,6 +149,62 @@ impl ScheduledPage {
             out.push(line(n, t.text2));
         }
         out
+    }
+
+    /// One thing that could not be read: what is missing, and behind Why
+    /// what the node said of it, as it came.
+    fn problem(&self, t: &Theme, i: usize, p: Problem, cx: &mut Context<Self>) -> Div {
+        let open = self.why_open;
+        let words = p.words;
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(size::HEAD_GAP))
+                    .debug_selector(|| "operations-problem".into())
+                    .text_color(t.error)
+                    .child(ahjo_app_kit::widgets::select::label(("problem", i), words))
+                    .child(
+                        kit::button(t, ("problem-why", i), "Why", Button::Quiet)
+                            .debug_selector(|| "operations-problem-why".into())
+                            .tooltip(kit::tip(match open {
+                                true => "Hide what the node said",
+                                false => "Show what the node said",
+                            }))
+                            .on_click(cx.listener(|page, _, _, cx| {
+                                page.why_open = !page.why_open;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(open, |d| {
+                d.children(p.detail.into_iter().enumerate().map(|(n, said)| {
+                    div()
+                        .debug_selector(|| "operations-problem-detail".into())
+                        .whitespace_normal()
+                        .text_color(t.text2)
+                        .text_size(px(size::SMALL))
+                        .child(ahjo_app_kit::widgets::select::label(
+                            SharedString::from(format!("problem-{i}-{n}")),
+                            said,
+                        ))
+                }))
+            })
+    }
+
+    /// How many of a kind there are, as far as they were read: "3", "3+"
+    /// where some may be missing, and "?" rather than none where none
+    /// could be read.
+    fn count(&self, ops: &Ops, kind: Kind) -> String {
+        let n = ops.operations.iter().filter(|o| o.key.kind == kind).count();
+        match (self.readings.coverage(kind), n) {
+            (Coverage::Partial, 0) => "?".into(),
+            (Coverage::Partial, n) => format!("{n}+"),
+            _ => n.to_string(),
+        }
     }
 
     /// What a press on one of `key`'s sends, bands or lines does: its
@@ -191,15 +254,14 @@ impl ScheduledPage {
                     HeadAct::Look(l) => kit::option(t, id, act.label(), self.look == l),
                     HeadAct::Kind(kind) => {
                         let on = self.kinds.contains(&kind);
-                        let n = ops.operations.iter().filter(|o| o.key.kind == kind).count();
+                        let n = self.count(ops, kind);
+                        let name = format!("operations-count-{}-{n}", kind.plural());
                         kit::button(t, id, "", Button::Quiet)
                             .gap(px(size::HEAD_GAP))
                             .child(kind_mark(t, kind, if on { t.text2 } else { t.dim }, on))
                             .child(
                                 div()
-                                    .debug_selector(move || {
-                                        format!("operations-count-{}-{n}", kind.plural())
-                                    })
+                                    .debug_selector(move || name)
                                     .text_color(if on { t.text } else { t.dim })
                                     .when(!on, |d| d.line_through())
                                     .child(format!("{} {n}", kind.plural())),
@@ -302,10 +364,17 @@ impl ScheduledPage {
     /// What a head act does, as its tip and its row in the menu say.
     fn tip(&self, act: HeadAct) -> String {
         match act {
-            HeadAct::Kind(kind) if self.kinds.contains(&kind) => {
-                format!("Hide {}", kind.plural().to_lowercase())
+            HeadAct::Kind(kind) => {
+                let act = match self.kinds.contains(&kind) {
+                    true => "Hide",
+                    false => "Show",
+                };
+                let kinds = kind.plural().to_lowercase();
+                match self.readings.coverage(kind) {
+                    Coverage::Partial => format!("{act} {kinds}. Some could not be read."),
+                    _ => format!("{act} {kinds}"),
+                }
             }
-            HeadAct::Kind(kind) => format!("Show {}", kind.plural().to_lowercase()),
             HeadAct::Look(Look::Week) => "The week as a calendar (A)".into(),
             HeadAct::Look(Look::Agenda) => "The week as a list by day (A)".into(),
         }
@@ -390,6 +459,8 @@ impl ScheduledPage {
                     .map(|band| {
                         let key = band.key.clone();
                         let colour = if band.failed > 0 { t.error } else { t.text2 };
+                        let paused =
+                            (ops.operation(&key)).is_some_and(|op| op.state == State::Paused);
                         div()
                             .id(SharedString::from(format!(
                                 "band-{}-{}-{day}",
@@ -406,12 +477,17 @@ impl ScheduledPage {
                             .px(px(size::HEAD_GAP))
                             .rounded(px(size::RADIUS))
                             .bg(alpha(t.text2, PAST_FILL / 2.))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .tab_index(0)
+                            .focus(|s| s.border_color(t.accent))
                             .cursor_pointer()
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_size(px(size::SMALL))
                             .tooltip(kit::tip(format!("{} · {}", band.name, band.words)))
                             .child(kind_mark(t, key.kind, colour, true))
+                            .when(paused, |d| d.child(pause_mark(t, &key.id)))
                             .child(div().text_color(t.text).child(band.name.clone()))
                             .child(band_counts(t, band))
                             .on_popup(
@@ -534,6 +610,8 @@ impl ScheduledPage {
                     .child(div().debug_selector(move || s))
             })
             .cursor_pointer()
+            .tab_index(0)
+            .focus(|s| s.border_color(t.accent))
             .text_size(px(size::SMALL))
             .tooltip(kit::tip(tip))
             .child(
@@ -543,6 +621,9 @@ impl ScheduledPage {
                     .gap(px(size::HEAD_GAP))
                     .whitespace_nowrap()
                     .child(kind_mark(t, o.key.kind, colour, !coming))
+                    .when(o.state == State::Paused, |d| {
+                        d.child(pause_mark(t, &o.key.id))
+                    })
                     .child(
                         div()
                             .min_w_0()
@@ -596,6 +677,13 @@ impl ScheduledPage {
                 });
             }
         }
+        // A day with nothing to show is empty only as far as what is shown
+        // was read.
+        let whole = (self.kinds.iter()).all(|k| self.readings.coverage(*k) == Coverage::Whole);
+        let nothing = match whole {
+            true => "Nothing",
+            false => "Nothing that could be read",
+        };
         let mut list: Vec<AnyElement> = vec![];
         for day in 0..days.count {
             let date = days.date(day);
@@ -680,7 +768,8 @@ impl ScheduledPage {
                 div()
                     .py(px(size::LABEL_BOTTOM))
                     .text_color(t.dim)
-                    .child("Nothing")
+                    .debug_selector(move || format!("agenda-empty-whole-{whole}"))
+                    .child(nothing)
             } else {
                 div().flex().flex_col().children(rows)
             };
@@ -724,8 +813,13 @@ fn agenda_row(
     let colour = state_colour(t, state);
     let coming = matches!(state, State::Coming | State::Paused);
     let selector = format!("agenda-{name}");
+    let accent = t.accent;
     pane::row(t, SharedString::from(id), false)
         .debug_selector(move || selector)
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .tab_index(0)
+        .focus(move |s| s.border_color(accent))
         .flex()
         .items_center()
         .gap(px(size::HEAD_GAP))
@@ -795,6 +889,20 @@ pub(crate) fn kind_mark(t: &Theme, kind: Kind, colour: Hsla, filled: bool) -> Di
         Kind::Timer => mark.size(px(MARK)),
     };
     if filled { mark.bg(colour) } else { mark }
+}
+
+/// A paused prompt's mark beside its kind's: two bars, told from a coming
+/// send by shape, not by colour or dimness alone.
+fn pause_mark(t: &Theme, id: &str) -> Div {
+    let selector = format!("paused-mark-{id}");
+    let bar = || div().w(px(PAUSE_BAR)).h(px(MARK)).bg(t.text2);
+    div()
+        .debug_selector(move || selector)
+        .flex_none()
+        .flex()
+        .gap(px(PAUSE_BAR))
+        .child(bar())
+        .child(bar())
 }
 
 /// A state's colour: the five meanings the app gives colour, and quiet

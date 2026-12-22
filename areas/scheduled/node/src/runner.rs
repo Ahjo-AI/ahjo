@@ -41,6 +41,15 @@ impl SessionsRunner {
 
     /// The session a target names: on its user's server, by name.
     async fn find(&self, target: &Target) -> Result<SessionInfo, String> {
+        self.on_its_server(target)
+            .await?
+            .into_iter()
+            .find(|s| s.name == target.session_name)
+            .ok_or_else(|| format!("no session {} on this node", target.label()))
+    }
+
+    /// Every session of the server a target's user has.
+    async fn on_its_server(&self, target: &Target) -> Result<Vec<SessionInfo>, String> {
         let sessions = &self.sessions;
         let user = target.unix_user.as_str();
         let server = if user.is_empty() || user == self.own {
@@ -52,13 +61,9 @@ impl SessionsRunner {
                 "unix user {user:?} is not allowed: this node follows no tmux server for them"
             ));
         };
-        sessions
-            .listed()
-            .await
-            .map_err(|e| format!("{e:#}"))?
-            .into_iter()
-            .find(|s| s.name == target.session_name && s.user.as_deref() == server)
-            .ok_or_else(|| format!("no session {} on this node", target.label()))
+        let mut listed = sessions.listed().await.map_err(|e| format!("{e:#}"))?;
+        listed.retain(|s| s.user.as_deref() == server);
+        Ok(listed)
     }
 }
 
@@ -76,6 +81,34 @@ impl SessionsRunner {
 impl Runner for SessionsRunner {
     fn validate<'a>(&'a self, target: &'a Target) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move { self.tie(&self.find(target).await?).await })
+    }
+
+    /// tmux never gives a pane's id again while its server lives, so the
+    /// pane is the one sent to when its server had started before the send.
+    fn holding<'a>(
+        &'a self,
+        target: &'a Target,
+        pane: &'a str,
+        sent: jiff::Timestamp,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        Box::pin(async move {
+            let label = target.label();
+            let held = |s: &SessionInfo| {
+                (s.panes.iter()).any(|p| format!("%{}", self.sessions.local_pane(p.id)) == pane)
+            };
+            let session = (self.on_its_server(target).await?.into_iter())
+                .find(held)
+                .ok_or_else(|| format!("the session {label} it went to has closed"))?;
+            let server = (self.sessions.server(&session.id).await).map_err(|e| format!("{e:#}"))?;
+            // Started in the send's own second, which came first is not
+            // known: that is refused too.
+            if i64::try_from(server.start_time).map_or(true, |s| s >= sent.as_second()) {
+                return Err(format!(
+                    "the session {label} it went to ended when tmux restarted"
+                ));
+            }
+            Ok(session.id)
+        })
     }
 
     fn send<'a>(

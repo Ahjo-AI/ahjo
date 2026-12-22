@@ -22,7 +22,8 @@ impl Asked {
     }
 }
 
-/// Stands in for Files: it answers an ask to open or reveal a path and
+/// Stands in for Files, and for Sessions where a send's session is opened:
+/// it answers an ask to open or reveal a path or a session and
 /// keeps it, and one beside opens a panel, as Files does.
 struct ToyFiles(Host, Asked);
 struct Opened;
@@ -44,7 +45,11 @@ impl Render for ToyFiles {
 impl Page for ToyFiles {
     const ID: &'static str = "toy-files";
     const TITLE: &'static str = "Files";
-    const ANSWERS: &'static [Answers] = &[Answers::OpenPath, Answers::Reveal("path")];
+    const ANSWERS: &'static [Answers] = &[
+        Answers::OpenPath,
+        Answers::Reveal("path"),
+        Answers::Reveal("session"),
+    ];
     fn answer(&mut self, ask: Ask, _: &'static str, _: &mut Window, cx: &mut Context<Self>) {
         if ask.beside() {
             let view = cx.new(|_| Opened);

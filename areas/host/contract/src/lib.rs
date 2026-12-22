@@ -491,6 +491,10 @@ pub struct HostTimerActivation {
     /// `timeout`, `core-dump`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
+    /// systemd's id for a past one, by which `service read` gives the
+    /// lines it logged. None from an older node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation: Option<String>,
 }
 
 /// Where an activation stands.

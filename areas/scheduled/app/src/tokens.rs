@@ -28,6 +28,9 @@ pub const RANGE_LEAST: f32 = 120.;
 pub const SEND_WHEN_W: f32 = 130.;
 /// A kind's mark: a prompt's round, a timer's square.
 pub const MARK: f32 = 8.;
+/// A paused prompt's mark beside its kind's: two bars, so wide and so far
+/// apart, as high as [`MARK`].
+pub const PAUSE_BAR: f32 = 2.;
 /// An occurrence on the week: how much of its state's colour fills one
 /// that happened, and how much edges one coming.
 pub const PAST_FILL: f32 = 0.2;

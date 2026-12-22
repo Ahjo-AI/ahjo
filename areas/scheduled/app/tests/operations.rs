@@ -72,8 +72,19 @@ show)
 *) exit 1 ;;
 esac
 "#;
+/// The user's journal; asked for one activation's lines, it logs two, the
+/// second naming the activation.
 const JOURNALCTL: &str = r#"#!/bin/sh
-cat "$(dirname "$0")/user.journal"
+here=$(dirname "$0")
+[ "$1" = --user ] && shift
+if [ "$1" = -n ]; then
+  for id; do :; done
+  echo "${id#*=}" >> "$here/activations"
+  printf '{"__REALTIME_TIMESTAMP":"1796000000000000","MESSAGE":"copying","PRIORITY":"6"}\n'
+  printf '{"__REALTIME_TIMESTAMP":"1796000001000000","MESSAGE":"disk full in %s","PRIORITY":"3"}\n' "${id#*=}"
+  exit 0
+fi
+cat "$here/user.journal"
 "#;
 
 /// The journal's entries for a start of the user's backup.
@@ -319,6 +330,18 @@ fn operations_shows_timers_beside_prompts(cx: &mut TestAppContext) {
         cx.debug_bounds("operations-problem").is_some(),
         "the system's timers, unread, are said"
     );
+    // What systemd said of it is behind Why.
+    assert!(cx.debug_bounds("operations-problem-detail").is_none());
+    click(cx, "operations-problem-why");
+    until(cx, "what the node said", |cx| {
+        cx.debug_bounds("operations-problem-detail").is_some()
+    });
+    click(cx, "operations-problem-why");
+    until(cx, "it put away", |cx| {
+        cx.debug_bounds("operations-problem-detail").is_none()
+    });
+    // The paused prompt is told by its mark.
+    assert!(cx.debug_bounds("paused-mark-tsk_minutely").is_some());
 
     // The timer's card says what its service runs, its program a link
     // that opens it in Files on the timer's node.
@@ -435,7 +458,7 @@ fn a_frequent_day_is_a_band_with_its_counts_and_a_listed_day_marks(cx: &mut Test
         let failed = i == 3 || i == 7;
         journal.extend(backup_start(
             noon(1) + i * 300_000,
-            &format!("t{i}"),
+            &format!("{i:032x}"),
             failed,
         ));
     }
@@ -476,6 +499,23 @@ fn a_frequent_day_is_a_band_with_its_counts_and_a_listed_day_marks(cx: &mut Test
         cx.debug_bounds("timer-day-18-done-2-failed-2-listed")
             .is_some()
     });
+    // With what the day's newest failure logged, asked for by its own id
+    // and once.
+    until(cx, "the failure's last lines", |cx| {
+        cx.debug_bounds("failure-lines").is_some()
+    });
+    assert_eq!(
+        std::fs::read_to_string(fakes.join("activations")).unwrap(),
+        format!("{:032x}\n", 7)
+    );
+    // A start that went well has no failure to say.
+    cx.simulate_keystrokes("escape");
+    click(cx, "occurrence-backup.timer-Done");
+    until(cx, "the start's card", |cx| {
+        cx.debug_bounds("card-pressed").is_some() && cx.debug_bounds("timer-command-0").is_some()
+    });
+    assert!(cx.debug_bounds("failure-lines").is_none());
+    assert!(cx.debug_bounds("failure-reading").is_none());
 }
 
 /// The link to the node leaves Open: its prompts and timers leave the
@@ -491,7 +531,7 @@ fn a_node_out_of_reach_shows_neither_its_prompts_nor_its_timers(cx: &mut TestApp
     // The timer in its card, which stays open over the week.
     inspect_timer(cx);
     assert!(cx.debug_bounds("operations-count-Prompts-1").is_some());
-    assert!(cx.debug_bounds("operations-count-Timers-1").is_some());
+    assert!(cx.debug_bounds("operations-count-Timers-1+").is_some());
 
     // The link closes, as when its socket drops.
     shell.update(cx, |s, cx| {
