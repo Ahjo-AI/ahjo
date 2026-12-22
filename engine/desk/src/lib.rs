@@ -23,4 +23,4 @@ pub use deliveries::Delivery;
 pub use feedback::{DraftAnswer, DraftComment, Seen};
 pub use old::{Imported, Old};
 pub use page::{About, page};
-pub use store::{Desk, End, Jobs, Store};
+pub use store::{Desk, End, Jobs, Store, unknown_ask};

@@ -352,8 +352,11 @@ async fn call(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answ
         .answering(command, &args)
         .and_then(|answering| super::image_field(&answering.output_schema))
         .map(str::to_owned);
-    let sender = mcp.sender(caller, params);
-    let outcome = mcp.invoke(caller, sender, command, args).await;
+    let named = super::Named {
+        sender: mcp.sender(caller, params),
+        chat: mcp.passed_on_for(params),
+    };
+    let outcome = mcp.invoke(caller, named, command, args).await;
     Ok(content(outcome, image.as_deref()))
 }
 

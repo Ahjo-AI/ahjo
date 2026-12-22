@@ -186,6 +186,8 @@ pub struct Command {
     pub(crate) error_status: fn(&Error) -> Option<StatusCode>,
     /// Left out of what `swarm_search` finds ([`Command::unsearched`]).
     pub(crate) unsearched: bool,
+    /// Runs on a product's server for a chat too ([`Command::open_to_chats`]).
+    pub(crate) is_open_to_chats: bool,
 }
 
 impl Command {
@@ -257,6 +259,7 @@ impl Command {
             understands: understood::<Input>,
             error_status: |_| None,
             unsearched: false,
+            is_open_to_chats: false,
         }
     }
 
@@ -294,6 +297,14 @@ impl Command {
     /// which an agent does not ask for. It stays a tool and a verb.
     pub fn unsearched(mut self) -> Self {
         self.unsearched = true;
+        self
+    }
+
+    /// Lets a product's server run it for a call that names a chat
+    /// ([`crate::mcp::CHAT_META`]), which it otherwise refuses: a command is
+    /// closed to chats until somebody has settled what one may do with it.
+    pub fn open_to_chats(mut self) -> Self {
+        self.is_open_to_chats = true;
         self
     }
 

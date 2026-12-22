@@ -25,7 +25,8 @@ pub struct Delivery {
     pub change: i64,
     pub to: Target,
     /// What a Bead is told, as it was when it was recorded; nothing when
-    /// only its labels may change.
+    /// only its labels may change. Of an ask kept from chats, only that it
+    /// was answered: chats read Beads.
     pub text: String,
     /// The Bead waited for what is now answered.
     pub reopen: bool,
@@ -124,14 +125,20 @@ impl Store {
                 continue;
             }
             let id = format!("{}{}", desk.prefix, get(5)?);
+            let ask = read(&db, desk_id, desk, &id)?.1;
+            let mut text: String = row.get(2).map_err(failed)?;
+            // Worked out now, for a round may have said so since.
+            if !text.is_empty() && (desk.not_for_chats || ask.is_kept_from_chats()) {
+                text = format!("{id} is answered, and kept from chats (desk show {id})");
+            }
             return Ok(Some(Delivery {
                 id: get(0)?,
                 asked: get(7)?,
                 desk: desk.key.clone(),
-                ask: read(&db, desk_id, desk, &id)?.1,
+                ask,
                 change: get(1)?,
                 to,
-                text: row.get(2).map_err(failed)?,
+                text,
                 reopen: row.get(3).map_err(failed)?,
             }));
         }
@@ -258,7 +265,7 @@ impl Store {
     }
 
     /// Queues the pages of these asks anew, or of all, where they have an
-    /// answer; which those are.
+    /// answer and are not kept from chats; which those are.
     pub fn record_again(&self, desk: &str, ids: &[String]) -> Result<Vec<String>, Error> {
         let all: Vec<String>;
         let ids = match ids.is_empty() {
@@ -273,7 +280,8 @@ impl Store {
             let mut queued = Vec::new();
             for id in ids {
                 let (key, ask) = read(tx, *desk_id, desk, id)?;
-                if ask.rounds().any(|round| round.answer.is_some()) {
+                let is_answered = ask.rounds().any(|round| round.answer.is_some());
+                if is_answered && !ask.is_kept_from_chats() {
                     queue_page(tx, key, ask.revision)?;
                     queued.push(ask.id);
                 }

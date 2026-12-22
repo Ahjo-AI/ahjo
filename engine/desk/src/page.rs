@@ -25,7 +25,14 @@ pub struct About {
 
 /// The page of every answered round of `ask`, the last one first; `None`
 /// while no round has an answer.
+///
+/// Nor has an ask kept from chats a page, whichever of its rounds says so:
+/// chats read the brain, and would read there what the desk does not tell
+/// them. A page written before a later round said so stays as it was.
 pub fn page(ask: &Ask, about: &About) -> Option<String> {
+    if ask.is_kept_from_chats() {
+        return None;
+    }
     let rounds: Vec<&Round> = ask
         .rounds()
         .filter(|round| round.answer.is_some())

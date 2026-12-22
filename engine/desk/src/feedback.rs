@@ -9,6 +9,7 @@ use ahjo_desk_model::{
 
 use crate::copies::is_hash;
 use crate::draft::{TEXT, bad, check_session, is_id, required, text};
+use crate::store::unknown_ask;
 
 /// How many characters around a marked text it keeps.
 const AROUND: usize = 40;
@@ -23,6 +24,8 @@ const FILES: usize = 20;
 pub struct Seen {
     pub round: Option<i64>,
     pub revision: Option<i64>,
+    /// A chat writes, for which an ask kept from chats is not there.
+    pub is_chat: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -48,6 +51,10 @@ pub struct DraftComment {
 
 impl Seen {
     pub(crate) fn check(self, ask: &Ask) -> Result<(), Error> {
+        // Before the rest, which names the round or change the ask is at.
+        if self.is_chat && ask.is_kept_from_chats() {
+            return Err(unknown_ask(&ask.id));
+        }
         match (self.round, self.revision) {
             (Some(round), _) if round != ask.now.round => Err(Error::new(
                 "old_round",
@@ -74,6 +81,28 @@ pub(crate) fn check_is_not_over(ask: &Ask) -> Result<(), Error> {
         true => Err(bad(format!("The work on {} is closed", ask.id))),
         false => Ok(()),
     }
+}
+
+/// Refuses the user's answer from a chat where the chat may not have shown
+/// them all of what they answer, or where it says that their hands did
+/// something.
+pub(crate) fn check_a_chat_may_answer(ask: &Ask) -> Result<(), Error> {
+    let round = &ask.now;
+    let why = if round.posted.all_media().next().is_some() {
+        "shows pictures"
+    } else if !round.marks.is_empty() {
+        "has marks on it"
+    } else if round.posted.kind == "look" {
+        "asks for a look"
+    } else if round.posted.kind == "do" {
+        "asks for something done by hand"
+    } else {
+        return Ok(());
+    };
+    Err(bad(format!(
+        "{} {why}, so it is answered on the desk and not from a chat",
+        ask.id
+    )))
 }
 
 impl DraftAnswer {

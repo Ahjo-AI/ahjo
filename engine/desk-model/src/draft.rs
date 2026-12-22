@@ -68,6 +68,9 @@ pub struct Draft {
     /// What the work taught, and what was done about it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retro: Option<String>,
+    /// Keep the ask from the user's chats: none finds, reads or answers it, in any round. Once a round says so it stays, whatever later ones say.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub not_for_chats: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]

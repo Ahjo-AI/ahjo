@@ -76,9 +76,17 @@ pub fn connector_set() -> Option<String> {
     CONNECTOR_SET.try_with(Clone::clone).ok().flatten()
 }
 
+/// The key in a `tools/call` request's `_meta` that names the chat a call is
+/// passed on for, to a product's server. The node that passes it on writes
+/// it, never the chat: a node reads none, as it knows its chats by their
+/// door. Naming one only takes away: such a call runs the commands that are
+/// [`Command::open_to_chats`] and no other.
+pub const CHAT_META: &str = "ahjo/chat";
+
 /// What the chat is called whose call the current command runs for
-/// ([`Client::name`]), or none outside the connectors' door. A command that
-/// records who made a change names the chat by it, not the user.
+/// ([`Client::name`], or the name in a product's call, [`CHAT_META`]), or
+/// none where no chat calls: an app, an agent or a command line. A command
+/// that records who made a change names the chat by it, not the user.
 pub fn chat() -> Option<String> {
     CHAT.try_with(Clone::clone).ok().flatten()
 }
@@ -227,6 +235,15 @@ pub(crate) struct Mcp {
     off: Vec<&'static str>,
     /// What the connectors' door keeps and tells ([`notice`]).
     door: Option<notice::Door>,
+}
+
+/// Who a call says is behind it.
+#[derive(Default)]
+pub(crate) struct Named {
+    /// The agent session that sent its text.
+    pub sender: Option<crate::from::Session>,
+    /// The chat it is passed on for ([`CHAT_META`]).
+    pub chat: Option<String>,
 }
 
 /// What one endpoint serves: groups, as indexes into [`Mcp::groups`], or
@@ -710,11 +727,25 @@ impl Mcp {
             .and_then(|said| serde_json::from_value(said.clone()).ok())
     }
 
-    /// Runs `command` for `caller`, with `sender` as who sent its text.
+    /// The chat a `tools/call` with `params` is passed on for
+    /// ([`CHAT_META`]). A name that does not read is still a chat's.
+    fn passed_on_for(&self, params: &Value) -> Option<String> {
+        if matches!(self.server, Server::Node) {
+            return None;
+        }
+        let said = params["_meta"].get(CHAT_META)?;
+        let name = said.as_str().map(str::trim).unwrap_or_default();
+        Some(match name.is_empty() {
+            true => "a chat".into(),
+            false => name.to_owned(),
+        })
+    }
+
+    /// Runs `command` for `caller`, with who `named` says is behind it.
     async fn invoke(
         &self,
         caller: &rpc::Caller,
-        sender: Option<crate::from::Session>,
+        named: Named,
         command: &Command,
         mut args: Value,
     ) -> Result<Value, Error> {
@@ -723,10 +754,18 @@ impl Mcp {
         let sent = caller.connector.then(|| args.clone());
         let started = notice::Started::now();
         let id = notice::call_id();
+        let chat = match caller.transport {
+            "area" => chat(),
+            _ => named.chat.or_else(|| self.chat(caller)),
+        };
         let here = match self.server {
             Server::Node => target(&self.node, &mut args),
             // One server, one instance: there is no other to name.
-            Server::Product { .. } => Ok(()),
+            Server::Product { .. } if chat.is_none() || command.is_open_to_chats => Ok(()),
+            Server::Product { .. } => Err(Error::new(
+                "forbidden",
+                format!("{} is not open to chats", command.name),
+            )),
         };
         let outcome = match here {
             Ok(()) => {
@@ -773,16 +812,14 @@ impl Mcp {
                 } else {
                     None
                 };
-                let chat = match caller.transport {
-                    "area" => chat(),
-                    _ => self.chat(caller),
-                };
                 let run = CONNECTOR_SET.scope(
                     set,
                     CONNECTOR.scope(
                         connector,
-                        CONNECTOR_FILES
-                            .scope(files, CHAT.scope(chat, crate::from::scope(sender, run))),
+                        CONNECTOR_FILES.scope(
+                            files,
+                            CHAT.scope(chat, crate::from::scope(named.sender, run)),
+                        ),
                     ),
                 );
                 TRANSPORT.scope(transport, run).await

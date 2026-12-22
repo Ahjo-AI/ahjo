@@ -43,6 +43,8 @@ pub struct Desk {
     /// Its asks' Beads are told of them, and a brain of their answers.
     pub tells_beads: bool,
     pub tells_brain: bool,
+    /// All of it is kept from chats, whatever its asks say.
+    pub not_for_chats: bool,
 }
 
 /// The hands jobs of one desk.
@@ -219,6 +221,9 @@ impl Store {
         draft: DraftAnswer,
     ) -> Result<Ask, Error> {
         self.add(desk, id, seen, "answered", |ask| {
+            if seen.is_chat {
+                feedback::check_a_chat_may_answer(ask)?;
+            }
             content(&draft.checked(ask)?)
         })
     }
@@ -437,11 +442,16 @@ impl Store {
     }
 
     /// The asks of a desk that hold every word of `query` in any round, with
-    /// where.
-    pub fn search(&self, desk: &str, query: &str) -> Result<Vec<AskFound>, Error> {
+    /// where: of those that `may_find` allows.
+    pub fn search(
+        &self,
+        desk: &str,
+        query: &str,
+        may_find: impl Fn(&Ask) -> bool,
+    ) -> Result<Vec<AskFound>, Error> {
         let (desk_id, desk) = self.desk(desk)?;
         let asks = listed(&self.db(), *desk_id, desk, Rounds::All, 0)?;
-        let found = asks.iter().filter_map(|ask| {
+        let found = asks.iter().filter(|ask| may_find(ask)).filter_map(|ask| {
             let text = ask.found(query)?;
             Some(AskFound {
                 ask: ask.line(),
@@ -704,6 +714,12 @@ fn listed(
     Ok(asks)
 }
 
+/// What is said of an ask that is not there, and to a chat of one kept from
+/// chats: the same words, so that they tell it nothing.
+pub fn unknown_ask(id: &str) -> Error {
+    Error::new("unknown_ask", format!("Unknown ask: {id}"))
+}
+
 /// The ask `id` names, with its row's key.
 pub(crate) fn read(
     db: &Connection,
@@ -720,7 +736,7 @@ pub(crate) fn read(
         )
         .optional()
         .map_err(failed)?
-        .ok_or_else(|| Error::new("unknown_ask", format!("Unknown ask: {id}")))?;
+        .ok_or_else(|| unknown_ask(id))?;
     let mut found = db
         .prepare_cached(
             "SELECT change, round, kind, at, content FROM record WHERE ask = ?1 ORDER BY change",

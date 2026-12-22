@@ -114,6 +114,9 @@ pub struct Posted {
     /// What a completion notice says in place of a question.
     #[serde(flatten)]
     pub notice: Option<Notice>,
+    /// The ask is kept from chats, all its rounds: [`Ask::is_kept_from_chats`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_for_chats: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -333,6 +336,13 @@ pub struct AskLine {
 }
 
 impl Ask {
+    /// Whether no chat is to know of it: one round that says so is enough,
+    /// so a later one does not open those before it. To be asked of an ask
+    /// read with its history.
+    pub fn is_kept_from_chats(&self) -> bool {
+        self.rounds().any(|round| round.posted.not_for_chats)
+    }
+
     pub fn line(&self) -> AskLine {
         let posted = &self.now.posted;
         AskLine {

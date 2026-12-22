@@ -328,3 +328,21 @@ fn what_is_done_after_the_import_is_written_back_too() {
     assert!(said[2].starts_with("L6 Robin: another round"), "{said:?}");
     assert_eq!(back["brain"], state["brain"]);
 }
+
+#[test]
+fn an_export_names_what_is_no_longer_kept_from_chats() {
+    let home = home("not_for_chats = true\n");
+    let server = home.serve();
+    let ask = ["ask", "--bead", "lamps-1", "--title", "Which?"];
+    home.desk(&ask);
+    home.desk(&[&ask[..], &["--not-for-chats"]].concat());
+    drop(server);
+    let (said, back) = export(&home, "back");
+    assert!(said.contains("all of it was kept from chats"), "{said}");
+    assert!(
+        said.contains("L6 round 1: it was kept from chats"),
+        "{said}"
+    );
+    assert!(!said.contains("L5 round"), "{said}");
+    assert!(back["asks"]["L6"].get("not_for_chats").is_none());
+}

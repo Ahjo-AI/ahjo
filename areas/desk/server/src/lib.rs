@@ -22,6 +22,8 @@
 //!                                  # page's own, and may name fonts and pictures beside
 //!                                  # it; its emblem.svg is shown by the desk's name
 //! unlisted = false                 # true: only who names the desk is told of it
+//! not_for_chats = false            # true: for a chat there is no such desk. It then
+//!                                  # names no brain folder: chats read the brain
 //!
 //! [desk.desks.lamps.hands]         # it takes hands jobs, in folders in work
 //! check = ["python3", "tools/check.py"]  # run in repo with the job's folder and
@@ -68,6 +70,7 @@
 
 mod backup;
 mod browser;
+mod chats;
 mod check;
 mod deliver;
 mod drawn;
@@ -91,11 +94,12 @@ use ahjo_desk_contract::{
     AskWait, AsksFound, AsksListed, AsksSynced, AsksTaken, AttachmentList, AttachmentsListed,
     DeliveriesDropped, DeliveriesLeft, DeliveryDrop, DeliveryRetry, DeskBackup, DeskChanged,
     DeskFind, DeskFound, DeskList, DeskWait, DesksListed, Draft, InboxList, InboxListed,
-    InboxMarkSeen, InboxSeen, LONGEST_WAIT, MediaCheck, MediaMissing, NAMES, PageRewrite,
-    PagesRewritten, Round, Status, Target, Undelivered, Verdict, WorkShow,
+    InboxMarkSeen, InboxSeen, LONGEST_WAIT, MediaCheck, MediaMissing, NAMES, OPEN_TO_CHATS,
+    PageRewrite, PagesRewritten, Round, Status, Target, Undelivered, Verdict, WorkShow,
 };
 pub use ahjo_desk_engine::{Backed, Copies, Imported, Lack, Old, hash};
 use ahjo_desk_engine::{DraftAnswer, Store};
+use ahjo_node_kit::mcp::chat;
 use ahjo_node_kit::{Area, BoxFuture, Built, Command, Effect, Listing, Setup};
 use axum::Router;
 use axum::http::StatusCode;
@@ -122,6 +126,8 @@ pub const LISTING: Listing = Listing {
 struct Desk {
     store: Arc<Store>,
     settings: Arc<Settings>,
+    /// The same as a chat is to know them.
+    for_chats: Arc<Settings>,
     /// Ends in `/`.
     url: String,
     media: Arc<Media>,
@@ -234,6 +240,7 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
         media,
         deliveries,
         backups,
+        for_chats: Arc::new(settings.for_chats()),
         settings,
         url,
         drawn: setup.dir.join("drawn"),
@@ -259,7 +266,7 @@ impl Area for Desk {
     }
 
     fn commands(&self) -> Vec<Command> {
-        vec![
+        let commands = vec![
             self.find(),
             self.desk_list(),
             self.search(),
@@ -279,7 +286,7 @@ impl Area for Desk {
                 let (user, media) = (self.settings.user.clone(), self.media.clone());
                 move |store, desk, asked: AskAnswer| {
                     let id = asked.id.clone();
-                    let (seen, answer) = wire::answer(asked, &user);
+                    let (seen, answer) = wire::answer(asked, &user, chat())?;
                     let files = answer.attachments.iter();
                     media::came(&media.copies, files, "attach it again")?;
                     store.answer(desk, &id, seen, answer)
@@ -290,10 +297,10 @@ impl Area for Desk {
                 store.mark(desk, &asked.id, seen, asked.marks)
             }),
             self.command(Effect::Reads, |store, desk, asked: AskShow| {
-                store.ask(desk, &asked.id)
+                chats::shown(store.ask(desk, &asked.id)?)
             }),
             self.command(Effect::Reads, |store, desk, asked: AskRead| {
-                let ask = store.ask(desk, &asked.id)?;
+                let ask = chats::shown(store.ask(desk, &asked.id)?)?;
                 let text = ask.text(round_of(&ask, asked.round)?);
                 Ok(AskText { text })
             }),
@@ -304,10 +311,10 @@ impl Area for Desk {
                         && asked.bead.as_ref().is_none_or(|bead| *bead == ask.bead)
                         && (asked.kind.as_ref()).is_none_or(|kind| *kind == ask.now.posted.kind)
                 };
-                let (asks, change) = store.list(desk)?;
-                let asks = asks.iter().filter(|ask| is_wanted(ask)).map(Ask::line);
+                let (asks, change) = chats::listed(store, desk)?;
                 let mut parked = store.undelivered(Some(desk))?;
-                parked.retain(|it| it.parked);
+                parked.retain(|it| it.parked && asks.iter().any(|ask| ask.id == it.id));
+                let asks = asks.iter().filter(|ask| is_wanted(ask)).map(Ask::line);
                 Ok(AsksListed {
                     asks: asks.collect(),
                     change,
@@ -334,7 +341,7 @@ impl Area for Desk {
                 let user = self.settings.user.clone();
                 move |store, desk, asked: AskComment| {
                     let id = asked.id.clone();
-                    let (seen, said) = wire::comment(asked, &user)?;
+                    let (seen, said) = wire::comment(asked, &user, chat())?;
                     store.comment(desk, &id, seen, said)
                 }
             }),
@@ -355,7 +362,12 @@ impl Area for Desk {
                 store.seen(desk, &asked.reader, asked.upto)?;
                 Ok(InboxSeen {})
             }),
-        ]
+        ];
+        let open = |command: Command| match OPEN_TO_CHATS.contains(&command.name) {
+            true => command.open_to_chats(),
+            false => command,
+        };
+        commands.into_iter().map(open).collect()
     }
 
     /// Ends the checks that run: the next start says so on their asks.
@@ -366,6 +378,15 @@ impl Area for Desk {
 }
 
 impl Desk {
+    /// How to find the settings for whoever makes the current call.
+    fn known(&self) -> impl Fn() -> Arc<Settings> + Send + Sync + use<> {
+        let (all, for_chats) = (self.settings.clone(), self.for_chats.clone());
+        move || match chat() {
+            Some(_) => for_chats.clone(),
+            None => all.clone(),
+        }
+    }
+
     /// The command whose answer `run` works out from the records, on the
     /// desk the request names.
     fn command<C, F>(&self, effect: Effect, run: F) -> Command
@@ -373,9 +394,9 @@ impl Desk {
         C: wire::OnDesk,
         F: Fn(&Store, &str, C) -> Result<C::Output, Error> + Send + Sync + 'static,
     {
-        let (store, settings, run) = (self.store.clone(), self.settings.clone(), Arc::new(run));
+        let (store, known, run) = (self.store.clone(), self.known(), Arc::new(run));
         Command::for_request(effect, move |asked: C| {
-            let (store, settings, run) = (store.clone(), settings.clone(), run.clone());
+            let (store, settings, run) = (store.clone(), known(), run.clone());
             blocking(move || {
                 let desk = settings.meant(asked.desk())?.to_owned();
                 run(&store, &desk, asked)
@@ -524,25 +545,30 @@ impl Desk {
     }
 
     fn desk_list(&self) -> Command {
-        let settings = self.settings.clone();
+        let known = self.known();
         Command::for_request(Effect::Reads, move |asked: DeskList| {
-            let desks = settings.listed(asked.desk.as_deref());
-            async move { Ok::<_, Error>(DesksListed { desks: desks? }) }
+            let desks = known().listed(asked.desk.as_deref());
+            async move {
+                Ok::<_, Error>(DesksListed {
+                    desks: desks?,
+                    keeps_from_chats: true,
+                })
+            }
         })
         .with_error_status(status)
     }
 
     fn search(&self) -> Command {
-        let (store, settings) = (self.store.clone(), self.settings.clone());
+        let (store, known) = (self.store.clone(), self.known());
         Command::for_request(Effect::Reads, move |asked: AskSearch| {
-            let (store, settings) = (store.clone(), settings.clone());
+            let (store, settings) = (store.clone(), known());
             blocking(move || {
                 if asked.words.trim().is_empty() {
                     return Err(Error::new("bad_search", "Name the words to find"));
                 }
                 let mut asks = Vec::new();
                 for desk in settings.listed(asked.desk.as_deref())? {
-                    asks.extend(store.search(&desk.key, &asked.words)?);
+                    asks.extend(chats::found(&store, &desk.key, &asked.words)?);
                 }
                 asks.sort_by(|a, b| b.ask.updated_at.cmp(&a.ask.updated_at));
                 let total = asks.len();
@@ -749,7 +775,6 @@ impl Wait {
     }
 }
 
-/// Runs what reads or writes the disk off the server's own threads.
 /// The file `name` in `folder`, open, and where it is: not what a link or
 /// `..` in its name leads to elsewhere.
 fn inside(folder: &Path, name: &Path) -> Option<(std::fs::File, PathBuf)> {
@@ -760,10 +785,12 @@ fn inside(folder: &Path, name: &Path) -> Option<(std::fs::File, PathBuf)> {
     is_file.then_some((file, path))
 }
 
+/// Runs what reads or writes the disk off the server's own threads, still as
+/// part of the current call: [`chat`] answers there as it does here.
 async fn blocking<T: Send + 'static>(
     run: impl FnOnce() -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
-    tokio::task::spawn_blocking(run)
+    ahjo_node_kit::mcp::blocking(run)
         .await
         .unwrap_or_else(|error| Err(Error::new("store_failed", error.to_string())))
 }

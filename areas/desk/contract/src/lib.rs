@@ -2,6 +2,10 @@
 //! answers and marks it, and the agent reads what was said. What an ask is,
 //! and how it reads in words, is `engine/desk-model`, handed on from here.
 //!
+//! A call that names a chat (`ahjo_node_kit::mcp::CHAT_META`) runs only the
+//! commands in [`OPEN_TO_CHATS`], and an ask or desk kept from chats
+//! (`not_for_chats`) is not there for it.
+//!
 //! Every command names its desk by key (`desk`); a server with one desk
 //! needs none named. Its refusals' codes: `bad_ask` (the ask or answer is
 //! not well formed), `bad_id`,
@@ -52,6 +56,9 @@ pub struct DeskList {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DesksListed {
     pub desks: Vec<DeskLine>,
+    /// This server keeps from chats what is marked so. One that does not say it knows no such mark, and is passed no chat's call.
+    #[serde(default)]
+    pub keeps_from_chats: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -362,7 +369,7 @@ pub struct Text {
     pub text: String,
 }
 
-/// Record the user's own answer to an ask, sent from what the user answers in. An agent never answers for the user.
+/// Record the user's own answer to an ask, sent from what the user answers in. An agent never answers for the user. From a chat it is what the user said there: `revision` is required, `via` is the chat, set by the server, and files are refused, as is an ask that shows pictures, has marks, or asks for a look or for work by hand.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AskAnswer {
@@ -527,7 +534,7 @@ pub struct DeliveriesDropped {
     pub dropped: usize,
 }
 
-/// Write the brain pages of answered asks anew. The desk does so itself after each answer.
+/// Write the brain pages of answered asks anew. The desk does so itself after each answer. An ask kept from chats has none.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct PageRewrite {
@@ -545,7 +552,7 @@ pub struct PagesRewritten {
     pub left: Vec<Undelivered>,
 }
 
-/// Say something under an ask's current round. Its status stays as it was.
+/// Say something under an ask's current round. Its status stays as it was. What a chat says is in the chat's name, which the server sets.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AskComment {
@@ -637,6 +644,19 @@ pub enum End {
     /// The user's alone: sets an open ask aside, and no session is told.
     Drop,
 }
+
+/// The commands a chat may run. Any other is refused to it, so one added
+/// here has been thought through: what of an ask kept from chats could it
+/// tell, and in whose name does it write?
+pub const OPEN_TO_CHATS: [&str; 7] = [
+    DeskList::NAME,
+    AskList::NAME,
+    AskSearch::NAME,
+    AskShow::NAME,
+    AskRead::NAME,
+    AskComment::NAME,
+    AskAnswer::NAME,
+];
 
 ahjo_core::typed_commands! {
     names NAMES;

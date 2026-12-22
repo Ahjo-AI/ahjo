@@ -104,6 +104,7 @@ fn fill(data: &Path, desks: usize, asks: usize) {
         jobs: None,
         tells_beads: false,
         tells_brain: false,
+        not_for_chats: false,
     });
     let store = Store::open(fast.path(), all.collect()).unwrap();
     for desk in 0..desks {

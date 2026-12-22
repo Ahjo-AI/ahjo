@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use ahjo_desk_engine::{Desk, DraftAnswer, DraftComment, End, Seen, Store};
+use ahjo_desk_engine::{Desk, DraftAnswer, DraftComment, End, Seen, Store, unknown_ask};
 use ahjo_desk_model::{Ask, Draft, DraftChoice, Status, Target, Verdict};
 
 fn desk(key: &str, prefix: &str) -> Desk {
@@ -15,6 +15,7 @@ fn desk(key: &str, prefix: &str) -> Desk {
         jobs: None,
         tells_beads: true,
         tells_brain: true,
+        not_for_chats: false,
     }
 }
 
@@ -45,6 +46,7 @@ fn round(round: i64) -> Seen {
     Seen {
         round: Some(round),
         revision: None,
+        is_chat: false,
     }
 }
 
@@ -56,6 +58,7 @@ fn all(_desk: &str, _bead: &str) -> bool {
 const ANY: Seen = Seen {
     round: None,
     revision: None,
+    is_chat: false,
 };
 
 fn pick(option: &str) -> DraftAnswer {
@@ -442,4 +445,29 @@ fn a_page_asked_for_again_while_one_is_written_is_still_to_be_written() {
             .unwrap()
             .is_none()
     );
+}
+
+/// The write itself looks, so one that a round overtakes tells a chat nothing.
+#[test]
+fn a_chat_that_writes_finds_no_ask_that_a_round_has_kept_from_chats() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let first = store.post("lamps", draft("Which wood?"), None).unwrap();
+    let kept = Draft {
+        not_for_chats: true,
+        ..draft("Which wood, for the vault?")
+    };
+    store.post("lamps", kept, Some("L1")).unwrap();
+    store.post("lamps", draft("And now?"), Some("L1")).unwrap();
+    let chat = Seen {
+        revision: Some(first.revision),
+        is_chat: true,
+        ..saw(&first)
+    };
+    let refused = store.comment("lamps", "L1", chat, says("ChatGPT", false, "Oak."));
+    assert_eq!(refused.unwrap_err(), unknown_ask("L1"));
+    let refused = store.answer("lamps", "L1", chat, pick("Oak"));
+    assert_eq!(refused.unwrap_err(), unknown_ask("L1"));
+    let never = store.ask("lamps", "L2").unwrap_err();
+    assert_eq!(never, unknown_ask("L2"));
 }

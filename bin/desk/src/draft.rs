@@ -34,6 +34,7 @@ pub const FLAGS: &[&str] = &[
     "--evidence=",
     "--retro=",
     "--folder=",
+    "--not-for-chats",
     "--no-review",
 ];
 
@@ -123,6 +124,9 @@ fn from_flags(args: &Args) -> Result<Fields, Failed> {
             "--bead" | "--kind" | "--title" | "--question" | "--recommend" | "--text"
             | "--compare" | "--ending" | "--outcome" | "--evidence" | "--retro" | "--folder" => {
                 fields.insert(flag.trim_start_matches('-').into(), json!(value));
+            }
+            "--not-for-chats" => {
+                fields.insert("not_for_chats".into(), json!(true));
             }
             _ => {}
         }
@@ -245,6 +249,12 @@ fn draft(fields: &Fields) -> Result<Draft, Failed> {
         outcome: text(fields, "outcome", "Outcome", LONG)?,
         evidence: text(fields, "evidence", "Evidence", LONG)?,
         retro: text(fields, "retro", "Retro", LONG)?,
+        not_for_chats: match fields.get("not_for_chats") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(is_kept)) => *is_kept,
+            // Never taken for no: the ask would be open to chats.
+            Some(_) => return Err(Failed::said("not_for_chats is true or false")),
+        },
     })
 }
 

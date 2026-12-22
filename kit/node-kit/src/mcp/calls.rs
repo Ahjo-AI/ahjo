@@ -82,7 +82,9 @@ impl Commands {
             connector: false,
             context: None,
         };
-        let answer = mcp.invoke(&caller, None, command, args).await?;
+        let answer = mcp
+            .invoke(&caller, super::Named::default(), command, args)
+            .await?;
         serde_json::from_value(answer).map_err(|error| {
             Error::new(
                 "internal",

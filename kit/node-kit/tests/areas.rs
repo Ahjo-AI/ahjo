@@ -2354,6 +2354,9 @@ async fn a_call_names_the_agent_session_it_came_from_and_a_connector_marks_its_o
     assert_eq!(text(body), agent, "an agent's session");
     let (_, body) = rpc(&node, "/mcp", call(json!({}))).await;
     assert_eq!(text(body), "hi", "no one named");
+    let chat = json!({ ahjo_node_kit::mcp::CHAT_META: "ChatGPT" });
+    let (_, body) = rpc(&node, "/mcp", call(chat)).await;
+    assert_eq!(text(body), "hi", "a node takes no chat's name from a call");
     let (_, body) = rpc(&node, "/mcp/chat", call(json!({}))).await;
     assert_eq!(
         text(body),

@@ -147,6 +147,8 @@ impl Around<'_> {
             compare: compare(draft.compare.as_deref())?,
             replies: Vec::new(),
             notice,
+            not_for_chats: draft.not_for_chats
+                || self.previous.is_some_and(Ask::is_kept_from_chats),
         };
         if is_repeated(posted.all_media().map(|item| item.id.as_str())) {
             return Err(bad("Media IDs must be unique within an ask"));

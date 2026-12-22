@@ -47,6 +47,7 @@ struct DeskSection {
     slice: Option<String>,
     theme: Option<PathBuf>,
     unlisted: bool,
+    not_for_chats: bool,
 }
 
 /// The backups somebody makes with `desk backup`, as from a timer.
@@ -174,6 +175,12 @@ impl Settings {
                     ));
                 }
             }
+            if desk.not_for_chats && desk.brain.is_some() {
+                return bad(format!(
+                    "desk {key} is kept from chats, which read the brain: it has not_for_chats or \
+                     a brain, not both"
+                ));
+            }
             if let Some(brain) = &mut desk.brain {
                 brain.redact = brain.redact.as_deref().map(|file| config.path(file));
                 brain.root = brain.root.as_deref().map(|root| config.path(root));
@@ -210,8 +217,17 @@ impl Settings {
                 }),
                 tells_beads: desk.tells_beads(),
                 tells_brain: desk.brain.is_some(),
+                not_for_chats: desk.not_for_chats,
             })
             .collect()
+    }
+
+    /// These settings as a chat is to know them: a desk kept from chats is
+    /// not in them, so whatever is said from them does not name it.
+    pub(crate) fn for_chats(&self) -> Settings {
+        let mut settings = self.clone();
+        settings.desks.retain(|_, desk| !desk.not_for_chats);
+        settings
     }
 
     pub(crate) fn tells_beads(&self, desk: &str) -> bool {
@@ -310,7 +326,9 @@ impl Settings {
                 "which_desk",
                 format!("Name a desk: {}", self.known()),
             )),
-            None => Ok(self.desks.keys().next().map_or("", String::as_str)),
+            None => (self.desks.keys().next())
+                .map(String::as_str)
+                .ok_or_else(|| Error::new("unknown_desk", "There is no desk")),
         }
     }
 
@@ -433,6 +451,8 @@ mod tests {
             "[desk.desks.lamps]\nprefix = \"L1\"\n",
             "[desk.desks.lamps]\nprefix = \"L\"\nfirst = 0\n",
             "[desk.desks.lamps]\nprefix = \"L\"\nunlisted = \"no\"\n",
+            "[desk.desks.lamps]\nprefix = \"L\"\nnot_for_chats = 1\n",
+            "[desk.desks.lamps]\nprefix = \"L\"\nnot_for_chats = true\nbrain = { folder = \"a\" }\n",
             "[desk.desks.lamps]\nprefix = \"L\"\nhands = { check = [\"check\"] }\n",
             "[desk.desks.lamps]\nprefix = \"L\"\nwork = \"w\"\nhands = { check = [] }\n",
             "[desk.desks.api]\nprefix = \"L\"\n",

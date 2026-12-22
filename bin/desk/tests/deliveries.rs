@@ -60,6 +60,7 @@ fn park(home: &Home, server: Serving) {
         jobs: None,
         tells_beads: true,
         tells_brain: true,
+        not_for_chats: false,
     };
     let store = Store::open(&home.config().join("data"), vec![lamps]).unwrap();
     for to in [Target::Bead, Target::Brain] {
@@ -383,4 +384,70 @@ fn a_bead_is_reopened_once() {
     home.desk(&["sync"]);
     assert_eq!(read(&home, "beads/lamps-1/status"), "open\n");
     assert!(read(&home, "beads/lamps-1/comments").contains("No saw."));
+}
+
+/// Chats read Beads and the brain, so neither is told what a kept ask says:
+/// also not of a round answered before a later one was marked.
+#[test]
+fn an_ask_kept_from_chats_has_no_page_and_its_bead_hears_only_that_it_is_answered() {
+    let home = lamps("brain = { folder = \"evidence/lamps\" }\n");
+    brain(&home);
+    let _server = home.serve();
+    ask(&home, "lamps-1", &["--not-for-chats"]);
+    ask(&home, "lamps-2", &[]);
+    ask(&home, "lamps-2", &[]);
+    home.until("all are marked", || {
+        has(&home, "beads/lamps-1/ask-L1") && has(&home, "beads/lamps-2/ask-L3")
+    });
+    home.file("bd-fails", "away\n");
+    for id in ["L1", "L2", "L3"] {
+        let words = ["--pick", "Oak", "--comment", "By the vault."];
+        home.desk(&[&["answer", id][..], &words].concat());
+    }
+    // Answered, not yet passed on, and only then kept from chats.
+    let round = ["ask", "--round", "L2", "--title", "And now?"];
+    home.desk(&[&round[..], &["--not-for-chats"]].concat());
+    std::fs::remove_file(home.dir.path().join("bd-fails")).unwrap();
+    home.file(
+        ".config/ahjo/brain/main.toml",
+        "[server]\ndata = \"data\"\nlisten = \"127.0.0.1:0\"\n",
+    );
+    let (product, instance) = ("brain".to_owned(), "main".to_owned());
+    home.call(&ConnectionCreate { product, instance }).unwrap();
+
+    assert_eq!(home.desk(&["sync"]), "Everything is delivered.\n");
+    assert_eq!(
+        home.desk(&["record", "--answered"]),
+        "1 brain page is written or unchanged.\n"
+    );
+    let runs = read(&home, "brain-runs");
+    assert!(runs.contains("desk-lamps-l3.md"), "{runs}");
+    assert!(
+        !runs.contains("-l1.md") && !runs.contains("-l2.md"),
+        "{runs}"
+    );
+    let one = read(&home, "beads/lamps-1/comments");
+    assert!(
+        one.starts_with("L1 is answered, and kept from chats (desk show L1) [desk:L1:"),
+        "{one}"
+    );
+    let two = read(&home, "beads/lamps-2/comments");
+    assert!(two.contains("L2 is answered, and kept from chats"), "{two}");
+    assert_eq!(two.matches("By the vault.").count(), 1, "L3's: {two}");
+}
+
+#[test]
+fn the_bead_of_a_desk_kept_from_chats_hears_only_that_its_ask_is_answered() {
+    let home = lamps("not_for_chats = true\n");
+    let _server = home.serve();
+    ask(&home, "lamps-1", &[]);
+    home.desk(&["answer", "L1", "--pick", "Oak"]);
+    home.until("it is told", || {
+        !read(&home, "beads/lamps-1/comments").is_empty()
+    });
+    let said = read(&home, "beads/lamps-1/comments");
+    assert!(
+        said.starts_with("L1 is answered, and kept from chats"),
+        "{said}"
+    );
 }

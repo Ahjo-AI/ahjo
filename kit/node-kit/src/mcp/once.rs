@@ -111,7 +111,9 @@ impl Once {
         if command.effect.reads() {
             return run(arguments).await;
         }
-        let namespace = super::connector_set();
+        // A chat's keys are its own: another's answer may hold what it is
+        // not to know.
+        let namespace = super::connector_set().or_else(super::chat);
         let hash = hashed(&arguments);
         let waiting = {
             let mut kept = self.kept.lock().unwrap();

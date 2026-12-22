@@ -523,6 +523,10 @@ impl Store {
         }
         let state = state(&tx, *desk_id, desk, asks)?;
         drop(tx);
+        if desk.not_for_chats {
+            let left_out = "all of it was kept from chats, by this server's settings";
+            writing.left_out.insert(0, left_out.into());
+        }
         let mut text = serde_json::to_vec_pretty(&state).map_err(failed)?;
         text.push(b'\n');
         // Last: until it is there, so is no desk.
@@ -687,6 +691,11 @@ impl Writing<'_> {
             }
             "posted" => {
                 let mut posted: Posted = record.content(id)?;
+                if std::mem::take(&mut posted.not_for_chats) {
+                    let round = record.round;
+                    self.left_out
+                        .push(format!("{id} round {round}: it was kept from chats"));
+                }
                 for media in posted.all_media_mut() {
                     self.place(id, media)?;
                 }
