@@ -2031,8 +2031,15 @@ impl FilesPage {
             );
         } else {
             self.drafts.remove(&o.key());
+            self.drop_answered();
         }
         cx.notify()
+    }
+    /// A question about unsaved edits goes once there are none.
+    fn drop_answered(&mut self) {
+        let drafts = &self.drafts;
+        self.closing = self.closing.take().filter(|k| drafts.contains_key(k));
+        self.confirm_close_panel &= !drafts.is_empty();
     }
     pub fn edit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(o) = self.opened.as_mut().filter(|o| o.editable()) {
@@ -2209,11 +2216,9 @@ impl FilesPage {
                 // Asked while the save was on its way: about what was typed
                 // since, if anything was.
                 if p.closing.as_ref() == Some(&key) {
-                    p.closing = Some(new_key.clone()).filter(|k| p.drafts.contains_key(k));
+                    p.closing = Some(new_key.clone());
                 }
-                if p.drafts.is_empty() {
-                    p.confirm_close_panel = false;
-                }
+                p.drop_answered();
                 // Our own write is not a change to show.
                 p.seen.remove(&target);
                 p.seen.remove(&folder);
@@ -2467,6 +2472,7 @@ impl FilesPage {
                 self.read(node, path, true, cx);
             }
         }
+        self.drop_answered();
         self.apply_marks(cx);
         cx.notify();
     }
@@ -2525,12 +2531,17 @@ impl FilesPage {
         matches!(self.naming, Some(Naming::File(_) | Naming::Folder(_)))
     }
     /// That name's box is on screen: the list's head draws it, and the panel
-    /// shows either its list or a file.
+    /// shows either its list or a file, as the page does with its side hidden
+    /// unless the find lies open over the file.
     pub(crate) fn naming_shown(&self) -> bool {
         self.naming_new()
             && match self.is_panel {
                 true => self.opened.is_none(),
-                false => self.side != Side::Hidden,
+                false => {
+                    self.side != Side::Hidden
+                        || self.palette
+                        || (self.opened.is_none() && self.place.is_none())
+                }
             }
     }
     pub fn stop_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {

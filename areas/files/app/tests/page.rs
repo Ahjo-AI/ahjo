@@ -2667,6 +2667,21 @@ fn a_question_about_an_edit_goes_where_the_edit_goes(cx: &mut TestAppContext) {
     until(cx, "asked before closing", |cx| {
         cx.debug_bounds("files-closing").is_some()
     });
+    // Discarding the edit leaves nothing to ask.
+    click(cx, "files-discard");
+    until(cx, "discarded, nothing asked", |cx| {
+        cx.debug_bounds("files-edit").is_some() && cx.debug_bounds("files-closing").is_none()
+    });
+    click(cx, "files-edit");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("edited");
+    until(cx, "unsaved, not asked about again", |cx| {
+        cx.debug_bounds("files-unsaved").is_some() && cx.debug_bounds("files-closing").is_none()
+    });
+    cx.simulate_keystrokes("ctrl-w");
+    until(cx, "asked once more", |cx| {
+        cx.debug_bounds("files-closing").is_some()
+    });
     click(cx, "files-tab-two.txt");
     until(cx, "the other file, not asked about", |cx| {
         cx.debug_bounds("file-view-two.txt").is_some() && cx.debug_bounds("files-closing").is_none()
