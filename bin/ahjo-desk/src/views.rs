@@ -23,7 +23,7 @@ use ahjo_app_kit::popup::{self, OpensPopup, OpensPopupOnClick};
 use ahjo_app_kit::theme::{FAMILY, Theme, alpha, rgb, theme, ty};
 use ahjo_app_kit::widgets::kit::{self, GripEdge, Kind, Phase};
 use ahjo_app_kit::widgets::pane;
-use ahjo_app_kit::widgets::select::Selectable;
+use ahjo_app_kit::widgets::select::{self, Selectable};
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, IntoElement, MouseButton, ObjectFit,
     Render, SharedString, Stateful, StyledImage, Window, div, img, prelude::*, px, relative,
@@ -1172,7 +1172,8 @@ impl DeskApp {
             // In a narrow window the words give way, never the button. The
             // desk's name only tells one desk's asks from another's.
             .child(
-                div().flex_1().min_w_0().truncate().child(
+                div().flex_1().min_w_0().truncate().child(select::label(
+                    "ask-id",
                     [
                         (self.many_desks() && world.is_none()).then(|| desk.clone()),
                         Some(ask.id.clone()),
@@ -1182,7 +1183,7 @@ impl DeskApp {
                     .flatten()
                     .collect::<Vec<_>>()
                     .join(" · "),
-                ),
+                )),
             )
             // Up here, away from the answer's own buttons: it closes the
             // round on no words of the agent's, and waits out an undo.
@@ -1311,12 +1312,18 @@ impl DeskApp {
                             .flex_none()
                             .whitespace_nowrap()
                             .text_color(ending_ink(t, e))
-                            .child(e.name())
+                            .child(readable(&self.prose, t, e.name(), BLOCK))
                     }))
-                    .child(div().min_w_0().truncate().child(match round.ending() {
-                        Some(_) => format!(" · {meta}"),
-                        None => meta,
-                    })),
+                    .child(div().min_w_0().truncate().child(readable(
+                        &self.prose,
+                        t,
+                        match round.ending() {
+                            Some(_) => format!(" · {meta}"),
+                            None => meta,
+                        },
+                        // One line with the ending before it.
+                        if round.is_notice() { "" } else { BLOCK },
+                    ))),
             )
             .child(
                 div()
@@ -1375,7 +1382,12 @@ impl DeskApp {
                     .mt(px(tokens::TITLE_TO_QUESTION))
                     .text_size(px(META))
                     .text_color(t.text2)
-                    .child(format!("Document: {}", doc.name)),
+                    .child(readable(
+                        &self.prose,
+                        t,
+                        format!("Document: {}", doc.name),
+                        BLOCK,
+                    )),
             );
         }
         if past {
@@ -1396,7 +1408,12 @@ impl DeskApp {
                         .mt(px(tokens::TITLE_TO_QUESTION))
                         .text_size(px(META))
                         .text_color(t.dim)
-                        .child(format!("Showed: {}", shown.join(" · "))),
+                        .child(readable(
+                            &self.prose,
+                            t,
+                            format!("Showed: {}", shown.join(" · ")),
+                            BLOCK,
+                        )),
                 );
             }
         }
@@ -1927,7 +1944,12 @@ fn his_turn(
             div()
                 .text_size(px(META))
                 .text_color(t.text2)
-                .child(format!("You · {what} · {}", age(&a.at))),
+                .child(readable(
+                    sel,
+                    t,
+                    format!("You · {what} · {}", age(&a.at)),
+                    BLOCK,
+                )),
         )
         .when(!a.comment.trim().is_empty(), |d| {
             d.child(prose(t, readable(sel, t, a.comment.trim(), BLOCK), false))
@@ -1940,11 +1962,12 @@ fn his_turn(
                 .filter(|c| !c.running)
                 .map(|c| check_block(sel, t, c)),
         )
-        .children(
-            marks
-                .into_iter()
-                .map(|m| div().text_size(px(META)).text_color(t.text2).child(m)),
-        )
+        .children(marks.into_iter().map(|m| {
+            div()
+                .text_size(px(META))
+                .text_color(t.text2)
+                .child(readable(sel, t, m, LINE))
+        }))
         .into_any_element()
 }
 
@@ -1967,7 +1990,12 @@ fn dropped_turn(
             div()
                 .text_size(px(META))
                 .text_color(t.text2)
-                .child(format!("You · Dropped, unanswered · {}", age(&d.at))),
+                .child(readable(
+                    sel,
+                    t,
+                    format!("You · Dropped, unanswered · {}", age(&d.at)),
+                    BLOCK,
+                )),
         )
         .when(!d.comment.trim().is_empty(), |el| {
             el.child(prose(t, readable(sel, t, d.comment.trim(), BLOCK), false))
@@ -2243,10 +2271,15 @@ fn comment(
         .rounded(px(tokens::RADIUS))
         .border_1()
         .border_color(t.divider)
-        .child(div().text_size(px(META)).text_color(t.dim).child(format!(
-            "{} · {}",
-            if his { "You" } else { c.author.as_str() },
-            age(&c.at)
+        .child(div().text_size(px(META)).text_color(t.dim).child(readable(
+            sel,
+            t,
+            format!(
+                "{} · {}",
+                if his { "You" } else { c.author.as_str() },
+                age(&c.at)
+            ),
+            BLOCK,
         )))
         .child(prose(t, readable(sel, t, c.text.trim(), BLOCK), false))
         .into_any_element()

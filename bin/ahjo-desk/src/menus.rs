@@ -248,11 +248,19 @@ impl DeskApp {
             return vec![];
         };
         let act = Act(cx.weak_entity());
-        vec![
+        let mut rows = vec![
             MenuRow::rule(),
             MenuRow::new("Open in the browser", act.run(|app, cx| app.open_media(cx))),
             copy_row("Copy its address", url),
-        ]
+        ];
+        // The caption lies over the picture, where a press marks it.
+        if let Some(caption) = item
+            .map(|i| i.media.caption.trim())
+            .filter(|c| !c.is_empty())
+        {
+            rows.push(copy_row("Copy its caption", caption.to_string()));
+        }
+        rows
     }
 
     /// The document at character `at`: the passage there chosen (or his

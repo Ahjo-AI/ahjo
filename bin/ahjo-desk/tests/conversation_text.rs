@@ -11,6 +11,7 @@ use gpui::{
     Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     VisualTestContext,
 };
+use serde_json::json;
 use support::*;
 
 /// Where `words` start and end in the conversation, in the platform's
@@ -283,6 +284,74 @@ fn changing_level_takes_back_copy_but_never_from_a_field(cx: &mut gpui::TestAppC
     assert_eq!(
         cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
         Some("My reply")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What stands around the words is his to copy too (desk-c7a): who said it
+/// and when, his verdict and marks, what a past round showed, and, outside
+/// the conversation, the ask's id over it.
+#[gpui::test]
+fn the_lines_around_the_words_are_copied_too(cx: &mut gpui::TestAppContext) {
+    let mut before = picture_ask("AH1");
+    before["status"] = json!("answered");
+    before["answer"] = json!({"verdict": "accept", "options": ["Moss"], "comment": "Go on",
+        "at": "2026-12-17T20:35:21Z"});
+    before["marks"] = json!([{"id": "d1", "media": "m1", "kind": "pin",
+        "points": [[0.25, 0.5]], "text": "The hill edge is muddy"}]);
+    before["comments"] = json!([{"author": "korpi-art", "text": "Will do",
+        "at": "2026-12-17T20:36:21Z"}]);
+    let mut ask = picture_ask("AH1");
+    ask["round"] = json!(2);
+    ask["history"] = json!([before]);
+    let desk = FakeDesk::start(vec![ask]);
+    let dir = scratch("select-around");
+    let (app, cx) = open(&desk, &dir, cx);
+    cx.run_until_parked();
+    for words in [
+        "round 2",
+        "Showed: ",
+        "You · ",
+        "The hill edge is muddy",
+        "korpi-art · ",
+    ] {
+        assert!(
+            app.read_with(cx, |a, _| a.prose.borrow().where_is(words).is_some()),
+            "{words:?} can be selected"
+        );
+    }
+
+    // They come in the order they are read.
+    let (from, _) = words_at(&app, cx, "Showed: ");
+    let (_, to) = words_at(&app, cx, "is muddy");
+    drag(cx, from, to);
+    let words = copied(&app, cx).expect("the words dragged over");
+    let mut rest = words.as_str();
+    for next in [
+        "Showed: ",
+        "Moss\n",
+        "\n\nYou · ",
+        "\n\nGo on",
+        "\n#1 ",
+        "is muddy",
+    ] {
+        rest = rest
+            .split_once(next)
+            .unwrap_or_else(|| panic!("{next:?} comes next in {words:?}"))
+            .1;
+    }
+    assert_eq!(rest, "", "nothing after the last word taken");
+
+    let bounds = cx.debug_bounds("label-ask-id").expect("the ask's id");
+    let at = gpui::point(bounds.left() + gpui::px(4.), bounds.center().y);
+    press(cx, at, 3);
+    release(cx, at, 3);
+    cx.simulate_keystrokes("ctrl-c");
+    cx.run_until_parked();
+    let copied = cx.read_from_clipboard().and_then(|c| c.text());
+    assert!(
+        copied.as_deref().is_some_and(|c| c.starts_with("AH1")),
+        "Ctrl+C copies the id: {copied:?}"
     );
     let _ = std::fs::remove_dir_all(dir);
 }

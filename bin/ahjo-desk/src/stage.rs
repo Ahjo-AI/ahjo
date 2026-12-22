@@ -21,6 +21,7 @@ use ahjo_app_kit::theme::{FAMILY, Theme, alpha, rgb, theme};
 use ahjo_app_kit::web_view::{self, WebViewSetup};
 use ahjo_app_kit::widgets::kit::{self, GripEdge, Kind, Phase};
 use ahjo_app_kit::widgets::pane;
+use ahjo_app_kit::widgets::select;
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ClickEvent, ContentMask, Context, Corners, Font,
     FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, PathBuilder, Pixels,
@@ -421,7 +422,7 @@ impl DeskApp {
                 .px(px(GAP))
                 .truncate()
                 .text_color(t.text2)
-                .child(words)
+                .child(select::label("full-name", words))
         });
         // One picture with the strip, or all of them in one view: switched
         // here, where the pictures are, and kept (AH88).
@@ -461,7 +462,7 @@ impl DeskApp {
                         .px(px(GAP_SMALL))
                         .min_w_0()
                         .truncate()
-                        .child(item.media.path.clone()),
+                        .child(select::words(item.media.path.clone())),
                 ),
             )
             .into_any_element();
@@ -1981,7 +1982,12 @@ fn clear_of(
 
 fn reply_card(t: &Theme, n: usize, reply: &Reply, round: u32, asker: &str) -> AnyElement {
     let said = reply_said(reply);
-    let who = |words: String| div().text_color(t.text2).text_size(px(META)).child(words);
+    let who = |words: String| {
+        div()
+            .text_color(t.text2)
+            .text_size(px(META))
+            .child(select::words(words))
+    };
     div()
         .id(SharedString::from(format!("reply-{}", reply.mark)))
         .debug_selector({
@@ -2005,13 +2011,13 @@ fn reply_card(t: &Theme, n: usize, reply: &Reply, round: u32, asker: &str) -> An
             "you · round {} · mark {n}",
             round.saturating_sub(1).max(1)
         )))
-        .child(div().child(said))
+        .child(select::label("said", said))
         .child(div().my(px(4.)).h(px(1.)).bg(t.divider))
         .child(who(format!(
             "{asker} · round {round}{}",
             if reply.done { " · done" } else { "" }
         )))
-        .child(div().child(reply.text.clone()))
+        .child(select::label("reply", reply.text.clone()))
         .into_any_element()
 }
 

@@ -14,6 +14,7 @@ use crate::paper::{self, Extra, Followed, Kind as Block, Level, Piece, Rect, Sho
 use crate::tokens::{self, paper as P};
 use ahjo_app_kit::popup::{OpensPopup, Spot};
 use ahjo_app_kit::theme::{FAMILY, Theme, alpha, rgb, rgba};
+use ahjo_app_kit::widgets::select;
 use ahjo_app_kit::widgets::{kit, path_picker};
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontStyle, FontWeight, HighlightStyle, Hsla, MouseButton,
@@ -681,7 +682,12 @@ impl DeskApp {
                             .text_size(px(P::HAND_TEXT * 0.9))
                             .line_height(px(P::HAND_TEXT))
                             .text_color(k.old)
-                            .child(m.text.trim().to_string()),
+                            // A press on them selects them, not the paper's.
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(select::label(
+                                SharedString::from(format!("old-note-{}", m.id)),
+                                m.text.trim().to_string(),
+                            )),
                     )
                     .into_any_element(),
             );
@@ -1050,16 +1056,10 @@ fn gone_block(k: &Inks, words: &str) -> Div {
         .pl(px(12.))
         .text_size(px(P::TEXT * 0.92))
         .text_color(k.gone)
-        .child(StyledText::new(words.to_string()).with_highlights([(
-            0..words.len(),
-            HighlightStyle {
-                strikethrough: Some(StrikethroughStyle {
-                    thickness: px(1.),
-                    color: Some(k.gone),
-                }),
-                ..Default::default()
-            },
-        )]))
+        .line_through()
+        .child(select::words(words.to_string()))
+        // A press on it selects its words, not the paper's.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 /// The grade at the foot of an answered paper: his verdict circled in the

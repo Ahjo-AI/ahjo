@@ -358,9 +358,11 @@ impl DeskApp {
                                 }
                             })
                             .unwrap_or_else(|| "nothing".into());
-                        div().text_size(px(META)).text_color(t.dim).child(format!(
-                            "Round {round} asked “{}”; you said {was}",
-                            old.title.trim()
+                        div().text_size(px(META)).text_color(t.dim).child(readable(
+                            &self.prose,
+                            t,
+                            format!("Round {round} asked “{}”; you said {was}", old.title.trim()),
+                            LINE,
                         ))
                     })),
             )
