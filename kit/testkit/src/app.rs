@@ -147,14 +147,16 @@ pub fn until(
 /// Clicks the middle of the element drawn with `selector` once it is on
 /// screen and holds still (a panel may be sliding in).
 pub fn click(cx: &mut VisualTestContext, selector: &str) {
-    let at = held_still(cx, selector);
-    cx.simulate_click(at.center(), Modifiers::none());
+    let at = held_still(cx, selector).center();
+    let at = pointer(cx, at);
+    cx.simulate_click(at, Modifiers::none());
 }
 
 /// A secondary click (the right button) in the middle of the element drawn
 /// with `selector`, once it holds still: what opens its menu.
 pub fn right_click(cx: &mut VisualTestContext, selector: &str) {
     let at = held_still(cx, selector).center();
+    let at = pointer(cx, at);
     cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::none());
     cx.run_until_parked();
@@ -189,7 +191,8 @@ pub fn in_one_turn(cx: &mut VisualTestContext, gestures: &[Gesture]) {
                 }
             };
             let from = bounds(cx, selector).expect(selector).center();
-            (from, by.map(|by| from + by))
+            let to = by.map(|by| pointer(cx, from + by));
+            (pointer(cx, from), to)
         })
         .collect();
     cx.update(|window, cx| {
@@ -243,6 +246,13 @@ pub fn held_still(cx: &mut VisualTestContext, selector: &str) -> gpui::Bounds<gp
         still >= 2
     });
     at.expect("on screen")
+}
+
+/// Where the platform reports a pointer over `at`: in its own pixels, the
+/// window's times the app's zoom.
+fn pointer(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) -> gpui::Point<gpui::Pixels> {
+    let zoom = cx.update(|window, _| window.ui_scale());
+    at.map(|v| v * zoom)
 }
 
 /// Where the element drawn with `selector` is, if it is on screen.

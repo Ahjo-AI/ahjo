@@ -6,7 +6,7 @@
 use ahjo_app_kit::widgets::pane;
 use ahjo_app_kit::{Host, Mounted, Page, mount, zoom};
 use ahjo_app_shell::Shell;
-use ahjo_testkit::app::until;
+use ahjo_testkit::app::{click, until};
 use gpui::{
     Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, Window, div,
     point, prelude::*, px,
@@ -120,18 +120,6 @@ fn ctrl_wheel(cx: &mut VisualTestContext, selector: &'static str) {
         },
         ..Default::default()
     });
-    cx.run_until_parked();
-}
-
-fn click(cx: &mut VisualTestContext, selector: &'static str) {
-    cx.run_until_parked();
-    let ui = ui(cx);
-    let at = cx
-        .debug_bounds(selector)
-        .unwrap_or_else(|| panic!("{selector} is not drawn"))
-        .center()
-        .map(|v| v * ui);
-    cx.simulate_click(at, Modifiers::none());
     cx.run_until_parked();
 }
 
