@@ -2700,6 +2700,18 @@ impl FilesPage {
         .detach();
         window.focus(&self.focus, cx);
     }
+    /// The names of the files at or under `path` with edits not saved: a
+    /// delete takes the edits along.
+    fn unsaved_inside(&self, path: &str) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .drafts
+            .keys()
+            .filter(|k| k.0 == self.tree.node && paths::inside(path, &k.1))
+            .map(|k| paths::base_name(&k.1).to_owned())
+            .collect();
+        names.sort();
+        names
+    }
     pub fn delete(&mut self, path: String, cx: &mut Context<Self>) {
         if !self.tree.writable() {
             return;
@@ -3031,11 +3043,14 @@ impl FilesPage {
                     })
                     .key("r"),
                 );
-                rows.push(
-                    MenuRow::new("Delete", with(|p, path, _, cx| p.delete(path, cx)))
-                        .danger()
-                        .delete_key(),
-                );
+                let lost = self.unsaved_inside(&path);
+                let mut delete = MenuRow::new("Delete", with(|p, path, _, cx| p.delete(path, cx)))
+                    .danger()
+                    .delete_key();
+                if !lost.is_empty() {
+                    delete = delete.hint(format!("Loses unsaved edits in {}", lost.join(", ")));
+                }
+                rows.push(delete);
             }
         }
         rows

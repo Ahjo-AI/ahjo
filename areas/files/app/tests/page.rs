@@ -2634,6 +2634,51 @@ fn the_closing_question_ends_with_esc_or_a_save(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Deleting takes the unsaved edits under it along, so its row says so
+/// before it is picked, and only then (ahjo-55xq).
+#[gpui::test]
+fn delete_says_which_unsaved_edits_go_with_it(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-delete-unsaved");
+    std::fs::create_dir(root.join("junk")).unwrap();
+    std::fs::write(root.join("junk/one.txt"), "one").unwrap();
+    std::fs::write(root.join("two.txt"), "two").unwrap();
+    let running = start(root.clone());
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[ahjo_files_app::build], Some(url), None, w, cx)
+    });
+    tree(cx, "file-row-junk");
+    click(cx, "file-row-junk");
+    until(cx, "the folder open", |cx| {
+        cx.debug_bounds("file-row-one.txt").is_some()
+    });
+    click(cx, "file-row-one.txt");
+    until(cx, "viewer", |cx| cx.debug_bounds("files-edit").is_some());
+    click(cx, "files-edit");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("not saved");
+    until(cx, "unsaved", |cx| {
+        cx.debug_bounds("files-unsaved").is_some()
+    });
+    menu_on(cx, "file-row-two.txt");
+    until(cx, "a menu with nothing to lose", |cx| {
+        cx.debug_bounds("menu-label-Delete").is_some()
+    });
+    assert!(cx.debug_bounds("menu-hint-Delete").is_none());
+    cx.simulate_keystrokes("escape");
+    until(cx, "the menu closed", |cx| {
+        cx.debug_bounds("menu-label-Delete").is_none()
+    });
+    menu_on(cx, "file-row-junk");
+    until(cx, "the folder's menu names the loss", |cx| {
+        cx.debug_bounds("menu-hint-Delete").is_some()
+    });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// The question before a tab closes shows over that tab's file only, so
 /// its Save cannot save another; and discarding an edit that met another's
 /// takes the offers to save it along (ahjo-2aoy).

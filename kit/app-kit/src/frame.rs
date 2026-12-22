@@ -1340,7 +1340,9 @@ fn render_menu(
                 })
                 .child(line)
                 .children(row.hint.clone().map(|h| {
+                    let name = format!("menu-hint-{}", row.label);
                     div()
+                        .debug_selector(move || name)
                         .max_w(px(280.))
                         .pl(px(indent))
                         .pb(px(6.))
