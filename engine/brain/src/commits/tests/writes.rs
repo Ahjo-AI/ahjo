@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Mutex;
 
-use super::{Repository, WATCH, settle, soon, when};
+use super::{Repository, WATCH, patient, settle, when};
 use crate::commits::Settle;
 use crate::writes::version;
 use crate::{Brain, From, Written};
@@ -338,7 +338,7 @@ fn killed_at_any_step_a_write_is_finished_or_not_there() {
                         return;
                     }
                     let at = format!("{does} killed at {point}");
-                    let said = settle(&desk.home.pages(), soon()).unwrap();
+                    let said = settle(&desk.home.pages(), patient()).unwrap();
                     let is_begun = !["planned to", "checked", "planned"].contains(point);
                     assert_eq!(desk.is_done(does), Some(is_begun), "{at}: {said:?}");
                     assert_eq!(desk.home.status(), ["MM other.md"], "{at}");
@@ -398,7 +398,7 @@ fn edited_after_a_kill(
         true => desk.save_open(path, "# Mine\n\nEdited.\n"),
         false => desk.save(path, "# Mine\n\nEdited.\n"),
     }
-    settle(&desk.home.pages(), soon()).unwrap_or_else(|error| panic!("{at}: {}", error.message));
+    settle(&desk.home.pages(), patient()).unwrap_or_else(|error| panic!("{at}: {}", error.message));
     desk.check(&at);
 
     // Others go on, also after another start.
@@ -483,7 +483,7 @@ fn an_edit_at_any_step_of_a_write_is_in_the_page_or_shown() {
                                 // And after a restart nothing more happens.
                                 drop(brain);
                                 assert_eq!(
-                                    settle(&desk.home.pages(), soon()).unwrap(),
+                                    settle(&desk.home.pages(), patient()).unwrap(),
                                     None,
                                     "{at}"
                                 );
@@ -527,7 +527,7 @@ fn recovery_may_be_met_by_edits_and_killed_again() {
                         let (file, text) = (desk.file(path), format!("# Mine\n\n{at}\n"));
                         let saved = text.clone();
                         let came = when_nth(second, 1, move || save_as(&file, &saved));
-                        let _ = settle(&desk.home.pages(), soon());
+                        let _ = settle(&desk.home.pages(), patient());
                         WATCH.set(None);
                         if came.get() {
                             desk.ledger.edits.push(text);
@@ -541,7 +541,7 @@ fn recovery_may_be_met_by_edits_and_killed_again() {
                         desk.save(path, "# Mine\n\nBetween.\n");
                         desk.home.die(second, "settle");
                         desk.save_open(HULL, "# Mine\n\nAgain.\n");
-                        settle(&desk.home.pages(), soon()).unwrap();
+                        settle(&desk.home.pages(), patient()).unwrap();
                         desk.check(&at);
                         let brain = desk.home.brain();
                         for stopped in brain.kept().unwrap().1 {
@@ -587,14 +587,14 @@ fn a_second_recovery_may_be_met_by_edits() {
                             seen.set(fs::read_to_string(over).ok());
                             save_as(&file, &saved);
                         });
-                        let _ = settle(&desk.home.pages(), soon());
+                        let _ = settle(&desk.home.pages(), patient());
                         WATCH.set(None);
                         if came.get() {
                             desk.typed(was.take(), &text);
                             met.lock().unwrap().insert((*third, path));
                         }
                         desk.check(&at);
-                        settle(&desk.home.pages(), soon()).unwrap();
+                        settle(&desk.home.pages(), patient()).unwrap();
                         desk.check(&at);
                     }
                 });
@@ -627,7 +627,7 @@ fn a_save_into_a_placed_file_whose_page_then_goes_is_kept() {
         if is_killed {
             assert!(desk.home.die("edit kept", "settle"));
         }
-        settle(&desk.home.pages(), soon()).unwrap();
+        settle(&desk.home.pages(), patient()).unwrap();
         desk.check("settled");
         let brain = desk.home.brain();
         let stopped = brain.kept().unwrap().1;
@@ -653,7 +653,7 @@ fn a_placed_file_whose_page_went_is_kept_for_a_late_save() {
     let open = File::options().write(true).open(desk.file(ALONE)).unwrap();
     fs::remove_file(desk.file(ALONE)).unwrap();
     fs::write(desk.file(ALONE), after("over", ALONE).unwrap()).unwrap();
-    settle(&desk.home.pages(), soon()).unwrap();
+    settle(&desk.home.pages(), patient()).unwrap();
     assert_eq!(desk.is_done("over"), Some(true));
     let late = "# Alone\n\nLate.\n";
     save_into(&open, late);

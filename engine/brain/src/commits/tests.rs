@@ -211,6 +211,14 @@ impl Repository {
     }
 }
 
+/// For what must come to its end, however slow the machine: as long as a
+/// commit of the product waits. A Git that another thread is just starting
+/// can hold the lock a moment longer.
+fn patient() -> Instant {
+    Instant::now() + crate::WAIT
+}
+
+/// For what waits its time out.
 fn soon() -> Instant {
     Instant::now() + Duration::from_millis(100)
 }
@@ -224,7 +232,7 @@ fn a_process_that_dies() {
     };
     let does = std::env::var("BRAIN_DOES").unwrap();
     if does == "settle" {
-        let _ = settle(&pages, soon());
+        let _ = settle(&pages, patient());
         return;
     }
     #[cfg(unix)]
@@ -300,7 +308,7 @@ fn killed_at_any_step_a_commit_is_whole_or_not_there() {
                 assert!(!home.try_git(&["commit", "-q", "-m", "mine"]).0, "{point}");
             }
 
-            settle(&home.pages(), soon()).unwrap();
+            settle(&home.pages(), patient()).unwrap();
             home.is_whole();
             assert_eq!(home.staged(), staged, "{point}");
             others_are_as_they_were(&home, point);
@@ -362,7 +370,7 @@ fn settled_after(points: [&str; 3]) {
         }
         home.die(points[turn + 1], does);
     }
-    settle(&home.pages(), soon()).unwrap_or_else(|error| panic!("{at}: {error}"));
+    settle(&home.pages(), patient()).unwrap_or_else(|error| panic!("{at}: {error}"));
     let mut is_all_there = |commits: &[String]| {
         home.is_whole();
         others_are_as_they_were(&home, &at);
@@ -423,7 +431,7 @@ fn what_is_not_clear_is_told_and_left() {
     assert_eq!(error.code, "commit_unclear");
     assert!(home.lock().exists());
     fs::remove_file(home.lock()).unwrap();
-    settle(&home.pages(), soon()).unwrap();
+    settle(&home.pages(), patient()).unwrap();
     assert_eq!(home.git(&["show", ":./page.md"]), "# Page\n\ntwo");
 
     // A journal that does not read is nobody's to guess at.
@@ -457,7 +465,7 @@ fn a_history_written_anew_after_a_kill_is_not_taken_for_settled() {
             .contains("restore --staged -- gone.md new.md page.md")
     );
     home.git(&["restore", "--staged", "--", "gone.md", "new.md", "page.md"]);
-    settle(&home.pages(), soon()).unwrap();
+    settle(&home.pages(), patient()).unwrap();
     assert_eq!(
         home.status(),
         ["MM other.md", " M third.md", "?? \"with space.md\""]

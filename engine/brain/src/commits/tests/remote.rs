@@ -329,7 +329,7 @@ fn a_commit_that_is_not_to_be_pushed_stays_when_it_is_made_while_a_push_begins()
     let theirs = pair.other_pushes();
     pair.home.write("page", "two");
     let commits = |home: &Repository, is_local: bool| {
-        let mut turn = Turn::take(&home.pages(), soon()).unwrap();
+        let mut turn = Turn::take(&home.pages(), patient()).unwrap();
         turn.is_local = is_local;
         turn.copy(&["page.md".into()]).unwrap();
         turn.commit("a change", &["page.md".into()]).unwrap();

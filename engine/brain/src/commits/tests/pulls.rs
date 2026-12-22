@@ -149,11 +149,13 @@ pub fn commit(pages: &Path, page: &str) {
     fs::write(says.join(format!("{page}.made")), made.commit).unwrap();
 }
 
-/// The hash of a commit of `words` to the page, asked with a short patience.
+/// The hash of a commit of `words` to the page. It waits for its turn, which a
+/// Git that outlives a killed server holds, and then shortly for the rest.
 fn commit_page(home: &Repository, words: &str) -> Result<String, ahjo_core::Error> {
     home.write("page", words);
     let paths = ["page.md".to_owned()];
-    let mut turn = Turn::take(&home.pages(), Instant::now() + Duration::from_secs(1))?;
+    let mut turn = Turn::take(&home.pages(), patient())?;
+    turn.deadline = Instant::now() + Duration::from_secs(1);
     turn.copy(&paths)?;
     Ok(turn.commit("a change", &paths)?.unwrap().commit)
 }
