@@ -1,15 +1,38 @@
 //! What shapes an agent started in a folder, read the way each harness
-//! reads it (`claude`, `codex`), and the edits the page makes to it
-//! (`edit`). The rules and where each comes from are written beside the
-//! code that follows them.
+//! reads it, one file each, and the edits the page makes to it (`edit`).
+//! The rules and what each rests on are written beside the code that
+//! follows them.
+//!
+//! A reader takes everything from files, under [`Roots`]. It never starts
+//! the harness, since a chat can ask for a shape, and never opens the file
+//! its sign-in is in (`crate::tools`). It lists every settings,
+//! hooks and servers file it read in [`Shape::files`], and what it could
+//! not read in [`Shape::notes`], without quoting it ([`unread`],
+//! [`json_file`], [`toml_file`]).
+//!
+//! What may be a secret is taken out of its answer here ([`secret`]), and
+//! what comes from a file a chat may not see in `commands`. That one goes
+//! by paths, so a reader gives them whole: a reason (`why`) that repeats a
+//! file's value or rests on it names the file, an instruction file that is
+//! read because another names it has that one as its `from`, and a
+//! [`Fact`]'s `from` is the file's path and nothing else.
+//!
+//! [`Fact`]: ahjo_harness_contract::shape::Fact
 
+mod agy;
 mod claude;
 mod codex;
 pub mod commands;
 pub mod edit;
+mod freehand;
+mod grok;
+mod pi;
+mod secret;
 
 use ahjo_core::Error;
-use ahjo_harness_contract::shape::{Instruction, Load, Origin, SeenSkill, Shape, Source};
+use ahjo_harness_contract::shape::{
+    HARNESSES, Harness, INVALID, Instruction, Load, Origin, SeenSkill, Shape, Source, harness,
+};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
@@ -21,51 +44,96 @@ pub struct Roots {
     pub home: Home,
     pub claude_managed: PathBuf,
     pub codex_system: PathBuf,
+    /// The folder of every other harness's own system folder.
+    pub etc: PathBuf,
+    /// The node's own environment, for the variables that move a harness's
+    /// folder. An agent in a terminal has its shell's, which the node
+    /// cannot see. Empty for a node told which home to read.
+    pub env: BTreeMap<String, String>,
     /// Hooks switched off where the harness has no switch of its own.
     pub parked: PathBuf,
 }
 
 impl Roots {
     /// `node` is the node's own folder, where switched-off hooks wait.
-    pub fn new(home: Home, node: &Path) -> Self {
-        let (claude_managed, codex_system) = if cfg!(windows) {
+    pub fn new(home: Home, node: &Path, env: BTreeMap<String, String>) -> Self {
+        let (claude_managed, etc) = if cfg!(windows) {
             (
                 PathBuf::from(r"C:\Program Files\ClaudeCode"),
-                PathBuf::from(r"C:\ProgramData\codex"),
+                PathBuf::from(r"C:\ProgramData"),
             )
         } else {
-            (
-                PathBuf::from("/etc/claude-code"),
-                PathBuf::from("/etc/codex"),
-            )
+            (PathBuf::from("/etc/claude-code"), PathBuf::from("/etc"))
         };
         Self {
             home,
             claude_managed,
-            codex_system,
+            codex_system: etc.join("codex"),
+            etc,
+            env,
             // Preserve the existing on-disk location of switched-off hooks.
             parked: node.join("agents").join("hooks-off.json"),
         }
     }
 }
 
-/// What shapes `harness` started in `dir`.
-pub fn read(roots: &Roots, dir: &str, harness: &str) -> Result<Shape, Error> {
+/// What shapes the harness `named` started in `dir`.
+pub fn read(roots: &Roots, dir: &str, named: &str) -> Result<Shape, Error> {
     let dir = folder(&roots.home, dir)?;
-    let mut shape = match harness {
+    let harness = known(named)?;
+    if !harness.reads {
+        return Err(Error::new(
+            INVALID,
+            format!(
+                "Ahjo does not read what {} gets yet; it reads {}",
+                harness.name,
+                one_of(|h| h.reads, |h| h.name)
+            ),
+        ));
+    }
+    let mut shape = match harness.id {
         "claude" => claude::read(roots, &dir),
         "codex" => codex::read(roots, &dir),
-        other => {
-            return Err(Error::new(
-                ahjo_harness_contract::shape::INVALID,
-                format!("no harness {other:?}: claude or codex"),
-            ));
-        }
+        "grok" => grok::read(roots, &dir),
+        "pi" => pi::read(roots, &dir),
+        "agy" => agy::read(roots, &dir),
+        "freehand" => freehand::read(roots, &dir),
+        other => unreachable!("{other} has no reader"),
     };
+    for fact in &mut shape.facts {
+        if let Some(rest) = fact.from.strip_prefix("~/") {
+            fact.from = shown(&roots.home.dir.join(rest));
+        }
+    }
+    // An edit names the text it replaces, so a harness Ahjo edits is given
+    // as its files have it (ahjo-3chx).
+    if !harness.edits {
+        secret::hide(&mut shape);
+    }
     shape.dir = dir.to_string_lossy().into_owned();
-    shape.harness = harness.to_owned();
+    shape.harness = harness.id.to_owned();
     shape.home_dir = roots.home.dir.to_string_lossy().into_owned();
     Ok(shape)
+}
+
+/// The harness `named` by any of its names.
+pub fn known(named: &str) -> Result<&'static Harness, Error> {
+    harness(named).ok_or_else(|| {
+        Error::new(
+            INVALID,
+            format!("no harness {named:?}: {}", one_of(|h| h.reads, |h| h.id)),
+        )
+    })
+}
+
+/// The harnesses that `pass`, `a, b or c`.
+fn one_of(pass: fn(&Harness) -> bool, word: fn(&Harness) -> &'static str) -> String {
+    let all: Vec<&str> = HARNESSES.iter().filter(|h| pass(h)).map(word).collect();
+    match all.split_last() {
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, first)) => format!("{} or {last}", first.join(", ")),
+        None => String::new(),
+    }
 }
 
 /// The folder as an absolute path: `~` is the home folder, `.` and `..`
@@ -81,7 +149,7 @@ pub fn folder(home: &Home, dir: &str) -> Result<PathBuf, Error> {
     };
     if !path.is_absolute() {
         return Err(Error::new(
-            ahjo_harness_contract::shape::INVALID,
+            INVALID,
             format!("{dir:?} is not a full path; type one such as ~/project"),
         ));
     }
@@ -170,6 +238,7 @@ pub fn instruction(path: &Path, origin: Origin, load: Load) -> Option<Instructio
         lines,
         why: None,
         from: None,
+        ..Instruction::default()
     })
 }
 
@@ -247,10 +316,13 @@ pub fn skills_in(folder: &Path, origin: Origin, prefix: &str) -> Vec<SeenSkill> 
                 load: Load::Start,
                 why: (front.get("disable-model-invocation").map(String::as_str) == Some("true"))
                     .then(|| "only when asked for by name".to_owned()),
+                ..SeenSkill::default()
             })
         })
         .collect();
-    out.sort_by(|a, b| a.name.cmp(&b.name));
+    // The disk lists a folder in any order: of two with one name the same
+    // one comes first every time.
+    out.sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
     out
 }
 
@@ -333,6 +405,25 @@ pub fn below(dir: &Path, depth: usize, most: usize) -> Vec<PathBuf> {
     out
 }
 
+const UNREAD: &str = " does not read as ";
+
+/// The note that the file `path` could not be read as `what`.
+pub fn unread(path: &Path, what: &str) -> String {
+    format!("{}{UNREAD}{what}", path.display())
+}
+
+/// The files a note names: the one [`unread`] is about, or every full path
+/// among a reader's own words. `/clear` is a command and no file.
+pub fn noted(note: &str) -> Vec<&str> {
+    if let Some((path, _)) = note.split_once(UNREAD) {
+        return vec![path];
+    }
+    note.split_whitespace()
+        .map(|word| word.trim_matches(|c: char| ".,:;()'\"".contains(c)))
+        .filter(|word| Path::new(word).is_absolute() && Path::new(word).components().count() > 2)
+        .collect()
+}
+
 /// A JSON file as a value: none when it is not there; a note when it does
 /// not read.
 pub fn json_file(path: &Path, notes: &mut Vec<String>) -> Option<serde_json::Value> {
@@ -340,7 +431,24 @@ pub fn json_file(path: &Path, notes: &mut Vec<String>) -> Option<serde_json::Val
     match serde_json::from_str(&text) {
         Ok(v) => Some(v),
         Err(e) => {
-            notes.push(format!("{} does not read as JSON: {e}", path.display()));
+            notes.push(unread(path, &format!("JSON: {e}")));
+            None
+        }
+    }
+}
+
+/// A TOML file as JSON: none when it is not there; a note when it does not
+/// read, with the line's number and not its text, which may hold a secret.
+pub fn toml_file(path: &Path, notes: &mut Vec<String>) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    match toml::from_str::<toml::Value>(&text) {
+        Ok(v) => serde_json::to_value(v).ok(),
+        Err(e) => {
+            let at = e.span().map(|span| {
+                let before = text.get(..span.start).unwrap_or(&text);
+                format!(": line {}", before.matches('\n').count() + 1)
+            });
+            notes.push(unread(path, &format!("TOML{}", at.unwrap_or_default())));
             None
         }
     }

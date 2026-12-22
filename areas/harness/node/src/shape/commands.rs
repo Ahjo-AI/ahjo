@@ -9,14 +9,16 @@ use ahjo_harness_contract::commands::{
     ReadSkill, SearchSkills, ShowShape, SkillRead, SkillsFound, SwitchHook,
 };
 use ahjo_harness_contract::shape::{
-    HookAt, HookChange, HookEdit, HookSpec, INVALID, Load, NOT_FOUND, STALE, SeenSkill,
-    SettingEdit, Write,
+    HookAt, HookChange, HookEdit, HookSpec, INVALID, Instruction, Load, NOT_FOUND, STALE,
+    SeenSkill, SettingEdit, Shape, Write,
 };
 use ahjo_node_kit::{Command, Effect, mcp::Commands};
 use axum::http::StatusCode;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::Arc;
 
 /// Runs `work` off the async threads: it reads and writes files.
@@ -41,11 +43,7 @@ pub fn commands(roots: Option<Arc<Roots>>, node: String, files: Commands) -> Vec
     let cx = CommandContext { roots, node, files };
     let [skill_search, skill_read] = cx.skills();
     vec![
-        cx.on_path(
-            Effect::Reads,
-            |a: &ShowShape| &a.dir,
-            |r, a: ShowShape| super::read(r, &a.dir, a.harness.as_deref().unwrap_or("claude")),
-        ),
+        cx.shape(),
         cx.on_path(
             Effect::Reads,
             |a: &ReadFile| &a.path,
@@ -84,6 +82,7 @@ pub fn commands(roots: Option<Arc<Roots>>, node: String, files: Commands) -> Vec
                         group: a.group,
                         index: a.index,
                         parked: a.parked.unwrap_or_default(),
+                        name: None,
                     },
                     was: a.was,
                     hook: HookSpec {
@@ -106,6 +105,7 @@ pub fn commands(roots: Option<Arc<Roots>>, node: String, files: Commands) -> Vec
                         group: a.group,
                         index: a.index,
                         parked: a.parked.unwrap_or_default(),
+                        name: None,
                     },
                     was: a.was,
                 },
@@ -122,6 +122,7 @@ pub fn commands(roots: Option<Arc<Roots>>, node: String, files: Commands) -> Vec
                         group: a.group,
                         index: a.index,
                         parked: a.parked.unwrap_or_default(),
+                        name: None,
                     },
                     was: a.was,
                     on: a.on,
@@ -262,6 +263,35 @@ impl CommandContext {
 }
 
 impl CommandContext {
+    /// `harness_show_shape`: what shapes an agent in the folder, and for a
+    /// chat only what comes from files served to chats.
+    fn shape(&self) -> Command {
+        let (roots, node, files) = (self.roots.clone(), self.node.clone(), self.files.clone());
+        Command::for_request(Effect::Reads, move |input: ShowShape| {
+            let (roots, node, files) = (roots.clone(), node.clone(), files.clone());
+            async move {
+                let roots =
+                    roots.ok_or_else(|| Error::new(FAILED, "this node has no home folder"))?;
+                served_to_this_call(&files, &roots, &input.dir).await?;
+                let mut result = blocking(move || {
+                    let harness = input.harness.as_deref().unwrap_or("claude");
+                    super::read(&roots, &input.dir, harness)
+                })
+                .await?;
+                let from = sources(&result);
+                let kept = served(&files, from.clone()).await?;
+                let withheld = from
+                    .into_iter()
+                    .zip(kept)
+                    .filter_map(|(path, kept)| (!kept).then_some(path))
+                    .collect();
+                leave_out(&mut result, &withheld);
+                Ok(AtNode { result, node })
+            }
+        })
+        .with_error_status(failure_status)
+    }
+
     /// `skill_search` and `skill_read`: the skills an agent in the folder
     /// gets, and for a chat only those whose files are served to chats.
     fn skills(&self) -> [Command; 2] {
@@ -295,6 +325,84 @@ impl CommandContext {
         })
         .with_error_status(failure_status);
         [search, read]
+    }
+}
+
+/// The files on this machine that what `shape` holds comes from.
+fn sources(shape: &Shape) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    out.extend(shape.instructions.iter().map(|i| &i.path));
+    out.extend(shape.skills.iter().map(|s| &s.path));
+    out.extend(shape.hooks.iter().map(|h| &h.file));
+    out.extend(shape.settings.iter().map(|s| &s.file));
+    out.extend(shape.servers.iter().map(|s| &s.file));
+    out.extend(shape.facts.iter().map(|f| &f.from));
+    out.extend(shape.files.iter().filter(|f| f.present).map(|f| &f.path));
+    out.extend(shape.instructions.iter().filter_map(|i| i.from.as_ref()));
+    out.into_iter()
+        .map(String::as_str)
+        .chain(shape.notes.iter().flat_map(|note| super::noted(note)))
+        .filter(|path| Path::new(path).is_absolute())
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Takes what comes from the `withheld` files out of `shape`, and their
+/// names out of what is said about the rest.
+fn leave_out(shape: &mut Shape, withheld: &BTreeSet<String>) {
+    if withheld.is_empty() {
+        return;
+    }
+    fn keep<T>(of: &mut Vec<T>, kept: impl Fn(&T) -> bool) -> usize {
+        let before = of.len();
+        of.retain(kept);
+        before - of.len()
+    }
+    let gone = |path: &String| withheld.contains(path);
+    let left_out = keep_instructions(&mut shape.instructions, withheld)
+        + keep(&mut shape.skills, |s| !gone(&s.path))
+        + keep(&mut shape.hooks, |h| !gone(&h.file))
+        + keep(&mut shape.settings, |s| !gone(&s.file))
+        + keep(&mut shape.servers, |s| !gone(&s.file))
+        + keep(&mut shape.facts, |f| !gone(&f.from));
+    shape.files.retain(|f| !gone(&f.path));
+    let named = |text: &str| withheld.iter().any(|path| text.contains(path.as_str()));
+    shape.notes.retain(|note| !named(note));
+    let said = |text: &mut Option<String>| {
+        if text.as_deref().is_some_and(named) {
+            *text = Some("by a file that is not served to a chat".into());
+        }
+    };
+    shape.instructions.iter_mut().for_each(|i| said(&mut i.why));
+    shape.skills.iter_mut().for_each(|s| said(&mut s.why));
+    shape.hooks.iter_mut().for_each(|h| said(&mut h.note));
+    shape.settings.iter_mut().for_each(|s| said(&mut s.why));
+    shape.servers.iter_mut().for_each(|s| said(&mut s.why));
+    shape.facts.iter_mut().for_each(|f| said(&mut f.why));
+    shape.notes.push(format!(
+        "Files that are not served to a chat shape this agent too; {left_out} of its parts are left out here"
+    ));
+}
+
+/// Takes out the `withheld` instruction files, those only they bring in, and
+/// so on down. Returns how many. A file that two import is told of the first
+/// alone, so it goes with that one.
+fn keep_instructions(of: &mut Vec<Instruction>, withheld: &BTreeSet<String>) -> usize {
+    let before = of.len();
+    let mut lost = withheld.clone();
+    loop {
+        let (out, kept): (Vec<_>, Vec<_>) = std::mem::take(of).into_iter().partition(|i| {
+            withheld.contains(&i.path) || i.from.as_ref().is_some_and(|from| lost.contains(from))
+        });
+        *of = kept;
+        if out.is_empty() {
+            return before - of.len();
+        }
+        // One that is also read in its own right still brings in its own.
+        let gone = out.into_iter().map(|i| i.path);
+        lost.extend(gone.filter(|path| !of.iter().any(|i| &i.path == path)));
     }
 }
 

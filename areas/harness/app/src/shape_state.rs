@@ -59,10 +59,7 @@ pub struct ShapeView {
 
 impl ShapeView {
     pub fn harness_name(&self) -> &'static str {
-        HARNESSES
-            .iter()
-            .find(|(id, _)| *id == self.harness)
-            .map_or("Claude Code", |(_, n)| n)
+        harness(&self.harness).map_or("Claude Code", |h| h.name)
     }
 
     pub fn hook(&self) -> Option<&Hook> {
@@ -108,7 +105,7 @@ pub fn start_tokens(shape: &Shape) -> u64 {
     shape
         .instructions
         .iter()
-        .filter(|i| i.load == Load::Start)
+        .filter(|i| i.load == Load::Start && certain(i.basis))
         .map(|i| {
             let bytes = if i.origin == Origin::Memory {
                 i.bytes.min(25 * 1024)
@@ -118,6 +115,49 @@ pub fn start_tokens(shape: &Shape) -> u64 {
             tokens(bytes)
         })
         .sum()
+}
+
+/// Whether the state a thing is shown in can be relied on, and so counted.
+pub fn certain(basis: Option<Basis>) -> bool {
+    basis != Some(Basis::Unknown)
+}
+
+/// What to say beside a thing whose state cannot be known, or holds in some
+/// modes only: `cannot be known · headless, relay`.
+pub fn held(basis: Option<Basis>, modes: &[Mode]) -> Option<String> {
+    let mut words: Vec<String> = vec![];
+    if !certain(basis) {
+        words.push("cannot be known".into());
+    }
+    if !modes.is_empty() {
+        let modes: Vec<&str> = modes.iter().map(|m| m.word()).collect();
+        words.push(modes.join(", "));
+    }
+    (!words.is_empty()).then(|| words.join(" · "))
+}
+
+/// `why` and [`held`] as one line.
+pub fn why(why: Option<&str>, basis: Option<Basis>, modes: &[Mode]) -> Option<String> {
+    let parts: Vec<String> = [why.map(str::to_owned), held(basis, modes)]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// Whether any part of `shape` follows from the harness's rules alone.
+pub fn inferred(shape: &Shape) -> bool {
+    let of = |basis: Option<Basis>| basis == Some(Basis::Inferred);
+    shape.instructions.iter().any(|i| of(i.basis))
+        || shape.skills.iter().any(|s| of(s.basis))
+        || shape.hooks.iter().any(|h| of(h.basis))
+        || shape.settings.iter().any(|s| of(s.basis))
+        || shape.servers.iter().any(|s| of(s.basis))
+}
+
+/// Whether Ahjo changes what this harness reads, or only shows it.
+pub fn edits(named: &str) -> bool {
+    harness(named).is_some_and(|h| h.edits)
 }
 
 /// A path as the user reads it: under the project as `./…`, under
@@ -218,7 +258,9 @@ pub fn opening(shape: &Shape) -> Option<String> {
         .instructions
         .iter()
         .rfind(|i| {
-            i.load == Load::Start && i.from.is_none() && i.path.starts_with(&format!("{within}/"))
+            i.load == Load::Start
+                && i.origin != Origin::Import
+                && i.path.starts_with(&format!("{within}/"))
         })
         .or_else(|| shape.instructions.iter().find(|i| i.load == Load::Start))
         .map(|i| i.path.clone())
@@ -240,7 +282,7 @@ pub fn holds(shape: &Shape, pick: &Pick) -> bool {
             .settings
             .iter()
             .any(|s| &s.key == key && &s.file == file),
-        Pick::NewHook(file) | Pick::NewSetting(file) => has_file(file),
+        Pick::NewHook(file) | Pick::NewSetting(file) => edits(&shape.harness) && has_file(file),
     }
 }
 
@@ -263,16 +305,21 @@ pub fn remember(recent: &mut Vec<String>, dir: &str) {
     recent.truncate(RECENT);
 }
 
-/// The harness a session runs, from its command: `claude` or `codex`.
+/// The harness a session runs, from its command, if this page reads it.
+/// Claude Code and Codex are known by any command that holds their name,
+/// the others by the program's own name.
 pub fn harness_of(command: &str) -> Option<&'static str> {
-    let c = command.to_ascii_lowercase();
-    if c.contains("claude") {
-        Some("claude")
-    } else if c.contains("codex") {
-        Some("codex")
-    } else {
-        None
-    }
+    let command = command.to_ascii_lowercase();
+    let program = command.split_whitespace().next().unwrap_or_default();
+    let program = program.rsplit(['/', '\\']).next().unwrap_or_default();
+    HARNESSES
+        .iter()
+        .filter(|h| h.reads)
+        .find(|h| match h.id {
+            "claude" | "codex" => command.contains(h.id),
+            id => program == id || program == h.session,
+        })
+        .map(|h| h.id)
 }
 
 #[cfg(test)]
@@ -316,6 +363,7 @@ mod tests {
         let file = |path: &str, load, from: Option<&str>| Instruction {
             path: path.into(),
             load,
+            origin: from.map_or(Origin::Project, |_| Origin::Import),
             from: from.map(str::to_owned),
             ..Instruction::default()
         };
@@ -335,6 +383,12 @@ mod tests {
             ..Shape::default()
         };
         assert_eq!(opening(&shape).as_deref(), Some("/w/garden/CLAUDE.md"));
+        // One that a settings file names is the folder's own all the same.
+        shape.instructions.push(Instruction {
+            from: Some("/home/u/.codex/config.toml".into()),
+            ..file("/w/garden/beds/TEAM.md", Load::Start, None)
+        });
+        assert_eq!(opening(&shape).as_deref(), Some("/w/garden/beds/TEAM.md"));
         shape.instructions.truncate(1);
         assert_eq!(
             opening(&shape).as_deref(),
@@ -342,6 +396,65 @@ mod tests {
         );
         shape.instructions.clear();
         assert_eq!(opening(&shape), None);
+    }
+
+    #[test]
+    fn what_cannot_be_known_is_said_and_not_counted() {
+        let file = |basis| Instruction {
+            bytes: 400,
+            basis,
+            ..Instruction::default()
+        };
+        let shape = Shape {
+            instructions: vec![
+                file(None),
+                file(Some(Basis::Inferred)),
+                file(Some(Basis::Unknown)),
+            ],
+            ..Shape::default()
+        };
+        assert_eq!(start_tokens(&shape), 200);
+        assert_eq!(why(None, None, &[]), None);
+        assert_eq!(why(Some("a rule"), None, &[]).as_deref(), Some("a rule"));
+        assert_eq!(
+            why(
+                Some("trust is not in a file"),
+                Some(Basis::Unknown),
+                &[Mode::Headless, Mode::Relay]
+            )
+            .as_deref(),
+            Some("trust is not in a file · cannot be known · headless, relay")
+        );
+    }
+
+    #[test]
+    fn a_new_hook_is_kept_open_only_for_a_harness_ahjo_edits() {
+        let shape = |harness: &str| Shape {
+            harness: harness.into(),
+            files: vec![Source {
+                path: "/f".into(),
+                hooks: true,
+                ..Source::default()
+            }],
+            ..Shape::default()
+        };
+        for pick in [Pick::NewHook("/f".into()), Pick::NewSetting("/f".into())] {
+            assert!(holds(&shape("claude"), &pick));
+            assert!(!holds(&shape("grok"), &pick));
+        }
+    }
+
+    #[test]
+    fn a_session_opens_the_harness_its_command_runs() {
+        assert_eq!(harness_of("claude"), Some("claude"));
+        assert_eq!(harness_of("/opt/Claude-Code/run"), Some("claude"));
+        assert_eq!(harness_of("node /usr/bin/codex"), Some("codex"));
+        for other in ["", "zsh", "pip", "python"] {
+            assert_eq!(harness_of(other), None, "{other}");
+        }
+        for h in HARNESSES {
+            assert_eq!(harness_of(h.id), h.reads.then_some(h.id));
+        }
     }
 
     #[test]

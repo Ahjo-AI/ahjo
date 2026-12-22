@@ -140,9 +140,13 @@ fn instructions(
     layers: &[(Source, Value)],
 ) -> Vec<Instruction> {
     let home = &roots.home;
-    let excludes: Vec<String> = layers
+    let excludes: Vec<(String, &str)> = layers
         .iter()
-        .flat_map(|(_, v)| strings(&v["claudeMdExcludes"]))
+        .flat_map(|(from, v)| {
+            strings(&v["claudeMdExcludes"])
+                .into_iter()
+                .map(|pattern| (pattern, from.path.as_str()))
+        })
         .collect();
     let mode = instruction_files(layers);
     let mut found: Vec<Instruction> = vec![];
@@ -230,12 +234,12 @@ fn instructions(
     for mut i in found {
         let target = i.target.clone().unwrap_or_default();
         if i.origin != Origin::Managed
-            && let Some(pattern) = excludes
+            && let Some((pattern, from)) = excludes
                 .iter()
-                .find(|p| glob(p, &i.path) || glob(p, &target))
+                .find(|(p, _)| glob(p, &i.path) || glob(p, &target))
         {
             i.load = Load::Off;
-            i.why = Some(format!("left out by claudeMdExcludes {pattern}"));
+            i.why = Some(format!("left out by claudeMdExcludes {pattern} in {from}"));
         } else if i.bytes > MAX_BYTES {
             i.load = Load::Off;
             i.why = Some("over 4 MiB".into());
@@ -299,19 +303,21 @@ pub fn project_key(path: &Path) -> String {
 
 fn memory(roots: &Roots, project: &Path, layers: &[(Source, Value)]) -> Option<Vec<Instruction>> {
     let mut on = true;
-    let mut place: Option<PathBuf> = None;
-    for (_, v) in layers {
+    let mut place: Option<(PathBuf, String)> = None;
+    for (from, v) in layers {
         if let Some(b) = v["autoMemoryEnabled"].as_bool() {
             on = b;
         }
         if let Some(d) = v["autoMemoryDirectory"].as_str() {
-            place = Some(match d.strip_prefix("~/") {
+            let folder = match d.strip_prefix("~/") {
                 Some(rest) => roots.home.dir.join(rest),
                 None => PathBuf::from(d),
-            });
+            };
+            place = Some((folder, from.path.clone()));
         }
     }
-    let folder = place.unwrap_or_else(|| {
+    let (folder, from) = place.unzip();
+    let folder = folder.unwrap_or_else(|| {
         roots
             .home
             .dir
@@ -344,6 +350,9 @@ fn memory(roots: &Roots, project: &Path, layers: &[(Source, Value)]) -> Option<V
                 out.push(i);
             }
         }
+    }
+    for i in &mut out {
+        i.from.clone_from(&from);
     }
     Some(out)
 }
@@ -467,8 +476,9 @@ pub fn hook(
             event: event.to_owned(),
             group,
             index,
-            parked: false,
+            ..HookAt::default()
         },
+        ..Hook::default()
     }
 }
 
@@ -510,7 +520,7 @@ fn setting(file: &Source, key: &str, value: &Value) -> Setting {
         value: value.clone(),
         file: file.path.clone(),
         origin: file.origin,
-        overridden: false,
+        ..Setting::default()
     }
 }
 
@@ -546,6 +556,7 @@ fn servers(
                         origin,
                         on: true,
                         why: why.clone(),
+                        ..Server::default()
                     })
                     .collect()
             })

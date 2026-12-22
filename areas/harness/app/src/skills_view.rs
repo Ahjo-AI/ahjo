@@ -32,6 +32,8 @@ pub(crate) struct Entry {
     pub seen: Vec<&'static str>,
     /// Why a harness that finds it does not use it.
     pub why: Vec<String>,
+    /// Whether a harness whose files Ahjo changes finds it.
+    pub edits: bool,
 }
 
 /// The skills of every harness's view, once each: two paths to the same
@@ -39,10 +41,7 @@ pub(crate) struct Entry {
 pub(crate) fn entries(shapes: &[Shape]) -> Vec<Entry> {
     let mut out: Vec<(String, Entry)> = vec![];
     for shape in shapes {
-        let harness = sh::HARNESSES
-            .iter()
-            .find(|(id, _)| *id == shape.harness)
-            .map_or("?", |(_, n)| *n);
+        let harness = sh::harness(&shape.harness).map_or("?", |h| h.name);
         for s in &shape.skills {
             let key = s.target.clone().unwrap_or_else(|| s.path.clone());
             let at = match out.iter().position(|(k, _)| *k == key) {
@@ -57,12 +56,14 @@ pub(crate) fn entries(shapes: &[Shape]) -> Vec<Entry> {
                             origin: s.origin,
                             seen: vec![],
                             why: vec![],
+                            edits: false,
                         },
                     ));
                     out.len() - 1
                 }
             };
             let e = &mut out[at].1;
+            e.edits |= sh::edits(&shape.harness);
             if s.load == Load::Off {
                 if let Some(w) = &s.why {
                     e.why.push(format!("{harness}: {w}"));
@@ -104,10 +105,10 @@ impl HarnessPage {
         self.catalog.dir = dir.clone();
         self.catalog.shapes.clear();
         let node = self.shape.node.clone();
-        for (harness, _) in sh::HARNESSES {
+        for harness in sh::HARNESSES.iter().filter(|h| h.reads) {
             let input = ahjo_harness_contract::commands::ShowShape {
                 dir: dir.clone(),
-                harness: Some((*harness).into()),
+                harness: Some(harness.id.into()),
             };
             let asked = dir.clone();
             self.harness_call(&node, input, cx, move |page, answer, cx| {
@@ -231,7 +232,7 @@ impl HarnessPage {
                     pane::act(t, "skill-discard", "Discard")
                         .on_click(cx.listener(|s, _, window, cx| s.file_discard(window, cx))),
                 );
-        } else {
+        } else if e.edits {
             head = head.child(
                 pane::act(t, "skill-edit", "Edit")
                     .debug_selector(|| "skill-edit".into())
@@ -361,5 +362,26 @@ mod tests {
         assert_eq!(matching(&all, "hand LEAVE").len(), 1);
         assert_eq!(matching(&all, "hnadoff").len(), 1, "a slip forgiven");
         assert!(matching(&all, "deploy").is_empty());
+    }
+
+    #[test]
+    fn a_skill_is_edited_only_where_a_harness_ahjo_edits_finds_it() {
+        let skill = |path: &str| SeenSkill {
+            name: "handoff".into(),
+            path: path.into(),
+            ..SeenSkill::default()
+        };
+        let all = entries(&[
+            shape("claude", vec![skill("/home/u/a/SKILL.md")]),
+            shape(
+                "grok",
+                vec![skill("/home/u/a/SKILL.md"), skill("/home/u/b/SKILL.md")],
+            ),
+        ]);
+        let edits: Vec<_> = all.iter().map(|e| (e.path.as_str(), e.edits)).collect();
+        assert_eq!(
+            edits,
+            [("/home/u/a/SKILL.md", true), ("/home/u/b/SKILL.md", false)]
+        );
     }
 }

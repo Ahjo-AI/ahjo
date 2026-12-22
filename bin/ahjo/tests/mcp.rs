@@ -836,6 +836,45 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     .unwrap();
     placeholder(&skill.join("guide.md"));
     link(secrets.join("voice.env"), skill.join("key.env")).unwrap();
+    // A skill that one with a withheld file keeps out by its name.
+    let second = workshop.join(".claude/skills/second");
+    std::fs::create_dir_all(&second).unwrap();
+    std::fs::write(second.join("SKILL.md"), "---\nname: hidden\n---\n").unwrap();
+    // A withheld instruction file with a file it brings in, and one that
+    // brings in; a withheld servers file that does not read.
+    let own_notes = workshop.join("CLAUDE.local.md");
+    let unread = workshop.join(".mcp.json");
+    for (file, text) in [
+        ("CLAUDE.md", "The workshop.\n"),
+        ("CLAUDE.local.md", "@brought.md\n"),
+        ("brought.md", "@further.md\n"),
+        ("further.md", "Further.\n"),
+        (".mcp.json", "{ wren"),
+        (".claude/rules/quiet.md", "Quiet.\n"),
+    ] {
+        let file = workshop.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    // The project's settings, one file of them withheld.
+    let settings = workshop.join(".claude/settings.json");
+    let local = workshop.join(".claude/settings.local.json");
+    let hook = |run: &str| json!({ "hooks": [{ "type": "command", "command": run }] });
+    std::fs::write(
+        &settings,
+        json!({ "model": "open", "hooks": { "Stop": [hook("say open")] } }).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        &local,
+        json!({
+            "env": { "PLACE": "wren" },
+            "hooks": { "Stop": [hook("say wren")] },
+            "claudeMdExcludes": ["**/rules/q*"],
+        })
+        .to_string(),
+    )
+    .unwrap();
     // A skill whose folder is outside the files roots.
     let hidden = std::env::temp_dir().join(format!("ahjo-unserved-skill-{}", std::process::id()));
     std::fs::create_dir_all(&hidden).unwrap();
@@ -860,11 +899,14 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     git(&["commit", "-qm", "old"]);
     git(&["mv", "secrets/old.env", "moved.env"]);
     let more = format!(
-        "withheld_from_connectors = [{:?}, {:?}, {:?}]\nserved_to_connectors = [{:?}, {:?}]\n\
+        "withheld_from_connectors = [{:?}, {:?}, {:?}, {:?}, {:?}, {:?}]\nserved_to_connectors = [{:?}, {:?}]\n\
          [node]\nconnectors = {{ listen = \"127.0.0.1:0\" }}\n",
         secrets,
         dir.join("creds.json"),
         chest.join("shut.env"),
+        local,
+        own_notes,
+        unread,
         secrets.join("handy.env"),
         secrets.join("alias.env"),
     );
@@ -1051,6 +1093,32 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     )
     .await;
     assert_eq!(shape["isError"], false, "{shape}");
+    // What a withheld file gives the agent is left out, its name too, and
+    // that something was is said; this machine's agents get it all.
+    let asked = json!({ "command": "harness_show_shape", "arguments": { "dir": path(&workshop) } });
+    let all = call(own, "/mcp/assistant", "swarm_read", asked.clone()).await;
+    let some = call(door, "/mcp/assistant", "swarm_read", asked).await;
+    let (all, text) = (all.to_string(), some.to_string());
+    for shown in ["say open", "workshop/CLAUDE.md", "rules/quiet.md"] {
+        assert!(text.contains(shown), "{shown} in {some}");
+    }
+    let hidden_skill = path(&workshop.join(".claude/skills/hidden"));
+    for kept in [
+        "say wren",
+        "PLACE",
+        "settings.local.json",
+        "**/rules/q*",
+        "CLAUDE.local.md",
+        "brought.md",
+        "further.md",
+        ".mcp.json does not read",
+        ".mcp.json",
+        hidden_skill.as_str(),
+    ] {
+        assert!(all.contains(kept), "{kept} in {all}");
+        assert!(!text.contains(kept), "{kept} in {some}");
+    }
+    assert!(text.contains("not served to a chat"), "{some}");
     // A chat reads a skill and the names of its served files only.
     let read = call(
         door,

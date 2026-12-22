@@ -10,8 +10,8 @@ use ahjo_core::Error;
 use ahjo_harness_contract::commands::{HookEdited, SettingEdited};
 use ahjo_harness_contract::shape::Hook;
 use ahjo_harness_contract::shape::{
-    HookAt, HookChange, HookEdit, HookSpec, INVALID, NOT_FOUND, Origin, STALE, SettingEdit, Text,
-    Write,
+    Harness, HookAt, HookChange, HookEdit, HookSpec, INVALID, NOT_FOUND, Origin, STALE,
+    SettingEdit, Text, Write,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -278,12 +278,24 @@ pub fn take(v: &mut Value, at: &HookAt, was: &str) -> Result<(Option<String>, Va
 }
 
 pub fn hook_edit(roots: &Roots, edit: &HookEdit) -> Result<HookEdited, Error> {
+    let harness = edited(&edit.harness, &edit.file)?;
     let _guard = lock();
-    match edit.harness.as_str() {
-        "claude" => claude_hook(roots, edit),
+    match harness.id {
         "codex" => codex::hook_edit(roots, edit),
-        other => Err(invalid(format!("no harness {other:?}: claude or codex"))),
+        _ => claude_hook(roots, edit),
     }
+}
+
+/// The harness `named`, if Ahjo changes its hooks and settings.
+fn edited(named: &str, file: &str) -> Result<&'static Harness, Error> {
+    let harness = super::known(named)?;
+    if harness.edits {
+        return Ok(harness);
+    }
+    Err(invalid(format!(
+        "Ahjo shows {}'s hooks and settings and does not change them: change {file} itself",
+        harness.name
+    )))
 }
 
 fn claude_hook(roots: &Roots, edit: &HookEdit) -> Result<HookEdited, Error> {
@@ -388,9 +400,11 @@ pub fn setting_edit(roots: &Roots, edit: &SettingEdit) -> Result<SettingEdited, 
     if keys.is_empty() {
         return Err(invalid("a setting needs a key"));
     }
+    let harness = edited(&edit.harness, &edit.file)?;
     let _guard = lock();
-    match edit.harness.as_str() {
-        "claude" => {
+    match harness.id {
+        "codex" => codex::setting_edit(&file, &keys, &edit.value)?,
+        _ => {
             if keys[0] == "hooks" {
                 return Err(invalid("hooks are changed as hooks"));
             }
@@ -398,8 +412,6 @@ pub fn setting_edit(roots: &Roots, edit: &SettingEdit) -> Result<SettingEdited, 
             set_json(&mut v, &keys, &edit.value);
             save_json(&file, &v)?;
         }
-        "codex" => codex::setting_edit(&file, &keys, &edit.value)?,
-        other => return Err(invalid(format!("no harness {other:?}: claude or codex"))),
     }
     Ok(SettingEdited {
         file: edit.file.clone(),
@@ -482,7 +494,7 @@ mod tests {
             event: "PreToolUse".into(),
             group,
             index,
-            parked: false,
+            ..HookAt::default()
         };
         assert_eq!(take(&mut v, &at(0, 0), "b").unwrap_err().code, STALE);
         take(&mut v, &at(1, 0), "c").unwrap();

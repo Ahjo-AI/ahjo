@@ -30,7 +30,7 @@ pub struct LinkSkills {
 pub struct ShowShape {
     /// The folder the agent starts in.
     pub dir: String,
-    /// The harness id. Defaults to claude.
+    /// The harness, by its id or its name in session list. Defaults to claude.
     pub harness: Option<String>,
 }
 
@@ -52,7 +52,7 @@ pub struct SearchSkills {
     pub dir: String,
     /// Words to look for; omit to list them all.
     pub query: Option<String>,
-    /// The harness id. Defaults to claude.
+    /// The harness, by its id or its name in session list. Defaults to claude.
     pub harness: Option<String>,
 }
 
@@ -66,7 +66,7 @@ pub struct ReadSkill {
     pub dir: String,
     /// The skill's name, as skill_search gives it.
     pub name: String,
-    /// The harness id. Defaults to claude.
+    /// The harness, by its id or its name in session list. Defaults to claude.
     pub harness: Option<String>,
 }
 
@@ -95,7 +95,7 @@ pub struct SkillRead {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateHook {
-    /// The harness id, claude or codex.
+    /// The harness: claude or codex.
     pub harness: String,
     /// The file listed by harness show-shape.
     pub file: String,
@@ -113,7 +113,7 @@ pub struct CreateHook {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EditHook {
-    /// The harness id, claude or codex.
+    /// The harness: claude or codex.
     pub harness: String,
     /// The file listed by harness show-shape.
     pub file: String,
@@ -141,7 +141,7 @@ pub struct EditHook {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteHook {
-    /// The harness id, claude or codex.
+    /// The harness: claude or codex.
     pub harness: String,
     /// The file listed by harness show-shape.
     pub file: String,
@@ -161,7 +161,7 @@ pub struct DeleteHook {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SwitchHook {
-    /// The harness id, claude or codex.
+    /// The harness: claude or codex.
     pub harness: String,
     /// The file listed by harness show-shape.
     pub file: String,
@@ -183,7 +183,7 @@ pub struct SwitchHook {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EditSetting {
-    /// The harness id, claude or codex.
+    /// The harness: claude or codex.
     pub harness: String,
     /// The file listed by harness show-shape.
     pub file: String,

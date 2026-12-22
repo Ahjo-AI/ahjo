@@ -92,8 +92,11 @@ fn typed(text: &str) -> Value {
 
 /// The files a new hook can go in: settings files for Claude Code,
 /// `hooks.json` files for Codex; the user's own and the project's,
-/// never the managed ones.
+/// never the managed ones, and none for a harness that is only shown.
 pub(crate) fn hook_files(shape: &Shape) -> Vec<String> {
+    if !sh::edits(&shape.harness) {
+        return vec![];
+    }
     shape
         .files
         .iter()
@@ -102,8 +105,11 @@ pub(crate) fn hook_files(shape: &Shape) -> Vec<String> {
         .collect()
 }
 
-/// The files a setting can go in.
+/// The files a setting can go in; none for a harness that is only shown.
 pub(crate) fn setting_files(shape: &Shape) -> Vec<String> {
+    if !sh::edits(&shape.harness) {
+        return vec![];
+    }
     shape
         .files
         .iter()
@@ -111,6 +117,68 @@ pub(crate) fn setting_files(shape: &Shape) -> Vec<String> {
         .filter(|f| f.path.ends_with(".json") || f.path.ends_with(".toml"))
         .map(|f| f.path.clone())
         .collect()
+}
+
+/// What holds for the agent besides its files: each fact, what it rests on
+/// and how it is known.
+fn facts(t: &Theme, shape: &Shape) -> Div {
+    let mut section = pane::section(t, "What it starts with");
+    for (n, f) in shape.facts.iter().enumerate() {
+        let known = match f.basis {
+            sh::Basis::Observed => "seen in a run",
+            sh::Basis::Inferred => "from its rules",
+            sh::Basis::Unknown => "cannot be known",
+        };
+        let value = f.value.clone().unwrap_or_else(|| known.to_owned());
+        let mut rests = vec![sh::short(&f.from, shape.root.as_deref(), &shape.home_dir)];
+        rests.extend(f.value.is_some().then(|| known.to_owned()));
+        rests.extend(sh::held(None, &f.modes));
+        rests.extend(f.why.clone());
+        section = section.child(
+            pane::line(
+                t,
+                f.about.clone(),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .when(f.value.is_none(), |d| d.text_color(t.text2))
+                            .child(value),
+                    )
+                    .child(kit::note(t, rests.join(" · "), Some(t.dim))),
+            )
+            .debug_selector(move || format!("shape-fact-{n}")),
+        );
+    }
+    section
+}
+
+/// A hook of a harness that is only shown, line by line.
+fn hook_lines(h: &sh::Hook) -> Vec<(&'static str, String)> {
+    let mut lines = vec![("In", h.file.clone()), ("When", h.event.clone())];
+    lines.extend(h.matcher.clone().map(|m| ("Matching", m)));
+    lines.push(("Run", h.run.clone()));
+    lines.extend(h.timeout.map(|s| ("Timeout", format!("{s} s"))));
+    lines.push(("On", if h.on { "yes" } else { "no" }.into()));
+    lines.extend(sh::why(h.note.as_deref(), h.basis, &h.modes).map(|w| ("Note", w)));
+    lines
+}
+
+/// As [`hook_lines`], for a setting.
+fn setting_lines(s: &sh::Setting) -> Vec<(&'static str, String)> {
+    let mut lines = vec![
+        ("In", s.file.clone()),
+        ("Key", s.key.clone()),
+        ("Value", sh::value_words(&s.value)),
+    ];
+    if s.overridden {
+        lines.push(("Wins", "no: a file read later sets it again".into()));
+    }
+    lines.extend(sh::why(s.why.as_deref(), s.basis, &s.modes).map(|w| ("Note", w)));
+    lines
 }
 
 impl HarnessPage {
@@ -251,8 +319,8 @@ impl HarnessPage {
                 for f in [&i.matcher, &i.command, &i.timeout] {
                     set(f, "", cx);
                 }
-                let first = sh::events(&self.shape.harness)[0];
-                set(&self.inputs.event, first, cx);
+                let first = sh::events(&self.shape.harness).first();
+                set(&self.inputs.event, first.unwrap_or(&""), cx);
                 let command = self.inputs.command.clone();
                 window.defer(cx, move |window, cx| {
                     ahjo_app_kit::widgets::field::focus(&command, window, cx)
@@ -330,7 +398,8 @@ impl HarnessPage {
         let Some(file) = &self.shape.file else {
             return;
         };
-        if self.shape.saving {
+        // Ctrl+S in a file that is only read changes nothing.
+        if self.shape.saving || !self.shape.editing {
             return;
         }
         let text = self.inputs.reader.read(cx).text().to_owned();
@@ -630,12 +699,12 @@ impl HarnessPage {
             None => "What an agent gets".into(),
         };
         head = head.child(pane::title(t, title));
-        for (id, name) in sh::HARNESSES {
-            let on = v.harness == *id || v.harness.is_empty() && *id == "claude";
-            let harness = (*id).to_owned();
-            let selector = format!("shape-harness-{id}");
+        for h in sh::HARNESSES.iter().filter(|h| h.reads) {
+            let on = v.harness == h.id || v.harness.is_empty() && h.id == "claude";
+            let harness = h.id.to_owned();
+            let selector = format!("shape-harness-{}", h.id);
             head = head.child(
-                kit::button(t, SharedString::from(selector.clone()), *name, Kind::Quiet)
+                kit::button(t, SharedString::from(selector.clone()), h.name, Kind::Quiet)
                     .debug_selector(move || selector)
                     .when(on, |b| b.text_color(t.accent).border_color(t.divider))
                     .on_click(cx.listener(move |s, _, _, cx| {
@@ -725,14 +794,27 @@ impl HarnessPage {
     /// The agent's anatomy: what it costs at the start, then each part.
     fn anatomy(&self, t: &Theme, shape: &Shape, cx: &mut Context<Self>) -> Div {
         let at_start = sh::start_tokens(shape);
-        let seen = shape.skills.iter().filter(|s| s.load != Load::Off).count();
-        let hooks_on = shape.hooks.iter().filter(|h| h.on).count();
+        // What cannot be known is in its section, and in no count.
+        let seen = shape
+            .skills
+            .iter()
+            .filter(|s| s.load != Load::Off && sh::certain(s.basis))
+            .count();
+        let hooks_on = shape
+            .hooks
+            .iter()
+            .filter(|h| h.on && sh::certain(h.basis))
+            .count();
         let untrusted = shape
             .hooks
             .iter()
             .filter(|h| h.on && h.note.is_some())
             .count();
-        let servers_on = shape.servers.iter().filter(|s| s.on).count();
+        let servers_on = shape
+            .servers
+            .iter()
+            .filter(|s| s.on && sh::certain(s.basis))
+            .count();
         let plural = |n: usize, one: &'static str| -> &'static str {
             match (n, one) {
                 (1, _) => one,
@@ -791,6 +873,12 @@ impl HarnessPage {
             }
             out = out.child(notes);
         }
+        if !sh::edits(&shape.harness) || sh::inferred(shape) {
+            out = out.child(kit::note(t, self.what_is_shown(shape), None));
+        }
+        if !shape.facts.is_empty() {
+            out = out.child(facts(t, shape));
+        }
         out = out.child(self.instruction_stack(t, shape, cx));
         out = out.child(self.hook_section(t, shape, cx));
         out = out.child(self.skill_section(t, shape, cx));
@@ -798,7 +886,9 @@ impl HarnessPage {
         if !shape.servers.is_empty() {
             let mut servers = pane::section(t, "Servers");
             for s in &shape.servers {
-                let why = s.why.clone().unwrap_or_else(|| s.origin.word().to_owned());
+                let why = sh::why(s.why.as_deref(), s.basis, &s.modes)
+                    .unwrap_or_else(|| s.origin.word().to_owned());
+                let on = s.on && sh::certain(s.basis);
                 servers = servers.child(
                     div()
                         .flex()
@@ -806,7 +896,7 @@ impl HarnessPage {
                         .gap(px(size::HEAD_GAP))
                         .min_h(px(size::ROW))
                         .when(!s.on, |d| d.opacity(tokens::DIMMED))
-                        .child(kit::state_dot(if s.on { t.running } else { t.dim }))
+                        .child(kit::state_dot(if on { t.running } else { t.dim }))
                         .child(div().flex_none().child(s.name.clone()))
                         .child(pane::cell(s.run.clone()).text_color(t.text2))
                         .child(pane::meta(t, why, None)),
@@ -815,6 +905,24 @@ impl HarnessPage {
             out = out.child(servers);
         }
         out
+    }
+
+    /// How far the page goes for this harness: only shown, and how it is
+    /// known.
+    fn what_is_shown(&self, shape: &Shape) -> String {
+        let name = self.shape.harness_name();
+        let mut words = vec![];
+        if !sh::edits(&shape.harness) {
+            words.push(format!(
+                "Ahjo shows what {name} gets and changes none of it."
+            ));
+        }
+        if sh::inferred(shape) {
+            words.push(format!(
+                "Part of it is worked out from {name}'s own rules, not seen in a run."
+            ));
+        }
+        words.join(" ")
     }
 
     /// One row of the anatomy: picked on a click, quiet fill when picked.
@@ -890,7 +998,7 @@ impl HarnessPage {
                         .flex()
                         .flex_col()
                         .child(pane::cell(sh::short(&i.path, root, &shape.home_dir)))
-                        .children(i.why.clone().map(|w| {
+                        .children(sh::why(i.why.as_deref(), i.basis, &i.modes).map(|w| {
                             div()
                                 .text_size(px(size::SMALL))
                                 .text_color(if i.load == Load::Off { t.needs } else { t.dim })
@@ -1046,14 +1154,14 @@ impl HarnessPage {
                                     sh::short(&h.file, shape.root.as_deref(), &shape.home_dir),
                                 ),
                             )
-                            .children(h.note.clone().map(|n| {
+                            .children(sh::why(h.note.as_deref(), h.basis, &h.modes).map(|n| {
                                 div()
                                     .text_size(px(size::SMALL))
                                     .text_color(t.needs)
                                     .child(n)
                             })),
                     )
-                    .child(switch);
+                    .when(sh::edits(&shape.harness), |d| d.child(switch));
                 section = section.child(row);
             }
         }
@@ -1124,7 +1232,10 @@ impl HarnessPage {
                         } else {
                             t.text2
                         })
-                        .child(s.why.clone().unwrap_or_else(|| s.description.clone())),
+                        .child(
+                            sh::why(s.why.as_deref(), s.basis, &s.modes)
+                                .unwrap_or_else(|| s.description.clone()),
+                        ),
                 )
                 .child(div().py(px(size::LABEL_BOTTOM)).child(pane::meta(
                     t,
@@ -1178,10 +1289,10 @@ impl HarnessPage {
                 .child(pane::cell(sh::value_words(&s.value)))
                 .child(pane::meta(
                     t,
-                    if s.overridden {
-                        format!("{}, overridden", s.origin.word())
-                    } else {
-                        s.origin.word().to_owned()
+                    match sh::why(s.why.as_deref(), s.basis, &s.modes) {
+                        Some(why) => format!("{}, {why}", s.origin.word()),
+                        None if s.overridden => format!("{}, overridden", s.origin.word()),
+                        None => s.origin.word().to_owned(),
                     },
                     None,
                 ));
@@ -1230,9 +1341,36 @@ impl HarnessPage {
         match v.pick.clone() {
             Pick::None => div().size_full().child(pane::vacant(
                 t,
-                "Open an instruction, skill, hook or setting to read or change it here.",
+                if sh::edits(&shape.harness) {
+                    "Open an instruction, skill, hook or setting to read or change it here."
+                } else {
+                    "Open an instruction, skill, hook or setting to read it here."
+                },
                 None,
             )),
+            Pick::Hook(..) | Pick::Setting(..) if !sh::edits(&shape.harness) => {
+                let (title, lines) = match (v.hook(), v.setting()) {
+                    (Some(h), _) => ("Hook", hook_lines(h)),
+                    (_, Some(s)) => ("Setting", setting_lines(s)),
+                    (None, None) => {
+                        return div().size_full().child(pane::vacant(
+                            t,
+                            "That is gone: it changed on disk.",
+                            None,
+                        ));
+                    }
+                };
+                let mut body = div()
+                    .p(px(size::PAD))
+                    .flex()
+                    .flex_col()
+                    .gap(px(size::HEAD_GAP));
+                for (label, words) in lines {
+                    body = body.child(pane::line(t, label, words));
+                }
+                let head = bar(cx).child(pane::title(t, title));
+                div().flex().flex_col().size_full().child(head).child(body)
+            }
             Pick::File(path) => {
                 let opened = format!("shape-open-{path}");
                 let mut head = bar(cx)
@@ -1264,7 +1402,7 @@ impl HarnessPage {
                                 cx.listener(|s, _, window, cx| s.file_discard(window, cx)),
                             ),
                         );
-                } else {
+                } else if sh::edits(&shape.harness) {
                     head = head.child(
                         pane::act(t, "shape-edit", "Edit")
                             .debug_selector(|| "shape-edit".into())
@@ -1274,13 +1412,17 @@ impl HarnessPage {
                 }
                 let mut out = div().flex().flex_col().size_full().child(head);
                 if let Some(target) = target {
-                    out = out.child(div().px(px(size::PAD)).pt(px(size::HEAD_GAP)).child(
-                        kit::note(
-                            t,
-                            format!("A link to {}; saving changes that file.", short(&target)),
-                            None,
-                        ),
-                    ));
+                    let words = if sh::edits(&shape.harness) {
+                        format!("A link to {}; saving changes that file.", short(&target))
+                    } else {
+                        format!("A link to {}.", short(&target))
+                    };
+                    out = out.child(
+                        div()
+                            .px(px(size::PAD))
+                            .pt(px(size::HEAD_GAP))
+                            .child(kit::note(t, words, None)),
+                    );
                 }
                 if v.editing || !path.ends_with(".md") {
                     return out.child(div().flex_1().min_h_0().child(self.inputs.reader.clone()));

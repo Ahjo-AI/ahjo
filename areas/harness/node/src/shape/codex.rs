@@ -18,7 +18,7 @@
 //! of those and from their `[hooks]`; `[hooks.state]` in the user's file
 //! switches one off and holds the hash it was trusted at.
 
-use super::{Roots, ancestors, edit, instruction, shown, source};
+use super::{Roots, ancestors, edit, instruction, shown, source, toml_file};
 use ahjo_core::Error;
 use ahjo_harness_contract::commands::HookEdited;
 use ahjo_harness_contract::shape::{
@@ -38,25 +38,22 @@ fn codex_home(roots: &Roots) -> PathBuf {
     roots.home.dir.join(".codex")
 }
 
-/// A TOML file as JSON; none when it is not there, a note when it does
-/// not read.
-fn toml_file(path: &Path, notes: &mut Vec<String>) -> Option<Value> {
-    let text = std::fs::read_to_string(path).ok()?;
-    match toml::from_str::<toml::Value>(&text) {
-        Ok(v) => serde_json::to_value(v).ok(),
-        Err(e) => {
-            notes.push(format!("{} does not read as TOML: {e}", path.display()));
-            None
-        }
-    }
-}
-
 /// A configuration layer: its file, where it comes from, its value, and
 /// whether Codex uses it (an untrusted project's is read but not used).
 struct Layer {
     file: Source,
     value: Value,
     on: bool,
+}
+
+/// The value of `key` that wins among the layers in use, and the file that
+/// sets it.
+fn decided(layers: &[Layer], key: &[&str]) -> Option<(Value, String)> {
+    let set = |l: &Layer| {
+        let v = key.iter().fold(&l.value, |v, k| &v[*k]);
+        (!v.is_null()).then(|| (v.clone(), l.file.path.clone()))
+    };
+    layers.iter().rev().filter(|l| l.on).find_map(set)
 }
 
 /// The project root: the nearest folder at or above `dir` with a marker.
@@ -168,18 +165,9 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
         source(&dir.join(".codex/config.toml"), Origin::Project, false),
         source(&dir.join(".codex/hooks.json"), Origin::Project, true),
     ];
-    let effective = |key: &[&str]| -> Option<Value> {
-        layers
-            .iter()
-            .filter(|l| l.on)
-            .filter_map(|l| {
-                let v = key.iter().fold(&l.value, |v, k| &v[*k]);
-                (!v.is_null()).then(|| v.clone())
-            })
-            .next_back()
-    };
+    let effective = |key: &[&str]| decided(&layers, key).map(|(value, _)| value);
 
-    shape.instructions = instructions(roots, dir, &project_dirs, &trust, &effective);
+    shape.instructions = instructions(roots, dir, &project_dirs, &trust, &layers);
     shape.skills = skills(roots, &project_dirs, &user, &effective);
     shape.hooks = hooks(roots, &layers, &user, &mut notes);
     if effective(&["features", "hooks"]) == Some(Value::Bool(false))
@@ -207,8 +195,10 @@ fn instructions(
     dir: &Path,
     project_dirs: &[PathBuf],
     trust: &Option<String>,
-    effective: &dyn Fn(&[&str]) -> Option<Value>,
+    layers: &[Layer],
 ) -> Vec<Instruction> {
+    let decided = |key: &[&str]| decided(layers, key);
+    let effective = |key: &[&str]| decided(key).map(|(value, _)| value);
     let home = codex_home(roots);
     let mut out = vec![];
     // The user's file: the override when it says something.
@@ -237,22 +227,24 @@ fn instructions(
         }
         out.push(i);
     }
-    if let Some(Value::String(file)) = effective(&["model_instructions_file"])
+    if let Some((Value::String(file), from)) = decided(&["model_instructions_file"])
         && let Some(mut i) = instruction(Path::new(&file), Origin::User, Load::Start)
     {
+        i.from = Some(from);
         i.why = Some("model_instructions_file: in place of the model's own".into());
         out.push(i);
     }
     // The project's files, one per folder, sharing a budget.
-    let fallbacks: Vec<String> = effective(&["project_doc_fallback_filenames"])
-        .and_then(|v| strings(&v))
-        .unwrap_or_default()
+    let (fallbacks, fallbacks_from) = decided(&["project_doc_fallback_filenames"])
+        .map(|(v, from)| (strings(&v).unwrap_or_default(), Some(from)))
+        .unwrap_or_default();
+    let fallbacks: Vec<String> = fallbacks
         .into_iter()
         .filter(|n| !n.contains('/') && !n.contains('\0') && n != "." && n != "..")
         .collect();
-    let budget = effective(&["project_doc_max_bytes"])
-        .and_then(|v| v.as_u64())
-        .unwrap_or(DOC_BUDGET);
+    let (budget, set_in) = decided(&["project_doc_max_bytes"])
+        .and_then(|(v, from)| Some((v.as_u64()?, format!(", set in {from}"))))
+        .unwrap_or((DOC_BUDGET, String::new()));
     let untrusted = trust.as_deref() == Some("untrusted");
     let mut used = 0u64;
     for d in project_dirs {
@@ -266,12 +258,16 @@ fn instructions(
             continue;
         };
         let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+        let own = ["AGENTS.override.md", "AGENTS.md"].contains(&&*file_name);
+        if !own && fallbacks.iter().any(|name| *name == file_name) {
+            i.from.clone_from(&fallbacks_from);
+        }
         if untrusted {
             i.load = Load::Off;
             i.why = Some("the project is marked untrusted".into());
         } else if budget == 0 {
             i.load = Load::Off;
-            i.why = Some("project_doc_max_bytes is 0".into());
+            i.why = Some(format!("project_doc_max_bytes is 0{set_in}"));
         } else if blank(&path) {
             i.load = Load::Off;
             i.why = Some(if file_name == "AGENTS.override.md" {
@@ -282,13 +278,13 @@ fn instructions(
         } else if used >= budget {
             i.load = Load::Off;
             i.why = Some(format!(
-                "past the {} KiB the project's files share",
+                "past the {} KiB the project's files share{set_in}",
                 budget / 1024
             ));
         } else {
             if used + i.bytes > budget {
                 i.why = Some(format!(
-                    "cut after {} bytes: the project's files share {} KiB",
+                    "cut after {} bytes: the project's files share {} KiB{set_in}",
                     budget - used,
                     budget / 1024
                 ));
@@ -582,6 +578,7 @@ fn settings(layers: &[Layer], dir: &Path, trust: Option<&str>) -> Vec<Setting> {
                 file: layer.file.path.clone(),
                 origin: layer.file.origin,
                 overridden: !layer.on,
+                ..Setting::default()
             })
         };
         for (key, value) in map {
@@ -640,6 +637,7 @@ fn servers(layers: &[Layer]) -> Vec<Server> {
                 } else {
                     None
                 },
+                ..Server::default()
             });
         }
     }

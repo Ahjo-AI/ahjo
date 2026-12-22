@@ -147,6 +147,13 @@ pub fn build(setup: &Setup) -> Result<Built> {
         .as_ref()
         .map(|p| setup.config.path(p).join(".codex"));
     let mut home = Home::from_env();
+    let env = if section.home.is_some() {
+        Default::default()
+    } else {
+        std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .collect()
+    };
     if let Some(dir) = section.home {
         home = Some(Home {
             dir: setup.config.path(&dir),
@@ -164,7 +171,7 @@ pub fn build(setup: &Setup) -> Result<Built> {
     let files = setup.commands.clone();
     let shapes = home
         .clone()
-        .map(|h| Arc::new(shape::Roots::new(h, &setup.dir)));
+        .map(|h| Arc::new(shape::Roots::new(h, &setup.dir, env)));
     Built::then(move |provided| {
         Ok(Arc::new(HarnessArea {
             quota,

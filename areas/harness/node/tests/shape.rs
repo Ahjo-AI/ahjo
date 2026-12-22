@@ -1,5 +1,6 @@
 //! What shapes an agent, read from a scratch home and project the way each
 //! harness reads them, and changed through the node's commands.
+use ahjo_harness_contract::shape::HARNESSES;
 use ahjo_node_kit::{NodeClient, NodeError};
 use ahjo_testkit::{fresh_dir, node::Node, sessions};
 use axum::http::{Method, StatusCode};
@@ -525,4 +526,122 @@ async fn edits_land_in_the_file_they_came_from() {
     for d in [&w.home, &w.srv] {
         std::fs::remove_dir_all(d).unwrap();
     }
+}
+
+async fn started(w: &World) -> Node {
+    let config = format!("[harness]\nhome = {:?}\npath = []\n", w.home);
+    Node::start(&[sessions::LISTING, ahjo_harness::LISTING], &config)
+        .await
+        .unwrap()
+}
+
+async fn ended(node: Node, w: &World) {
+    node.stop().await;
+    for d in [&w.home, &w.srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// Every harness is asked for by each of its names: one that is read
+/// answers with its id, one that is not says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_harness_answers_to_each_of_its_names() {
+    let w = world();
+    let node = started(&w).await;
+    let shape = |named: &'static str| {
+        node.call(
+            "harness_show_shape",
+            json!({"dir": w.dir, "harness": named}),
+        )
+    };
+    for h in HARNESSES {
+        for named in [h.id, h.session, h.name] {
+            let answer = shape(named).await;
+            if h.reads {
+                assert_eq!(answer.unwrap()["harness"], h.id, "{named}");
+                continue;
+            }
+            let refused = answer.unwrap_err();
+            assert_eq!(refused.code, "harness_invalid", "{named}");
+            let words = format!("Ahjo does not read what {} gets yet; it reads", h.name);
+            assert!(refused.message.starts_with(&words), "{refused:?}");
+        }
+    }
+    let unknown = shape("gemini").await.unwrap_err();
+    assert_eq!(unknown.code, "harness_invalid");
+    for h in HARNESSES {
+        assert_eq!(unknown.message.contains(h.id), h.reads, "{unknown:?}");
+    }
+    ended(node, &w).await;
+}
+
+/// A harness Ahjo only shows is not edited, whichever command asks, and the
+/// file named stays as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_harness_that_is_only_shown_is_not_edited() {
+    let w = world();
+    let node = started(&w).await;
+    // Another harness's file, which one that is only shown can read too.
+    let file = w.home.join(".claude/settings.json");
+    let before = std::fs::read_to_string(&file).unwrap();
+    for h in HARNESSES.iter().filter(|h| !h.edits) {
+        let hook = |more: Value| {
+            let mut input = json!({"harness": h.session, "file": file, "event": "PreToolUse",
+                                   "group": 0, "index": 0, "was": "guard"});
+            let fields = more.as_object().unwrap().clone();
+            input.as_object_mut().unwrap().extend(fields);
+            input
+        };
+        for (command, input) in [
+            (
+                "harness_create_hook",
+                json!({"harness": h.id, "file": file, "event": "Stop", "command": "x"}),
+            ),
+            ("harness_edit_hook", hook(json!({"new_command": "x"}))),
+            ("harness_switch_hook", hook(json!({"on": false}))),
+            ("harness_delete_hook", hook(json!({}))),
+            (
+                "harness_edit_setting",
+                json!({"harness": h.id, "file": file, "key": "model", "value": "x"}),
+            ),
+        ] {
+            let refused = node.call(command, input).await.unwrap_err();
+            assert_eq!(refused.code, "harness_invalid", "{command}: {refused:?}");
+            let words = format!("Ahjo shows {}'s hooks and settings", h.name);
+            assert!(
+                refused.message.starts_with(&words),
+                "{command}: {refused:?}"
+            );
+        }
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    ended(node, &w).await;
+}
+
+/// A file that does not read is named with the line at fault, and nothing
+/// of the line is quoted: it may hold a secret.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_file_is_named_and_not_quoted() {
+    let w = world();
+    put(
+        &w.home.join(".codex/config.toml"),
+        "model = \"gpt\"\n\napi_key = \"wren\" wren\n",
+    );
+    put(&w.home.join(".claude/settings.json"), "{\"apiKey\": wren}");
+    let node = started(&w).await;
+    for (harness, said) in [
+        ("codex", "config.toml does not read as TOML: line 3"),
+        ("claude", "settings.json does not read as JSON"),
+    ] {
+        let shape = node
+            .call(
+                "harness_show_shape",
+                json!({"dir": w.dir, "harness": harness}),
+            )
+            .await
+            .unwrap();
+        assert!(shape["notes"].to_string().contains(said), "{shape:#}");
+        assert!(!shape.to_string().contains("wren"), "{shape:#}");
+    }
+    ended(node, &w).await;
 }

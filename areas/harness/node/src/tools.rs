@@ -206,6 +206,17 @@ fn parse_version(output: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// A harness goes by the id of its tool here and by its name in
+    /// `session list`: one list for the three.
+    #[test]
+    fn the_harnesses_are_the_tools_and_the_names_of_sessions() {
+        for h in ahjo_harness_contract::shape::HARNESSES {
+            assert_eq!(ahjo_node_kit::from::harness(h.id), Some(h.session));
+            let tool = TOOLS.iter().find(|t| t.id == h.id).map(|t| t.name);
+            assert_eq!(tool, Some(h.name), "{}", h.id);
+        }
+    }
+
     #[test]
     fn gh_checks_token_presence_and_config_override_without_reading_files() {
         let dir = std::env::temp_dir().join(format!("ahjo-82-gh-{}", std::process::id()));
