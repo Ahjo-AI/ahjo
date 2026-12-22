@@ -418,7 +418,22 @@ async fn a_path_used_again_quickly_is_a_new_group_and_the_old_ones_end_once() {
                 .any(|l| matches!(l, GroupEvent::Appeared(a) if a.group == last))
         })
         .await;
-    // Let any late event and the journal's answers in.
+    // The journal is asked before an end is written, which takes as long as
+    // it takes: every group but the last ends.
+    machine
+        .until::<GroupEvent>("groups.jsonl", "the end of each group before", |lines| {
+            let ended = |group: &String| {
+                (lines.iter()).any(|l| matches!(l, GroupEvent::Ended(e) if e.group == *group))
+            };
+            lines.iter().all(|line| match line {
+                GroupEvent::Appeared(a) if a.unit == "again.service" => {
+                    a.group == last || ended(&a.group)
+                }
+                _ => true,
+            })
+        })
+        .await;
+    // Let any late event in: one more line for a group is a fault.
     tokio::time::sleep(Duration::from_millis(800)).await;
     let groups: Vec<GroupEvent> = machine.lines("groups.jsonl");
     let mut open = std::collections::BTreeSet::new();

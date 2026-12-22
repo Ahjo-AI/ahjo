@@ -1135,9 +1135,10 @@ async fn an_upgrade_puts_the_windows_apps_beside_the_node_which_hands_them_out()
     );
     assert_eq!(get(&listen, "/apps/windows").0, 200);
 
-    // Uninstall takes them away with the build.
+    // Uninstall takes them away with the build, and what is not Ahjo's stays.
     machine.succeeded(&machine.ahjo(&machine.installed(), "uninstall", &[]));
-    assert!(!machine.apps().exists());
+    let left: Vec<_> = std::fs::read_dir(&apps).unwrap().collect();
+    assert!(left.len() == 1 && theirs.is_dir(), "{left:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
