@@ -1,23 +1,21 @@
 //! What the connectors' door (`[node] connectors`) keeps and tells the
 //! user. Every call through it is recorded with its arguments, reads too,
 //! one JSON line in `connector-calls.jsonl` in the node's dir: what the chats
-//! ask for is the material for tuning the connectors (ahjo-8zt8, AH77). A
-//! change the user asks for in a chat is routine and is not mailed (Perttu, 2026-12-06: "Only mail me if I need to do something
-//! or really know something"). The configured command is run, with `{kind:
-//! "connector_write", subject, body}` on stdin as `[relays] notify_command`
-//! is, only for:
+//! ask for is the material for tuning the connectors (ahjo-8zt8, AH77).
 //!
-//! - a tool the set names in [`super::sets::ToolSet::alerts`], such as
-//!   launching or steering an agent;
-//! - a client never seen through the door before (its set, the product its
-//!   User-Agent names, and the Cloudflare Access user when the tunnel says
-//!   it), on its first message of any kind: a stolen
-//!   connector credential used from another client is told at once, even if
-//!   it only reads; the clients seen are kept in `connector-clients`;
-//! - a write that could not be recorded.
-//!
-//! A notice runs beside the call and never holds it up; one that fails is
+//! The user is mailed for one thing: a client never seen through the door
+//! before (its set, the product its User-Agent names, and the Cloudflare
+//! Access user when the tunnel says it), on its first message of any kind.
+//! So a stolen connector credential used from another client is told at
+//! once, even if it only reads. The clients seen are kept in
+//! `connector-clients`. No call is mailed, whatever it did (Perttu,
+//! 2026-12-17, SQ52: "Only these five"): one that could not be recorded is
 //! said in the node's log.
+//!
+//! For a notice the configured command is run, with `{kind:
+//! "connector_write", subject, body}` on stdin as `[relays] notify_command`
+//! is. It runs beside the call and never holds it up; one that fails is said in
+//! the node's log.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -31,10 +29,6 @@ use tokio::io::AsyncWriteExt;
 
 use super::rpc::Caller;
 
-/// The longest text of one argument a mail shows.
-const ARGUMENT: usize = 300;
-/// The longest the arguments are shown in a mail in all.
-const ARGUMENTS: usize = 2000;
 /// The longest text of one argument the record keeps: a brief or a page
 /// whole, a large file's content cut.
 const KEPT: usize = 64 << 10;
@@ -117,16 +111,8 @@ impl Door {
 
     /// `caller` ran `tool`, which `changes` something or only reads, with the
     /// arguments `args` as the chat sent them: records them whole (each text
-    /// up to [`KEPT`]), and tells the user, with them [`shown`], if `alert`,
-    /// or if a change could not be recorded.
-    pub(super) fn called(
-        &self,
-        caller: &Caller,
-        tool: &str,
-        args: &Value,
-        call: Call,
-        alert: bool,
-    ) {
+    /// up to [`KEPT`]).
+    pub(super) fn called(&self, caller: &Caller, tool: &str, args: &Value, call: Call) {
         let Call {
             id,
             started,
@@ -157,34 +143,13 @@ impl Door {
             "result": result,
             "truncated": cut_arguments || cut_result,
         });
-        let recorded = append(&self.calls, &format!("{line}\n"));
-        if let Err(why) = &recorded {
+        if let Err(why) = append(&self.calls, &format!("{line}\n")) {
             eprintln!(
-                "ahjo: recording a connector call in {} failed: {why}",
+                "ahjo: recording a connector call in {} failed: {why}; {set} ran {tool} \
+                 ({outcome}, changes: {changes}), call {id}",
                 self.calls.display()
             );
         }
-        if !alert && (recorded.is_ok() || !changes) {
-            return;
-        }
-        let unrecorded = match recorded {
-            Ok(()) => String::new(),
-            Err(why) => format!(
-                "\n\nIt could not be recorded in {} ({why}), so it is mailed instead.",
-                self.calls.display()
-            ),
-        };
-        self.tell(
-            format!("Ahjo: the {set} connector ran {tool}"),
-            format!(
-                "The {set} connector ran {tool} on the node ({outcome}), from {}.\n\n\
-                 Arguments:\n{}\n\n\
-                 If you did not ask for this in a chat, stop what it started and look at the \
-                 conversation it came from.{unrecorded}",
-                caller.who,
-                shown(args),
-            ),
-        );
     }
 
     fn tell(&self, subject: String, body: String) {
@@ -200,7 +165,7 @@ impl Door {
     }
 }
 
-/// How a call through the door went, and whether it is told.
+/// How a call through the door went.
 pub(super) struct Call {
     /// The call's own id ([`call_id`]), which a mark names, so a session's
     /// history leads back to the record.
@@ -332,20 +297,8 @@ async fn run(command: &Path, notice: &Value) -> std::io::Result<()> {
     }
 }
 
-/// The arguments as a notice shows them: each long text cut, the whole cut.
-pub(super) fn shown(args: &Value) -> String {
-    let mut args = args.clone();
-    cut(&mut args, ARGUMENT);
-    let text = serde_json::to_string_pretty(&args).unwrap_or_default();
-    match text.char_indices().nth(ARGUMENTS) {
-        Some((at, _)) => format!("{}…", &text[..at]),
-        None => text,
-    }
-}
-
 /// The arguments as the record keeps them: whole, but for a text longer
-/// than [`KEPT`].
-/// The arguments as the record keeps them, and whether a text was cut.
+/// than [`KEPT`]; and whether one was cut.
 fn kept(args: &Value) -> (Value, bool) {
     let mut args = args.clone();
     let cut = cut(&mut args, KEPT);
@@ -379,7 +332,7 @@ mod tests {
 
     #[test]
     fn the_record_keeps_a_brief_whole_and_cuts_only_a_huge_text() {
-        let brief = "b".repeat(ARGUMENT * 10);
+        let brief = "b".repeat(3000);
         let huge = "h".repeat(KEPT + 5);
         let (kept, cut) = kept(&json!({"brief": brief, "content": huge}));
         assert!(cut);
@@ -390,15 +343,5 @@ mod tests {
                 .unwrap()
                 .ends_with("… (5 more characters)")
         );
-    }
-
-    #[test]
-    fn long_arguments_are_cut() {
-        let long = "x".repeat(ARGUMENT + 5);
-        let text = shown(&json!({"path": "/srv/a.md", "content": long}));
-        assert!(text.contains("/srv/a.md"), "{text}");
-        assert!(text.contains("… (5 more characters)"), "{text}");
-        let many: Vec<String> = (0..100).map(|i| format!("{i:0>40}")).collect();
-        assert!(shown(&json!(many)).chars().count() <= ARGUMENTS + 1);
     }
 }

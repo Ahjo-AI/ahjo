@@ -300,6 +300,10 @@ async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
     }
 }
 
+/// The commands `swarm_search` leaves out on purpose, being for the app:
+/// they run by name like any other.
+const UNSEARCHED: &[&str] = &["scheduled_list_capabilities"];
+
 /// Every command the node lists can be done through each connector's tool
 /// set: by the tool of its name, or named to swarm_read or swarm_change,
 /// whichever swarm_search says. Only the brain's are left to the brain's
@@ -354,7 +358,12 @@ async fn a_connector_reaches_every_command() {
             let query = json!({ "query": name });
             let found = call(node.address, &path, "swarm_search", query).await;
             let first = &found["structuredContent"]["commands"][0];
-            if first["name"] != name || first["run_with"] != run_with {
+            if UNSEARCHED.contains(&name) {
+                assert_ne!(
+                    first["name"], name,
+                    "it is searched now: take it off the list"
+                );
+            } else if first["name"] != name || first["run_with"] != run_with {
                 unreached.push(format!("{path} {name}: swarm_search answers {first}"));
             }
         }
@@ -749,6 +758,39 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
     assert_eq!(failed["code"], "unreachable", "{failed}");
 }
 
+/// `command` as a chat runs it, through `swarm_change` of `set`.
+async fn change(door: std::net::SocketAddr, set: &str, command: &str, arguments: Value) -> Value {
+    let args = json!({ "command": command, "arguments": arguments });
+    call(door, set, "swarm_change", args).await
+}
+
+/// The id of a copy of `file` into `to` that this machine began on the
+/// node's own door and that could go on: it met a file of its name there,
+/// now gone.
+async fn begun_copy(node: &Node, file: &std::path::Path, to: &std::path::Path) -> String {
+    let taken = to.join(file.file_name().unwrap());
+    std::fs::write(&taken, "in the way").unwrap();
+    let copy = json!({ "path": file, "to": to });
+    let failed = change(node.address, "/mcp/assistant", "file_copy", copy).await;
+    std::fs::remove_file(&taken).unwrap();
+    let said = error_of(&failed)["message"].as_str().unwrap().to_owned();
+    let id = said.split("file resume ").nth(1).expect(&said);
+    id.split_whitespace().next().unwrap().to_owned()
+}
+
+/// Whether a file with just this `content` is in `folder` or below it,
+/// under any name: a copy that did not end can leave one.
+fn holds(folder: &std::path::Path, content: &str) -> bool {
+    std::fs::read_dir(folder).unwrap().any(|entry| {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            holds(&entry.path(), content)
+        } else {
+            std::fs::read(entry.path()).unwrap() == content.as_bytes()
+        }
+    })
+}
+
 /// `[files] withheld_from_connectors` holds files and folders back from
 /// chats alone (ahjo-insq): through the connectors' door a chat cannot
 /// read, list, find, write, move or delete what is in them, through a link
@@ -772,6 +814,10 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     placeholder(&secrets.join("handy.env"));
     placeholder(&secrets.join("old.env"));
     placeholder(&dir.join("creds.json"));
+    // A folder a chat may copy but for the one file in it.
+    let chest = dir.join("chest");
+    std::fs::create_dir_all(&chest).unwrap();
+    placeholder(&chest.join("shut.env"));
     std::fs::write(secrets.join("badge.png"), b"\x89PNG\r\n\x1a\n").unwrap();
     std::fs::write(tavern.join("notes.md"), "open\n").unwrap();
     use std::os::unix::fs::symlink as link;
@@ -814,10 +860,11 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     git(&["commit", "-qm", "old"]);
     git(&["mv", "secrets/old.env", "moved.env"]);
     let more = format!(
-        "withheld_from_connectors = [{:?}, {:?}]\nserved_to_connectors = [{:?}, {:?}]\n\
+        "withheld_from_connectors = [{:?}, {:?}, {:?}]\nserved_to_connectors = [{:?}, {:?}]\n\
          [node]\nconnectors = {{ listen = \"127.0.0.1:0\" }}\n",
         secrets,
         dir.join("creds.json"),
+        chest.join("shut.env"),
         secrets.join("handy.env"),
         secrets.join("alias.env"),
     );
@@ -936,6 +983,32 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     assert!(secrets.join("voice.env").exists(), "the delete was refused");
     assert!(!secrets.join("new.env").exists(), "the write was refused");
     assert!(tavern.join("notes.md").exists(), "the move was refused");
+
+    // Nor does a copy take it out: named itself, inside a folder that may be
+    // copied, or as a copy this machine began and the chat goes on with. The
+    // last two only the transfer's own task can refuse (ahjo-r68w).
+    let out = dir.join("out");
+    let back = dir.join("back");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::create_dir_all(&back).unwrap();
+    let begun = begun_copy(&node, &secrets.join("voice.env"), &back).await;
+    for (command, arguments) in [
+        ("file_copy", json!({ "path": voice, "to": path(&out) })),
+        (
+            "file_copy",
+            json!({ "path": path(&chest), "to": path(&out) }),
+        ),
+        ("file_resume", json!({ "id": begun })),
+    ] {
+        let refused = change(door, "/mcp/assistant", command, arguments).await;
+        assert_eq!(refused["isError"], true, "{command}: {refused}");
+    }
+    assert!(!holds(&out, "placeholder\n"), "nothing withheld got out");
+    assert!(!back.join("voice.env").exists(), "the resume was refused");
+    let open = json!({ "path": path(&tavern.join("notes.md")), "to": path(&out) });
+    let copied = change(door, "/mcp/assistant", "file_copy", open).await;
+    assert_eq!(copied["isError"], false, "{copied}");
+    assert!(holds(&out, "open\n"));
 
     // A served file is read by its own path, and the harness reads what
     // Files serves.
@@ -1424,6 +1497,37 @@ files = {{ roots = [{root:?}] }}
     )
     .await;
     assert_eq!(error_of(&relayed)["code"], "outside_roots", "{relayed}");
+
+    // A copy stays in the roots at both ends, and so does one this machine
+    // began and the chat goes on with (ahjo-r68w).
+    let set = "/mcp/based-set";
+    let into = root.join("into");
+    std::fs::create_dir_all(&into).unwrap();
+    let back = root.join("back");
+    std::fs::create_dir_all(&back).unwrap();
+    let begun = begun_copy(&node, &dir.join("outside.txt"), &back).await;
+    let away = dir.join("away");
+    std::fs::create_dir_all(&away).unwrap();
+    for (command, arguments) in [
+        (
+            "file_copy",
+            json!({ "path": dir.join("outside.txt"), "to": into }),
+        ),
+        (
+            "file_copy",
+            json!({ "path": root.join("note.txt"), "to": away }),
+        ),
+        ("file_resume", json!({ "id": begun })),
+    ] {
+        let refused = change(door, set, command, arguments).await;
+        assert_eq!(refused["isError"], true, "{command}: {refused}");
+    }
+    assert!(!holds(&into, "outside") && !holds(&away, "kept"));
+    assert!(!back.join("outside.txt").exists(), "the resume was refused");
+    let inside = json!({ "path": root.join("note.txt"), "to": into });
+    let copied = change(door, set, "file_copy", inside).await;
+    assert_eq!(copied["isError"], false, "{copied}");
+    assert!(holds(&into, "kept"));
 }
 
 /// Through the connectors' door a client whose model is known to read one

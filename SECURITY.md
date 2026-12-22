@@ -136,15 +136,17 @@ tests are in `kit/node-kit/tests/areas.rs`.
 
 - **Every call through the door is recorded**, reads too, with its arguments
   as the chat sent them, append-only, in `connector-calls.jsonl` in the
-  node's folder. A text longer than 64 KiB is cut, and the line says so.
+  node's folder. A text longer than 65,536 characters is cut, and the line says so.
+  Only a configured set with file roots of its own is left out, since its
+  calls can hold a private workspace's words.
 - **A new client is told.** The door tells apart clients by their set, the
   product their User-Agent names and the Cloudflare Access user. The first
   message from one not seen before, even a read, raises a notice: this is
   what tells the user of a stolen connector credential used from another
   client.
-- A write that could not be recorded, and a call to a tool a set names in
-  `alerts`, raise a notice too. A change the user asks for in a chat is
-  routine and is only recorded.
+- **Nothing else is told.** What a chat did is only recorded, whatever it
+  was, starting an agent included. A call that could not be recorded is
+  said in the node's log.
 - **A notice reaches the user only through the configured notifier**
   (`[node] connectors` `notify_command`). With none configured nothing is
   sent; a notifier that fails is logged, and the user is not told.

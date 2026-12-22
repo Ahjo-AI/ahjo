@@ -57,10 +57,6 @@ pub struct ToolSet {
     /// `swarm_change` refuses them, so a chat reaches only the reviewed
     /// list however it is asked.
     pub changes: Option<&'static [&'static str]>,
-    /// The tools whose every call through the connectors' door the user is
-    /// told of at once, such as launching or steering an agent. Any other
-    /// change there is only recorded (`connector-calls.jsonl`).
-    pub alerts: &'static [&'static str],
     /// Marks the arguments of a call through the connectors' door before it
     /// runs, so what a chat sends an agent says where it came from: the
     /// binary decides which tool and which argument ([`Arrival`]).

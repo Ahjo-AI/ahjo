@@ -396,8 +396,9 @@ fn an_agent_changes_the_apps_settings(cx: &mut TestAppContext) {
     seen(cx, "setting-files-folder:/tmp/kept");
     let (code, _) = run(&rt, cx, &url, "setting", &["edit", "folder", "/tmp/new"]);
     assert_eq!(code, 0);
-    let field = seen(cx, "setting-files-folder:/tmp/new");
-    cx.simulate_click(field.center(), gpui::Modifiers::none());
+    seen(cx, "setting-files-folder:/tmp/new");
+    ahjo_testkit::app::click(cx, "setting-files-folder:/tmp/new");
+    cx.simulate_keystrokes("end");
     cx.simulate_input("er");
     seen(cx, "setting-files-folder:/tmp/newer");
     let (code, _) = run(&rt, cx, &url, "setting", &["edit", "theme", "nord"]);

@@ -94,13 +94,6 @@ const fn client(product: &'static str, name: &'static str, reads: Option<Reads>)
     }
 }
 
-/// The connector tools whose every call the user is mailed at once: none.
-/// Launching and steering agents from a chat is his daily use, so it is
-/// only recorded like every other change (Perttu, 2026-12-07: "I do not
-/// want to receive emails from every chatgpt mcp action. That is just
-/// noise"; ahjo-qbmf).
-const CONNECTOR_ALERTS: &[&str] = &[];
-
 /// Starts what a chat sends an agent through a connector with a line saying
 /// so, so the agent, and its session's history, can tell it from what the
 /// user typed (Perttu, 2026-12-07, ahjo-8zt8): a launch's brief and a
@@ -240,7 +233,6 @@ macro_rules! assistant {
             vocabulary: WORDS,
             forward: Some("brain"),
             tools: CONNECTOR_TOOLS,
-            alerts: CONNECTOR_ALERTS,
             changes: None,
             mark: Some(mark_arrival),
             renamed: CONNECTOR_RENAMED,

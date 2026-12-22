@@ -794,7 +794,6 @@ fn main() {
                 vocabulary: &[],
                 forward: None,
                 changes: None,
-                alerts: &[],
                 mark: None,
                 renamed: &[],
                 clients: &[],

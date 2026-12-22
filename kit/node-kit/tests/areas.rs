@@ -1102,7 +1102,6 @@ const HOME: ToolSet = ToolSet {
     instructions: |_| "The home: read the clock, find the rest.".into(),
     vocabulary: &[],
     forward: None,
-    alerts: &[],
     changes: None,
     mark: None,
     renamed: &[],
@@ -1897,7 +1896,6 @@ const HOME_CAMERA: ToolSet = ToolSet {
     instructions: |_| "The home.".into(),
     vocabulary: &[],
     forward: None,
-    alerts: &[],
     changes: None,
     mark: None,
     renamed: &[],
@@ -1942,7 +1940,6 @@ async fn a_command_knows_its_calls_transport() {
         instructions: |_| "Doors.".into(),
         vocabulary: &[],
         forward: None,
-        alerts: &[],
         changes: None,
         mark: None,
         renamed: &[],
@@ -1972,8 +1969,7 @@ async fn a_command_knows_its_calls_transport() {
 }
 
 /// A set for a connector: the clock, its reset and wind as its own tools,
-/// and the reads of the rest; nothing that runs any change. Winding it
-/// alerts the user.
+/// and the reads of the rest; nothing that runs any change.
 const DOOR: ToolSet = ToolSet {
     name: "door",
     tools: &[
@@ -1986,7 +1982,6 @@ const DOOR: ToolSet = ToolSet {
     instructions: |_| "The door.".into(),
     vocabulary: &[],
     forward: None,
-    alerts: &["clock_wind"],
     changes: None,
     mark: Some(mark_note),
     renamed: &[],
@@ -2009,11 +2004,11 @@ fn mark_note(arrival: &ahjo_node_kit::mcp::Arrival, args: &mut Value) {
 
 /// The connectors' door serves the tool sets alone. Each call through it,
 /// reads too, is recorded in the node's dir; the notify command is run only
-/// for a tool the set alerts on and for a client the door has not seen
-/// before, even after a restart. A call through the node's own door is
+/// for a client the door has not seen before, even after a restart, and not
+/// for a change, nor for one that could not be recorded. A call through the node's own door is
 /// neither recorded nor told.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_connectors_door_records_each_change_and_tells_only_alerts_and_new_clients() {
+async fn the_connectors_door_records_each_change_and_tells_only_new_clients() {
     use std::os::unix::fs::PermissionsExt;
     let scratch = std::env::temp_dir().join(format!("ahjo-door-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
@@ -2113,11 +2108,10 @@ async fn the_connectors_door_records_each_change_and_tells_only_alerts_and_new_c
     // Another version of the same client is not new.
     post_as(door, "/mcp/door", Some("curl/8.6.0"), call("clock_read")).await;
     assert_eq!(
-        told(3).await,
+        told(2).await,
         [
             "Ahjo: a new client is using the door connector",
             "Ahjo: a new client is using the door connector",
-            "Ahjo: the door connector ran clock_wind",
         ]
     );
     // Every call through the door is recorded, reads too, each saying
@@ -2163,7 +2157,18 @@ async fn the_connectors_door_records_each_change_and_tells_only_alerts_and_new_c
     let door = node.connectors.expect("the door is open");
     post_at(door, "/mcp/door", call("clock_read")).await;
     post_as(door, "/mcp/door", Some("curl/8.5.0"), call("clock_read")).await;
-    assert_eq!(told(3).await.len(), 3);
+    assert_eq!(told(2).await.len(), 2);
+
+    // A change that cannot be recorded is run, and is no mail either.
+    let calls_file = dir.join("connector-calls.jsonl");
+    let aside = dir.join("calls-aside");
+    std::fs::rename(&calls_file, &aside).unwrap();
+    std::fs::create_dir(&calls_file).unwrap();
+    let (_, body) = post_at(door, "/mcp/door", call("clock_wind")).await;
+    assert!(body.contains("\"isError\":false"), "{body}");
+    assert_eq!(told(3).await.len(), 2);
+    std::fs::remove_dir(&calls_file).unwrap();
+    std::fs::rename(&aside, &calls_file).unwrap();
 
     // The set marks a note through the door with where it came from;
     // through the node's own door it stays as sent.
@@ -2287,7 +2292,6 @@ async fn a_call_names_the_agent_session_it_came_from_and_a_connector_marks_its_o
         instructions: |_| "Chat.".into(),
         vocabulary: &[],
         forward: None,
-        alerts: &[],
         changes: None,
         mark: Some(mark_chat),
         renamed: &[],
@@ -2347,7 +2351,6 @@ async fn a_sets_instructions_read_the_nodes_brief() {
         },
         vocabulary: &[],
         forward: None,
-        alerts: &[],
         changes: None,
         mark: None,
         renamed: &[],

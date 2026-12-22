@@ -101,9 +101,9 @@ pub struct Connectors {
     /// `addr:port`, on loopback: what the tunnels reach.
     pub listen: String,
     /// Run with `{kind: "connector_write", subject, body}` on stdin, as
-    /// `[relays] notify_command` is, for what the user must hear of at once:
-    /// a tool a set alerts on and a client never seen before. Every change
-    /// through the door is recorded in the node's dir either way.
+    /// `[relays] notify_command` is, for a client never seen before and
+    /// nothing else. Every call through the door is recorded in the node's
+    /// dir either way.
     pub notify_command: Option<PathBuf>,
 }
 

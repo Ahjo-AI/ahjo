@@ -278,7 +278,7 @@ pub struct EditIssue {
     /// decision, or a type the store configures.
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    /// Who it is assigned to; "" unassigns it.
+    /// Who it is assigned to; "" unassigns it. To take a Bead yourself use issue_claim: it refuses one somebody else has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

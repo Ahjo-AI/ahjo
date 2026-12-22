@@ -162,9 +162,6 @@ struct Set {
     leaves: Vec<&'static str>,
     /// The server whose tools it lists after its own and calls through.
     forward: Option<std::sync::Arc<Upstream>>,
-    /// The tools whose calls through the connectors' door are mailed
-    /// ([`ToolSet::alerts`]).
-    alerts: &'static [&'static str],
     /// What marks a call through the connectors' door ([`ToolSet::mark`]).
     mark: Option<fn(&Arrival, &mut Value)>,
     /// What its tools were called before ([`ToolSet::renamed`]).
@@ -289,7 +286,6 @@ impl Mcp {
                         .filter(|&name| set.leaves(name))
                         .collect(),
                     forward,
-                    alerts: set.alerts,
                     mark: set.mark,
                     renamed: set.renamed,
                     clients: set.clients,
@@ -408,7 +404,6 @@ impl Mcp {
                 leaves: self.groups.iter().map(|g| g.name).collect(),
                 forward,
                 files: Some(std::sync::Arc::new(files)),
-                alerts: &[],
                 mark: None,
                 renamed: &[],
                 clients: &[],
@@ -435,7 +430,6 @@ impl Mcp {
                 tools,
                 leaves: Vec::new(),
                 forward: None,
-                alerts: &[],
                 mark: None,
                 renamed: &[],
                 clients: &[],
@@ -461,17 +455,11 @@ impl Mcp {
         }
     }
 
-    /// Records a call `caller` made through the connectors' door, and tells
-    /// the user if its set alerts on `tool` ([`notice`]).
+    /// Records a call `caller` made through the connectors' door ([`notice`]).
     fn notice(&self, caller: &rpc::Caller, tool: &str, args: Option<Value>, call: notice::Call) {
         let (Some(door), Some(args)) = (&self.door, args) else {
             return;
         };
-        let alert = self
-            .sets
-            .iter()
-            .find(|set| Some(set.name.as_str()) == caller.set.as_deref())
-            .is_some_and(|set| set.alerts.contains(&tool));
         // The shared connector record must not keep private workspaces' payloads.
         if self
             .sets
@@ -480,7 +468,7 @@ impl Mcp {
         {
             return;
         }
-        door.called(caller, tool, &args, call, alert);
+        door.called(caller, tool, &args, call);
     }
 
     /// Marks `args` of a call of `tool` through the connectors' door, as the

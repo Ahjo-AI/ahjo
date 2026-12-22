@@ -121,7 +121,7 @@ pub struct FileDelete {
     pub base: Option<String>,
 }
 
-/// Find files by path or words, across the roots or under one folder.
+/// Find files by name, path or words, across the roots or under one folder.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FileSearchPaths {
