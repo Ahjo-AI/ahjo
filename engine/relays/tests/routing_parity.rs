@@ -300,8 +300,26 @@ fn reattach_keeps_other_completed_dispatches_when_one_fails() {
     }
 }
 
+/// Each cuts its run after every event, so together they would near the time
+/// a test may take.
 #[test]
-fn restart_cuts_preserve_branch_and_user_gate_outcomes() {
+fn restart_cuts_preserve_a_passed_user_gate() {
+    restart_cuts_preserve_outcomes(0);
+}
+
+#[test]
+fn restart_cuts_preserve_a_user_gate_that_failed_first() {
+    restart_cuts_preserve_outcomes(1);
+}
+
+#[test]
+fn restart_cuts_preserve_a_judge_gate_that_failed_first() {
+    restart_cuts_preserve_outcomes(2);
+}
+
+/// `scenario`: 0 a user's gate passes, 1 it fails once and then passes,
+/// 2 a judge's gate does. Beside the gate another branch runs.
+fn restart_cuts_preserve_outcomes(scenario: usize) {
     use sha2::{Digest, Sha256};
     struct JudgeLab;
     impl ahjo_relay_engine::Executor for JudgeLab {
@@ -394,101 +412,98 @@ fn restart_cuts_preserve_branch_and_user_gate_outcomes() {
             counts,
         )
     }
-    for scenario in 0..3 {
-        let retry = scenario == 1;
-        let root = Scratch::new();
-        let solo = include_str!("parity/runs/relays/solo-lab.relay.toml");
-        let other = solo
+    let retry = scenario == 1;
+    let root = Scratch::new();
+    let solo = include_str!("parity/runs/relays/solo-lab.relay.toml");
+    let other = solo
+        .split("[[step]]")
+        .nth(1)
+        .unwrap()
+        .split("[[end]]")
+        .next()
+        .unwrap()
+        .replace("fmn_work", "fmn_other")
+        .replace("seat_work", "seat_other")
+        .replace(
+            "Return a short result",
+            "archon-lab-issue:40ms Return a short result",
+        );
+    let mut relay = format!(
+        "{}\n[[step]]{other}\n[[wire]]\nid = \"edge_other\"\nfrom = \"inp_hello:out\"\nto = \"fmn_other:port_in\"\n[[wire]]\nid = \"edge_other_end\"\nfrom = \"fmn_other:port_out\"\nto = \"end_done:in\"\n",
+        gated_relay("kinds = [\"user\"]")
+    );
+    if retry || scenario == 2 {
+        relay = relay.replace("to = \"end_rejected:in\"", "to = \"fmn_work:port_in\"");
+    }
+    if scenario == 2 {
+        relay = relay.replace("kinds = [\"user\"]", "kinds = [\"judge\"]");
+        let judge = solo
             .split("[[step]]")
             .nth(1)
             .unwrap()
             .split("[[end]]")
             .next()
             .unwrap()
-            .replace("fmn_work", "fmn_other")
-            .replace("seat_work", "seat_other")
-            .replace(
-                "Return a short result",
-                "archon-lab-issue:40ms Return a short result",
-            );
-        let mut relay = format!(
-            "{}\n[[step]]{other}\n[[wire]]\nid = \"edge_other\"\nfrom = \"inp_hello:out\"\nto = \"fmn_other:port_in\"\n[[wire]]\nid = \"edge_other_end\"\nfrom = \"fmn_other:port_out\"\nto = \"end_done:in\"\n",
-            gated_relay("kinds = [\"user\"]")
-        );
-        if retry || scenario == 2 {
-            relay = relay.replace("to = \"end_rejected:in\"", "to = \"fmn_work:port_in\"");
-        }
-        if scenario == 2 {
-            relay = relay.replace("kinds = [\"user\"]", "kinds = [\"judge\"]");
-            let judge = solo
-                .split("[[step]]")
-                .nth(1)
-                .unwrap()
-                .split("[[end]]")
-                .next()
-                .unwrap()
-                .replace("fmn_work", "fmn_judge")
-                .replace("seat_work", "seat_judge");
-            relay.push_str(&format!("\n[[step]]{judge}\n[[wire]]\nid = \"edge_judge\"\nfrom = \"gate_review:judge\"\nto = \"fmn_judge:port_in\"\n[[wire]]\nid = \"edge_judge_return\"\nfrom = \"fmn_judge:port_out\"\nto = \"gate_review:judge\"\n"));
-        }
-        std::fs::write(root.0.join("relays/hello.relay.toml"), relay).unwrap();
-        let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(JudgeLab)).unwrap();
-        let id = c
-            .start_relay_as_old_node(RunStart {
-                relay: "hello".into(),
-                input_card_id: "inp_hello".into(),
-                expected_rev: 1,
-                inputs: BTreeMap::from([("brief".into(), "hello".into())]),
-                ..Default::default()
-            })
-            .unwrap();
-        let expected = outcome(&drive(&c, &id, retry));
-        drop(c);
-        let runs = root.0.join("runs");
-        let ledger = std::fs::read_to_string(runs.join(format!("{id}.ndjson"))).unwrap();
-        let lines: Vec<_> = ledger.lines().collect();
-        for cut in 1..lines.len() {
-            let scratch = Scratch::new();
-            let target = scratch.0.join("runs");
-            std::fs::create_dir_all(&target).unwrap();
-            // The run's files, and that an older node started it.
-            for suffix in ["snapshot.toml", "bindings.toml", "old-node"] {
-                std::fs::copy(
-                    runs.join(format!("{id}.{suffix}")),
-                    target.join(format!("{id}.{suffix}")),
-                )
-                .unwrap();
-            }
-            std::fs::write(
-                target.join(format!("{id}.ndjson")),
-                lines[..cut].join("\n") + "\n",
+            .replace("fmn_work", "fmn_judge")
+            .replace("seat_work", "seat_judge");
+        relay.push_str(&format!("\n[[step]]{judge}\n[[wire]]\nid = \"edge_judge\"\nfrom = \"gate_review:judge\"\nto = \"fmn_judge:port_in\"\n[[wire]]\nid = \"edge_judge_return\"\nfrom = \"fmn_judge:port_out\"\nto = \"gate_review:judge\"\n"));
+    }
+    std::fs::write(root.0.join("relays/hello.relay.toml"), relay).unwrap();
+    let c = Coordinator::open(&root.0, RunSettings::default(), Box::new(JudgeLab)).unwrap();
+    let id = c
+        .start_relay_as_old_node(RunStart {
+            relay: "hello".into(),
+            input_card_id: "inp_hello".into(),
+            expected_rev: 1,
+            inputs: BTreeMap::from([("brief".into(), "hello".into())]),
+            ..Default::default()
+        })
+        .unwrap();
+    let expected = outcome(&drive(&c, &id, retry));
+    drop(c);
+    let runs = root.0.join("runs");
+    let ledger = std::fs::read_to_string(runs.join(format!("{id}.ndjson"))).unwrap();
+    let lines: Vec<_> = ledger.lines().collect();
+    for cut in 1..lines.len() {
+        let scratch = Scratch::new();
+        let target = scratch.0.join("runs");
+        std::fs::create_dir_all(&target).unwrap();
+        // The run's files, and that an older node started it.
+        for suffix in ["snapshot.toml", "bindings.toml", "old-node"] {
+            std::fs::copy(
+                runs.join(format!("{id}.{suffix}")),
+                target.join(format!("{id}.{suffix}")),
             )
             .unwrap();
-            // A real crash retains any copies recorded before the cut.
-            // These fixture steps only write reports, so the folders are empty.
-            for line in &lines[..cut] {
-                let event: Value = serde_json::from_str(line).unwrap();
-                if event["type"] == "folder_attempt_started" {
-                    let node = event["card_id"].as_str().unwrap();
-                    let attempt = event["attempt"].as_i64().unwrap();
-                    let copy = scratch
-                        .0
-                        .join("folder-attempts")
-                        .join(&id)
-                        .join(hex::encode(Sha256::digest(node.as_bytes())))
-                        .join(attempt.to_string());
-                    std::fs::create_dir_all(copy.join("base")).unwrap();
-                    std::fs::create_dir(copy.join("work")).unwrap();
-                }
-            }
-            let c =
-                Coordinator::open(&scratch.0, RunSettings::default(), Box::new(JudgeLab)).unwrap();
-            assert_eq!(
-                outcome(&drive(&c, &id, retry)),
-                expected,
-                "scenario {scenario}, cut {cut}"
-            );
         }
+        std::fs::write(
+            target.join(format!("{id}.ndjson")),
+            lines[..cut].join("\n") + "\n",
+        )
+        .unwrap();
+        // A real crash retains any copies recorded before the cut.
+        // These fixture steps only write reports, so the folders are empty.
+        for line in &lines[..cut] {
+            let event: Value = serde_json::from_str(line).unwrap();
+            if event["type"] == "folder_attempt_started" {
+                let node = event["card_id"].as_str().unwrap();
+                let attempt = event["attempt"].as_i64().unwrap();
+                let copy = scratch
+                    .0
+                    .join("folder-attempts")
+                    .join(&id)
+                    .join(hex::encode(Sha256::digest(node.as_bytes())))
+                    .join(attempt.to_string());
+                std::fs::create_dir_all(copy.join("base")).unwrap();
+                std::fs::create_dir(copy.join("work")).unwrap();
+            }
+        }
+        let c = Coordinator::open(&scratch.0, RunSettings::default(), Box::new(JudgeLab)).unwrap();
+        assert_eq!(
+            outcome(&drive(&c, &id, retry)),
+            expected,
+            "scenario {scenario}, cut {cut}"
+        );
     }
 }
 
