@@ -1,5 +1,9 @@
 //! Staging access and directory permissions replayed during publication.
-use super::{error::FilesError, receive::Target, roots::Roots};
+use super::{
+    error::FilesError,
+    receive::Target,
+    roots::{Held, Roots},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -15,15 +19,22 @@ pub struct Attributes {
     pub mode: Option<u32>,
 }
 
-pub fn record(stage: &Path, path: &Path, attrs: &Attributes) -> Result<(), FilesError> {
-    let meta = fs::symlink_metadata(path)?;
+/// Records `attrs` for `path`, a resolved path under the held folder.
+pub fn record(
+    held: &Held,
+    stage: &Path,
+    path: &Path,
+    attrs: &Attributes,
+) -> Result<(), FilesError> {
+    let path = held.path(path);
+    let meta = fs::symlink_metadata(&path)?;
     if meta.is_file() {
-        return apply(path, attrs);
+        return apply(&path, attrs);
     }
     if !meta.is_dir() {
         return Err(FilesError::Outside);
     }
-    let directory = stage.join("directory-attributes");
+    let directory = held.path(&stage.join("directory-attributes"));
     match fs::create_dir(&directory) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -112,12 +123,13 @@ fn writable(path: &Path, meta: &fs::Metadata) -> Result<(), FilesError> {
 /// access top-down first, then apply recorded directory modes bottom-up.
 pub fn finish(
     roots: &Roots,
+    held: &Held,
     stage: &Path,
     destination: &Path,
     target: &Target,
 ) -> Result<(), FilesError> {
     let directory = stage.join("directory-attributes");
-    let entries = match fs::read_dir(directory) {
+    let entries = match fs::read_dir(held.path(&directory)) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
@@ -128,7 +140,12 @@ pub fn finish(
         if entry.path().extension().is_none_or(|e| e != "json") {
             continue;
         }
-        let record = roots.read_file(&entry.path(), Some(stage), super::receive::RECORD_LIMIT)?;
+        let record = roots.read_file_held(
+            held,
+            &directory.join(entry.file_name()),
+            Some(stage),
+            super::receive::RECORD_LIMIT,
+        )?;
         let attrs: Attributes = serde_json::from_slice(&record)
             .map_err(|e| FilesError::Io(std::io::Error::other(e)))?;
         if attrs.target != *target
@@ -142,8 +159,9 @@ pub fn finish(
         records.push(attrs);
     }
     records.sort_by_key(|attrs| attrs.parts.len());
+    let destination = held.path(destination);
     for attrs in &records {
-        let path = directory_path(destination, &attrs.parts)?;
+        let path = directory_path(&destination, &attrs.parts)?;
         let meta = fs::symlink_metadata(&path)?;
         if !meta.is_dir() {
             return Err(FilesError::Outside);
@@ -151,7 +169,7 @@ pub fn finish(
         writable(&path, &meta)?;
     }
     for attrs in records.iter().rev() {
-        apply(&directory_path(destination, &attrs.parts)?, attrs)?;
+        apply(&directory_path(&destination, &attrs.parts)?, attrs)?;
     }
     Ok(())
 }

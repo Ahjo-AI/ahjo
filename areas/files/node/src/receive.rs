@@ -1,12 +1,15 @@
 //! Destination staging for the bridge. Replayed chunks must match what was
 //! already written, so a retry never silently combines different versions.
-use super::{error::FilesError, roots::Roots};
+use super::{
+    error::FilesError,
+    roots::{Held, Roots},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 pub const CHUNK: usize = 256 * 1024;
@@ -43,18 +46,18 @@ pub struct Offset {
 }
 
 pub fn offset(roots: &Roots, probe: &Probe) -> Result<Offset, FilesError> {
-    let (_, stage) = stage(roots, &probe.target)?;
-    if stage.join("done").exists() {
+    let st = stage(roots, &probe.target)?;
+    if st.at("done").exists() {
         return Ok(Offset {
             offset: 0,
             hash: String::new(),
             done: true,
         });
     }
-    let path = child(&stage, &probe.parts)?;
+    let path = child(&st, &probe.parts)?;
     let mut hash = Sha256::new();
     let mut length = 0;
-    match roots.open_file(&path, Some(&stage)) {
+    match roots.open_file_held(&st.held, &path, Some(&st.stage)) {
         Ok(mut file) => {
             let mut buf = [0; 65536];
             loop {
@@ -79,11 +82,11 @@ pub fn offset(roots: &Roots, probe: &Probe) -> Result<Offset, FilesError> {
 pub use super::access::Attributes;
 
 pub fn attributes(roots: &Roots, attrs: &Attributes) -> Result<(), FilesError> {
-    let (_, stage) = stage(roots, &attrs.target)?;
-    if stage.join("done").exists() {
+    let st = stage(roots, &attrs.target)?;
+    if st.at("done").exists() {
         return Ok(());
     }
-    super::access::record(&stage, &child(&stage, &attrs.parts)?, attrs)
+    super::access::record(&st.held, &st.stage, &child(&st, &attrs.parts)?, attrs)
 }
 
 /// The most a transfer's own record (its manifest, publishing record or
@@ -93,7 +96,29 @@ pub(super) const RECORD_LIMIT: u64 = 1 << 20;
 pub(super) fn valid_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':', '\0'])
 }
-fn stage(roots: &Roots, target: &Target) -> Result<(PathBuf, PathBuf), FilesError> {
+/// A transfer's staging folder inside its destination folder. The
+/// destination folder is held open for as long as this lives and every path
+/// is used through it (`Held::path`), so the folder swapped for a link
+/// after the check is not followed. `folder` and `stage` stay the resolved
+/// paths: `open_file` compares real paths with them.
+struct Stage {
+    held: Held,
+    folder: PathBuf,
+    stage: PathBuf,
+}
+
+impl Stage {
+    /// A path under the staging folder, as used at the system call.
+    fn at(&self, name: &str) -> PathBuf {
+        self.held.path(&self.stage.join(name))
+    }
+    /// The published item's resolved path.
+    fn destination(&self, target: &Target) -> PathBuf {
+        self.folder.join(&target.name)
+    }
+}
+
+fn stage(roots: &Roots, target: &Target) -> Result<Stage, FilesError> {
     if target.id.len() != 32
         || !target.id.bytes().all(|c| c.is_ascii_hexdigit())
         || !valid_name(&target.name)
@@ -101,43 +126,51 @@ fn stage(roots: &Roots, target: &Target) -> Result<(PathBuf, PathBuf), FilesErro
         return Err(FilesError::Outside);
     }
     let folder = roots.existing(&target.folder)?;
-    if !folder.is_dir() {
-        return Err(FilesError::NotFolder);
-    }
+    let held = roots.hold(&folder)?;
     let stage = folder.join(format!(".ahjo-transfer-{}", target.id));
-    match fs::create_dir(&stage) {
+    let st = Stage {
+        held,
+        folder,
+        stage,
+    };
+    match fs::create_dir(st.held.path(&st.stage)) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e.into()),
     }
-    if !fs::symlink_metadata(&stage)?.file_type().is_dir() {
+    if !fs::symlink_metadata(st.held.path(&st.stage))?
+        .file_type()
+        .is_dir()
+    {
         return Err(FilesError::Outside);
     }
-    let manifest = stage.join("manifest.json");
+    let manifest = st.stage.join("manifest.json");
     let data = serde_json::to_vec(target).map_err(|e| FilesError::Io(std::io::Error::other(e)))?;
     match fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&manifest)
+        .open(st.held.path(&manifest))
     {
         Ok(mut file) => file.write_all(&data)?,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            if roots.read_file(&manifest, Some(&stage), RECORD_LIMIT)? != data {
+            if roots.read_file_held(&st.held, &manifest, Some(&st.stage), RECORD_LIMIT)? != data {
                 return Err(FilesError::Exists);
             }
         }
         Err(e) => return Err(e.into()),
     }
-    Ok((folder, stage))
+    Ok(st)
 }
 
-fn child(stage: &Path, parts: &[String]) -> Result<PathBuf, FilesError> {
-    let mut path = stage.join("data");
+/// The resolved path of `parts` under the staged data, each folder on the
+/// way checked through the held folder.
+fn child(st: &Stage, parts: &[String]) -> Result<PathBuf, FilesError> {
+    let mut path = st.stage.join("data");
     for part in parts {
         if !valid_name(part) {
             return Err(FilesError::Outside);
         }
-        let meta = fs::symlink_metadata(&path)?;
+        let meta = fs::symlink_metadata(st.held.path(&path))?;
         if !meta.file_type().is_dir() {
             return Err(FilesError::Outside);
         }
@@ -157,11 +190,12 @@ pub fn write(roots: &Roots, chunk: &WriteChunk) -> Result<(), FilesError> {
     {
         return Err(FilesError::TooLarge);
     }
-    let (_, stage) = stage(roots, &chunk.target)?;
-    if stage.join("done").exists() {
+    let st = stage(roots, &chunk.target)?;
+    if st.at("done").exists() {
         return Ok(());
     }
-    let path = child(&stage, &chunk.parts)?;
+    let path = child(&st, &chunk.parts)?;
+    let path = st.held.path(&path);
     if chunk.folder {
         if !chunk.data.is_empty() || chunk.offset != 0 {
             return Err(FilesError::NotFolder);
@@ -204,19 +238,19 @@ pub fn write(roots: &Roots, chunk: &WriteChunk) -> Result<(), FilesError> {
 /// Prepare a retry: recognize a published item or make staged items writable
 /// again before replay. The source reapplies the requested attributes later.
 pub fn prepare(roots: &Roots, target: &Target) -> Result<bool, FilesError> {
-    let (folder, stage) = stage(roots, target)?;
-    if published(roots, &folder, &stage, target)? {
+    let st = stage(roots, target)?;
+    if published(roots, &st, target)? {
         return Ok(true);
     }
     // Refuse a known clash before the source sends any file data. Keep the
     // final no-replace rename too: another process can claim the name later.
-    match fs::symlink_metadata(folder.join(&target.name)) {
+    match fs::symlink_metadata(st.held.path(&st.destination(target))) {
         Ok(_) => return Err(FilesError::Exists),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    match fs::symlink_metadata(stage.join("data")) {
-        Ok(_) => super::access::restore(&stage.join("data"))?,
+    match fs::symlink_metadata(st.at("data")) {
+        Ok(_) => super::access::restore(&st.at("data"))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
@@ -227,37 +261,32 @@ pub fn prepare(roots: &Roots, target: &Target) -> Result<bool, FilesError> {
 /// destination must still have its recorded identity before completion is
 /// acknowledged. In particular, an independently created destination cannot
 /// turn an interrupted or failed rename into a successful transfer.
-fn published(
-    roots: &Roots,
-    folder: &Path,
-    stage: &Path,
-    target: &Target,
-) -> Result<bool, FilesError> {
-    if stage.join("done").exists() {
+fn published(roots: &Roots, st: &Stage, target: &Target) -> Result<bool, FilesError> {
+    if st.at("done").exists() {
         return Ok(true);
     }
-    let record = stage.join("publishing.json");
-    let bytes = match roots.read_file(&record, Some(stage), RECORD_LIMIT) {
+    let record = st.stage.join("publishing.json");
+    let bytes = match roots.read_file_held(&st.held, &record, Some(&st.stage), RECORD_LIMIT) {
         Ok(bytes) => bytes,
         Err(FilesError::NotFound) => return Ok(false),
         Err(e) => return Err(e),
     };
     let expected: super::identity::Identity =
         serde_json::from_slice(&bytes).map_err(|e| FilesError::Io(std::io::Error::other(e)))?;
-    let data = stage.join("data");
-    match fs::symlink_metadata(&data) {
+    let destination = st.destination(target);
+    match fs::symlink_metadata(st.at("data")) {
         Ok(_) => {
-            if super::identity::identity(&data)? != expected {
+            if super::identity::identity(&st.at("data"))? != expected {
                 return Err(FilesError::Exists);
             }
             Ok(false)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if super::identity::identity(&folder.join(&target.name))? != expected {
+            if super::identity::identity(&st.held.path(&destination))? != expected {
                 return Err(FilesError::Exists);
             }
-            super::access::finish(roots, stage, &folder.join(&target.name), target)?;
-            fs::write(stage.join("done"), b"done")?;
+            super::access::finish(roots, &st.held, &st.stage, &destination, target)?;
+            fs::write(st.at("done"), b"done")?;
             Ok(true)
         }
         Err(e) => Err(e.into()),
@@ -265,29 +294,31 @@ fn published(
 }
 
 pub fn finish(roots: &Roots, target: &Target) -> Result<(), FilesError> {
-    let (folder, stage) = stage(roots, target)?;
-    if published(roots, &folder, &stage, target)? {
+    finish_staged(roots, target, stage(roots, target)?)
+}
+
+fn finish_staged(roots: &Roots, target: &Target, st: Stage) -> Result<(), FilesError> {
+    if published(roots, &st, target)? {
         return Ok(());
     }
-    let destination = folder.join(&target.name);
+    let destination = st.held.path(&st.destination(target));
     if fs::symlink_metadata(&destination).is_ok() {
         return Err(FilesError::Exists);
     }
-    let data = stage.join("data");
-    record_publication(&stage)?;
-    super::disk::rename_new(&data, &destination)?;
-    if published(roots, &folder, &stage, target)? {
+    record_publication(&st)?;
+    super::disk::rename_new(&st.at("data"), &destination)?;
+    if published(roots, &st, target)? {
         Ok(())
     } else {
         Err(FilesError::NotFound)
     }
 }
 
-fn record_publication(stage: &Path) -> Result<(), FilesError> {
-    let record = stage.join("publishing.json");
+fn record_publication(st: &Stage) -> Result<(), FilesError> {
+    let record = st.at("publishing.json");
     if !record.exists() {
-        let identity = super::identity::identity(&stage.join("data"))?;
-        let temporary = stage.join("publishing.tmp");
+        let identity = super::identity::identity(&st.at("data"))?;
+        let temporary = st.at("publishing.tmp");
         let bytes =
             serde_json::to_vec(&identity).map_err(|e| FilesError::Io(std::io::Error::other(e)))?;
         let mut file = fs::File::create(&temporary)?;
@@ -303,6 +334,7 @@ fn record_publication(stage: &Path) -> Result<(), FilesError> {
 mod tests {
     use super::*;
     use crate::scratch::Scratch;
+    use std::path::Path;
     fn target(folder: &Path) -> Target {
         Target {
             folder: folder.to_str().unwrap().into(),
@@ -403,8 +435,9 @@ mod tests {
         let roots = Roots::new(std::slice::from_ref(&dir), None).unwrap();
         let target = target(&dir);
         write(&roots, &chunk(&target, 0, b"abcdef")).unwrap();
-        let (_, staged) = stage(&roots, &target).unwrap();
-        record_publication(&staged).unwrap();
+        let st = stage(&roots, &target).unwrap();
+        let staged = st.stage.clone();
+        record_publication(&st).unwrap();
         // Another process claims the name after intent was recorded.
         fs::write(dir.join("copy.txt"), "other").unwrap();
         assert!(matches!(prepare(&roots, &target), Err(FilesError::Exists)));
@@ -420,6 +453,31 @@ mod tests {
         finish(&restarted, &target).unwrap();
     }
 
+    // Only Linux names what is in a held folder through its handle.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_swapped_for_a_link_after_staging_is_not_followed() {
+        let scratch = Scratch::new();
+        let dir = scratch.dir("destination");
+        let outside = scratch.dir("outside");
+        let roots = Roots::new(&[dir.clone(), outside.clone()], None).unwrap();
+        let target = target(&dir);
+        write(&roots, &chunk(&target, 0, b"abcdef")).unwrap();
+        let st = stage(&roots, &target).unwrap();
+        // The folder is replaced by a link to another served folder.
+        let moved = dir.with_file_name("destination-moved");
+        fs::rename(&dir, &moved).unwrap();
+        std::os::unix::fs::symlink(&outside, &dir).unwrap();
+        // It is published in the folder that was checked, which is no longer
+        // where the transfer was sent, so it is not reported done.
+        assert!(matches!(
+            finish_staged(&roots, &target, st),
+            Err(FilesError::Outside)
+        ));
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        assert_eq!(fs::read(moved.join("copy.txt")).unwrap(), b"abcdef");
+    }
+
     #[test]
     fn resume_refuses_a_different_file_after_publication() {
         let scratch = Scratch::new();
@@ -427,8 +485,9 @@ mod tests {
         let roots = Roots::new(std::slice::from_ref(&dir), None).unwrap();
         let target = target(&dir);
         write(&roots, &chunk(&target, 0, b"abcdef")).unwrap();
-        let (_, staged) = stage(&roots, &target).unwrap();
-        record_publication(&staged).unwrap();
+        let st = stage(&roots, &target).unwrap();
+        let staged = st.stage.clone();
+        record_publication(&st).unwrap();
         super::super::disk::rename_new(&staged.join("data"), &dir.join("copy.txt")).unwrap();
         fs::rename(dir.join("copy.txt"), dir.join("original")).unwrap();
         fs::write(dir.join("copy.txt"), "other").unwrap();
@@ -476,11 +535,13 @@ mod tests {
             },
         )
         .unwrap();
-        let (_, staged) = stage(&roots, &target).unwrap();
+        let st = stage(&roots, &target).unwrap();
+        let staged = st.stage.clone();
         fs::set_permissions(staged.join("data"), fs::Permissions::from_mode(0o555)).unwrap();
         let restarted = Roots::new(std::slice::from_ref(&dir), None).unwrap();
         assert!(!prepare(&restarted, &target).unwrap());
-        let (_, staged) = stage(&roots, &target).unwrap();
+        let st = stage(&roots, &target).unwrap();
+        let staged = st.stage.clone();
         assert_eq!(
             fs::metadata(staged.join("data"))
                 .unwrap()
@@ -520,7 +581,7 @@ mod tests {
         )
         .unwrap();
         // Publication was interrupted after rename while permissions were being applied.
-        record_publication(&staged).unwrap();
+        record_publication(&st).unwrap();
         super::super::disk::rename_new(&staged.join("data"), &dir.join("copy.txt")).unwrap();
         fs::set_permissions(dir.join("copy.txt"), fs::Permissions::from_mode(0o000)).unwrap();
         assert!(prepare(&restarted, &target).unwrap());

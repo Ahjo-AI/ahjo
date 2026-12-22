@@ -28,7 +28,8 @@
 //! delete) it writes into the folder the entry goes in, opened first and
 //! checked the same way (`place`): on Linux the entry is then named through
 //! that handle, so a folder on the way swapped for a link after the check
-//! is not followed. Elsewhere it is written by its resolved name.
+//! is not followed. Elsewhere it is written by its resolved name. A transfer
+//! holds its destination folder so (`hold`) through each step it takes there.
 
 use std::fs;
 use std::io;
@@ -368,12 +369,80 @@ impl Roots {
         resolved: &Path,
         folder: Option<&Path>,
     ) -> Result<fs::File, FilesError> {
-        let file = open_unwaiting(fs::OpenOptions::new().read(true), resolved)?;
+        self.open_file_by(resolved, resolved, folder)
+    }
+
+    /// [`open_file`] for a file under a held folder: opened through the
+    /// folder's handle, checked against the resolved path it must be at.
+    ///
+    /// [`open_file`]: Roots::open_file
+    pub fn open_file_held(
+        &self,
+        held: &Held,
+        resolved: &Path,
+        folder: Option<&Path>,
+    ) -> Result<fs::File, FilesError> {
+        self.open_file_by(&held.path(resolved), resolved, folder)
+    }
+
+    fn open_file_by(
+        &self,
+        by: &Path,
+        resolved: &Path,
+        folder: Option<&Path>,
+    ) -> Result<fs::File, FilesError> {
+        let file = open_unwaiting(fs::OpenOptions::new().read(true), by)?;
         if !file.metadata()?.is_file() {
             return Err(FilesError::NotFile);
         }
         self.opened_within(&file, resolved, folder)?;
         Ok(file)
+    }
+
+    /// The bytes of a plain file under a held folder, as [`open_file_held`]
+    /// opens it, refused above `limit`.
+    ///
+    /// [`open_file_held`]: Roots::open_file_held
+    pub fn read_file_held(
+        &self,
+        held: &Held,
+        resolved: &Path,
+        folder: Option<&Path>,
+        limit: u64,
+    ) -> Result<Vec<u8>, FilesError> {
+        read_up_to(self.open_file_held(held, resolved, folder)?, limit)
+    }
+
+    /// Opens `folder`, a folder with every link resolved under the roots,
+    /// and checks the handle is just that. Paths under it are then used
+    /// through [`Held::path`].
+    pub fn hold(&self, folder: &Path) -> Result<Held, FilesError> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::fs::OpenOptionsExt;
+            let opened = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+                .open(folder)?;
+            self.opened_within(&opened, folder, None)?;
+            let via = PathBuf::from(format!("/proc/self/fd/{}", opened.as_raw_fd()));
+            Ok(Held {
+                _folder: opened,
+                canonical: folder.to_owned(),
+                via,
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            if !folder.is_dir() {
+                return Err(FilesError::NotFolder);
+            }
+            Ok(Held {
+                canonical: folder.to_owned(),
+                via: folder.to_owned(),
+            })
+        }
     }
 
     /// The bytes of the plain file at `resolved`, opened as [`open_file`]
@@ -411,35 +480,15 @@ impl Roots {
     /// resolved under the roots, its folder opened and checked to be just
     /// that.
     pub fn place_of(&self, resolved: &Path) -> Result<Place, FilesError> {
-        let (Some(folder), Some(name)) = (resolved.parent(), resolved.file_name()) else {
+        let (Some(folder), Some(_)) = (resolved.parent(), resolved.file_name()) else {
             return Err(FilesError::Root);
         };
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::fd::AsRawFd;
-            use std::os::unix::fs::OpenOptionsExt;
-            let opened = fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
-                .open(folder)?;
-            self.opened_within(&opened, folder, None)?;
-            let path = PathBuf::from(format!("/proc/self/fd/{}", opened.as_raw_fd())).join(name);
-            Ok(Place {
-                _folder: Some(opened),
-                path,
-            })
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = name;
-            if !folder.is_dir() {
-                return Err(FilesError::NotFolder);
-            }
-            Ok(Place {
-                _folder: None,
-                path: resolved.to_owned(),
-            })
-        }
+        let folder = self.hold(folder)?;
+        let path = folder.path(resolved);
+        Ok(Place {
+            _folder: folder,
+            path,
+        })
     }
 
     /// Refuses as outside an opened file whose real path is not under the
@@ -524,7 +573,7 @@ fn in_connector_scope(path: &Path, roots: &[PathBuf], withheld: &[PathBuf]) -> b
 /// the path to write by. On Linux that path goes through the folder's
 /// handle (`/proc/self/fd`), never through the folder's name again.
 pub struct Place {
-    _folder: Option<fs::File>,
+    _folder: Held,
     path: PathBuf,
 }
 
@@ -532,6 +581,29 @@ impl Place {
     /// The entry, named through its opened folder.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+/// A folder opened and kept open while a piece of work goes on in it. The
+/// work names its paths as resolved, and each is turned by [`Held::path`]
+/// into the path used at the system call: on Linux through the folder's
+/// handle (`/proc/self/fd`), so the folder swapped for a link after the
+/// check is not followed; elsewhere the resolved name itself.
+pub struct Held {
+    #[cfg(target_os = "linux")]
+    _folder: fs::File,
+    canonical: PathBuf,
+    via: PathBuf,
+}
+
+impl Held {
+    /// `resolved`, a path at or under the held folder, named through its
+    /// handle. A path elsewhere is returned as it is.
+    pub fn path(&self, resolved: &Path) -> PathBuf {
+        match resolved.strip_prefix(&self.canonical) {
+            Ok(rest) => self.via.join(rest),
+            Err(_) => resolved.to_owned(),
+        }
     }
 }
 
