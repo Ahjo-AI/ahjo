@@ -79,7 +79,8 @@ desk ask takes
   --folder FOLDER                         the job's, with in/ and out/ in it, with --kind hands
   --asked-by NAME                         --session NAME: the tmux session to tell
                                           (default: the one this runs in)
-  --not-for-chats                         keep the ask from the user's chats, with all its rounds
+  --not-for-chats                         keep the ask from the user's chats, with all its rounds;
+                                          one already posted only by a new round (--round)
   --no-review                             post without the check, where the desk has one
 
 A grilling round, several questions at once, goes in a --file: \"questions\" is a list of objects
@@ -611,6 +612,13 @@ async fn ask(args: Args) -> Result<(), Failed> {
         words.push_str(&format!(
             "\nTied to tmux session {session} ({how}): the Desk app tells it when {} answers.",
             server.user
+        ));
+    }
+    if !posted.still_open.is_empty() {
+        words.push_str(&format!(
+            "\nKept from chats from now on. What was answered before is not taken back: they \
+             may still read {}.",
+            posted.still_open.join(", ")
         ));
     }
     for media in posted.ask.now.posted.all_media() {

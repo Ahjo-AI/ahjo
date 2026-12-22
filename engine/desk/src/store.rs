@@ -43,6 +43,8 @@ pub struct Desk {
     /// Its asks' Beads are told of them, and a brain of their answers.
     pub tells_beads: bool,
     pub tells_brain: bool,
+    /// No chat reads that brain, so it is told of kept asks too.
+    pub brain_not_for_chats: bool,
     /// All of it is kept from chats, whatever its asks say.
     pub not_for_chats: bool,
 }

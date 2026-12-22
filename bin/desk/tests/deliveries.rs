@@ -60,6 +60,7 @@ fn park(home: &Home, server: Serving) {
         jobs: None,
         tells_beads: true,
         tells_brain: true,
+        brain_not_for_chats: false,
         not_for_chats: false,
     };
     let store = Store::open(&home.config().join("data"), vec![lamps]).unwrap();
@@ -406,7 +407,11 @@ fn an_ask_kept_from_chats_has_no_page_and_its_bead_hears_only_that_it_is_answere
     }
     // Answered, not yet passed on, and only then kept from chats.
     let round = ["ask", "--round", "L2", "--title", "And now?"];
-    home.desk(&[&round[..], &["--not-for-chats"]].concat());
+    let said = home.desk(&[&round[..], &["--not-for-chats"]].concat());
+    let stays = "the brain page evidence/lamps/desk-lamps-l2.md, the comments on the Bead lamps-2.";
+    assert!(said.contains(stays), "{said}");
+    let said = home.desk(&round);
+    assert!(!said.contains("Kept from chats"), "said once: {said}");
     std::fs::remove_file(home.dir.path().join("bd-fails")).unwrap();
     home.file(
         ".config/ahjo/brain/main.toml",
@@ -450,4 +455,35 @@ fn the_bead_of_a_desk_kept_from_chats_hears_only_that_its_ask_is_answered() {
         said.starts_with("L1 is answered, and kept from chats"),
         "{said}"
     );
+}
+
+/// Its Bead is told no more than before: chats may read that.
+#[test]
+fn a_brain_kept_from_chats_has_the_pages_of_what_is_kept_from_them() {
+    let brain_section =
+        "brain = { folder = \"desk/lamps\", root = \"~/notes\", not_for_chats = true }\n";
+    for (desk, flag) in [
+        ("not_for_chats = true\n", None),
+        ("", Some("--not-for-chats")),
+    ] {
+        let home = lamps(&format!("{desk}{brain_section}"));
+        brain(&home);
+        let _server = home.serve();
+        ask(&home, "lamps-1", flag.as_slice());
+        home.desk(&["answer", "L1", "--pick", "Oak"]);
+        assert_eq!(home.desk(&["sync"]), "Everything is delivered.\n");
+        let page = "notes/desk/lamps/desk-lamps-l1.md";
+        assert!(read(&home, page).contains("picked **A. Oak**"), "{desk}");
+        std::fs::remove_file(home.dir.path().join(page)).unwrap();
+        assert_eq!(
+            home.desk(&["record", "--answered"]),
+            "1 brain page is written or unchanged.\n"
+        );
+        assert!(has(&home, page), "{desk}");
+        let said = read(&home, "beads/lamps-1/comments");
+        assert!(
+            said.starts_with("L1 is answered, and kept from chats"),
+            "{said}"
+        );
+    }
 }

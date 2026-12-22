@@ -314,6 +314,9 @@ pub struct AskCreated {
     pub ask: Ask,
     /// Where the user sees it.
     pub url: String,
+    /// Where chats may still read its earlier answers, though this round keeps the ask from them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub still_open: Vec<String>,
 }
 
 /// What to check an ask with before it is posted, by whoever posts it. Refuses an ask that could not be posted. Records nothing.
@@ -534,7 +537,7 @@ pub struct DeliveriesDropped {
     pub dropped: usize,
 }
 
-/// Write the brain pages of answered asks anew. The desk does so itself after each answer. An ask kept from chats has none.
+/// Write the brain pages of answered asks anew. The desk does so itself after each answer. An ask kept from chats has one only in a brain kept from them too.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct PageRewrite {

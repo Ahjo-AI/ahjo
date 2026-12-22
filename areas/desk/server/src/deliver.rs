@@ -267,9 +267,7 @@ impl Deliveries {
             Some(rules) => redacted(&text, rules)?,
             None => text,
         };
-        let folder = section.folder.trim_end_matches('/');
-        let last = folder.rsplit('/').next().unwrap_or(folder);
-        let path = format!("{folder}/desk-{last}-{}.md", id.to_lowercase());
+        let path = section.page_of(id);
         let user = &self.settings.user;
         let message = format!("desk: {user}'s answers, {id} round {}", it.ask.now.round);
         let Some(root) = &section.root else {

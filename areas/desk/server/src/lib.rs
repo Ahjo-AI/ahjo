@@ -23,7 +23,7 @@
 //!                                  # it; its emblem.svg is shown by the desk's name
 //! unlisted = false                 # true: only who names the desk is told of it
 //! not_for_chats = false            # true: for a chat there is no such desk. It then
-//!                                  # names no brain folder: chats read the brain
+//!                                  # has no brain, or one kept from chats too
 //!
 //! [desk.desks.lamps.hands]         # it takes hands jobs, in folders in work
 //! check = ["python3", "tools/check.py"]  # run in repo with the job's folder and
@@ -41,6 +41,9 @@
 //! root = "~/notes"                 # another program's brain: the page is a file
 //! commit = ["notes", "commit"]     # here, which this commits, given -m, a message
 //!                                  # and the page's path
+//! not_for_chats = false            # true: no chat reads this brain, which nothing
+//!                                  # checks. Asks kept from chats have pages in it
+//!                                  # only then
 //!
 //! [desk.desks.lamps.world]         # what the app wears around its asks
 //! ground = "#101820"               # with raised, line, ink and dim; the rest of
@@ -457,7 +460,12 @@ impl Desk {
                     media.came.notify_one();
                     let ask = store.post(&desk, ask, round_of.as_deref())?;
                     let url = format!("{url}{desk}#{}", ask.id);
-                    Ok(AskCreated { ask, url })
+                    let still_open = settings.still_open(&desk, &ask);
+                    Ok(AskCreated {
+                        ask,
+                        url,
+                        still_open,
+                    })
                 })
                 .await
             }

@@ -81,6 +81,10 @@ pub fn connector_set() -> Option<String> {
 /// it, never the chat: a node reads none, as it knows its chats by their
 /// door. Naming one only takes away: such a call runs the commands that are
 /// [`Command::open_to_chats`] and no other.
+///
+/// Only a `tools/call` on `/mcp` carries it. `/api/call/<name>`, which
+/// [`crate::product::Instance::call`] uses, names no chat: a chat's call
+/// passed on that way runs as nobody's, and is told what is kept from chats.
 pub const CHAT_META: &str = "ahjo/chat";
 
 /// What the chat is called whose call the current command runs for

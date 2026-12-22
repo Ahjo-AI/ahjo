@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ahjo_core::Error;
-use ahjo_desk_contract::DeskLine;
+use ahjo_desk_contract::{Ask, DeskLine, Round};
 use ahjo_desk_engine::{About, Desk, Jobs};
 use ahjo_node_kit::Config;
 use ahjo_node_kit::checkout;
@@ -81,6 +81,18 @@ pub struct BrainSection {
     pub root: Option<PathBuf>,
     #[serde(default = "brain_commit")]
     pub commit: Vec<String>,
+    /// No chat reads this brain, so asks kept from chats have pages in it.
+    #[serde(default)]
+    not_for_chats: bool,
+}
+
+impl BrainSection {
+    /// Where in the brain the page of the ask `id` is.
+    pub fn page_of(&self, id: &str) -> String {
+        let folder = self.folder.trim_end_matches('/');
+        let last = folder.rsplit('/').next().unwrap_or(folder);
+        format!("{folder}/desk-{last}-{}.md", id.to_lowercase())
+    }
 }
 
 fn brain_commit() -> Vec<String> {
@@ -175,10 +187,12 @@ impl Settings {
                     ));
                 }
             }
-            if desk.not_for_chats && desk.brain.is_some() {
+            let is_told = |brain: &BrainSection| !brain.not_for_chats;
+            if desk.not_for_chats && desk.brain.as_ref().is_some_and(is_told) {
                 return bad(format!(
-                    "desk {key} is kept from chats, which read the brain: it has not_for_chats or \
-                     a brain, not both"
+                    "desk {key} is kept from chats, and they read the brain its pages would be \
+                     in: leave brain out, or set brain.not_for_chats = true if no chat reads \
+                     that brain"
                 ));
             }
             if let Some(brain) = &mut desk.brain {
@@ -217,6 +231,7 @@ impl Settings {
                 }),
                 tells_beads: desk.tells_beads(),
                 tells_brain: desk.brain.is_some(),
+                brain_not_for_chats: (desk.brain.as_ref()).is_some_and(|brain| brain.not_for_chats),
                 not_for_chats: desk.not_for_chats,
             })
             .collect()
@@ -275,8 +290,34 @@ impl Settings {
             user: self.user.clone(),
             facets: brain.facets.clone(),
             fields: brain.fields.clone(),
+            not_for_chats: brain.not_for_chats,
         };
         Some((brain, about))
+    }
+
+    /// Where chats may still read what was answered before the last round of
+    /// `ask` kept it from them; nowhere, unless that round is the first to.
+    pub(crate) fn still_open(&self, desk: &str, ask: &Ask) -> Vec<String> {
+        let is_kept = |round: &Round| round.posted.not_for_chats;
+        let is_new = is_kept(&ask.now)
+            && !ask.history.iter().any(is_kept)
+            && ask.history.iter().any(|round| round.answer.is_some());
+        let Some(its) = self.desks.get(desk).filter(|desk| !desk.not_for_chats) else {
+            return Vec::new();
+        };
+        if !is_new {
+            return Vec::new();
+        }
+        let page = its.brain.as_ref().filter(|brain| !brain.not_for_chats);
+        let page = page.map(|brain| {
+            let page = brain.page_of(&ask.id);
+            let file = brain.root.as_ref().map(|root| root.join(&page));
+            let shown = file.map_or(page, |file| file.display().to_string());
+            format!("the brain page {shown}")
+        });
+        let told = its.tells_beads();
+        let told = told.then(|| format!("the comments on the Bead {}", ask.bead));
+        page.into_iter().chain(told).collect()
     }
 
     /// The check of a desk's hands jobs, which runs in its repo.
@@ -447,12 +488,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let plain = read(dir.path(), "").unwrap();
         assert_eq!(plain.meant_in(None, dir.path()).unwrap(), "desk");
+        let kept = |brain: &str| {
+            let desk = "[desk.desks.lamps]\nprefix = \"L\"\nnot_for_chats = true\n";
+            read(
+                dir.path(),
+                &format!("{desk}brain = {{ folder = \"a\"{brain} }}\n"),
+            )
+        };
+        assert!(kept(", not_for_chats = true").is_ok());
+        for brain in ["", ", not_for_chats = false", ", root = \"notes\""] {
+            let why = kept(brain).unwrap_err().message;
+            assert!(why.contains("brain.not_for_chats = true"), "{why}");
+        }
         for wrong in [
             "[desk.desks.lamps]\nprefix = \"L1\"\n",
             "[desk.desks.lamps]\nprefix = \"L\"\nfirst = 0\n",
             "[desk.desks.lamps]\nprefix = \"L\"\nunlisted = \"no\"\n",
             "[desk.desks.lamps]\nprefix = \"L\"\nnot_for_chats = 1\n",
-            "[desk.desks.lamps]\nprefix = \"L\"\nnot_for_chats = true\nbrain = { folder = \"a\" }\n",
             "[desk.desks.lamps]\nprefix = \"L\"\nhands = { check = [\"check\"] }\n",
             "[desk.desks.lamps]\nprefix = \"L\"\nwork = \"w\"\nhands = { check = [] }\n",
             "[desk.desks.api]\nprefix = \"L\"\n",

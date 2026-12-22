@@ -265,7 +265,7 @@ impl Store {
     }
 
     /// Queues the pages of these asks anew, or of all, where they have an
-    /// answer and are not kept from chats; which those are.
+    /// answer and the brain may be told of them; which those are.
     pub fn record_again(&self, desk: &str, ids: &[String]) -> Result<Vec<String>, Error> {
         let all: Vec<String>;
         let ids = match ids.is_empty() {
@@ -281,7 +281,8 @@ impl Store {
             for id in ids {
                 let (key, ask) = read(tx, *desk_id, desk, id)?;
                 let is_answered = ask.rounds().any(|round| round.answer.is_some());
-                if is_answered && !ask.is_kept_from_chats() {
+                let may_tell = desk.brain_not_for_chats || !ask.is_kept_from_chats();
+                if is_answered && may_tell {
                     queue_page(tx, key, ask.revision)?;
                     queued.push(ask.id);
                 }

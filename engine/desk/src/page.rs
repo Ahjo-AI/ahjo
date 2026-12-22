@@ -21,16 +21,18 @@ pub struct About {
     pub facets: Vec<String>,
     /// More front matter, as that brain's own rules want it.
     pub fields: BTreeMap<String, Value>,
+    /// No chat reads the brain they are in.
+    pub not_for_chats: bool,
 }
 
 /// The page of every answered round of `ask`, the last one first; `None`
 /// while no round has an answer.
 ///
-/// Nor has an ask kept from chats a page, whichever of its rounds says so:
-/// chats read the brain, and would read there what the desk does not tell
-/// them. A page written before a later round said so stays as it was.
+/// Nor has an ask kept from chats a page, whichever of its rounds says so,
+/// in a brain that chats read: they would read there what the desk does not
+/// tell them. A page written before a later round said so stays as it was.
 pub fn page(ask: &Ask, about: &About) -> Option<String> {
-    if ask.is_kept_from_chats() {
+    if ask.is_kept_from_chats() && !about.not_for_chats {
         return None;
     }
     let rounds: Vec<&Round> = ask

@@ -15,6 +15,7 @@ fn desk(key: &str, prefix: &str) -> Desk {
         jobs: None,
         tells_beads: true,
         tells_brain: true,
+        brain_not_for_chats: false,
         not_for_chats: false,
     }
 }
