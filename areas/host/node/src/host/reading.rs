@@ -99,6 +99,8 @@ impl Probe {
             disks,
             gpus,
             uptime: os::uptime(),
+            load: os::load(),
+            windows_memory: None,
             heavy: Some(heavy),
         }
     }

@@ -48,14 +48,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ahjo_host_contract::Reading;
 use ahjo_host_contract::record::{
     FoundBy, GroupAppeared, GroupAttribution, GroupEnded, GroupEnding, GroupEvent, GroupSample,
     HourLoad, MachineSample, Measured, MeterStarted, OpenGroup, RECORD_VERSION, SampleCadence,
 };
+use ahjo_host_contract::{Reading, Usage};
 use ahjo_node_kit::events::Log;
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinHandle;
+
+use crate::host::WindowsNow;
 
 pub use attribution::Sources;
 use store::Store;
@@ -134,6 +136,7 @@ pub struct Meter {
     readings: mpsc::Sender<Reading>,
     hour: Hour,
     held: Held,
+    windows: WindowsNow,
     task: JoinHandle<()>,
 }
 
@@ -162,7 +165,8 @@ impl Meter {
             working: true,
             why: None,
         }));
-        let shared = (hour.clone(), held.clone());
+        let windows = WindowsNow::default();
+        let shared = (hour.clone(), held.clone(), windows.clone());
         let task = tokio::spawn(async move {
             if let Err(why) = run(settings, &events, received, shared).await {
                 events.record("host", true, format!("Host's meter stopped: {why}"));
@@ -172,6 +176,7 @@ impl Meter {
             readings,
             hour,
             held,
+            windows,
             task,
         }
     }
@@ -184,6 +189,11 @@ impl Meter {
     /// The hour so far, kept as each machine line is written.
     pub fn hour(&self) -> Hour {
         self.hour.clone()
+    }
+
+    /// Windows' memory, kept as each machine line is written.
+    pub fn windows(&self) -> WindowsNow {
+        self.windows.clone()
     }
 
     /// Where the node sends each of its readings: the meter's minute,
@@ -261,7 +271,7 @@ async fn run(
     settings: Settings,
     events: &Arc<Log>,
     mut readings: mpsc::Receiver<Reading>,
-    (hour, held): (Hour, Held),
+    (hour, held, windows): (Hour, Held, WindowsNow),
 ) -> Result<(), String> {
     let store = open(&settings.records, events).await?;
     let sorting =
@@ -296,6 +306,7 @@ async fn run(
         order,
         hour,
         held,
+        windows,
     };
     meter.start(&tree)?;
     meter.ask(fill);
@@ -377,6 +388,7 @@ struct State {
     order: order::Order,
     hour: Hour,
     held: Held,
+    windows: WindowsNow,
 }
 
 fn written(error: std::io::Error) -> String {
@@ -845,6 +857,18 @@ impl State {
             Done::Machine(line) => {
                 self.machine_pending = false;
                 self.store.machine(&line).map_err(written)?;
+                if let Measured::Value(w) = &line.windows
+                    && let Ok(mut now) = self.windows.lock()
+                {
+                    let used = w.total.saturating_sub(w.available);
+                    *now = Some((
+                        line.t,
+                        Usage {
+                            used,
+                            total: w.total,
+                        },
+                    ));
+                }
                 let ended = self.fold.machine(&line);
                 self.summed(ended)?;
                 let now = self.fold.current();

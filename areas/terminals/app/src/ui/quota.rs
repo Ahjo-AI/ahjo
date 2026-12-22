@@ -404,35 +404,9 @@ fn refresh_mark(ink: gpui::Hsla, turn: f32, checked: bool) -> impl IntoElement {
     .size(px(16.))
 }
 
-fn dial(t: &Theme, left: f64) -> impl IntoElement {
-    let (track, ink) = (t.divider, if left < LOW { t.needs } else { t.chart });
-    canvas(
-        |_, _, _| (),
-        ahjo_app_kit::widgets::boundary::paint(
-            move |b: gpui::Bounds<gpui::Pixels>, _: (), window, _| {
-                let c = b.center();
-                let radius = b.size.width * 0.4;
-                for (portion, color) in [(1., track), ((left / 100.).clamp(0., 1.) as f32, ink)] {
-                    if portion == 0. {
-                        continue;
-                    }
-                    let mut p = PathBuilder::stroke(px(3.));
-                    p.move_to(point(c.x, c.y - radius));
-                    for i in 1..=48 {
-                        let angle = std::f32::consts::TAU * portion * (i as f32 / 48.);
-                        p.line_to(point(
-                            c.x + radius * angle.sin(),
-                            c.y - radius * angle.cos(),
-                        ));
-                    }
-                    if let Ok(path) = p.build() {
-                        window.paint_path(path, color);
-                    }
-                }
-            },
-        ),
-    )
-    .size(px(size::QUOTA_DIAL))
+fn dial(t: &Theme, left: f64) -> impl IntoElement + use<> {
+    let ink = if left < LOW { t.needs } else { t.chart };
+    ahjo_app_kit::widgets::dial::ring(t, size::QUOTA_DIAL, (left / 100.) as f32, ink)
 }
 
 /// A moment in Unix seconds as Unix ms at its nearest minute: a window

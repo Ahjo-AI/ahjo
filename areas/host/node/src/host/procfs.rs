@@ -158,6 +158,15 @@ pub fn parse_uptime(uptime: &str) -> Option<u64> {
     Some(seconds as u64)
 }
 
+/// The load average over the last minute.
+pub fn load() -> Option<f32> {
+    parse_load(&read("/proc/loadavg")?)
+}
+
+pub fn parse_load(loadavg: &str) -> Option<f32> {
+    loadavg.split_whitespace().next()?.parse().ok()
+}
+
 /// The first CPU's model name in `/proc/cpuinfo`.
 pub fn parse_cpu_model(cpuinfo: &str) -> Option<String> {
     cpuinfo.lines().find_map(|line| {
@@ -256,6 +265,12 @@ mod tests {
     fn uptime_is_whole_seconds() {
         assert_eq!(parse_uptime("350735.47 234388.90\n"), Some(350735));
         assert_eq!(parse_uptime(""), None);
+    }
+
+    #[test]
+    fn load_is_the_last_minutes_average() {
+        assert_eq!(parse_load("11.34 9.80 8.02 5/3210 98765\n"), Some(11.34));
+        assert_eq!(parse_load(""), None);
     }
 
     #[test]

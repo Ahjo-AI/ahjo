@@ -148,6 +148,11 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
     #[cfg(target_os = "linux")]
     let readings = meter.as_ref().map(meter::Meter::readings);
     #[cfg(target_os = "linux")]
+    let windows = meter
+        .as_ref()
+        .map(meter::Meter::windows)
+        .unwrap_or_default();
+    #[cfg(target_os = "linux")]
     let load = Arc::new(load::Load {
         records: section.records.as_ref().map(|r| setup.config.path(r)),
         journalctl: meter::journalctl(),
@@ -156,7 +161,7 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
         private,
     });
     #[cfg(not(target_os = "linux"))]
-    let readings = None;
+    let (readings, windows) = (None, host::WindowsNow::default());
     let processes = Arc::new(
         host::processes::Processes::new(processes_setup, setup.events.clone())
             .with_private(private_list.clone(), setup.home.clone())
@@ -192,6 +197,7 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
             timings.idle,
             setup.events.clone(),
             readings,
+            windows,
             processes.private_list(),
         )),
         #[cfg(target_os = "linux")]

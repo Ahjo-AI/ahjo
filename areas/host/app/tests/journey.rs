@@ -306,6 +306,9 @@ fn sample(cpu: f32) -> ReadingFrame {
             cpu: Some(40.),
             memory: 1 << 30,
         }]),
+        load: Some(12.),
+        uptime: Some(90_061),
+        windows_memory: Some(Usage { used: 3, total: 4 }),
         ..Reading::default()
     };
     ReadingFrame {
@@ -410,9 +413,7 @@ fn load(node: String, hour: Option<u64>) -> LoadShown {
                 linux_peak: Some(16_000_000_000),
                 linux: Some(12_000_000_000),
                 linux_total: Some(31_000_000_000),
-                // The last day's hours know their file cache; older
-                // ones were summed before it was read.
-                linux_file_cache: (back < 24).then_some(15_000_000_000),
+                linux_file_cache: Some(15_000_000_000),
                 windows_peak: Some(50_000_000_000),
                 windows: Some(40_000_000_000),
                 windows_total: Some(62_000_000_000),
@@ -539,14 +540,17 @@ fn host_journeys(cx: &mut TestAppContext) {
         running.control.on.load(Ordering::SeqCst)
     });
 
-    // Is this machine all right: the verdict says how much is wrong, the
-    // machine names each trouble, and every figure reads now. Its
-    // processes are the Processes page's, not the machine's verdict. With
-    // one node there is nothing to choose: no list, no options.
-    until(cx, "the verdict", |cx| shows(cx, "host-verdict-1"));
+    // What this machine is doing now, on dials: the one in trouble says so
+    // in its own place, and the uptime counts. With one node there is
+    // nothing to choose: no list, no options.
+    until(cx, "the memory dial, swapping", |cx| {
+        shows(cx, "now-memory-50%-failing")
+    });
     assert!(!shows(cx, "host-nodes"), "one node, nothing to choose");
-    let swapping = "host-trouble-Swapping 1.9 MiB/s: memory is short";
-    until(cx, "swap churn", |cx| shows(cx, swapping));
+    assert!(shows(cx, "now-windows-75%"));
+    assert!(shows(cx, "now-load-12.0"));
+    // The state's reading may be a minute old, so it tells no uptime.
+    assert!(!shows(cx, "now-uptime"));
     until(cx, "what is heavy", |cx| shows(cx, "host-heavy-rustc ×2"));
 
     // A reading as it comes.
@@ -584,8 +588,7 @@ fn host_journeys(cx: &mut TestAppContext) {
         assert!(shows(cx, at(format!("chart-load-grid-{grid}"))), "{grid}");
     }
     assert!(shows(cx, "chart-load-memory"));
-    // The file cache is drawn on the memory graph and told in the legend.
-    assert!(shows(cx, "legend-File cache, given back when needed"));
+    until(cx, "the uptime", |cx| shows(cx, "now-uptime"));
     // Pointing at a group shows its split by name.
     let group = cx
         .debug_bounds("legend-Agent harnesses")
@@ -602,12 +605,62 @@ fn host_journeys(cx: &mut TestAppContext) {
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(300));
     until(cx, "the split put away", |cx| !shows(cx, "load-split"));
-    // Pointing at a graph reads that hour.
+    // Pointing at a dial opens what is behind it, and a press keeps it.
+    let away = gpui::point(gpui::px(5.), gpui::px(5.));
+    let rest = |cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>| {
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+    };
+    let memory = cx.debug_bounds("now-memory-50%-failing").expect("the dial");
+    let load_at = cx.debug_bounds("load").expect("the load");
+    rest(cx, memory.center());
+    until(cx, "the dial's card", |cx| shows(cx, "now-card-memory"));
+    cx.simulate_click(memory.center(), Modifiers::none());
+    rest(cx, away);
+    until(cx, "the card kept", |cx| shows(cx, "now-card-memory"));
+    cx.simulate_keystrokes("escape");
+    until(cx, "the card put away", |cx| !shows(cx, "now-card-memory"));
+    // A press before its card has opened keeps it too.
+    cx.simulate_click(memory.center(), Modifiers::none());
+    until(cx, "the card at once", |cx| shows(cx, "now-card-memory"));
+    rest(cx, away);
+    assert!(shows(cx, "now-card-memory"), "kept with the pointer gone");
+    cx.simulate_keystrokes("escape");
+    until(cx, "it put away", |cx| !shows(cx, "now-card-memory"));
+    // The trouble gone, nothing has moved.
+    let mut well = gpu_sample.clone();
+    well.reading.at = now();
+    well.reading.swap_activity_bps = Some(0.);
+    send(frame(wire::HOST_READING, &well));
+    until(cx, "the memory dial, well", |cx| {
+        shows(cx, "now-memory-50%")
+    });
+    assert_eq!(cx.debug_bounds("load"), Some(load_at), "nothing moved");
+    assert_eq!(cx.debug_bounds("now-memory-50%"), Some(memory));
+    // The squares' key is behind the (i).
+    let info = cx.debug_bounds("info-load-key").expect("the (i)");
+    rest(cx, info.center());
+    until(cx, "the key", |cx| shows(cx, "load-key"));
+    rest(cx, away);
+    until(cx, "the key put away", |cx| !shows(cx, "load-key"));
+    // Pointing at a graph reads that hour, and opens its card; pressing
+    // opens it minute by minute.
     let graph = cx.debug_bounds("chart-load-processor").expect("the graph");
     cx.simulate_mouse_move(graph.center(), None, Modifiers::none());
     until(cx, "the hour under the pointer", |cx| {
         shows(cx, "load-readout")
     });
+    rest(cx, graph.center());
+    until(cx, "the graph's hour", |cx| shows(cx, "load-hour"));
+    cx.simulate_click(graph.center(), Modifiers::none());
+    until(cx, "the graph's hour, opened", |cx| {
+        shows(cx, "chart-load-minutes-processor")
+    });
+    assert_eq!(running.control.opened.lock().unwrap().drain(..).count(), 1);
+    cx.simulate_keystrokes("escape");
+    until(cx, "it put away", |cx| !shows(cx, "load-minutes"));
+    rest(cx, away);
     // This hour's square, today's last row: pointing shows the hour,
     // pressing opens it minute by minute.
     let grid = cx
@@ -623,10 +676,6 @@ fn host_journeys(cx: &mut TestAppContext) {
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(300));
     until(cx, "the hour's card", |cx| shows(cx, "load-hour"));
-    assert!(
-        shows(cx, "load-hour-file-cache"),
-        "this hour's file cache in its card"
-    );
     cx.simulate_click(square, Modifiers::none());
     until(cx, "the hour minute by minute", |cx| {
         shows(cx, "load-minutes") && shows(cx, "chart-load-minutes-processor")
@@ -651,7 +700,7 @@ fn host_journeys(cx: &mut TestAppContext) {
     );
     assert!(column.top() <= load.top(), "at the load's top");
     assert!(shows(cx, "machine-entry-Disks"));
-    assert!(shows(cx, "machine-line-Disks-/ 52% full, 48 GiB free"));
+    assert!(shows(cx, "machine-line-Disks-/ 52% full, 48 GB free"));
     // The hour's card put away first: the pointer leaves the squares.
     cx.simulate_mouse_move(
         gpui::point(gpui::px(5.), gpui::px(5.)),

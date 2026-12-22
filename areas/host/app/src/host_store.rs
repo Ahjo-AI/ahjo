@@ -2,6 +2,7 @@
 //! of it: the figures each row reads, what is wrong now, and the words a
 //! reading is written and handed over in. Plain data; the page draws it.
 
+use ahjo_app_kit::hub::now_ms;
 pub use ahjo_host_contract::{Disk, Event, Heavy, Point, Reading, State, Usage};
 use ahjo_host_contract::{
     EventFrame, HOST_EVENT as EVENT, HOST_READING as READING, HOST_STATE as STATE, MINUTE, Minute,
@@ -21,6 +22,12 @@ pub const DAY: u64 = 24 * HOUR;
 #[derive(Default)]
 pub struct NodeHost {
     pub state: State,
+    /// When the machine started, Unix ms, as its readings tell it.
+    pub started: Option<u64>,
+    /// When its latest reading came, by this app's clock: a node's own may
+    /// be off. The one a state brings may be a minute old already, or older
+    /// where the node stopped reading; the state does not say.
+    pub came: u64,
     open: Option<Minute>,
 }
 
@@ -63,6 +70,12 @@ impl Hosts {
         self.errors.get(node).into_iter().flat_map(BTreeMap::values)
     }
 
+    /// Whether what the machine reads now cannot be read. An event that
+    /// did not read says nothing of the figures.
+    pub fn figures_unread(&self, node: &str) -> bool {
+        (self.errors.get(node)).is_some_and(|e| e.contains_key(&STATE) || e.contains_key(&READING))
+    }
+
     fn read(&mut self, node: &str, kind: u8, body: &[u8]) -> serde_json::Result<Option<Event>> {
         match kind {
             EVENT => {
@@ -78,9 +91,14 @@ impl Hosts {
                 let mut s = serde_json::from_slice::<State>(body)?;
                 let over = s.events.len().saturating_sub(EVENTS_KEPT);
                 s.events.drain(..over);
+                // Its reading was taken up to a minute ago, so it does not
+                // tell the start; the next one does, at once while watched.
+                let started = self.nodes.get(node).and_then(|n| n.started);
                 self.nodes.insert(
                     node.to_string(),
                     NodeHost {
+                        started,
+                        came: now_ms(),
                         state: s,
                         open: None,
                     },
@@ -90,7 +108,7 @@ impl Hosts {
             READING => {
                 let r = serde_json::from_slice::<ReadingFrame>(body)?;
                 if let Some(n) = self.nodes.get_mut(node) {
-                    n.add(r);
+                    n.add(r, now_ms());
                 }
                 Ok(None)
             }
@@ -99,10 +117,23 @@ impl Hosts {
     }
 }
 
+/// When the machine started, by a reading that `came` then. Whole seconds
+/// and a slow way here only ever make the start look later, so the earliest
+/// told stands, until one is later by more than any delay: a restart.
+fn started(r: &Reading, came: u64, known: Option<u64>) -> Option<u64> {
+    let Some(up) = r.uptime else {
+        return known;
+    };
+    let told = came.saturating_sub(up * 1000);
+    known
+        .filter(|k| (*k..*k + MINUTE).contains(&told))
+        .or(Some(told))
+}
+
 impl NodeHost {
     /// A reading joins its minute, as the node's history does: the last
     /// minute the state brought, if it is still this one, or a new one.
-    fn add(&mut self, r: ReadingFrame) {
+    fn add(&mut self, r: ReadingFrame, came: u64) {
         let minutes = &mut self.state.minutes;
         let open = match self.open.take() {
             Some(m) if m.holds(r.point.at) => Some(m),
@@ -134,6 +165,8 @@ impl NodeHost {
         let end = r.point.at;
         minutes.retain(|p| p.at + DAY + MINUTE > end);
         self.open = Some(minute);
+        self.started = started(&r.reading, came, self.started);
+        self.came = came;
         self.state.latest = Some(r.reading);
     }
 }
@@ -255,6 +288,9 @@ const SWAPPING: f32 = 1024. * 1024.;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trouble {
     pub figure: Option<Figure>,
+    /// It happened earlier today rather than being so now: a process
+    /// killed for want of memory.
+    pub past: bool,
     pub text: String,
 }
 
@@ -270,6 +306,7 @@ pub fn troubles(s: &State, now: u64) -> Vec<Trouble> {
     {
         out.push(Trouble {
             figure: Some(Figure::Memory),
+            past: false,
             text: format!("Memory {} full: {}", percent(m.percent()), of(m)),
         });
     }
@@ -278,6 +315,7 @@ pub fn troubles(s: &State, now: u64) -> Vec<Trouble> {
     {
         out.push(Trouble {
             figure: Some(Figure::Memory),
+            past: false,
             text: format!("Swapping {}/s: memory is short", bytes(bps as u64)),
         });
     }
@@ -285,6 +323,7 @@ pub fn troubles(s: &State, now: u64) -> Vec<Trouble> {
         if e.kind == "host" && e.failure && e.at + DAY > now {
             out.push(Trouble {
                 figure: Some(Figure::Memory),
+                past: true,
                 text: format!("{} at {}", e.text, ahjo_app_kit::clock::hhmm(e.at)),
             });
             break;
@@ -296,6 +335,7 @@ pub fn troubles(s: &State, now: u64) -> Vec<Trouble> {
         if share.is_some_and(|p| p >= FULL_DISK) || (d.total > 0 && free < LOW_DISK) {
             out.push(Trouble {
                 figure: Some(Figure::Disk(i)),
+                past: false,
                 text: format!(
                     "Disk {} {} full: {} free",
                     d.name,
@@ -311,6 +351,7 @@ pub fn troubles(s: &State, now: u64) -> Vec<Trouble> {
         {
             out.push(Trouble {
                 figure: Some(Figure::Vram),
+                past: false,
                 text: format!("GPU memory {} full: {}", percent(m.percent()), of(m)),
             });
         }
@@ -319,6 +360,7 @@ pub fn troubles(s: &State, now: u64) -> Vec<Trouble> {
         {
             out.push(Trouble {
                 figure: Some(Figure::Gpu),
+                past: false,
                 text: format!("GPU at {c:.0} °C"),
             });
         }
@@ -326,9 +368,19 @@ pub fn troubles(s: &State, now: u64) -> Vec<Trouble> {
     out
 }
 
-/// Whether a figure's row is in trouble now.
+/// The day's last process killed for want of memory, in words. The host's
+/// other failures, which may be newer, are not told.
+pub fn last_kill(s: &State, now: u64) -> Option<String> {
+    let kill = |e: &&Event| {
+        e.kind == "host" && e.failure && e.at + DAY > now && e.text.starts_with("Out of memory")
+    };
+    let e = s.events.iter().rev().find(kill)?;
+    Some(format!("{} at {}", e.text, ahjo_app_kit::clock::hhmm(e.at)))
+}
+
+/// Whether a figure is in trouble now.
 pub fn warns(troubles: &[Trouble], figure: Figure) -> bool {
-    troubles.iter().any(|t| t.figure == Some(figure))
+    troubles.iter().any(|t| !t.past && t.figure == Some(figure))
 }
 
 /// A percent: one decimal below 10, whole above, `--` when unknown.
@@ -346,12 +398,13 @@ pub fn percent(v: Option<f32>) -> String {
     }
 }
 
-/// Bytes in 1024s: B, KiB, MiB, GiB, TiB; one decimal below 10.
+/// Bytes in 1024s, said as the load says them (`load_store::gb`): B, KB,
+/// MB, GB, TB; one decimal below 10.
 pub fn bytes(n: u64) -> String {
     if n == 0 {
         return "0 B".into();
     }
-    let units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let units = ["B", "KB", "MB", "GB", "TB"];
     let mut v = n as f64;
     let mut i = 0;
     while v >= 1024. && i < units.len() - 1 {
@@ -367,9 +420,25 @@ pub fn bytes(n: u64) -> String {
     }
 }
 
-/// `2.9 GiB of 31 GiB`.
+/// `2.9 GB of 31 GB`.
 pub fn of(u: Usage) -> String {
     format!("{} of {}", bytes(u.used), bytes(u.total))
+}
+
+/// An uptime as a clock counts it: `4d 06:12:08`, `06:12:08`.
+pub fn ticker(secs: u64) -> String {
+    let (d, h, m, s) = (
+        secs / 86_400,
+        secs % 86_400 / 3600,
+        secs % 3600 / 60,
+        secs % 60,
+    );
+    let clock = format!("{h:02}:{m:02}:{s:02}");
+    if d > 0 {
+        format!("{d}d {clock}")
+    } else {
+        clock
+    }
 }
 
 /// `3d 4h`, `4h 12m`, `12m`.
@@ -424,23 +493,7 @@ pub fn program(h: &Heavy) -> String {
     }
 }
 
-/// What one figure reads now, in words: `2.9 GiB of 31 GiB (9.4%)`.
-/// Names in a sentence, at most `most` of them: "A", "A and B",
-/// "A, B and C", "A, B and 2 more".
-pub fn listed(names: &[String], most: usize) -> String {
-    let shown = names.len().min(most.max(1));
-    let rest = names.len() - shown;
-    let mut parts: Vec<String> = names[..shown].to_vec();
-    if rest > 0 {
-        parts.push(format!("{rest} more"));
-    }
-    match parts.split_last() {
-        Some((last, [])) => last.clone(),
-        Some((last, first)) => format!("{} and {last}", first.join(", ")),
-        None => String::new(),
-    }
-}
-
+/// What one figure reads now, in words: `2.9 GB of 31 GB (9.4%)`.
 pub fn reading_words(figure: Figure, r: &Reading) -> String {
     let p = percent(figure.now(r));
     match figure.whole(r) {
@@ -558,18 +611,6 @@ pub fn change(grew: i64, total: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn names_read_as_a_sentence() {
-        let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(listed(&n(&["Ledger"]), 3), "Ledger");
-        assert_eq!(listed(&n(&["Ledger", "Memory"]), 3), "Ledger and Memory");
-        assert_eq!(listed(&n(&["A", "B", "C"]), 3), "A, B and C");
-        assert_eq!(
-            listed(&n(&["A", "B", "C", "D", "E"]), 3),
-            "A, B, C and 2 more"
-        );
-    }
-
     use super::*;
     use ahjo_host_contract::Gpu;
 
@@ -595,6 +636,20 @@ mod tests {
     }
 
     #[test]
+    fn a_late_reading_does_not_move_the_start_and_a_restart_does() {
+        let r = |up| Reading {
+            uptime: Some(up),
+            ..Reading::default()
+        };
+        let known = started(&r(100), 1_000_000, None);
+        assert_eq!(known, Some(900_000));
+        assert_eq!(started(&r(105), 1_012_000, known), known, "7 s late");
+        assert_eq!(started(&r(104), 1_003_500, known), Some(899_500));
+        assert_eq!(started(&r(5), 1_200_000, known), Some(1_195_000));
+        assert_eq!(started(&Reading::default(), 1_200_000, known), known);
+    }
+
+    #[test]
     fn unreadable_frames_set_errors_until_the_same_feed_recovers() {
         let mut hosts = Hosts::default();
         for kind in [STATE, READING, EVENT] {
@@ -610,6 +665,10 @@ mod tests {
         hosts.take("node", STATE, &state);
         assert_eq!(hosts.frame_errors("node").count(), 2);
         assert!(!hosts.errors["node"].contains_key(&STATE));
+        assert!(hosts.figures_unread("node"), "a reading still is not read");
+        hosts.errors.get_mut("node").unwrap().remove(&READING);
+        assert_eq!(hosts.frame_errors("node").count(), 1, "the event's");
+        assert!(!hosts.figures_unread("node"));
     }
 
     #[test]
@@ -698,7 +757,7 @@ mod tests {
         let t = troubles(&s, 0);
         assert_eq!(t.len(), 1, "{t:?}");
         assert_eq!(t[0].figure, Some(Figure::Disk(1)));
-        assert_eq!(t[0].text, "Disk C: 100% full: 5.0 GiB free");
+        assert_eq!(t[0].text, "Disk C: 100% full: 5.0 GB free");
         s.latest.as_mut().unwrap().disks.pop();
         assert!(troubles(&s, 0).is_empty());
 
@@ -766,8 +825,8 @@ mod tests {
         };
         assert_eq!(
             reference("rig", "wsl", &s, 0),
-            "host rig (wsl): all right. CPU 12%, Memory 4.0 GiB of 16 GiB (25%), \
-             Disk / 100 GiB of 400 GiB (25%), up 3d 4h. Heaviest: rustc ×2 in /srv/x 2.0 GiB 40% CPU"
+            "host rig (wsl): all right. CPU 12%, Memory 4.0 GB of 16 GB (25%), \
+             Disk / 100 GB of 400 GB (25%), up 3d 4h. Heaviest: rustc ×2 in /srv/x 2.0 GB 40% CPU"
         );
         assert_eq!(
             reference("pad", "windows", &State::default(), 0),
@@ -794,8 +853,8 @@ mod tests {
         assert_eq!(grew(&s, 1, 0), None);
         let tb = 1u64 << 40;
         assert_eq!(change(-(129 << 20), 2 * tb), "unchanged", "within rounding");
-        assert_eq!(change(40 << 30, 2 * tb), "+40 GiB");
-        assert_eq!(change(-(5 << 30), 2 * tb), "−5.0 GiB");
+        assert_eq!(change(40 << 30, 2 * tb), "+40 GB");
+        assert_eq!(change(-(5 << 30), 2 * tb), "−5.0 GB");
     }
 
     #[test]
@@ -804,7 +863,7 @@ mod tests {
         assert_eq!(percent(Some(30.4)), "30%");
         assert_eq!(percent(None), "--");
         assert_eq!(bytes(512), "512 B");
-        assert_eq!(bytes(280 * 1024u64.pow(3)), "280 GiB");
+        assert_eq!(bytes(280 * 1024u64.pow(3)), "280 GB");
         assert_eq!(uptime(4 * 3600 + 12 * 60), "4h 12m");
         assert_eq!(folder("/home/me/x", Some("/home/me")), "~/x");
         assert_eq!(folder("/srv/x", Some("/home/me")), "/srv/x");

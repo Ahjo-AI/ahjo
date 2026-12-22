@@ -6,7 +6,8 @@
 //!
 //! - [`time_stack`]: kinds of one measure stacked over a span, on a fixed
 //!   scale, each kind a [`Theme::series`] colour; the span pointed at is
-//!   read in its readout line.
+//!   read in its readout line, and may open what the page shows for it
+//!   and act when pressed, as an hour's square does.
 //! - [`hour_grid`]: days as rows of 24 hours, each hour a square shaded by
 //!   its [`Level`], marked for a problem or a restart, hatched when the
 //!   machine was off, edged in dots when it was up with nothing recorded,
@@ -14,7 +15,8 @@
 //!   square opens what the page shows for it; pressing it acts.
 //! - [`legend`]: the kinds a chart shows, each a swatch and its name;
 //!   pointing at one opens its split, which [`split`] draws.
-//! - [`key`]: what the squares' shades and marks mean.
+//! - [`key`]: what the squares' shades and marks mean, which [`info`], a
+//!   small (i), opens.
 
 use crate::popup::{Opener, OpensPopupOnClick, Spot};
 use crate::theme::{Theme, alpha, size, theme};
@@ -51,6 +53,8 @@ const STRIPE: f32 = 4.;
 const DOT: f32 = 1.5;
 /// A legend's swatch, and a split's bar at its longest.
 const SWATCH: f32 = 10.;
+/// The (i) that opens a key.
+const INFO: f32 = 20.;
 const SPLIT_BAR: f32 = 120.;
 const SPLIT_NAME: f32 = 140.;
 /// How long the pointer rests on a square before its popup opens.
@@ -138,6 +142,8 @@ pub struct Layer {
 }
 
 type Readout = Box<dyn Fn(Option<usize>, &Theme) -> AnyElement>;
+type OnSpan = Rc<dyn Fn(usize, Spot, &mut Window, &mut App)>;
+type PressSpan = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 /// Kinds of one measure stacked over `count` spans of `step` ms from
 /// `start`, from 0 at the foot to `top` at the head, which no value moves.
@@ -159,6 +165,8 @@ pub fn time_stack(
         ticks: vec![],
         readout: None,
         ground: None,
+        point: None,
+        press: None,
     }
 }
 
@@ -175,6 +183,8 @@ pub struct TimeStack {
     ticks: Vec<(u64, SharedString)>,
     readout: Option<Readout>,
     ground: Option<Hsla>,
+    point: Option<OnSpan>,
+    press: Option<PressSpan>,
 }
 
 impl TimeStack {
@@ -210,6 +220,22 @@ impl TimeStack {
         self.ground = Some(ground);
         self
     }
+
+    /// The pointer rested on a span: open what it shows against its spot,
+    /// as [`HourGrid::on_point`].
+    pub fn on_point(
+        mut self,
+        point: impl Fn(usize, Spot, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.point = Some(Rc::new(point));
+        self
+    }
+
+    /// A span was pressed.
+    pub fn on_press(mut self, press: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.press = Some(Rc::new(press));
+        self
+    }
 }
 
 /// What a chart keeps from one frame to the next.
@@ -217,6 +243,8 @@ impl TimeStack {
 struct Pointing {
     at: Option<usize>,
     width: Option<f32>,
+    /// The wait before the span's popup.
+    wait: Option<gpui::Task<()>>,
 }
 
 /// The stacked tops of each span: `tops[k][i]` is the top of kind `k` in
@@ -288,6 +316,8 @@ impl RenderOnce for TimeStack {
         let inks: Vec<Hsla> = self.layers.iter().map(|l| l.ink).collect();
         let ground = self.ground.unwrap_or(t.bg);
         let (count, top) = (self.count, self.top);
+        let (point_at, press) = (self.point.clone(), self.press.clone());
+        let pressable = press.is_some();
         let rule = alpha(t.divider, 0.6);
         let hair = alpha(t.text2, 0.6);
         let scale_at: Vec<f32> = self.scale.iter().map(|(v, _)| *v).collect();
@@ -297,7 +327,7 @@ impl RenderOnce for TimeStack {
             move |b: Bounds<Pixels>, hitbox: Hitbox, window, cx| {
                 let w = b.size.width;
                 let h = b.size.height;
-                let x_of = |edge: f32| b.origin.x + w * (edge / count.max(1) as f32);
+                let x_of = move |edge: f32| b.origin.x + w * (edge / count.max(1) as f32);
                 let y_of = |v: f32| b.origin.y + h * (1. - (v / top).clamp(0., 1.));
                 for v in &scale_at {
                     window.paint_quad(fill(
@@ -366,21 +396,55 @@ impl RenderOnce for TimeStack {
                         cx.notify();
                     });
                 }
+                let span_at = move |x: Pixels| {
+                    let share = ((x - b.origin.x) / b.size.width).clamp(0., 0.9999);
+                    (share * count as f32) as usize
+                };
+                if pressable {
+                    window.set_cursor_style(gpui::CursorStyle::PointingHand, &hitbox);
+                }
+                let hovered = hitbox.clone();
+                let (moved, point_at) = (state.clone(), point_at.clone());
                 window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                     if phase != DispatchPhase::Bubble {
                         return;
                     }
-                    let at = hitbox.is_hovered(window).then(|| {
-                        let share = ((e.position.x - b.origin.x) / b.size.width).clamp(0., 0.9999);
-                        (share * count as f32) as usize
+                    let at = hovered.is_hovered(window).then(|| span_at(e.position.x));
+                    if moved.read(cx).at == at {
+                        return;
+                    }
+                    let wait = at.zip(point_at.clone()).map(|(i, open)| {
+                        let rested = moved.clone();
+                        let left = x_of(i as f32);
+                        let span =
+                            Bounds::new(point(left, b.origin.y), sz(x_of(i as f32 + 1.) - left, h));
+                        window.spawn(cx, async move |cx| {
+                            cx.background_executor().timer(REST).await;
+                            let _ = cx.update(|window, cx| {
+                                if rested.read(cx).at == Some(i) {
+                                    open(i, Spot::thing(span), window, cx);
+                                }
+                            });
+                        })
                     });
-                    state.update(cx, |s, cx| {
-                        if s.at != at {
-                            s.at = at;
-                            cx.notify();
-                        }
+                    moved.update(cx, |s, cx| {
+                        s.at = at;
+                        s.wait = wait;
+                        cx.notify();
                     });
                 });
+                if let Some(press) = press.clone() {
+                    window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Bubble
+                            || e.button != MouseButton::Left
+                            || !hitbox.is_hovered(window)
+                        {
+                            return;
+                        }
+                        state.update(cx, |s, _| s.wait = None);
+                        press(span_at(e.position.x), window, cx);
+                    });
+                }
             },
         )
         .size_full();
@@ -859,6 +923,58 @@ impl RenderOnce for Legend {
             row = row.child(item);
         }
         row
+    }
+}
+
+type OpenInfo = Rc<dyn Fn(Spot, &mut Window, &mut App)>;
+
+/// A small round (i): resting on it (or pressing it) runs `open` with its
+/// spot, where the page opens what explains the thing beside it, such as
+/// [`key`], in a popup [`crate::popup::Popup::until_leave`].
+pub fn info(
+    id: impl Into<ElementId>,
+    open: impl Fn(Spot, &mut Window, &mut App) + 'static,
+) -> Info {
+    Info {
+        id: id.into(),
+        open: Rc::new(open),
+    }
+}
+
+/// See [`info`].
+#[derive(IntoElement)]
+pub struct Info {
+    id: ElementId,
+    open: OpenInfo,
+}
+
+impl RenderOnce for Info {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = theme(cx).clone();
+        let opener = window
+            .use_keyed_state(self.id.clone(), cx, |_, _| Opener::default())
+            .read(cx)
+            .clone();
+        let named = format!("info-{}", self.id);
+        let open = self.open;
+        div()
+            .id(self.id)
+            .debug_selector(move || named)
+            .relative()
+            .flex_none()
+            .size(px(INFO))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border_1()
+            .border_color(t.divider)
+            .text_size(px(size::SMALL))
+            .text_color(t.text2)
+            .cursor_pointer()
+            .hover(|d| d.border_color(t.accent).text_color(t.text))
+            .child("i")
+            .on_popup_hover(&opener, move |spot, window, cx| open(spot, window, cx))
     }
 }
 

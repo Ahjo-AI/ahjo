@@ -146,6 +146,15 @@ pub struct Reading {
     #[serde(default)]
     pub gpus: Vec<Gpu>,
     pub uptime: Option<u64>,
+    /// The load average over the last minute, where the system keeps one:
+    /// how much ran or waited for the processor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<f32>,
+    /// Windows' own memory where Linux runs under it (WSL), as the node's
+    /// meter last read it, at most a few minutes before. In the live
+    /// readings only: `ahjo host show` reads for itself and does not ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_memory: Option<Usage>,
     /// What is heaviest now: read only while someone looks at the host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heavy: Option<Vec<Heavy>>,

@@ -62,6 +62,14 @@ pub const IDLE: Duration = Duration::from_secs(60);
 /// enough that what is busy shows at once, long enough to measure.
 pub const SOON: Duration = Duration::from_secs(1);
 
+/// How old the meter's reading of Windows' memory may be and still be told
+/// as now: it reads once a minute, and one may be missed.
+const WINDOWS_STANDS: u64 = 3 * 60_000;
+
+/// Windows' memory as the meter last read it, and when (Unix ms): one
+/// query a minute answers both, so no reading here starts its own.
+pub type WindowsNow = Arc<Mutex<Option<(u64, ahjo_host_contract::Usage)>>>;
+
 /// The node's host: its facts, its history and the sampler keeping it.
 /// Dropping it stops the sampler.
 pub struct Host {
@@ -81,6 +89,8 @@ struct Shared {
     looked: Notify,
     /// Where each reading goes besides: the meter, whose minute it is.
     meter: Option<mpsc::Sender<Reading>>,
+    /// What the meter last read of Windows' memory.
+    windows: WindowsNow,
     /// The private workspaces: a heavy process in one says no folder.
     private: PrivateList,
 }
@@ -105,16 +115,24 @@ impl Host {
     /// first reading is taken at once.
     /// With no list of private workspaces named, none is private.
     pub fn start(every: Duration, idle: Duration, events: Arc<ahjo_node_kit::events::Log>) -> Host {
-        Host::feeding(every, idle, events, None, PrivateList::default())
+        Host::feeding(
+            every,
+            idle,
+            events,
+            None,
+            WindowsNow::default(),
+            PrivateList::default(),
+        )
     }
 
-    /// [`Host::start`], sending each reading to `meter` too, a heavy
-    /// process in one of `private`'s workspaces saying no folder.
+    /// [`Host::start`], sending each reading to `meter` too and telling
+    /// Windows' memory as the meter keeps it in `windows`, a heavy process in one of `private`'s workspaces saying no folder.
     pub fn feeding(
         every: Duration,
         idle: Duration,
         events: Arc<ahjo_node_kit::events::Log>,
         meter: Option<mpsc::Sender<Reading>>,
+        windows: WindowsNow,
         private: PrivateList,
     ) -> Host {
         let shared = Arc::new(Shared {
@@ -128,6 +146,7 @@ impl Host {
             watchers: AtomicUsize::new(0),
             looked: Notify::new(),
             meter,
+            windows,
             private,
         });
         let sampler = tokio::spawn(sample(shared.clone(), every, idle));
@@ -237,6 +256,12 @@ impl Shared {
     }
 }
 
+/// Windows' memory at `at`, unless the meter last read it too long ago.
+fn windows_now(windows: &WindowsNow, at: u64) -> Option<ahjo_host_contract::Usage> {
+    let (read, usage) = (*windows.lock().ok()?)?;
+    (at.saturating_sub(read) <= WINDOWS_STANDS).then_some(usage)
+}
+
 /// The sampler: one reading per tick, into history and out to every stream.
 /// It waits `idle` between readings while nobody looks and `every` while
 /// someone does; someone starting to look wakes it at once.
@@ -250,7 +275,8 @@ async fn sample(shared: Arc<Shared>, every: Duration, idle: Duration) {
             () = shared.looked.notified() => true,
         };
         let watched = shared.watched();
-        let reading = probe.read(watched).await;
+        let mut reading = probe.read(watched).await;
+        reading.windows_memory = windows_now(&shared.windows, reading.at);
         let now_killed = os::oom_kills();
         if let (Some(before), Some(now)) = (killed, now_killed)
             && now > before
@@ -304,6 +330,16 @@ mod tests {
         let _ = shared
             .readings
             .send(Arc::new(ahjo_host_contract::reading(&reading)));
+    }
+
+    #[test]
+    fn windows_memory_is_told_only_while_it_is_recent() {
+        let usage = ahjo_host_contract::Usage { used: 3, total: 4 };
+        let windows = WindowsNow::default();
+        assert_eq!(windows_now(&windows, 1_000), None);
+        *windows.lock().unwrap() = Some((1_000, usage));
+        assert_eq!(windows_now(&windows, 1_000 + WINDOWS_STANDS), Some(usage));
+        assert_eq!(windows_now(&windows, 1_001 + WINDOWS_STANDS), None);
     }
 
     fn json(frame: &[u8]) -> serde_json::Value {

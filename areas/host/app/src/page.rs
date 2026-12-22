@@ -1,6 +1,6 @@
-//! The Machine page: is this machine all right now. It shows the chosen
-//! node's machine across the page (the verdict, its load by the hour, a
-//! column of its software and disks, what is heavy); with several nodes,
+//! The Machine page: what this machine is doing now. It shows the chosen
+//! node's machine across the page (its load by the hour and as dials now,
+//! a column of its software and disks, what is heavy); with several nodes,
 //! the head chooses among them. Readings come over the host channel while
 //! the page shows. What runs on the machine is the Processes page's.
 
@@ -29,6 +29,10 @@ pub struct HostPage {
     pub(crate) shown: bool,
     pub(crate) sessions: Option<Entity<SessionList>>,
     pub(crate) focus: FocusHandle,
+    /// What a dial's card opens from, one for each of the dials.
+    pub(crate) dial_openers: [ahjo_app_kit::popup::Opener; 5],
+    /// Draws the uptime each second while the page shows.
+    pub(crate) ticking: Option<gpui::Task<()>>,
 }
 
 impl HostPage {
@@ -54,6 +58,8 @@ impl HostPage {
             shown: false,
             sessions,
             focus: cx.focus_handle(),
+            dial_openers: Default::default(),
+            ticking: None,
         }
     }
 
@@ -132,6 +138,7 @@ impl Page for HostPage {
 
     fn shown(&mut self, shown: bool, _: &mut Window, cx: &mut Context<Self>) {
         self.shown = shown;
+        self.tick(cx);
         if shown {
             for node in self.host.nodes(cx) {
                 self.read_load(node.id.as_str(), cx);

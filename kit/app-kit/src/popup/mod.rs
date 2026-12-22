@@ -262,6 +262,22 @@ pub trait OpensPopupOnClick: StatefulInteractiveElement + ParentElement + Sized 
     ) -> Self {
         let open = Rc::new(open);
         let click = open.clone();
+        self.on_popup_hover_or_click(
+            opener,
+            move |spot, window, cx| open(spot, window, cx),
+            move |spot, window, cx| click(spot, window, cx),
+        )
+    }
+
+    /// [`OpensPopupOnClick::on_popup_hover`] where a press opens something
+    /// else than a hover does: the same popup kept until it is put away.
+    fn on_popup_hover_or_click(
+        self,
+        opener: &Opener,
+        open: impl Fn(Spot, &mut Window, &mut App) + 'static,
+        click: impl Fn(Spot, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let open = Rc::new(open);
         let opener = opener.clone();
         let pressed = opener.clone();
         self.child(opener.track())

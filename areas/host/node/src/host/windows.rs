@@ -86,6 +86,11 @@ pub fn uptime() -> Option<u64> {
     Some(unsafe { GetTickCount64() } / 1000)
 }
 
+/// Windows keeps no load average.
+pub fn load() -> Option<f32> {
+    None
+}
+
 const VERSION_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 const CPU_KEY: &str = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0";
 

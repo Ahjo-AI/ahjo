@@ -1,11 +1,11 @@
 //! The machine's load, one section of its own: the last day as two
 //! stacked graphs on fixed scales (the processor of all its threads, the
-//! Linux memory it has, with the file cache the machine gives back when
-//! it needs the room drawn lightest on top), who used them by group with
+//! Linux memory it has), who used them by group with
 //! each group's split when pointed at, and eight days of hours as squares for the processor,
 //! Linux and Windows memory, the graphics card and waiting for memory or
-//! disk, with their key. Pointing at a square shows that hour; pressing
-//! it opens the hour minute by minute.
+//! disk, after the machine now (`now`), their key behind an (i). Pointing
+//! at an hour, on a graph or a square, shows it; pressing it opens the
+//! hour minute by minute.
 //!
 //! It reads `load_show`: as the page comes forward and then at most every
 //! few minutes while it shows, never the meter's series. Opening an hour
@@ -34,6 +34,8 @@ use gpui::{AnyElement, App, Context, Div, IntoElement, SharedString, div, prelud
 /// to a row down to theirs.
 const GRAPH_MIN: f32 = 360.;
 const GRID_MIN: f32 = 300.;
+/// The dials' card, so five stand side by side.
+const NOW_MIN: f32 = 384.;
 /// The top users an hour's popup names, and its width.
 const TOP: usize = 5;
 const HOUR_W: f32 = 340.;
@@ -45,7 +47,7 @@ fn zone() -> jiff::tz::TimeZone {
     jiff::tz::TimeZone::system()
 }
 
-fn card(t: &Theme, title: impl Into<SharedString>) -> Div {
+pub(crate) fn card(t: &Theme, title: impl Into<SharedString>) -> Div {
     pane::tile(t, false)
         .p(px(size::PAD / 2.))
         .gap(px(size::POPUP_GAP * 2.))
@@ -146,7 +148,13 @@ impl HostPage {
     pub(crate) fn load_section(&self, t: &Theme, node: &str, cx: &mut Context<Self>) -> Div {
         let section = pane::section(t, "Load").debug_selector(|| "load".into());
         let state = self.load.nodes.get(node);
-        let Some(shown) = state.and_then(|s| s.shown.as_ref()) else {
+        let shown = state.and_then(|s| s.shown.as_ref());
+        let beside = shown.is_some_and(|s| store::totals(s).1.is_some());
+        // What the machine does now is told with or without its records.
+        let now_card = self
+            .now_card(t, node, beside, cx)
+            .map(|c| c.flex_1().min_w(px(NOW_MIN)));
+        let Some(shown) = shown else {
             let words = match state.and_then(|s| s.error.as_ref()) {
                 // A node that keeps no records has no load to show.
                 Some((code, e)) if code == ahjo_host_contract::UNAVAILABLE => {
@@ -157,7 +165,10 @@ impl HostPage {
                 }
                 None => pane::meta(t, "Reading the load…", None),
             };
-            return section.child(words);
+            return section
+                .gap(px(size::SECTION_GAP))
+                .child(words)
+                .children(now_card);
         };
         let notes: Vec<Div> = state
             .map(NodeLoad::notes)
@@ -167,7 +178,10 @@ impl HostPage {
             .collect();
         if state.is_some_and(NodeLoad::counting) {
             // Nothing summed yet: no day drawn as the machine off.
-            return section.gap(px(size::SECTION_GAP)).children(notes);
+            return section
+                .gap(px(size::SECTION_GAP))
+                .children(notes)
+                .children(now_card);
         }
         let now = now_ms();
         let zone = zone();
@@ -187,7 +201,12 @@ impl HostPage {
                 )
                 .flex_1()
                 .min_w(px(GRAPH_MIN))
-                .child(graph(t, "load-processor", &day, true, 100., |v| pct(*v))),
+                .child(self.pointed(
+                    graph(t, "load-processor", &day, true, 100., |v| pct(*v)),
+                    node,
+                    day.start,
+                    cx,
+                )),
             )
             .child(
                 card(
@@ -201,16 +220,21 @@ impl HostPage {
                 )
                 .flex_1()
                 .min_w(px(GRAPH_MIN))
-                .child(graph(
-                    t,
-                    "load-memory",
-                    &day,
-                    false,
-                    linux.unwrap_or(1) as f32,
-                    |v| store::gb_fine(*v as u64),
+                .child(self.pointed(
+                    graph(
+                        t,
+                        "load-memory",
+                        &day,
+                        false,
+                        linux.unwrap_or(1) as f32,
+                        |v| store::gb_fine(*v as u64),
+                    ),
+                    node,
+                    day.start,
+                    cx,
                 )),
             );
-        let mut entries: Vec<Entry> = LoadGroup::ALL
+        let entries: Vec<Entry> = LoadGroup::ALL
             .iter()
             .enumerate()
             .map(|(k, g)| Entry {
@@ -219,13 +243,6 @@ impl HostPage {
                 split: true,
             })
             .collect();
-        if day.file_cache.iter().any(Option::is_some) {
-            entries.push(Entry {
-                name: FILE_CACHE.into(),
-                ink: file_cache_ink(t),
-                split: false,
-            });
-        }
         let at = node.to_owned();
         let legend = chart::legend("load-legend", entries, move |k, spot, _, cx| {
             let Some(group) = LoadGroup::ALL.get(k).copied() else {
@@ -245,7 +262,11 @@ impl HostPage {
             .into_iter()
             .map(|d| store::day_label(d, &zone).into())
             .collect();
-        let mut grids = div().flex().flex_wrap().gap(px(size::SECTION_GAP));
+        let mut grids = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(size::SECTION_GAP))
+            .children(now_card);
         for m in Measure::ALL {
             let squares = store::squares(shown, m, now, &zone);
             let rows: Vec<(SharedString, [Hour; 24])> =
@@ -262,29 +283,8 @@ impl HostPage {
             let grid = chart::hour_grid(format!("load-grid-{}", m.key()), rows)
                 .on_point(move |row, col, spot, _, cx| {
                     let told = store::square_hours(now, &point_zone, row, col);
-                    let Some(&hour) = told.first() else {
-                        return;
-                    };
-                    let (node, press) = (point_node.clone(), point_page.clone());
-                    let _ = point_page.update(cx, |p, cx| {
-                        let view = popup::drawn(
-                            &cx.entity(),
-                            move |page, _, cx| page.hour_card(&node, &told, cx),
-                            cx,
-                        );
-                        let node = point_node.clone();
-                        p.host.popup(
-                            Popup::beside(spot, view).until_leave().on_origin_click(
-                                move |window, cx| {
-                                    let node = node.clone();
-                                    let spot = Spot::point(window.mouse_position());
-                                    let _ = press
-                                        .update(cx, |p, cx| p.open_hour(&node, hour, spot, cx));
-                                },
-                            ),
-                            cx,
-                        );
-                    });
+                    let _ =
+                        point_page.update(cx, |p, cx| p.point_hour(&point_node, told, spot, cx));
                 })
                 .on_press(move |row, col, window, cx| {
                     let Some(hour) = store::square_hour(now, &press_zone, row, col) else {
@@ -302,18 +302,78 @@ impl HostPage {
                     .child(grid),
             );
         }
-        grids = grids.child(
-            card(t, "Key")
-                .flex_1()
-                .min_w(px(GRID_MIN))
-                .child(chart::key(t)),
-        );
+        let page = cx.entity().downgrade();
+        let key = chart::info("load-key", move |spot, _, cx| {
+            let _ = page.update(cx, |p, cx| {
+                let view = popup::drawn(
+                    &cx.entity(),
+                    |_, _, cx| {
+                        let key = chart::key(theme(cx)).p(px(size::PAD / 2.));
+                        Some(key.debug_selector(|| "load-key".into()).into_any_element())
+                    },
+                    cx,
+                );
+                p.host.popup(Popup::beside(spot, view).until_leave(), cx);
+            });
+        });
+        let legend = div()
+            .flex()
+            .items_center()
+            .gap(px(size::HEAD_GAP))
+            .child(div().flex_1().min_w_0().child(legend))
+            .child(key);
         section
             .gap(px(size::SECTION_GAP))
             .children(notes)
             .child(graphs)
             .child(legend)
             .child(grids)
+    }
+
+    /// A graph of the last day's hours from `start`, each opening as its
+    /// square does: its card when pointed at, minute by minute when
+    /// pressed.
+    fn pointed(
+        &self,
+        graph: chart::TimeStack,
+        node: &str,
+        start: u64,
+        cx: &mut Context<Self>,
+    ) -> chart::TimeStack {
+        let (point_page, press_page) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (point_node, press_node) = (node.to_owned(), node.to_owned());
+        graph
+            .on_point(move |i, spot, _, cx| {
+                let told = vec![start + i as u64 * HOUR];
+                let _ = point_page.update(cx, |p, cx| p.point_hour(&point_node, told, spot, cx));
+            })
+            .on_press(move |i, window, cx| {
+                let hour = start + i as u64 * HOUR;
+                let spot = Spot::point(window.mouse_position());
+                let _ = press_page.update(cx, |p, cx| p.open_hour(&press_node, hour, spot, cx));
+            })
+    }
+
+    /// Opens the card of an hour pointed at (`told`: both of an hour the
+    /// clocks tell twice); a press on it then opens the hour.
+    fn point_hour(&mut self, node: &str, told: Vec<u64>, spot: Spot, cx: &mut Context<Self>) {
+        let Some(&hour) = told.first() else {
+            return;
+        };
+        let at = node.to_owned();
+        let view = popup::drawn(
+            &cx.entity(),
+            move |page, _, cx| page.hour_card(&at, &told, cx),
+            cx,
+        );
+        let (page, node) = (cx.entity().downgrade(), node.to_owned());
+        let card = Popup::beside(spot, view)
+            .until_leave()
+            .on_origin_click(move |window, cx| {
+                let spot = Spot::point(window.mouse_position());
+                let _ = page.update(cx, |p, cx| p.open_hour(&node, hour, spot, cx));
+            });
+        self.host.popup(card, cx);
     }
 
     /// A group's split over the last day, as its legend entry opens it.
@@ -397,9 +457,9 @@ impl HostPage {
             card = card.children(hour_figures(&t, shown, *hour));
         }
         let press = if told.len() > 1 {
-            "Press the square for the first of the two minute by minute"
+            "Press for the first of the two minute by minute"
         } else {
-            "Press the square for the hour minute by minute"
+            "Press for the hour minute by minute"
         };
         Some(
             card.child(kit::note(&t, press, Some(t.dim)))
@@ -454,28 +514,13 @@ impl HostPage {
         };
         let processor = by_minute(minutes, &|m, k| m.processor_by[k]);
         let memory = by_minute(minutes, &|m, k| m.memory_by[k] as f32);
-        let file_cache: Vec<Option<f32>> = (0..60u64)
-            .map(|i| {
-                let at = opened.hour + i * 60_000;
-                minutes
-                    .iter()
-                    .find(|x| x.t / 60_000 * 60_000 == at)
-                    .and_then(|x| x.linux_file_cache)
-                    .map(|c| c as f32)
-            })
-            .collect();
-        let day = |layers: [Vec<Option<f32>>; 5], file_cache: Vec<Option<f32>>| LastDay {
-            start: opened.hour,
-            processor: layers.clone(),
-            memory: layers,
-            file_cache,
-        };
         shell
             .child(
                 card(&t, format!("Processor, of {threads} threads")).child(minute_graph(
                     &t,
                     "load-minutes-processor",
-                    &day(processor, vec![]),
+                    opened.hour,
+                    processor,
                     100.,
                     |v| pct(*v),
                 )),
@@ -490,7 +535,8 @@ impl HostPage {
                 .child(minute_graph(
                     &t,
                     "load-minutes-memory",
-                    &day(memory, file_cache),
+                    opened.hour,
+                    memory,
                     linux.unwrap_or(1) as f32,
                     |v| store::gb_fine(*v as u64),
                 )),
@@ -536,16 +582,6 @@ fn hour_figures(t: &Theme, shown: &LoadShown, hour: u64) -> Vec<Div> {
         line("Processor peak", p(h.processor_peak)),
         line("Linux memory peak", of(h.linux_peak, h.linux_total)),
     ];
-    // An hour summed before the cache was read says nothing of it.
-    if let Some(c) = h.linux_file_cache {
-        out.push(
-            line(
-                "File cache, given back",
-                format!("{} average", store::gb_fine(c)),
-            )
-            .debug_selector(|| "load-hour-file-cache".into()),
-        );
-    }
     out.extend([
         line("Windows memory peak", of(h.windows_peak, h.windows_total)),
         line("Graphics card busy", p(h.graphics_peak)),
@@ -613,45 +649,24 @@ fn graph(
     processor: bool,
     top: f32,
     say: impl Fn(&f32) -> String + Clone + 'static,
-) -> impl IntoElement {
-    let (layers, file_cache) = if processor {
-        (day.processor.clone(), vec![])
+) -> chart::TimeStack {
+    let layers = if processor {
+        day.processor.clone()
     } else {
-        (day.memory.clone(), day.file_cache.clone())
+        day.memory.clone()
     };
-    stack(
-        t, id, day.start, HOUR, 24, layers, file_cache, top, say, hhmm,
-    )
+    stack(t, id, day.start, HOUR, 24, layers, top, say, hhmm)
 }
 
 fn minute_graph(
     t: &Theme,
     id: &'static str,
-    day: &LastDay,
+    start: u64,
+    layers: [Vec<Option<f32>>; 5],
     top: f32,
     say: impl Fn(&f32) -> String + Clone + 'static,
-) -> impl IntoElement {
-    stack(
-        t,
-        id,
-        day.start,
-        60_000,
-        60,
-        day.processor.clone(),
-        day.file_cache.clone(),
-        top,
-        say,
-        hhmm,
-    )
-}
-
-/// The file cache's legend entry, which says what it is.
-const FILE_CACHE: &str = "File cache, given back when needed";
-
-/// The file cache's colour: the lightest grey of the ramp, so it reads as
-/// room the machine has rather than as more of what is used.
-fn file_cache_ink(t: &Theme) -> gpui::Hsla {
-    t.ramp[0]
+) -> chart::TimeStack {
+    stack(t, id, start, 60_000, 60, layers, top, say, hhmm)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -662,19 +677,13 @@ fn stack(
     step: u64,
     count: usize,
     layers: [Vec<Option<f32>>; 5],
-    file_cache: Vec<Option<f32>>,
     top: f32,
     say: impl Fn(&f32) -> String + Clone + 'static,
     when: fn(u64) -> String,
-) -> impl IntoElement {
+) -> chart::TimeStack {
     let mut s = chart::time_stack(id, start, step, count, top).ground(t.surface);
     for (k, values) in layers.iter().enumerate() {
         s = s.layer(t.series[k], values.clone());
-    }
-    // On top of what is used: never more than the room left (the node
-    // clamps it so), so the stack stays within the scale.
-    if file_cache.iter().any(Option::is_some) {
-        s = s.layer(file_cache_ink(t), file_cache.clone());
     }
     for share in [0., 0.5, 1.] {
         s = s.scale(top * share, say(&(top * share)));
@@ -707,19 +716,9 @@ fn stack(
             .filter(|(_, v)| *v > 0.)
             .map(|(k, v)| format!("{} {}", group_name(LoadGroup::ALL[*k]), say(v)))
             .collect();
-        // The cache beside the total, before the groups, which the line
-        // may cut short.
-        let cache = match file_cache.get(i).copied().flatten() {
-            Some(c) if c > 0. => format!(" + {} file cache", say(&c)),
-            _ => String::new(),
-        };
         div()
             .debug_selector(|| "load-readout".into())
-            .child(format!(
-                "{when} · {}{cache} · {}",
-                say(&total),
-                named.join(", ")
-            ))
+            .child(format!("{when} · {} · {}", say(&total), named.join(", ")))
             .into_any_element()
     })
 }

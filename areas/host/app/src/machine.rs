@@ -1,5 +1,5 @@
-//! The machine: is it all right now. The verdict and what is wrong; then
-//! its load filling the page (`load`), what is heavy while something is
+//! The machine: its load filling the page (`load`) with what it is doing
+//! now (`now`), what is heavy while something is
 //! and what happened today, beside a narrow column of the other parts
 //! (the software, heavy's jobs, the disks), each a few lines that open it
 //! in full.
@@ -121,13 +121,7 @@ impl HostPage {
             .gap(px(size::SECTION_GAP))
             .child(main)
             .child(column);
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(px(size::SECTION_GAP))
-            .child(self.verdict(t, id, s, &troubles))
-            .child(parts);
-        frame(head, body)
+        frame(head, parts)
     }
 
     /// The software's entry in the column: a few lines, the whole reading
@@ -261,75 +255,6 @@ impl HostPage {
             .text_color(t.text)
             .into_any_element(),
         )
-    }
-
-    /// All right, or what is wrong: each trouble in the failed colour.
-    fn verdict(&self, t: &Theme, id: &str, s: &State, troubles: &[Trouble]) -> Div {
-        let r = s.latest.as_ref().expect("a reading");
-        let unread_host = self.hosts.frame_errors(id).count();
-        let n = troubles.len() + unread_host;
-        let mut facts = vec![];
-        if let Some(up) = r.uptime {
-            facts.push(format!("Up {}", store::uptime(up)));
-        }
-        // The headline names what to look at; the lines under it say why.
-        let mut names: Vec<String> = troubles
-            .iter()
-            .map(|x| match x.figure {
-                Some(f) => f.name(Some(r)),
-                None => x.text.clone(),
-            })
-            .collect();
-        if unread_host > 0 {
-            names.push("the host readings".into());
-        }
-        names.dedup();
-        let (words, colour) = match n {
-            0 => ("All right".to_string(), t.text),
-            _ => (format!("Look at {}", store::listed(&names, 3)), t.error),
-        };
-        let mut out = div().flex().flex_col().gap(px(size::LABEL_BOTTOM)).child(
-            div()
-                .debug_selector(move || format!("host-verdict-{n}"))
-                .flex()
-                .flex_wrap()
-                .items_baseline()
-                .gap_x(px(size::HEAD_GAP * 2.))
-                .child(kit::page_title(t, words).text_color(colour))
-                .child(div().text_color(t.text2).child(facts.join(" · "))),
-        );
-        for trouble in troubles {
-            let selector = format!("host-trouble-{}", trouble.text);
-            out = out.child(
-                div()
-                    .debug_selector(move || selector)
-                    .min_h(px(size::ROW))
-                    .flex()
-                    .items_center()
-                    .text_color(t.error)
-                    .child(ahjo_app_kit::widgets::select::label(
-                        format!("trouble-{}", trouble.text),
-                        trouble.text.clone(),
-                    )),
-            );
-        }
-        for text in self.hosts.frame_errors(id) {
-            let selector = format!("host-trouble-{text}");
-            out = out.child(
-                // The reason names a path and a parse error: it wraps.
-                div()
-                    .debug_selector(move || selector)
-                    .min_h(px(size::ROW))
-                    .min_w_0()
-                    .whitespace_normal()
-                    .text_color(t.error)
-                    .child(ahjo_app_kit::widgets::select::label(
-                        format!("unread-{text}"),
-                        text.clone(),
-                    )),
-            );
-        }
-        out
     }
 
     /// The programs that weigh on the machine, heaviest first.
