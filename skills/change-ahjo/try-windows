@@ -537,8 +537,9 @@ jq -n --arg node "$node" --arg theme "${theme:-}" --arg size "${size:-}" \
    + (if $size != "" then {size: ($size | tonumber)} else {} end)' > "$RUN/appdata/Ahjo/app.json"
 # APPDATA and LOCALAPPDATA point every file the apps keep (settings, logs,
 # the Desk's web view, Brain's cache) into the run; TEMP and TMP the copies
-# a file's own Windows app opens.
-printf 'APPDATA=%s\r\nLOCALAPPDATA=%s\r\nTEMP=%s\r\nTMP=%s\r\n' "$RUNW\\appdata" "$RUNW\\localappdata" \
+# a file's own Windows app opens. AHJO_SWARM_NO_CAPTURE: a report opened in
+# a try neither captures nor covers his screen, nor takes his keyboard.
+printf 'APPDATA=%s\r\nLOCALAPPDATA=%s\r\nTEMP=%s\r\nTMP=%s\r\nAHJO_SWARM_NO_CAPTURE=1\r\n' "$RUNW\\appdata" "$RUNW\\localappdata" \
   "$RUNW\\temp" "$RUNW\\temp" > "$RUN/env.txt"
 exe() { printf '%s\\target\\release\\ahjo-%s.exe' "$(wslpath -w "$WIN")" "$1"; }
 # With --versions the apps start as if Update had just restarted them from

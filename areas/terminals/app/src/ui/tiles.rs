@@ -902,7 +902,7 @@ impl Terminals {
         frame.child(head).child(body).into_any_element()
     }
 
-    fn bound_pane_screen(&self, i: usize) -> Option<SharedScreen> {
+    pub(super) fn bound_pane_screen(&self, i: usize) -> Option<SharedScreen> {
         let b = self.settings.workspace.shown(i)?;
         let s = self.fleet.session(&b.key)?;
         let p = s
@@ -2457,7 +2457,11 @@ impl Terminals {
         };
         let ask = match link.target {
             links::Target::Url(url) => return cx.open_url(&url),
-            links::Target::Diagram(source) => return self.open_diagram(source, cx),
+            links::Target::Diagram(source) => {
+                let of = pane.and_then(|p| self.fleet.session_of_pane(&p.node, p.pane));
+                let of = of.map(Key::of);
+                return self.open_diagram(source, of, cx);
+            }
             links::Target::WorkItem(id) => {
                 let Some(pane) = pane else { return };
                 Ask::Reveal {

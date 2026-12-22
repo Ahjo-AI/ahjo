@@ -247,6 +247,7 @@ async fn lists_sessions_and_reads_a_screen() {
     assert_eq!(by_name, windows);
     assert_eq!(windows["windows"][0]["pane"], alpha["panes"][0]["id"]);
     assert!(!windows["windows"][0]["cwd"].as_str().unwrap().is_empty());
+    assert_eq!(windows["private"], false);
     assert!(
         node.call("session_list_windows", json!({"session":"missing"}))
             .await

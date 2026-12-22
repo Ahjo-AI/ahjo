@@ -245,10 +245,13 @@ fn session_list_windows(ctx: &Arc<Ctx>) -> Command {
         async move {
             let session = find(&ctx, &args.session)
                 .map_err(|error| Error::new(COMMAND_FAILED, format!("{error:#}")))?;
-            ctx.hub
-                .windows(&session.id)
+            let listed = async {
+                let windows = ctx.hub.windows(&session.id).await?;
+                anyhow::Ok((windows, ctx.hub.is_private_now(&session.id).await?))
+            };
+            listed
                 .await
-                .map(|windows| {
+                .map(|(windows, private)| {
                     let windows = windows
                         .into_iter()
                         .map(|w| TerminalWindow {
@@ -258,7 +261,10 @@ fn session_list_windows(ctx: &Arc<Ctx>) -> Command {
                             cwd: w.cwd,
                         })
                         .collect::<Vec<_>>();
-                    SessionWindowsListed { windows }
+                    SessionWindowsListed {
+                        windows,
+                        private: Some(private),
+                    }
                 })
                 .map_err(|error| Error::new(COMMAND_FAILED, format!("{error:#}")))
         }

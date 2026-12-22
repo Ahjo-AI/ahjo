@@ -1490,6 +1490,23 @@ async fn a_session_belongs_to_the_project_it_was_started_in() {
             "{hidden}"
         );
     }
+    // A pane that goes into a private workspace makes its session private
+    // as asked, before the session list has read its folder again, and so
+    // does a pane beside the one shown.
+    let asked = async |name: &str| {
+        let session = json!({ "session": name });
+        h.call("session_list_windows", session).await.unwrap()["private"].clone()
+    };
+    assert_eq!(asked("hidden").await, true);
+    assert_eq!(asked("nowhere").await, false);
+    let secret = secret.display().to_string();
+    h.tmux
+        .run(&["split-window", "-d", "-t", "nowhere", "-c", &secret]);
+    eventually("the second pane in the private workspace", || {
+        (h.tmux.display("nowhere:.1", "#{pane_current_path}") == secret).then_some(())
+    })
+    .await;
+    assert_eq!(asked("nowhere").await, true);
     // A project made since, inside another, is found for a session in it.
     let new = h.projects.join("games/korpi/tools");
     std::fs::create_dir_all(&new).unwrap();

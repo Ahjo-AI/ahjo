@@ -8,6 +8,7 @@ use ahjo_core::frame::Kinds;
 
 pub mod commands;
 mod down;
+pub mod drawn;
 pub mod session_copy;
 pub mod session_name;
 pub use down::{

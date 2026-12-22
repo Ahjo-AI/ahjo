@@ -3,6 +3,7 @@
 mod actions;
 mod chords;
 mod diagram;
+mod drawn;
 mod events;
 mod folder_field;
 mod launcher;

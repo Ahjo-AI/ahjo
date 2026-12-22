@@ -25,6 +25,10 @@ pub struct Painted {
     pub density: f32,
 }
 
+/// How a diagram handed to Send begins: a reference that does is what a
+/// session printed, not a line naming a thing.
+pub const BLOCK: &str = "```mermaid";
+
 pub struct DiagramView {
     host: Host,
     /// The mermaid text the session printed: what Send hands over.
@@ -120,9 +124,9 @@ impl DiagramView {
         .detach();
     }
 
-    /// The diagram as a session reads it: its mermaid block.
+    /// The diagram as a session reads it: its mermaid block ([`BLOCK`]).
     fn reference(&self) -> String {
-        format!("```mermaid\n{}\n```", self.source.trim_end())
+        format!("{BLOCK}\n{}\n```", self.source.trim_end())
     }
 
     fn room_px(&self) -> Option<Px> {

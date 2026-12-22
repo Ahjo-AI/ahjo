@@ -257,6 +257,8 @@ pub struct Terminals {
     /// The diagram last shown in the window's panel, for its chip to take
     /// away again.
     pub diagram: Option<gpui::WeakEntity<super::diagram::DiagramView>>,
+    /// The session that printed it, if known.
+    pub diagram_of: Option<Key>,
     /// What the name field names, while it is open.
     pub naming: Option<Naming>,
     /// Status lines said since the page last handed them to the app.
@@ -452,7 +454,13 @@ impl Terminals {
             }
         });
         // What the page asks of the nodes, and says, leaves as it redraws.
-        cx.observe_self(|p, cx| p.flush(cx)).detach();
+        // Whose words it draws is published then too, so no change of tab,
+        // tile or Peek is missed.
+        cx.observe_self(|p, cx| {
+            p.flush(cx);
+            p.publish_drawn(cx);
+        })
+        .detach();
         let nodes = host.known_nodes(cx);
         let mut s = Self {
             host,
@@ -467,6 +475,7 @@ impl Terminals {
             shown: false,
             quota: Default::default(),
             diagram: None,
+            diagram_of: None,
             send_area: cx.focus_handle(),
             naming: None,
             said,
@@ -549,6 +558,8 @@ impl Terminals {
         let rail = cx.new(|cx| super::rail::Rail::new(&page, cx));
         s.host
             .lend_side(rail.into(), ahjo_app_kit::hub::SideOn::EveryPage, cx);
+        // Said from the start: a report leaves its picture out until it is.
+        s.publish_drawn(cx);
         s
     }
 

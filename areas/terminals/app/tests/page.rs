@@ -22,6 +22,7 @@ use ahjo_terminals_app::Terminals;
 use ahjo_terminals_app::store::sessions::Key;
 use ahjo_terminals_app::store::workspace::MAX_WINDOWS;
 use ahjo_terminals_contract::SessionList;
+use ahjo_terminals_contract::drawn::DrawnAt;
 use ahjo_testkit::node::Node;
 use ahjo_testkit::tmux::Server;
 use gpui::{
@@ -424,6 +425,25 @@ fn open_pages_with_alpha<'a>(
         })
     });
     (shell, cx, settings)
+}
+
+/// Waits for the page to say it draws the words of exactly `names` at `at`,
+/// as a report reads it.
+fn until_drawn(
+    cx: &mut VisualTestContext,
+    shell: &Entity<Shell>,
+    at: ahjo_terminals_contract::drawn::DrawnAt,
+    names: &[&str],
+) {
+    use ahjo_terminals_contract::drawn::SessionsDrawn;
+    let host = shell.read_with(cx, |s, _| Host::new(s.hub()));
+    let drawn = cx.update(|_, cx| host.model::<SessionsDrawn>(cx)).unwrap();
+    until(cx, &format!("{names:?} drawn at {at:?}"), |cx| {
+        drawn.read_with(cx, |d, _| {
+            let there = d.drawn.iter().filter(|d| d.at == at);
+            there.map(|d| d.name.as_str()).collect::<Vec<_>>() == names
+        })
+    });
 }
 
 /// A new folder `name` beside the test's settings, which a session started
@@ -2896,7 +2916,7 @@ fn a_mouse_down_anywhere_outside_peek_closes_it(cx: &mut TestAppContext) {
     let Some(running) = start("peek-click-outside") else {
         return;
     };
-    let (_shell, cx, settings) = open_with_alpha(&running, "peek-click-outside", cx);
+    let (shell, cx, settings) = open_with_alpha(&running, "peek-click-outside", cx);
     let page = PAGE.with(|p| p.borrow().clone()).unwrap();
     let (alpha, beta) = (
         format!("row-{}::alpha", running.node),
@@ -2912,6 +2932,9 @@ fn a_mouse_down_anywhere_outside_peek_closes_it(cx: &mut TestAppContext) {
     until(cx, "beta peeked", |cx| {
         cx.debug_bounds("peek-body").is_some()
     });
+
+    until_drawn(cx, &shell, DrawnAt::Layer("peek"), &["beta"]);
+    until_drawn(cx, &shell, DrawnAt::Page, &["alpha"]);
 
     // What is done inside stays inside: a click, a selection dragged out
     // of the card, a menu opened in its terminal and its item picked.
@@ -2946,6 +2969,7 @@ fn a_mouse_down_anywhere_outside_peek_closes_it(cx: &mut TestAppContext) {
     until(cx, "a click on the peeked row closes Peek", |cx| {
         peeked(cx).is_none() && cx.debug_bounds("peek").is_none()
     });
+    until_drawn(cx, &shell, DrawnAt::Layer("peek"), &[]);
 
     // The app's top bar, outside the page, closes it too, and a right
     // click outside does.
@@ -3157,7 +3181,7 @@ fn hook_reports_mark_session_and_tab_until_cli_seen(cx: &mut TestAppContext) {
     let Some(running) = start("terminals-hook-journey") else {
         return;
     };
-    let (_shell, cx, settings) = open_with_alpha(&running, "hook-journey", cx);
+    let (shell, cx, settings) = open_with_alpha(&running, "hook-journey", cx);
     let page = PAGE.with(|p| p.borrow().clone()).unwrap();
     cx.update(|_, cx| page.update(cx, |p, _| p.settings.event_tone = true));
     let key = Key {
@@ -3190,6 +3214,8 @@ fn hook_reports_mark_session_and_tab_until_cli_seen(cx: &mut TestAppContext) {
                     && p.tab_marked(0)
             })
         });
+        // Its row says "ready", on every page.
+        until_drawn(cx, &shell, DrawnAt::LeftColumn, &["alpha"]);
         until(cx, "tone requested on the test platform", |_| {
             TONES
                 .lock()
@@ -3210,6 +3236,7 @@ fn hook_reports_mark_session_and_tab_until_cli_seen(cx: &mut TestAppContext) {
                 p.fleet.session(&key).is_some_and(|s| p.marked(s).is_none()) && !p.tab_marked(0)
             })
         });
+        until_drawn(cx, &shell, DrawnAt::LeftColumn, &[]);
     }
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
@@ -3371,7 +3398,7 @@ fn a_mermaid_diagram_a_session_prints_draws_small_and_opens_beside(cx: &mut Test
     let Some(running) = start("terminals-diagram") else {
         return;
     };
-    let (_shell, cx, settings) = open_with_alpha(&running, "diagram", cx);
+    let (shell, cx, settings) = open_with_alpha(&running, "diagram", cx);
     let page = PAGE.with(|p| p.borrow().clone()).unwrap();
     // As Claude Code shows a mermaid block: no fences, the body indented.
     let command = "printf '\\033[2J\\033[Hflowchart LR\\n    A[Build] --> B[Test]\\n\\ndone\\n'";
@@ -3388,6 +3415,7 @@ fn a_mermaid_diagram_a_session_prints_draws_small_and_opens_beside(cx: &mut Test
     // It opens in the window's panel, and Send hands it to a session as
     // its mermaid block.
     assert!(cx.debug_bounds("panel-right").is_some(), "in the panel");
+    until_drawn(cx, &shell, DrawnAt::Panel("diagram"), &["alpha"]);
     click(cx, "diagram-send".into());
     until(cx, "Send with the diagram", |cx| {
         page.read_with(cx, |p, _| {
@@ -3396,6 +3424,7 @@ fn a_mermaid_diagram_a_session_prints_draws_small_and_opens_beside(cx: &mut Test
             })
         })
     });
+    until_drawn(cx, &shell, DrawnAt::Panel("send"), &["alpha"]);
     // Back goes from Send to the diagram it was opened over.
     click(cx, "panel-back".into());
     until(cx, "Send closed, the diagram back", |cx| {
@@ -4824,7 +4853,7 @@ fn search_shows_and_marks_a_wrapped_history_match(cx: &mut TestAppContext) {
     let Some(running) = start("search-marked-history") else {
         return;
     };
-    let (_shell, cx, settings) = open_with_alpha(&running, "search-marked-history", cx);
+    let (shell, cx, settings) = open_with_alpha(&running, "search-marked-history", cx);
     let page = PAGE.with(|p| p.borrow().clone()).unwrap();
     tmux(
         &running,
@@ -4848,6 +4877,7 @@ fn search_shows_and_marks_a_wrapped_history_match(cx: &mut TestAppContext) {
     until(cx, "search result", |cx| {
         cx.debug_bounds("find-match-0").is_some()
     });
+    until_drawn(cx, &shell, DrawnAt::Panel("find"), &["alpha"]);
     click(cx, "find-match-0".into());
     until(cx, "matched line selected in the terminal", |cx| {
         page.read_with(cx, |p, _| {

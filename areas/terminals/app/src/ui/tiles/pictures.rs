@@ -25,7 +25,7 @@ use gpui::{AppContext, ImageFormat, Task};
 use std::sync::Arc;
 
 /// A diagram in the window's panel.
-const DIAGRAM: &str = "diagram";
+pub(in crate::ui) const DIAGRAM: &str = "diagram";
 
 /// The most pictures one window draws small at a time.
 const MOST: usize = 12;
@@ -334,7 +334,12 @@ impl Terminals {
 
     /// A diagram drawn whole in the window's panel, as a picture opens;
     /// the same diagram's chip takes it away again.
-    pub(in crate::ui) fn open_diagram(&mut self, source: String, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn open_diagram(
+        &mut self,
+        source: String,
+        of: Option<crate::store::sessions::Key>,
+        cx: &mut Context<Self>,
+    ) {
         let shown = self.host.panel_shows(DIAGRAM, cx)
             && self
                 .diagram
@@ -363,6 +368,8 @@ impl Terminals {
                 };
                 let view = cx.new(|cx| DiagramView::new(host.clone(), source, svg, drawn, cx));
                 p.diagram = Some(view.downgrade());
+                p.diagram_of = of;
+                cx.notify();
                 host.show_panel(ahjo_app_kit::panel::Panel::new(DIAGRAM, view), cx);
             });
         })

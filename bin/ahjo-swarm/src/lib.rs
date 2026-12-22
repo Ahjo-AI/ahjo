@@ -119,8 +119,13 @@ pub fn run() {
                     shell.hub().update(cx, |hub, _| {
                         hub.build = env!("AHJO_VERSION");
                         hub.versions = ahjo_core::versions::parse(listing);
-                        hub.capture = capture::window;
-                        hub.capture_screen = capture::screen;
+                        // A try on the user's desktop (try-windows) reads
+                        // no pixels: a report then opens over the page, not
+                        // over a picture of his screen with his keyboard.
+                        if std::env::var_os("AHJO_SWARM_NO_CAPTURE").is_none() {
+                            hub.capture = capture::window;
+                            hub.capture_screen = capture::screen;
+                        }
                     });
                     shell.offer_updates(env!("AHJO_VERSION"), window, cx);
                     shell

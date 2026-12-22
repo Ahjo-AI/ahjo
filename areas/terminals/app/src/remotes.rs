@@ -174,6 +174,10 @@ impl Remotes {
         self.get(&key.node)?.ended_screen(key, pane)
     }
 
+    pub fn ended_private(&self, key: &Key) -> Option<bool> {
+        self.get(&key.node)?.ended_private(key)
+    }
+
     pub fn retain_ended_screens(&mut self, bindings: &HashSet<Key>) {
         for client in &mut self.list {
             client.retain_ended_screens(bindings);

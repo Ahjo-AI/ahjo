@@ -88,6 +88,8 @@ pub struct Draft {
     pub source: Option<Key>,
     /// The reference is the line naming a session (`send::session_reference`).
     pub names_a_session: bool,
+    /// The reference is a diagram a session printed: which one, if known.
+    pub printed_by: Option<Option<Key>>,
     /// Files from this computer, written on the target's node on send.
     pub files: Vec<Attachment>,
     /// Why the last send did not simply arrive, shown above the actions.
@@ -253,12 +255,16 @@ impl Terminals {
         // not, until a send of it arrives (`settle`): opened for another,
         // the one shown is kept and that session's own comes back.
         let files = self.swap_draft(target.as_ref(), cx);
+        let printed = reference
+            .as_ref()
+            .is_some_and(|r| r.starts_with(super::diagram::BLOCK));
         let launch_grid = self.launch_grids.borrow()[self.settings.workspace.focus];
         self.send = Draft {
             draft_for: target.clone(),
             reference,
             source,
             names_a_session,
+            printed_by: printed.then(|| self.diagram_of.clone()),
             files,
             launch_grid,
             ..Default::default()

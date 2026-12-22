@@ -165,17 +165,6 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
         })
     });
     let host = shell.read_with(cx, |s, _| Host::new(s.hub()));
-    let sessions = cx
-        .update(|_, cx| host.model::<ahjo_terminals_contract::SessionList>(cx))
-        .unwrap();
-    sessions.update(cx, |s, cx| {
-        s.focused = Some(ahjo_terminals_contract::FocusedSession {
-            node: "node".into(),
-            user: "user".into(),
-            name: "alpha".into(),
-        });
-        cx.notify();
-    });
     // The projects are held back while the report opens.
     std::fs::remove_file(&gate).unwrap();
     cx.simulate_keystrokes("ctrl-shift-f12");
@@ -234,9 +223,8 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
         "Title"
     );
     // gpui's test platform has no pixels to capture, and the node has no
-    // terminals, so it lists no session: the report says so rather than
-    // failing, and leaves out the focused session, which nothing says is
-    // not in a private workspace.
+    // terminals, so it shows no session: the report says so rather than
+    // failing.
     let description = std::fs::read_to_string(filed.join("description")).unwrap();
     assert!(
         description.starts_with("Body\n\nReport: ")
@@ -244,10 +232,9 @@ fn reports_file_to_beads_and_github_with_context_and_escape_discards(cx: &mut Te
         "{description}"
     );
     assert!(
-        description.contains("\nFocused session: left out, not listed by its node"),
+        description.contains("\nSessions shown: none"),
         "{description}"
     );
-    assert!(!description.contains("alpha"), "{description}");
     assert_eq!(std::fs::read_to_string(filed.join("type")).unwrap(), "task");
     cx.simulate_keystrokes("ctrl-shift-f12");
     until(cx, "the report box again", |cx| {

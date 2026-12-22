@@ -670,6 +670,11 @@ pub struct ProjectsListed {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct SessionWindowsListed {
     pub windows: Vec<TerminalWindow>,
+    /// Whether the session is in a private workspace, by the folders its
+    /// panes are in as asked, not as last listed. `None` from a node too
+    /// old to say, which a reader takes as private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private: Option<bool>,
 }
 
 ahjo_core::typed_commands! {

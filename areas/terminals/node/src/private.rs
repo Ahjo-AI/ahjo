@@ -46,6 +46,9 @@ pub struct PrivateWorkspaces {
     read: Mutex<Option<(SystemTime, Roots)>>,
     /// The list was found missing and that was said.
     said_missing: AtomicBool,
+    /// The roots as last answered by, and whether they have changed since
+    /// [`Self::has_changed`] was asked.
+    answered: Mutex<(Option<Roots>, bool)>,
 }
 
 impl PrivateWorkspaces {
@@ -55,6 +58,7 @@ impl PrivateWorkspaces {
             home,
             read: Mutex::new(None),
             said_missing: AtomicBool::new(false),
+            answered: Mutex::default(),
         }
     }
 
@@ -70,7 +74,25 @@ impl PrivateWorkspaces {
         }
     }
 
+    /// Whether the list has changed since this was last asked, so what was
+    /// said of sessions by it may no longer hold.
+    pub fn has_changed(&self) -> bool {
+        self.roots();
+        let mut answered = self.answered.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut answered.1)
+    }
+
     fn roots(&self) -> Roots {
+        let roots = self.read_roots();
+        let mut answered = self.answered.lock().unwrap_or_else(|e| e.into_inner());
+        if answered.0.as_ref() != Some(&roots) {
+            let first = answered.0.replace(roots.clone()).is_none();
+            answered.1 |= !first;
+        }
+        roots
+    }
+
+    fn read_roots(&self) -> Roots {
         let stamp = match std::fs::metadata(&self.list) {
             Ok(meta) => meta.modified().ok(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -195,6 +217,7 @@ mod tests {
         let private = list(&dir, r#"{"roots":[]}"#);
         assert!(!private.holds(Some("/retreat")));
         assert!(!private.holds(None));
+        assert!(!private.has_changed(), "the first reading is no change");
         // A later write, with a later modification time.
         let file = dir.join("private-workspaces.json");
         std::fs::write(&file, r#"{"roots":[{"path":"/retreat"}]}"#).unwrap();
@@ -206,6 +229,10 @@ mod tests {
             .set_modified(later)
             .unwrap();
         assert!(private.holds(Some("/retreat")));
+        assert!(private.has_changed());
+        assert!(!private.has_changed(), "a change is told once");
+        std::fs::remove_file(&file).unwrap();
+        assert!(private.has_changed(), "a list gone is a change");
     }
 
     #[cfg(unix)]

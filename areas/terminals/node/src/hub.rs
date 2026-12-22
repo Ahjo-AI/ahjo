@@ -196,6 +196,32 @@ impl Hub {
         }
     }
 
+    /// Whether a session is in a private workspace as asked: by its
+    /// [`Self::place`], or because any of its panes is in one now, which the
+    /// session list says only once it has read the pane's folder again. When
+    /// the list of private workspaces changed since this was last asked,
+    /// every client is sent its sessions again.
+    pub async fn is_private_now(&self, session: &str) -> Result<bool> {
+        let Some(private) = &self.private else {
+            return Ok(false);
+        };
+        let known = (self.sessions().into_iter())
+            .find(|s| s.id == session)
+            .context("session no longer exists")?;
+        let (server, id) = self.session(session)?;
+        self.read_places(std::slice::from_ref(&known)).await;
+        let folders = server
+            .backend()
+            .command(&["list-panes", "-s", "-t", id, "-F", "#{pane_current_path}"])
+            .await?;
+        let mut folders = folders.lines().map(|f| Some(f).filter(|f| !f.is_empty()));
+        let is_private = self.place(&known).private || folders.any(|folder| private.holds(folder));
+        if private.has_changed() {
+            self.generation.send_modify(|n| *n += 1);
+        }
+        Ok(is_private)
+    }
+
     /// Reads where `sessions` were started, so [`Self::place`] knows it.
     pub async fn read_places(&self, sessions: &[SessionInfo]) {
         if let Some(places) = &self.places {

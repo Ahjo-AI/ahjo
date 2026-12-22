@@ -127,8 +127,10 @@ mod win32 {
         QueryFullProcessImageNameW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClientRect, GetCursorPos, GetWindowRect, GetWindowTextW,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        EnumWindows, GWL_EXSTYLE, GetClientRect, GetCursorPos, GetLayeredWindowAttributes,
+        GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, WINDOW_EX_STYLE,
+        WS_EX_LAYERED, WS_EX_TRANSPARENT,
     };
     use windows::core::{BOOL, PWSTR};
 
@@ -255,6 +257,7 @@ mod win32 {
             })
             .ok_or_else(|| failed("the monitor under the pointer is not one the app knows"))?;
         let scale = width as f32 / f32::from(bounds.size.width).max(1.);
+        let windows_before = shown_on(on, scale)?;
         let picture = painted(
             None,
             width,
@@ -276,12 +279,24 @@ mod win32 {
                 .is_ok()
             },
         )?;
-        let windows = shown()
+        Ok(Screen {
+            picture,
+            bounds,
+            windows: shown_on(on, scale)?,
+            windows_before,
+        })
+    }
+
+    /// The windows that show on the monitor at `on`, the front one first,
+    /// placed from its corner in gpui's pixels.
+    fn shown_on(on: RECT, scale: f32) -> Result<Vec<Shown>, Error> {
+        let windows = shown()?;
+        Ok(windows
             .into_iter()
-            .filter(|(r, _, _)| {
+            .filter(|(r, _)| {
                 r.left < on.right && r.right > on.left && r.top < on.bottom && r.bottom > on.top
             })
-            .map(|(r, title, program)| Shown {
+            .map(|(r, window)| Shown {
                 bounds: Bounds {
                     origin: point(
                         px((r.left - on.left) as f32 / scale),
@@ -292,21 +307,47 @@ mod win32 {
                         px((r.bottom - r.top) as f32 / scale),
                     ),
                 },
-                title: title.into(),
-                program: program.into(),
-                project: None,
+                ..window
             })
-            .collect();
-        Ok(Screen {
-            picture,
-            bounds,
-            windows,
-        })
+            .collect())
     }
 
-    /// Every window that shows, the front one first: where it is on the
-    /// screen, its title and its program's file name.
-    fn shown() -> Vec<(RECT, String, String)> {
+    /// Programs whose windows never let what is behind them through. Any
+    /// other's may, such as a terminal with a clear background, and Windows
+    /// does not say which do.
+    const SOLID: &[&str] = &[
+        "ahjo-brain.exe",
+        "ahjo-desk.exe",
+        "brave.exe",
+        "chrome.exe",
+        "firefox.exe",
+        "msedge.exe",
+    ];
+
+    /// Whether `hwnd` is laid over the screen for the eye only: clicks pass
+    /// through it to the window behind, or it is wholly clear, as Wispr
+    /// Flow's and NVIDIA's are (ahjo-s0xd). And whether it may be partly
+    /// clear.
+    fn clear(hwnd: HWND) -> (bool, bool) {
+        // SAFETY: reads a window's style and layering by handle, into a
+        // byte and flags that live for the call.
+        unsafe {
+            let style = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
+            let layered = style.contains(WS_EX_LAYERED);
+            let (mut alpha, mut flags) = (255u8, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+            let read = layered
+                && GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags))
+                    .is_ok();
+            let faded_out = read && flags.contains(LWA_ALPHA) && alpha == 0;
+            (style.contains(WS_EX_TRANSPARENT) || faded_out, layered)
+        }
+    }
+
+    /// Every window that shows, the front one first, with where it is on
+    /// the screen; its bounds on the monitor are left to the caller. Fails
+    /// when it cannot say where every window of this app's is: a report
+    /// would take the picture for one without it.
+    fn shown() -> Result<Vec<(RECT, Shown)>, Error> {
         unsafe extern "system" fn each(hwnd: HWND, out: LPARAM) -> BOOL {
             // SAFETY: `out` is the vector `shown` passes for the length of
             // the enumeration, on this thread.
@@ -319,7 +360,8 @@ mod win32 {
         // call; the calls after it read windows by handle and fill buffers
         // of the sizes given.
         unsafe {
-            let _ = EnumWindows(Some(each), LPARAM(&mut all as *mut Vec<HWND> as isize));
+            EnumWindows(Some(each), LPARAM(&mut all as *mut Vec<HWND> as isize))
+                .map_err(|e| failed(&e.to_string()))?;
             all.into_iter()
                 .filter_map(|hwnd| {
                     if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
@@ -337,32 +379,49 @@ mod win32 {
                     if cloaked != 0 {
                         return None;
                     }
+                    let (see_through, layered) = clear(hwnd);
+                    let mut pid = 0u32;
+                    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                    let is_own = pid == std::process::id();
+                    if see_through && !is_own {
+                        return None;
+                    }
                     let mut title = [0u16; 512];
                     let n = GetWindowTextW(hwnd, &mut title);
-                    if n <= 0 {
+                    if n <= 0 && !is_own {
                         return None;
                     }
                     let mut rect = RECT::default();
-                    GetWindowRect(hwnd, &mut rect).ok()?;
-                    Some((
+                    match GetWindowRect(hwnd, &mut rect) {
+                        Ok(()) => {}
+                        Err(e) if is_own => return Some(Err(failed(&e.to_string()))),
+                        Err(_) => return None,
+                    }
+                    let program = program(pid).unwrap_or_default();
+                    let solid = SOLID.iter().any(|s| s.eq_ignore_ascii_case(&program));
+                    Some(Ok((
                         rect,
-                        String::from_utf16_lossy(&title[..n as usize]),
-                        program(hwnd).unwrap_or_default(),
-                    ))
+                        Shown {
+                            bounds: Bounds::default(),
+                            title: String::from_utf16_lossy(&title[..n.max(0) as usize]).into(),
+                            program: program.into(),
+                            project: None,
+                            is_own,
+                            is_solid: solid && !layered,
+                        },
+                    )))
                 })
                 .collect()
         }
     }
 
-    /// The file name of the program `hwnd` belongs to ("chrome.exe").
-    fn program(hwnd: HWND) -> Option<String> {
-        let mut pid = 0u32;
+    /// The file name of the program process `pid` runs ("chrome.exe").
+    fn program(pid: u32) -> Option<String> {
         let mut path = [0u16; 1024];
         let mut len = path.len() as u32;
         // SAFETY: the process is opened to read its name only and closed
         // again; `path` is as long as `len` says.
         unsafe {
-            GetWindowThreadProcessId(hwnd, Some(&mut pid));
             let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
             let named = QueryFullProcessImageNameW(
                 process,

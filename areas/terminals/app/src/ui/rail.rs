@@ -245,7 +245,7 @@ impl Terminals {
     /// What a session's row is marked with: what it asks, which outranks
     /// what it last reported (a question on its screen, else the
     /// needs-input report's), or else that report.
-    fn row_marks(&self, s: &Session) -> (Option<String>, Option<AgentEvent>) {
+    pub(super) fn row_marks(&self, s: &Session) -> (Option<String>, Option<AgentEvent>) {
         let mark = self.marked(s).cloned();
         let asks = sessions::waiting(s).map(str::to_owned).or_else(|| {
             mark.as_ref()
