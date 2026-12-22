@@ -51,8 +51,9 @@ struct HarnessArea {
     shapes: Option<Arc<shape::Roots>>,
     /// The node's commands, which a chat's harness read asks Files through.
     files: ahjo_node_kit::mcp::Commands,
-    /// The harnesses whose quota the node reads, in order.
-    quota: Vec<String>,
+    /// The harnesses whose quota the node reads, in order; `None` reads
+    /// those installed here ([`quota::installed`]), looked up at each read.
+    quota: Option<Vec<String>>,
 }
 
 struct SyncState {
@@ -120,8 +121,9 @@ impl SyncState {
 
 /// `[harness]`: overrides the probed home and executable path for a node
 /// environment; `quota` names the harnesses whose quota the node reads
-/// (`claude`, `openai`, `codex`, `agy`; all except `openai` when left out), so a harness the
-/// user has no plan for stays off the Sessions rail.
+/// (`claude`, `openai`, `codex`, `agy`; when left out, all except `openai`
+/// whose program is installed), so a harness the user has no plan for stays
+/// off the Sessions rail.
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Section {
@@ -132,11 +134,9 @@ struct Section {
 
 pub fn build(setup: &Setup) -> Result<Built> {
     let section: Section = setup.config.section(NAME)?;
-    let quota = section
-        .quota
-        .clone()
-        .unwrap_or_else(|| quota::DEFAULT.map(String::from).to_vec());
-    if let Some(unknown) = quota.iter().find(|h| !quota::SOURCES.contains(&h.as_str())) {
+    let quota = section.quota.clone();
+    if let Some(unknown) = (quota.iter().flatten()).find(|h| !quota::SOURCES.contains(&h.as_str()))
+    {
         anyhow::bail!(
             "[harness] quota names {unknown}; the node reads the quota of {}",
             quota::SOURCES.join(", ")
@@ -258,6 +258,7 @@ impl Area for HarnessArea {
             async move {
                 let home =
                     home.ok_or_else(|| Error::new(FAILED, "this node has no home folder"))?;
+                let harnesses = harnesses.unwrap_or_else(|| quota::installed(&home));
                 let selected = match &request.refresh {
                     Some(name) if harnesses.contains(name) => std::slice::from_ref(name),
                     Some(name) => {

@@ -571,12 +571,16 @@ pub fn automatic(flags: &Flags, on: bool) -> Result<Value, Error> {
     }))
 }
 
-/// Holds the lock that lets one upgrade run here at a time: the watch's,
-/// or one by hand, from the node or from a build named.
+/// Holds the lock that lets one install or upgrade of Swarm run here at a
+/// time: the watch's, or one by hand, from the node or from a build named.
 pub struct Lock(#[allow(dead_code)] std::fs::File);
 
 pub fn lock() -> Result<Lock, Error> {
     let path = path()?.with_extension("lock");
+    // Not there yet on a first install.
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| io("creating", dir, e))?;
+    }
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -587,7 +591,7 @@ pub fn lock() -> Result<Lock, Error> {
         Ok(()) => Ok(Lock(file)),
         Err(std::fs::TryLockError::WouldBlock) => Err(Error::new(
             "upgrade_busy",
-            "another upgrade runs here now; nothing was changed",
+            "another ahjo install or upgrade runs here now; nothing was changed",
         )),
         Err(std::fs::TryLockError::Error(e)) => Err(io("locking", &path, e)),
     }

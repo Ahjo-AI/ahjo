@@ -29,6 +29,19 @@ const AGY_TIMEOUT: Duration = Duration::from_secs(240);
 /// How much of a Codex session's end is searched for its last reading.
 const CODEX_TAIL: u64 = 1 << 20;
 
+/// The [`DEFAULT`] harnesses this machine has: one whose program is not on
+/// the executable path is left out, so a machine without it shows no row.
+pub fn installed(home: &Home) -> Vec<String> {
+    let program = |harness: &str| match harness {
+        "agy" => "agy-account".to_owned(),
+        other => other.to_owned(),
+    };
+    (DEFAULT.iter())
+        .filter(|harness| home.which(&program(harness)).is_some())
+        .map(|harness| (*harness).to_owned())
+        .collect()
+}
+
 pub async fn read(home: &Home, harnesses: &[String], fresh: bool) -> Quotas {
     // Few harnesses, and agy's reading outlasts the others together.
     let mut read = Vec::with_capacity(harnesses.len());
@@ -426,6 +439,28 @@ fn agy_accounts(json: &str) -> Result<Quota, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fresh machine has none of them, and its rail shows no row
+    /// (ahjo-cg9w).
+    #[cfg(unix)]
+    #[test]
+    fn only_the_harnesses_on_the_path_are_read_by_default() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ahjo-quota-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let home = Home {
+            dir: dir.clone(),
+            path: vec![dir.clone()],
+        };
+        assert!(installed(&home).is_empty());
+        for program in ["codex", "agy-account"] {
+            let file = dir.join(program);
+            std::fs::write(&file, "").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(installed(&home), ["codex", "agy"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn claude_says_what_is_used_and_the_quota_is_what_is_left() {

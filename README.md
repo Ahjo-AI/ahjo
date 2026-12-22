@@ -167,6 +167,9 @@ The node runs with defaults until you write `~/.config/ahjo/config.toml`.
 the same. The app opens its window through X11, or WSLg in WSL. If it lacks
 a library, the script names it; on Debian or Ubuntu,
 `sudo apt-get install -y libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-xkb1`.
+It draws through your graphics driver. On a machine without one it draws in
+software, which needs Ubuntu 24.04 or newer: on 22.04 its window stays black.
+The node and the `ahjo` command work on both.
 
 ### Private connector settings
 
@@ -287,8 +290,14 @@ before you install anything. Then:
   [`DESIGN.md`](DESIGN.md) what good looks like in the app,
   [`GLOSSARY.md`](GLOSSARY.md) what its words mean and
   [`SECURITY.md`](SECURITY.md) whom a node trusts.
-- [`skills/change-ahjo`](skills/change-ahjo/SKILL.md) is how to change Ahjo
-  itself.
+- To change Ahjo itself, build it as
+  [Build from source](#build-from-source) says and run what CI runs before
+  you open a pull request: `cargo fmt --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings` and
+  `cargo nextest run --workspace`, which needs tmux and
+  [cargo-nextest](https://nexte.st). [`skills/change-ahjo`](skills/change-ahjo/SKILL.md)
+  says where each kind of change lives, but its paths, worktrees and `heavy`
+  are the author's own machine's: leave those steps out.
 
 ## Ideas and contributions
 

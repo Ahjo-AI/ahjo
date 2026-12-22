@@ -284,7 +284,7 @@ pub fn stage(files: &[(String, PathBuf)], apps: &Path, version: &str) -> Result<
 /// Puts `from`'s file at `to`: a hard link when both are on one
 /// filesystem, so its bytes are on disk once, else a copy. A symbolic link
 /// is followed, so what is handed out is the file it names.
-fn link_or_copy(from: &Path, to: &Path) -> Result<(), Error> {
+pub(super) fn link_or_copy(from: &Path, to: &Path) -> Result<(), Error> {
     let from = std::fs::canonicalize(from).map_err(|e| io("finding", from, e))?;
     if std::fs::hard_link(&from, to).is_ok() {
         return Ok(());

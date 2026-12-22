@@ -531,6 +531,10 @@ fn place(from: &Path, to: &Path) -> Result<(), Error> {
 }
 
 fn same_bytes(a: &Path, b: &Path) -> bool {
+    let size = |path: &Path| std::fs::metadata(path).map(|m| m.len()).ok();
+    if size(a) != size(b) {
+        return false;
+    }
     match (std::fs::read(a), std::fs::read(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
@@ -614,13 +618,18 @@ async fn answers(
     // What a node last answered. A busy machine's later silence must not
     // hide it: the answer says why the wait failed, the silence does not.
     let mut said_last: Option<String> = None;
+    // Every request not answered yet: another is sent after two seconds, and
+    // the late answer of an earlier one still counts, so a busy node, or
+    // another one on the port, is heard however slowly it answers.
+    let mut asked = tokio::task::JoinSet::new();
     loop {
-        let asked = client.request(Method::GET, "/api/health", None, None);
-        // Something took the request and did not answer in time: another
-        // node on the port, say, which the error names once it answers.
-        let mut is_unanswered = false;
-        let heard = match tokio::time::timeout(Duration::from_secs(2), asked).await {
-            Ok(Ok((health, _))) => {
+        let client = client.clone();
+        asked.spawn(async move {
+            (client.request(Method::GET, "/api/health", None, None).await).map(|(health, _)| health)
+        });
+        let answer = tokio::time::timeout(Duration::from_secs(2), asked.join_next()).await;
+        let heard = match answer.map(|next| next.expect("one was just asked")) {
+            Ok(Ok(Ok(health))) => {
                 let answered = health["version"].as_str().unwrap_or("none");
                 let named = (health["product"].as_str()).zip(health["instance"].as_str());
                 Ok(if server.is_some() && named != server {
@@ -648,11 +657,9 @@ async fn answers(
                     )
                 })
             }
-            Ok(Err(error)) => Err(format!("{error:#}")),
-            Err(_) => {
-                is_unanswered = true;
-                Err("/api/health did not answer within 2 s".to_owned())
-            }
+            Ok(Ok(Err(error))) => Err(format!("{error:#}")),
+            Ok(Err(error)) => Err(format!("asking /api/health: {error}")),
+            Err(_) => Err("/api/health did not answer within 2 s".to_owned()),
         };
         let last = match heard {
             Ok(said) => said_last.insert(said).clone(),
@@ -667,7 +674,7 @@ async fn answers(
         // What holds the port without answering yet is waited for, so the
         // error can say what it is.
         let now = state(service);
-        if stopped_for_good(&now) && !is_unanswered {
+        if stopped_for_good(&now) && asked.is_empty() {
             return Err(format!(
                 "no healthy {what} on {listen}: {last}; {service} is {now} and not starting again"
             ));
@@ -767,6 +774,9 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     let unit_file = unit_file(flags)?;
     let service = format!("{}.service", flags.unit);
 
+    // From the first look at what is in place until the build is handed out,
+    // so no upgrade changes the programs in between.
+    let mut held = Some(follow::lock()?);
     let mut copies = vec![(from.clone(), binary.clone())];
     if let Some(app) = &app {
         copies.push((app.clone(), app_path(&binary)));
@@ -818,6 +828,8 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     // Only once its build serves does the machine follow the node.
     if let Some(record) = &follows {
         follow::enrolled(record)?;
+        // A follower hands nothing out, and its watch updates at once.
+        held.take();
         follow::start_watch(flags, record, &Unit::parse(&text, &unit_file)?)?;
         did.push(format!(
             "follows {} ({}): it updates by itself whenever the node runs another build \
@@ -844,6 +856,7 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
             }
         }
     }
+    drop(held);
     // Beside Ahjo Brain "main", the node uses it, once.
     let offered = connect::offer(connect::App::Swarm, "main").await;
     let config_note = if config_file.exists() {

@@ -702,12 +702,20 @@ fn product_part(
     })
 }
 
-/// Keeps a copy of every file the upgrade replaces, beside it.
+/// Keeps every file the upgrade replaces beside it: a hard link where it can
+/// be, since [`place`] renames a new file over the old and never writes into
+/// it, so the kept one stays the old build's bytes.
 fn keep(parts: &mut [Part]) -> Result<(), Error> {
     for part in parts {
         for swap in &mut part.swaps {
             if swap.to.exists() {
-                place(&swap.to, &previous(&swap.to))?;
+                let kept = previous(&swap.to);
+                match std::fs::remove_file(&kept) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(io("removing", &kept, e));
+                    }
+                    _ => apps::link_or_copy(&swap.to, &kept)?,
+                }
                 swap.kept = true;
             }
         }

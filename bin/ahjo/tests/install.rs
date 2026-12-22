@@ -83,11 +83,17 @@ impl Machine {
         }
     }
 
-    /// A build of ahjo at `builds/<name>/ahjo`: a copy of this one.
+    /// A build of ahjo at `builds/<name>/ahjo`: this one, as a hard link
+    /// where it can be, so a test does not write its 200 MB again for each
+    /// (ahjo-kulj). Nothing may write into it: `deployable` and
+    /// `carrying_line` make builds of their own to change.
     fn build(&self, name: &str) -> PathBuf {
         let dir = self.dir.join("builds").join(name);
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("ahjo");
+        if std::fs::hard_link(AHJO, &path).is_ok() {
+            return path;
+        }
         // Only the child holds the executable open for writing. Another
         // test's fork cannot inherit that handle and keep the build busy.
         let copied = Command::new("cp").arg(AHJO).arg(&path).status().unwrap();
@@ -818,23 +824,10 @@ async fn install_does_not_take_another_node_on_its_port_for_its_own() {
         std::net::TcpStream::connect(machine.listen).ok()
     })
     .await;
+    // Answering, not only listening: a busy machine may take a while.
+    health(&machine.listen()).await;
 
-    let root = machine.dir.join("root");
-    let config = machine.dir.join("config.toml");
-    let out = machine.ahjo(
-        &first,
-        "install",
-        &[
-            "--root",
-            root.to_str().unwrap(),
-            "--listen",
-            &machine.listen(),
-            "--config",
-            config.to_str().unwrap(),
-            "--timeout",
-            "3",
-        ],
-    );
+    let out = machine.install_with(&first, &["--timeout", "3"]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let error: Value = serde_json::from_slice(&out.stderr).unwrap();
     assert_eq!(error["error"]["code"], "install_unhealthy", "{error}");
@@ -843,6 +836,75 @@ async fn install_does_not_take_another_node_on_its_port_for_its_own() {
         message.contains(&format!("process {}", squatter.0.id())),
         "{message}"
     );
+}
+
+/// A server on `listen` that answers every request as a node's health, this
+/// test's process, `after` it was asked.
+fn slow_node(listen: SocketAddr, after: std::time::Duration) {
+    use std::io::{Read, Write};
+    let listener = TcpListener::bind(listen).unwrap();
+    let body = serde_json::json!({
+        "status": "ok", "version": ahjo_node_kit::VERSION, "pid": std::process::id(),
+    })
+    .to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let (mut stream, body) = (stream.unwrap(), body.clone());
+            std::thread::spawn(move || {
+                let _ = stream.read(&mut [0; 4096]);
+                std::thread::sleep(after);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+}
+
+/// Another node on the port that takes longer than one ask to answer, every
+/// time, is still named: its late answer counts (ahjo-u56g).
+#[tokio::test(flavor = "multi_thread")]
+async fn install_names_another_node_on_its_port_however_slowly_it_answers() {
+    let Some(tmux) = Server::start_in("ahjo-slow-squatter") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    slow_node(machine.listen, std::time::Duration::from_millis(2500));
+    let out = machine.install_with(&machine.build("first"), &["--timeout", "3"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "install_unhealthy", "{error}");
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!("process {}", std::process::id())),
+        "{message}"
+    );
+}
+
+/// Install and upgrade of Swarm take turns: while one holds the machine, the
+/// other changes nothing and says so (ahjo-03oo).
+#[tokio::test(flavor = "multi_thread")]
+async fn install_changes_nothing_while_an_upgrade_runs() {
+    let Some(tmux) = Server::start_in("ahjo-install-busy") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.build("first");
+    let settings = machine.dir.join("xdg/ahjo");
+    std::fs::create_dir_all(&settings).unwrap();
+    let running = std::fs::File::create(settings.join("follow.lock")).unwrap();
+    running.lock().unwrap();
+    let out = machine.install(&first);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "upgrade_busy", "{error}");
+    assert!(!machine.installed().exists());
+    assert!(!machine.unit_file().exists());
+    drop(running);
+    machine.succeeded(&machine.install(&first));
 }
 
 #[tokio::test(flavor = "multi_thread")]
