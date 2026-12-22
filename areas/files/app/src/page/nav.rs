@@ -312,7 +312,7 @@ impl FilesPage {
     }
 
     /// The tab shown after one closed: the one shown before it.
-    fn after_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn after_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.opened.is_none()
             && let Some(next) = self.tabs.recent().first().cloned()
         {
@@ -356,7 +356,7 @@ impl FilesPage {
         };
         self.closing = None;
         if save {
-            self.close_after_save = Some(key);
+            self.close_after_save = Some((key, window.window_handle()));
             self.save(cx);
         } else {
             self.drafts.remove(&key);

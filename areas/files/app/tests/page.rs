@@ -2610,7 +2610,12 @@ fn the_closing_question_ends_with_esc_or_a_save(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read(root.join("note.txt")).unwrap(), b"other edit");
 
     // The discard question goes with a save too.
-    click(cx, "file-view-note (mine).txt");
+    // The keyboard goes back into the text with a click under its name.
+    let name = cx.debug_bounds("file-view-note (mine).txt").unwrap();
+    cx.simulate_click(
+        gpui::point(name.center().x, name.bottom() + gpui::px(60.)),
+        gpui::Modifiers::none(),
+    );
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("more");
     until(cx, "unsaved again", |cx| {
@@ -2697,8 +2702,9 @@ fn a_question_about_an_edit_goes_where_the_edit_goes(cx: &mut TestAppContext) {
     });
     assert_eq!(std::fs::read(root.join("two.txt")).unwrap(), b"two");
 
+    // The page goes on to the tab left, as it does for Don't save.
     until(cx, "the other edit shown", |cx| {
-        cx.debug_bounds("files-discard").is_some()
+        cx.debug_bounds("file-view-two.txt").is_some() && cx.debug_bounds("files-discard").is_some()
     });
     std::fs::write(root.join("two.txt"), "theirs").unwrap();
     click(cx, "files-save");

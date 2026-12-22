@@ -240,7 +240,8 @@ pub struct FilesPage {
     pub switching: Option<usize>,
     /// A tab with unsaved changes asked to close: what to do with them.
     pub closing: Option<store::tabs::Key>,
-    close_after_save: Option<store::tabs::Key>,
+    /// Closes once its save lands, in the window that asked.
+    close_after_save: Option<(store::tabs::Key, gpui::AnyWindowHandle)>,
     /// Esc pressed while a save was on its way: editing ends when the save
     /// is answered, unless it failed or more was typed.
     pub(crate) leave_after_save: bool,
@@ -2223,10 +2224,17 @@ impl FilesPage {
                 p.seen.remove(&target);
                 p.seen.remove(&folder);
                 p.refresh_status(cx);
-                if p.close_after_save.take() == Some(new_key.clone())
+                if let Some((asked, window)) = p.close_after_save.take()
+                    && asked == new_key
                     && !p.drafts.contains_key(&new_key)
                 {
                     p.close_now(new_key, cx);
+                    let page = cx.entity();
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |_, w, cx| {
+                            page.update(cx, |p, cx| p.after_close(w, cx));
+                        });
+                    });
                     cx.notify();
                     return;
                 }
@@ -2253,7 +2261,11 @@ impl FilesPage {
             o.saving = false;
             o.changed_on_disk |= status == 412;
         }
-        if self.close_after_save.as_ref() == Some(key) {
+        if self
+            .close_after_save
+            .as_ref()
+            .is_some_and(|(k, _)| k == key)
+        {
             self.close_after_save = None;
         }
         let name = paths::base_name(&key.1);
