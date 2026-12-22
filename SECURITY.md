@@ -147,8 +147,8 @@ tests are in `kit/node-kit/tests/areas.rs`.
 - **Every call through the door is recorded**, reads too, with its arguments
   as the chat sent them, append-only, in `connector-calls.jsonl` in the
   node's folder. A text longer than 65,536 characters is cut, and the line says so.
-  Only a configured set with file roots of its own is left out, since its
-  calls can hold a private workspace's words.
+  Only a set the node's own config names is left out, since its calls can
+  hold a private workspace's words.
 - **A new client is told.** The door tells apart clients by their set, the
   product their User-Agent names and the Cloudflare Access user. The first
   message from one not seen before, even a read, raises a notice: this is

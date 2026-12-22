@@ -102,8 +102,8 @@ pub struct Connectors {
     pub listen: String,
     /// Run with `{kind: "connector_write", subject, body}` on stdin, as
     /// `[relays] notify_command` is, for a client never seen before and
-    /// nothing else. Every call through the door is recorded in the node's
-    /// dir either way.
+    /// nothing else. Every call through the door, but a configured set's, is
+    /// recorded in the node's dir either way.
     pub notify_command: Option<PathBuf>,
 }
 
