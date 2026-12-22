@@ -341,9 +341,9 @@ impl Ops {
                 sends.extend(day.coming);
             }
             // A day in which more were missed than are named is a band too:
-            // one its schedule sends on between those named.
+            // one its schedule, as it is now, sends on between those named.
             let more = gaps.iter().any(|&(a, b)| {
-                let after = a + SignedDuration::from_nanos(1);
+                let after = a + SignedDuration::from_secs(1);
                 let (from, until) = (from.max(after), until.min(b));
                 from < until
                     && !schedule::sends_between(&sends_by, Some(a), from, until, 1)
@@ -822,6 +822,37 @@ mod tests {
         );
         let single = |o: &&Occurrence| o.state == State::Unsent && ops.marked(o);
         assert_eq!(ops.occurrences.iter().filter(single).count(), 0);
+    }
+
+    /// Daily and down for a month: the first day's one send is named, so
+    /// only the days after it say some were not sent.
+    #[test]
+    fn the_first_day_of_a_long_outage_names_its_one_send() {
+        let mut p = daily();
+        p.recent_sends.clear();
+        let due: Vec<_> = (0..30)
+            .map(|n| at("2026-11-30T09:00:00Z") + SignedDuration::from_hours(24 * n))
+            .collect();
+        p.audit.push(ahjo_scheduled_contract::AuditEntry {
+            at: at("2026-12-30T00:00:00Z"),
+            actor: String::new(),
+            action: "missed".into(),
+            message: ahjo_scheduled_contract::late::missed_words(&due, "were lost").unwrap(),
+        });
+        let ops = Ops::gather(
+            &Read {
+                prompts: vec![("n", &p)],
+                ..Read::default()
+            },
+            window(),
+        );
+        let bands: Vec<_> = ops.bands.iter().map(|b| b.from).collect();
+        assert!(!bands.contains(&due_day("2026-11-30")), "{bands:?}");
+        assert!(bands.contains(&due_day("2026-12-01")), "{bands:?}");
+    }
+
+    fn due_day(date: &str) -> Timestamp {
+        at(&format!("{date}T00:00:00Z"))
     }
 
     /// Hourly on weekdays, down from Friday 4 to Wednesday 9 December: the

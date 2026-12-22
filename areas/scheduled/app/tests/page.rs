@@ -1799,11 +1799,12 @@ fn a_send_opens_the_session_it_went_to_and_no_other(cx: &mut TestAppContext) {
     // The card closed, the page hears its keys again.
     let today = jiff::Zoned::now().date();
     let monday = today - jiff::Span::new().days(today.weekday().to_monday_zero_offset());
-    let after_next = monday + jiff::Span::new().days(14);
-    let head: &'static str = format!("calendar-day-{after_next}").leak();
+    // The keys above left it two weeks on from this one.
+    let third = monday + jiff::Span::new().days(21);
+    let head: &'static str = format!("calendar-day-{third}").leak();
     assert!(cx.debug_bounds(head).is_none());
     cx.simulate_keystrokes("escape right");
-    until(cx, "the week after next, by its key", |cx| {
+    until(cx, "the week after it, by its key", |cx| {
         cx.debug_bounds("card-pressed").is_none() && cx.debug_bounds(head).is_some()
     });
 }
