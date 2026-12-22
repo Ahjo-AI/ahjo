@@ -62,6 +62,8 @@ const EVENT: &str = "scheduled";
 
 const MAX_RECENT_SENDS: usize = 20;
 const MAX_AUDIT: usize = 50;
+/// What starts a send its schedule makes.
+const SCHEDULED: &str = "scheduled";
 /// Who the audit names for what the node does on its own: following a
 /// renamed session.
 const SCHEDULER: &str = "agent:ahjo";
@@ -993,7 +995,7 @@ impl Scheduled {
                     self.hold(id, why);
                     return Ok(None);
                 }
-                let fired = match self.fire(&mut prompt, "scheduled").await {
+                let fired = match self.fire(&mut prompt, SCHEDULED).await {
                     Ok(fired) => fired,
                     Err(e) => {
                         self.hold(id, format!("{NOT_SENT}: {e}"));
@@ -1440,7 +1442,13 @@ fn missed_by(prompt: &ScheduledPrompt, now: Timestamp) -> Vec<Timestamp> {
     };
     match due.filter(|d| d.effective <= now) {
         Some(due) => {
-            let mut missed = vec![due.effective];
+            // One the node stopped in the middle of may have gone: held as
+            // unconfirmed, it is not said to have been missed.
+            let begun = (prompt.sending.as_ref()).is_some_and(|s| s.trigger == SCHEDULED);
+            let mut missed = vec![];
+            if !begun {
+                missed.push(due.effective);
+            }
             missed.extend(passed_over(prompt, due, now));
             missed
         }
@@ -1452,7 +1460,8 @@ fn missed_by(prompt: &ScheduledPrompt, now: Timestamp) -> Vec<Timestamp> {
 /// sent was due: the ones a node that was down, or a send that waited,
 /// passes over.
 fn passed_over(prompt: &ScheduledPrompt, due: ScheduledSend, until: Timestamp) -> Vec<Timestamp> {
-    const MOST: usize = 1000;
+    // Every minute for two months, so the count and the newest are true.
+    const MOST: usize = 100_000;
     let Ok(changes) = prompt.send_changes() else {
         return vec![];
     };
@@ -1464,7 +1473,9 @@ fn passed_over(prompt: &ScheduledPrompt, due: ScheduledSend, until: Timestamp) -
     };
     // The due send is counted out by identity, so a send sharing its
     // instant (which a check refuses) would still be counted as missed.
-    schedule::effective_between(&prompt.schedule, &changes, None, from, until, MOST)
+    // An interval's sends are in step with the due one.
+    let first = (!due.moved()).then_some(due.effective);
+    schedule::effective_between(&prompt.schedule, &changes, first, from, until, MOST)
         .0
         .iter()
         .filter(|send| **send != due && send.effective >= due.effective)

@@ -627,8 +627,10 @@ pub fn settle(
     window.focus(&to, cx);
 }
 
-/// The keyboard goes to `root`, the element the window's keys are heard
-/// on, whenever what had it is no longer drawn: a popup whose content
+/// The keyboard goes to the closest element still drawn around what had it,
+/// at the last to `root`, the element the window's keys are heard
+/// on, whenever what had it is no longer drawn: a send of a week the page
+/// left (the page still hears its own keys), a popup whose content
 /// went away while it stayed on the stack, a field a page stopped drawing.
 /// Without it the keys reach no element at all, so Escape could not close
 /// the top surface (ahjo-ynug). Fires on the frame that lost it, not on a
@@ -638,7 +640,10 @@ pub fn keep_keyboard<T: 'static>(
     window: &mut Window,
     cx: &mut Context<T>,
 ) -> gpui::Subscription {
-    cx.on_focus_lost(window, move |_, window, cx| window.focus(&root, cx))
+    cx.on_focus_lost(window, move |_, window, cx| {
+        let around = window.focus_lost_restore_target(cx);
+        window.focus(&around.unwrap_or_else(|| root.clone()), cx);
+    })
 }
 
 /// A key for the frame, from an app that has no chords of its own to

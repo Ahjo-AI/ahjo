@@ -434,6 +434,30 @@ fn named<'a>(listed: &'a TimersListed, unit: &str) -> &'a HostTimer {
     listed.timers.iter().find(|t| t.unit == unit).unwrap()
 }
 
+/// A manager that does not answer is named, and the other's timers are
+/// still listed (ahjo-30ci).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_manager_that_cannot_be_read_is_named_and_the_other_listed() {
+    let (node, hideaway) = a_node().await;
+    let fakes = fakes(node.dir(), &hideaway);
+    let refusing = "#!/bin/sh\n[ \"$1\" = --user ] || { echo 'no bus' >&2; exit 1; }\n";
+    let script = SYSTEMCTL.replacen("#!/bin/sh\n", refusing, 1);
+    write_script(&fakes.join("systemctl"), script);
+    // SAFETY: set before the node runs any program; nothing else in this
+    // test process reads the environment meanwhile.
+    unsafe { std::env::set_var("PATH", stubbed_path(&fakes)) };
+    let answer = node
+        .call(
+            "timer_list",
+            json!({"from": FROM, "until": UNTIL, "zone": "UTC"}),
+        )
+        .await
+        .unwrap();
+    let listed: TimersListed = serde_json::from_value(answer).unwrap();
+    assert_eq!(listed.unread, Some(vec![HostTimerScope::System]));
+    assert_eq!(named(&listed, "backup.timer").scope, HostTimerScope::User);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn timers_are_the_hosts_own_with_what_the_journal_and_calendar_say() {
     let (node, hideaway) = a_node().await;
@@ -1281,6 +1305,21 @@ async fn a_service_a_timer_starts_has_its_log_read_unless_private() {
         calls.lines().last().unwrap().ends_with(&format!(
             "_SYSTEMD_USER_UNIT=backup.service _SYSTEMD_INVOCATION_ID={id} + \
              USER_UNIT=backup.service USER_INVOCATION_ID={id}"
+        )),
+        "{calls}"
+    );
+    // The system's own words on a service carry other fields.
+    node.call(
+        "service_read",
+        json!({"id": "system/landmass-backup.service", "invocation": id}),
+    )
+    .await
+    .unwrap();
+    let calls = std::fs::read_to_string(fakes.join("journalctl.calls")).unwrap();
+    assert!(
+        calls.lines().last().unwrap().ends_with(&format!(
+            "_SYSTEMD_UNIT=landmass-backup.service _SYSTEMD_INVOCATION_ID={id} + \
+             UNIT=landmass-backup.service INVOCATION_ID={id}"
         )),
         "{calls}"
     );

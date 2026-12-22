@@ -127,6 +127,8 @@ pub enum Coverage {
     Listed,
     /// Some may be missing: none shown is not none there.
     Partial,
+    /// A node has not answered yet.
+    Unread,
 }
 
 pub struct Readings {
@@ -420,6 +422,7 @@ impl Readings {
     pub fn coverage(&self, kind: Kind) -> Coverage {
         let of = |t: &Timers| match (&t.error, &t.unread) {
             (Some(_), _) => Coverage::Partial,
+            _ if t.list.is_none() => Coverage::Unread,
             (None, Some(unread)) if !unread.is_empty() => Coverage::Partial,
             (None, Some(_)) if !t.notes.is_empty() => Coverage::Listed,
             (None, None) if !t.notes.is_empty() => Coverage::Partial,
@@ -430,11 +433,12 @@ impl Readings {
             Kind::Prompt => (self.prompts.values())
                 .map(|p| match p.error {
                     Some(_) => Coverage::Partial,
+                    None if p.list.is_none() => Coverage::Unread,
                     None => Coverage::Whole,
                 })
                 .collect(),
         };
-        [Coverage::Partial, Coverage::Listed]
+        [Coverage::Partial, Coverage::Unread, Coverage::Listed]
             .into_iter()
             .find(|c| each.contains(c))
             .unwrap_or(Coverage::Whole)
@@ -670,7 +674,7 @@ mod tests {
             .collect();
         Answer::Prompts(Ok(ScheduledListed {
             node: NodeId(NODE.into()),
-            local_zone: None,
+            local_zone: Some("Asia/Tokyo".into()),
             scheduled_prompts,
         }))
     }
@@ -1088,6 +1092,9 @@ mod tests {
         let mut r = Readings::new(this_week(), noon());
         let (p, _) = both(r.show(true, false, &nodes(), noon()));
         r.finish(&p, prompts(&[]), noon());
+        let first = r.coverage(Kind::Timer);
+        assert_eq!(first, Coverage::Unread, "none said before the node answers");
+        assert_eq!(r.node_zone(NODE), Some("Asia/Tokyo"));
         let mut read = |unread: Option<Vec<HostTimerScope>>, notes: &[&str], names: &[&str]| {
             let (p, t) = both(r.refresh(&nodes()));
             r.finish(&p, prompts(&[]), noon());

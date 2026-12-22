@@ -541,6 +541,8 @@ async fn a_send_cut_short_by_a_restart_is_held_unconfirmed_not_sent_again() {
     s.resume("tsk_cut", "op").await.unwrap();
     let prompt = s.get("tsk_cut").unwrap();
     assert!(prompt.held.is_empty() && prompt.sending.is_none());
+    let unsent: Vec<_> = prompt.unsent().into_iter().flat_map(|u| u.due).collect();
+    assert_eq!(unsent[0], at("2026-06-27T14:09:00Z"), "13:59 may have gone");
     *now.lock().unwrap() = prompt.next_send.unwrap();
     assert_eq!(s.send_due().await.unwrap().len(), 1);
     assert_eq!(again.sends(), 1);
@@ -1346,6 +1348,26 @@ async fn a_node_back_after_days_sends_once_and_passes_over_the_rest() {
         "Monday's, late"
     );
     assert_eq!(next_wake(&s, "tsk_x"), Some(at("2026-12-13T10:00:00Z")));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A prompt every five minutes on a node down for a week: every send it
+/// missed is counted, and those named fall in step with the one due.
+#[tokio::test]
+async fn an_intervals_missed_sends_are_counted_to_the_end_and_in_step() {
+    let dir = scratch("missed-interval");
+    let now = Arc::new(Mutex::new(at("2026-06-20T10:00:00Z")));
+    let fake = Arc::new(Fake::default().allow(&["ops"]));
+    let s = service(&dir, fake, now.clone());
+    s.store
+        .save(&persisted("tsk_i", 5, Some("2026-06-20T10:00:00Z")))
+        .unwrap();
+    s.prime().unwrap();
+    assert_eq!(at_time(&s, &now, "2026-06-27T10:00:00Z").await, 1);
+    let unsent = s.get("tsk_i").unwrap().unsent().remove(0);
+    assert_eq!(unsent.count, 7 * 288);
+    assert_eq!(unsent.due[0], at("2026-06-20T10:05:00Z"));
+    assert_eq!(unsent.due.last(), Some(&at("2026-06-27T10:00:00Z")));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

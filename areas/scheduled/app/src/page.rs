@@ -3,7 +3,9 @@
 //! and delete. Drawing is in [`crate::view`], the details card in
 //! [`crate::card`], the editor in [`crate::editor`].
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 use ahjo_app_kit::frame::Status;
@@ -165,6 +167,10 @@ pub struct ScheduledPage {
     /// What holds the week's or the agenda's times, along which Up and
     /// Down move the keyboard.
     pub(crate) times: FocusHandle,
+    /// The keyboard of each time of the week drawn, by its element's id.
+    pub(crate) each_time: RefCell<HashMap<String, FocusHandle>>,
+    /// A key moved the keyboard to a time not yet brought into view.
+    pub(crate) follow: Rc<Cell<bool>>,
     /// The card's keyboard, where its acts' letters are heard.
     pub(crate) card_focus: FocusHandle,
     /// What each node gave the page for the week shown, and the
@@ -371,6 +377,8 @@ impl ScheduledPage {
             cards_opened: 0,
             failure: None,
             times: cx.focus_handle(),
+            each_time: RefCell::default(),
+            follow: Rc::default(),
             card_focus: cx.focus_handle(),
             new_button: popup::Opener::default(),
             readings: Readings::new(this_week(), Timestamp::now()),
@@ -410,6 +418,7 @@ impl ScheduledPage {
         let nodes = self.live_nodes(cx);
         let asks = self.readings.week(days, &nodes, Timestamp::now());
         self.agenda_to_today.set(true);
+        self.each_time.borrow_mut().clear();
         self.ask(asks, cx);
         cx.notify();
     }
@@ -1018,6 +1027,8 @@ impl ScheduledPage {
             step(window, cx);
             let now = window.focused(cx);
             if self.times.contains_focused(window, cx) {
+                self.agenda_to_today.set(false);
+                self.follow.set(true);
                 break;
             }
             // Past an end of the times, or round the window without

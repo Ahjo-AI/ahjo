@@ -1733,6 +1733,30 @@ fn a_send_opens_the_session_it_went_to_and_no_other(cx: &mut TestAppContext) {
     });
     let mark: &'static str = format!("paused-mark-{}", running.prompt).leak();
     assert!(cx.debug_bounds(mark).is_some());
+    // The agenda in a low window: Down brings the last day's send, which
+    // was out of view, into it.
+    let room = cx.update(|window, _| window.viewport_size());
+    cx.simulate_keystrokes("a");
+    cx.simulate_resize(gpui::size(room.width, gpui::px(420.)));
+    let last_shows = |cx: &mut VisualTestContext| {
+        let list = cx.debug_bounds("operations-agenda-list").unwrap();
+        // The last row drawn is the one a selector they share answers.
+        let row = cx.debug_bounds("agenda-daily").unwrap();
+        list.top() <= row.top() && row.bottom() <= list.bottom()
+    };
+    until(cx, "the agenda", |cx| {
+        cx.debug_bounds("agenda-daily").is_some()
+    });
+    assert!(!last_shows(cx));
+    cx.simulate_keystrokes("down down down down down down down");
+    until(cx, "the last send in view", last_shows);
+    cx.simulate_resize(room);
+    // The send with the keyboard goes as the view and the week change: the
+    // page still hears its keys.
+    cx.simulate_keystrokes("a down right right left");
+    until(cx, "the week after next", |cx| {
+        cx.debug_bounds(paused).is_some()
+    });
     // Up at the first stays on it, not off to another control.
     cx.simulate_keystrokes("down up up enter");
     // A press is taken as the key is let go.

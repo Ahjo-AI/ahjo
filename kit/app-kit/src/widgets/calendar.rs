@@ -187,6 +187,11 @@ impl Calendar {
         true
     }
 
+    /// What the hours scroll in, for [`pane::follow_focus`].
+    pub fn scrolled(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
     /// Brings a time of day into view, a third of the way down, the next
     /// time the days are drawn (as the page opens on now or moves weeks).
     pub fn reveal(&self, fraction: f32) {

@@ -22,13 +22,15 @@ use crate::frame::Status;
 use crate::host::Host;
 use crate::theme::{Theme, art, size, theme, ty};
 use gpui::{
-    AnyElement, App, Axis, Bounds, CursorStyle, DispatchPhase, Div, ElementId, FontWeight,
-    HitboxBehavior, Hsla, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString,
-    Stateful, UniformList, UniformListDecoration, UniformListScrollHandle, Window, canvas, div,
-    fill, img, point, prelude::*, px, relative, uniform_list,
+    AnyElement, App, Axis, Bounds, CursorStyle, DispatchPhase, Div, ElementId, FocusHandle,
+    FontWeight, HitboxBehavior, Hsla, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle,
+    SharedString, Stateful, UniformList, UniformListDecoration, UniformListScrollHandle, Window,
+    canvas, div, fill, img, point, prelude::*, px, relative, uniform_list,
 };
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
 /// A scroll area, the one every page scrolls in. It lays its children out
 /// in a column (a row would stretch them to its height, so what runs past
@@ -46,6 +48,39 @@ pub fn scroll(id: impl Into<ElementId>) -> Scroll {
         .flex_col()
         .min_h_0()
         .overflow_y_scroll()
+}
+
+/// Put in a thing that scrolls in `scrolled`, over all of it: when `asked`
+/// is set and the thing has the keyboard, it is brought into view, as after
+/// a key that moved the keyboard to it.
+pub fn follow_focus(
+    scrolled: &ScrollHandle,
+    focus: &FocusHandle,
+    asked: &Rc<Cell<bool>>,
+) -> impl IntoElement {
+    let (scrolled, focus, asked) = (scrolled.clone(), focus.clone(), asked.clone());
+    canvas(
+        move |b, window, cx| {
+            if !asked.get() || !focus.is_focused(window) {
+                return;
+            }
+            asked.set(false);
+            let view = scrolled.bounds();
+            let by = if b.top() < view.top() {
+                view.top() - b.top()
+            } else if b.bottom() > view.bottom() {
+                view.bottom() - b.bottom()
+            } else {
+                return;
+            };
+            let at = scrolled.offset();
+            scrolled.set_offset(point(at.x, at.y + by));
+            window.defer(cx, |window, _| window.refresh());
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
 }
 
 /// A long list of equal-height rows. Only visible rows are rendered, with

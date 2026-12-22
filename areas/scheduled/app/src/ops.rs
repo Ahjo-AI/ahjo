@@ -19,7 +19,7 @@ use ahjo_app_kit::widgets::calendar::Days;
 use ahjo_host_contract::{
     HostTimer, HostTimerActivation, HostTimerResult, HostTimerScope, ProcessState,
 };
-use ahjo_scheduled_contract::{SUCCESS, Schedule, ScheduledPrompt, Target, schedule};
+use ahjo_scheduled_contract::{ERROR, SUCCESS, Schedule, ScheduledPrompt, Target, schedule};
 use jiff::{SignedDuration, Timestamp};
 
 use crate::form;
@@ -123,6 +123,8 @@ pub struct Band {
     pub words: String,
     pub done: usize,
     pub failed: usize,
+    /// How many did not go, in words ("3 not sent"); empty for none.
+    pub unsent: String,
     /// How many of its failures are listed as occurrences: the newest
     /// ones, where the owner shortened the list.
     pub failures_listed: usize,
@@ -321,7 +323,12 @@ impl Ops {
         };
         let live = p.live() && p.held.is_empty();
         let days = w.each_day();
-        let kept: Vec<Timestamp> = p.recent_sends.iter().map(|s| s.started_at).collect();
+        let unsent = p.unsent();
+        let missed: Vec<Timestamp> = unsent.iter().flat_map(|u| u.due.clone()).collect();
+        let gaps: Vec<_> = unsent.iter().filter_map(|u| u.gap()).collect();
+        let kept: Vec<Timestamp> = (p.recent_sends.iter().map(|s| s.started_at))
+            .chain(missed.iter().copied())
+            .collect();
         let first = if live && changes.is_empty() {
             p.next_send
         } else {
@@ -333,14 +340,22 @@ impl Ops {
             if coming {
                 sends.extend(day.coming);
             }
-            if day.frequent {
+            // A day in which more were missed than are named is a band too.
+            let more = gaps.iter().any(|&(a, b)| a < until && from < b);
+            if day.frequent || more {
+                let missed = missed.iter().filter(|t| from <= **t && **t < until);
+                let unsent = match (more, missed.count()) {
+                    (true, _) => "some not sent".into(),
+                    (false, 0) => String::new(),
+                    (false, n) => format!("{n} not sent"),
+                };
                 let kept = p
                     .recent_sends
                     .iter()
                     .filter(|s| from <= s.started_at && s.started_at < until);
                 let failed = kept.clone().filter(|s| s.status != SUCCESS).count();
                 let done = kept.count() - failed;
-                self.band(&key, from, until, done, failed, failed);
+                self.band(&key, (from, until), (done, failed), unsent, failed);
             }
         }
         let (state, words) = if !p.held.is_empty() {
@@ -369,11 +384,15 @@ impl Ops {
     /// one that never went, or one that went later.
     fn unsent(&mut self, key: &OperationKey, p: &ScheduledPrompt, w: &Window) {
         let went = p.recent_sends.iter().filter_map(|send| {
-            let words = format!("Sent late, {}", form::when(Some(send.started_at)));
+            let how = match send.status == ERROR {
+                true => "Tried late and failed",
+                false => "Sent late",
+            };
+            let words = format!("{how}, {}", form::when(Some(send.started_at)));
             Some((p.late(&send.id)?, words, "late"))
         });
         let never = p.unsent().into_iter().flat_map(|u| u.due);
-        let never = never.map(|due| (due, "Not sent: its time had passed".into(), "not sent"));
+        let never = never.map(|due| (due, "Not sent".into(), "not sent"));
         for (due, words, note) in went.chain(never) {
             if due < w.from || due >= w.until {
                 continue;
@@ -460,10 +479,9 @@ impl Ops {
                     .count();
                 self.band(
                     &key,
-                    w.days.start_of(index),
-                    w.days.start_of(index + 1),
-                    day.done as usize,
-                    day.failed as usize,
+                    (w.days.start_of(index), w.days.start_of(index + 1)),
+                    (day.done as usize, day.failed as usize),
+                    String::new(),
                     failures_listed,
                 );
             }
@@ -516,10 +534,9 @@ impl Ops {
     fn band(
         &mut self,
         key: &OperationKey,
-        from: Timestamp,
-        until: Timestamp,
-        done: usize,
-        failed: usize,
+        (from, until): (Timestamp, Timestamp),
+        (done, failed): (usize, usize),
+        unsent: String,
         failures_listed: usize,
     ) {
         let Some(op) = self.operation(key) else {
@@ -532,6 +549,9 @@ impl Ops {
         if failed > 0 {
             words.push_str(&format!(" · {failed} failed"));
         }
+        if !unsent.is_empty() {
+            words.push_str(&format!(" · {unsent}"));
+        }
         let band = Band {
             key: key.clone(),
             from,
@@ -540,6 +560,7 @@ impl Ops {
             words,
             done,
             failed,
+            unsent,
             failures_listed,
         };
         self.bands.push(band);
@@ -759,6 +780,40 @@ mod tests {
                 (sent.started_at, State::Done, "late"),
             ]
         );
+    }
+
+    #[test]
+    fn a_long_outage_is_a_band_on_each_of_its_days() {
+        let mut p = daily();
+        let start = at("2026-12-01T00:00:00Z");
+        let due: Vec<_> = (0..288 * 2)
+            .map(|n| start + jiff::SignedDuration::from_mins(5 * n))
+            .collect();
+        p.audit.push(ahjo_scheduled_contract::AuditEntry {
+            at: at("2026-12-03T00:00:00Z"),
+            actor: String::new(),
+            action: "missed".into(),
+            message: ahjo_scheduled_contract::late::missed_words(&due, "were lost").unwrap(),
+        });
+        let ops = Ops::gather(
+            &Read {
+                prompts: vec![("n", &p)],
+                ..Read::default()
+            },
+            window(),
+        );
+        let bands: Vec<_> = (ops.bands.iter())
+            .map(|b| (b.from, b.unsent.as_str()))
+            .collect();
+        assert_eq!(
+            bands,
+            vec![
+                (start, "some not sent"),
+                (at("2026-12-02T00:00:00Z"), "some not sent")
+            ]
+        );
+        let single = |o: &&Occurrence| o.state == State::Unsent && ops.marked(o);
+        assert_eq!(ops.occurrences.iter().filter(single).count(), 0);
     }
 
     #[test]

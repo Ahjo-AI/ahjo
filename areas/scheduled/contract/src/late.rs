@@ -27,6 +27,16 @@ pub struct Unsent {
     pub due: Vec<Timestamp>,
 }
 
+impl Unsent {
+    /// Between which two times more were due than it names.
+    pub fn gap(&self) -> Option<(Timestamp, Timestamp)> {
+        match self.due[..] {
+            [first, next, ..] if self.count > self.due.len() => Some((first, next)),
+            _ => None,
+        }
+    }
+}
+
 /// A scheduled send's audit words: how it went, and which send of the
 /// schedule it was where it was moved or went late.
 pub fn sent_words(status: &str, id: &str, due: ScheduledSend, started: Timestamp) -> String {
@@ -136,6 +146,11 @@ mod tests {
                 "success; its 2026-12-15T14:00:00Z send, late".into(),
             ),
         ]);
+        // As files hold it: words changed here would leave those unread.
+        assert_eq!(
+            p.audit[0].message,
+            "success; its 2026-12-15T14:00:00Z send, late: a was due 2026-12-15T14:00:00Z"
+        );
         assert_eq!(p.late("a"), Some(due.effective));
         assert_eq!(p.late("b"), Some(moved.effective), "as it was moved to");
         assert_eq!(p.late("c"), None, "on time");
@@ -167,6 +182,8 @@ mod tests {
             }
         );
         assert_eq!((read[1].count, read[1].due.len()), (100, NAMED));
+        assert_eq!(read[1].gap(), Some((hour(0), hour(81))));
+        assert_eq!(read[0].gap(), None);
         assert_eq!(
             (read[1].due[0], read[1].due[NAMED - 1]),
             (hour(0), hour(99))

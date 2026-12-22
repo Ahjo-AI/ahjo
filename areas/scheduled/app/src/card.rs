@@ -450,7 +450,7 @@ impl ScheduledPage {
                             div()
                                 .debug_selector(move || format!("send-late-{i}"))
                                 .ml(px(size::HEAD_GAP))
-                                .text_color(t.needs)
+                                .text_color(t.text)
                                 .child(ahjo_app_kit::widgets::select::words(late))
                         }))
                         // Together, beside what happened; below it where
@@ -741,7 +741,7 @@ fn time_row(t: &Theme, when: String, state: State, words: impl IntoElement) -> D
                 .whitespace_normal()
                 .text_color(match state {
                     State::Failed => t.error,
-                    State::Unsent => t.needs,
+                    State::Unsent => t.text,
                     _ => t.text2,
                 })
                 .child(words)
@@ -762,8 +762,8 @@ fn unsent_row(t: &Theme, unsent: &Unsent) -> Option<(Timestamp, AnyElement)> {
         _ => format!("{} – {}", day(first), day(last)),
     };
     let words = match unsent.count {
-        1 => "not sent: its time had passed".to_string(),
-        n => format!("{n} not sent: their time had passed"),
+        1 => "not sent".to_string(),
+        n => format!("{n} not sent"),
     };
     let count = unsent.count;
     let row = time_row(t, when, State::Unsent, words)

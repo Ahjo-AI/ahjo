@@ -43,6 +43,11 @@ async fn schedules_a_prompt_sends_it_now_and_manages_it() {
     let id = made["scheduled_prompt"]["id"].as_str().unwrap().to_owned();
     let listed = node.call("scheduled_list", json!({})).await.unwrap();
     assert_eq!(
+        listed["local_zone"],
+        json!(ahjo_scheduled_contract::schedule::local_zone()),
+        "the app reads `Local` in it"
+    );
+    assert_eq!(
         listed["scheduled_prompts"][0]["sessions"],
         json!(["alpha"]),
         "{listed}"
@@ -103,6 +108,40 @@ async fn schedules_a_prompt_sends_it_now_and_manages_it() {
             .message
             .contains("one of every, cron or at")
     );
+    node.stop().await;
+}
+
+/// Sessions of one group share their panes: a send opens the one it went
+/// to, not another that shows the same pane (ahjo-t7lk).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_to_a_grouped_session_opens_that_one() {
+    let Some((node, tmux)) = start("grouped", "").await else {
+        return;
+    };
+    let made = node
+        .call(
+            "scheduled_create",
+            json!({ "name": "nudge", "prompt": "true", "sessions": ["alpha"], "every": 60 }),
+        )
+        .await
+        .unwrap();
+    let id = made["scheduled_prompt"]["id"].as_str().unwrap();
+    // The server is older than the send by more than its second.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let sent = node
+        .call("scheduled_send", json!({ "id": id }))
+        .await
+        .unwrap();
+    let args = json!({ "id": id, "send": sent["send"]["id"], "session": "alpha" });
+    let alone = node
+        .call("scheduled_show_session", args.clone())
+        .await
+        .unwrap();
+    for name in ["aaa", "zzz"] {
+        tmux.run(&["new-session", "-d", "-t", "alpha", "-s", name]);
+    }
+    let grouped = node.call("scheduled_show_session", args).await.unwrap();
+    assert_eq!(grouped["session"], alone["session"]);
     node.stop().await;
 }
 

@@ -15,8 +15,8 @@ use ahjo_app_kit::widgets::calendar::{self, Frame, Item, place};
 use ahjo_app_kit::widgets::kit::{self, Kind as Button};
 use ahjo_app_kit::widgets::pane;
 use gpui::{
-    AnyElement, App, Context, Div, FontWeight, Hsla, KeyDownEvent, MouseButton, SharedString,
-    Stateful, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton,
+    SharedString, Stateful, Window, div, prelude::*, px,
 };
 use jiff::{SignedDuration, Timestamp};
 
@@ -201,8 +201,8 @@ impl ScheduledPage {
     fn count(&self, ops: &Ops, kind: Kind) -> String {
         let n = ops.operations.iter().filter(|o| o.key.kind == kind).count();
         match (self.readings.coverage(kind), n) {
-            (Coverage::Partial, 0) => "?".into(),
-            (Coverage::Partial, n) => format!("{n}+"),
+            (Coverage::Partial | Coverage::Unread, 0) => "?".into(),
+            (Coverage::Partial | Coverage::Unread, n) => format!("{n}+"),
             _ => n.to_string(),
         }
     }
@@ -372,6 +372,7 @@ impl ScheduledPage {
                 let kinds = kind.plural().to_lowercase();
                 match self.readings.coverage(kind) {
                     Coverage::Partial => format!("{act} {kinds}. Some could not be read."),
+                    Coverage::Unread => format!("{act} {kinds}. Not all are read yet."),
                     _ => format!("{act} {kinds}"),
                 }
             }
@@ -566,13 +567,18 @@ impl ScheduledPage {
         let at = o.start.to_zoned(local()).strftime("%H:%M").to_string();
         let key = o.key.clone();
         let tip = format!("{name}\n{at} · {}", o.words);
+        let second = o.start.as_second();
+        let id = format!("occurrence-{}-{}-{second}", o.key.node, o.key.id);
+        let focus = self.time_focus(&id, cx);
         div()
-            .id(SharedString::from(format!(
-                "occurrence-{}-{}-{}",
-                o.key.node,
-                o.key.id,
-                o.start.as_second()
-            )))
+            .id(SharedString::from(id))
+            .track_focus(&focus)
+            .relative()
+            .child(pane::follow_focus(
+                self.calendar.scrolled(),
+                &focus,
+                &self.follow,
+            ))
             .debug_selector({
                 let s = format!("occurrence-{}-{}", o.key.id, state_word(o.state));
                 move || s
@@ -644,7 +650,7 @@ impl ScheduledPage {
                             div()
                                 .debug_selector(move || s)
                                 .flex_none()
-                                .text_color(t.needs)
+                                .text_color(t.text2)
                                 .child(o.note),
                         )
                     }),
@@ -657,6 +663,13 @@ impl ScheduledPage {
                 self.opens_menu(key.clone(), Some(Pressed::At(o.start)), cx),
             )
             .on_popup_click(self.opens_card(key, Some(Pressed::At(o.start)), cx))
+    }
+
+    /// The keyboard of one time, by its element's id.
+    fn time_focus(&self, id: &str, cx: &App) -> FocusHandle {
+        (self.each_time.borrow_mut().entry(id.to_string()))
+            .or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true))
+            .clone()
     }
 
     /// The agenda: the week's days one under another, each its times in
@@ -691,9 +704,11 @@ impl ScheduledPage {
         }
         // A day with nothing to show is empty only as far as what is shown
         // was read.
-        let whole = (self.kinds.iter()).all(|k| self.readings.coverage(*k) == Coverage::Whole);
+        let read = |c| (self.kinds.iter()).any(|k| self.readings.coverage(*k) == c);
+        let whole = !read(Coverage::Partial) && !read(Coverage::Unread) && !read(Coverage::Listed);
         let nothing = match whole {
             true => "Nothing",
+            false if read(Coverage::Unread) => "Nothing read yet",
             false => "Nothing that could be read",
         };
         let mut list: Vec<AnyElement> = vec![];
@@ -704,10 +719,12 @@ impl ScheduledPage {
             for band in ops.bands_on(from).filter(|b| shown.contains(&b.key)) {
                 let key = &band.key;
                 let k = key.clone();
+                let id = format!("band-row-{}-{}-{day}", key.node, key.id);
+                let focus = self.time_focus(&id, cx);
                 rows.push(
                     agenda_row(
                         t,
-                        format!("band-row-{}-{}-{day}", key.node, key.id),
+                        id,
                         "All day".into(),
                         key.kind,
                         if band.failed > 0 {
@@ -718,6 +735,8 @@ impl ScheduledPage {
                         band.name.clone(),
                         band.words.clone(),
                     )
+                    .track_focus(&focus)
+                    .child(pane::follow_focus(&self.agenda, &focus, &self.follow))
                     .on_popup(
                         MouseButton::Right,
                         self.opens_menu(k.clone(), Some(Pressed::Day(band.from)), cx),
@@ -737,22 +756,18 @@ impl ScheduledPage {
                 if o.end > o.start + SignedDuration::from_mins(1) {
                     when = format!("{when} – {}", o.end.to_zoned(local()).strftime("%H:%M"));
                 }
+                let id = format!("agenda-{}-{}-{}", o.key.node, o.key.id, o.start.as_second());
+                let focus = self.time_focus(&id, cx);
                 rows.push(
-                    agenda_row(
-                        t,
-                        format!("agenda-{}-{}-{}", o.key.node, o.key.id, o.start.as_second()),
-                        when,
-                        o.key.kind,
-                        o.state,
-                        name,
-                        o.words.clone(),
-                    )
-                    .on_popup(
-                        MouseButton::Right,
-                        self.opens_menu(k.clone(), Some(Pressed::At(o.start)), cx),
-                    )
-                    .on_popup_click(self.opens_card(k, Some(Pressed::At(o.start)), cx))
-                    .into_any_element(),
+                    agenda_row(t, id, when, o.key.kind, o.state, name, o.words.clone())
+                        .track_focus(&focus)
+                        .child(pane::follow_focus(&self.agenda, &focus, &self.follow))
+                        .on_popup(
+                            MouseButton::Right,
+                            self.opens_menu(k.clone(), Some(Pressed::At(o.start)), cx),
+                        )
+                        .on_popup_click(self.opens_card(k, Some(Pressed::At(o.start)), cx))
+                        .into_any_element(),
                 );
             }
             let is_today = date == today;
@@ -828,6 +843,7 @@ fn agenda_row(
     let accent = t.accent;
     pane::row(t, SharedString::from(id), false)
         .debug_selector(move || selector)
+        .relative()
         .border_1()
         .border_color(gpui::transparent_black())
         .tab_index(0)
@@ -889,6 +905,9 @@ fn band_counts(t: &Theme, band: &Band) -> Div {
                     .child(format!("{} failed", band.failed)),
             )
         })
+        .when(!band.unsent.is_empty(), |d| {
+            d.child(div().text_color(t.text2).child(band.unsent.clone()))
+        })
 }
 
 /// A kind's mark: a prompt round, a timer square; filled in
@@ -927,7 +946,7 @@ pub(crate) fn state_colour(t: &Theme, state: State) -> Hsla {
         State::NeedsUser => t.needs,
         State::Coming => t.text2,
         State::Paused => t.dim,
-        State::Unsent => t.needs,
+        State::Unsent => t.text2,
     }
 }
 

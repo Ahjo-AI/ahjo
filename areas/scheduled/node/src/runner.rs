@@ -96,8 +96,12 @@ impl Runner for SessionsRunner {
             let held = |s: &SessionInfo| {
                 (s.panes.iter()).any(|p| format!("%{}", self.sessions.local_pane(p.id)) == pane)
             };
-            let session = (self.on_its_server(target).await?.into_iter())
-                .find(held)
+            // Sessions of one group share their panes: its own by name first.
+            let mut holders: Vec<_> = (self.on_its_server(target).await?.into_iter())
+                .filter(held)
+                .collect();
+            holders.sort_by_key(|s| s.name != target.session_name);
+            let session = (holders.into_iter().next())
                 .ok_or_else(|| format!("the session {label} it went to has closed"))?;
             let server = (self.sessions.server(&session.id).await).map_err(|e| format!("{e:#}"))?;
             // Started in the send's own second, which came first is not
