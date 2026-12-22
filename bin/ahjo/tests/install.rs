@@ -903,6 +903,12 @@ async fn install_changes_nothing_while_an_upgrade_runs() {
     assert_eq!(error["error"]["code"], "upgrade_busy", "{error}");
     assert!(!machine.installed().exists());
     assert!(!machine.unit_file().exists());
+    // A product's program is one an upgrade changes too.
+    let desk = machine.install_desk(&first, "grove", &[]);
+    machine.refused(&desk, "upgrade_busy");
+    assert!(!machine.desk_file("grove").exists());
+    let gone = machine.product(&first, &["uninstall", "desk", "grove"]);
+    machine.refused(&gone, "upgrade_busy");
     drop(running);
     machine.succeeded(&machine.install(&first));
 }
@@ -2046,6 +2052,33 @@ async fn a_desk_is_installed_from_a_backup_or_not_at_all() {
     new.refused(&new.install_desk(&build, "", &from), "desk_exists");
     new.succeeded(&new.product(&build, &["uninstall", "desk", "grove"]));
     new.refused(&new.install_desk(&build, "", &from), "desk_exists");
+    new.succeeded(&new.install_desk(&build, "grove", &[]));
+    assert!(desk(&new, &["show", "L2"]).contains("Here too."));
+
+    // One that fails with another program leaves the desk here the one it had.
+    new.systemctl(&["stop", "ahjo-desk-grove.service"]);
+    let program = root.join("bin/desk");
+    let had = std::fs::read(&program).unwrap();
+    let record = new.desk_file("grove").with_file_name("installed.json");
+    let recorded = std::fs::read_to_string(&record).unwrap();
+    let failing = [&args[..2], &["second"], &args[2..]].concat();
+    let said = new.refused(&new.product(&build, &failing), "install_unhealthy");
+    assert!(said.contains("nothing of it was left here"), "{said}");
+    assert!(std::fs::read(&program).unwrap() == had, "another program");
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), recorded);
+    let kept = root.join("bin/.desk.before");
+    assert!(!kept.exists());
+    // One that was cut short left the only copy of another program: it stays.
+    std::fs::copy(&broken, &kept).unwrap();
+    let before = std::fs::read(&kept).unwrap();
+    let said = new.refused(&new.product(&build, &failing), "restore_unfinished");
+    assert!(
+        said.contains(&format!("--from {}", kept.display())),
+        "{said}"
+    );
+    assert!(std::fs::read(&kept).unwrap() == before);
+    std::fs::remove_file(&kept).unwrap();
+    new.systemctl(&["start", "ahjo-desk-grove.service"]);
     new.succeeded(&new.install_desk(&build, "grove", &[]));
     assert!(desk(&new, &["show", "L2"]).contains("Here too."));
 

@@ -92,6 +92,8 @@ struct Flags {
 pub async fn run(verb: &str, args: &[String]) -> Result<Value, Error> {
     let flags = parse(verb, args)?;
     linux_only()?;
+    // A product's instances share a program, which an upgrade changes too.
+    let _held = super::follow::lock()?;
     match verb {
         "install" => match &flags.backup {
             Some(folder) => from_backup(&flags, folder).await,
@@ -271,7 +273,8 @@ fn server_of(text: &str) -> toml_edit::Table {
 }
 
 /// Makes a new desk from the backup in `folder`. One that fails leaves
-/// neither its file, its unit nor its data: the backup still has it all.
+/// neither its file, its unit nor its data, and the desks that were here
+/// keep the program they had: the backup still has it all.
 async fn from_backup(flags: &Flags, folder: &Path) -> Result<Value, Error> {
     let product = flags.product;
     let name = match &flags.name {
@@ -302,14 +305,67 @@ async fn from_backup(flags: &Flags, folder: &Path) -> Result<Value, Error> {
         ));
     }
     let had_data = data.exists();
-    let had_program = recorded(&self::folder(product)?).is_some();
+    let shared = recorded(&self::folder(product)?).map(|(program, _)| program);
+    // The program the desks here share, by a second name until this is done:
+    // install puts another in its place with a rename.
+    let kept = match &shared {
+        Some(program) if program.exists() => {
+            let kept = program.with_file_name(format!(".{}.before", product.name));
+            if kept.exists() {
+                // Left by one that was cut short: the only copy of what the
+                // desks here ran, unless nothing was put in its place.
+                if !same_bytes(&kept, program) {
+                    return Err(Error::new(
+                        "restore_unfinished",
+                        format!(
+                            "{kept} is there: the program {} was before an install from a \
+                             backup that did not finish. To go back to it, run ahjo install {} \
+                             NAME --from {kept} for a desk here; then remove it and run this \
+                             again",
+                            program.display(),
+                            product.name,
+                            kept = kept.display(),
+                        ),
+                    ));
+                }
+                std::fs::remove_file(&kept).map_err(|e| io("removing", &kept, e))?;
+            }
+            // Whole or not at all: a copy cut short is not what ran here.
+            let next = program.with_file_name(format!(".{}.before.new", product.name));
+            match std::fs::remove_file(&next) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(io("removing", &next, e));
+                }
+                _ => {}
+            }
+            let copied = super::apps::link_or_copy(program, &next).and_then(|()| {
+                std::fs::rename(&next, &kept).map_err(|e| io("keeping", program, e))
+            });
+            if let Err(error) = copied {
+                // It may not be there; the next install removes what is.
+                let _ = std::fs::remove_file(&next);
+                return Err(error);
+            }
+            Some((program.clone(), kept))
+        }
+        _ => None,
+    };
     let flags = Flags {
         name: Some(name.clone()),
         data: Some(data.clone()),
         ..flags.clone()
     };
     let error = match install(&flags).await {
-        Ok(done) => return Ok(done),
+        Ok(mut done) => {
+            // The desk is made, whatever becomes of the copy.
+            if let Some((_, kept)) = &kept
+                && let Err(e) = std::fs::remove_file(kept)
+            {
+                let said = done["summary"].as_str().unwrap_or_default();
+                done["summary"] = json!(format!("{said}\nRemove {}: {e}", kept.display()));
+            }
+            return Ok(done);
+        }
         Err(error) => error,
     };
     let mut left = Vec::new();
@@ -317,10 +373,13 @@ async fn from_backup(flags: &Flags, folder: &Path) -> Result<Value, Error> {
         let unit_name = service(product, &name);
         // Nothing is taken from under a server that still runs.
         if let Err(stopping) = systemctl(&["stop", &unit_name]) {
-            let why = format!(
+            let mut why = format!(
                 "{}; {unit_name} could not be stopped ({}) and is left as it is",
                 error.message, stopping.message
             );
+            if let Some((program, kept)) = &kept {
+                why += &format!("; {} as it was is {}", program.display(), kept.display());
+            }
             return Err(Error::new(error.code, why));
         }
         left.extend(
@@ -358,7 +417,24 @@ async fn from_backup(flags: &Flags, folder: &Path) -> Result<Value, Error> {
         }
         Err(e) => gone(Err(e), &data),
     }
-    if !had_program && let Some((program, _)) = recorded(&self::folder(product)?) {
+    if let Some((program, kept)) = &kept {
+        if same_bytes(kept, program) {
+            gone(std::fs::remove_file(kept), kept);
+        } else {
+            let back = std::fs::rename(kept, program).map_err(|e| {
+                let why = format!("{} as it was, not put back: {e}", program.display());
+                std::io::Error::other(why)
+            });
+            let is_back = back.is_ok();
+            gone(back, kept);
+            if is_back && let Err(e) = record(&self::folder(product)?, program) {
+                gone(Err(std::io::Error::other(e.message)), program);
+            }
+        }
+    }
+    if shared.is_none()
+        && let Some((program, _)) = recorded(&self::folder(product)?)
+    {
         gone(std::fs::remove_file(&program), &program);
         let record = self::folder(product)?.join(RECORD);
         gone(std::fs::remove_file(&record), &record);
