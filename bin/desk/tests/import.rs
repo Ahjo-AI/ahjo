@@ -196,6 +196,30 @@ fn a_desk_brought_in_comes_back_as_it_was_and_is_brought_once() {
 }
 
 #[test]
+fn a_page_whose_folder_cannot_be_brought_comes_alone_and_that_is_said() {
+    let home = home("");
+    let (folder, mut state) = old(&home);
+    // Two asks show it.
+    state["asks"]["L9"]["media"] = state["asks"]["L6"]["media"].clone();
+    home.file("old/state.json", state.to_string());
+    home.file("else/plan.txt", "not the page's");
+    let beside = home.dir.path().join("work/page/else");
+    std::os::unix::fs::symlink(home.dir.path().join("else"), beside).unwrap();
+
+    let said = import(&home, &folder);
+    let (lacks, alone) = said.split_once("Brought without the other").unwrap();
+    assert!(
+        alone.contains("L6 m1: ") && alone.contains("L9 m1: "),
+        "{said}"
+    );
+    assert!(!lacks.contains("L6"), "{said}");
+    let _server = home.serve();
+    let page = format!("GET {SHOWN_PATH}/lamps/L6/1/m1/index.html");
+    assert!(http(&home, &page, b"").body.starts_with(b"<p>page"));
+    assert_eq!(show(&home, "L6").now.posted.media[0].files.len(), 1);
+}
+
+#[test]
 fn a_desk_brought_in_goes_on_where_it_was() {
     let home = home("");
     let (folder, _) = old(&home);

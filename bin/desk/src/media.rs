@@ -29,6 +29,11 @@ pub struct Files {
     made: Option<tempfile::TempDir>,
 }
 
+fn is_page(path: &Path) -> bool {
+    let end = path.extension().unwrap_or_default().to_ascii_lowercase();
+    end == "html" || end == "htm"
+}
+
 impl Files {
     /// Reads every file `ask` shows and says in it what they are.
     pub async fn of(ask: &mut Draft) -> Result<Files, Failed> {
@@ -49,7 +54,7 @@ impl Files {
         };
         let path = Path::new(&path);
         let end = path.extension().unwrap_or_default().to_ascii_lowercase();
-        if end == "html" || end == "htm" {
+        if is_page(path) {
             self.page(path, media)
         } else if CLIPS.iter().any(|clip| end == *clip) {
             self.clip(path, media).await
@@ -57,6 +62,20 @@ impl Files {
             media.files = vec![self.read(path, &name(path)?)?];
             Ok(())
         }
+    }
+
+    /// Reads a page without its folder, which could not be brought: for one
+    /// posted long ago, that nobody can post again. False when it is no page.
+    pub fn add_alone(&mut self, media: &mut DraftMedia) -> Result<bool, Failed> {
+        let Some(path) = media.path.clone() else {
+            return Ok(false);
+        };
+        let path = Path::new(&path);
+        if !is_page(path) {
+            return Ok(false);
+        }
+        media.files = vec![self.read(path, &name(path)?)?];
+        Ok(true)
     }
 
     /// Keeps what `copies` does not have, on the desk's own machine.

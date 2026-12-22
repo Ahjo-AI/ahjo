@@ -475,8 +475,10 @@ async fn import(args: &Args) -> Result<(), Failed> {
         return Ok(());
     };
     let (mut files, mut lacks) = (media::Files::default(), Vec::new());
-    // Many rounds show the same file.
-    let mut known: HashMap<(String, Option<String>), Result<DraftMedia, String>> = HashMap::new();
+    let mut alone = Vec::new();
+    // Many rounds show the same file. Beside it, why a page came alone.
+    type Read = Result<(DraftMedia, Option<String>), String>;
+    let mut known: HashMap<(String, Option<String>), Read> = HashMap::new();
     for (ask, media) in old.media_mut() {
         let which = (media.path.clone(), media.root.clone());
         if !known.contains_key(&which) {
@@ -486,15 +488,24 @@ async fn import(args: &Args) -> Result<(), Failed> {
                 ..DraftMedia::default()
             };
             let added = files.add(&mut draft).await;
-            let added = added
-                .map(|()| draft)
-                .map_err(|error| error.why().to_owned());
+            let added = match added {
+                Ok(()) => Ok((draft, None)),
+                Err(error) => {
+                    let why = error.why().to_owned();
+                    draft.files.clear();
+                    match files.add_alone(&mut draft) {
+                        Ok(true) => Ok((draft, Some(why))),
+                        _ => Err(why),
+                    }
+                }
+            };
             known.insert(which.clone(), added);
         }
         match &known[&which] {
-            Ok(draft) => {
+            Ok((draft, why)) => {
                 media.files.clone_from(&draft.files);
                 media.unconverted.clone_from(&draft.unconverted);
+                alone.extend(why.iter().map(|why| format!("{ask} {}: {why}", media.id)));
             }
             Err(why) => lacks.push(format!("{ask} {}: {why}", media.id)),
         }
@@ -522,6 +533,10 @@ async fn import(args: &Args) -> Result<(), Failed> {
     let answered = came.lacks.iter();
     lacks.extend(answered.map(|it| format!("{} {}: {}", it.ask, it.name, it.why)));
     say("Not there, so the asks say they are missing:", &lacks);
+    say(
+        "Brought without the other files of their folders, which they may use:",
+        &alone,
+    );
     Ok(())
 }
 
