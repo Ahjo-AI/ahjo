@@ -134,6 +134,11 @@ impl Work {
         started["session"].as_str().unwrap().to_owned()
     }
 
+    /// The written-out reference of the store's issue `id`.
+    fn reference(&self, id: &str) -> String {
+        format!("bead:{}:{}#{id}", self.node.id(), self.folder.display())
+    }
+
     /// Every session started for es-1's work, by name: what comes of it,
     /// and why it stays.
     async fn end(&self, check: bool) -> BTreeMap<String, String> {
@@ -208,6 +213,8 @@ async fn only_the_idle_sessions_started_for_the_work_end() {
     let folder = dir.join("store");
     std::fs::create_dir_all(folder.join(".beads")).unwrap();
     std::fs::write(folder.join(".beads/prefix"), "es").unwrap();
+    // A listed project whose folder was deleted: it stops nothing.
+    let deleted = dir.join("deleted");
     // A list that is named and cannot be read hides every session.
     let private = dir.join("private.json");
     std::fs::write(&private, r#"{"roots": []}"#).unwrap();
@@ -223,11 +230,12 @@ async fn only_the_idle_sessions_started_for_the_work_end() {
     .unwrap();
     let config = format!(
         "[terminals]\nsocket = {:?}\nlaunch = {:?}\nprivate_workspaces = {:?}\n\
-         [issue]\nprojects = [\"beads {}\"]\n",
+         [issue]\nprojects = [\"beads {}\", \"beads {}\"]\n",
         tmux.socket_path(),
         launch,
         private,
-        folder.display()
+        folder.display(),
+        deleted.display()
     );
     let node = Node::start(AREAS, &config).await.unwrap();
     let work = Work { node, tmux, folder };
@@ -312,6 +320,15 @@ async fn only_the_idle_sessions_started_for_the_work_end() {
     assert_eq!(error.code, "not_read", "{}", error.message);
     assert!(error.message.contains("relay runs"), "{}", error.message);
     *SEAT.lock().unwrap() = seat;
+    // So does a listed store that is there and cannot be read; it is named.
+    std::fs::create_dir_all(deleted.join(".beads")).unwrap();
+    let args = json!({ "ref": work.reference("es-1") });
+    let error = work.node.call("issue_end_work", args).await;
+    let error = error.unwrap_err();
+    assert_eq!(error.code, "not_read", "{}", error.message);
+    let named = error.message.contains(&deleted.display().to_string());
+    assert!(named, "{}", error.message);
+    std::fs::remove_dir_all(&deleted).unwrap();
     assert_eq!(work.live(), before, "checking ends nothing");
 
     // One that starts work between the look and the click stays.

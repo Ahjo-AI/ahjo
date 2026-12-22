@@ -15,7 +15,7 @@ use super::poller::Issues;
 impl Issues {
     /// The canonical reference for `text` in any written form. A bare Bead
     /// id resolves only when exactly one configured store has its prefix,
-    /// and not while a store's prefix cannot be read.
+    /// and not while the prefix of a store that is there cannot be read.
     pub async fn resolve(&self, text: &str) -> Result<IssueRef> {
         let id = match ahjo_issue_contract::issue_ref::parse(text)? {
             Written::Ref(r) => return Ok(r),
@@ -106,12 +106,20 @@ impl Issues {
         })
     }
 
-    /// Every configured store's prefix, asking bd, all at once, for those
-    /// not yet known.
+    /// The stores whose folder is there. A folder that was deleted holds no
+    /// issue, so its line left in the config stops nothing (ahjo-q5t8); one
+    /// that cannot be looked at is kept, and fails when it is read.
+    fn standing_stores(&self) -> impl Iterator<Item = &String> {
+        self.stores()
+            .filter(|folder| !matches!(std::path::Path::new(folder).try_exists(), Ok(false)))
+    }
+
+    /// The prefix of every configured store whose folder is there, asking
+    /// bd, all at once, for those not yet known.
     async fn prefixes(&self) -> Vec<(String, Result<String>)> {
         let mut asks = JoinSet::new();
         let mut known = Vec::new();
-        for folder in self.stores() {
+        for folder in self.standing_stores() {
             match self.0.prefixes.lock().unwrap().get(folder) {
                 Some(prefix) => known.push((folder.clone(), Ok(prefix.clone()))),
                 None => {
@@ -165,9 +173,10 @@ impl Issues {
         out
     }
 
-    /// Every Bead of every store on this node, as its store holds it now.
+    /// Every Bead of every store on this node whose folder is there, as its
+    /// store holds it now.
     pub async fn beads_now(&self) -> Result<Vec<Arc<Vec<Item>>>> {
-        let folders: Vec<String> = self.stores().cloned().collect();
+        let folders: Vec<String> = self.standing_stores().cloned().collect();
         let read = async |folder: String| {
             let read = self.0.store(&folder).await;
             let (items, _) = read.with_context(|| format!("reading the issues of {folder}"))?;
@@ -275,10 +284,17 @@ mod tests {
     async fn a_store_whose_prefix_cannot_be_read_stops_resolution() {
         let fake = Fake::new("unreadable", "exit 1", &bd());
         let mut projects = stores(&fake, &["tst"]);
+        let folder = fake.dir.join("no-store");
         projects.push(Project::Beads(Store {
-            folder: fake.dir.join("no-store").display().to_string(),
+            folder: folder.display().to_string(),
         }));
-        let error = fake.work(projects).resolve("tst-1").await.unwrap_err();
+        // A folder that is not there holds no issue.
+        let work = fake.work(projects);
+        work.resolve("tst-1").await.unwrap();
+        assert_eq!(work.beads_now().await.unwrap().len(), 1);
+        std::fs::create_dir(&folder).unwrap();
+        assert!(work.beads_now().await.is_err());
+        let error = work.resolve("tst-1").await.unwrap_err();
         assert!(
             format!("{error:#}").contains("no Beads store in"),
             "{error:#}"
