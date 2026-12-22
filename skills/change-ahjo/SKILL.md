@@ -61,7 +61,9 @@ Before a change goes to main it passes one full set of checks. Choose either
 - **The local checks** below, quicker for a small crate when `heavy status`
   shows a free slot.
 
-Run the local checks one build at a time, through `heavy`. `tmux`
+Run the local checks one build at a time, through `heavy`. `<GiB>` is 9 when
+the build includes an app crate (named `ahjo-app*` or `ahjo-*-app`; `heavy`
+has killed those at 7.5), and 4 for the rest. `tmux`
 on `PATH` here is a wrapper that refuses `kill-server`, so give the tests the
 real one, and the app crates the system `pkg-config`. The last line runs the
 guards in `bin/ahjo/tests` (`layout.rs`: dependencies, kit interactions,
@@ -74,9 +76,9 @@ crate's own tests never run:
 ```sh
 export AHJO_REQUIRE_TMUX=1 AHJO_TMUX=/home/linuxbrew/.linuxbrew/bin/tmux PKG_CONFIG=/usr/bin/pkg-config
 cargo fmt --check
-heavy run --memory 8 -- cargo clippy -p <crate> --all-targets -- -D warnings
-heavy run --memory 8 -- cargo nextest run -p <crate>
-heavy run --memory 8 -- cargo nextest run -p ahjo --test layout --test areas --test mcp_quality
+heavy run --memory <GiB> -- cargo clippy -p <crate> --all-targets -- -D warnings
+heavy run --memory <GiB> -- cargo nextest run -p <crate>
+heavy run --memory 4 -- cargo nextest run -p ahjo --test layout --test areas --test mcp_quality
 ```
 
 Make style edits before the checks: a recheck waits for `heavy` again.
@@ -109,7 +111,7 @@ display and app in a tmux server of their own, so they outlive the command
 that started them, whatever runs your shell:
 
 1. Build both binaries and name where they are:
-   `heavy run --memory 8 -- cargo build -p ahjo -p ahjo-app-swarm`, then
+   `heavy run --memory 9 -- cargo build -p ahjo -p ahjo-app-swarm`, then
    `B=${CARGO_TARGET_DIR:-$PWD/target}/debug`.
 2. A tmux server for the app's terminals:
    `$AHJO_TMUX -S $S/tmux.sock new-session -d -s <name> -c $S`.
