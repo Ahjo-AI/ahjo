@@ -137,6 +137,16 @@ pub struct CreateIssue {
     pub description: String,
     #[serde(rename = "type", default)]
     pub kind: IssueKind,
+    /// What must hold for it to be done. A Bead's only, as notes and design
+    /// are; a GitHub issue has the description alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<String>,
+    /// Where it stands and what comes next, for who takes it up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    /// How it is to be built, where that is decided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<String>,
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -266,6 +276,16 @@ pub struct EditIssue {
     /// Replaces the whole description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Replaces the whole acceptance criteria; "" clears them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<String>,
+    /// Replaces the whole notes, a handoff among them, so read them first;
+    /// "" clears them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    /// Replaces the whole design; "" clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<String>,
     /// open, in_progress, blocked, deferred, closed or a status the store
     /// configures. closed closes it (with reason); from closed, any other
     /// reopens it first.

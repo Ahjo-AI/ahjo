@@ -73,6 +73,9 @@ impl Issues {
     pub async fn edit(&self, edit: &EditIssue) -> Result<Item, Error> {
         let given = edit.title.is_some()
             || edit.description.is_some()
+            || edit.acceptance.is_some()
+            || edit.notes.is_some()
+            || edit.design.is_some()
             || edit.status.is_some()
             || edit.priority.is_some()
             || edit.kind.is_some()
@@ -132,6 +135,15 @@ impl Issues {
         }
         if let Some(description) = &edit.description {
             set("description", description);
+        }
+        if let Some(acceptance) = &edit.acceptance {
+            set("acceptance", acceptance);
+        }
+        if let Some(notes) = &edit.notes {
+            set("notes", notes);
+        }
+        if let Some(design) = &edit.design {
+            set("design", design);
         }
         if let Some(priority) = edit.priority {
             set("priority", &priority.to_string());
@@ -517,7 +529,10 @@ impl Issues {
 /// Refuses, by name, the first field `edit` gives that a GitHub issue does
 /// not have.
 fn github_takes(edit: &EditIssue) -> Result<(), Error> {
-    let unsupported = [
+    github_lacks(&[
+        ("acceptance", edit.acceptance.is_some()),
+        ("notes", edit.notes.is_some()),
+        ("design", edit.design.is_some()),
         ("priority", edit.priority.is_some()),
         ("type", edit.kind.is_some()),
         ("parent", edit.parent.is_some()),
@@ -527,13 +542,18 @@ fn github_takes(edit: &EditIssue) -> Result<(), Error> {
                 .as_deref()
                 .is_some_and(|s| s != "open" && s != "closed"),
         ),
-    ];
-    if let Some((field, _)) = unsupported.iter().find(|(_, given)| *given) {
+    ])
+}
+
+/// Refuses the first of `fields` that is given, each a field no GitHub issue
+/// has and whether the caller gave it.
+pub(crate) fn github_lacks(fields: &[(&str, bool)]) -> Result<(), Error> {
+    if let Some((field, _)) = fields.iter().find(|(_, given)| *given) {
         return Err(Error::new(
             NOT_SUPPORTED,
             format!(
-                "a GitHub issue has no {field} Ahjo can change (status is open or closed); \
-                 leave {field} out"
+                "a GitHub issue has no {field} Ahjo can set (its text is the description, \
+                 its status open or closed); leave {field} out"
             ),
         ));
     }

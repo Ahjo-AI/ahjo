@@ -146,6 +146,9 @@ async fn file_report(
         title,
         description,
         kind: kind.as_str().into(),
+        acceptance: None,
+        notes: None,
+        design: None,
     };
     let reference = work.create(&request).await?;
     reports.filed(&report.id, &project, &reference)
@@ -321,6 +324,9 @@ impl Area for WorkArea {
                     title: args.title,
                     description: args.description,
                     kind: args.kind.as_str().into(),
+                    acceptance: args.acceptance,
+                    notes: args.notes,
+                    design: args.design,
                 };
                 Ok(IssueCreated {
                     reference: work.create(&request).await?,

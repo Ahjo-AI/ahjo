@@ -31,12 +31,26 @@ field() {
   cat ".beads/$1/$2" 2>/dev/null || true
 }
 
+# A field as JSON holds it: a handoff has lines and quotes.
+written() {
+  [ -s ".beads/$1/$2" ] || return 0
+  sed 's/\\/\\\\/g; s/"/\\"/g' ".beads/$1/$2" | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'
+}
+
+# Keeps the text of a --field=text flag as that field.
+text() {
+  name=${2%%=*}
+  printf '%s' "${2#*=}" > ".beads/$1/${name#--}"
+}
+
 show() {
   id=$1
   printf '{"id":"%s","title":"%s","status":"%s","issue_type":"%s","created_at":"2026-11-01T00:00:00Z","updated_at":"2026-11-01T00:00:00Z"' \
     "$id" "$(field "$id" title)" "$(field "$id" status)" "$(field "$id" type)"
   printf ',"priority":%s' "$(field "$id" priority)"
   printf ',"description":"%s"' "$(field "$id" description)"
+  printf ',"acceptance_criteria":"%s","notes":"%s","design":"%s"' \
+    "$(written "$id" acceptance)" "$(written "$id" notes)" "$(written "$id" design)"
   [ -n "$(field "$id" assignee)" ] && printf ',"assignee":"%s"' "$(field "$id" assignee)"
   [ -n "$(field "$id" parent)" ] && printf ',"parent":"%s"' "$(field "$id" parent)"
   [ -n "$(field "$id" reason)" ] && printf ',"close_reason":"%s"' "$(field "$id" reason)"
@@ -98,6 +112,13 @@ case "$1" in
     printf 'open' > ".beads/$id/status"
     printf '2' > ".beads/$id/priority"
     : > ".beads/$id/labels"
+    shift 5
+    for arg in "$@"; do
+      case "$arg" in
+        --acceptance=*|--notes=*|--design=*) text "$id" "$arg" ;;
+        *) printf 'unexpected create argument: %s\n' "$arg" >&2; exit 1 ;;
+      esac
+    done
     printf '{"id":"%s"}\n' "$id"
     ;;
   list)
@@ -121,6 +142,7 @@ case "$1" in
         --claim) claim=yes ;;
         --title=*) printf '%s' "${arg#--title=}" > ".beads/$id/title" ;;
         --description=*) printf '%s' "${arg#--description=}" > ".beads/$id/description" ;;
+        --acceptance=*|--notes=*|--design=*) text "$id" "$arg" ;;
         --priority=*) printf '%s' "${arg#--priority=}" > ".beads/$id/priority" ;;
         --type=*) printf '%s' "${arg#--type=}" > ".beads/$id/type" ;;
         --assignee=*) printf '%s' "${arg#--assignee=}" > ".beads/$id/assignee" ;;

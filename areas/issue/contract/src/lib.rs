@@ -70,6 +70,12 @@ pub struct Create {
     pub description: String,
     #[serde(rename = "type", default = "default_kind")]
     pub kind: String,
+    #[serde(default)]
+    pub acceptance: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub design: Option<String>,
 }
 
 fn default_kind() -> String {

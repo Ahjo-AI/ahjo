@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use ahjo_issue_contract::Create;
 use anyhow::{Context, Result, bail};
 use tokio::process::Command;
 
@@ -37,21 +38,25 @@ impl Bd {
             .await
     }
 
-    pub async fn create(
-        &self,
-        folder: &str,
-        title: &str,
-        description: &str,
-        kind: &str,
-    ) -> Result<String> {
+    pub async fn create(&self, folder: &str, request: &Create) -> Result<String> {
+        let texts: Vec<String> = [
+            ("acceptance", &request.acceptance),
+            ("notes", &request.notes),
+            ("design", &request.design),
+        ]
+        .into_iter()
+        .filter_map(|(flag, text)| Some(format!("--{flag}={}", text.as_ref()?)))
+        .collect();
+        let mut args = vec!["create", &request.title, "--stdin", "-t", &request.kind];
+        args.extend(texts.iter().map(String::as_str));
         // The description goes on stdin: a report has no length limit, and
         // a long one would not fit in a command's arguments.
         let output = self
             .run_with(
                 folder,
                 ahjo_node_kit::mcp::chat().as_deref(),
-                &["create", title, "--stdin", "-t", kind],
-                Some(description.as_bytes()),
+                &args,
+                Some(request.description.as_bytes()),
             )
             .await?;
         let value: serde_json::Value =

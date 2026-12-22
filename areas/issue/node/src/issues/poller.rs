@@ -205,15 +205,15 @@ impl Issues {
             Project::Beads(store) => self
                 .0
                 .bd
-                .create(
-                    &store.folder,
-                    &request.title,
-                    &request.description,
-                    &request.kind,
-                )
+                .create(&store.folder, request)
                 .await
                 .map(|id| format!("bead:{}:{}#{id}", self.0.node, store.folder)),
             Project::GitHub(repo) => {
+                super::edit::github_lacks(&[
+                    ("acceptance", request.acceptance.is_some()),
+                    ("notes", request.notes.is_some()),
+                    ("design", request.design.is_some()),
+                ])?;
                 self.0
                     .gh
                     .create(repo, &request.title, &request.description)
@@ -1061,6 +1061,9 @@ mod create_tests {
             title: "T".into(),
             description: "D".into(),
             kind: "task".into(),
+            acceptance: None,
+            notes: None,
+            design: None,
         };
         assert_eq!(work.create(&request).await.unwrap(), "gh:o/r#42");
         assert_eq!(

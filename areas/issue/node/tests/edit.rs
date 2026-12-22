@@ -152,6 +152,62 @@ async fn an_edit_changes_only_the_fields_it_names() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A Bead's acceptance criteria, notes and design are fields of their own:
+/// a handoff is kept in the notes, and a reviewer reads the acceptance.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_beads_own_texts_are_written_each_in_its_field() {
+    let (node, dir) = start("issue-texts", "tx", 0).await;
+    let texts = ["acceptance", "notes", "design"];
+    let mut create = json!({
+        "project": dir.display().to_string(), "title": "T", "description": "D", "type": "task",
+    });
+    for field in texts {
+        create[field] = json!(format!("--{field}, line 1\n- \"line\" 2"));
+    }
+    node.call("issue_create", create).await.unwrap();
+    assert_eq!(stored(&dir, "tx-1", "description"), "D");
+    for field in texts {
+        let text = format!("--{field}, line 1\n- \"line\" 2");
+        assert_eq!(stored(&dir, "tx-1", field), text);
+    }
+
+    // One at a time, so a text that reached another field would show.
+    for field in texts {
+        let mut edit = json!({"ref": "tx-1"});
+        edit[field] = json!(format!("{field} again\nand \"more\""));
+        let shown = node.call("issue_edit", edit).await.unwrap();
+        let body = shown["item"]["body"].as_str().unwrap();
+        assert!(
+            body.contains(&format!("{field} again\nand \"more\"")),
+            "{body}"
+        );
+    }
+    for field in texts {
+        let text = format!("{field} again\nand \"more\"");
+        assert_eq!(stored(&dir, "tx-1", field), text);
+    }
+
+    calls(&dir);
+    node.call("issue_edit", json!({"ref": "tx-1", "acceptance": ""}))
+        .await
+        .unwrap();
+    assert_eq!(writes(&dir), ["update tx-1 --acceptance="]);
+    assert_eq!(stored(&dir, "tx-1", "acceptance"), "");
+
+    // A GitHub issue has none of them, and is refused before gh runs.
+    for field in texts {
+        let mut on_github = json!({"project": "o/r", "title": "T", "description": "D"});
+        on_github[field] = json!("x");
+        assert_eq!(
+            code(&node, "issue_create", on_github).await,
+            "not_supported"
+        );
+        let mut edit = json!({"ref": "o/r#3"});
+        edit[field] = json!("x");
+        assert_eq!(code(&node, "issue_edit", edit).await, "not_supported");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn refusals_name_what_was_wrong() {
     let (node, dir) = start("issue-refusals", "rf", 2).await;
