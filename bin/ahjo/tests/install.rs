@@ -2538,6 +2538,25 @@ impl Machine {
         self.ahjo(build, "upgrade", args)
     }
 
+    /// The Brain's server crashes, and systemd is about to start it again.
+    async fn brain_crashes(&self) {
+        let service = "ahjo-brain-main.service";
+        std::fs::write(self.dir.join(format!("systemd/{service}.restarts")), "").unwrap();
+        let pid = self.pid_of(service).unwrap();
+        let killed = Command::new("kill").args(["-9", &pid.to_string()]).status();
+        assert!(killed.unwrap().success());
+        self.brain_ends().await;
+    }
+
+    /// Waits until the Brain's process has ended by itself.
+    async fn brain_ends(&self) {
+        let pid = self.pid_of("ahjo-brain-main.service").unwrap();
+        within(30, "the server to be gone", || {
+            (!Path::new(&format!("/proc/{pid}")).exists()).then_some(())
+        })
+        .await;
+    }
+
     /// The bytes of each program in the install root, and the process of
     /// the node, the Desk and the Brain.
     fn programs(&self) -> [String; 3] {
@@ -2571,6 +2590,76 @@ fn read_all(builds: &Builds) -> [String; 3] {
 
 /// One upgrade replaces Swarm, Desk and Brain and restarts each; the
 /// session lives on; then Desk alone is upgraded and nothing else restarts.
+/// A server that crashed and waits for systemd to start it again is one
+/// that runs: left out of the upgrade, it would come back as the old build.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgrade_takes_along_a_server_systemd_is_about_to_restart() {
+    let Some(tmux) = Server::start_in("ahjo-upgrade-crashed") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let (_, brain_at) = machine.install_all(&machine.builds("first", None, 1));
+    machine.brain_crashes().await;
+    machine.succeeded(&machine.upgrade(&machine.builds("second", None, 2).ahjo, &[]));
+    assert_eq!(health(&brain_at).await["version"], brain_version(2));
+}
+
+/// A server that crashes for reasons of its own, before the upgrade and
+/// after, holds up nothing: the others are upgraded, and when one of those
+/// fails, what went back is not called a failed rollback.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_goes_on_crashing_holds_no_upgrade_up() {
+    let Some(tmux) = Server::start_in("ahjo-upgrade-crashing") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let (_, brain_at) = machine.install_all(&machine.builds("first", None, 1));
+    machine.brain_crashes().await;
+    // Its port is taken by something that never answers.
+    let _taken = TcpListener::bind(&brain_at).unwrap();
+    let old = machine.programs();
+    let second = machine.builds("second", None, 2);
+    let quick = ["--timeout", "10"];
+
+    let fails = machine
+        .dir
+        .join("systemd/ahjo-desk-main.service.restart-fails");
+    std::fs::write(&fails, "").unwrap();
+    let out = machine.upgrade(&second.ahjo, &quick);
+    std::fs::remove_file(&fails).unwrap();
+    machine.refused(&out, "upgrade_failed");
+    assert!(machine.programs() == old);
+    machine.brain_ends().await;
+    let broken = machine.dir.join("builds/broken-ahjo");
+    let first = machine.dir.join("builds/first/ahjo");
+    write_script(
+        &broken,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = serve ] && exit 3\nexec '{}' \"$@\"\n",
+            first.display()
+        ),
+    );
+    let third = machine.builds("third", Some(&broken), 2);
+    let from = ["--from", third.ahjo.to_str().unwrap()];
+    let out = machine.upgrade(&second.ahjo, &[&from[..], &quick].concat());
+    let said = machine.refused(&out, "upgrade_failed");
+    assert!(said.contains("still does not serve"), "{said}");
+    assert!(machine.programs() == old);
+    machine.brain_ends().await;
+
+    let upgraded = machine.succeeded(&machine.upgrade(&second.ahjo, &quick));
+    let summary = upgraded["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("Ahjo Brain \"main\" had crashed before the upgrade"),
+        "{summary}"
+    );
+    let down: Vec<&Value> = (upgraded["products"].as_array().unwrap().iter())
+        .flat_map(|product| product["not_serving"].as_array().unwrap())
+        .collect();
+    assert_eq!(down, ["ahjo-brain-main.service"], "{upgraded}");
+    assert!(machine.programs() == read_all(&second));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn one_upgrade_replaces_swarm_desk_and_brain_and_one_can_go_alone() {
     let Some(tmux) = Server::start_in("ahjo-upgrade-all") else {

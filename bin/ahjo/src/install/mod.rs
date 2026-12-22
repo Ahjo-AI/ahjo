@@ -485,11 +485,23 @@ fn systemctl(args: &[&str]) -> Result<String, Error> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-/// Stops `service` unless it is down, and answers whether it did. One that
-/// ended by itself and waits for systemd to start it again (`activating`)
-/// is not down: left alone, it would come back.
+/// Whether a service in `state` is down and stays so. One that ended by
+/// itself and waits for systemd to start it again (`activating`) is not:
+/// left alone, it comes back.
+fn is_down(state: &str) -> bool {
+    matches!(state, "inactive" | "failed" | "unknown")
+}
+
+/// Starts `service`, which was in the state `was`. One systemd is about to
+/// start may be up by now with what was there before, so it is restarted.
+fn start(service: &str, was: &str) -> Result<(), Error> {
+    let verb = if is_down(was) { "start" } else { "restart" };
+    systemctl(&[verb, service]).map(drop)
+}
+
+/// Stops `service` unless it is down, and answers whether it did.
 fn stop(service: &str) -> Result<bool, Error> {
-    if matches!(&*state(service), "inactive" | "failed" | "unknown") {
+    if is_down(&state(service)) {
         return Ok(false);
     }
     systemctl(&["stop", service])?;
@@ -819,7 +831,7 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     }
     systemctl(&["enable", "--quiet", &service])?;
     if was != "active" {
-        systemctl(&["start", &service])?;
+        start(&service, &was)?;
         did.push(format!("started {service}"));
     } else if unit_changed {
         systemctl(&["restart", &service])?;

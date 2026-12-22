@@ -136,6 +136,8 @@ enum Back {
     /// It serves as the new build again: its program stays that build.
     StillNew,
     Failed(String),
+    /// It crashed before the upgrade and still does.
+    Crashing(String),
 }
 
 /// A server the upgrade restarts and waits for.
@@ -147,6 +149,12 @@ struct Server {
     /// The product and instance it answers as; none for Swarm's node.
     named: Option<(&'static str, String)>,
     restarted: bool,
+    /// It had crashed when the upgrade came, and systemd was about to start
+    /// it again. It gets the new build with the others, which may mend it,
+    /// but one that goes on crashing holds no upgrade up.
+    crashed: bool,
+    /// Why such a one does not serve as the new build either.
+    still_down: Option<String>,
     back: Back,
 }
 
@@ -180,8 +188,12 @@ struct Part {
 impl Part {
     fn is_back(&self) -> bool {
         self.swaps.iter().all(|swap| swap.back.is_ok())
-            && (self.servers.iter())
-                .all(|server| matches!(server.back, Back::Untouched | Back::Serving(_)))
+            && (self.servers.iter()).all(|server| {
+                matches!(
+                    server.back,
+                    Back::Untouched | Back::Serving(_) | Back::Crashing(_)
+                )
+            })
     }
 
     /// Its program, the first file it swaps, is the build before again.
@@ -409,6 +421,8 @@ pub(super) async fn upgrade(
                 listen: node.listen.clone(),
                 named: None,
                 restarted: false,
+                crashed: false,
+                still_down: None,
                 back: Back::Untouched,
             }],
             record: None,
@@ -676,7 +690,11 @@ fn product_part(
         let unit = service(product, &instance.name);
         // One that does not run is replaced, and starts as the new build
         // when it is started.
-        if !units.join(&unit).exists() || state(&unit) != "active" {
+        let now = match units.join(&unit).exists() {
+            true => state(&unit),
+            false => continue,
+        };
+        if !matches!(&*now, "active" | "activating") {
             continue;
         }
         servers.push(Server {
@@ -685,6 +703,8 @@ fn product_part(
             listen: here.listen.to_string(),
             named: Some((product.name, instance.name.clone())),
             restarted: false,
+            crashed: now == "activating",
+            still_down: None,
             back: Back::Untouched,
         });
     }
@@ -743,7 +763,10 @@ async fn run(parts: &mut [Part], flags: &Flags) -> Option<String> {
         let is_swarm = part.is_swarm();
         for server in &mut part.servers {
             server.restarted = true;
-            let failed = match systemctl(&["restart", &server.service]) {
+            let restarted = systemctl(&["restart", &server.service]);
+            // One not restarted may run on as the old build: never let by.
+            let let_by = server.crashed && restarted.is_ok();
+            let failed = match restarted {
                 Ok(_) => answers(
                     &server.listen,
                     server.named(),
@@ -757,6 +780,10 @@ async fn run(parts: &mut [Part], flags: &Flags) -> Option<String> {
                 Err(error) => Some(error.message),
             };
             if let Some(why) = failed {
+                if let_by {
+                    server.still_down = Some(why);
+                    continue;
+                }
                 let who = match is_swarm {
                     true => "the new build".to_owned(),
                     false => server.label.clone(),
@@ -812,6 +839,7 @@ async fn finish(
         }
         let from = part.old.as_deref().unwrap_or("an unknown build");
         let serving: Vec<String> = (part.servers.iter())
+            .filter(|server| server.still_down.is_none())
             .map(|server| match &server.named {
                 Some((_, instance)) => format!("\"{instance}\" serves on {}", server.listen),
                 None => format!("it serves on {}", server.listen),
@@ -825,7 +853,7 @@ async fn finish(
                 serving.join("; ")
             ),
             (false, true) => format!(
-                "Upgraded {} from {from} to {} at {}; none of it runs here.",
+                "Upgraded {} from {from} to {} at {}; none of it serves here.",
                 part.title,
                 part.version,
                 part.program.display()
@@ -837,6 +865,15 @@ async fn finish(
                 serving.join("; ")
             ),
         });
+        for server in &part.servers {
+            if let Some(why) = &server.still_down {
+                lines.push(format!(
+                    "{} had crashed before the upgrade and does not serve as the new build \
+                     either: {why}. See journalctl --user -u {}.",
+                    server.label, server.service
+                ));
+            }
+        }
         if !part.is_swarm() {
             products.push(json!({
                 "product": part.name,
@@ -844,6 +881,10 @@ async fn finish(
                 "previous": part.old,
                 "binary": part.program,
                 "units": part.servers.iter().map(|s| &s.service).collect::<Vec<_>>(),
+                "not_serving": (part.servers.iter())
+                    .filter(|s| s.still_down.is_some())
+                    .map(|s| &s.service)
+                    .collect::<Vec<_>>(),
             }));
         }
     }
@@ -859,7 +900,7 @@ async fn finish(
         return Err(Error::new(
             "upgrade_unrecorded",
             format!(
-                "{summary}\nEverything serves as its new build, but what was put in place was \
+                "{summary}\nThe new build stays, but what was put in place was \
                  not recorded as ahjo install's ({}), so ahjo install and uninstall will take \
                  those programs for the user's own until it is.",
                 unrecorded.join("; ")
@@ -995,6 +1036,7 @@ async fn roll_back(mut parts: Vec<Part>, failure: String, flags: &Flags) -> Erro
                     Ok(answered) if program_back => Back::Serving(answered),
                     Ok(_) => Back::StillNew,
                     Err(_) if refused_newer_data(&server.service, since) => Back::NewerData,
+                    Err(why) if server.crashed => Back::Crashing(why),
                     Err(why) => Back::Failed(why),
                 },
             };
@@ -1097,6 +1139,10 @@ fn report(parts: &[Part], failure: &str) -> Error {
                     part.title,
                     part.version,
                     server.service
+                ),
+                Back::Crashing(why) => format!(
+                    "{} had crashed before the upgrade and still does not serve: {why}",
+                    server.label
                 ),
                 Back::Failed(why) => format!(
                     "{} does not serve again: {why}. See journalctl --user -u {}",

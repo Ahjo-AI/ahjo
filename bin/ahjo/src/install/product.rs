@@ -827,10 +827,11 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
         did.push(format!("wrote {}", unit_file.display()));
     }
     systemctl(&["enable", "--quiet", &unit_name])?;
-    if state(&unit_name) != "active" {
-        systemctl(&["start", &unit_name])?;
+    let was = state(&unit_name);
+    if was != "active" {
+        super::start(&unit_name, &was)?;
         did.push(format!("started {unit_name}"));
-    } else if unit_changed || file_changed {
+    } else if unit_changed || file_changed || program_changed {
         systemctl(&["restart", &unit_name])?;
         did.push(format!("restarted {unit_name}"));
     }
