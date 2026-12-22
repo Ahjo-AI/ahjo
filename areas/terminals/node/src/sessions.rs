@@ -84,6 +84,10 @@ impl Sessions for Provided {
         })
     }
 
+    fn wrapper(&self, program: &str) -> Vec<String> {
+        self.launcher.get().wrapper(program)
+    }
+
     fn create(&self, spec: SessionSpec) -> Reply<'_, SessionRef> {
         Box::pin(async move { self.hub.own_engine().create_session(spec).await })
     }

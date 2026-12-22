@@ -180,6 +180,25 @@ impl Config {
             _ => None,
         }
     }
+
+    /// The words the launcher puts before `program`, up to and including
+    /// their `--`; none when no harness, or more than one, runs it through a
+    /// wrapper. Read as [`runs_program`] reads them: split at white space.
+    pub fn wrapper(&self, program: &str) -> Vec<String> {
+        let runs = |h: &&Harness| runs_program(h) == Some(program);
+        let Some(harness) = self.harness(program).filter(runs) else {
+            return Vec::new();
+        };
+        let words: Vec<&str> = std::iter::once(harness.command.as_str())
+            .chain(harness.flags.split_whitespace())
+            .collect();
+        match words.iter().position(|w| *w == "--") {
+            Some(end) if end + 1 < words.len() => {
+                words[..=end].iter().map(|w| (*w).to_owned()).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// The program a harness runs: its command's, or the one a wrapper starts
@@ -660,6 +679,14 @@ mod tests {
         // Two harnesses run grok: the name alone does not say which.
         assert_eq!(id("grok"), None);
         assert_eq!(id("shell"), Some("shell"));
+        // What a seat puts before the program it starts itself.
+        assert_eq!(config.wrapper("agy"), ["agy-account", "run", "auto", "--"]);
+        assert!(config.wrapper("claude").is_empty());
+        assert!(config.wrapper("grok").is_empty());
+        assert!(config.wrapper("pi").is_empty());
+        // Its own `--` before a prompt is no wrapper.
+        let own = Config::parse("harness codex codex --yolo -- hello\n").unwrap();
+        assert!(own.wrapper("codex").is_empty());
         assert_eq!(id(""), None);
         assert_eq!(id("gemini"), None);
         // A wrapper that starts the harness answers to the program it starts.

@@ -92,6 +92,9 @@ pub(super) fn render(
         // asks about trusting a folder at start, which the seat answers.
         Harness::Freehand => argv.extend(["--effort".into(), effort.into()]),
     }
+    Ok(line(argv, shell))
+}
+fn line(argv: Vec<String>, shell: Shell) -> Launch {
     let prefix = if shell == Shell::Posix { "exec " } else { "& " };
     let command = format!(
         "{prefix}{}",
@@ -100,5 +103,15 @@ pub(super) fn render(
             .collect::<Vec<_>>()
             .join(" ")
     );
-    Ok(Launch { command, argv })
+    Launch { command, argv }
+}
+impl Launch {
+    /// The program this launch runs.
+    pub fn program(&self) -> &str {
+        self.argv.first().map_or("", String::as_str)
+    }
+    /// The same launch started through `wrapper`'s words.
+    pub fn through(self, wrapper: Vec<String>, shell: Shell) -> Launch {
+        line(wrapper.into_iter().chain(self.argv).collect(), shell)
+    }
 }

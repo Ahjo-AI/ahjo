@@ -50,6 +50,13 @@ pub trait Sessions: Send + Sync {
     /// is listed.
     fn start(&self, start: Start) -> Reply<'_, String>;
 
+    /// The words the launcher starts `program` through, up to and including
+    /// their `--` (`agy-account run auto --` before `agy`), so a seat starts
+    /// it as a person's session does. Empty when it starts it plain.
+    fn wrapper(&self, _program: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Starts a seat on the node's own server: a fixed-size session its
     /// caller owns, known by an identity that outlives a node restart.
     fn create(&self, spec: SessionSpec) -> Reply<'_, SessionRef>;

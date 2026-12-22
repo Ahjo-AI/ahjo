@@ -38,6 +38,8 @@ pub struct TranscriptRoots {
     pub grok_host: PathBuf,
     /// Antigravity's own folder, `~/.gemini/antigravity-cli`: its
     /// transcripts are under `brain/`, its folder records under `cache/`.
+    /// An account kept for one use runs in a data folder beside it, named
+    /// `agy-<account>` (`agy --app_data_dir`), which is read too.
     pub antigravity: PathBuf,
     /// Freehand's sessions, `$FREEHAND_HOME/sessions`: one folder each,
     /// its `session.json` naming the folder it runs in, its record in

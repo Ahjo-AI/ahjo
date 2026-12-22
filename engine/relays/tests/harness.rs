@@ -629,6 +629,36 @@ fn antigravity_turn_ends_at_a_response_without_tool_calls_and_counts_usage() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// An account kept for one use runs in a data folder beside the main one.
+#[test]
+fn antigravity_turn_is_found_in_an_accounts_own_data_folder() {
+    let (base, _) = antigravity_root("own-folder", 0, &[]);
+    let (made, _) = antigravity_root("own-folder-made", 14, &[]);
+    fs::create_dir_all(base.join("antigravity-cli")).unwrap();
+    let own = base.join("agy-own");
+    fs::rename(made, &own).unwrap();
+    fs::create_dir_all(own.join("cache")).unwrap();
+    fs::write(
+        own.join("cache/last_conversations.json"),
+        r#"{"/work":"conv-1"}"#,
+    )
+    .unwrap();
+    let roots = TranscriptRoots {
+        antigravity: base.join("antigravity-cli"),
+        ..TranscriptRoots::default()
+    };
+    let turn = Antigravity
+        .turn(
+            &roots,
+            &antigravity_pointer(ANTIGRAVITY_BRIEF, None),
+            "run_z81",
+        )
+        .unwrap();
+    assert!(matches!(turn.state, TurnState::Completed { .. }));
+    assert!(turn.transcript.unwrap().starts_with(&own));
+    fs::remove_dir_all(base).unwrap();
+}
+
 #[test]
 fn antigravity_turn_waits_through_tool_calls_background_tasks_and_user_turns() {
     // Mid-turn: the last response called tools.
@@ -849,6 +879,29 @@ fn launch_quotes_both_shells_and_trusts_only_this_launch() {
                 "--dangerously-skip-permissions"
             ]
         );
+    }
+}
+
+#[test]
+fn a_seat_starts_through_the_launchers_wrapper_or_plain() {
+    for (shell, start) in [
+        (Shell::Posix, "exec 'switch' 'auto' '--' 'agy' '--effort'"),
+        (Shell::PowerShell, "& 'switch' 'auto' '--' 'agy' '--effort'"),
+    ] {
+        let plain = Antigravity
+            .launch(
+                &SeatBinding::default(),
+                Path::new("/work"),
+                shell,
+                &TranscriptRoots::default(),
+            )
+            .unwrap();
+        assert_eq!(plain.program(), "agy");
+        assert_eq!(plain.clone().through(vec![], shell), plain);
+        let words = ["switch", "auto", "--"].map(str::to_owned).to_vec();
+        let wrapped = plain.clone().through(words.clone(), shell);
+        assert_eq!(wrapped.argv, [words, plain.argv].concat());
+        assert!(wrapped.command.starts_with(start), "{}", wrapped.command);
     }
 }
 

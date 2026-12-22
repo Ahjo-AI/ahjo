@@ -126,6 +126,8 @@ impl LocalSeats {
             let launch = adapter
                 .launch(&binding, &request.cwd, shell, &self.roots)
                 .map_err(|e| e.to_string())?;
+            let wrapper = self.engine.wrapper(launch.program());
+            let launch = launch.through(wrapper, shell);
             // Only a seat is used: a session a run created under this name,
             // the agent's own or one an earlier attempt created and crashed
             // before binding. A session that merely has the name is not.

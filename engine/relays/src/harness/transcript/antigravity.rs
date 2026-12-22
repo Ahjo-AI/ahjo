@@ -27,13 +27,41 @@ fn conversation_id(path: &Path) -> Option<&str> {
     path.ancestors().nth(3)?.file_name()?.to_str()
 }
 
+/// Every agy data folder: the main one, and those beside it of accounts that
+/// run in their own (`agy --app_data_dir=agy-<account>`).
+fn data_folders(root: &Path) -> Vec<PathBuf> {
+    let beside = root.parent().map(fs::read_dir);
+    let mut folders = vec![root.to_owned()];
+    folders.extend(
+        beside
+            .into_iter()
+            .flatten()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("agy-"))
+            .map(|entry| entry.path())
+            .filter(|path| path != root && path.is_dir()),
+    );
+    folders
+}
+
 /// Transcripts of the conversations that may hold the pointer: those the
 /// pane's processes have open (their `presence/<id>.lock`), and those agy
 /// records for `cwd`. `cache/last_conversations.json` names the newest
 /// conversation of each folder when it starts; `conversation_metadata.json`
 /// names every conversation as of the last interactive start.
 pub(super) fn session_files(root: &Path, cwd: &Path, pid: Option<u32>) -> io::Result<Vec<PathBuf>> {
-    let mut ids = pid.map(|pid| held(root, pid)).unwrap_or_default();
+    let mut files = Vec::new();
+    for root in data_folders(root) {
+        files.extend(files_in(&root, cwd, pid)?);
+    }
+    Ok(files)
+}
+
+fn files_in(root: &Path, cwd: &Path, pid: Option<u32>) -> io::Result<Vec<PathBuf>> {
+    let mut ids = pid
+        .map(|pid| held_in(root, pid, Path::new("/proc")))
+        .unwrap_or_default();
     let cache = root.join("cache");
     if let Some(last) = read_json(&cache.join("last_conversations.json"))?
         && let Some(folders) = last.as_object()
@@ -99,13 +127,16 @@ fn percent_decoded(text: &str) -> String {
 
 /// The conversations `pid` and its descendants hold open: agy keeps
 /// `presence/<id>.lock` open for the conversation on its screen. The pane's
-/// own process is usually the shell that started agy.
-#[cfg(target_os = "linux")]
+/// own process is usually the shell that started agy. Its data folder may be
+/// any of [`data_folders`].
 pub(crate) fn held(root: &Path, pid: u32) -> BTreeSet<String> {
-    held_in(root, pid, Path::new("/proc"))
+    data_folders(root)
+        .iter()
+        .flat_map(|root| held_in(root, pid, Path::new("/proc")))
+        .collect()
 }
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn held(_root: &Path, _pid: u32) -> BTreeSet<String> {
+fn held_in(_root: &Path, _pid: u32, _proc: &Path) -> BTreeSet<String> {
     BTreeSet::new()
 }
 
