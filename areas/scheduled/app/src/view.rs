@@ -562,7 +562,7 @@ impl ScheduledPage {
         let op = ops.operation(&o.key);
         let name = op.map_or_else(|| o.key.id.clone(), |op| op.name.clone());
         let colour = state_colour(t, o.state);
-        let coming = matches!(o.state, State::Coming | State::Paused);
+        let coming = matches!(o.state, State::Coming | State::Paused | State::Unsent);
         let at = o.start.to_zoned(local()).strftime("%H:%M").to_string();
         let key = o.key.clone();
         let tip = format!("{name}\n{at} · {}", o.words);
@@ -592,6 +592,8 @@ impl ScheduledPage {
                         .bg(alpha(colour, PAST_FILL))
                 }
             })
+            // Nothing went at this time.
+            .when(o.state == State::Unsent, |d| d.border_dashed())
             // Where the answer pointed at in a move's question would put
             // it: outlined in dashes, until the answer is made.
             // Its day and time, named for tests: where it is drawn.
@@ -635,7 +637,17 @@ impl ScheduledPage {
                                 t.text
                             })
                             .child(name),
-                    ),
+                    )
+                    .when(!o.note.is_empty(), |d| {
+                        let s = format!("note-{}-{}", o.key.id, o.note);
+                        d.child(
+                            div()
+                                .debug_selector(move || s)
+                                .flex_none()
+                                .text_color(t.needs)
+                                .child(o.note),
+                        )
+                    }),
             )
             .when(height >= TWO_LINES, |d| {
                 d.child(div().text_color(t.text2).whitespace_nowrap().child(at))
@@ -811,7 +823,7 @@ fn agenda_row(
     words: String,
 ) -> Stateful<Div> {
     let colour = state_colour(t, state);
-    let coming = matches!(state, State::Coming | State::Paused);
+    let coming = matches!(state, State::Coming | State::Paused | State::Unsent);
     let selector = format!("agenda-{name}");
     let accent = t.accent;
     pane::row(t, SharedString::from(id), false)
@@ -915,6 +927,7 @@ pub(crate) fn state_colour(t: &Theme, state: State) -> Hsla {
         State::NeedsUser => t.needs,
         State::Coming => t.text2,
         State::Paused => t.dim,
+        State::Unsent => t.needs,
     }
 }
 
@@ -927,6 +940,7 @@ pub(crate) fn state_word(state: State) -> &'static str {
         State::NeedsUser => "Needs you",
         State::Coming => "Coming",
         State::Paused => "Paused",
+        State::Unsent => "Not sent",
     }
 }
 

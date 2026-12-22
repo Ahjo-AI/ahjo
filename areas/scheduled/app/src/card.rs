@@ -13,6 +13,7 @@ use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::pane::{self, Col};
 use ahjo_core::NodeId;
 use ahjo_host_contract::{HostTimer, HostTimerScope};
+use ahjo_scheduled_contract::late::Unsent;
 use ahjo_scheduled_contract::{SUCCESS, ScheduledPrompt, SendEntry, Target, TargetSend, schedule};
 use gpui::{AnyElement, App, Context, Div, MouseButton, SharedString, Window, div, prelude::*, px};
 use jiff::Timestamp;
@@ -407,7 +408,7 @@ impl ScheduledPage {
                     .child(ahjo_app_kit::widgets::select::words(prompt.held.clone())),
             ));
         }
-        let sends: Vec<AnyElement> = prompt
+        let mut sends: Vec<(Timestamp, AnyElement)> = prompt
             .recent_sends
             .iter()
             .enumerate()
@@ -426,9 +427,11 @@ impl ScheduledPage {
                 if r.trigger == "manual" {
                     result = format!("{result} · Send now");
                 }
+                let late =
+                    (prompt.late(&r.id)).map(|due| format!("late: due {}", form::when(Some(due))));
                 // Newest first: 0 is the latest send.
                 let selector = format!("prompt-history-{i}-{}", r.status);
-                time_row(
+                let row = time_row(
                     t,
                     form::when(Some(r.started_at)),
                     if ok { State::Done } else { State::Failed },
@@ -443,6 +446,13 @@ impl ScheduledPage {
                             node,
                             cx,
                         )))
+                        .children(late.map(|late| {
+                            div()
+                                .debug_selector(move || format!("send-late-{i}"))
+                                .ml(px(size::HEAD_GAP))
+                                .text_color(t.needs)
+                                .child(ahjo_app_kit::widgets::select::words(late))
+                        }))
                         // Together, beside what happened; below it where
                         // that is long.
                         .when(!opens[i].is_empty(), |d| {
@@ -450,10 +460,13 @@ impl ScheduledPage {
                             d.child(div().flex().flex_wrap().min_w_0().children(acts))
                         }),
                 )
-                .debug_selector(move || selector)
-                .into_any_element()
+                .debug_selector(move || selector);
+                (r.started_at, row.into_any_element())
             })
             .collect();
+        sends.extend(prompt.unsent().iter().filter_map(|u| unsent_row(t, u)));
+        sends.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        let sends: Vec<AnyElement> = sends.into_iter().map(|(_, row)| row).collect();
         // What it says first, as the user wrote it; then to whom and when.
         div()
             .flex()
@@ -728,12 +741,34 @@ fn time_row(t: &Theme, when: String, state: State, words: impl IntoElement) -> D
                 .whitespace_normal()
                 .text_color(match state {
                     State::Failed => t.error,
+                    State::Unsent => t.needs,
                     _ => t.text2,
                 })
                 .child(words)
                 .into_any_element(),
         ],
     )
+}
+
+/// Sends that came due and did not go, as one line of a prompt's history
+/// at the newest of their times; none where an older node named no times.
+fn unsent_row(t: &Theme, unsent: &Unsent) -> Option<(Timestamp, AnyElement)> {
+    let (first, last) = (*unsent.due.first()?, *unsent.due.last()?);
+    let day = |at: Timestamp| at.to_zoned(local()).strftime("%b %-d").to_string();
+    let when = match unsent.count {
+        1 => form::when(Some(last)),
+        _ if day(first) == day(last) => day(last),
+        2 => format!("{}, {}", day(first), day(last)),
+        _ => format!("{} – {}", day(first), day(last)),
+    };
+    let words = match unsent.count {
+        1 => "not sent: its time had passed".to_string(),
+        n => format!("{n} not sent: their time had passed"),
+    };
+    let count = unsent.count;
+    let row = time_row(t, when, State::Unsent, words)
+        .debug_selector(move || format!("prompt-unsent-{count}"));
+    Some((last, row.into_any_element()))
 }
 
 /// A frequent day's line in a timer's history: its day and how its times

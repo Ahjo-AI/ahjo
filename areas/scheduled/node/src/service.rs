@@ -28,7 +28,8 @@
 //! `next_send` moves past now, so a node that was down sends its earliest
 //! missed send once and the rest are passed over. Every path that moves
 //! past unsent sends (a send, an edit, a pause or resume, a scheduler
-//! error) says how many in a `missed` audit entry, and a send whose next
+//! error) says how many, and when they were due, in a `missed` audit entry
+//! ([`late`]), and a send whose next
 //! send cannot be worked out holds the prompt. A manual send leaves `next_send` where it was. A change is let
 //! go only once both its times are behind `next_send`'s reckoning, never
 //! by `last_send`. A prompt whose changes do not read is held and refuses
@@ -53,6 +54,7 @@ use jiff::Timestamp;
 use tokio::sync::{Notify, Semaphore, watch};
 
 use crate::store::{self, Store};
+use ahjo_scheduled_contract::late;
 use ahjo_scheduled_contract::schedule::{self, ScheduledSend};
 
 /// The kind of event the area records when it holds a prompt back.
@@ -687,7 +689,7 @@ impl Scheduled {
         audit_missed(
             &mut prompt,
             now,
-            missed,
+            &missed,
             "came due and were not sent before the edit",
         );
         self.save(&prompt)?;
@@ -726,7 +728,7 @@ impl Scheduled {
         audit_missed(
             &mut prompt,
             now,
-            missed,
+            &missed,
             "came due and were not sent before the pause",
         );
         self.save(&prompt)?;
@@ -751,7 +753,7 @@ impl Scheduled {
         audit_missed(
             &mut prompt,
             now,
-            missed,
+            &missed,
             "came due while it was held and were not sent",
         );
         self.save(&prompt)?;
@@ -984,7 +986,7 @@ impl Scheduled {
                     prompt.next_send = None;
                 }
                 audit(&mut prompt, now, "", "scheduler-error", &e.to_string());
-                audit_missed(&mut prompt, now, missed, "came due and were not sent");
+                audit_missed(&mut prompt, now, &missed, "came due and were not sent");
             }
             Ok(()) => {
                 if let Err(why) = self.same_sessions(&mut prompt).await {
@@ -1013,17 +1015,11 @@ impl Scheduled {
                 audit_missed(
                     &mut prompt,
                     now,
-                    missed,
+                    &missed,
                     "came due while it waited and were passed over",
                 );
-                let said = which(due, fired.started_at);
-                audit(
-                    &mut prompt,
-                    now,
-                    "",
-                    "scheduled-send",
-                    &format!("{}{said}", fired.status),
-                );
+                let said = late::sent_words(&fired.status, &fired.id, due, fired.started_at);
+                audit(&mut prompt, now, "", late::SCHEDULED_SEND, &said);
                 send = Some(fired);
             }
         }
@@ -1428,57 +1424,43 @@ fn retire(prompt: &mut ScheduledPrompt, after: Timestamp) {
     });
 }
 
-/// A scheduled send's audit words beyond its status: which send of the
-/// schedule it was, where it was moved or went late.
-fn which(due: ScheduledSend, started: Timestamp) -> String {
-    const LATE: jiff::SignedDuration = jiff::SignedDuration::from_secs(60);
-    if due.moved() {
-        format!("; its {} send, moved to {}", due.nominal, due.effective)
-    } else if started.duration_since(due.effective) > LATE {
-        format!("; its {} send, late", due.nominal)
-    } else {
-        String::new()
+/// Audits the sends that came due at `due` and did not go, `how` saying why.
+fn audit_missed(prompt: &mut ScheduledPrompt, now: Timestamp, due: &[Timestamp], how: &str) {
+    if let Some(words) = late::missed_words(due, how) {
+        audit(prompt, now, "", late::MISSED, &words);
     }
 }
 
-/// Audits `n` sends that went unsent, `how` saying why.
-fn audit_missed(prompt: &mut ScheduledPrompt, now: Timestamp, n: usize, how: &str) {
-    if n == 0 {
-        return;
-    }
-    let how = match n {
-        1 => how.replace("were", "was"),
-        _ => how.to_string(),
-    };
-    let sends = if n == 1 { "send" } else { "sends" };
-    audit(prompt, now, "", "missed", &format!("{n} {sends} {how}"));
-}
-
-/// How many of a live prompt's sends have come due by `now` and not gone:
-/// what moving it on to now, without sending, passes over.
-fn missed_by(prompt: &ScheduledPrompt, now: Timestamp) -> usize {
+/// When each of a live prompt's sends that has come due by `now` and not
+/// gone was due: what moving it on to now, without sending, passes over.
+fn missed_by(prompt: &ScheduledPrompt, now: Timestamp) -> Vec<Timestamp> {
     let due = match prompt.live() {
         true => prompt.next_scheduled_send(now).ok().flatten(),
         false => None,
     };
     match due.filter(|d| d.effective <= now) {
-        Some(due) => 1 + passed_over(prompt, due, now),
-        None => 0,
+        Some(due) => {
+            let mut missed = vec![due.effective];
+            missed.extend(passed_over(prompt, due, now));
+            missed
+        }
+        None => vec![],
     }
 }
 
-/// How many sends went by after `due` and by `until` without being sent:
-/// the ones a node that was down, or a send that waited, passes over.
-fn passed_over(prompt: &ScheduledPrompt, due: ScheduledSend, until: Timestamp) -> usize {
+/// When each send that went by after `due` and by `until` without being
+/// sent was due: the ones a node that was down, or a send that waited,
+/// passes over.
+fn passed_over(prompt: &ScheduledPrompt, due: ScheduledSend, until: Timestamp) -> Vec<Timestamp> {
     const MOST: usize = 1000;
     let Ok(changes) = prompt.send_changes() else {
-        return 0;
+        return vec![];
     };
     let (Ok(from), Ok(until)) = (
         Ok::<_, jiff::Error>(due.effective),
         until.checked_add(jiff::SignedDuration::from_nanos(1)),
     ) else {
-        return 0;
+        return vec![];
     };
     // The due send is counted out by identity, so a send sharing its
     // instant (which a check refuses) would still be counted as missed.
@@ -1486,7 +1468,8 @@ fn passed_over(prompt: &ScheduledPrompt, due: ScheduledSend, until: Timestamp) -
         .0
         .iter()
         .filter(|send| **send != due && send.effective >= due.effective)
-        .count()
+        .map(|send| send.effective)
+        .collect()
 }
 
 /// A live prompt is given a once's time still to come; a paused one (a

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 pub mod commands;
+pub mod late;
 pub mod schedule;
 
 /// Who acted on a prompt, in the words the relays use: the user, or an

@@ -56,6 +56,8 @@ pub enum State {
     Coming,
     /// Would come, but its prompt is paused.
     Paused,
+    /// Was due and did not go then.
+    Unsent,
 }
 
 /// Which operation, on which node.
@@ -103,6 +105,9 @@ pub struct Occurrence {
     pub state: State,
     /// What happened, in a few words ("Sent to 2 sessions", "exit 1").
     pub words: String,
+    /// What its name says beside it on the week ("late", "not sent");
+    /// empty for one that goes as planned.
+    pub note: &'static str,
 }
 
 /// A day of an operation too frequent to mark one by one: how often, and
@@ -285,15 +290,22 @@ impl Ops {
             } else {
                 State::Failed
             };
+            let late = p.late(&send.id);
+            let sent = crate::state::Scheduled::sent_words(send, p.targets.len());
             self.occurrences.push(Occurrence {
                 key: key.clone(),
                 nominal: None,
                 start: send.started_at,
                 end: send.finished_at.max(send.started_at),
                 state,
-                words: crate::state::Scheduled::sent_words(send, p.targets.len()),
+                words: match late {
+                    Some(due) => format!("{sent} Late: due {}", form::when(Some(due))),
+                    None => sent,
+                },
+                note: if late.is_some() { "late" } else { "" },
             });
         }
+        self.unsent(&key, p, w);
         // Coming sends as the schedule reads them with its changed sends,
         // from the node's next send, day by day in the calendar's days; a
         // day with more than the schedule lists is a band. A prompt that
@@ -348,6 +360,32 @@ impl Ops {
                 end: send.effective,
                 state,
                 words: words.clone(),
+                note: "",
+            });
+        }
+    }
+
+    /// The times on the week when a prompt's send was due and none went:
+    /// one that never went, or one that went later.
+    fn unsent(&mut self, key: &OperationKey, p: &ScheduledPrompt, w: &Window) {
+        let went = p.recent_sends.iter().filter_map(|send| {
+            let words = format!("Sent late, {}", form::when(Some(send.started_at)));
+            Some((p.late(&send.id)?, words, "late"))
+        });
+        let never = p.unsent().into_iter().flat_map(|u| u.due);
+        let never = never.map(|due| (due, "Not sent: its time had passed".into(), "not sent"));
+        for (due, words, note) in went.chain(never) {
+            if due < w.from || due >= w.until {
+                continue;
+            }
+            self.occurrences.push(Occurrence {
+                key: key.clone(),
+                nominal: None,
+                start: due,
+                end: due,
+                state: State::Unsent,
+                words,
+                note,
             });
         }
     }
@@ -469,6 +507,7 @@ impl Ops {
             end,
             state,
             words,
+            note: "",
         });
     }
 
@@ -678,6 +717,48 @@ mod tests {
             "its last send failed"
         );
         assert_eq!(ops.operations[0].when, "Daily at 09:00");
+    }
+
+    #[test]
+    fn a_late_send_and_those_that_never_went_stand_where_they_were_due() {
+        let mut p = daily();
+        let sent = p.recent_sends.last().unwrap().clone();
+        let due = at("2026-12-01T09:00:00Z");
+        let late = ahjo_scheduled_contract::late::sent_words(
+            SUCCESS,
+            &sent.id,
+            schedule::ScheduledSend::unchanged(due),
+            sent.started_at,
+        );
+        let missed =
+            ahjo_scheduled_contract::late::missed_words(&[at("2026-12-01T20:00:00Z")], "were lost");
+        for (action, message) in [("scheduled-send", late), ("missed", missed.unwrap())] {
+            p.audit.push(ahjo_scheduled_contract::AuditEntry {
+                at: sent.started_at,
+                actor: String::new(),
+                action: action.into(),
+                message,
+            });
+        }
+        let ops = Ops::gather(
+            &Read {
+                prompts: vec![("n", &p)],
+                ..Read::default()
+            },
+            window(),
+        );
+        let noted: Vec<_> = (ops.occurrences.iter())
+            .filter(|o| !o.note.is_empty())
+            .map(|o| (o.start, o.state, o.note))
+            .collect();
+        assert_eq!(
+            noted,
+            vec![
+                (due, State::Unsent, "late"),
+                (at("2026-12-01T20:00:00Z"), State::Unsent, "not sent"),
+                (sent.started_at, State::Done, "late"),
+            ]
+        );
     }
 
     #[test]

@@ -1337,6 +1337,14 @@ async fn a_node_back_after_days_sends_once_and_passes_over_the_rest() {
         "{}",
         missed.message
     );
+    let unsent = p.unsent();
+    assert_eq!((unsent.len(), unsent[0].due.len()), (1, 4));
+    assert_eq!(unsent[0].due[0], at("2026-12-08T10:00:00Z"));
+    assert_eq!(
+        p.late(&p.recent_sends[0].id),
+        Some(at("2026-12-07T10:00:00Z")),
+        "Monday's, late"
+    );
     assert_eq!(next_wake(&s, "tsk_x"), Some(at("2026-12-13T10:00:00Z")));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1377,14 +1385,15 @@ async fn an_edit_or_pause_past_unsent_sends_says_they_were_missed() {
     let missed = p.audit.iter().find(|a| a.action == "missed").expect("said");
     assert_eq!(
         missed.message,
-        "2 sends came due and were not sent before the edit"
+        "2 sends came due and were not sent before the edit: \
+         2026-12-08T10:00:00Z, 2026-12-09T10:00:00Z"
     );
 
     let p = s.pause("tsk_f", "op").unwrap();
     let missed = p.audit.iter().find(|a| a.action == "missed").expect("said");
     assert_eq!(
         missed.message,
-        "1 send came due and was not sent before the pause"
+        "1 send came due and was not sent before the pause: 2026-12-09T10:00:00Z"
     );
     *now.lock().unwrap() = at("2026-12-11T12:00:00Z");
     let p = s.resume("tsk_f", "op").await.unwrap();
