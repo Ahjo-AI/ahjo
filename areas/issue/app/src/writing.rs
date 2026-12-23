@@ -14,7 +14,9 @@ use ahjo_app_kit::hub::now_ms;
 use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::popup::OpensPopup;
 use ahjo_app_kit::theme::{Theme, size};
+use ahjo_app_kit::widgets::comment;
 use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
+use ahjo_app_kit::widgets::inline_edit::{InlineEdit, InlineEditEvent};
 use ahjo_app_kit::widgets::kit::{self, Kind};
 use ahjo_app_kit::widgets::merge::{self, Choice, OnChoice};
 use ahjo_app_kit::widgets::{markdown, pane};
@@ -46,6 +48,8 @@ const COMMENT_LINES: usize = 8;
 pub(crate) struct InHand {
     reference: String,
     fields: HashMap<Field, Entity<TextField>>,
+    /// The title's rename, whose field is among `fields`.
+    title: Option<Entity<InlineEdit>>,
     /// The keyboard of each text shown beside somebody else's change to it,
     /// in place of its field.
     both: HashMap<Field, FocusHandle>,
@@ -101,6 +105,7 @@ impl Issue {
             let hand = InHand {
                 reference: target.reference.clone(),
                 fields: HashMap::new(),
+                title: None,
                 both: HashMap::new(),
                 scroll,
                 jump: Rc::default(),
@@ -152,12 +157,30 @@ impl Issue {
                 }
                 continue;
             }
+            if what == Field::Text(TextPart::Title) {
+                let edit = cx.new(|cx| InlineEdit::kept("Title", &text, cx));
+                let target = target.clone();
+                cx.subscribe(&edit, move |w, _, ev: &InlineEditEvent, cx| match ev {
+                    InlineEditEvent::Typed(text) => {
+                        w.hold(&target.reference, place, cx);
+                        w.drafts
+                            .update(cx, |d, cx| d.typed(&target, what, text, cx));
+                    }
+                    InlineEditEvent::Committed(_) => w.submit(&target.reference, what, false, cx),
+                    InlineEditEvent::Reverted => {}
+                })
+                .detach();
+                hand.fields.insert(what, edit.read(cx).field().clone());
+                hand.title = Some(edit);
+                if clashes.contains(&what) {
+                    hand.both.insert(what, cx.focus_handle());
+                }
+                continue;
+            }
             let field = cx.new(|cx| {
                 let mut field = match what {
-                    Field::Text(TextPart::Title) => TextField::new(cx, "Title"),
                     Field::Text(_) => TextField::new(cx, "").prose(),
-                    Field::Comment => TextField::new(cx, "Comment…")
-                        .multiline()
+                    Field::Comment => comment::text(comment::Keys::EnterAdds, cx)
                         .min_lines(1)
                         .max_lines(COMMENT_LINES),
                     Field::Finish => TextField::new(cx, "Why (optional)")
@@ -336,7 +359,22 @@ impl Issue {
     fn field_of(&self, what: Field, place: Place, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let hand = self.in_hand.get(&place)?;
         let field = hand.fields.get(&what)?.clone();
-        let reference = hand.reference.clone();
+        let shown = match (&hand.title, what) {
+            (Some(title), Field::Text(TextPart::Title)) => title.clone().into_any_element(),
+            _ => field.into_any_element(),
+        };
+        Some(self.over_field(what, place, cx)?.child(shown))
+    }
+
+    /// What a field of `place` stands in: a press in it is its own, and
+    /// Escape leaves it.
+    fn over_field(
+        &self,
+        what: Field,
+        place: Place,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let reference = self.in_hand.get(&place)?.reference.clone();
         let held = reference.clone();
         let name = match what {
             Field::Text(TextPart::Title) => "issue-field-title",
@@ -365,8 +403,7 @@ impl Issue {
                         cx.stop_propagation();
                         w.leave_field(&reference, what, window, cx);
                     }
-                }))
-                .child(field),
+                })),
         )
     }
 
@@ -1116,7 +1153,8 @@ impl Issue {
             return None;
         }
         let reference = self.board.rows[row].reference.clone();
-        let field = self.field_of(Field::Comment, place, cx)?;
+        let field = self.in_hand.get(&place)?.fields.get(&Field::Comment)?;
+        let field = comment::comment("issue-comment-text", field, comment::Keys::EnterAdds);
         let drafts = self.drafts.read(cx);
         let draft = drafts.get(&reference, Field::Comment).cloned();
         let untold = drafts.untold(&reference).cloned();
@@ -1137,70 +1175,57 @@ impl Issue {
                 acts_line(t, untold.why.clone())
                     .debug_selector(|| "issue-untold".into())
                     .child(
-                        pane::act(t, "issue-untold-leave", "Leave it").on_click(cx.listener(
-                            move |w, _, _, cx| {
+                        kit::button(t, "issue-untold-leave", "Discard", Kind::Quiet)
+                            .debug_selector(|| "issue-untold-leave".into())
+                            .on_click(cx.listener(move |w, _, _, cx| {
                                 w.drafts.update(cx, |d, cx| d.leave_untold(&leave, cx))
-                            },
-                        )),
+                            })),
                     )
                     .child(
-                        kit::button(
-                            t,
-                            "issue-tell-again",
-                            format!("Tell {} again", untold.session),
-                            Kind::Plain,
-                        )
-                        .debug_selector(|| "issue-tell-again".into())
-                        .on_click(cx.listener(move |w, _, _, cx| {
-                            w.drafts.update(cx, |d, cx| d.tell_again(&again, cx))
-                        })),
+                        kit::button(t, "issue-tell-again", "Send again", Kind::Plain)
+                            .debug_selector(|| "issue-tell-again".into())
+                            .tooltip(kit::tip(format!("To {}", untold.session)))
+                            .on_click(cx.listener(move |w, _, _, cx| {
+                                w.drafts.update(cx, |d, cx| d.tell_again(&again, cx))
+                            })),
                     ),
             );
         }
-        foot = foot.child(field);
-        let Some(draft) = draft else {
-            return Some(foot);
-        };
-        let mut line = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_end()
-            .gap(px(size::HEAD_GAP));
-        if draft.state == State::Saving {
-            line = line.child(pane::meta(t, "Saving the comment…", None));
-        } else {
-            line = line.child(self.said_of(t, &reference, Field::Comment, cx));
-            if !draft.text.trim().is_empty() {
-                if let Some(session) = self.session_on(row) {
-                    let reference = reference.clone();
-                    line = line.child(
-                        kit::button(
-                            t,
-                            "issue-comment-tell",
-                            format!("Comment and tell {session}"),
-                            Kind::Plain,
-                        )
-                        .debug_selector(|| "issue-comment-tell".into())
-                        .tooltip(kit::tip(
-                            "Ctrl+Enter: saves it here and sends it to the session",
-                        ))
-                        .on_click(cx.listener(move |w, _, _, cx| {
-                            w.submit(&reference, Field::Comment, true, cx)
-                        })),
-                    );
-                }
-                line = line.child(
-                    kit::button(t, "issue-comment", "Comment", Kind::Primary)
-                        .debug_selector(|| "issue-comment".into())
-                        .tooltip(kit::tip("Enter; Shift+Enter starts a new line"))
-                        .on_click(cx.listener(move |w, _, _, cx| {
-                            w.submit(&reference, Field::Comment, false, cx)
-                        })),
-                );
+        let add = |tell: bool| {
+            let reference = reference.clone();
+            move |w: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                w.submit(&reference, Field::Comment, tell, cx)
             }
-        }
-        Some(foot.child(line))
+        };
+        let field = match draft {
+            None => field,
+            Some(draft) if draft.state == State::Saving => {
+                field
+                    .saving(true)
+                    .add("issue-comment", "Add comment", |_, _, _| {})
+            }
+            Some(draft) if draft.text.trim().is_empty() => field.said(draft.said),
+            Some(draft) => {
+                let discard = reference.clone();
+                let field = field.said(draft.said).discard(
+                    "issue-comment-discard",
+                    "",
+                    cx.listener(move |w, _, window, cx| {
+                        w.drafts
+                            .update(cx, |d, cx| d.discard(&discard, Field::Comment, cx));
+                        w.focus_field(Field::Comment, place, window, cx);
+                    }),
+                );
+                let field = match self.session_on(row) {
+                    Some(session) => {
+                        field.add_and_send("issue-comment-tell", &session, cx.listener(add(true)))
+                    }
+                    None => field,
+                };
+                field.add("issue-comment", "Add comment", cx.listener(add(false)))
+            }
+        };
+        Some(foot.child(self.over_field(Field::Comment, place, cx)?.child(field)))
     }
 }
 

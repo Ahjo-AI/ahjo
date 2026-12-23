@@ -324,7 +324,8 @@ impl RelaysPage {
             model: cx.new(|cx| TextField::new(cx, "Model")),
             effort: cx.new(|cx| TextField::new(cx, "Effort")),
             seat: None,
-            comment_draft: cx.new(|cx| TextField::new(cx, "Add a comment").prose()),
+            comment_draft: cx
+                .new(|cx| ahjo_app_kit::widgets::comment::text(comments::COMMENT_KEYS, cx)),
             comments: None,
             port_label: cx.new(|cx| TextField::new(cx, "Port label")),
             port_kind: cx.new(|cx| TextField::new(cx, "text, file, or folder")),
@@ -2407,45 +2408,39 @@ impl RelaysPage {
                             }
                         }
                     }
-                    d.child(div().child(self.comment_draft.clone()))
-                        .child(left(
-                            kit::button(
-                                &t,
-                                "add-comment",
-                                if self.reply_id.is_some() {
-                                    "Save reply"
-                                } else {
-                                    "Add comment"
-                                },
-                                Kind::Quiet,
-                            )
-                            .on_click(cx.listener(|p, _, _, cx| p.send_comment_draft(false, cx))),
-                        ))
-                        .when(
-                            self.reply_id.is_some()
-                                || self.comment_draft.read(cx).text != self.comment_base,
-                            |d| {
-                                d.child(left(
-                                    kit::button(
-                                        &t,
-                                        "comment-draft-discard",
-                                        "Discard draft",
-                                        Kind::Quiet,
-                                    )
-                                    .on_click(
-                                        cx.listener(|p, _, _, cx| p.discard_comment_draft(cx)),
-                                    ),
-                                ))
-                            },
+                    let written = self.reply_id.is_some()
+                        || self.comment_draft.read(cx).text != self.comment_base;
+                    d.child(
+                        ahjo_app_kit::widgets::comment::comment(
+                            "step-comment-field",
+                            &self.comment_draft,
+                            comments::COMMENT_KEYS,
                         )
-                        .when(self.reply_id.is_some(), |d| {
-                            d.child(left(
-                                kit::button(&t, "delete-reply", "Delete reply", Kind::Quiet)
-                                    .on_click(
-                                        cx.listener(|p, _, _, cx| p.send_comment_draft(true, cx)),
-                                    ),
-                            ))
+                        .saving(self.comment_saving)
+                        .when(written, |c| {
+                            c.discard(
+                                "comment-draft-discard",
+                                "",
+                                cx.listener(|p, _, _, cx| p.discard_comment_draft(cx)),
+                            )
                         })
+                        .add(
+                            "add-comment",
+                            if self.reply_id.is_some() {
+                                "Save edit"
+                            } else {
+                                "Add comment"
+                            },
+                            cx.listener(|p, _, _, cx| p.send_comment_draft(false, cx)),
+                        ),
+                    )
+                    .when(self.reply_id.is_some(), |d| {
+                        d.child(left(
+                            kit::button(&t, "delete-reply", "Delete reply", Kind::Quiet).on_click(
+                                cx.listener(|p, _, _, cx| p.send_comment_draft(true, cx)),
+                            ),
+                        ))
+                    })
                 },
             )
             .when_some(ed.error.clone(), |d, error| {

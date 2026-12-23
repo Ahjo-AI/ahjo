@@ -17,6 +17,7 @@ use ahjo_terminals_contract::commands::SessionSend;
 use gpui::{Context, EventEmitter};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::time::SystemTime;
 
 /// The settings key the drafts are kept under.
 const KEPT: &str = "drafts";
@@ -185,6 +186,14 @@ pub(crate) struct Untold {
     pub why: String,
 }
 
+/// What a failure said on the status line was about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum About {
+    Write(Field),
+    Fact(Fact),
+    Told,
+}
+
 /// What the board said before a save, and what stands in its place until
 /// the board says something else.
 struct Landed {
@@ -215,6 +224,9 @@ pub(crate) struct Drafts {
     /// it, as two at once could arrive in either order.
     changing: HashSet<(String, Fact)>,
     untold: HashMap<String, Untold>,
+    /// When each failure was said on the status line: tried again or given
+    /// up, it is taken back.
+    reported: HashMap<(String, About), SystemTime>,
 }
 
 impl EventEmitter<Said> for Drafts {}
@@ -323,6 +335,7 @@ impl Drafts {
     }
 
     pub fn discard(&mut self, reference: &str, field: Field, cx: &mut Context<Self>) {
+        self.withdraw(reference, About::Write(field), cx);
         self.drafts
             .retain(|d| d.target.reference != reference || d.field != field);
         self.changed(cx);
@@ -374,6 +387,7 @@ impl Drafts {
             text: sent.clone(),
             was: was.clone(),
         };
+        self.withdraw(reference, About::Write(field), cx);
         let answer = host.call(NodeId(target.node.clone()), write, cx);
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
@@ -449,7 +463,7 @@ impl Drafts {
         }
         self.changed(cx);
         if let Some(why) = failed {
-            self.report(target, &why, cx);
+            self.report(target, About::Write(field), &why, cx);
         }
     }
 
@@ -558,6 +572,7 @@ impl Drafts {
             text: text.clone(),
             author: None,
         };
+        self.withdraw(reference, About::Write(Field::Comment), cx);
         let answer = host.call(NodeId(target.node.clone()), comment, cx);
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
@@ -621,7 +636,7 @@ impl Drafts {
                     comments: true,
                 });
                 self.changed(cx);
-                self.report(target, &why, cx);
+                self.report(target, About::Write(Field::Comment), &why, cx);
             }
         }
     }
@@ -631,6 +646,7 @@ impl Drafts {
             return;
         };
         self.untold.remove(&target.reference);
+        self.withdraw(&target.reference, About::Told, cx);
         cx.notify();
         let send = SessionSend {
             session: session.clone(),
@@ -654,7 +670,7 @@ impl Drafts {
                 ),
             };
             let _ = this.update(cx, |d, cx| {
-                d.report(&target, &said, cx);
+                d.report(&target, About::Told, &said, cx);
                 let untold = Untold {
                     session,
                     message,
@@ -676,6 +692,7 @@ impl Drafts {
     }
     pub fn leave_untold(&mut self, reference: &str, cx: &mut Context<Self>) {
         self.untold.remove(reference);
+        self.withdraw(reference, About::Told, cx);
         cx.notify();
     }
 
@@ -699,8 +716,9 @@ impl Drafts {
                 "its {} is still being changed; try again in a moment",
                 fact.name()
             );
-            return self.report(target, &why, cx);
+            return self.report(target, About::Fact(fact), &why, cx);
         }
+        self.withdraw(&target.reference, About::Fact(fact), cx);
         // Closing it with the draft's words is the draft's own save.
         let finish = (edit.status.as_deref() == Some("closed"))
             .then(|| self.get_mut(&target.reference, Field::Finish))
@@ -743,7 +761,8 @@ impl Drafts {
                     }
                 }
                 if let Some(why) = why {
-                    d.report(&target, &format!("its {}: {why}", fact.name()), cx);
+                    let why = format!("its {}: {why}", fact.name());
+                    d.report(&target, About::Fact(fact), &why, cx);
                 }
                 d.changed(cx);
                 cx.notify();
@@ -809,9 +828,21 @@ impl Drafts {
         });
     }
 
-    fn report(&self, target: &Target, why: &str, cx: &mut Context<Self>) {
+    fn report(&mut self, target: &Target, about: About, why: &str, cx: &mut Context<Self>) {
         if let Some(host) = &self.host {
-            host.report(Status::failure(format!("{}: {why}", target.id)), cx);
+            let status = Status::failure(format!("{}: {why}", target.id));
+            self.reported
+                .insert((target.reference.clone(), about), status.at);
+            host.report(status, cx);
+        }
+    }
+
+    /// Takes back what was said of a failure that is no longer how it is.
+    fn withdraw(&mut self, reference: &str, about: About, cx: &mut Context<Self>) {
+        if let Some(at) = self.reported.remove(&(reference.to_owned(), about))
+            && let Some(host) = &self.host
+        {
+            host.withdraw(at, cx);
         }
     }
 }

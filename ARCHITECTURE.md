@@ -321,6 +321,7 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Page skeleton | a list beside the thing, with heads, rows, tables, empty states and Send | `pane::page`, `list`, `detail`, `detail_wide_scrolled`, `row`, `table`, `empty`, `send` |
 | Text field | any typed text, one line or a wrapping note, with undo and an edit menu | `widgets::field::TextField`, `widgets::undo`, `frame::of` |
 | Code | a file's text: line numbers, syntax colours, find, edits | `widgets::code::Code` |
+| Comment | the field a comment is written in, with Discard and what adds it | `widgets::comment::comment`, `comment::text`, `comment::Keys` |
 | Rename in place | a name renamed where it is shown | `widgets::inline_edit::InlineEdit` |
 | Merge | a text somebody else changed under an unsaved edit: what changed shown in it, a side picked where both changed it, as code or as prose | `widgets::merge::Merge`, `merge::choices`, `merge::code_row`, `merge::prose`, `merge::rows` |
 | Fitted name | a name in a row too narrow for it at times | `widgets::fit::words`, `fit::fit` |

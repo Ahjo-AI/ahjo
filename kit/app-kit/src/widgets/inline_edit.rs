@@ -10,6 +10,9 @@
 //! the edit with [`InlineEdit::start`], draws the view while
 //! [`InlineEdit::is_editing`], and acts on the event. A rename the page
 //! refuses (an empty or taken name) goes on with [`InlineEdit::resume`].
+//! A name whose page keeps what is typed as a draft is edited by
+//! [`InlineEdit::kept`]: the page hears each change, and the keyboard going
+//! elsewhere, by Escape too, neither saves the draft nor drops it.
 //! A rename standing on the app's stack as a layer gets Escape from the
 //! shell, which closes the layer: its page reverts it there.
 
@@ -26,12 +29,16 @@ pub enum InlineEditEvent {
     Committed(String),
     /// Escape: the name stays as it was.
     Reverted,
+    /// The text as typed so far, told only by a kept edit.
+    Typed(String),
 }
 
 pub struct InlineEdit {
     field: Entity<TextField>,
     is_editing: bool,
-    _field: [Subscription; 2],
+    /// The page keeps what is typed, so Escape is the page's.
+    is_kept: bool,
+    _field: Vec<Subscription>,
 }
 
 impl EventEmitter<InlineEditEvent> for InlineEdit {}
@@ -49,8 +56,40 @@ impl InlineEdit {
         Self {
             field,
             is_editing: false,
-            _field: [submit, blur],
+            is_kept: false,
+            _field: vec![submit, blur],
         }
+    }
+
+    /// An edit of `text` that is a draft its page keeps: open until the page
+    /// drops it, and Enter commits it as often as it is pressed.
+    pub fn kept(placeholder: &str, text: &str, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(|cx| {
+            let mut field = TextField::new(cx, placeholder);
+            field.set(text, false, cx);
+            field
+        });
+        let told = cx.subscribe(&field, |edit, _, event: &FieldEvent, cx| {
+            let text = edit.text(cx);
+            match event {
+                FieldEvent::Changed => cx.emit(InlineEditEvent::Typed(text)),
+                FieldEvent::Submit | FieldEvent::SubmitAlt => {
+                    cx.emit(InlineEditEvent::Committed(text))
+                }
+                _ => {}
+            }
+        });
+        Self {
+            field,
+            is_editing: true,
+            is_kept: true,
+            _field: vec![told],
+        }
+    }
+
+    /// The field typed in, for a page that puts its draft's text there.
+    pub fn field(&self) -> &Entity<TextField> {
+        &self.field
     }
 
     /// Edits `name`: all of it selected, the keyboard in it.
@@ -112,6 +151,7 @@ impl Render for InlineEdit {
                 if e.keystroke.key == "escape"
                     && !e.keystroke.modifiers.modified()
                     && edit.is_editing
+                    && !edit.is_kept
                 {
                     edit.revert(cx);
                     cx.stop_propagation();
@@ -154,5 +194,30 @@ mod tests {
                 "{caret:?} outside {bounds:?}"
             );
         });
+    }
+
+    #[gpui::test]
+    fn a_kept_edit_tells_each_change_and_ends_on_nothing(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::theme::Theme::default()));
+        let (tab, cx) =
+            cx.add_window_view(|_, cx| Tab(cx.new(|cx| InlineEdit::kept("Title", "Read", cx))));
+        let edit = tab.read_with(cx, |tab, _| tab.0.clone());
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+        let told = heard.clone();
+        cx.update(|window, cx| {
+            cx.subscribe(&edit, move |_, ev: &InlineEditEvent, _| {
+                told.borrow_mut().push(ev.clone())
+            })
+            .detach();
+            let field = edit.read(cx).field().clone();
+            field::focus(&field, window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_input("!");
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        assert_eq!(*heard.borrow(), [InlineEditEvent::Typed("Read!".into())]);
+        edit.read_with(cx, |e, cx| assert_eq!(e.text(cx), "Read!"));
     }
 }

@@ -4,12 +4,15 @@
 use super::canvas::{CARD_SMALL, CARD_TEXT, View};
 use super::*;
 use ahjo_app_kit::theme::Theme;
+use ahjo_app_kit::widgets::comment;
 use ahjo_relays_contract::{ON_RELAY, Relay, Reply, document::CommentsDocument};
 use gpui::{AnyElement, FontWeight, Hsla, MouseButton, SharedString};
 
 /// A card's comments opened beside it, with the field.
 const OPEN_W: f32 = 320.;
 const GAP: f32 = 6.;
+/// A comment here is often several lines: Enter starts one.
+pub(super) const COMMENT_KEYS: comment::Keys = comment::Keys::EnterBreaks;
 /// The count on a card's comment mark.
 const STICKY_SMALL: f32 = 10.5;
 const PIN: f32 = 16.;
@@ -243,58 +246,33 @@ impl RelaysPage {
     /// The field a comment or reply is written in, with its Save and Discard.
     pub(super) fn comment_draft_field(
         &self,
-        t: &Theme,
         target: &str,
         first: bool,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> comment::Comment {
         let save = format!("flow-comment-save-{target}");
-        let label = if self.comment_saving {
-            "Saving…"
-        } else if self.reply_id.is_some() {
+        let label = if self.reply_id.is_some() {
             "Save edit"
         } else if first {
             "Add comment"
         } else {
             "Reply"
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(GAP))
-            .child(
-                div()
-                    .debug_selector(|| "flow-comment-field".into())
-                    .child(self.comment_draft.clone()),
+        comment::comment("flow-comment-field", &self.comment_draft, COMMENT_KEYS)
+            .gap(GAP)
+            .saving(self.comment_saving)
+            .discard(
+                "flow-comment-discard",
+                "Esc",
+                cx.listener(|page, _, _, cx| {
+                    page.discard_comment_draft(cx);
+                    page.close_comments(cx);
+                }),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(GAP))
-                    // The keys are on the buttons' tips, so the row fits
-                    // the narrowest panel.
-                    .justify_end()
-                    .child(
-                        kit::button(t, "flow-comment-discard", "Discard", Kind::Quiet)
-                            .tooltip(kit::tip("Esc"))
-                            .on_click(cx.listener(|page, _, _, cx| {
-                                page.discard_comment_draft(cx);
-                                page.close_comments(cx);
-                            })),
-                    )
-                    .child(
-                        kit::button(t, SharedString::from(save.clone()), label, Kind::Primary)
-                            .debug_selector(move || save.clone())
-                            .tooltip(kit::tip("Ctrl+Enter"))
-                            .when(!self.comment_saving, |d| {
-                                d.on_click(
-                                    cx.listener(|page, _, _, cx| {
-                                        page.send_comment_draft(false, cx)
-                                    }),
-                                )
-                            }),
-                    ),
+            .add(
+                save,
+                label,
+                cx.listener(|page, _, _, cx| page.send_comment_draft(false, cx)),
             )
     }
     /// Keep a failed read of the comments visible and let the user retry it.
@@ -604,7 +582,7 @@ impl RelaysPage {
         }
         let close_selector = format!("canvas-comment-close-{target}");
         let save_selector = format!("canvas-comment-save-{target}");
-        let placeholder = if self.reply_id.is_some() {
+        let label = if self.reply_id.is_some() {
             "Save edit"
         } else if replies.is_empty() {
             "Add comment"
@@ -627,46 +605,25 @@ impl RelaysPage {
                 ),
         )
         .child(list)
-        .child(
-            div()
-                .debug_selector(|| "canvas-comment-field".into())
-                .child(self.comment_draft.clone()),
-        )
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap(px(GAP * z))
-                .when(
-                    self.reply_id.is_some()
-                        || self.comment_draft.read(cx).text != self.comment_base,
-                    |d| {
-                        d.child(
-                            kit::button(t, "canvas-comment-discard", "Discard", Kind::Quiet)
-                                .debug_selector(|| "canvas-comment-discard".into())
-                                .on_click(
-                                    cx.listener(|page, _, _, cx| page.discard_comment_draft(cx)),
-                                ),
-                        )
-                    },
-                )
-                .child(
-                    kit::button(
-                        t,
-                        SharedString::from(save_selector.clone()),
-                        if self.comment_saving {
-                            "Saving…"
-                        } else {
-                            placeholder
-                        },
-                        Kind::Primary,
+        .child({
+            let written =
+                self.reply_id.is_some() || self.comment_draft.read(cx).text != self.comment_base;
+            comment::comment("canvas-comment-field", &self.comment_draft, COMMENT_KEYS)
+                .gap(GAP * z)
+                .saving(self.comment_saving)
+                .when(written, |c| {
+                    c.discard(
+                        "canvas-comment-discard",
+                        "",
+                        cx.listener(|page, _, _, cx| page.discard_comment_draft(cx)),
                     )
-                    .debug_selector(move || save_selector.clone())
-                    .when(!self.comment_saving, |d| {
-                        d.on_click(cx.listener(|page, _, _, cx| page.send_comment_draft(false, cx)))
-                    }),
-                ),
-        )
+                })
+                .add(
+                    save_selector,
+                    label,
+                    cx.listener(|page, _, _, cx| page.send_comment_draft(false, cx)),
+                )
+        })
         .when_some(self.state.error.clone(), |d, error| {
             d.child(
                 div()

@@ -2,6 +2,7 @@ pub mod boundary;
 pub mod calendar;
 pub mod chart;
 pub mod code;
+pub mod comment;
 pub mod cursor;
 pub mod day_range;
 pub mod dial;

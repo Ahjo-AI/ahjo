@@ -242,12 +242,31 @@ fn a_text_is_edited_where_it_stands_and_never_written_over(cx: &mut TestAppConte
     // The title, in the head.
     click(cx, "issue-card-title-Read the notes");
     until(cx, "the title's field", |cx| shows(cx, "issue-field-title"));
-    write(cx, "Read them all");
+    write(cx, "Read them");
+    // Escape and the keyboard elsewhere keep the draft; so does a store
+    // that refuses it.
+    cx.simulate_keystrokes("escape");
+    click(cx, "issue-field-comment");
+    assert!(shows(cx, "issue-field-title"));
+    let refuses = running.dir.join(".beads/refuses");
+    std::fs::write(&refuses, "").unwrap();
+    click(cx, "issue-field-title");
+    cx.simulate_keystrokes("end");
+    cx.simulate_input(" all");
+    cx.simulate_keystrokes("enter");
+    until(cx, "the title not saved", |cx| {
+        shows(cx, "issue-not-saved") && shows(cx, "issue-save")
+    });
+    assert_eq!(running.stored("title"), "Read the notes");
+    assert!(shows(cx, "status"));
+    std::fs::remove_file(&refuses).unwrap();
     cx.simulate_keystrokes("enter");
     until(cx, "the new title", |cx| {
         shows(cx, "issue-card-title-Read them all")
     });
     assert_eq!(running.stored("title"), "Read them all");
+    // Saved at last, nothing says it was not (ahjo-0q4o).
+    assert!(!shows(cx, "status"));
     std::fs::remove_dir_all(settings).unwrap();
 }
 
@@ -399,6 +418,12 @@ fn comments_are_written_told_and_kept_until_they_arrive(cx: &mut TestAppContext)
 
         // The session on the issue is told too, once the comment is saved.
         click(cx, "issue-field-comment");
+        // Escape leaves the words, Discard takes them out.
+        cx.simulate_input("Not this");
+        cx.simulate_keystrokes("escape");
+        assert!(shows(cx, "issue-comment"));
+        click(cx, "issue-comment-discard");
+        assert!(!shows(cx, "issue-comment"));
         cx.simulate_input("Look at this");
         until(cx, "the session to tell", |cx| {
             shows(cx, "issue-comment-tell")
@@ -423,7 +448,7 @@ fn comments_are_written_told_and_kept_until_they_arrive(cx: &mut TestAppContext)
             std::fs::read_to_string(&kept).is_ok_and(|s| s.contains("Not lost"))
                 && shows(cx, "issue-comment")
         });
-        assert!(shows(cx, "issue-not-saved"));
+        assert!(shows(cx, "issue-comment-text-said"));
         std::fs::remove_file(&refuses).unwrap();
         cx.update(|window, _| window.remove_window());
     }

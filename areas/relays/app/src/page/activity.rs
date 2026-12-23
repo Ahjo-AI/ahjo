@@ -166,7 +166,7 @@ impl RelaysPage {
         if self.comments_ui.open.as_deref() == Some(ON_RELAY) && self.comments_ui.in_flow {
             let first = (self.comments.as_ref()).is_none_or(|n| n.on(ON_RELAY).next().is_none());
             return self
-                .comment_draft_field(t, ON_RELAY, first, cx)
+                .comment_draft_field(ON_RELAY, first, cx)
                 .into_any_element();
         }
         div()
