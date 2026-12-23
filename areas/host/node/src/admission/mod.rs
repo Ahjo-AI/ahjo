@@ -19,6 +19,12 @@
 //! - **The record.** Each line for `claims.jsonl` is in the ledger before it
 //!   is in the record, and leaves the ledger after, so a crash loses none
 //!   and can write one twice.
+//! - **Time** between processes is [`clock_ms`]'s, which nobody sets. Only
+//!   the record's lines have the time of day.
+//! - **What was read of the machine** is read before the lock is taken, so it
+//!   can tell of an earlier ledger than the one decided on. Where that could
+//!   give a wrong answer the request keeps its place and looks again at once
+//!   ([`Admission::wait`]).
 //!
 //! A process and those that judge it must share a pid namespace and `/proc`.
 
@@ -39,12 +45,22 @@ use ahjo_host_contract::claims::{
 };
 use ahjo_host_contract::record::{Measured, UserRef};
 
-use crate::host::units::now_ms;
+use readings::IsOfNow;
+
+use crate::host::units::{monotonic_us, now_ms};
 
 pub use identity::{Group, Process, Standing};
 pub use ledger::{Ended, Grant, LEDGER_VERSION, Ledger, Waiting};
 pub use readings::{Ages, Card, Pool, Readings, Taken};
 pub use wait::Outcome;
+
+/// Milliseconds on the clock the ledger's times and the readings' are on:
+/// `CLOCK_MONOTONIC`, the same for every process until the machine starts
+/// again. Setting the time of day does not move it, and it stands still while
+/// the machine sleeps.
+pub fn clock_ms() -> u64 {
+    monotonic_us() / 1000
+}
 
 /// Where the ledger is and what it goes by.
 #[derive(Clone, Debug)]
@@ -66,8 +82,8 @@ pub struct Admission {
     /// How often it says it still waits: well inside
     /// [`engine::Settings::repeated_within_ms`].
     pub repeat_every: Duration,
-    /// Told what could not be recorded. The answer holds all the same, and
-    /// the line is tried again at the next change.
+    /// Told what could not be written, where the answer holds all the same.
+    /// It is called with no lock held.
     pub tell: fn(&str),
 }
 
@@ -153,15 +169,25 @@ pub struct Shown {
     pub cannot_tell: Vec<(String, String)>,
 }
 
-/// An answer, and [`Ledger::freed`] when it was given.
 struct Answered {
     answer: Answer,
+    /// The answer is to wait, by readings of an earlier ledger: other ones
+    /// may give another.
+    is_to_look_again: bool,
+}
+
+/// What a transaction came to, and [`Ledger::freed`] on the disk after it.
+struct Done<T> {
+    told: T,
     freed: u64,
 }
 
 /// The moment of a transaction.
 struct Here {
+    /// On [`clock_ms`].
     now: u64,
+    /// Unix ms, for the record's lines.
+    at: u64,
     boot: String,
 }
 
@@ -210,7 +236,7 @@ impl Admission {
     }
 
     /// Asks for room, in this process's name.
-    fn ask(&self, ask: Ask, readings: &Readings) -> Result<Answered, Error> {
+    fn ask(&self, ask: Ask, readings: &Readings) -> Result<Done<Answered>, Error> {
         self.transaction(|ledger, here| {
             if ask.claim.is_empty() || ledger.has(&ask.claim) {
                 return Err(Error::Claim(format!(
@@ -235,16 +261,19 @@ impl Admission {
                 waited_for: Vec::new(),
             });
             let last = ledger.waiting.len() - 1;
-            Ok(self.answer(ledger, last, readings, here))
+            Ok(self.answer(ledger, last, true, readings, here))
         })
     }
 
-    /// The answer now to a request that waits.
-    fn look(&self, claim: &str, readings: &Readings) -> Result<Answered, Error> {
-        self.transaction(|ledger, here| {
+    /// The answer now to a request that waits. While it is to wait, a ledger
+    /// that cannot be written (a full disk) is no reason to lose its place:
+    /// the next look does the same again.
+    fn look(&self, claim: &str, readings: &Readings) -> Result<Done<Answered>, Error> {
+        let still_waits = |told: &Answered| matches!(told.answer, Answer::Wait { .. });
+        self.transaction_unless(still_waits, |ledger, here| {
             let at = ledger.waiting.iter().position(|asked| asked.claim == claim);
             let at = at.ok_or_else(|| Error::Claim(format!("The claim {claim} does not wait")))?;
-            Ok(self.answer(ledger, at, readings, here))
+            Ok(self.answer(ledger, at, false, readings, here))
         })
     }
 
@@ -253,7 +282,7 @@ impl Admission {
     /// holds the grant. Until this has returned without an error the job must
     /// not begin.
     pub fn confirm(&self, claim: &str, path: &std::path::Path) -> Result<(), Error> {
-        self.transaction(|ledger, here| {
+        self.change(|ledger, here| {
             let grant = ledger.granted.iter_mut().find(|grant| grant.claim == claim);
             let grant =
                 grant.ok_or_else(|| Error::Claim(format!("The claim {claim} has no room")))?;
@@ -276,7 +305,7 @@ impl Admission {
     /// The claim's job is over, and `exit` is what its starter saw of it. An
     /// error while a process of the job still runs: its room is taken.
     pub fn release(&self, claim: &str, exit: Option<i32>) -> Result<(), Error> {
-        self.transaction(|ledger, here| {
+        self.change(|ledger, here| {
             if let Some(at) = ledger.ended.iter().position(|ended| ended.claim == claim) {
                 ledger.ended.remove(at);
                 let line = here.released(claim, exit, EndedBy::Itself);
@@ -299,25 +328,21 @@ impl Admission {
     /// Takes back a request that waits, or gives back room no job was started
     /// in. An error once the grant is confirmed.
     pub fn give_up(&self, claim: &str) -> Result<(), Error> {
-        self.transaction(|ledger, here| {
-            if let Some(at) = ledger.waiting.iter().position(|w| w.claim == claim) {
-                ledger.waiting.remove(at);
-                let line = here.line(claim, refused(Refusal::AskerGaveUp, None));
-                ledger.unwritten.push(line);
-            } else {
-                let at = ledger
-                    .granted
-                    .iter()
-                    .position(|grant| grant.claim == claim && grant.group.is_none());
-                let at = at.ok_or_else(|| {
-                    Error::Claim(format!("The claim {claim} has nothing to give up"))
-                })?;
-                ledger.granted.remove(at);
-                let line = here.released(claim, None, EndedBy::NotStarted);
-                ledger.unwritten.push(line);
+        self.change(|ledger, here| give_back(ledger, here, claim))
+    }
+
+    /// [`Admission::give_up`] for a claim this process may have made: never
+    /// another's of the same id.
+    fn take_back(&self, claim: &str) -> Result<(), Error> {
+        self.change(|ledger, here| {
+            let this = Process::this(&self.proc, &here.boot).map_err(Error::Failed)?;
+            let waiting = ledger.waiting.iter().map(|w| (&w.claim, &w.starter));
+            let granted = ledger.granted.iter().map(|g| (&g.claim, &g.starter));
+            let mut all = waiting.chain(granted);
+            match all.any(|(id, starter)| id == claim && *starter == this) {
+                true => give_back(ledger, here, claim),
+                false => Ok(()),
             }
-            ledger.freed += 1;
-            Ok(())
         })
     }
 
@@ -327,7 +352,7 @@ impl Admission {
         if card.is_some_and(ledger::is_too_large) {
             return Err(Error::Claim("No graphics card has that much".into()));
         }
-        self.transaction(|ledger, _| {
+        self.change(|ledger, _| {
             if ledger.card_reserved != card {
                 ledger.card_reserved = card;
                 ledger.freed += 1;
@@ -336,24 +361,69 @@ impl Admission {
         })
     }
 
-    /// The one way the ledger is changed: with the lock held, read it, end
-    /// what is over, `change` it, write it if anything changed, and move the
-    /// new lines to the record. An error of `change` leaves it as it was.
+    fn change(
+        &self,
+        change: impl FnOnce(&mut Ledger, &Here) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.transaction(change).map(|done| done.told)
+    }
+
     fn transaction<T>(
         &self,
         change: impl FnOnce(&mut Ledger, &Here) -> Result<T, Error>,
-    ) -> Result<T, Error> {
+    ) -> Result<Done<T>, Error> {
+        self.transaction_unless(|_| false, change)
+    }
+
+    /// The one way the ledger is changed. Where `may_stay_unwritten` says so
+    /// of what `change` came to, a ledger that cannot be written is told and
+    /// is no error.
+    fn transaction_unless<T>(
+        &self,
+        may_stay_unwritten: impl FnOnce(&T) -> bool,
+        change: impl FnOnce(&mut Ledger, &Here) -> Result<T, Error>,
+    ) -> Result<Done<T>, Error> {
+        let mut unwritten = None;
+        let done = self.locked(may_stay_unwritten, change, &mut unwritten);
+        // The lock is let go: whoever reads this may be slow.
+        if let Some(why) = unwritten {
+            (self.tell)(&why);
+        }
+        done
+    }
+
+    /// With the lock held, reads the ledger, ends what is over, does
+    /// `change`, writes it if anything changed, and moves the new lines to
+    /// the record. An error of `change` leaves it as it was.
+    fn locked<T>(
+        &self,
+        may_stay_unwritten: impl FnOnce(&T) -> bool,
+        change: impl FnOnce(&mut Ledger, &Here) -> Result<T, Error>,
+        unwritten: &mut Option<String>,
+    ) -> Result<Done<T>, Error> {
         let _lock = files::Lock::take(&self.folder)?;
         let before = files::read(&self.folder)?;
         let here = Here {
-            now: now_ms(),
+            now: clock_ms(),
+            at: now_ms(),
             boot: self.boot()?,
         };
         let mut ledger = before.clone();
         self.reconcile(&mut ledger, &here);
         let told = change(&mut ledger, &here)?;
-        if ledger != before {
-            files::write(&self.folder, &ledger)?;
+        if ledger != before
+            && let Err(error) = files::write(&self.folder, &ledger)
+        {
+            if !may_stay_unwritten(&told) {
+                return Err(error);
+            }
+            *unwritten = Some(format!(
+                "Host's ledger was not written, and is tried again: {error}"
+            ));
+            return Ok(Done {
+                told,
+                freed: before.freed,
+            });
         }
         if !ledger.unwritten.is_empty() {
             let recorded = files::append(&self.record, &ledger.unwritten)
@@ -363,12 +433,15 @@ impl Admission {
                     files::write(&self.folder, &ledger).map_err(|error| error.to_string())
                 });
             if let Err(why) = recorded {
-                (self.tell)(&format!(
+                *unwritten = Some(format!(
                     "Host's record is behind, and is tried again at the next change: {why}"
                 ));
             }
         }
-        Ok(told)
+        Ok(Done {
+            told,
+            freed: ledger.freed,
+        })
     }
 
     /// Ends every claim whose holder is gone. Its room is free at once; how
@@ -382,7 +455,9 @@ impl Admission {
                 self.standing(grant, &here.boot) == Standing::Over
             })
             .collect();
-        ledger.freed += over.len() as u64;
+        for grant in &over {
+            ledger.has_ended(grant, here.now);
+        }
         ledger.ended.extend(over.into_iter().map(|grant| Ended {
             claim: grant.claim,
             starter: grant.starter,
@@ -406,18 +481,56 @@ impl Admission {
     }
 
     /// Decides the request at `at` in the waiting ones, and puts it where the
-    /// answer says.
-    fn answer(&self, ledger: &mut Ledger, at: usize, readings: &Readings, here: &Here) -> Answered {
+    /// answer says. `is_new`: it has just been put among them.
+    fn answer(
+        &self,
+        ledger: &mut Ledger,
+        at: usize,
+        is_new: bool,
+        readings: &Readings,
+        here: &Here,
+    ) -> Answered {
         let now = here.now;
+        let is_of_now = readings.is_of_now(ledger, &self.ages, now);
         let (readings, told) = readings.at(now, &self.ages, ledger);
         let request = ledger.waiting[at].for_decision();
-        let answer = engine::decide(
-            &ledger.for_decision(),
-            &readings,
-            &self.limits,
-            &request,
-            now,
-        );
+        let decide = |limits: &engine::Settings| {
+            engine::decide(&ledger.for_decision(), &readings, limits, &request, now)
+        };
+        let mut answer = decide(&self.limits);
+        // One that has not waited its time is refused only for what the
+        // machine has at all.
+        let is_above_machine = matches!(answer, Answer::Refuse(_)) && {
+            let never_old = engine::Settings {
+                front_after_ms: u64::MAX,
+                ..self.limits.clone()
+            };
+            matches!(decide(&never_old), Answer::Refuse(_))
+        };
+        let is_to_look_again = match answer {
+            Answer::Grant { card_shared } => {
+                let mut cards = ledger.granted.iter().map(|grant| grant.needs.card);
+                let sets_shared = card_shared.is_some() && !cards.any(|card| card.is_some());
+                (sets_shared && !is_of_now.card)
+                    || self.passes_one_at_the_front(ledger, &request, is_of_now, now)
+            }
+            Answer::Wait { .. } => !is_of_now.covers(&request.needs),
+            Answer::Refuse(_) => !is_above_machine && !is_of_now.covers(&request.needs),
+        };
+        if is_to_look_again {
+            let short = match answer {
+                Answer::Wait { short, .. } | Answer::Refuse(short) => short,
+                Answer::Grant { .. } => Shortfall {
+                    limit: Limit::Card,
+                    needed: 0,
+                    available: None,
+                },
+            };
+            answer = Answer::Wait {
+                short,
+                behind_another: false,
+            };
+        }
         match answer {
             Answer::Grant { card_shared } => {
                 let asked = ledger.waiting.remove(at);
@@ -449,7 +562,9 @@ impl Admission {
                 if now.saturating_sub(asked.repeated_at) >= repeat_every {
                     asked.repeated_at = now;
                 }
-                if !asked.waited_for.contains(&(reason, behind_another)) {
+                // What an earlier ledger's readings say is no reason to tell.
+                let is_told = asked.waited_for.contains(&(reason, behind_another));
+                if !is_to_look_again && !is_told {
                     asked.waited_for.push((reason, behind_another));
                     let event = ClaimEvent::Waited {
                         reason,
@@ -461,23 +576,46 @@ impl Admission {
                 }
             }
             Answer::Refuse(short) => {
-                let has_waited_its_time =
-                    now.saturating_sub(request.asked_at) >= self.limits.front_after_ms;
-                let why = match has_waited_its_time {
-                    true => Refusal::DoesNotFitAlone,
-                    false => Refusal::AboveMachineLimit,
+                let why = match is_above_machine {
+                    true => Refusal::AboveMachineLimit,
+                    false => Refusal::DoesNotFitAlone,
                 };
                 let reason = reason(&short, ledger, request.needs.card);
                 let event = refused(why, Some((reason, &short)));
                 ledger.waiting.remove(at);
                 ledger.unwritten.push(here.line(&request.id, event));
-                ledger.freed += 1;
+                // Nobody has waited behind one that is refused as it asks.
+                if !is_new {
+                    ledger.freed += 1;
+                }
             }
         }
         Answered {
             answer,
-            freed: ledger.freed,
+            is_to_look_again,
         }
+    }
+
+    /// Whether room for `request` may be room kept for one that came to the
+    /// front before it: by readings of an earlier ledger that one can seem
+    /// not to fit alone, and then none is kept.
+    fn passes_one_at_the_front(
+        &self,
+        ledger: &Ledger,
+        request: &engine::Request,
+        is_of_now: IsOfNow,
+        now: u64,
+    ) -> bool {
+        let limits = &self.limits;
+        let is_old = |asked_at: u64| now.saturating_sub(asked_at) >= limits.front_after_ms;
+        let rank = |class, asked_at, id| (class, !is_old(asked_at), asked_at, id);
+        let own = rank(request.class, request.asked_at, request.id.as_str());
+        ledger.waiting.iter().any(|other| {
+            is_old(other.asked_at)
+                && now.saturating_sub(other.repeated_at) <= limits.repeated_within_ms
+                && rank(other.class, other.asked_at, other.claim.as_str()) < own
+                && !is_of_now.covers(&other.needs)
+        })
     }
 
     fn asked(&self, ask: &Ask, pid: u32) -> ClaimEvent {
@@ -538,7 +676,7 @@ impl Here {
             v: CLAIMS_VERSION,
             boot_id: self.boot.clone(),
             claim: claim.to_owned(),
-            at: self.now,
+            at: self.at,
             lost: 0,
             event,
         }
@@ -548,6 +686,25 @@ impl Here {
         let ended_by = Some(ended_by);
         self.line(claim, ClaimEvent::Released { exit, ended_by })
     }
+}
+
+/// Takes the claim's request or planned grant out of the ledger.
+fn give_back(ledger: &mut Ledger, here: &Here, claim: &str) -> Result<(), Error> {
+    if let Some(at) = ledger.waiting.iter().position(|w| w.claim == claim) {
+        ledger.waiting.remove(at);
+        let line = here.line(claim, refused(Refusal::AskerGaveUp, None));
+        ledger.unwritten.push(line);
+        ledger.freed += 1;
+        return Ok(());
+    }
+    let mut granted = ledger.granted.iter();
+    let at = granted.position(|grant| grant.claim == claim && grant.group.is_none());
+    let at = at.ok_or_else(|| Error::Claim(format!("The claim {claim} has nothing to give up")))?;
+    let grant = ledger.granted.remove(at);
+    ledger.has_ended(&grant, here.now);
+    let line = here.released(claim, None, EndedBy::NotStarted);
+    ledger.unwritten.push(line);
+    Ok(())
 }
 
 fn refused(why: Refusal, short: Option<(WaitReason, &Shortfall)>) -> ClaimEvent {

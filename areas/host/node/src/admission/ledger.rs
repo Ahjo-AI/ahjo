@@ -18,7 +18,11 @@ pub const LEDGER_VERSION: u32 = 1;
 /// one could hold: below them no sum the decision makes overflows.
 const MOST_BYTES: u64 = 1 << 50;
 const MOST_CLAIMS: usize = 4096;
+/// More changes than a ledger lives to see.
+const MOST_FREED: u64 = 1 << 60;
 
+/// Its times are [`super::clock_ms`]'s, but those of the lines in
+/// `unwritten`, which are Unix time.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ledger {
@@ -26,6 +30,11 @@ pub struct Ledger {
     /// Raised by each change that may let a waiting request start: what the
     /// waiting processes watch, so that nobody wakes for a repeat.
     pub freed: u64,
+    /// When a grant last ended, and one that used the graphics card. What
+    /// was read of the machine before then still counts that job's memory as
+    /// used, while nothing here says whose it is.
+    pub ended_at: u64,
+    pub card_ended_at: u64,
     pub granted: Vec<Grant>,
     /// In the order they asked.
     pub waiting: Vec<Waiting>,
@@ -47,6 +56,7 @@ pub struct Ledger {
 pub struct Grant {
     pub claim: String,
     pub class: Class,
+    /// On [`super::clock_ms`]; the record has the time of day.
     pub granted_at: u64,
     pub needs: Needs,
     pub starter: Process,
@@ -60,6 +70,8 @@ pub struct Grant {
 pub struct Waiting {
     pub claim: String,
     pub class: Class,
+    /// On [`super::clock_ms`], as is `repeated_at`; the record has the time
+    /// of day.
     pub asked_at: u64,
     /// When its process last said it still waits.
     pub repeated_at: u64,
@@ -83,6 +95,8 @@ impl Ledger {
         Ledger {
             version: LEDGER_VERSION,
             freed: 0,
+            ended_at: 0,
+            card_ended_at: 0,
             granted: Vec::new(),
             waiting: Vec::new(),
             ended: Vec::new(),
@@ -103,6 +117,15 @@ impl Ledger {
         self.claims().any(|known| known == claim)
     }
 
+    /// `grant`, just taken out of `granted`, holds nothing from `now` on.
+    pub(super) fn has_ended(&mut self, grant: &Grant, now: u64) {
+        self.freed += 1;
+        self.ended_at = now;
+        if grant.needs.card.is_some() {
+            self.card_ended_at = now;
+        }
+    }
+
     /// Why this can be no ledger Host wrote. Only what must hold whatever
     /// the machine's limits are now: they may have been lowered under jobs
     /// that run.
@@ -113,6 +136,9 @@ impl Ledger {
         }
         if seen.len() > MOST_CLAIMS {
             return Some(format!("it has {} claims", seen.len()));
+        }
+        if self.freed > MOST_FREED {
+            return Some(format!("room came free {} times", self.freed));
         }
         let granted = self
             .granted

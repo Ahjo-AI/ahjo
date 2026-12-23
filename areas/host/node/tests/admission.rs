@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ahjo_admission::{CardNeed, Class, Needs, Settings, Shortfall};
 use ahjo_host::admission::{
-    Admission, Ages, Ask, Asker, Card, Error, Ledger, Outcome, Pool, Readings, Taken,
+    Admission, Ages, Ask, Asker, Card, Error, Ledger, Outcome, Pool, Readings, Taken, clock_ms,
 };
 use ahjo_host_contract::claims::{self, ClaimEvent, ClaimLine, EndedBy, Refusal, WaitReason};
 use ahjo_host_contract::record::{Measured, UserRef};
@@ -63,13 +63,23 @@ const SAYS: Says = Says {
     card_free: 14 * GIB,
 };
 
-fn now() -> u64 {
+/// The time of day, as the record's lines have it.
+fn unix_ms() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     since.as_millis() as u64
 }
 
+/// An age nothing reaches while a test runs, unless the test says that it
+/// was at 0: that is this long ago already.
+fn since_the_start() -> u64 {
+    clock_ms()
+}
+
 fn taken<T>(value: T) -> Option<Taken<T>> {
-    Some(Taken { at: now(), value })
+    Some(Taken {
+        at: clock_ms(),
+        value,
+    })
 }
 
 fn admission(dir: &Path, rules: &str) -> Admission {
@@ -111,6 +121,7 @@ fn readings(dir: &Path, ledger: &Ledger) -> Readings {
     let held: BTreeMap<String, Option<u64>> = ledger
         .granted
         .iter()
+        .filter(|grant| grant.group.is_some())
         .map(|grant| (grant.claim.clone(), Some(0)))
         .collect();
     Readings {
@@ -415,9 +426,30 @@ impl Machine {
     fn until_waiting(&self, claim: &str) {
         until(&format!("{claim} to wait"), || {
             let ledger = self.ledger();
-            let is_waiting = ledger.waiting.iter().any(|waiting| waiting.claim == claim);
+            let is_waiting = ledger
+                .waiting
+                .iter()
+                .any(|w| w.claim == claim && !w.waited_for.is_empty());
             // And the record says so.
             is_waiting && ledger.unwritten.is_empty()
+        });
+    }
+
+    /// Changes the ledger as nobody else does, to have a time pass.
+    fn edit(&self, change: impl FnOnce(&mut Ledger)) {
+        let lock = std::fs::File::open(self.dir.join("state/ledger.lock")).unwrap();
+        lock.lock().unwrap();
+        let mut ledger = self.ledger();
+        change(&mut ledger);
+        let text = serde_json::to_string(&ledger).unwrap();
+        write_whole(&self.dir.join("state/ledger.json"), &text);
+    }
+
+    /// The one waiting request has waited since the machine started.
+    fn comes_to_the_front(&self, claim: &str) {
+        self.edit(|ledger| {
+            let mut waiting = ledger.waiting.iter_mut();
+            waiting.find(|w| w.claim == claim).unwrap().asked_at = 0;
         });
     }
 
@@ -635,7 +667,7 @@ fn small_jobs_pass_a_large_one_that_starts_once_it_fits() {
 #[test]
 fn a_request_agents_leave_no_room_for_holds_nobody_up_and_is_refused_in_time() {
     let rules = Rules {
-        front_after_ms: 400,
+        front_after_ms: since_the_start(),
         look_ms: 20,
         ..RULE
     };
@@ -646,6 +678,8 @@ fn a_request_agents_leave_no_room_for_holds_nobody_up_and_is_refused_in_time() {
     });
     let large = machine.waits("large", Class::Agent, memory(4));
     drop(machine.gets("small", Class::Agent, memory(1)));
+    assert!(large.has_no_reply());
+    machine.comes_to_the_front("large");
     assert_eq!(large.reply(), "refused: WslFloor 12 of Some(10)");
     let events = machine.events("large");
     assert!(
@@ -664,31 +698,27 @@ fn a_request_agents_leave_no_room_for_holds_nobody_up_and_is_refused_in_time() {
     );
 }
 
-/// Room is kept for a request this long after it asked, and one whose
-/// process has been stopped this long is passed over.
-const AT_THE_FRONT: Rules = Rules {
-    front_after_ms: 200,
-    repeated_within_ms: 3_000,
-    look_ms: 30,
-    repeat_ms: 60,
-    ..RULE
-};
+fn at_the_front_rules() -> Rules {
+    Rules {
+        front_after_ms: since_the_start(),
+        look_ms: 30,
+        repeat_ms: 60,
+        ..RULE
+    }
+}
 
 /// A large request that has come to the front behind a job of 8 GiB.
 fn at_the_front(machine: &Machine) -> Job {
     machine.takes("first", memory(8));
     let large = machine.waits("large", Class::Agent, memory(14));
-    let asked_at = machine.ledger().waiting[0].asked_at;
-    until("it to be at the front", || {
-        now() > asked_at + AT_THE_FRONT.front_after_ms
-    });
+    machine.comes_to_the_front("large");
     large
 }
 
 /// Scenario 4, while it runs.
 #[test]
 fn a_request_that_waited_long_starts_before_later_ones_of_its_class() {
-    let machine = Machine::new("front", AT_THE_FRONT);
+    let machine = Machine::new("front", at_the_front_rules());
     let mut large = at_the_front(&machine);
     let small = machine.waits("small", Class::Agent, memory(4));
     assert_eq!(machine.waited_for("small"), [(WaitReason::Pool, true)]);
@@ -702,16 +732,23 @@ fn a_request_that_waited_long_starts_before_later_ones_of_its_class() {
 /// Scenario 4, once its process is stopped.
 #[test]
 fn a_request_whose_process_is_stopped_is_passed_over_in_time() {
-    let machine = Machine::new("stopped", AT_THE_FRONT);
+    let machine = Machine::new(
+        "stopped",
+        Rules {
+            repeated_within_ms: since_the_start(),
+            ..at_the_front_rules()
+        },
+    );
     let large = at_the_front(&machine);
     let small = machine.waits("small", Class::Agent, memory(4));
     assert_eq!(machine.waited_for("small"), [(WaitReason::Pool, true)]);
     large.stops();
+    assert!(small.has_no_reply());
+    machine.edit(|ledger| ledger.waiting[0].repeated_at = 0);
     assert_eq!(small.reply(), "granted");
     let ledger = machine.ledger();
-    let small = ledger.granted.iter().find(|grant| grant.claim == "small");
-    let silent = small.unwrap().granted_at - ledger.waiting[0].repeated_at;
-    assert!(silent > AT_THE_FRONT.repeated_within_ms, "{silent} ms");
+    assert_eq!(ledger.waiting[0].claim, "large");
+    assert_eq!(ledger.waiting[0].repeated_at, 0, "it says nothing");
     // It keeps its place, and has it again once it goes on.
     large.signal(libc::SIGCONT);
     until("it to say it still waits", || {
@@ -722,7 +759,7 @@ fn a_request_whose_process_is_stopped_is_passed_over_in_time() {
 /// Scenario 5.
 #[test]
 fn the_users_request_starts_before_an_agents_at_the_front() {
-    let machine = Machine::new("user-first", AT_THE_FRONT);
+    let machine = Machine::new("user-first", at_the_front_rules());
     let large = at_the_front(&machine);
     let agents = machine.waits("agents", Class::Agent, memory(4));
     drop(machine.gets("users", Class::User, memory(4)));
@@ -765,6 +802,7 @@ fn a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is() {
     let endless = changed(&|ledger| ledger["granted"][0]["needs"]["hold"] = u64::MAX.into());
     let card = changed(&|ledger| ledger["card_shared"] = 1.into());
     let unknown = changed(&|ledger| ledger["more"] = 1.into());
+    let freed = changed(&|ledger| ledger["freed"] = u64::MAX.into());
 
     let refuses = |bytes: &[u8], what: &str| {
         let before = std::fs::read(machine.dir.join("claims.jsonl")).unwrap();
@@ -786,6 +824,7 @@ fn a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is() {
         (&endless, "endless"),
         (&card, "card"),
         (&unknown, "unknown"),
+        (&freed, "freed"),
     ] {
         let error = refuses(bytes, what);
         assert!(matches!(error, Error::Unreadable { .. }), "{what}: {error}");
@@ -981,7 +1020,8 @@ fn those_who_wait_wake_when_room_is_freed_and_not_for_a_repeat() {
     machine.host.give_up("all").unwrap();
     assert_eq!(quiet.reply(), "granted");
     assert_eq!(busy.reply(), "granted");
-    assert_eq!(reads(), 2);
+    // Twice, had it read in the millisecond in which the room came free.
+    assert!((2..=3).contains(&reads()), "{}", reads());
 }
 
 #[test]
@@ -1209,7 +1249,7 @@ fn the_ledgers_words_are_those_of_its_version() {
     let machine = Machine::new("words", RULE);
     let starter = r#"{"boot_id":"b","pid":7,"started":9}"#;
     let text = format!(
-        r#"{{"version":1,"freed":3,"granted":[{{"claim":"a","class":"user","granted_at":5,"needs":{{"hold":1,"ceiling":2,"windows":3,"card":{{"memory":4}},"all_cores":true}},"starter":{starter},"unit":"host-a.scope","group":{{"boot_id":"b","path":"jobs.slice/host-a.scope","inode":8}}}}],"waiting":[{{"claim":"c","class":"can_wait","asked_at":1,"repeated_at":2,"needs":{{"hold":1,"ceiling":1,"windows":0,"card":"whole","all_cores":false}},"starter":{starter},"unit":null,"waited_for":[["gpu_busy",false]]}}],"ended":[{{"claim":"e","starter":{starter}}}],"card_reserved":"whole","card_shared":4,"unwritten":[{{"v":1,"boot_id":"b","claim":"e","at":1,"lost":0,"event":"released","exit":0,"ended_by":"self"}}]}}"#
+        r#"{{"version":1,"freed":3,"ended_at":6,"card_ended_at":5,"granted":[{{"claim":"a","class":"user","granted_at":5,"needs":{{"hold":1,"ceiling":2,"windows":3,"card":{{"memory":4}},"all_cores":true}},"starter":{starter},"unit":"host-a.scope","group":{{"boot_id":"b","path":"jobs.slice/host-a.scope","inode":8}}}}],"waiting":[{{"claim":"c","class":"can_wait","asked_at":1,"repeated_at":2,"needs":{{"hold":1,"ceiling":1,"windows":0,"card":"whole","all_cores":false}},"starter":{starter},"unit":null,"waited_for":[["gpu_busy",false]]}}],"ended":[{{"claim":"e","starter":{starter}}}],"card_reserved":"whole","card_shared":4,"unwritten":[{{"v":1,"boot_id":"b","claim":"e","at":1,"lost":0,"event":"released","exit":0,"ended_by":"self"}}]}}"#
     );
     std::fs::write(machine.dir.join("state/ledger.json"), &text).unwrap();
     let read = serde_json::to_value(machine.ledger()).unwrap();
@@ -1221,15 +1261,10 @@ fn the_ledgers_words_are_those_of_its_version() {
 
 #[test]
 fn old_readings_and_silent_ones_wait_in_their_place() {
-    let mut machine = Machine::new("old", RULE);
-    machine.host.ages = Ages {
-        windows: 4 * MINUTE,
-        card: 3 * MINUTE,
-        pool: 2 * MINUTE,
-        wsl: MINUTE,
-    };
+    let machine = Machine::new("old", RULE);
+    let whole_test = machine.host.ages;
     let needs = on_card(1, CardNeed::Memory(GIB));
-    let waits = |name: &str, spoil: &dyn Fn(&mut Readings), reason: WaitReason| {
+    let waits = |host: &Admission, name: &str, spoil: &dyn Fn(&mut Readings), reason| {
         let (stop, _) = std::os::unix::net::UnixStream::pair().unwrap();
         let read = |ledger: &Ledger| {
             let mut readings = readings(&machine.dir, ledger);
@@ -1237,27 +1272,64 @@ fn old_readings_and_silent_ones_wait_in_their_place() {
             readings
         };
         let ask = ask(name, Class::Agent, needs.clone());
-        let outcome = machine.host.wait(ask, read, Some(stop.as_fd()));
+        let outcome = host.wait(ask, read, Some(stop.as_fd()));
         assert_eq!(outcome, Ok(Outcome::Stopped), "{name}");
         assert_eq!(machine.waited_for(name), [(reason, false)], "{name}");
     };
-    fn aged<T>(taken: &mut Option<Taken<T>>, minutes: u64) {
-        taken.as_mut().unwrap().at -= minutes * MINUTE + 1;
-    }
+    // Each with an age of its own, that the others are far from.
+    let old = since_the_start() - 1;
+    let host = |ages| Admission {
+        ages,
+        ..machine.host.clone()
+    };
+    let wsl = host(Ages {
+        wsl: old,
+        ..whole_test
+    });
+    let pool = host(Ages {
+        pool: old,
+        ..whole_test
+    });
+    let card = host(Ages {
+        card: old,
+        ..whole_test
+    });
+    let windows = host(Ages {
+        windows: old,
+        ..whole_test
+    });
     waits(
+        &wsl,
         "wsl",
-        &|r| aged(&mut r.wsl_available, 1),
+        &|r| r.wsl_available.as_mut().unwrap().at = 0,
         WaitReason::WslSilent,
     );
-    waits("pool", &|r| aged(&mut r.pool, 2), WaitReason::PoolSilent);
-    waits("card", &|r| aged(&mut r.card, 3), WaitReason::GpuSilent);
     waits(
+        &pool,
+        "pool",
+        &|r| r.pool.as_mut().unwrap().at = 0,
+        WaitReason::PoolSilent,
+    );
+    waits(
+        &card,
+        "card",
+        &|r| r.card.as_mut().unwrap().at = 0,
+        WaitReason::GpuSilent,
+    );
+    waits(
+        &windows,
         "windows",
-        &|r| aged(&mut r.windows_available, 4),
+        &|r| r.windows_available.as_mut().unwrap().at = 0,
         WaitReason::WindowsSilent,
     );
-    waits("none", &|r| r.wsl_available = None, WaitReason::WslSilent);
     waits(
+        &machine.host,
+        "none",
+        &|r| r.wsl_available = None,
+        WaitReason::WslSilent,
+    );
+    waits(
+        &machine.host,
         "ahead",
         &|r| r.wsl_available.as_mut().unwrap().at += 60 * MINUTE,
         WaitReason::WslSilent,
@@ -1267,6 +1339,7 @@ fn old_readings_and_silent_ones_wait_in_their_place() {
     // A job whose group did not answer: what it holds is not known.
     machine.takes("runs", memory(1));
     waits(
+        &machine.host,
         "beside",
         &|r| {
             let held = &mut r.pool.as_mut().unwrap().value.held;
@@ -1515,4 +1588,333 @@ fn ctrl_z_waits_until_the_lock_is_let_go() {
     assert_eq!(machine.granted(), ["job"], "what it began is whole");
     job.signal(libc::SIGCONT);
     assert_eq!(job.reply(), "granted");
+}
+
+// Readings of an earlier ledger, and what goes wrong while it waits.
+
+/// This process's own request, with readings a test changes: `reads` is
+/// given which reading it is, the ledger, and the machine's own.
+fn asks_reading(
+    machine: &Machine,
+    claim: &str,
+    needs: Needs,
+    mut reads: impl FnMut(usize, &Ledger, Readings) -> Readings,
+) -> Result<Outcome, Error> {
+    let mut count = 0;
+    let read = |ledger: &Ledger| {
+        count += 1;
+        reads(count, ledger, readings(&machine.dir, ledger))
+    };
+    machine
+        .host
+        .wait(ask(claim, Class::Agent, needs), read, None)
+}
+
+/// A machine on which every request is at the front as it asks.
+fn all_at_the_front(label: &str) -> Machine {
+    let rules = Rules {
+        pool: 23 * GIB,
+        front_after_ms: 0,
+        ..RULE
+    };
+    Machine::new(label, rules)
+}
+
+/// A job of this process with a group.
+fn runs(machine: &Machine, claim: &str, needs: Needs) {
+    machine.takes(claim, needs);
+    let path = make_group(&machine.dir, claim);
+    machine.host.confirm(claim, &path).unwrap();
+}
+
+fn with_wsl(mut readings: Readings, claim: &str, held: u64, available: u64) -> Readings {
+    readings.wsl_available.as_mut().unwrap().value = available * GIB;
+    let pool = &mut readings.pool.as_mut().unwrap().value;
+    if let Some(known) = pool.held.get_mut(claim) {
+        *known = Some(held * GIB);
+    }
+    readings
+}
+
+/// WSL had 14 GiB free beside a job of 14; that ends before the look.
+#[test]
+fn a_job_that_ends_after_the_reading_does_not_have_a_request_refused() {
+    let machine = all_at_the_front("ends");
+    runs(&machine, "ends", memory(14));
+    let outcome = asks_reading(&machine, "large", memory(10), |n, _, read| match n {
+        1 => {
+            let read = with_wsl(read, "ends", 14, 14);
+            remove_group(&machine.dir, "ends");
+            read
+        }
+        _ => with_wsl(read, "ends", 0, 28),
+    });
+    assert_eq!(outcome, Ok(Outcome::Granted));
+    assert_eq!(machine.waited_for("large"), [], "it is no reason to tell");
+}
+
+/// Its memory was free no more when WSL was read, and its group was not yet
+/// in the ledger when the pool was.
+#[test]
+fn a_job_that_begins_after_the_reading_does_not_have_a_request_refused() {
+    let machine = all_at_the_front("begins");
+    machine.takes("begins", memory(14));
+    let mut looks = 0;
+    let outcome = asks_reading(&machine, "large", memory(10), |n, _, read| {
+        looks = n;
+        let read = with_wsl(read, "begins", 14, 14);
+        match n {
+            1 => {
+                let path = make_group(&machine.dir, "begins");
+                machine.host.confirm("begins", &path).unwrap();
+            }
+            2 => {}
+            _ => return with_wsl(read, "begins", 0, 28),
+        }
+        if n == 2 {
+            // The look by this one says to wait; then room comes free.
+            let host = machine.host.clone();
+            let dir = machine.dir.clone();
+            std::thread::spawn(move || {
+                until("it to wait", || {
+                    let ledger = host.show().unwrap().ledger;
+                    ledger.waiting.iter().any(|w| !w.waited_for.is_empty())
+                });
+                remove_group(&dir, "begins");
+                host.reserve_card(None).unwrap();
+            });
+        }
+        read
+    });
+    assert_eq!(outcome, Ok(Outcome::Granted));
+    assert!(looks >= 3, "{looks}");
+    assert_eq!(machine.waited_for("large"), [(WaitReason::Pool, false)]);
+}
+
+/// The first of the jobs on the card sets what they share.
+#[test]
+fn a_card_job_that_ends_after_the_reading_does_not_lower_what_others_share() {
+    let machine = all_at_the_front("shared");
+    runs(&machine, "ends", on_card(1, CardNeed::Memory(12 * GIB)));
+    let needs = on_card(1, CardNeed::Memory(GIB));
+    let outcome = asks_reading(&machine, "next", needs, |n, _, mut read| {
+        if n == 1 {
+            read.card.as_mut().unwrap().value.free = 2 * GIB;
+            remove_group(&machine.dir, "ends");
+        }
+        read
+    });
+    assert_eq!(outcome, Ok(Outcome::Granted));
+    assert_eq!(machine.ledger().card_shared, 14 * GIB - GIB / 2);
+}
+
+/// By the first reading the one at the front would not fit alone, and then
+/// no room is kept for it.
+#[test]
+fn a_job_that_ends_after_the_reading_does_not_cost_the_front_its_place() {
+    let machine = all_at_the_front("place");
+    runs(&machine, "ends", memory(14));
+    let front = machine.waits("front", Class::Agent, memory(10));
+    let mut looks = 0;
+    let outcome = asks_reading(&machine, "small", memory(2), |n, _, read| {
+        looks = n;
+        match n {
+            1 => {
+                let read = with_wsl(read, "ends", 14, 12);
+                remove_group(&machine.dir, "ends");
+                read
+            }
+            _ => read,
+        }
+    });
+    assert_eq!(outcome, Ok(Outcome::Granted));
+    assert!(looks > 1, "it looked again before it passed the front");
+    assert_eq!(front.reply(), "granted");
+}
+
+/// Something ends between every reading and its look.
+#[test]
+fn a_stream_of_ends_neither_refuses_nor_spins_and_what_is_free_is_given() {
+    let machine = all_at_the_front("stream");
+    for n in 1..=7 {
+        runs(&machine, &format!("ends{n}"), memory(1));
+    }
+    let mut read_at = Vec::new();
+    let mut small = None;
+    let outcome = asks_reading(&machine, "large", memory(10), |n, _, read| {
+        read_at.push(Instant::now());
+        if n > 7 {
+            return read;
+        }
+        let read = with_wsl(read, "", 0, 14);
+        remove_group(&machine.dir, &format!("ends{n}"));
+        if n == 7 {
+            // Free by any reading: no pause, and no second look.
+            let needs = Needs {
+                hold: GIB / 2,
+                ..memory(1)
+            };
+            let mut looks = 0;
+            let asked = Ask {
+                class: Class::User,
+                ..ask("small", Class::User, needs)
+            };
+            let stale = |ledger: &Ledger| {
+                looks += 1;
+                let mut read = readings(&machine.dir, ledger);
+                read.wsl_available.as_mut().unwrap().at = ledger.ended_at;
+                read
+            };
+            small = Some((machine.host.wait(asked, stale, None), looks));
+        }
+        read
+    });
+    assert_eq!(outcome, Ok(Outcome::Granted));
+    assert_eq!(small, Some((Ok(Outcome::Granted), 1)));
+    // At once, and then after 10, 20, 40, 80 and 160 ms.
+    assert!(read_at[6] - read_at[5] >= Duration::from_millis(160));
+}
+
+#[test]
+fn a_request_above_the_machine_is_refused_by_any_readings() {
+    let machine = all_at_the_front("above-old");
+    runs(&machine, "ends", memory(1));
+    let freed = machine.ledger().freed;
+    let mut looks = 0;
+    let outcome = asks_reading(&machine, "huge", memory(24), |n, _, mut read| {
+        looks = n;
+        read.wsl_available.as_mut().unwrap().at = 0;
+        read
+    });
+    assert!(matches!(outcome, Ok(Outcome::Refused(_))), "{outcome:?}");
+    assert_eq!(looks, 1);
+    let [ClaimEvent::Refused { why, .. }] = machine.events("huge")[..] else {
+        panic!("{:?}", machine.events("huge"));
+    };
+    assert_eq!(why, Refusal::AboveMachineLimit);
+    assert_eq!(machine.ledger().freed, freed, "nobody waited behind it");
+}
+
+/// Nobody sets the clock the ledger's times are on; the record has the time
+/// of day.
+#[test]
+fn the_ledgers_times_do_not_follow_the_time_of_day() {
+    let machine = Machine::new("clock", RULE);
+    let (from, from_unix) = (clock_ms(), unix_ms());
+    machine.takes("runs", memory(12));
+    let _waits = machine.waits("waits", Class::Agent, memory(10));
+    machine.takes("ends", on_card(1, CardNeed::Memory(GIB)));
+    machine.host.give_up("ends").unwrap();
+    let ledger = machine.ledger();
+    let waiting = &ledger.waiting[0];
+    for at in [
+        ledger.granted[0].granted_at,
+        waiting.asked_at,
+        waiting.repeated_at,
+        ledger.ended_at,
+        ledger.card_ended_at,
+    ] {
+        assert!((from..=clock_ms()).contains(&at), "{at}");
+    }
+    // As the kernel tells it to everyone.
+    let uptime = std::fs::read_to_string("/proc/uptime").unwrap();
+    let uptime: f64 = uptime.split(' ').next().unwrap().parse().unwrap();
+    assert!(from as f64 <= uptime * 1000. + 10., "{from} {uptime}");
+    for line in machine.record() {
+        assert!(line.at + 1000 > from_unix && line.at < unix_ms() + 1000);
+    }
+}
+
+static TOLD_IN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static WAS_FREE: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
+
+#[test]
+fn what_could_not_be_written_is_told_with_the_lock_let_go() {
+    let mut machine = Machine::new("tell", RULE);
+    TOLD_IN.set(machine.dir.join("state/ledger.lock")).unwrap();
+    machine.host.tell = |_| {
+        let lock = std::fs::File::open(TOLD_IN.get().unwrap()).unwrap();
+        WAS_FREE.lock().unwrap().push(lock.try_lock().is_ok());
+    };
+    std::fs::create_dir(machine.dir.join("claims.jsonl")).unwrap();
+    machine.takes("job", memory(1));
+    assert_eq!(*WAS_FREE.lock().unwrap(), [true]);
+}
+
+/// A folder of this name cannot be removed as a leftover, so no write gets
+/// further.
+fn no_write(machine: &Machine) -> PathBuf {
+    let folder = machine.dir.join("state/.ahjo-save-0-0");
+    std::fs::create_dir(&folder).unwrap();
+    folder
+}
+
+#[test]
+fn a_repeat_that_cannot_be_written_does_not_end_the_waiting() {
+    let rules = Rules {
+        look_ms: 10,
+        repeat_ms: 10,
+        ..RULE
+    };
+    let machine = Machine::new("full", rules);
+    machine.takes("all", memory(16));
+    let waits = machine.waits("waits", Class::Agent, memory(4));
+    let reads = || {
+        std::fs::read(machine.dir.join("reads-waits"))
+            .unwrap()
+            .len()
+    };
+    let full = no_write(&machine);
+    let before = reads();
+    until("some looks that write nothing", || reads() > before + 5);
+    assert!(waits.has_no_reply());
+    std::fs::remove_dir(full).unwrap();
+    let repeated_at = machine.ledger().waiting[0].repeated_at;
+    until("a repeat", || {
+        machine.ledger().waiting[0].repeated_at > repeated_at
+    });
+    machine.host.give_up("all").unwrap();
+    assert_eq!(waits.reply(), "granted");
+}
+
+/// One read of the ledger gets something else: a pipe is in its place, and
+/// whoever opens that waits until the file is back.
+#[test]
+fn a_request_that_fails_is_taken_back() {
+    let machine = Machine::new("fails", RULE);
+    machine.takes("all", memory(16));
+    let file = machine.dir.join("state/ledger.json");
+    let aside = machine.dir.join("aside.json");
+    let waits = machine.waits("waits", Class::Agent, memory(4));
+    std::fs::hard_link(&file, &aside).unwrap();
+    let pipe = machine.dir.join("pipe");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    // In one step, whatever it reads just then; and this wakes it.
+    std::fs::rename(&pipe, &file).unwrap();
+    // Opens once it reads.
+    let mut write = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+    std::fs::rename(&aside, &file).unwrap();
+    write.write_all(b"no ledger").unwrap();
+    drop(write);
+    let reply = waits.reply();
+    assert!(
+        reply.starts_with("error: Host's ledger cannot be read"),
+        "{reply}"
+    );
+    let ledger = machine.ledger();
+    assert!(ledger.waiting.is_empty(), "{ledger:?}");
+    assert_eq!(ledger.granted.len(), 1);
+}
+
+/// The id is taken: the request that has it keeps its place.
+#[test]
+fn a_request_with_anothers_id_takes_nothing_back() {
+    let machine = Machine::new("anothers", RULE);
+    machine.takes("all", memory(16));
+    let waits = machine.waits("same", Class::Agent, memory(4));
+    let again = machine.asks_itself("same", memory(4));
+    assert!(matches!(again, Err(Error::Claim(_))), "{again:?}");
+    machine.host.give_up("all").unwrap();
+    assert_eq!(waits.reply(), "granted");
 }

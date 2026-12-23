@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use ahjo_admission as engine;
+use ahjo_admission::Needs;
 use ahjo_host_contract::claims;
 use ahjo_host_contract::record::Measured;
 
@@ -12,13 +13,15 @@ use super::ledger::Ledger;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Taken<T> {
-    /// Unix ms.
+    /// When the reading began, on [`super::clock_ms`].
     pub at: u64,
     pub value: T,
 }
 
 /// Each none where nothing answered. Read them in this order: free memory
-/// in WSL changes fastest.
+/// in WSL changes fastest. Read them anew each time: with one from before the
+/// last grant ended, a request may have to look again
+/// ([`Readings::is_of_now`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Readings {
     pub windows_available: Option<Taken<u64>>,
@@ -37,7 +40,7 @@ pub struct Card {
 pub struct Pool {
     /// What each group holds that had a grant when the ledger was read, by
     /// claim; none where it did not answer. A grant left out had no group
-    /// yet, and all it was promised is still to come.
+    /// yet, and all it was promised is taken as still to come.
     pub held: BTreeMap<String, Option<u64>>,
     /// [`engine::Readings::pool_other`].
     pub other: u64,
@@ -64,17 +67,53 @@ impl Default for Ages {
 }
 
 /// The reading's value while it is no older than `most`. One from after
-/// `now` was taken before the clock was set back, so its age is not known.
+/// `now` is on another clock, so its age is not known.
 fn fresh<T>(taken: &Option<Taken<T>>, most: u64, now: u64) -> Result<&T, String> {
     let taken = taken.as_ref().ok_or("did not answer")?;
     match now.checked_sub(taken.at) {
         Some(age) if age <= most => Ok(&taken.value),
         Some(age) => Err(format!("read {age} ms before, the most is {most}")),
-        None => Err("read before the clock was set back".into()),
+        None => Err("read later than now".into()),
+    }
+}
+
+/// Whether the readings tell of the ledger as it is, or of an earlier one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct IsOfNow {
+    pub memory: bool,
+    pub card: bool,
+}
+
+impl IsOfNow {
+    pub fn covers(self, needs: &Needs) -> bool {
+        self.memory && (self.card || needs.card.is_none())
     }
 }
 
 impl Readings {
+    /// Between the reading and the lock a grant can end, whose memory was
+    /// read as used and is nobody's now; and one can be confirmed and filled,
+    /// whose group was not read. Then too little seems free. It never seems
+    /// too much, so room may be given by such readings; that a request would
+    /// not fit alone, and what the jobs to come may share of the card, may
+    /// not be told by them. What did not answer, or is too old, is not of an
+    /// earlier ledger: the decision knows it is missing.
+    pub(super) fn is_of_now(&self, ledger: &Ledger, ages: &Ages, now: u64) -> IsOfNow {
+        fn is_after<T>(taken: &Option<Taken<T>>, most: u64, ended_at: u64, now: u64) -> bool {
+            let read = taken.as_ref().filter(|_| fresh(taken, most, now).is_ok());
+            // An end later than now was before the machine last started.
+            read.is_none_or(|read| read.at > ended_at || ended_at > now)
+        }
+        let is_held_read = fresh(&self.pool, ages.pool, now).map_or(true, |pool| {
+            let mut confirmed = ledger.granted.iter().filter(|grant| grant.group.is_some());
+            confirmed.all(|grant| pool.held.contains_key(&grant.claim))
+        });
+        IsOfNow {
+            memory: is_held_read && is_after(&self.wsl_available, ages.wsl, ledger.ended_at, now),
+            card: is_after(&self.card, ages.card, ledger.card_ended_at, now),
+        }
+    }
+
     /// What of them may be used at `now`, for the decision and as the claim's
     /// lines tell it.
     pub(super) fn at(

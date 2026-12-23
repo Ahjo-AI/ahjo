@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use ahjo_admission::CardNeed;
-use ahjo_host_contract::claims::{AskedHow, AskedOf, ClaimEvent, ClaimLine, GpuNeed};
+use ahjo_host_contract::claims::{Asked, AskedHow, AskedOf, ClaimEvent, ClaimLine, GpuNeed};
 use ahjo_host_contract::record::{GroupEvent, GroupSample, MachineSample, Measured};
 use anyhow::{Context, Result};
 use flate2::read::MultiGzDecoder;
@@ -191,7 +191,7 @@ fn project(folder: &str) -> String {
 
 #[derive(Default)]
 struct Claim {
-    asked: Option<(u64, ahjo_host_contract::claims::Asked)>,
+    asked: Option<(u64, Asked)>,
     granted: Option<(u64, Option<String>)>,
     released: Option<u64>,
     refused: bool,
@@ -239,18 +239,15 @@ pub fn load(folder: &Path, from: u64, until: u64) -> Result<Record> {
     let (mut jobs, mut vanished) = (Vec::new(), Vec::new());
     for (id, claim) in &claims {
         let (_, asked) = claim.asked.as_ref().unwrap();
-        if asked.by == AskedOf::Host {
+        let outer = outer(&claims, asked);
+        if outer.is_some_and(|outer| outer.by == AskedOf::GpuLock) {
+            continue; // part of its card job
+        }
+        if asked.by == AskedOf::Host || outer.is_some_and(|outer| outer.by == AskedOf::Host) {
             *counts
-                .entry("jobs Host itself admitted, left out")
+                .entry("jobs Host itself admitted, or inside one, left out")
                 .or_default() += 1;
             continue;
-        }
-        if asked
-            .within
-            .as_ref()
-            .is_some_and(|w| claims.contains_key(w))
-        {
-            continue; // part of its card job
         }
         let memory = match asked.by {
             AskedOf::Heavy | AskedOf::Host => Some(claim),
@@ -271,6 +268,12 @@ pub fn load(folder: &Path, from: u64, until: u64) -> Result<Record> {
         machine,
         counts,
     })
+}
+
+/// The claim the asker ran in.
+fn outer<'a>(claims: &'a HashMap<String, Claim>, asked: &Asked) -> Option<&'a Asked> {
+    let outer = claims.get(asked.within.as_ref()?)?;
+    outer.asked.as_ref().map(|(_, asked)| asked)
 }
 
 fn job(

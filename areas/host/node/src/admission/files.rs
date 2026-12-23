@@ -24,8 +24,7 @@ const LOCK: &str = "ledger.lock";
 /// let go. That is for this thread alone: a process with others must keep
 /// the stopping signals from them, or one of them stops it here.
 pub(super) struct Lock {
-    // Let go before the signals come through: fields drop in this order.
-    _file: File,
+    file: File,
     _stops: StopsHeldOff,
 }
 
@@ -69,9 +68,18 @@ impl Lock {
             }
         }
         Ok(Lock {
-            _file: file,
+            file,
             _stops: stops,
         })
+    }
+}
+
+impl Drop for Lock {
+    /// Closing the file is not enough: a child that another thread has just
+    /// forked has it open too. The signals come through after this.
+    fn drop(&mut self) {
+        // It fails for no lock that was taken; closing is then what is left.
+        let _ = self.file.unlock();
     }
 }
 
@@ -226,4 +234,23 @@ pub(super) fn append(record: &Path, lines: &[ClaimLine]) -> io::Result<()> {
         }
     }
     file.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_of_the_locks_file_in_a_forked_child_does_not_keep_it() {
+        let folder = ahjo_testkit::fresh_dir("admission-lock");
+        let lock = Lock::make(&folder).unwrap();
+        // What a fork gives the child: another descriptor of the same open
+        // file.
+        let _childs = lock.file.try_clone().unwrap();
+        let other = File::open(folder.join(LOCK)).unwrap();
+        assert!(other.try_lock().is_err());
+        drop(lock);
+        other.try_lock().unwrap();
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }
