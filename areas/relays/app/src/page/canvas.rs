@@ -1121,6 +1121,9 @@ impl RelaysPage {
                     moved: false,
                 };
                 p.board_drag.start(card, e.position, window, cx);
+                // The press stops here, so the board does not take the
+                // keyboard from a field by itself.
+                window.focus(&p.focus, cx);
                 cx.stop_propagation();
             }),
         )
