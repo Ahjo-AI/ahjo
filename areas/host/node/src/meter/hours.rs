@@ -161,8 +161,9 @@ impl Sorting {
     /// What the groups' and attribution records say of the groups alive at
     /// `from` or after, heavy jobs named as the private list allows. Both
     /// records only grow, so they are read a line at a time and a group
-    /// that ended before `from` is let go at its end: what is held is the
-    /// groups of the hours to sum, however long the records are.
+    /// that ended before `from` is let go at its end: a start holds the
+    /// groups alive now, however long the records are, and an old hour
+    /// those that appeared since.
     pub fn read(dir: &Path, list: &PrivateList, from: u64) -> io::Result<Sorting> {
         let mut sorting = Sorting::default().private(list);
         each_line(&dir.join("groups.jsonl"), |line| {
@@ -218,6 +219,8 @@ impl Sorting {
                 }
             }
             GroupEvent::Appeared(appeared) => {
+                // A start that missed it had it ended.
+                self.ended.remove(&appeared.group);
                 let known = self.groups.entry(appeared.group.clone()).or_default();
                 known.path = appeared.path.clone();
                 known.unit = appeared.unit.clone();
