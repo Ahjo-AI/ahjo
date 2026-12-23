@@ -555,7 +555,7 @@ impl Relays {
         let theirs = match &self.forward {
             None => Vec::new(),
             Some((upstream, area)) => match upstream.tools_within(SEARCH_WAITS).await {
-                Ok(tools) => tools,
+                Ok(listed) => listed.tools,
                 Err(error) => {
                     eprintln!("ahjo: {error}; its tools are not searched");
                     silent = Some(*area);

@@ -138,9 +138,7 @@ pub(super) async fn answer(
         let answer = match method {
             "initialize" => Ok(initialize(mcp, params, &mcp.instructions(reach))),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(mcp
-                .list(reach, params["_meta"][super::OUTPUTS] == true)
-                .await),
+            "tools/list" => Ok(mcp.list(reach, &params["_meta"]).await),
             "tools/call" => called(mcp, reach, caller, params).await,
             _ => Err(Failed::new(METHOD_NOT_FOUND, format!("no method {method}"))),
         };
@@ -154,9 +152,7 @@ pub(super) async fn answer(
         Ok(()) => match method {
             "server/discover" => Ok(discover(&mcp.instructions(reach))),
             "tools/list" => {
-                let mut listed = mcp
-                    .list(reach, params["_meta"][super::OUTPUTS] == true)
-                    .await;
+                let mut listed = mcp.list(reach, &params["_meta"]).await;
                 listed["ttlMs"] = json!(LIST_TTL_MS);
                 listed["cacheScope"] = json!("private");
                 Ok(listed)
@@ -381,7 +377,7 @@ async fn call(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answ
 }
 
 /// A call of `name` that the set `reach` forwards, if it is one of the
-/// forwarded server's tools: the server's own result, or its own JSON-RPC
+/// forwarded server's tools, or was called so: the server's own result, or its own JSON-RPC
 /// error. When the server does not answer, and has never listed its tools,
 /// that is the tool's error.
 async fn forward(
@@ -398,15 +394,19 @@ async fn forward(
     // Only a name the server listed is logged; any other could be anything.
     let (logged, changes, outcome) = match upstream.tools().await {
         Ok(tools) => {
-            let tool = tools.iter().find(|t| t["name"] == name)?;
+            let (name, tool) = tools.tool(name)?;
             let changes = !sets::effect(tool).reads();
-            (name, changes, upstream.call(name, arguments).await)
+            (
+                name.to_owned(),
+                changes,
+                upstream.call(name, arguments).await,
+            )
         }
-        Err(error) => ("<unknown>", true, Err(error)),
+        Err(error) => ("<unknown>".to_owned(), true, Err(error)),
     };
     let call = Forwarded {
         called: name,
-        logged,
+        logged: &logged,
         sent,
         started,
         changes,
@@ -432,7 +432,7 @@ async fn relay(
     }
     let relays = mcp.relays(reach)?;
     let (upstream, _) = relays.forward.as_ref()?;
-    let given = relays.given(args)?;
+    let mut given = relays.given(args)?;
     let started = super::notice::Started::now();
     let tools = match upstream.tools().await {
         Ok(tools) => tools,
@@ -448,7 +448,8 @@ async fn relay(
             return Some(ended(mcp, caller, call, Err(error)));
         }
     };
-    let tool = tools.iter().find(|t| t["name"] == given.command.as_str())?;
+    let (now, tool) = tools.tool(&given.command)?;
+    given.command = now.to_owned();
     let effect = sets::effect(tool);
     let outcome = match relays.admits(relay.name, &given.command, effect) {
         Err(refused) => Err(refused),

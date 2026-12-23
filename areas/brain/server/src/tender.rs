@@ -28,8 +28,9 @@ const LOOK: Duration = Duration::from_millis(100);
 
 const PROMPT: &str = "You tend the user's brain, a set of Markdown pages that link to each other, \
     as the instruction below says. You reach it only through the tools of the server `brain`, \
-    which read: search finds pages by word, show reads one with what it links to, entity finds \
-    the page of a person, a project or a thing, and map lists the topics.\n\n\
+    which read: brain_search finds pages by word, brain_show reads one with what it links to, \
+    brain_entity finds the page of a person, a project or a thing, and brain_map lists the \
+    topics.\n\n\
     You change nothing yourself. You answer with the changes you propose, and a program makes \
     those that are allowed, as one commit. Each has a page, an action and why, in one line. What \
     an action does not use is empty.\n\

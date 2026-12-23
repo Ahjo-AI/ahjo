@@ -108,6 +108,8 @@ pub struct AgentTools {
     pub instructions: String,
     /// Each is named as the agent calls it.
     pub tools: Vec<Command>,
+    /// Old names of these tools, which answer and are not listed.
+    pub renamed: &'static [crate::mcp::Renamed],
 }
 
 /// One client's socket, as an area sees it.

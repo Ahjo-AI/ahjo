@@ -266,8 +266,8 @@ macro_rules! assistant {
                 finds any other command from your own words.\n\n"
                     .to_owned()
                     + &connector_rules(node)
-                    + "\n\nThe brain's tools (search, show, map, edit_page, write_page and the rest) \
-                are the company brain's own, as it serves them to every client."
+                    + "\n\nThe tools that find, read and write the company brain's pages are \
+                the brain's own, as it serves them to every client."
             },
         }
     };

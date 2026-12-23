@@ -6,23 +6,24 @@ use std::net::TcpStream;
 
 use serde_json::{Value, json};
 
+use super::agent::{OLD, TOOLS};
 use super::corpus::GOOD;
 use super::{Home, Instant, NOTE, PATIENCE, Serving, holds, in_git};
 
 const READS: [&str; 6] = [
-    "search",
-    "show",
-    "entity",
-    "read_source",
-    "map",
-    "page_history",
+    "brain_search",
+    "brain_show",
+    "brain_entity",
+    "brain_read_source",
+    "brain_map",
+    "brain_page_history",
 ];
 const WRITES: [&str; 5] = [
-    "edit_page",
-    "write_page",
-    "propose_context",
-    "record_context_gap",
-    "ingest_source",
+    "brain_edit_page",
+    "brain_write_page",
+    "brain_propose_context",
+    "brain_record_context_gap",
+    "brain_ingest_source",
 ];
 /// Words that no line of the record or of the server's own may have.
 const PRIVATE: &str = "marzipan-lighthouse";
@@ -128,6 +129,11 @@ impl Chat {
     }
 }
 
+/// The old name of a tool.
+fn was(tool: &str) -> &'static str {
+    OLD[TOOLS.iter().position(|now| *now == tool).unwrap()]
+}
+
 fn new_page(slug: &str) -> Value {
     json!({"path": format!("knowledge/boats/{slug}.md"), "content": NOTE, "new": true,
         "message": "Add a note"})
@@ -226,7 +232,7 @@ fn a_chat_is_offered_and_allowed_only_what_it_was_let() {
     let home = with_door(in_git(GOOD));
     let _serving = home.serve();
     let before = home.git(&["rev-parse", "HEAD"]);
-    let ask = ["ask_context"];
+    let ask = ["brain_ask"];
     let all = [&READS[..], &ask, &WRITES].concat();
     for (name, may, has) in [
         ("reader", "read", &READS[..]),
@@ -240,9 +246,16 @@ fn a_chat_is_offered_and_allowed_only_what_it_was_let() {
         has.sort();
         assert_eq!(offered, has, "{name}");
         for tool in all.iter().filter(|tool| !has.contains(tool)) {
-            let params = json!({"name": tool, "arguments": new_page("sneaked")});
-            let (_, answer) = chat.asks("tools/call", params);
-            assert!(answer["error"].is_object(), "{name} {tool}: {answer}");
+            for tool in [tool, was(tool)] {
+                let params = json!({"name": tool, "arguments": new_page("sneaked")});
+                let (_, answer) = chat.asks("tools/call", params);
+                assert!(answer["error"].is_object(), "{name} {tool}: {answer}");
+            }
+        }
+        // A tool's old name is let through where the tool is.
+        for tool in has {
+            let stray = |tool| chat.calls(tool, json!({"stray": 1})).unwrap_err();
+            assert_eq!(stray(was(tool)), stray(tool), "{name} {tool}");
         }
     }
     assert_eq!(home.git(&["rev-parse", "HEAD"]), before);
@@ -255,7 +268,7 @@ fn a_chat_is_offered_and_allowed_only_what_it_was_let() {
     assert_eq!(offered, writes);
     let (_, hello) = writer.asks("initialize", json!({"protocolVersion": "2025-06-18"}));
     let told = hello["result"]["instructions"].as_str().unwrap();
-    holds(told, &["you have only", "edit_page"]);
+    holds(told, &["you have only", "brain_edit_page"]);
 }
 
 #[test]
@@ -265,15 +278,15 @@ fn what_a_chat_writes_has_its_name_in_the_history() {
     let chat = Chat::new(&home, "pine", "read,write");
     let subject = || home.git(&["log", "-1", "--format=%s"]).trim().to_owned();
 
-    let made = chat.calls("write_page", new_page("caulk")).unwrap();
+    let made = chat.calls("brain_write_page", new_page("caulk")).unwrap();
     assert_eq!(subject(), "Add a note (pine)");
     assert_eq!(made["revision"], home.git(&["rev-parse", "HEAD"]).trim());
     let edits = json!([{"old_text": "# A note", "new_text": "# A better note"}]);
     let edit = json!({"slug": "caulk", "message": "Name it", "edits": edits});
-    chat.calls("edit_page", edit).unwrap();
+    chat.calls("brain_edit_page", edit).unwrap();
     assert_eq!(subject(), "Name it (pine)");
     let note = json!({"text": "Tar keeps well in the cold."});
-    let filed = chat.calls("propose_context", note).unwrap();
+    let filed = chat.calls("brain_propose_context", note).unwrap();
     assert_eq!(subject(), "Inbox: Tar keeps well in the cold. (pine)");
     let page = home.git(&["show", &format!("HEAD:{}", filed["path"].as_str().unwrap())]);
     holds(&page, &["origin: pine\n"]);
@@ -281,21 +294,24 @@ fn what_a_chat_writes_has_its_name_in_the_history() {
     // The same change asked for again under its key is not made again.
     let mut asked = new_page("keyed");
     asked["idempotency_key"] = "one-key".into();
-    let first = chat.calls("write_page", asked.clone()).unwrap();
-    assert_eq!(chat.calls("write_page", asked.clone()).unwrap(), first);
+    let first = chat.calls("brain_write_page", asked.clone()).unwrap();
+    assert_eq!(
+        chat.calls("brain_write_page", asked.clone()).unwrap(),
+        first
+    );
     // Another chat's key is its own.
     asked["content"] = NOTE.replace("# A note", "# Another").into();
     let other = Chat::new(&home, "oak", "write");
-    let (code, _) = other.calls("write_page", asked.clone()).unwrap_err();
+    let (code, _) = other.calls("brain_write_page", asked.clone()).unwrap_err();
     assert_eq!(code, "page_exists");
     // Its own, for another change, it is told to leave.
-    let (code, said) = chat.calls("write_page", asked).unwrap_err();
+    let (code, said) = chat.calls("brain_write_page", asked).unwrap_err();
     assert_eq!(code, "idempotency_conflict");
     holds(&said, &["use a new key"]);
 
     let ended = calls(&home);
     assert_eq!(ended[0]["connector"], "pine");
-    assert_eq!(ended[0]["tool"], "write_page");
+    assert_eq!(ended[0]["tool"], "brain_write_page");
     assert_eq!(ended[0]["outcome"], "ok");
     assert_eq!(ended[0]["page"], made["path"]);
     assert_eq!(ended[0]["commit"], made["revision"]);
@@ -372,7 +388,9 @@ fn a_change_that_cannot_be_recorded_is_not_made() {
     let _serving = home.serve();
     chat.at = door(&home);
     let before = home.git(&["rev-parse", "HEAD"]);
-    let (code, said) = chat.calls("write_page", new_page("lost")).unwrap_err();
+    let (code, said) = chat
+        .calls("brain_write_page", new_page("lost"))
+        .unwrap_err();
     assert_eq!(code, "record_failed");
     holds(&said, &["nothing was done"]);
     assert_eq!(home.git(&["rev-parse", "HEAD"]), before);
@@ -396,22 +414,24 @@ fn neither_tokens_nor_what_was_said_are_kept_or_told_outside() {
         assert!(started.elapsed() < PATIENCE, "the server never answered");
     }
     let chat = Chat::new(&home, "pine", "read,write");
-    chat.calls("search", json!({"query": PRIVATE})).unwrap();
-    chat.calls("show", json!({"slug": "secret"})).unwrap();
-    chat.calls("show", json!({"slug": PRIVATE})).unwrap_err();
+    chat.calls("brain_search", json!({"query": PRIVATE}))
+        .unwrap();
+    chat.calls("brain_show", json!({"slug": "secret"})).unwrap();
+    chat.calls("brain_show", json!({"slug": PRIVATE}))
+        .unwrap_err();
     let _ = chat.asks("tools/call", json!({"name": PRIVATE, "arguments": {}}));
     let _ = chat.asks(PRIVATE, json!({}));
     let wrong = bearer(PRIVATE);
     assert_eq!(sends(&chat.at, "POST /mcp", &wrong, PRIVATE).0, 401);
     let named = format!("{}User-Agent: {PRIVATE}\r\n", bearer(&chat.token));
-    let params = json!({"name": "map", "arguments": {}});
+    let params = json!({"name": "brain_map", "arguments": {}});
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params});
     let body = body.to_string();
     assert_eq!(sends(&chat.at, "POST /mcp", &named, &body).0, 200);
     let mut text = new_page("told");
     text["content"] = page.clone().into();
     text["message"] = PRIVATE.into();
-    chat.calls("write_page", text).unwrap();
+    chat.calls("brain_write_page", text).unwrap();
 
     let kept = std::fs::read_to_string(home.config().join("data/connectors.json")).unwrap();
     let said = std::fs::read_to_string(&log).unwrap();
@@ -432,7 +452,7 @@ fn neither_tokens_nor_what_was_said_are_kept_or_told_outside() {
     // A refusal that names a folder here does not do so outside.
     std::fs::write(home.pages().join(".git/index.lock"), "").unwrap();
     let asked = new_page("late");
-    let (code, said) = chat.calls("write_page", asked).unwrap_err();
+    let (code, said) = chat.calls("brain_write_page", asked).unwrap_err();
     assert_eq!(code, "git_busy");
     let here = home.dir.path().display().to_string();
     for word in [here.as_str(), "lock"] {
@@ -457,10 +477,12 @@ fn a_chat_hears_only_of_its_own_page() {
     let _serving = home.serve();
     let chat = Chat::new(&home, "pine", "read,write");
     // What stops nobody's write is not told either.
-    let said = chat.calls("write_page", new_page("early")).unwrap();
+    let said = chat.calls("brain_write_page", new_page("early")).unwrap();
     assert!(!said.to_string().contains(PRIVATE), "{said}");
     home.write("brain.toml", &format!("{PRIVATE} = 1\n{policy}"));
-    let (code, said) = chat.calls("write_page", new_page("late")).unwrap_err();
+    let (code, said) = chat
+        .calls("brain_write_page", new_page("late"))
+        .unwrap_err();
     assert_eq!(code, "check_refused");
     holds(&said, &["nothing was changed", "only the brain's user"]);
     assert!(!said.contains(PRIVATE), "{said}");
@@ -505,7 +527,7 @@ fn one_question_is_answered_at_a_time_and_one_begun_outlives_no_chat() {
     let _serving = super::ask::serve_with(&home, &script, "");
     let chat = Chat::new(&home, "pine", "read,ask");
     let question = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "ask_context", "arguments": {"question": PRIVATE}}})
+        "params": {"name": "brain_ask", "arguments": {"question": PRIVATE}}})
     .to_string();
     let mut waits = TcpStream::connect(&chat.at).unwrap();
     write!(
@@ -526,10 +548,10 @@ fn one_question_is_answered_at_a_time_and_one_begun_outlives_no_chat() {
     };
     wait(&|| begun.exists(), "the agent never began");
     let (code, _) = chat
-        .calls("ask_context", json!({"question": "x"}))
+        .calls("brain_ask", json!({"question": "x"}))
         .unwrap_err();
     assert_eq!(code, "busy");
-    chat.calls("show", json!({"slug": "hull"})).unwrap();
+    chat.calls("brain_show", json!({"slug": "hull"})).unwrap();
     drop(waits);
     wait(
         &|| calls(&home).iter().any(|call| call["outcome"] == "left"),

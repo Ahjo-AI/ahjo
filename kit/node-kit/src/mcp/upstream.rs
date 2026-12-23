@@ -41,8 +41,26 @@ pub struct Upstream {
     /// What it is, as an error names it: "the brain's MCP bridge".
     who: String,
     /// Its tools as it last listed them, kept while it does not answer.
-    last: Mutex<Option<Vec<Value>>>,
+    last: Mutex<Option<Listed>>,
     authorization: Option<header::HeaderValue>,
+}
+
+/// What a server listed.
+#[derive(Clone, Debug)]
+pub(super) struct Listed {
+    pub tools: Vec<Value>,
+    /// Its tools' old names that still answer, each with the name now
+    /// ([`super::RENAMED`]). A server that is not Ahjo's says none.
+    renamed: Value,
+}
+
+impl Listed {
+    /// The tool that is called `name`, or was, with its name now.
+    pub(super) fn tool(&self, name: &str) -> Option<(&str, &Value)> {
+        let named = |name: &str| self.tools.iter().find(|tool| tool["name"] == name);
+        let tool = named(name).or_else(|| named(self.renamed.get(name)?.as_str()?))?;
+        Some((tool["name"].as_str()?, tool))
+    }
 }
 
 /// What a forwarded call came back as: the server's own result, or its own
@@ -106,15 +124,19 @@ impl Upstream {
 
     /// Its tools as it lists them now; while it does not answer, those it
     /// listed last, and an error only when it never has.
-    pub(super) async fn tools(&self) -> Result<Vec<Value>, Error> {
+    pub(super) async fn tools(&self) -> Result<Listed, Error> {
         self.tools_within(LIST_TIMEOUT).await
     }
 
     /// [`Upstream::tools`], waiting at most `within` for the list of now.
-    pub(super) async fn tools_within(&self, within: Duration) -> Result<Vec<Value>, Error> {
-        let listed = match self.rpc("tools/list", json!({}), within).await {
+    pub(super) async fn tools_within(&self, within: Duration) -> Result<Listed, Error> {
+        let params = json!({ "_meta": { super::RENAMED: true } });
+        let listed = match self.rpc("tools/list", params, within).await {
             Ok(Answer::Result(result)) => match result.get("tools") {
-                Some(Value::Array(tools)) => Ok(tools.clone()),
+                Some(Value::Array(tools)) => Ok(Listed {
+                    tools: tools.clone(),
+                    renamed: result["_meta"][super::RENAMED].clone(),
+                }),
                 _ => Err(self.unavailable("listed no tools".into())),
             },
             Ok(Answer::Refused { code, message, .. }) => {

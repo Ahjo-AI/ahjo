@@ -28,8 +28,8 @@ const LONGEST: usize = 20_000;
 
 const PROMPT: &str = "Answer the question at the end from the user's brain, a set of Markdown \
     pages, and from nothing else. You reach it only through the tools of the server `brain`: \
-    search finds pages by word, show reads one with what it links to, entity finds the page of a \
-    person, a project or a thing, and map lists the topics.\n\n\
+    brain_search finds pages by word, brain_show reads one with what it links to, brain_entity \
+    finds the page of a person, a project or a thing, and brain_map lists the topics.\n\n\
     - Search in several ways before you conclude that something is missing: with synonyms and \
     aliases, and wider than the obvious page, as the answer is often filed under another subject.\n\
     - Read a page before you rely on it, and follow its links to the records it rests on. For \

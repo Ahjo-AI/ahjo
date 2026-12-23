@@ -97,7 +97,7 @@ fn an_answer_has_only_claims_whose_words_are_in_the_brain() {
     assert_eq!(source["page"]["path"], "knowledge/boats/boats.md");
     assert_eq!(answer["unsupported"].as_array().unwrap().len(), 5);
     let asked = json!({"question": "oak"});
-    assert_eq!(Agent::at(&home).calls("ask_context", asked), answer);
+    assert_eq!(Agent::at(&home).calls("brain_ask", asked), answer);
 
     // It has the question, and only the tools that read.
     holds(&told(&home, "prompt"), &["# The question\n\noak"]);
@@ -215,16 +215,16 @@ fn a_question_over_mcp_holds_up_no_call_and_can_be_cancelled() {
         let mut agent = Agent::at(&home);
         // `brain mcp` learns from the list which tools only read.
         agent.lists();
-        let question = agent.begins("ask_context", asked);
+        let question = agent.begins("brain_ask", asked);
         ends_after(&at, || {
-            agent.calls("search", json!({"query": "oak"}));
+            agent.calls("brain_search", json!({"query": "oak"}));
             agent.says(
                 &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
                 "params": {"requestId": question}}),
             );
         });
         // The cancelled call is never answered: the next answer is the next call's.
-        agent.calls("search", json!({"query": "oak"}));
+        agent.calls("brain_search", json!({"query": "oak"}));
     }
 }
 
@@ -247,7 +247,7 @@ fn a_slow_answer_is_picked_up_with_its_key() {
     // One caller leaves without a word, as a chat's client does.
     let mut gone = Agent::at(&home);
     gone.lists();
-    gone.begins("ask_context", asked.clone());
+    gone.begins("brain_ask", asked.clone());
     let runs = home.dir.path().join("runs");
     let started = Instant::now();
     while !runs.exists() {
@@ -257,18 +257,18 @@ fn a_slow_answer_is_picked_up_with_its_key() {
     drop(gone);
 
     let mut agent = Agent::at(&home);
-    let running = agent.calls("ask_context", asked.clone());
+    let running = agent.calls("brain_ask", asked.clone());
     holds(
         running["running"].as_str().unwrap(),
-        &["ask_context again", "the key wood"],
+        &["brain_ask again", "the key wood"],
     );
     assert_eq!(running.as_object().unwrap().len(), 1, "{running}");
     std::fs::write(home.dir.path().join("go"), "").unwrap();
-    let answer = agent.calls("ask_context", asked.clone());
+    let answer = agent.calls("brain_ask", asked.clone());
     assert_eq!(answer["claims"][0]["text"], "Oak is cheap.");
-    assert_eq!(agent.calls("ask_context", asked), answer);
+    assert_eq!(agent.calls("brain_ask", asked), answer);
     let other = json!({"question": "rope", "key": "wood"});
-    let (code, why) = agent.refused("ask_context", other);
+    let (code, why) = agent.refused("brain_ask", other);
     assert_eq!(code, "bad_request");
     holds(&why, &["used for another question"]);
     assert_eq!(std::fs::read_to_string(runs).unwrap(), "began\n");

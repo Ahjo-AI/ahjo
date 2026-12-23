@@ -549,7 +549,14 @@ async fn fake_bridge() -> (
                 };
                 let params = &message["params"];
                 let result = match (message["method"].as_str().unwrap(), params["name"].as_str()) {
-                    ("tools/list", _) => json!({ "result": { "tools": bridge_tools() } }),
+                    ("tools/list", _) => {
+                        // Like Ahjo Brain's server, it says its old names when asked.
+                        let mut listed = json!({ "tools": bridge_tools() });
+                        if params["_meta"]["ahjo/renamed"] == true {
+                            listed["_meta"] = json!({ "ahjo/renamed": { "find": "search" } });
+                        }
+                        json!({ "result": listed })
+                    }
                     ("tools/call", Some("search")) => {
                         let found = json!({ "results": [{ "slug": "kept", "query": params["arguments"]["query"] }] });
                         json!({ "result": {
@@ -703,6 +710,18 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
         forwarded.unwrap()["params"],
         json!({ "name": "search", "arguments": { "query": "lake ice" } })
     );
+
+    // A tool's old name, which no list holds, reaches it under its name now.
+    let query = json!({ "query": "lake ice" });
+    let same = call(address, "/mcp/assistant", "find", query.clone()).await;
+    assert_eq!(same, found);
+    let relayed = json!({ "command": "find", "arguments": query });
+    let same = call(address, "/mcp/assistant", "command_read", relayed).await;
+    assert_eq!(same, found);
+    for set in ["/mcp/assistant", "/mcp/muse"] {
+        let listed = list(address, set).await;
+        assert!(listed.iter().all(|tool| tool["name"] != "find"), "{set}");
+    }
 
     let params = json!({ "name": "edit_page", "arguments": { "slug": "x", "base": "old" } });
     let refused = rpc(address, "/mcp/assistant", "tools/call", params).await;

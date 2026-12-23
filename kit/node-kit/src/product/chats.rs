@@ -239,6 +239,7 @@ impl Chats {
             offered.push(AgentTools {
                 instructions,
                 tools,
+                renamed: area.renamed,
             });
         }
         let server = mcp::Server::Product {

@@ -12,7 +12,23 @@ use super::corpus::{GOOD, POLICY};
 use super::{Home, NOTE, holds, in_git};
 
 const CARE: &str = "knowledge/boats/boat-care.md";
-const TOOLS: [&str; 12] = [
+pub(super) const TOOLS: [&str; 12] = [
+    "brain_search",
+    "brain_show",
+    "brain_entity",
+    "brain_read_source",
+    "brain_map",
+    "brain_ask",
+    "brain_edit_page",
+    "brain_write_page",
+    "brain_page_history",
+    "brain_propose_context",
+    "brain_record_context_gap",
+    "brain_ingest_source",
+];
+
+/// What each of [`TOOLS`] was called before, in the same order.
+pub(super) const OLD: [&str; 12] = [
     "search",
     "show",
     "entity",
@@ -61,7 +77,7 @@ impl Agent {
         );
         assert_eq!(hello["result"]["serverInfo"]["name"], "brain");
         let told = hello["result"]["instructions"].as_str().unwrap();
-        holds(told, &["search", "show"]);
+        holds(told, &["brain_search", "brain_show"]);
         agent.says(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         agent
     }
@@ -175,14 +191,14 @@ fn an_agent_searches_reads_and_writes() {
     for tool in &tools {
         let name = tool["name"].as_str().unwrap();
         let reads = [
-            "search",
-            "show",
-            "entity",
-            "read_source",
-            "map",
-            "ask_context",
+            "brain_search",
+            "brain_show",
+            "brain_entity",
+            "brain_read_source",
+            "brain_map",
+            "brain_ask",
         ];
-        let is_read = reads.contains(&name) || name == "page_history";
+        let is_read = reads.contains(&name) || name == "brain_page_history";
         assert_eq!(tool["annotations"]["readOnlyHint"], is_read, "{name}");
     }
 
@@ -191,7 +207,7 @@ fn an_agent_searches_reads_and_writes() {
             .map(|page| page["slug"].as_str().unwrap().to_owned())
             .collect()
     };
-    let found = agent.calls("search", json!({"query": "hull shape"}));
+    let found = agent.calls("brain_search", json!({"query": "hull shape"}));
     let same = home.json(&["search", "hull shape"]);
     assert_eq!(found["has_match"], true, "{found}");
     assert_eq!(found["results"][0]["id"], "hull");
@@ -199,16 +215,16 @@ fn an_agent_searches_reads_and_writes() {
         .map(|found| found["page"]["slug"].as_str().unwrap())
         .collect();
     assert_eq!(slugs(&found, "results"), same);
-    let one = agent.calls("search", json!({"query": "boats", "limit": 1}));
+    let one = agent.calls("brain_search", json!({"query": "boats", "limit": 1}));
     assert_eq!(slugs(&one, "results").len(), 1);
     assert_eq!(one["truncated"], true);
-    let none = agent.calls("search", json!({"query": "zeppelin"}));
+    let none = agent.calls("brain_search", json!({"query": "zeppelin"}));
     assert_eq!(none["has_match"], false);
     holds(none["message"].as_str().unwrap(), &["Nothing matches"]);
-    let (_, said) = agent.refused("search", json!({"query": "x", "colection": "self"}));
+    let (_, said) = agent.refused("brain_search", json!({"query": "x", "colection": "self"}));
     holds(&said, &["colection"]);
 
-    let hull = agent.calls("show", json!({"slug": "hull"}));
+    let hull = agent.calls("brain_show", json!({"slug": "hull"}));
     let same = home.json(&["show", "hull"]);
     assert_eq!(hull["content"], same["text"]);
     assert_eq!(hull["version"], same["version"]);
@@ -221,7 +237,7 @@ fn an_agent_searches_reads_and_writes() {
     };
     let is = |relation: &str, slug: &str| (relation.to_owned(), slug.to_owned());
     assert_eq!(around(&hull), [is("links_to", "boats")]);
-    let ada = agent.calls("show", json!({"slug": "ada"}));
+    let ada = agent.calls("brain_show", json!({"slug": "ada"}));
     assert_eq!(
         around(&ada),
         [
@@ -231,22 +247,22 @@ fn an_agent_searches_reads_and_writes() {
             is("linked_from", "new-way")
         ]
     );
-    let old = agent.calls("show", json!({"slug": "old-way"}));
+    let old = agent.calls("brain_show", json!({"slug": "old-way"}));
     assert_eq!(old["superseded_by"], json!(["new-way"]));
     holds(old["notice"].as_str().unwrap(), &["[[new-way]]"]);
-    let (code, said) = agent.refused("show", json!({"slug": "nowhere"}));
+    let (code, said) = agent.refused("brain_show", json!({"slug": "nowhere"}));
     assert_eq!(code, "unknown_page");
     holds(&said, &["nowhere"]);
     assert_eq!(home.run(&["show", "nowhere"]).2, 1);
 
-    let ada = agent.calls("entity", json!({"name": "the helm"}));
+    let ada = agent.calls("brain_entity", json!({"name": "the helm"}));
     assert_eq!(slugs(&ada, "entities"), ["ada"]);
     assert_eq!(slugs(&ada, "linked_from"), ["new-way"]);
-    let shared = agent.calls("entity", json!({"name": "Ada L"}));
+    let shared = agent.calls("brain_entity", json!({"name": "Ada L"}));
     assert_eq!(shared["ambiguous"], true);
-    let people = agent.calls("entity", json!({"type": "person"}));
+    let people = agent.calls("brain_entity", json!({"type": "person"}));
     assert!(slugs(&people, "entities").contains(&"ada".into()));
-    let map = agent.calls("map", json!({"facet": "water"}));
+    let map = agent.calls("brain_map", json!({"facet": "water"}));
     assert_eq!(map["facets"], json!(["craft", "water"]));
     assert_eq!(slugs(&map, "topics"), ["boats", "project-raft"]);
 
@@ -259,58 +275,58 @@ fn an_agent_searches_reads_and_writes() {
             .extend(guard.as_object().unwrap().clone());
         asked
     };
-    let (code, said) = agent.refused("write_page", write(json!({}), &text));
+    let (code, said) = agent.refused("brain_write_page", write(json!({}), &text));
     assert_eq!(code, "unknown_page");
     holds(&said, &["as new"]);
-    let made = agent.calls("write_page", write(json!({"new": true}), &text));
+    let made = agent.calls("brain_write_page", write(json!({"new": true}), &text));
     assert_eq!(made["path"], CARE);
     assert_eq!(made["revision"], home.git(&["rev-parse", "HEAD"]).trim());
     assert_eq!(home.git(&["show", &format!("HEAD:{CARE}")]), text);
-    let found = agent.calls("search", json!({"query": "scrub planks"}));
+    let found = agent.calls("brain_search", json!({"query": "scrub planks"}));
     assert_eq!(found["results"][0]["path"], CARE);
 
     let edit = |old: &str, new: &str| {
         json!({"slug": "boat-care", "message": "When",
             "edits": [{"old_text": old, "new_text": new}]})
     };
-    let edited = agent.calls("edit_page", edit("planks.", "planks in spring."));
+    let edited = agent.calls("brain_edit_page", edit("planks.", "planks in spring."));
     assert_eq!(edited["committed"], true);
     let before = home.git(&["rev-parse", "HEAD"]);
-    agent.refused("edit_page", edit("no such words", "x"));
+    agent.refused("brain_edit_page", edit("no such words", "x"));
     let more = format!("{text}More.\n");
     for old in [&made["version"], &made["revision"]] {
-        let (code, said) = agent.refused("write_page", write(json!({"base": old}), &more));
+        let (code, said) = agent.refused("brain_write_page", write(json!({"base": old}), &more));
         assert_eq!(code, "page_changed");
         holds(&said, &[edited["version"].as_str().unwrap()]);
     }
-    let (code, _) = agent.refused("write_page", write(json!({}), &more));
+    let (code, _) = agent.refused("brain_write_page", write(json!({}), &more));
     assert_eq!(code, "base_required");
     for both in [
         json!({"new": true, "replace": true}),
         json!({"base": "", "replace": true}),
     ] {
-        let (code, _) = agent.refused("write_page", write(both, &more));
+        let (code, _) = agent.refused("brain_write_page", write(both, &more));
         assert_eq!(code, "bad_request");
     }
     let broken = format!("{more}[[nowhere-at-all]]\n");
-    let (code, said) = agent.refused("write_page", write(json!({"replace": true}), &broken));
+    let (code, said) = agent.refused("brain_write_page", write(json!({"replace": true}), &broken));
     assert_eq!(code, "check_refused");
     holds(&said, &["nowhere-at-all"]);
     assert_eq!(home.git(&["rev-parse", "HEAD"]), before);
     assert_eq!(home.git(&["status", "--porcelain"]), "");
 
     // Its history undoes a change, from the commit that history names.
-    let history = agent.calls("page_history", json!({"slug": "boat-care"}));
+    let history = agent.calls("brain_page_history", json!({"slug": "boat-care"}));
     let commits = history["commits"].as_array().unwrap();
     assert_eq!(commits.len(), 2);
     assert_eq!(commits[0]["revision"], edited["revision"]);
     let first = json!({"slug": "boat-care", "revision": commits[1]["revision"]});
-    let first = agent.calls("show", first);
+    let first = agent.calls("brain_show", first);
     assert_eq!(first["content"], text);
     let from = json!({"base": commits[0]["revision"]});
-    let undone = agent.calls("write_page", write(from, &text));
+    let undone = agent.calls("brain_write_page", write(from, &text));
     assert_eq!(undone["version"], made["version"]);
-    let again = agent.calls("write_page", write(json!({"replace": true}), &text));
+    let again = agent.calls("brain_write_page", write(json!({"replace": true}), &text));
     assert_eq!(again["committed"], false);
 }
 
@@ -324,7 +340,7 @@ fn a_long_page_is_read_in_parts() {
     let mut read = String::new();
     let mut next = Some(0);
     while let Some(offset) = next {
-        let part = agent.calls("show", json!({"slug": "boat-care", "offset": offset}));
+        let part = agent.calls("brain_show", json!({"slug": "boat-care", "offset": offset}));
         read += part["content"].as_str().unwrap();
         next = part["next_offset"].as_u64();
         assert_eq!(part["truncated"], next.is_some());
@@ -339,7 +355,7 @@ fn what_has_no_place_yet_goes_to_the_inbox() {
     let mut agent = Agent::at(&home);
     let said = "Oak warps when it dries fast. Keep it \"wet\": see [[not-yet]].";
     let asked = json!({"text": said, "provenance": "a talk\non the dock"});
-    let filed = agent.calls("propose_context", asked.clone());
+    let filed = agent.calls("brain_propose_context", asked.clone());
     let path = filed["path"].as_str().unwrap();
     holds(
         path,
@@ -354,34 +370,34 @@ fn what_has_no_place_yet_goes_to_the_inbox() {
             "a talk on the dock",
         ],
     );
-    let found = agent.calls("search", json!({"query": "oak warps dries"}));
+    let found = agent.calls("brain_search", json!({"query": "oak warps dries"}));
     assert_eq!(found["results"][0]["path"], path);
     // The same again is the same note, and another of that name its own.
-    let again = agent.calls("propose_context", asked);
+    let again = agent.calls("brain_propose_context", asked);
     assert_eq!(
         (&again["path"], &again["committed"]),
         (&filed["path"], &json!(false))
     );
     let other = json!({"text": "Oak warps when it dries fast. Ash does not."});
-    let other = agent.calls("propose_context", other);
+    let other = agent.calls("brain_propose_context", other);
     assert_eq!(other["path"], path.replace(".md", "-2.md"));
 
     let gap = json!({"subject": "Ropes", "question": "Which rope?", "missing": "Any price."});
-    let gap = agent.calls("record_context_gap", gap);
+    let gap = agent.calls("brain_record_context_gap", gap);
     let text = home.git(&["show", &format!("HEAD:{}", gap["path"].as_str().unwrap())]);
     holds(&text, &["# Gap: Ropes\n", "Which rope?", "Any price."]);
 
     let log = format!("Day one.\n~~~\n{}", "Höyry and wind. ".repeat(200));
     let asked = json!({"title": "The log", "text": log, "filename": "log.txt",
         "subject": "Boats", "provenance": "the yard"});
-    let stored = agent.calls("ingest_source", asked.clone());
+    let stored = agent.calls("brain_ingest_source", asked.clone());
     let path = stored["path"].as_str().unwrap().to_owned();
     let slug = path.rsplit('/').next().unwrap().trim_end_matches(".md");
     let mut read = String::new();
     let mut next = Some(0);
     while let Some(offset) = next {
         let part = json!({"slug": slug, "offset": offset, "limit": 1000});
-        let part = agent.calls("read_source", part);
+        let part = agent.calls("brain_read_source", part);
         assert_eq!(
             (&part["status"], &part["media"]),
             (&json!("ok"), &json!("txt"))
@@ -391,22 +407,25 @@ fn what_has_no_place_yet_goes_to_the_inbox() {
         next = part["next_offset"].as_u64();
     }
     assert_eq!(read, log);
-    let again = agent.calls("ingest_source", asked);
+    let again = agent.calls("brain_ingest_source", asked);
     assert_eq!(
         (&again["path"], &again["committed"]),
         (&stored["path"], &json!(false))
     );
     // A text that holds a key is kept, and not given back.
     let secret = json!({"title": "Keys", "text": "password = \"hunter2hunter2\"\n"});
-    let secret = agent.calls("ingest_source", secret);
+    let secret = agent.calls("brain_ingest_source", secret);
     let slug = secret["path"].as_str().unwrap().rsplit('/').next().unwrap();
-    let read = agent.calls("read_source", json!({"slug": slug.trim_end_matches(".md")}));
+    let read = agent.calls(
+        "brain_read_source",
+        json!({"slug": slug.trim_end_matches(".md")}),
+    );
     assert_eq!(
         (&read["status"], &read["content"]),
         (&json!("secret"), &json!(""))
     );
     assert!(!home.git(&["grep", "-h", "", "HEAD"]).contains("hunter2"));
-    let (code, _) = agent.refused("read_source", json!({"slug": "hull"}));
+    let (code, _) = agent.refused("brain_read_source", json!({"slug": "hull"}));
     assert_eq!(code, "no_source");
     assert_eq!(home.git(&["status", "--porcelain"]), "");
 }
@@ -423,8 +442,8 @@ fn a_brain_with_no_inbox_says_where_to_write_instead() {
     let _serving = home.serve();
     let mut agent = Agent::at(&home);
     for (tool, asked) in [
-        ("propose_context", json!({"text": "x"})),
-        ("ingest_source", json!({"title": "x", "text": "x"})),
+        ("brain_propose_context", json!({"text": "x"})),
+        ("brain_ingest_source", json!({"title": "x", "text": "x"})),
     ] {
         let (code, said) = agent.refused(tool, asked);
         assert_eq!(code, "no_inbox");
@@ -447,7 +466,7 @@ fn an_agent_on_another_machine_has_them_and_waits_out_a_restart() {
     let serving = home.serve();
     let away = home.away();
     let mut agent = Agent::at(&away);
-    let hull = agent.calls("show", json!({"slug": "hull"}));
+    let hull = agent.calls("brain_show", json!({"slug": "hull"}));
     assert_eq!(hull["version"], home.json(&["show", "hull"])["version"]);
     assert!(!Path::exists(&away.config().join("data")));
 
@@ -500,7 +519,7 @@ fn swarm_forwards_them_and_only_a_named_host_reaches_them_from_outside() {
     let at = listens(&home);
     let (_, listed) = posts(&at, &at, "", "tools/list", json!({}));
     assert_eq!(names(listed["result"]["tools"].as_array().unwrap()), TOOLS);
-    let call = json!({"name": "show", "arguments": {"slug": "hull"}});
+    let call = json!({"name": "brain_show", "arguments": {"slug": "hull"}});
     let (_, shown) = posts(&at, &at, "", "tools/call", call);
     let shown = shown["result"]["content"][0]["text"].as_str().unwrap();
     holds(shown, &["A hull's shape"]);
@@ -524,6 +543,37 @@ fn swarm_forwards_them_and_only_a_named_host_reaches_them_from_outside() {
     assert_eq!(status(&at, "other.tail1.ts.net", ""), 403);
 }
 
+/// A client keeps the list it read last. An argument that no tool takes is
+/// refused by the tool itself, so the same refusal is of the same tool.
+#[test]
+fn every_old_name_answers_and_none_is_listed() {
+    let home = in_git(GOOD);
+    let _serving = home.serve();
+    let at = listens(&home);
+    let mut agent = Agent::at(&home);
+    let http = |method: &str, params| posts(&at, &at, "", method, params).1;
+    for (old, new) in OLD.into_iter().zip(TOOLS) {
+        let stray = |name: &str| json!({"name": name, "arguments": {"stray": 1}});
+        let refused = http("tools/call", stray(new));
+        assert_eq!(refused["result"]["isError"], true, "{new}: {refused}");
+        assert_eq!(http("tools/call", stray(old)), refused, "{old}");
+        let refused = agent.refused(new, json!({"stray": 1}));
+        assert_eq!(agent.refused(old, json!({"stray": 1})), refused, "{old}");
+    }
+    let hull = agent.calls("show", json!({"slug": "hull"}));
+    assert_eq!(hull, agent.calls("brain_show", json!({"slug": "hull"})));
+
+    // A node that forwards the tools asks for the old names.
+    let listed = http("tools/list", json!({}));
+    assert_eq!(names(listed["result"]["tools"].as_array().unwrap()), TOOLS);
+    assert!(listed["result"].get("_meta").is_none(), "{listed}");
+    let asked = http("tools/list", json!({"_meta": {"ahjo/renamed": true}}));
+    let was: serde_json::Map<String, Value> = (OLD.into_iter().zip(TOOLS))
+        .map(|(old, new)| (old.to_owned(), new.into()))
+        .collect();
+    assert_eq!(asked["result"]["_meta"]["ahjo/renamed"], Value::from(was));
+}
+
 #[test]
 fn an_agent_that_may_only_read_is_offered_and_allowed_nothing_that_writes() {
     let home = in_git(GOOD);
@@ -532,12 +582,12 @@ fn an_agent_that_may_only_read_is_offered_and_allowed_nothing_that_writes() {
     let ask = |method, params| posts_to("read", &at, &at, "", method, params).1;
     let listed = ask("tools/list", json!({}));
     let reading = [
-        "search",
-        "show",
-        "entity",
-        "read_source",
-        "map",
-        "page_history",
+        "brain_search",
+        "brain_show",
+        "brain_entity",
+        "brain_read_source",
+        "brain_map",
+        "brain_page_history",
     ];
     let tools = names(listed["result"]["tools"].as_array().unwrap());
     assert_eq!(tools, reading);
@@ -545,7 +595,7 @@ fn an_agent_that_may_only_read_is_offered_and_allowed_nothing_that_writes() {
         json!({"path": "knowledge/boats/new.md", "content": "# New", "new": true, "message": "x"});
     let refused = ask(
         "tools/call",
-        json!({"name": "write_page", "arguments": write}),
+        json!({"name": "brain_write_page", "arguments": write}),
     );
     assert!(
         refused["error"].is_object() || refused["result"]["isError"] == true,

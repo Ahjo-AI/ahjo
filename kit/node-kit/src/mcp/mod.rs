@@ -176,7 +176,7 @@ struct Set {
     /// What marks a call through the connectors' door ([`ToolSet::mark`]).
     mark: Option<fn(&Arrival, &mut Value)>,
     /// What its tools were called before ([`ToolSet::renamed`]).
-    renamed: &'static [Renamed],
+    renamed: Vec<Renamed>,
     /// The clients it knows ([`ToolSet::clients`]).
     clients: &'static [Client],
 }
@@ -296,7 +296,7 @@ impl Mcp {
                     forward,
                     relays: Some(relays),
                     mark: set.mark,
-                    renamed: set.renamed,
+                    renamed: set.renamed.to_vec(),
                     clients: set.clients,
                 }
             })
@@ -433,7 +433,7 @@ impl Mcp {
                 relays: None,
                 files: Some(std::sync::Arc::new(files)),
                 mark: None,
-                renamed: &[],
+                renamed: Vec::new(),
                 clients: &[],
             });
         }
@@ -471,7 +471,7 @@ impl Mcp {
 
     /// Serves `offered` as `name`, also when there is no tool in it.
     pub(crate) fn with_set(mut self, name: &str, offered: Vec<AgentTools>) -> Result<Mcp, Error> {
-        let (instructions, tools) = together(offered)?;
+        let (instructions, tools, renamed) = together(offered)?;
         self.sets.push(Set {
             name: name.into(),
             files: None,
@@ -481,7 +481,7 @@ impl Mcp {
             forward: None,
             relays: None,
             mark: None,
-            renamed: &[],
+            renamed,
             clients: &[],
         });
         Ok(self)
@@ -647,12 +647,15 @@ impl Mcp {
     /// already has is left out, and logged. Their output schemas come when
     /// asked for too: a tool that lists one must answer `structuredContent`,
     /// which a client that reads text is not given ([`Reads`]).
-    async fn list(&self, reach: &Reach, asked: bool) -> Value {
+    /// The old names that answer come in the result's `_meta` when the
+    /// request's asks for them ([`RENAMED`]).
+    async fn list(&self, reach: &Reach, meta: &Value) -> Value {
+        let asked = meta[OUTPUTS] == true;
         let mut tools: Vec<Value> = self.commands(reach).map(|c| tool(c, asked)).collect();
         if let Some(upstream) = self.forward(reach) {
             match upstream.tools().await {
                 Ok(theirs) => {
-                    for mut theirs in theirs {
+                    for mut theirs in theirs.tools {
                         if !asked && let Some(tool) = theirs.as_object_mut() {
                             tool.shift_remove("outputSchema");
                         }
@@ -669,7 +672,15 @@ impl Mcp {
                 Err(error) => eprintln!("ahjo: {error}; its tools are not listed"),
             }
         }
-        json!({ "tools": tools })
+        let mut listed = json!({ "tools": tools });
+        if meta[RENAMED] == true
+            && let Reach::Set(at) = reach
+        {
+            let offers = |name| self.commands(reach).any(|command| command.name == name);
+            let was = self.sets[*at].renamed.iter().filter(|r| offers(r.now));
+            listed["_meta"][RENAMED] = was.map(|r| (r.was, r.now)).collect();
+        }
+        listed
     }
 
     /// The one copy of an answer to give `caller`, if its client is known to
@@ -715,7 +726,7 @@ impl Mcp {
     fn command<'a>(&'a self, reach: &'a Reach, name: &str) -> Option<&'a Command> {
         let named = |name: &str| self.commands(reach).find(|command| command.name == name);
         named(name).or_else(|| match reach {
-            Reach::Set(at) => named(sets::now_called(self.sets[*at].renamed, name)?),
+            Reach::Set(at) => named(sets::now_called(&self.sets[*at].renamed, name)?),
             Reach::Groups(_) => None,
         })
     }
@@ -985,6 +996,11 @@ const FORWARDED: &str = "forwarded";
 /// output schema, as a test or a client that reads them does.
 pub const OUTPUTS: &str = "ahjo/outputs";
 
+/// What a `tools/list` request's `_meta` sets true to have the old names that
+/// still answer, each with the tool's name now, under this key of the result's
+/// `_meta`: a node that forwards the server knows them by it.
+pub const RENAMED: &str = "ahjo/renamed";
+
 /// The output field a tool's `_meta` names as a TOML document, which the
 /// command line writes as it is.
 pub const TOML: &str = "ahjo/toml";
@@ -1034,10 +1050,12 @@ fn target(node: &NodeId, args: &mut Value) -> Result<(), Error> {
 }
 
 /// The instructions and the tools of every area, or which name two tools have.
-fn together(offered: Vec<AgentTools>) -> Result<(String, Vec<Command>), Error> {
+fn together(offered: Vec<AgentTools>) -> Result<(String, Vec<Command>, Vec<Renamed>), Error> {
     let mut instructions = Vec::new();
     let mut tools: Vec<Command> = Vec::new();
+    let mut renamed = Vec::new();
     for area in offered {
+        renamed.extend_from_slice(area.renamed);
         instructions.push(area.instructions);
         for tool in area.tools {
             if tools.iter().any(|have| have.name == tool.name) {
@@ -1047,7 +1065,7 @@ fn together(offered: Vec<AgentTools>) -> Result<(String, Vec<Command>), Error> {
             tools.push(tool);
         }
     }
-    Ok((instructions.join("\n\n"), tools))
+    Ok((instructions.join("\n\n"), tools, renamed))
 }
 
 #[cfg(test)]
@@ -1071,9 +1089,10 @@ mod tests {
         let area = |instructions: &str, tools| AgentTools {
             instructions: instructions.into(),
             tools,
+            renamed: &[],
         };
         let both = together(vec![area("One.", vec![show()]), area("Two.", vec![open()])]);
-        let (instructions, tools) = both.ok().unwrap();
+        let (instructions, tools, _) = both.ok().unwrap();
         assert_eq!((instructions.as_str(), tools.len()), ("One.\n\nTwo.", 2));
         let same = together(vec![area("", vec![show()]), area("", vec![show()])]);
         assert_eq!(same.err().unwrap().code, "area_conflict");

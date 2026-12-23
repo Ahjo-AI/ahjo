@@ -1,8 +1,8 @@
 //! The brain as an agent has it over MCP: the pages that the commands read and
-//! write, through the same engine, under the names and in the answers that
-//! agents' tools had in the program before this one. What a brain sorts its
-//! pages by is its own, so a tool offers the collections, kinds and Entity
-//! types that this brain has now.
+//! write, through the same engine, in the answers that agents' tools had in the
+//! program before this one, whose names for them still answer. What a brain
+//! sorts its pages by is its own, so a tool offers the collections, kinds and
+//! Entity types that this brain has now.
 
 use std::sync::Arc;
 
@@ -15,6 +15,7 @@ use ahjo_brain_engine::{
     signed,
 };
 use ahjo_core::Error;
+use ahjo_node_kit::mcp::Renamed;
 use ahjo_node_kit::{AgentTools, Command, Effect, mcp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -31,16 +32,17 @@ const MOST_LETTERS: usize = 200_000;
 const TOPICS: usize = 500;
 
 const INSTRUCTIONS: &str = "Ahjo Brain: what the user and their agents know, as pages of Markdown \
-    that link to each other. search finds pages by word, show reads one with what it links to and \
-    what links to it, entity finds the page of a person, a project or a thing, and map lists the \
-    topics. edit_page corrects a page and write_page makes one. propose_context hands over what \
-    you do not know the place of, and ingest_source a whole document. Each write is a Git commit, \
-    so page_history shows it and it can be undone.";
+    that link to each other. brain_search finds pages by word, brain_show reads one with what it \
+    links to and what links to it, brain_entity finds the page of a person, a project or a thing, \
+    and brain_map lists the topics. brain_edit_page corrects a page and brain_write_page makes \
+    one. brain_propose_context hands over what you do not know the place of, and \
+    brain_ingest_source a whole document. Each write is a Git commit, so brain_page_history \
+    shows it and it can be undone.";
 
-/// Ask the Brain a question that needs several pages put together. The user's own coding agent reads
-/// them, which takes a minute or more: search is faster when a page or two would do. Each claim
-/// comes with the words of the page it rests on; open that with show. `missing` is what the Brain
-/// does not hold.
+/// Ask the Brain a question that needs several pages put together. The user's own coding agent
+/// reads them, which takes a minute or more: brain_search is faster when a page or two would do.
+/// Each claim comes with the words of the page it rests on; open that with brain_show. `missing` is
+/// what the Brain does not hold.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct AskContext {
     /// A specific question to answer from the Brain.
@@ -80,9 +82,9 @@ impl From<QuestionAnswered> for AskAnswer {
     }
 }
 
-/// Search the Brain: what is known across projects and domains (methods, research, lessons) and
-/// the original records behind it. Returns pages ranked best first. Each result has its slug (use
-/// it with show), kind, collection, one-line summary and matching snippet. A section match names
+/// Search the Brain: what is known across projects and domains (methods, research, lessons) and the
+/// original records behind it. Returns pages ranked best first. Each result has its slug (use it
+/// with brain_show), kind, collection, one-line summary and matching snippet. A section match names
 /// its heading. Each result reports term coverage and whether it is weak. If has_match is false,
 /// only weak leads or no results were returned. Searches every current collection by default; name
 /// one to search only that.
@@ -90,7 +92,7 @@ impl From<QuestionAnswered> for AskAnswer {
 struct Search {
     /// Words to search for. Try aliases and plain synonyms if the first words find nothing.
     query: String,
-    /// One facet from the brain's facet list (map returns it).
+    /// One facet from the brain's facet list (brain_map returns it).
     facet: Option<String>,
     /// Only pages of this kind.
     kind: Option<String>,
@@ -102,18 +104,17 @@ struct Search {
 }
 
 /// Read one brain page by slug (or title or alias), with one-line summaries of the pages it links
-/// to and the pages that link to it, so you can follow a topic to its evidence. Typed
-/// relationships come first, by their type (about, part_of, supports, contradicts, supersedes,
-/// derived_from, same_as) or, on the page they name, by the inverse (subject_of, has_part,
-/// supported_by, contradicted_by, superseded_by, used_to_derive, same_as). A replaced page has
-/// superseded_by and a notice: read the newer page. truncated says when a very long page was cut,
-/// and next_offset where to go on. With a revision from page_history, shows the page as it was
-/// then.
+/// to and the pages that link to it, so you can follow a topic to its evidence. Typed relationships
+/// come first, by their type (about, part_of, supports, contradicts, supersedes, derived_from,
+/// same_as) or, on the page they name, by the inverse (subject_of, has_part, supported_by,
+/// contradicted_by, superseded_by, used_to_derive, same_as). A replaced page has superseded_by and
+/// a notice: read the newer page. truncated says when a very long page was cut, and next_offset
+/// where to go on. With a revision from brain_page_history, shows the page as it was then.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct Show {
-    /// Page slug from search or map, such as a [[slug]] link target.
+    /// Page slug from brain_search or brain_map, such as a [[slug]] link target.
     slug: String,
-    /// A commit from page_history: show the page as it stood at that commit.
+    /// A commit from brain_page_history: show the page as it stood at that commit.
     revision: Option<String>,
     /// Character offset into a very long page, as next_offset gives it.
     offset: Option<usize>,
@@ -123,7 +124,7 @@ struct Show {
 /// concept by its slug, title or alias, with summaries of the pages that link to it: "what do we
 /// know about X" in one call. Without a name, lists every declared Entity, optionally of one type.
 /// A name several Entities share returns them all with ambiguous true; ask again by slug or with a
-/// type. Not every subject is an Entity: search when nothing is found.
+/// type. Not every subject is an Entity: brain_search when nothing is found.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct Entity {
     /// A slug, title or alias. Omit to list Entities.
@@ -142,7 +143,7 @@ struct Entity {
 /// Offset defaults to 0.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct ReadSource {
-    /// Source page slug from search or show.
+    /// Source page slug from brain_search or brain_show.
     slug: String,
     /// Character offset into the stored text.
     offset: Option<usize>,
@@ -155,17 +156,17 @@ struct ReadSource {
 /// facet. Start here to browse.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct Map {
-    /// One facet from the brain's facet list (map returns it).
+    /// One facet from the brain's facet list (brain_map returns it).
     facet: Option<String>,
 }
 
 /// Correct or extend one brain page in place: each edit replaces old_text, which must appear
 /// exactly once in the page, with new_text. Use it to fix a wrong fact, update a stale line or add
-/// a paragraph. Every edit is a Git commit, so it can be read back with page_history and undone.
-/// Read the page with show first so old_text matches exactly.
+/// a paragraph. Every edit is a Git commit, so it can be read back with brain_page_history and
+/// undone. Read the page with brain_show first so old_text matches exactly.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct EditPage {
-    /// The page to edit, as show names it.
+    /// The page to edit, as brain_show names it.
     slug: String,
     /// Replacements, applied in order: from 1 to 20.
     edits: Vec<TextEdit>,
@@ -174,12 +175,12 @@ struct EditPage {
 }
 
 /// Create a page, or replace a whole page, at a path in the brain ending in .md. See an existing
-/// page with show for the frontmatter this brain asks of its pages, such as kind and summary.
-/// Prefer edit_page for a correction. Pass exactly one guard: new: true to create a page where
-/// there is none; base, the page's version from show or its newest commit from page_history, to
-/// change it from what you read; or replace: true to overwrite it whatever it holds. Without one,
-/// an existing page is refused as base_required, naming the version to write from. Text the page
-/// already holds is no change. Every write is a Git commit and can be undone.
+/// page with brain_show for the frontmatter this brain asks of its pages, such as kind and summary.
+/// Prefer brain_edit_page for a correction. Pass exactly one guard: new: true to create a page
+/// where there is none; base, the page's version from brain_show or its newest commit from
+/// brain_page_history, to change it from what you read; or replace: true to overwrite it whatever
+/// it holds. Without one, an existing page is refused as base_required, naming the version to write
+/// from. Text the page already holds is no change. Every write is a Git commit and can be undone.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct WritePage {
     /// Page path from the top of the brain, such as sailing/boat-maintenance.md.
@@ -190,18 +191,18 @@ struct WritePage {
     message: String,
     /// Create the page; refused if it exists.
     new: Option<bool>,
-    /// The page as you read it: the version show gave, or page_history's first revision. The write is refused if the page has changed since.
+    /// The page as you read it: the version brain_show gave, or brain_page_history's first revision. The write is refused if the page has changed since.
     base: Option<String>,
     /// Overwrite the page whatever it holds now.
     replace: Option<bool>,
 }
 
-/// List the commits that changed one page, newest first: revision, time, author and message. Pass
-/// a revision to show to read the page as it was, and write it back with write_page to undo a
-/// change.
+/// List the commits that changed one page, newest first: revision, time, author and message. Pass a
+/// revision to brain_show to read the page as it was, and write it back with brain_write_page to
+/// undo a change.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct PageHistory {
-    /// The page, as show names it; its path when it is deleted.
+    /// The page, as brain_show names it; its path when it is deleted.
     slug: String,
     /// Maximum results: 12 when omitted.
     #[schemars(range(min = 1, max = 50))]
@@ -210,8 +211,8 @@ struct PageHistory {
 
 /// Hand the brain one coherent piece of lasting knowledge whose place you do not know: a fact, a
 /// lesson, a preference or a decision. It is filed as a note in the brain inbox, readable at once,
-/// to be put in its place later. To correct a page you can see, use edit_page instead. Do not send
-/// task status, transcripts, or secrets.
+/// to be put in its place later. To correct a page you can see, use brain_edit_page instead. Do not
+/// send task status, transcripts, or secrets.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct ProposeContext {
     /// The durable context to propose, in plain prose.
@@ -234,8 +235,8 @@ struct RecordContextGap {
 
 /// Hand the brain a whole source document: a conversation export, an interview transcript, an
 /// article, notes. The text is stored verbatim in the source store, and a source page lands in the
-/// brain inbox, readable at once, to be filed under the subject you name. Use propose_context for a
-/// single fact.
+/// brain inbox, readable at once, to be filed under the subject you name. Use brain_propose_context
+/// for a single fact.
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct IngestSource {
     /// What the source is, in a few words.
@@ -275,7 +276,7 @@ struct SearchResults {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct SearchResult {
-    /// Its slug, which show takes.
+    /// Its slug, which brain_show takes.
     id: String,
     #[serde(flatten)]
     card: Card,
@@ -295,7 +296,7 @@ struct PageRead {
     now: Option<PageNow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     revision: Option<String>,
-    /// Names the page as it is now: pass it to write_page as base.
+    /// Names the page as it is now: pass it to brain_write_page as base.
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<String>,
     content: String,
@@ -401,7 +402,7 @@ struct Receipt {
     committed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     revision: Option<String>,
-    /// Names the page as it is now: pass it to write_page as base.
+    /// Names the page as it is now: pass it to brain_write_page as base.
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<String>,
     /// The hash of a source's text.
@@ -428,18 +429,43 @@ struct Revision {
 }
 
 ahjo_core::typed_commands! {
-    Search => "search", SearchResults;
-    Show => "show", PageRead;
-    Entity => "entity", EntityAnswer;
-    ReadSource => "read_source", SourceText;
-    Map => "map", MapAnswer;
-    AskContext => "ask_context", AskAnswer;
-    EditPage => "edit_page", Receipt;
-    WritePage => "write_page", Receipt;
-    PageHistory => "page_history", HistoryAnswer;
-    ProposeContext => "propose_context", Receipt;
-    RecordContextGap => "record_context_gap", Receipt;
-    IngestSource => "ingest_source", Receipt;
+    Search => "brain_search", SearchResults;
+    Show => "brain_show", PageRead;
+    Entity => "brain_entity", EntityAnswer;
+    ReadSource => "brain_read_source", SourceText;
+    Map => "brain_map", MapAnswer;
+    AskContext => "brain_ask", AskAnswer;
+    EditPage => "brain_edit_page", Receipt;
+    WritePage => "brain_write_page", Receipt;
+    PageHistory => "brain_page_history", HistoryAnswer;
+    ProposeContext => "brain_propose_context", Receipt;
+    RecordContextGap => "brain_record_context_gap", Receipt;
+    IngestSource => "brain_ingest_source", Receipt;
+}
+
+/// What the tools were called in the program before this one.
+const RENAMED: &[Renamed] = &[
+    was("search", "brain_search"),
+    was("show", "brain_show"),
+    was("entity", "brain_entity"),
+    was("read_source", "brain_read_source"),
+    was("map", "brain_map"),
+    was("ask_context", "brain_ask"),
+    was("edit_page", "brain_edit_page"),
+    was("write_page", "brain_write_page"),
+    was("page_history", "brain_page_history"),
+    was("propose_context", "brain_propose_context"),
+    was("record_context_gap", "brain_record_context_gap"),
+    was("ingest_source", "brain_ingest_source"),
+];
+
+const fn was(was: &'static str, now: &'static str) -> Renamed {
+    Renamed {
+        was,
+        now,
+        on: "2026-12-23",
+        issue: "ahjo-k1dq.9",
+    }
 }
 
 pub fn tools(server: &Server) -> AgentTools {
@@ -540,6 +566,7 @@ pub fn tools(server: &Server) -> AgentTools {
                 filed(wire::written(brain, done), Some(hash))
             }),
         ],
+        renamed: RENAMED,
     }
 }
 
@@ -556,7 +583,7 @@ fn ask_context(server: &Server) -> Command {
                     return asker.answer(brain, &question).await.map(AskAnswer::from);
                 };
                 let again = format!(
-                    "the question still runs; call ask_context again with the same question and \
+                    "the question still runs; call brain_ask again with the same question and \
                      the key {key}"
                 );
                 let work = {
