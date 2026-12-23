@@ -25,13 +25,25 @@ thread_local! {
 
 pub fn at(point: &str) {
     if std::env::var("BRAIN_DIES_AT").is_ok_and(|dies| dies == point) {
-        std::process::abort();
+        die_now();
     }
     // Taken meanwhile: what it does may come to a point too.
     if let Some(mut watch) = WATCH.take() {
         watch(point);
         WATCH.set(Some(watch));
     }
+}
+
+/// Ends this process where it stands, as a kill does. Not an abort: that
+/// hands a dump of the whole process to the system's crash handler, which made
+/// thousands of these deaths take minutes (ahjo-azjq).
+fn die_now() -> ! {
+    #[cfg(unix)]
+    // SAFETY: a signal to this very process, which nothing here outlives.
+    unsafe {
+        libc::kill(libc::getpid(), libc::SIGKILL);
+    }
+    std::process::abort()
 }
 
 /// Runs `then` the first time the commit is at `point`.
@@ -73,7 +85,11 @@ struct Repository {
 
 impl Repository {
     fn new(sub: &'static str) -> Repository {
-        let dir = tempfile::tempdir().unwrap();
+        // In memory where the system has a folder there: every step syncs, and
+        // a killed process, unlike a machine, loses nothing for want of it.
+        let dir = tempfile::tempdir_in("/dev/shm")
+            .or_else(|_| tempfile::tempdir())
+            .unwrap();
         let home = Repository { dir, sub };
         fs::create_dir_all(home.pages()).unwrap();
         home.git(&["init", "-q", "-b", "main", home.top().to_str().unwrap()]);
