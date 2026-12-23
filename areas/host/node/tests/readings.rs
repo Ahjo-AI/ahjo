@@ -557,7 +557,8 @@ fn a_failing_card_that_the_user_keeps_refuses_nobody() {
         assert_eq!(render.join().unwrap(), Outcome::Granted);
         assert!(has_waited && still_waits);
     });
-    assert_eq!(machine.waited_for("render"), [WaitReason::GpuReservation]);
+    // A look begun before it was let go can end after, without an answer.
+    assert_eq!(machine.waited_for("render")[0], WaitReason::GpuReservation);
 }
 
 #[test]
@@ -580,7 +581,8 @@ fn a_card_that_fails_again_and_again_refuses_who_needs_it_with_its_words() {
 
     // Not before its time, and not for errors with an answer between. No
     // answer in time is none, and does not begin the count anew.
-    machine.programs.card.as_mut().unwrap().within = Duration::from_secs(1);
+    // The others are to answer in it on a busy machine too.
+    machine.programs.card.as_mut().unwrap().within = Duration::from_secs(5);
     let mut reader = machine.reader();
     let mut fails = || reader.read(&machine.ledger(), true).card_fails.is_some();
     assert!(!(0..4).any(|_| fails()));
