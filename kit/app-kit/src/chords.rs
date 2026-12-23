@@ -56,6 +56,9 @@ pub struct Chord {
     /// The system hands its key over whichever program has the keyboard
     /// ([`crate::global_key`]).
     pub global: bool,
+    /// It opens the panel's content of this name (`<page>/<name>`), which
+    /// the panel's plus lists under these words.
+    pub opens: Option<(String, String)>,
 }
 
 impl Chord {
@@ -73,6 +76,7 @@ impl Chord {
             keys_off: false,
             pictures: false,
             global: false,
+            opens: None,
         }
     }
 
@@ -87,6 +91,13 @@ impl Chord {
         let mut c = Self::new(label, run);
         c.on_page = Some(keys);
         c
+    }
+
+    /// It opens the panel's content `name` (`<page>/<name>`), listed under
+    /// the panel's plus as `label`.
+    pub fn opens(mut self, name: impl Into<String>, label: impl Into<String>) -> Self {
+        self.opens = Some((name.into(), label.into()));
+        self
     }
 
     /// Live while any page shows: it brings its own page forward itself.

@@ -9,10 +9,16 @@ pub mod marks;
 pub mod merge;
 pub mod paths;
 pub mod symbols;
-pub mod tabs;
 pub mod tree;
 pub mod who;
 pub mod zoom;
+
+/// The files open in tabs.
+pub mod tabs {
+    /// A file on a node: (node, path).
+    pub type Key = (String, String);
+    pub type Tabs = ahjo_app_kit::tabs::Tabs<Key>;
+}
 
 use serde::{Deserialize, Serialize};
 

@@ -1726,6 +1726,12 @@ fn panel_row() -> Div {
 }
 
 impl ahjo_app_kit::panel::PanelView for FilesPage {
+    fn label(&self, _: &gpui::App) -> gpui::SharedString {
+        match &self.opened {
+            Some(file) => file.name.clone().into(),
+            None => "Files".into(),
+        }
+    }
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme(cx).clone();
         let head = if self.opened.is_some() {

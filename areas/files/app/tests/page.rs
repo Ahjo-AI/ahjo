@@ -3201,7 +3201,7 @@ fn the_panels_question_waits_for_an_answer(cx: &mut TestAppContext) {
     let asked = |cx: &mut VisualTestContext| cx.debug_bounds("files-close-discard").is_some();
     panel.update(cx, |p, cx| p.save(cx));
     press(cx, "escape");
-    panel.update_in(cx, |p, w, cx| p.close_panel(w, cx));
+    click(cx, "panel-tab-close-files/files");
     until(cx, "saved, no longer edited", |cx| {
         panel.read_with(cx, |p, _| {
             p.drafts.len() == 1 && p.opened.as_ref().is_some_and(|o| !o.editing)
@@ -3215,11 +3215,17 @@ fn the_panels_question_waits_for_an_answer(cx: &mut TestAppContext) {
         w.focus(&p.focus, cx);
     });
     until(cx, "nothing asked", |cx| !asked(cx));
-    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("ctrl-w");
     until(cx, "asked from the list", asked);
+    let is_open =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.hub().read(cx).panel.open);
     cx.simulate_keystrokes("escape");
-    until(cx, "put away", |cx| !asked(cx));
-    assert!(shell.read_with(cx, |s, cx| s.hub().read(cx).panel.open));
+    until(cx, "the question put away", |cx| !asked(cx));
+    assert!(is_open(cx));
+    // Escape again hides the panel, asking nothing: the edit is kept.
+    cx.simulate_keystrokes("escape");
+    until(cx, "hidden", |cx| !is_open(cx));
+    assert!(!asked(cx));
     assert!(panel.read_with(cx, |p, _| p.drafts.len() == 1));
     drop(running);
     std::fs::remove_dir_all(root).unwrap();

@@ -34,6 +34,13 @@ impl Card {
 }
 
 impl ahjo_app_kit::panel::PanelView for Card {
+    fn label(&self, cx: &gpui::App) -> gpui::SharedString {
+        let work = self.work.read(cx);
+        match work.shown_row() {
+            Some(row) => work.board.rows[row].title.clone().into(),
+            None => "Issue".into(),
+        }
+    }
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme(cx).clone();
         let words = self.words();

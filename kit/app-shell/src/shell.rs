@@ -58,6 +58,9 @@ pub struct Shell {
     /// What the open panel showed when the hub last said so: when it goes
     /// with the keyboard in it, the keyboard goes where it can be used.
     panel_was: Option<String>,
+    /// The row of the panel's tabs, and the tab it was last brought to.
+    pub(crate) panel_scroll: gpui::ScrollHandle,
+    pub(crate) panel_tab_was: Option<String>,
     /// The panel's area: the keyboard is in the panel while it is within.
     pub(crate) panel_focus: FocusHandle,
     /// Where the page beside the open panel is pressed now.
@@ -204,6 +207,7 @@ impl Shell {
         }
         let size = hub.read(cx).settings.size;
         window.set_ui_scale(ahjo_app_kit::zoom::app::scale(size), cx);
+        let panel_focus = hub.read(cx).panel_focus.clone();
         let mut shell = Self {
             hub,
             host,
@@ -223,7 +227,9 @@ impl Shell {
             app_wheel: Default::default(),
             panel_slide: Default::default(),
             panel_was: None,
-            panel_focus: cx.focus_handle(),
+            panel_scroll: Default::default(),
+            panel_tab_was: None,
+            panel_focus,
             page_press: None,
             updates: None,
             _subscriptions: subscriptions,
@@ -284,14 +290,35 @@ impl Shell {
         }
     }
 
-    /// The panel's Close and Escape in it: it goes once what it
-    /// shows lets it (unsaved edits are asked about first).
+    /// The panel's Close: it hides with its tabs kept.
+    /// Content there for one act (Send, a relay's card) is closed first; one
+    /// that refuses keeps the panel shown.
     pub(crate) fn put_panel_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(top) = self.hub.read(cx).panel.top().cloned() else {
-            return;
-        };
-        if top.may_close(window, cx) {
+        let page = self.shown_page().unwrap_or_default();
+        let hub = self.hub.read(cx);
+        let passing: Vec<String> = (hub.panel_on(page).filter(|p| p.passing))
+            .map(|p| p.name.clone())
+            .collect();
+        if passing
+            .iter()
+            .all(|name| self.close_panel_tab(name, window, cx))
+        {
             self.hub.update(cx, |h, cx| h.set_panel_open(false, cx));
+        }
+    }
+
+    /// Escape in the panel: content there for one act closes alone, any
+    /// other hides the panel.
+    pub(crate) fn panel_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.shown_page().unwrap_or_default();
+        let passing = (self.hub.read(cx).panel_on(page).next())
+            .filter(|p| p.passing)
+            .map(|p| p.name.clone());
+        match passing {
+            Some(name) => {
+                self.close_panel_tab(&name, window, cx);
+            }
+            None => self.put_panel_away(window, cx),
         }
     }
 
@@ -308,6 +335,7 @@ impl Shell {
         let is_beside = hub.panel.open
             && hub
                 .panel_on(self.shown_page().unwrap_or_default())
+                .next()
                 .is_some()
             && hub.frame.read(cx).stack.top().is_none();
         self.page_press = (is_beside && e.button == MouseButton::Left).then_some(e.position);
@@ -330,21 +358,11 @@ impl Shell {
         }
         let shown = self.shown_page().unwrap_or_default();
         let hub = self.hub.read(cx);
-        if let Some(top) = hub.panel_on(shown).filter(|_| hub.panel.open).cloned() {
-            top.clicked_outside(window, cx);
-        }
-    }
-
-    /// The panel's Back: what it shows steps back, or else it goes and
-    /// what it opened over shows again.
-    pub(crate) fn panel_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(top) = self.hub.read(cx).panel.top().cloned() else {
-            return;
-        };
-        if top.can_go_back(cx) {
-            top.go_back(window, cx);
-        } else if top.may_close(window, cx) {
-            self.hub.update(cx, |h, cx| h.remove_panel(&top.name, cx));
+        let beside: Vec<_> = (hub.panel_on(shown).filter(|_| hub.panel.open))
+            .cloned()
+            .collect();
+        for content in beside {
+            content.clicked_outside(window, cx);
         }
     }
 
@@ -370,7 +388,7 @@ impl Shell {
         }
         let old = self.shown.replace(i);
         let id = self.pages[i].meta.id;
-        self.hub.update(cx, |h, _| h.set_shown(Some(id)));
+        self.hub.update(cx, |h, cx| h.set_shown(Some(id), cx));
         let frame = self.hub.read(cx).frame.clone();
         if let Some(old) = old {
             // A page whose content stands in the panel keeps its popups:
@@ -456,7 +474,10 @@ impl Shell {
                 // it and no key would reach a chord. It goes to what shows
                 // there now, else back to the page or the layer on top.
                 let hub = self.hub.read(cx);
-                let now = hub.panel.top().filter(|_| hub.panel.open).cloned();
+                let page = self.shown_page().unwrap_or_default();
+                let now = (hub.panel_on(page).next())
+                    .filter(|_| hub.panel.open)
+                    .cloned();
                 let was =
                     std::mem::replace(&mut self.panel_was, now.as_ref().map(|p| p.name.clone()));
                 if was.is_some()

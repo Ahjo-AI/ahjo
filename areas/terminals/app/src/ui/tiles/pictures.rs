@@ -333,7 +333,7 @@ impl Terminals {
     }
 
     /// A diagram drawn whole in the window's panel, as a picture opens;
-    /// the same diagram's chip takes it away again.
+    /// the same diagram's chip hides the panel again.
     pub(in crate::ui) fn open_diagram(
         &mut self,
         source: String,
@@ -347,7 +347,7 @@ impl Terminals {
                 .and_then(|v| v.upgrade())
                 .is_some_and(|v| v.read(cx).source == source);
         if shown {
-            self.host.close_panel(DIAGRAM, cx);
+            self.host.put_panel_away(cx);
             return;
         }
         let colours = self.diagram_colours(cx);

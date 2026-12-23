@@ -200,6 +200,9 @@ impl DiagramView {
 }
 
 impl ahjo_app_kit::panel::PanelView for DiagramView {
+    fn label(&self, _: &gpui::App) -> gpui::SharedString {
+        "Diagram".into()
+    }
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme(cx).clone();
         div()

@@ -450,6 +450,7 @@ impl Page for FilesPage {
             })
             .ctrl_shift("i")
             .id("files.panel")
+            .opens(format!("{}/{PANEL}", <Self as Page>::ID), "Files")
             .group(ahjo_app_kit::keymap::group::PANELS)
             .everywhere(),
             // The editor's keys, as VS Code has them: while the page
@@ -994,14 +995,14 @@ impl FilesPage {
             ahjo_app_kit::widgets::field::focus(&self.query, window, cx);
             return;
         }
-        if self.host.panel_shows(PANEL, cx) && !find {
-            panel.update(cx, |p, cx| p.close_panel(window, cx));
+        if !find && self.host.panel_has_keys(PANEL, window, cx) {
+            panel.update(cx, |p, cx| p.hide_panel(cx));
             return;
         }
         // Open with its find in hand, the find's key puts it away; open
         // with the keyboard elsewhere, it takes the keyboard to the find.
         if find && panel.read(cx).seen_now(cx) && panel.read(cx).query.read(cx).is_focused(window) {
-            panel.update(cx, |p, cx| p.close_panel(window, cx));
+            panel.update(cx, |p, cx| p.hide_panel(cx));
             return;
         }
         // A session outside the roots leaves the panel where it was.
@@ -2114,7 +2115,7 @@ impl FilesPage {
             && self.query.read(cx).is_focused(window)
             && self.query.read(cx).text.is_empty()
         {
-            self.escape_panel(window, cx);
+            self.escape_panel(cx);
             cx.stop_propagation();
             return;
         }
@@ -2252,7 +2253,7 @@ impl FilesPage {
             // In the panel, Esc puts it away (its drafts are
             // asked about first), with a find under the file shown too.
             "escape" if self.is_panel && (self.find.is_none() || self.opened.is_some()) => {
-                self.escape_panel(window, cx);
+                self.escape_panel(cx);
             }
             "escape" => {
                 if self.find.is_some() {

@@ -1299,8 +1299,8 @@ fn the_panel_starts_one_run_beside_another_page_and_opens_it_on_relays(cx: &mut 
 
 /// Editing a step on the Relays page, the user opens the Relays panel over
 /// the editor and starts a run there: the page's draft stays, Open on
-/// Relays refuses to drop it, and Back returns to the editor, whose draft
-/// still saves.
+/// Relays refuses to drop it, and the editor's own tab brings it back, its
+/// draft ready to save.
 #[gpui::test]
 fn the_panel_over_a_step_editor_keeps_its_draft(cx: &mut TestAppContext) {
     let (release, receiver) = mpsc::channel();
@@ -1360,15 +1360,9 @@ fn the_panel_over_a_step_editor_keeps_its_draft(cx: &mut TestAppContext) {
         cx.debug_bounds("run-abort").is_none(),
         "the page keeps its draft rather than open the run"
     );
-    // Back through the panel's run and relay to the editor beneath.
+    click(cx, "panel-tab-relays/card");
     until(cx, "the editor again", |cx| {
-        if cx.debug_bounds("step-goal").is_some() {
-            return true;
-        }
-        if cx.debug_bounds("panel-back").is_some() {
-            click(cx, "panel-back");
-        }
-        false
+        cx.debug_bounds("step-goal").is_some()
     });
     click(cx, "step-save");
     until(cx, "saved", |cx| cx.debug_bounds("step-goal").is_none());

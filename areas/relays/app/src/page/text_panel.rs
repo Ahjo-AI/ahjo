@@ -23,6 +23,9 @@ impl TextPanel {
 }
 
 impl ahjo_app_kit::panel::PanelView for TextPanel {
+    fn label(&self, _: &gpui::App) -> gpui::SharedString {
+        self.title.clone()
+    }
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         pane::title(theme(cx), self.title.clone()).into_any_element()
     }

@@ -1143,6 +1143,9 @@ impl Render for RelaysPanel {
 }
 
 impl ahjo_app_kit::panel::PanelView for RelaysPanel {
+    fn label(&self, _: &gpui::App) -> gpui::SharedString {
+        "Relays".into()
+    }
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.head_view(cx)
     }
@@ -1162,7 +1165,7 @@ impl RelaysPage {
     /// Ctrl+Shift+R: the Relays panel beside the page shown, the keyboard in
     /// it, at the view it showed last; or put away when it shows.
     pub(super) fn toggle_relays_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.host.panel_shows(PANEL, cx) {
+        if self.host.panel_has_keys(PANEL, window, cx) {
             self.host.put_panel_away(cx);
             return;
         }

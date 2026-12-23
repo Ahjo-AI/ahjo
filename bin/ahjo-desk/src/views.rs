@@ -350,6 +350,7 @@ impl DeskApp {
             width,
             range,
             first_width: first,
+            tabs: None,
             head: self.lists(t, cx).into_any_element(),
             content: self.side_panel(t, width, moment, window, cx),
             focus: self.list_focus.clone(),

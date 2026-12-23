@@ -462,11 +462,11 @@ impl Shell {
 
 impl Shell {
     /// The panel at the window's edge (the right unless the settings say
-    /// left), while its content stands beside the page shown: one content
-    /// at a time, under one header (Back where it applies, the content's
-    /// head, Close), sized by its inner edge. It opens and goes with a
-    /// slide, and the page beside takes its room or gives it back. Escape
-    /// with the keyboard in it puts it away.
+    /// left), while content open in it stands beside the page shown: its
+    /// tabs, the head of the content that shows with Back where that has a
+    /// step to go back, and the content, sized by its inner edge. It opens
+    /// and hides with a slide, and the page beside takes its room or gives
+    /// it back. Escape with the keyboard in it hides it.
     fn render_panel(
         &mut self,
         edge: Edge,
@@ -474,32 +474,30 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let shown = self.shown_page().unwrap_or_default();
+        let page = self.shown_page().unwrap_or_default();
         let hub = self.hub.read(cx);
         if Edge::named(&hub.settings.panel_edge) != edge {
             return None;
         }
         let off = hub.areas_off();
-        let top = hub.panel_on(shown).cloned().filter(|p| {
+        let shown = hub.panel_on(page).next().cloned().filter(|p| {
             !self.pages.iter().any(|m| {
                 m.meta.id == p.page && m.meta.area.is_some_and(|a| off.iter().any(|o| o == a))
             })
         });
-        let open = hub.panel.open && top.is_some();
-        let back = top.as_ref().is_some_and(|p| p.can_go_back(cx)) || hub.panel.has_under();
-        let share = self.panel_slide.share(open, window);
-        let top = top?;
-        let share = share?;
-        let (width, wide) = (hub.panel_room(&top), top.wide);
-        let room = window.viewport_size().width / px(1.);
+        let open = hub.panel.open && shown.is_some();
+        let kept = hub.panel_room(page);
         let side = hub.side_room();
+        let share = self.panel_slide.share(open, window);
+        let (shown, share, width) = (shown?, share?, kept?);
+        let wide = shown.wide;
+        let room = window.viewport_size().width / px(1.);
         let most = size::PANEL_MAX.min(room - side - size::PANEL_PAGE_MIN);
         // A window too narrow for the width kept still leaves the page its
         // least: the panel gives way, the kept width stays for a wider window.
         let width = width.min(most);
-        let shell = cx.entity().downgrade();
-        let (back_to, close, under) = (shell.clone(), shell.clone(), shell);
-        let has_under = hub.panel.has_under();
+        let tabs = self.panel_tabs(&shown, t, cx);
+        let (close, escape) = (cx.weak_entity(), cx.weak_entity());
         let hub = self.hub.clone();
         let column = EdgeColumn {
             id: "panel",
@@ -507,25 +505,20 @@ impl Shell {
             width,
             range: (size::PANEL_MIN.min(most), most),
             first_width: if wide { size::PANEL_WIDE } else { size::PANEL },
-            head: top.head(window, cx),
-            content: top.view.clone().into_any_element(),
+            tabs: Some(tabs),
+            head: shown.head(window, cx),
+            content: shown.view.clone().into_any_element(),
             focus: self.panel_focus.clone(),
-            back: back.then(|| {
-                let back: Act = Rc::new(move |window, cx| {
-                    let _ = back_to.update(cx, |s, cx| s.panel_back(window, cx));
-                });
+            back: shown.can_go_back(cx).then(|| {
+                let back: Act = Rc::new(move |window, cx| shown.go_back(window, cx));
                 back
             }),
             close: Rc::new(move |window, cx| {
                 let _ = close.update(cx, |s, cx| s.put_panel_away(window, cx));
             }),
-            // Over other content, Escape goes back to it; at the first, away.
-            escape: has_under.then(|| {
-                let escape: Act = Rc::new(move |window, cx| {
-                    let _ = under.update(cx, |s, cx| s.panel_back(window, cx));
-                });
-                escape
-            }),
+            escape: Some(Rc::new(move |window, cx| {
+                let _ = escape.update(cx, |s, cx| s.panel_escape(window, cx));
+            })),
             close_keys: "Esc",
             sized: Rc::new(move |width, keep, _, cx| {
                 hub.update(cx, |h, cx| {

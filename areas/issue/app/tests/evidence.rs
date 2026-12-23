@@ -59,6 +59,9 @@ impl Render for Notes {
     }
 }
 impl PanelView for Notes {
+    fn label(&self, _: &gpui::App) -> gpui::SharedString {
+        "Notes".into()
+    }
     fn head(&mut self, _: &mut Window, _: &mut Context<Self>) -> AnyElement {
         div().child("Notes").into_any_element()
     }

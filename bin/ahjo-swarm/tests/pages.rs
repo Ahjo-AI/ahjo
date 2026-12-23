@@ -135,7 +135,7 @@ fn every_alt_key_and_plain_ctrl_letter_is_the_programs(cx: &mut TestAppContext) 
     });
     for (k, shift, want) in [
         ("m", true, "Overview of every session"),
-        ("j", true, "Issues beside, or put the item beside away"),
+        ("j", true, "Issues beside, or hide the panel"),
         ("i", true, "Files panel"),
         ("b", true, "Brain panel"),
         ("enter", true, "Send from the focused session"),

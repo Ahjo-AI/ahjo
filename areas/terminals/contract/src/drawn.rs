@@ -44,8 +44,8 @@ pub struct Showing<'a> {
     pub left_column: bool,
     /// The layers and popups open, each `<page>/<name>`.
     pub layers: &'a [String],
-    /// The open panel's content, `<page>/<name>`.
-    pub panel: Option<&'a str>,
+    /// The contents that show in the open panel, each `<page>/<name>`.
+    pub panel: &'a [String],
 }
 
 impl SessionsDrawn {
@@ -58,7 +58,7 @@ impl SessionsDrawn {
                 DrawnAt::Page => showing.page == Some(self.page),
                 DrawnAt::LeftColumn => showing.left_column,
                 DrawnAt::Layer(name) => showing.layers.iter().any(|l| is(l, name)),
-                DrawnAt::Panel(name) => showing.panel.is_some_and(|p| is(p, name)),
+                DrawnAt::Panel(name) => showing.panel.iter().any(|p| is(p, name)),
             };
             let same = |d: &Drawn| (&d.node, &d.name) == (&drawn.node, &drawn.name);
             if there && !shown.iter().any(same) {
@@ -94,13 +94,14 @@ mod tests {
             page: Some("toy"),
             left_column: false,
             layers: &[],
-            panel: None,
+            panel: &[],
         };
         let names =
             |showing| -> Vec<String> { all.shown(showing).into_iter().map(|d| d.name).collect() };
         assert!(names(nothing).is_empty());
         let peek = ["sessions/peek".to_string()];
         let other = ["toy/peek".to_string()];
+        let beside = ["issues/issues".to_string(), "sessions/find".to_string()];
         assert_eq!(
             names(Showing {
                 layers: &peek,
@@ -124,7 +125,7 @@ mod tests {
         );
         assert_eq!(
             names(Showing {
-                panel: Some("sessions/find"),
+                panel: &beside,
                 ..nothing
             }),
             ["found"]

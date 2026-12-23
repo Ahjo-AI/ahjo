@@ -40,9 +40,9 @@ impl Page for PluginsPage {
     const AREA: Option<&'static str> = Some(AREA);
     const ANSWERS: &'static [Answers] = &[Answers::Reveal(REVEAL)];
 
-    fn chords(&self, _: &App) -> Vec<Chord> {
+    fn chords(&self, cx: &App) -> Vec<Chord> {
         let panel = self.panel.downgrade();
-        vec![
+        let mut chords = vec![
             Chord::new("Plugin panel", move |window, cx| {
                 let _ = panel.update(cx, |panel, cx| panel.toggle(window, cx));
             })
@@ -50,7 +50,24 @@ impl Page for PluginsPage {
             .id("plugins.panel")
             .group(ahjo_app_kit::keymap::group::PANELS)
             .everywhere(),
-        ]
+        ];
+        // Each plugin by its name, for the panel's plus.
+        chords.extend(self.panel.read(cx).names().map(|name| {
+            let (panel, open) = (self.panel.downgrade(), name.to_owned());
+            Chord::new(
+                format!("Open {}", panel::heading(name)),
+                move |window, cx| {
+                    let _ =
+                        panel.update(cx, |panel, cx| panel.open(Some(open.clone()), window, cx));
+                },
+            )
+            .opens(
+                format!("{}/{}", Self::ID, panel::content(name)),
+                panel::heading(name),
+            )
+            .everywhere()
+        }));
+        chords
     }
 
     fn answer(&mut self, ask: Ask, _: &'static str, window: &mut Window, cx: &mut Context<Self>) {

@@ -195,6 +195,9 @@ impl Render for Note {
 }
 
 impl ahjo_app_kit::panel::PanelView for Note {
+    fn label(&self, _: &gpui::App) -> gpui::SharedString {
+        self.name.into()
+    }
     fn head(&mut self, _: &mut Window, _: &mut Context<Self>) -> gpui::AnyElement {
         let name = self.name;
         div()
@@ -1019,7 +1022,7 @@ fn a_reveal_marked_beside_is_answered_beside_the_asker(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn the_panel_shows_one_content_beside_the_page_and_never_keeps_the_keys(cx: &mut TestAppContext) {
+fn the_panel_keeps_a_tab_for_each_content_and_never_keeps_the_keys(cx: &mut TestAppContext) {
     use ahjo_app_kit::panel::Panel;
     let node = fake_node(Arc::new(Mutex::new(vec![])));
     let settings = settings_path("one-panel");
@@ -1078,8 +1081,8 @@ fn the_panel_shows_one_content_beside_the_page_and_never_keeps_the_keys(cx: &mut
         "nothing to go back to"
     );
 
-    // A second opens over it: one content shows, Back goes back to the first
-    // and the keyboard with it.
+    // A second opens in a tab beside it; the first's tab brings it back
+    // with the keyboard in it, and there is no Back between them.
     let second = cx.new(|cx| Note::new("note-2", cx));
     cx.update(|window, cx| {
         alpha_host.show_panel(Panel::new("second", second.clone()), cx);
@@ -1088,25 +1091,34 @@ fn the_panel_shows_one_content_beside_the_page_and_never_keeps_the_keys(cx: &mut
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("note-2").is_some() && cx.debug_bounds("note-1").is_none());
-    click(cx, "panel-back");
-    assert!(cx.debug_bounds("note-1").is_some() && cx.debug_bounds("note-2").is_none());
-    assert!(focused(cx, &first), "the keyboard goes back with it");
     assert!(cx.debug_bounds("panel-back").is_none());
+    click(cx, "panel-tab-toy-a/first");
+    assert!(cx.debug_bounds("note-1").is_some() && cx.debug_bounds("note-2").is_none());
+    assert!(focused(cx, &first), "the keyboard goes with it");
+    assert!(cx.debug_bounds("panel-tab-toy-a/second").is_some());
 
-    // Escape over the first goes back to it, as Back does, and leaves the
-    // panel open.
+    // Ctrl+W closes the tab shown: the other shows, the panel stays.
+    click(cx, "panel-tab-toy-a/second");
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("panel-tab-toy-a/second").is_none());
+    assert!(cx.debug_bounds("note-1").is_some());
+    assert!(focused(cx, &first), "the keyboard stays in the panel");
+
+    // One there for a single act goes with Escape; the panel stays.
     cx.update(|window, cx| {
-        alpha_host.show_panel(Panel::new("second", second.clone()), cx);
+        alpha_host.show_panel(Panel::new("second", second.clone()).passing(), cx);
         let focus = second.read(cx).focus.clone();
         window.focus(&focus, cx);
     });
     cx.run_until_parked();
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert!(cx.debug_bounds("note-1").is_some() && cx.debug_bounds("note-2").is_none());
-    assert!(focused(cx, &first), "the keyboard goes back with it");
+    assert!(cx.debug_bounds("panel-tab-toy-a/second").is_none());
+    assert!(cx.debug_bounds("note-1").is_some());
+    assert!(focused(cx, &first), "the keyboard stays in the panel");
 
-    // Escape at the first puts it away: the page gets its room
+    // Escape at the first hides the panel: the page gets its room
     // and the keyboard back.
     cx.simulate_keystrokes("escape");
     settled(cx, false);
@@ -1150,17 +1162,23 @@ fn the_panel_shows_one_content_beside_the_page_and_never_keeps_the_keys(cx: &mut
     cx.run_until_parked();
     assert_eq!(heard(cx), 2, "that click closed the menu alone");
 
-    // What holds unsaved work keeps the panel when asked to close.
+    // Hiding asks nothing: what it holds unsaved stays in its tab.
     first.update(cx, |n, _| n.unsaved = true);
     let asked = first.read_with(cx, |n, _| n.asked);
     click(cx, "panel-close");
+    settled(cx, false);
+    assert_eq!(first.read_with(cx, |n, _| n.asked), asked);
+    cx.update(|_, cx| alpha_host.show_panel(Panel::new("first", first.clone()), cx));
+    settled(cx, true);
+    // Closing its tab asks first.
+    click(cx, "panel-tab-close-toy-a/first");
     assert!(
         cx.debug_bounds("note-1").is_some(),
         "kept for its unsaved work"
     );
     assert_eq!(first.read_with(cx, |n, _| n.asked), asked + 1);
     first.update(cx, |n, _| n.unsaved = false);
-    click(cx, "panel-close");
+    click(cx, "panel-tab-close-toy-a/first");
     settled(cx, false);
 
     // Its page taking it out: the panel closes, nothing left in it.
@@ -1172,6 +1190,44 @@ fn the_panel_shows_one_content_beside_the_page_and_never_keeps_the_keys(cx: &mut
         cx.debug_bounds("panel-right").is_none(),
         "nothing to bring back"
     );
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
+/// Thirty tabs do not fit: the list names every one of them, and the one
+/// chosen is brought into sight.
+#[gpui::test]
+fn every_one_of_thirty_tabs_can_be_reached(cx: &mut TestAppContext) {
+    use ahjo_app_kit::panel::Panel;
+    let node = fake_node(Arc::new(Mutex::new(vec![])));
+    let settings = settings_path("thirty-tabs");
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let path = settings.clone();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(PAGES, Some(node), Some(path), window, cx)
+    });
+    cx.run_until_parked();
+    let host = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy-a", &[]));
+    for n in 0..30 {
+        let name: &'static str = format!("many-{n}").leak();
+        let note = cx.new(|cx| Note::new(name, cx));
+        cx.update(|_, cx| host.show_panel(Panel::new(name, note), cx));
+    }
+    let in_sight = |cx: &mut VisualTestContext, tab: &'static str| {
+        let row = cx.debug_bounds("panel-tabs").expect("the row");
+        cx.debug_bounds(tab).is_some_and(|tab| {
+            tab.left() >= row.left() - px(1.) && tab.right() <= row.right() + px(1.)
+        })
+    };
+    until(cx, "the last in sight", |cx| {
+        in_sight(cx, "panel-tab-toy-a/many-29")
+    });
+    assert!(!in_sight(cx, "panel-tab-toy-a/many-0"));
+    click(cx, "panel-open-list");
+    click(cx, "menu-label-many-0");
+    until(cx, "the first in sight", |cx| {
+        cx.debug_bounds("many-0").is_some() && in_sight(cx, "panel-tab-toy-a/many-0")
+    });
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 

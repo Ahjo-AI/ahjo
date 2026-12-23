@@ -1,23 +1,23 @@
-//! The window's one panel: what a page opens beside the page shown
-//! (a file, an issue, the brain, Send, a search) stands in it, one at a
-//! time, at the window's edge. The shell owns it: it makes room for it, so
-//! the page beside squeezes and nothing is covered; it draws its one
-//! header (Back where it applies, the content's head, close control) and its edge,
-//! dragged to size it and kept. Close, Escape with the keyboard in it
-//! and the content's own key put it away; a click outside it takes
-//! the keyboard away and leaves it open, unless its content is about one
-//! thing on the page and closes itself then ([`PanelView::clicked_outside`]).
-//! What opened over another goes
-//! back to it with Back, or when its page closes it.
+//! The window's one panel: what a page opens beside the page shown (a file,
+//! an issue, the brain, Send, a search) stands in it as a tab, at the
+//! window's edge. The shell owns it: it makes room for it, so the page
+//! beside squeezes and nothing is covered; it draws its tabs, the head of
+//! the content that shows and its edge, dragged to size it and kept. Close,
+//! Escape with the keyboard in it and the shown content's own key hide it
+//! with its tabs kept; a click outside it takes the keyboard away and leaves
+//! it open, unless its content is about one thing on the page and closes
+//! itself then ([`PanelView::clicked_outside`]). A tab closes with its ×, a
+//! middle click, its menu, or Ctrl+W, and the one shown before it shows.
 
 use crate::chords::Run;
 use crate::hub::SideOn;
+use crate::tabs::Tabs;
 use crate::theme::{Theme, motion};
 use crate::widgets::kit::{self, GripEdge, Phase};
 use crate::widgets::pane;
 use gpui::{
-    AnyElement, AnyView, App, Context, Entity, FocusHandle, KeyDownEvent, Render, Window, div,
-    ease_out_quint, prelude::*, px,
+    AnyElement, AnyView, App, Context, Entity, FocusHandle, KeyDownEvent, Render, SharedString,
+    Window, div, ease_out_quint, prelude::*, px,
 };
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -28,8 +28,11 @@ type Focus = Rc<dyn Fn(&App) -> Option<FocusHandle>>;
 
 /// What a page shows in the panel.
 pub trait PanelView: Render {
-    /// What the header says between Back and Close: the content's title
-    /// ([`crate::widgets::pane::title`]), and acts on what it shows.
+    /// What its tab says: a page's name, an issue's title, a file's name.
+    fn label(&self, cx: &App) -> SharedString;
+
+    /// The line under the tabs: what the content is of, and acts on what
+    /// it shows.
     fn head(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement;
 
     /// Whether Back takes the content itself a step back now (from a file
@@ -41,8 +44,9 @@ pub trait PanelView: Render {
     /// Back, when [`PanelView::can_go_back`].
     fn go_back(&mut self, _: &mut Window, _: &mut Context<Self>) {}
 
-    /// The panel is to be put away (its Close, Escape, its key): false
-    /// keeps it, as unsaved edits do while the content asks about them.
+    /// Its tab is to be closed: false keeps it, as unsaved edits do while
+    /// the content asks about them. Hiding the panel closes nothing, but
+    /// for content [`Panel::passing`].
     fn may_close(&mut self, _: &mut Window, _: &mut Context<Self>) -> bool {
         true
     }
@@ -77,6 +81,10 @@ pub struct Panel {
     /// It stands in columns side by side, so the panel opens at the wide
     /// width ([`crate::theme::size::PANEL_WIDE`]) while it shows.
     pub wide: bool,
+    /// It is there for one act and closes when that is done (Send, a
+    /// relay's card): hiding the panel closes it.
+    pub passing: bool,
+    pub(crate) label: Rc<dyn Fn(&App) -> SharedString>,
     pub(crate) head: Head,
     pub(crate) can_go_back: Rc<dyn Fn(&App) -> bool>,
     pub(crate) go_back: Run,
@@ -89,7 +97,8 @@ impl Panel {
     /// `view` as content named `name` (unique within its page). Its page
     /// is set by [`crate::Host::show_panel`].
     pub fn new<T: PanelView>(name: &str, view: Entity<T>) -> Self {
-        let (head, back, go, close, outside, focus) = (
+        let (label, head, back, go, close, outside, focus) = (
+            view.downgrade(),
             view.downgrade(),
             view.downgrade(),
             view.downgrade(),
@@ -103,6 +112,13 @@ impl Panel {
             view: view.into(),
             on: SideOn::EveryPage,
             wide: false,
+            passing: false,
+            label: Rc::new(move |cx| {
+                label
+                    .upgrade()
+                    .map(|v| v.read(cx).label(cx))
+                    .unwrap_or_default()
+            }),
             head: Rc::new(move |window, cx| {
                 head.update(cx, |v, cx| v.head(window, cx))
                     .unwrap_or_else(|_| gpui::IntoElement::into_any_element(gpui::Empty))
@@ -130,6 +146,16 @@ impl Panel {
     pub fn wide(mut self, wide: bool) -> Self {
         self.wide = wide;
         self
+    }
+
+    /// There for one act: it closes when that is done or the panel hides.
+    pub fn passing(mut self) -> Self {
+        self.passing = true;
+        self
+    }
+
+    pub fn label(&self, cx: &App) -> SharedString {
+        (self.label)(cx)
     }
 
     /// Shown on every page but its own page.
@@ -211,6 +237,12 @@ impl Slide {
 pub type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 type Sized = Rc<dyn Fn(f32, bool, &mut Window, &mut App)>;
 
+/// The row of tabs over a column's head, and what Ctrl+W does.
+pub struct Tabbed {
+    pub row: AnyElement,
+    pub close_shown: Act,
+}
+
 /// A column at the window's edge, as the kit draws it everywhere: Swarm's
 /// panel, and a standalone app's own column (Desk's list of asks). One
 /// header (Back where it applies, the content's head, its close control), the content
@@ -228,6 +260,8 @@ pub struct EdgeColumn {
     pub range: (f32, f32),
     /// The width a double click on its grip puts back.
     pub first_width: f32,
+    /// Its tabs, over the head: Close then stands at their row's end.
+    pub tabs: Option<Tabbed>,
     pub head: AnyElement,
     pub content: AnyElement,
     /// What has the keyboard while it is within.
@@ -235,8 +269,8 @@ pub struct EdgeColumn {
     /// Back, when it applies.
     pub back: Option<Act>,
     pub close: Act,
-    /// What Escape does where it is not Close: Swarm's panel steps back to
-    /// the content it opened over.
+    /// What Escape does where it is not Close: Swarm's panel closes content
+    /// there for one act alone.
     pub escape: Option<Act>,
     /// The keys that close it, in Close's tip.
     pub close_keys: &'static str,
@@ -253,6 +287,7 @@ impl EdgeColumn {
             width,
             range,
             first_width,
+            tabs,
             head,
             content,
             focus,
@@ -263,6 +298,23 @@ impl EdgeColumn {
             sized,
         } = self;
         let on_escape = escape.unwrap_or_else(|| close.clone());
+        let shut = kit::close(t, format!("{id}-close"), Some(close_keys))
+            .on_click(move |_, window, cx| close(window, cx));
+        let (tabs, close_shown) = match tabs {
+            Some(tabs) => (Some(tabs.row), Some(tabs.close_shown)),
+            None => (None, None),
+        };
+        let (over, beside) = match tabs {
+            Some(row) => {
+                let row = kit::tab_bar(t)
+                    .flex_none()
+                    .h(px(crate::theme::size::TAB_BAR))
+                    .child(row)
+                    .child(div().flex_none().flex().items_center().child(shut));
+                (Some(row), None)
+            }
+            None => (None, Some(shut)),
+        };
         let column = div()
             .id(format!("{id}-content"))
             .track_focus(&focus)
@@ -279,7 +331,17 @@ impl EdgeColumn {
                     cx.stop_propagation();
                     on_escape(window, cx);
                 }
+                // A text field with the keyboard has taken it to delete a
+                // word.
+                if let Some(close_shown) = &close_shown
+                    && e.keystroke.key == "w"
+                    && e.keystroke.modifiers == gpui::Modifiers::control()
+                {
+                    cx.stop_propagation();
+                    close_shown(window, cx);
+                }
             })
+            .children(over)
             .child(
                 pane::head(t)
                     .when_some(back, |d, back| {
@@ -300,10 +362,7 @@ impl EdgeColumn {
                             .gap(px(crate::theme::size::HEAD_GAP))
                             .child(head),
                     )
-                    .child(
-                        kit::close(t, format!("{id}-close"), Some(close_keys))
-                            .on_click(move |_, window, cx| close(window, cx)),
-                    ),
+                    .children(beside),
             )
             .child(div().flex_1().min_h_0().flex().flex_col().child(content));
         // The grip lies outside the frame, which clips its column as it
@@ -357,10 +416,14 @@ impl EdgeColumn {
     }
 }
 
-/// What the stack holds: content with a name and a page.
+/// What the panel holds: content with a name and a page.
 pub trait Named {
     fn name(&self) -> &str;
     fn page(&self) -> &str;
+    /// Whether it stands while page `shown` shows.
+    fn stands_on(&self, _shown: &str) -> bool {
+        true
+    }
 }
 
 impl Named for Panel {
@@ -370,72 +433,171 @@ impl Named for Panel {
     fn page(&self) -> &str {
         self.page
     }
+    fn stands_on(&self, shown: &str) -> bool {
+        self.shows_on(shown)
+    }
 }
 
-/// The panel's contents, the newest on top, and whether it is open. Only
-/// the top shows; Back or its page closing it brings the one under it.
+/// One part of the panel: what is open in it as tabs, one of them showing.
 #[derive(Clone)]
-pub struct Stack<T = Panel> {
+pub struct Part<T = Panel> {
     contents: Vec<T>,
-    pub open: bool,
+    tabs: Tabs<String>,
 }
 
-impl<T> Default for Stack<T> {
+impl<T: Named> Part<T> {
+    fn with(content: T) -> Self {
+        let mut part = Self {
+            contents: Vec::new(),
+            tabs: Tabs::default(),
+        };
+        part.show(content);
+        part
+    }
+
+    fn content(&self, name: &str) -> Option<&T> {
+        self.contents.iter().find(|c| c.name() == name)
+    }
+
+    /// The content whose tab shows while page `page` does: the last one
+    /// shown of those that stand on it.
+    pub fn shown_on(&self, page: &str) -> Option<&T> {
+        let recent = self.tabs.recent().iter();
+        recent
+            .filter_map(|name| self.content(name))
+            .find(|c| c.stands_on(page))
+    }
+
+    /// What is open and stands on page `page`, in the order of its tabs.
+    pub fn tabs_on(&self, page: &str) -> impl Iterator<Item = &T> {
+        let tabs = self.tabs.open.iter();
+        tabs.filter_map(|t| self.content(&t.key))
+            .filter(move |c| c.stands_on(page))
+    }
+
+    /// Shows `content` in its own tab, or in a new one after the one shown.
+    fn show(&mut self, content: T) {
+        let name = content.name().to_owned();
+        let after = self.tabs.recent().first().and_then(|k| self.tabs.at(k));
+        self.contents.retain(|c| c.name() != name);
+        self.contents.push(content);
+        self.tabs.show(name, true, after);
+    }
+
+    fn close(&mut self, name: &str) {
+        self.contents.retain(|c| c.name() != name);
+        self.tabs.close(&name.to_owned());
+    }
+}
+
+/// What the panel holds and whether it shows. Its parts stand one above
+/// another, each with tabs of its own; it has one part until it can split.
+/// Hidden, it keeps everything open in it.
+#[derive(Clone)]
+pub struct Parts<T = Panel> {
+    parts: Vec<Part<T>>,
+    pub open: bool,
+    /// The content that opened the panel from hidden for itself alone: the
+    /// panel hides again when it closes.
+    opened_for: Option<String>,
+}
+
+impl<T> Default for Parts<T> {
     fn default() -> Self {
         Self {
-            contents: Vec::new(),
+            parts: Vec::new(),
             open: false,
+            opened_for: None,
         }
     }
 }
 
-impl<T: Named> Stack<T> {
-    /// The content showing, open or put away.
-    pub fn top(&self) -> Option<&T> {
-        self.contents.last()
+impl<T: Named> Parts<T> {
+    pub fn parts(&self) -> &[Part<T>] {
+        &self.parts
     }
 
-    /// Content `name`, wherever it stands, to change in place.
+    /// The content showing in each part while page `page` shows, also in a
+    /// hidden panel, which may still be sliding out.
+    pub fn shown_on(&self, page: &str) -> impl Iterator<Item = &T> {
+        self.parts.iter().filter_map(move |p| p.shown_on(page))
+    }
+
+    /// Content `name`, showing or not.
+    pub fn get(&self, name: &str) -> Option<&T> {
+        self.parts.iter().find_map(|p| p.content(name))
+    }
+
+    /// Content `name`, to change in place.
     pub fn get_mut(&mut self, name: &str) -> Option<&mut T> {
-        self.contents.iter_mut().find(|p| p.name() == name)
+        self.parts
+            .iter_mut()
+            .flat_map(|p| p.contents.iter_mut())
+            .find(|c| c.name() == name)
     }
 
-    /// Content named as `panel` is goes on top, out of where it was, and
-    /// the panel opens. Back leads only to what showed when it opened: put
-    /// away, the panel starts over with it.
-    pub fn show(&mut self, panel: T) {
-        if !self.open {
-            self.contents.clear();
+    /// Shows `content` in a tab, its own where it has one, and the panel
+    /// with it. One that is `passing` (Send) and opens the panel from
+    /// hidden hides it again when it closes, unless something else was
+    /// shown meanwhile.
+    pub fn show(&mut self, content: T, passing: bool) {
+        let name = content.name().to_owned();
+        if !self.open && passing {
+            self.opened_for = Some(name.clone());
+        } else if self.opened_for.as_ref() != Some(&name) {
+            self.opened_for = None;
         }
-        self.contents.retain(|p| p.name() != panel.name());
-        self.contents.push(panel);
+        let at = self
+            .parts
+            .iter()
+            .position(|p| p.content(&name).is_some())
+            .unwrap_or(0);
+        match self.parts.get_mut(at) {
+            Some(part) => part.show(content),
+            None => self.parts.push(Part::with(content)),
+        }
         self.open = true;
     }
 
-    /// Takes content `name` out; the panel closes when none is left.
-    /// Whether it was the one showing.
-    pub fn remove(&mut self, name: &str) -> bool {
-        let was_top = self.top().is_some_and(|p| p.name() == name);
-        self.contents.retain(|p| p.name() != name);
-        if self.contents.is_empty() {
-            self.open = false;
+    /// Shows the tab of `name`, if it is open.
+    pub fn select(&mut self, name: &str) {
+        for part in &mut self.parts {
+            if part.content(name).is_some() {
+                part.tabs.show(name.to_owned(), true, None);
+                if self.opened_for.as_deref() != Some(name) {
+                    self.opened_for = None;
+                }
+            }
         }
-        was_top
     }
 
-    /// Content `name` shows now, the panel open.
-    pub fn shows(&self, name: &str) -> bool {
-        self.open && self.top().is_some_and(|p| p.name() == name)
+    /// Shows or hides the panel; an empty one stays hidden.
+    pub fn set_open(&mut self, open: bool) {
+        self.open = open && !self.parts.is_empty();
+        self.opened_for = None;
     }
 
-    /// Content is under the top, for Back to go back to.
-    pub fn has_under(&self) -> bool {
-        self.contents.len() > 1
+    /// Closes the tab of `name`: the one shown before it shows. The panel
+    /// hides when none is left, or when it was opened for `name` alone.
+    pub fn remove(&mut self, name: &str) {
+        for part in &mut self.parts {
+            part.close(name);
+        }
+        self.parts.retain(|p| !p.contents.is_empty());
+        if self.parts.is_empty() || self.opened_for.as_deref() == Some(name) {
+            self.set_open(false);
+        }
     }
 
-    /// Whether the panel is open with page `page`'s content showing.
-    pub fn lends(&self, page: &str) -> bool {
-        self.open && self.top().is_some_and(|p| p.page() == page)
+    /// Content `name` shows beside page `page`, the panel open.
+    pub fn shows(&self, name: &str, page: &str) -> bool {
+        self.open && self.shown_on(page).any(|c| c.name() == name)
+    }
+
+    /// Whether content of page `lender` shows beside page `page`, the panel
+    /// open.
+    pub fn lends(&self, lender: &str, page: &str) -> bool {
+        self.open && self.shown_on(page).any(|c| c.page() == lender)
     }
 }
 
@@ -452,44 +614,63 @@ mod tests {
             self.1
         }
     }
+    const FILES: Content = Content("files/files", "files");
+    const ISSUES: Content = Content("issue/list", "issue");
+    const SEND: Content = Content("sessions/send", "sessions");
 
-    fn names(stack: &Stack<Content>) -> Vec<&str> {
-        stack.contents.iter().map(|c| c.0).collect()
+    fn tabs(parts: &Parts<Content>) -> Vec<&str> {
+        parts
+            .parts
+            .iter()
+            .flat_map(|p| p.tabs_on(""))
+            .map(|c| c.0)
+            .collect()
     }
 
     #[test]
-    fn one_content_shows_and_what_it_opened_over_comes_back() {
-        let mut stack = Stack::default();
-        assert!(!stack.open && stack.top().is_none());
-        stack.show(Content("files/files", "files"));
-        stack.show(Content("sessions/send", "sessions"));
-        assert!(stack.shows("sessions/send"));
-        assert!(!stack.shows("files/files"), "only the top shows");
-        assert!(stack.lends("sessions") && !stack.lends("files"));
-        assert!(stack.has_under());
-        // Shown again, a content moves to the top rather than standing twice.
-        stack.show(Content("files/files", "files"));
-        assert_eq!(names(&stack), ["sessions/send", "files/files"]);
-        // Its page closing it brings back what it opened over.
-        assert!(stack.remove("files/files"));
-        assert!(stack.shows("sessions/send"));
-        // Put away, the top stays to be brought back.
-        stack.open = false;
-        assert!(!stack.shows("sessions/send") && !stack.lends("sessions"));
-        assert!(!stack.remove("files/files"), "not there, not the top");
-        assert!(stack.remove("sessions/send"));
-        assert!(!stack.open && stack.top().is_none());
+    fn what_is_opened_stays_in_tabs_and_closing_one_shows_the_one_before() {
+        let mut parts = Parts::default();
+        parts.set_open(true);
+        assert!(!parts.open, "nothing to show");
+        parts.show(FILES, false);
+        parts.show(ISSUES, false);
+        assert!(parts.shows("issue/list", "") && !parts.shows("files/files", ""));
+        assert!(parts.lends("issue", "") && !parts.lends("files", ""));
+        // Shown again, a content comes forward where its tab stands.
+        parts.show(FILES, false);
+        assert_eq!(tabs(&parts), ["files/files", "issue/list"]);
+        parts.select("issue/list");
+        parts.remove("issue/list");
+        assert!(parts.shows("files/files", ""));
+        // Hidden, it keeps its tabs, and shows as it was left.
+        parts.show(ISSUES, false);
+        parts.set_open(false);
+        assert!(!parts.shows("issue/list", "") && !parts.lends("issue", ""));
+        parts.set_open(true);
+        assert!(parts.shows("issue/list", ""));
+        assert_eq!(tabs(&parts), ["files/files", "issue/list"]);
+        parts.remove("issue/list");
+        parts.remove("files/files");
+        assert!(!parts.open && parts.shown_on("").next().is_none());
     }
 
     #[test]
-    fn content_opened_on_a_put_away_panel_starts_it_over() {
-        let mut stack = Stack::default();
-        stack.show(Content("issue/card", "issue"));
-        stack.open = false;
-        stack.show(Content("sessions/diagram", "sessions"));
-        assert!(!stack.has_under(), "nothing showed when it opened");
-        // Its toggle taking it out closes the panel, revealing nothing.
-        assert!(stack.remove("sessions/diagram"));
-        assert!(!stack.open && stack.top().is_none());
+    fn a_panel_opened_for_send_alone_hides_with_it_and_keeps_its_tabs() {
+        let mut parts = Parts::default();
+        parts.show(FILES, false);
+        parts.set_open(false);
+        parts.show(SEND, true);
+        parts.remove("sessions/send");
+        assert!(!parts.open);
+        assert_eq!(tabs(&parts), ["files/files"]);
+        // Something else shown meanwhile: the panel stays.
+        parts.show(SEND, true);
+        parts.select("files/files");
+        parts.remove("sessions/send");
+        assert!(parts.shows("files/files", ""));
+        // Open before Send, it stays too.
+        parts.show(SEND, true);
+        parts.remove("sessions/send");
+        assert!(parts.shows("files/files", ""));
     }
 }

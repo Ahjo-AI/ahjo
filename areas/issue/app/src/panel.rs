@@ -33,6 +33,9 @@ impl Render for Panel {
     }
 }
 impl ahjo_app_kit::panel::PanelView for Panel {
+    fn label(&self, _: &gpui::App) -> gpui::SharedString {
+        "Issues".into()
+    }
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.work.update(cx, |work, cx| work.panel_head(cx))
     }
@@ -56,19 +59,10 @@ impl ahjo_app_kit::panel::PanelView for Panel {
 }
 
 impl Issue {
-    /// Whether Issues' work shows in the window's panel.
-    pub(crate) fn panel_open(&self, cx: &gpui::App) -> bool {
-        self.host.panel_shows(PANEL, cx)
-    }
-
-    /// Shows the work in the window's panel, its find holding the
-    /// keyboard, or puts the panel away, or the item shown beside.
+    /// Shows the work in the window's panel as it was left, the keyboard in
+    /// it; or, already there with the keyboard, hides the panel.
     pub(crate) fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panel_open(cx) {
-            self.close_panel(cx);
-            return;
-        }
-        if self.host.panel_shows(crate::beside::CARD, cx) {
+        if self.host.panel_has_keys(PANEL, window, cx) {
             self.host.put_panel_away(cx);
             return;
         }
@@ -80,13 +74,13 @@ impl Issue {
             .get_or_insert_with(|| cx.new(|cx| Panel::new(work, cx)))
             .clone();
         self.read_live(cx);
-        self.panel_item = None;
-        self.panel_picking = false;
-        self.panel_project = None;
-        self.panel_search.update(cx, |f, cx| f.set("", false, cx));
         self.host
             .show_panel(ahjo_app_kit::panel::Panel::new(PANEL, panel), cx);
-        field::focus(&self.panel_search, window, cx);
+        if self.panel_item.is_some() {
+            window.focus(&self.panel_focus, cx);
+        } else {
+            field::focus(&self.panel_search, window, cx);
+        }
     }
 
     /// Typing in the panel's find narrows the tree to the matches; Enter
@@ -137,12 +131,6 @@ impl Issue {
             self.panel_search.update(cx, |f, cx| f.set("", false, cx));
             cx.stop_propagation();
             cx.notify();
-        }
-    }
-
-    pub(crate) fn close_panel(&mut self, cx: &mut Context<Self>) {
-        if self.panel_open(cx) {
-            self.host.put_panel_away(cx);
         }
     }
 

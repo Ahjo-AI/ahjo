@@ -129,12 +129,14 @@ panel, follows these rules:
 - It never holds on to the keyboard. A click on the work takes the keyboard
   back to the work.
 - When it closes, the keyboard goes back to the work.
+- Hiding it loses nothing: it comes back with its tabs, each as it was left.
+  Closing a tab asks first when it holds unsaved work.
 
 A session is shared with its other clients (the phone, other apps), and
 resizing its terminal window reflows its program for all of them. So a
 terminal window changes size only when the user acts: they open or put away
 the panel, for example when a path they click, Send or an item's card opens
-it, or they drag an edge. A page showing, the panel's content changing and
+it, or they drag an edge. A page showing, another tab of the panel and
 Peek never resize it. The panel still makes room rather than covering the
 windows, because what it shows is used while working in a terminal.
 

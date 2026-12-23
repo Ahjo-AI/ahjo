@@ -207,7 +207,11 @@ impl Report {
                 page: state.page,
                 left_column: state.side_is_open,
                 layers: &state.surfaces,
-                panel: state.panel.as_deref().filter(|_| state.panel_is_open),
+                panel: if state.panel_is_open {
+                    &state.panel
+                } else {
+                    &[]
+                },
             });
             // A session both pages draw is named once.
             let new = |s: &Drawn| {
@@ -887,10 +891,11 @@ fn evidence_text(evidence: &Evidence, no_picture: Option<&String>, names: bool) 
         state.scale
     ));
     lines.push(format!("Page: {}", state.page.unwrap_or("(none)")));
-    lines.push(match &state.panel {
-        Some(panel) if state.panel_is_open => format!("Panel: {panel} (open)"),
-        Some(panel) => format!("Panel: closed (last showed {panel})"),
-        None => "Panel: closed".into(),
+    let panel = state.panel.join(", ");
+    lines.push(match state.panel_is_open {
+        _ if panel.is_empty() => "Panel: closed".into(),
+        true => format!("Panel: {panel} (open)"),
+        false => format!("Panel: closed (last showed {panel})"),
     });
     lines.push(format!(
         "Left column: {}",

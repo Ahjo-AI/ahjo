@@ -1,8 +1,8 @@
 # A plugin is an outside program's page in the panel
 
 A plugin is an outside program that `config.toml` names in `[plugins]` with
-the address of a page it serves. Swarm shows that page in the window's one
-panel (ADR 0001), loaded from the program's own address, and tells it two
+the address of a page it serves. Swarm shows that page in a tab of the
+panel (ADR 0011), loaded from the program's own address, and tells it two
 facts: the session in focus and the theme. Ahjo never starts or watches the
 program, and the page gets no way to call Ahjo through the panel; the program
 uses the `ahjo` command line as any program on the machine does. The plugins
@@ -20,8 +20,8 @@ area.
   entries, a plugin's commands as MCP tools). Rejected for now: each is a
   contract other programs will lean on, so it waits for a second plugin that
   needs it.
-- **A tab of its own.** A tab is one of Swarm's own purposes; a plugin is
-  used while working in a terminal, which is what the panel is for.
+- **A page of its own in the window's top row.** Each there is one of Swarm's
+  own purposes; a plugin is used while working in a terminal, which is what the panel is for.
 - **The app's own scheme**, as Files' web pages use (ADR 0006). A plugin's
   page needs its program's origin to call it.
 

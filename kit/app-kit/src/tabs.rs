@@ -1,43 +1,51 @@
-//! The files open in tabs: which, in what order, which one only previews
-//! (the next file previewed takes its place), the order they were last
-//! shown in, and the ones closed, to open again.
-
-/// A file on a node: (node, path).
-pub type Key = (String, String);
+//! What is open in tabs, each named by a key (a file, a panel's content):
+//! which, in what order, which one only previews (the next one previewed
+//! takes its place), the order they were last shown in, and the ones closed,
+//! to open again.
 
 /// Tabs closed remembered to open again.
 const CLOSED: usize = 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tab {
-    pub key: Key,
-    /// Shown in passing: the next file previewed replaces it. Editing it,
+pub struct Tab<K> {
+    pub key: K,
+    /// Shown in passing: the next one previewed replaces it. Editing it,
     /// opening it on purpose or a double click keeps it.
     pub preview: bool,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Tabs {
-    pub open: Vec<Tab>,
+#[derive(Clone, Debug)]
+pub struct Tabs<K> {
+    pub open: Vec<Tab<K>>,
     /// The tabs as last shown, the one shown now first.
-    shown: Vec<Key>,
-    closed: Vec<Key>,
+    shown: Vec<K>,
+    closed: Vec<K>,
 }
 
-impl Tabs {
-    pub fn at(&self, key: &Key) -> Option<usize> {
+impl<K> Default for Tabs<K> {
+    fn default() -> Self {
+        Self {
+            open: Vec::new(),
+            shown: Vec::new(),
+            closed: Vec::new(),
+        }
+    }
+}
+
+impl<K: Clone + PartialEq> Tabs<K> {
+    pub fn at(&self, key: &K) -> Option<usize> {
         self.open.iter().position(|t| &t.key == key)
     }
 
     /// The tabs in the order last shown, the one shown now first.
-    pub fn recent(&self) -> &[Key] {
+    pub fn recent(&self) -> &[K] {
         &self.shown
     }
 
     /// Shows `key` in a tab: its own when it has one (kept when `keep`),
     /// else a new one after `after`. A preview takes the place of the
     /// preview there was.
-    pub fn show(&mut self, key: Key, keep: bool, after: Option<usize>) {
+    pub fn show(&mut self, key: K, keep: bool, after: Option<usize>) {
         match self.at(&key) {
             Some(i) => {
                 if keep {
@@ -67,19 +75,19 @@ impl Tabs {
     }
 
     /// Keeps a preview open: it is not replaced by the next one.
-    pub fn keep(&mut self, key: &Key) {
+    pub fn keep(&mut self, key: &K) {
         if let Some(i) = self.at(key) {
             self.open[i].preview = false;
         }
     }
 
-    pub fn is_preview(&self, key: &Key) -> bool {
+    pub fn is_preview(&self, key: &K) -> bool {
         self.at(key).is_some_and(|i| self.open[i].preview)
     }
 
     /// Closes `key`'s tab; answers the tab to show in its place: the one
     /// shown before it.
-    pub fn close(&mut self, key: &Key) -> Option<Key> {
+    pub fn close(&mut self, key: &K) -> Option<K> {
         let i = self.at(key)?;
         self.open.remove(i);
         self.shown.retain(|k| k != key);
@@ -92,7 +100,7 @@ impl Tabs {
     }
 
     /// The tab closed last that is not open again, taken off the list.
-    pub fn reopen(&mut self) -> Option<Key> {
+    pub fn reopen(&mut self) -> Option<K> {
         while let Some(key) = self.closed.pop() {
             if self.at(&key).is_none() {
                 return Some(key);
@@ -103,7 +111,7 @@ impl Tabs {
 
     /// Every tab but `key`'s and those `stays` says must stay (unsaved
     /// work): answers the tabs to close.
-    pub fn others(&self, key: &Key, stays: impl Fn(&Key) -> bool) -> Vec<Key> {
+    pub fn others(&self, key: &K, stays: impl Fn(&K) -> bool) -> Vec<K> {
         self.open
             .iter()
             .map(|t| &t.key)
@@ -113,7 +121,7 @@ impl Tabs {
     }
 
     /// The tabs right of `key`'s.
-    pub fn right_of(&self, key: &Key, stays: impl Fn(&Key) -> bool) -> Vec<Key> {
+    pub fn right_of(&self, key: &K, stays: impl Fn(&K) -> bool) -> Vec<K> {
         let Some(i) = self.at(key) else {
             return vec![];
         };
@@ -126,14 +134,15 @@ impl Tabs {
     }
 
     /// The tab `by` places from `key`'s, round the ends.
-    pub fn beside(&self, key: &Key, by: isize) -> Option<Key> {
+    pub fn beside(&self, key: &K, by: isize) -> Option<K> {
         let n = self.open.len() as isize;
         let i = self.at(key)? as isize;
         (n > 1).then(|| self.open[(i + by).rem_euclid(n) as usize].key.clone())
     }
 
-    /// A file renamed or saved as another: its tab follows it.
-    pub fn moved(&mut self, from: &Key, to: Key) {
+    /// What a tab shows is named anew (a file renamed or saved as another):
+    /// its tab follows it.
+    pub fn moved(&mut self, from: &K, to: K) {
         for t in &mut self.open {
             if &t.key == from {
                 t.key = to.clone();
@@ -149,7 +158,9 @@ impl Tabs {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    /// A file on a node, as Files names its tabs.
+    type Key = (String, String);
+    type Tabs = super::Tabs<Key>;
 
     fn k(p: &str) -> Key {
         ("n".into(), p.into())

@@ -70,6 +70,9 @@ pub struct RelaysPage {
     /// whether it is lent to the window's edge panel now.
     card_panel: Option<Entity<card_panel::CardPanel>>,
     is_panel_lent: bool,
+    /// A card was chosen since the panel was lent: its tab comes forward,
+    /// over what else was opened there.
+    is_card_chosen: bool,
     /// The details card open on a run's board, and the card it is about.
     details: Option<(PopupId, String)>,
     details_opened: u64,
@@ -193,6 +196,16 @@ enum EditKind {
     Gate,
     End,
 }
+impl EditKind {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Step => "Step",
+            Self::Input => "Input",
+            Self::Gate => "Gate",
+            Self::End => "End",
+        }
+    }
+}
 #[derive(Clone, Copy)]
 enum WriteMode {
     Edit,
@@ -266,6 +279,7 @@ impl RelaysPage {
             relays_panel: None,
             card_panel: None,
             is_panel_lent: false,
+            is_card_chosen: false,
             details: None,
             details_opened: 0,
             details_focus: cx.focus_handle(),
@@ -1152,6 +1166,7 @@ impl RelaysPage {
                     .collect()
             })
             .unwrap_or_default();
+        self.is_card_chosen = true;
         self.editor = Some(Editor {
             kind,
             id: id.to_owned(),
@@ -1766,11 +1781,26 @@ impl RelaysPage {
         let patch = edits::delete_card_patch(ed.kind, &ed.id);
         self.write_board(patch, WriteMode::Edit, cx);
     }
-    /// The open card's panel, the page's column of the window's edge
-    /// panel: one header with its title, Delete, Done and Close.
+    /// What the open card's tab says: the step's name on a run, else what
+    /// is edited.
+    pub(crate) fn card_label(&self) -> gpui::SharedString {
+        if let Some(card) = (self.run.inspect.as_ref()).filter(|_| self.selected_run().is_some()) {
+            let relay = self.state.relay.as_ref();
+            return relay
+                .map_or(card.clone(), |r| r.card_name(card).to_owned())
+                .into();
+        }
+        if self.canvas.wire.is_some() {
+            return "Wire".into();
+        }
+        self.editor
+            .as_ref()
+            .map_or("Step", |ed| ed.kind.word())
+            .into()
+    }
+
     /// The open card's head in the panel's header: what it is, Delete and
-    /// Done (the panel's Close beside them); a run's card or a wire says
-    /// its own.
+    /// Done; a run's card or a wire says its own.
     pub(crate) fn editor_head(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         if let Some(card) = self
             .run
@@ -1798,15 +1828,7 @@ impl RelaysPage {
                 .flex()
                 .items_center()
                 .gap(px(TAB_GAP))
-                .child(ahjo_app_kit::widgets::pane::title(
-                    &t,
-                    match ed.kind {
-                        EditKind::Step => "Step",
-                        EditKind::Input => "Input",
-                        EditKind::Gate => "Gate",
-                        EditKind::End => "End",
-                    },
-                ))
+                .child(ahjo_app_kit::widgets::pane::title(&t, ed.kind.word()))
                 .when(refused, |d| {
                     d.child(
                         kit::button(&t, "step-discard", "Discard", Kind::Quiet)
@@ -2471,7 +2493,8 @@ impl RelaysPage {
             && self.editor.is_none()
             && self.canvas.wire.is_none()
             && self.inspected_step().is_some();
-        if is_open == self.is_panel_lent {
+        let is_chosen = std::mem::take(&mut self.is_card_chosen);
+        if is_open == self.is_panel_lent && !(is_open && is_chosen) {
             if is_open && wide != self.is_panel_wide {
                 self.is_panel_wide = wide;
                 let host = self.host.clone();
@@ -2492,6 +2515,7 @@ impl RelaysPage {
                 host.show_panel(
                     ahjo_app_kit::panel::Panel::new(card_panel::CARD, panel)
                         .on_its_page()
+                        .passing()
                         .wide(wide),
                     cx,
                 );
@@ -2690,7 +2714,7 @@ impl Page for RelaysPage {
         // page, or put away (desk AH150).
         vec![
             ahjo_app_kit::chords::Chord::new(
-                "Relays beside, or put the Relays panel away",
+                "Relays beside, or hide the panel",
                 move |window, cx| {
                     let _ = me.update(cx, |page, cx| page.toggle_relays_panel(window, cx));
                 },
@@ -2698,6 +2722,7 @@ impl Page for RelaysPage {
             .ctrl_shift("r")
             .id("relays.panel")
             .named("Relays panel")
+            .opens(format!("{}/{}", Self::ID, relays_panel::PANEL), "Relays")
             .group(ahjo_app_kit::keymap::group::PANELS)
             .everywhere(),
         ]

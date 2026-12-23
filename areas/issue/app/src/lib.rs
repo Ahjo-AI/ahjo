@@ -361,10 +361,9 @@ impl Page for Issue {
             .global()
             .everywhere()
             .pictures(),
-            // J for the journal, as games keep it: Issues beside, or the
-            // item beside put away.
+            // J for the journal, as games keep it.
             ahjo_app_kit::chords::Chord::new(
-                "Issues beside, or put the item beside away",
+                "Issues beside, or hide the panel",
                 move |window, cx| {
                     let _ = me.update(cx, |work, cx| work.toggle_panel(window, cx));
                 },
@@ -372,6 +371,7 @@ impl Page for Issue {
             .ctrl_shift("j")
             .id("issues.panel")
             .named("Issues panel")
+            .opens(format!("{}/{}", Self::ID, panel::PANEL), "Issues")
             .group(ahjo_app_kit::keymap::group::PANELS)
             .everywhere(),
             // While the page shows, Send hands over the item in hand.

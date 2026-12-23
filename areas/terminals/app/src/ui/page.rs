@@ -1529,8 +1529,14 @@ impl Terminals {
             _ => self.send_message.focus_handle(cx),
         };
         let view = surface::view(self.me.clone(), name, cx);
-        self.host
-            .show_panel(ahjo_app_kit::panel::Panel::new(name, view), cx);
+        let panel = ahjo_app_kit::panel::Panel::new(name, view);
+        // Send is there for one message, and goes when it is sent.
+        let panel = if name == surface::SEND {
+            panel.passing()
+        } else {
+            panel
+        };
+        self.host.show_panel(panel, cx);
         window.focus(&focus, cx);
         cx.notify();
     }

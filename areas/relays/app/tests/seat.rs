@@ -452,7 +452,7 @@ fn a_running_steps_panel_shows_its_seat_live_and_writes_to_it(cx: &mut TestAppCo
             page: Some("relays"),
             left_column: true,
             layers: &[],
-            panel: Some("relays/card"),
+            panel: &["relays/card".to_string()],
         };
         seats.read_with(cx, |s, _| s.0.shown(showing))
     };

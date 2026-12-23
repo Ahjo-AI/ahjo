@@ -51,9 +51,9 @@ pub struct WindowState {
     pub node_build: String,
     /// The page shown.
     pub page: Option<&'static str>,
-    /// The panel's content on top (`<page>/<name>`), and whether the panel
-    /// is open with it or put away.
-    pub panel: Option<String>,
+    /// The panel's contents that show beside the page (`<page>/<name>`), and
+    /// whether the panel is open or hidden.
+    pub panel: Vec<String>,
     pub panel_is_open: bool,
     /// Whether the side panel at the left is open or put away to its edge.
     pub side_is_open: bool,
@@ -639,10 +639,10 @@ impl Host {
         self.update(cx, |h, cx| h.set_side_open(open, cx));
     }
 
-    /// Opens the panel at the window's edge with `panel` showing, as this
-    /// page's content of that name; what showed there before waits under
-    /// it, for Back. The page shown makes room for it. While it shows,
-    /// this page's channels stay on.
+    /// Shows `panel` in a tab of the panel at the window's edge, as this
+    /// page's content of that name; what is open there already keeps its
+    /// tab. The page shown makes room for it. While it shows, this page's
+    /// channels stay on.
     pub fn show_panel(&self, mut panel: crate::panel::Panel, cx: &mut App) {
         let page = self.page;
         assert!(!page.is_empty(), "panel content is a page's own");
@@ -651,8 +651,8 @@ impl Host {
         self.update(cx, |h, cx| h.show_panel(panel, cx));
     }
 
-    /// Takes this page's content `name` out of the panel: what it opened
-    /// over shows again, or the panel closes.
+    /// Closes the tab of this page's content `name`: the one shown before
+    /// it shows, or the panel hides when none is left.
     pub fn close_panel(&self, name: &str, cx: &mut App) {
         let name = self.layer_name(name);
         self.update(cx, |h, cx| h.remove_panel(&name, cx));
@@ -665,7 +665,7 @@ impl Host {
         self.update(cx, |h, cx| h.set_panel_wide(&name, wide, cx));
     }
 
-    /// Puts the panel away, keeping what it shows to be brought back.
+    /// Hides the panel, its tabs kept.
     pub fn put_panel_away(&self, cx: &mut App) {
         self.update(cx, |h, cx| h.set_panel_open(false, cx));
     }
@@ -678,7 +678,18 @@ impl Host {
     /// This page's content `name` shows in the open panel.
     pub fn panel_shows(&self, name: &str, cx: &App) -> bool {
         let name = self.layer_name(name);
-        self.read(cx, |h| h.panel.shows(&name)).unwrap_or(false)
+        self.read(cx, |h| h.panel.shows(&name, h.shown().unwrap_or_default()))
+            .unwrap_or(false)
+    }
+
+    /// This page's content `name` shows in the open panel with the keyboard
+    /// in it: its key then hides the panel, and brings the content forward
+    /// otherwise.
+    pub fn panel_has_keys(&self, name: &str, window: &gpui::Window, cx: &App) -> bool {
+        self.panel_shows(name, cx)
+            && self
+                .read(cx, |h| h.panel_focus.clone())
+                .is_some_and(|f| f.contains_focused(window, cx))
     }
 
     /// The panel's width.
@@ -709,7 +720,10 @@ impl Host {
                     node_url: here.base.clone(),
                     node_build: hello.map(|h| h.version.clone()).unwrap_or_default(),
                     page: h.shown(),
-                    panel: h.panel.top().map(|p| p.name.clone()),
+                    panel: h
+                        .panel_on(h.shown().unwrap_or_default())
+                        .map(|p| p.name.clone())
+                        .collect(),
                     panel_is_open: h.panel.open,
                     side_is_open: h.settings.side_open,
                     ..WindowState::default()
@@ -752,11 +766,8 @@ impl Host {
         let page = self.page;
         self.read(cx, |h| {
             let side = h.side_room();
-            let panel = match h.panel_on(page) {
-                Some(top) if h.panel.open => h.panel_room(top),
-                _ => 0.,
-            };
-            side + panel
+            let panel = h.panel_room(page).filter(|_| h.panel.open);
+            side + panel.unwrap_or(0.)
         })
         .unwrap_or(crate::theme::size::SIDE)
     }

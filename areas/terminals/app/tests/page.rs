@@ -756,6 +756,9 @@ impl Render for Note {
 }
 
 impl PanelView for Note {
+    fn label(&self, _: &gpui::App) -> gpui::SharedString {
+        "Note".into()
+    }
     fn head(&mut self, _: &mut Window, _: &mut Context<Self>) -> gpui::AnyElement {
         div().child("Note").into_any_element()
     }
@@ -982,13 +985,14 @@ fn every_way_into_the_panel_squeezes_the_windows_and_gives_them_back(cx: &mut Te
     cx.simulate_keystrokes("ctrl-shift-f");
     closed(cx, "Ctrl+Shift+F again");
 
-    // Files (Ctrl+Shift+I), and Send opened over it: one shows, Back goes back.
+    // Files (Ctrl+Shift+I), and Send opened from it: its tab shows, and
+    // closed it leaves Files.
     cx.simulate_keystrokes("ctrl-shift-i");
     opened(cx, "files-list", "Files");
     cx.simulate_keystrokes("ctrl-shift-enter");
     opened(cx, "send-drawer", "Send over Files");
     assert!(cx.debug_bounds("files-list").is_none(), "only Send shows");
-    click(cx, "panel-back".into());
+    click(cx, "panel-tab-close-sessions/send".into());
     opened(cx, "files-list", "Files back from Send");
     assert!(cx.debug_bounds("send-drawer").is_none());
     cx.simulate_keystrokes("ctrl-shift-i");
@@ -1029,6 +1033,10 @@ fn every_way_into_the_panel_squeezes_the_windows_and_gives_them_back(cx: &mut Te
     );
     // The shell took the Esc as a prefix; a fresh line for what follows.
     cx.simulate_keystrokes("ctrl-c");
+    // Its key takes the keyboard there first, and then hides the panel.
+    cx.simulate_keystrokes("ctrl-shift-i");
+    cx.run_until_parked();
+    assert!(!term_focused(cx) && cx.debug_bounds("files-picture").is_some());
     cx.simulate_keystrokes("ctrl-shift-i");
     closed(cx, "Ctrl+Shift+I");
 
@@ -1039,7 +1047,7 @@ fn every_way_into_the_panel_squeezes_the_windows_and_gives_them_back(cx: &mut Te
     cx.simulate_keystrokes("ctrl-shift-j");
     closed(cx, "Ctrl+Shift+J again");
 
-    // A work item the session printed, clicked: Ctrl+Shift+J puts it away.
+    // A work item the session printed, clicked: the panel's Close hides it.
     tmux(
         &running,
         &[
@@ -1066,10 +1074,10 @@ fn every_way_into_the_panel_squeezes_the_windows_and_gives_them_back(cx: &mut Te
     let at = item(cx).expect("printed");
     cx.simulate_click(at, Modifiers::none());
     opened(cx, "issue-beside", "a printed work item");
-    cx.simulate_keystrokes("ctrl-shift-j");
-    closed(cx, "Ctrl+Shift+J");
+    click(cx, "panel-close".into());
+    closed(cx, "Close on the item");
 
-    // A diagram the session printed, clicked: its chip takes it away.
+    // A diagram the session printed, clicked: its chip hides it.
     let command = "printf '\\033[2J\\033[Hflowchart LR\\n    A[Build] --> B[Test]\\n\\ndone\\n'";
     tmux(&running, &["send-keys", "-t", "alpha", command, "Enter"]);
     until(cx, "the diagram drawn small", |cx| {
@@ -3563,14 +3571,14 @@ fn a_mermaid_diagram_a_session_prints_draws_small_and_opens_beside(cx: &mut Test
         })
     });
     until_drawn(cx, &shell, DrawnAt::Panel("send"), &["alpha"]);
-    // Back goes from Send to the diagram it was opened over.
-    click(cx, "panel-back".into());
+    // Send's tab closed, the diagram it was opened from shows.
+    click(cx, "panel-tab-close-sessions/send".into());
     until(cx, "Send closed, the diagram back", |cx| {
         cx.debug_bounds("send-drawer").is_none() && cx.debug_bounds("diagram-beside").is_some()
     });
-    // Its chip, clicked again, takes it away.
+    // Its chip, clicked again, hides the panel.
     cx.simulate_click(chip.center(), Modifiers::none());
-    until(cx, "the diagram closed by its chip", |cx| {
+    until(cx, "the diagram hidden by its chip", |cx| {
         cx.debug_bounds("diagram-beside").is_none()
     });
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
@@ -5568,6 +5576,14 @@ fn the_files_panel_goes_and_comes_with_its_keys_and_ctrl_b_is_never_the_apps(
         cx.debug_bounds("panel-right").is_some(),
         "the terminal took Ctrl+B"
     );
+    // The first press goes to the panel, the next hides it.
+    cx.simulate_keystrokes("ctrl-shift-i");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("panel-right").is_some());
+    assert!(
+        !cx.update(|window, cx| page.read(cx).term_focus.is_focused(window)),
+        "the panel has the keyboard"
+    );
     cx.simulate_keystrokes("ctrl-shift-i");
     until(cx, "the panel gone and the window wider", |cx| {
         cx.debug_bounds("panel-right").is_none() && body(cx).is_some_and(|b| b.size.width > beside)
@@ -5704,9 +5720,9 @@ fn a_tab_rename_over_peek_is_kept_when_peek_closes_for_send(cx: &mut TestAppCont
 }
 
 /// Send asked from what shows in the panel (the Brain, a file) opens over
-/// it, and gives it the keyboard back when it closes, sent or gone back
-/// from, not to the terminal (ahjo-4y1); Escape goes back to it as Back does,
-/// and at it puts the panel away and gives the terminal the keyboard.
+/// it, and gives it the keyboard back when it closes, sent or not, not to
+/// the terminal (ahjo-4y1); Escape closes Send alone, and at the view it
+/// hides the panel and gives the terminal the keyboard.
 #[gpui::test]
 fn send_from_the_panel_gives_the_keyboard_back_to_what_it_opened_over(cx: &mut TestAppContext) {
     let Some(running) = start("terminals-send-beside") else {
@@ -5738,14 +5754,17 @@ fn send_from_the_panel_gives_the_keyboard_back_to_what_it_opened_over(cx: &mut T
             cx.debug_bounds("send-go").is_some()
         });
     };
-    // Gone back from.
+    // Closed unsent.
     ask(cx, "echo beside-back");
-    click(cx, "panel-back".into());
+    click(cx, "panel-tab-close-sessions/send".into());
     until(cx, "Send closed", |cx| {
         cx.debug_bounds("send-drawer").is_none()
     });
     assert!(cx.debug_bounds("toy-note").is_some(), "the view back");
-    assert!(note_focused(cx), "Back gives the view the keyboard back");
+    assert!(
+        note_focused(cx),
+        "closing Send gives the view the keyboard back"
+    );
     // Sent: the drawer closes once it arrived.
     ask(cx, "echo beside-$((40+2))");
     click(cx, "send-go".into());
@@ -5761,11 +5780,11 @@ fn send_from_the_panel_gives_the_keyboard_back_to_what_it_opened_over(cx: &mut T
         note_focused(cx),
         "a send gives the view beside the keyboard back"
     );
-    // Escape goes back to the view, as Back does; at the view it puts the
-    // panel away and the terminal takes the keyboard.
+    // Escape closes Send alone; at the view it hides the panel and the
+    // terminal takes the keyboard.
     ask(cx, "echo beside-esc");
     cx.simulate_keystrokes("escape");
-    until(cx, "Send gone back from", |cx| {
+    until(cx, "Send closed by Escape", |cx| {
         cx.debug_bounds("send-drawer").is_none()
     });
     assert!(note_focused(cx), "Escape gives the view the keyboard back");

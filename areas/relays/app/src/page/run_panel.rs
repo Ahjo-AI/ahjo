@@ -12,6 +12,7 @@ impl RelaysPage {
         self.editor = None;
         self.canvas.wire = None;
         self.run.inspect = Some(id.to_owned());
+        self.is_card_chosen = true;
         // A step's panel shows its attempts and follows its live seats.
         if self
             .state

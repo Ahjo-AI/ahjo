@@ -303,7 +303,7 @@ impl Terminals {
                 return;
             }
             Action::Find => {
-                if self.in_panel(surface::FIND, cx) {
+                if self.host.panel_has_keys(surface::FIND, window, cx) {
                     self.host.put_panel_away(cx);
                 } else {
                     self.show_in_panel(surface::FIND, window, cx);

@@ -23,6 +23,10 @@ impl CardPanel {
 }
 
 impl ahjo_app_kit::panel::PanelView for CardPanel {
+    fn label(&self, cx: &gpui::App) -> gpui::SharedString {
+        let page = self.page.upgrade();
+        page.map_or("Step".into(), |page| page.read(cx).card_label())
+    }
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.page
             .update(cx, |page, cx| page.editor_head(cx))

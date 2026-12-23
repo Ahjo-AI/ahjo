@@ -33,6 +33,9 @@ impl Render for Opened {
     }
 }
 impl ahjo_app_kit::panel::PanelView for Opened {
+    fn label(&self, _: &gpui::App) -> gpui::SharedString {
+        "Opened file".into()
+    }
     fn head(&mut self, _: &mut Window, _: &mut Context<Self>) -> AnyElement {
         div().child("Opened file").into_any_element()
     }

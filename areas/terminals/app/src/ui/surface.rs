@@ -97,6 +97,12 @@ pub fn view(page: WeakEntity<Terminals>, name: &'static str, cx: &mut App) -> En
 }
 
 impl ahjo_app_kit::panel::PanelView for View {
+    fn label(&self, _: &gpui::App) -> gpui::SharedString {
+        match self.name {
+            FIND => "Search".into(),
+            _ => "Send".into(),
+        }
+    }
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let name = self.name;
         self.page

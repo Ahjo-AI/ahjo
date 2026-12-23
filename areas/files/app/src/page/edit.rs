@@ -5,12 +5,10 @@ use super::*;
 use crate::open::{After, Question};
 
 impl FilesPage {
-    /// Esc and Ctrl+Shift+I in the panel: put away, its unsaved edits asked
-    /// about first.
-    pub fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if ahjo_app_kit::panel::PanelView::may_close(self, window, cx) {
-            self.host.put_panel_away(cx);
-        }
+    /// Esc and Ctrl+Shift+I in the panel: it hides, with unsaved edits kept
+    /// in its tab.
+    pub fn hide_panel(&mut self, cx: &mut Context<Self>) {
+        self.host.put_panel_away(cx);
     }
 
     pub fn cancel_close_panel(&mut self, cx: &mut Context<Self>) {
@@ -21,7 +19,7 @@ impl FilesPage {
     pub fn discard_and_close_panel(&mut self, cx: &mut Context<Self>) {
         self.drafts.clear();
         self.drop_answered();
-        self.host.put_panel_away(cx);
+        self.host.close_panel(crate::page::PANEL, cx);
     }
 
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
@@ -75,11 +73,11 @@ impl FilesPage {
     }
     /// Esc in the panel's list or its empty find: the question about its
     /// unsaved edits goes first, then the panel.
-    pub(super) fn escape_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn escape_panel(&mut self, cx: &mut Context<Self>) {
         if self.confirm_close_panel {
             self.cancel_close_panel(cx);
         } else {
-            self.close_panel(window, cx);
+            self.hide_panel(cx);
         }
     }
 
@@ -116,7 +114,7 @@ impl FilesPage {
             if self.naming_shown() {
                 self.stop_naming(w, cx);
             } else if self.is_panel {
-                self.close_panel(w, cx);
+                self.hide_panel(cx);
             } else {
                 w.focus(&self.focus, cx);
             }

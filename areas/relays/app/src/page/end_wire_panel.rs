@@ -208,6 +208,7 @@ impl RelaysPage {
             self.run.inspect = None;
             self.follow_seats(false, cx);
             self.canvas.wire = Some(id);
+            self.is_card_chosen = true;
         }
         cx.notify();
     }

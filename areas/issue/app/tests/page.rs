@@ -194,7 +194,7 @@ fn work_column_and_terminal_links_open_cards_and_send(cx: &mut TestAppContext) {
     assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("toy"));
     assert!(cx.debug_bounds("issue-send").is_some());
     assert!(cx.debug_bounds("issue-more").is_some());
-    cx.simulate_keystrokes("ctrl-shift-j");
+    click(cx, "panel-tab-close-issue/item");
     until(cx, "beside closed", |cx| {
         cx.debug_bounds("issue-beside").is_none()
     });
@@ -211,7 +211,7 @@ fn work_column_and_terminal_links_open_cards_and_send(cx: &mut TestAppContext) {
         .is_some()
     });
     assert!(cx.debug_bounds("issue-beside-not-found").is_some());
-    cx.simulate_keystrokes("ctrl-shift-j");
+    click(cx, "panel-tab-close-issue/item");
     let failure = std::path::Path::new(&running.store).join("fail");
     std::fs::write(&failure, "").unwrap();
     // An item the page's board does not hold is asked of the node, whose
@@ -225,7 +225,7 @@ fn work_column_and_terminal_links_open_cards_and_send(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("issue-beside-failed").is_some());
     assert!(cx.debug_bounds("issue-beside-not-found").is_none());
     std::fs::remove_file(failure).unwrap();
-    cx.simulate_keystrokes("ctrl-shift-j");
+    click(cx, "panel-tab-close-issue/item");
     // The project is chosen by name on the page, and its tree lists.
     click(cx, "tab-issue");
     until(cx, "Issue page", |cx| {
@@ -337,7 +337,7 @@ fn work_column_and_terminal_links_open_cards_and_send(cx: &mut TestAppContext) {
                 .is_some()
         });
         assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("sessions"));
-        cx.simulate_keystrokes("ctrl-shift-j");
+        click(cx, "panel-tab-close-issue/item");
         until(cx, "linked card closed", |cx| {
             cx.debug_bounds("issue-beside").is_none()
         });

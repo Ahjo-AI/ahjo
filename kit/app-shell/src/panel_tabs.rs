@@ -1,0 +1,255 @@
+//! The panel's tabs: the row of what is open in it, what closes a tab, the
+//! list of those that do not fit, and the plus that lists what can be
+//! opened.
+
+use crate::shell::Shell;
+use ahjo_app_kit::menu::MenuRow;
+use ahjo_app_kit::panel::{Act, Panel, Tabbed};
+use ahjo_app_kit::popup::OpensPopup;
+use ahjo_app_kit::theme::{Theme, size};
+use ahjo_app_kit::widgets::{kit, pane};
+use gpui::{AnyElement, Context, MouseButton, SharedString, Window, div, prelude::*, px};
+use std::rc::Rc;
+
+/// A tab's words give way in the middle past this many letters.
+const LABEL: usize = 24;
+
+impl Shell {
+    /// The contents open in the panel that stand on the page shown, in the
+    /// order of their tabs.
+    fn panel_contents(&self, cx: &Context<Self>) -> Vec<Panel> {
+        let page = self.shown_page().unwrap_or_default();
+        let parts = self.hub.read(cx).panel.parts();
+        parts
+            .iter()
+            .flat_map(|p| p.tabs_on(page).cloned())
+            .collect()
+    }
+
+    pub(crate) fn panel_tabs(
+        &mut self,
+        shown: &Panel,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Tabbed {
+        let open = self.panel_contents(cx);
+        let at = open.iter().position(|p| p.name == shown.name);
+        // The tab shown is brought into sight when it changes, not held
+        // there: the row can be scrolled.
+        if self.panel_tab_was.as_ref() != Some(&shown.name) {
+            self.panel_tab_was = Some(shown.name.clone());
+            if let Some(at) = at {
+                self.panel_scroll.scroll_to_item(at);
+            }
+        }
+        let mut row = pane::scroll_x("panel-tabs")
+            .debug_selector(|| "panel-tabs".into())
+            .flex_1()
+            .items_stretch()
+            .track_scroll(&self.panel_scroll);
+        for panel in &open {
+            row = row.child(self.panel_tab(panel, panel.name == shown.name, t, cx));
+        }
+        let me = cx.weak_entity();
+        let past = self.tabs_out_of_sight(open.len());
+        let acts = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .when(past > 0, |d| {
+                d.child(
+                    pane::act(t, "panel-open-list", format!("{past} \u{25be}"))
+                        .debug_selector(|| "panel-open-list".into())
+                        .tooltip(kit::tip("Every tab"))
+                        .on_popup(
+                            MouseButton::Left,
+                            self.host.menu_from(me.clone(), |s, _, cx| s.panel_list(cx)),
+                        ),
+                )
+            })
+            .child(
+                pane::act(t, "panel-plus", "+")
+                    .debug_selector(|| "panel-plus".into())
+                    .tooltip(kit::tip("Open in the panel"))
+                    .on_popup(
+                        MouseButton::Left,
+                        self.host
+                            .menu_from(me.clone(), |s, _, cx| s.panel_offers(cx)),
+                    ),
+            );
+        let name = shown.name.clone();
+        let close_shown: Act = Rc::new(move |window, cx| {
+            let _ = me.update(cx, |s, cx| s.close_panel_tab(&name, window, cx));
+        });
+        let row: AnyElement = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_stretch()
+            .child(row)
+            .child(acts)
+            .into_any_element();
+        Tabbed { row, close_shown }
+    }
+
+    /// How many of the `n` tabs the row did not wholly show when it was
+    /// last drawn.
+    fn tabs_out_of_sight(&self, n: usize) -> usize {
+        let row = self.panel_scroll.bounds();
+        (0..n)
+            .filter_map(|i| self.panel_scroll.bounds_for_item(i))
+            .filter(|tab| tab.left() < row.left() - px(1.) || tab.right() > row.right() + px(1.))
+            .count()
+    }
+
+    fn panel_tab(
+        &self,
+        panel: &Panel,
+        active: bool,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = panel.name.clone();
+        let label = panel.label(cx);
+        let group = SharedString::from(format!("panel-tab-{name}"));
+        let selector = group.to_string();
+        let (show, close, middle, menu) = (name.clone(), name.clone(), name.clone(), name.clone());
+        kit::tab(t, group.clone(), active, cx)
+            .group(group.clone())
+            .debug_selector(move || selector.clone())
+            .when(active, |d| d.bg(t.surface))
+            .tooltip(kit::tip(label.clone()))
+            .child(pane::middle(&label, LABEL))
+            .child(
+                kit::cross(t, format!("panel-tab-close-{name}"))
+                    .size(px(size::COUNT))
+                    .when(!active, |d| {
+                        d.opacity(0.).group_hover(group, |s| s.opacity(1.))
+                    })
+                    .tooltip(kit::tip("Close (Ctrl+W)"))
+                    .on_click(cx.listener(move |s, _, window, cx| {
+                        cx.stop_propagation();
+                        s.close_panel_tab(&close, window, cx);
+                    })),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |s, _, window, cx| {
+                    s.close_panel_tab(&middle, window, cx);
+                }),
+            )
+            .on_popup(
+                MouseButton::Right,
+                self.host.menu_from(cx.weak_entity(), move |s, _, cx| {
+                    s.panel_tab_menu(&menu, cx)
+                }),
+            )
+            .on_click(cx.listener(move |s, _, window, cx| s.show_panel_tab(&show, window, cx)))
+            .into_any_element()
+    }
+
+    /// Shows the tab of content `name`, the keyboard in it.
+    fn show_panel_tab(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.hub.update(cx, |h, cx| h.select_panel(name, cx));
+        let focus = self.hub.read(cx).panel.get(name).and_then(|p| p.focus(cx));
+        if let Some(focus) = focus {
+            window.focus(&focus, cx);
+        }
+    }
+
+    /// Closes the tab of content `name`, if the content lets it. Whether it
+    /// closed.
+    pub(crate) fn close_panel_tab(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(panel) = self.hub.read(cx).panel.get(name).cloned() else {
+            return true;
+        };
+        let closes = panel.may_close(window, cx);
+        if closes {
+            self.hub.update(cx, |h, cx| h.remove_panel(name, cx));
+        } else {
+            // What it asks is in its own content.
+            self.hub.update(cx, |h, cx| h.select_panel(name, cx));
+        }
+        closes
+    }
+
+    fn panel_tab_menu(&mut self, name: &str, cx: &mut Context<Self>) -> Vec<MenuRow> {
+        let me = cx.weak_entity();
+        let (one, rest) = (name.to_owned(), name.to_owned());
+        let others: Vec<String> = (self.panel_contents(cx).into_iter())
+            .map(|p| p.name)
+            .filter(|n| *n != rest)
+            .collect();
+        let mut rows = vec![
+            MenuRow::new("Close", {
+                let me = me.clone();
+                move |window, cx| {
+                    let _ = me.update(cx, |s, cx| s.close_panel_tab(&one, window, cx));
+                }
+            })
+            .hint("Ctrl+W"),
+        ];
+        if !others.is_empty() {
+            rows.push(MenuRow::new("Close others", move |window, cx| {
+                let _ = me.update(cx, |s, cx| {
+                    // One that asks first is shown asking, and those after
+                    // it stay.
+                    if others.iter().all(|n| s.close_panel_tab(n, window, cx)) {
+                        s.show_panel_tab(&rest, window, cx);
+                    }
+                });
+            }));
+        }
+        rows
+    }
+
+    /// Every tab, the one shown checked.
+    fn panel_list(&mut self, cx: &mut Context<Self>) -> Vec<MenuRow> {
+        let page = self.shown_page().unwrap_or_default();
+        let open = self.panel_contents(cx);
+        open.into_iter()
+            .map(|p| {
+                let me = cx.weak_entity();
+                let shows = self.hub.read(cx).panel.shows(&p.name, page);
+                MenuRow::new(p.label(cx), move |window, cx| {
+                    let _ = me.update(cx, |s, cx| s.show_panel_tab(&p.name, window, cx));
+                })
+                .checked(shows)
+            })
+            .collect()
+    }
+
+    /// What can be opened in the panel, with its keys. What is open already
+    /// comes forward as it was left.
+    fn panel_offers(&mut self, cx: &mut Context<Self>) -> Vec<MenuRow> {
+        let chords = self.chords(cx);
+        (chords.into_iter())
+            .filter_map(|chord| {
+                let (name, label) = chord.opens.clone()?;
+                let me = cx.weak_entity();
+                let keys = chord.keys.first().map(|k| k.to_string());
+                let row = MenuRow::new(label, move |window, cx| {
+                    let is_open = me.update(cx, |s, cx| {
+                        let is_open = s.hub.read(cx).panel.get(&name).is_some();
+                        if is_open {
+                            s.show_panel_tab(&name, window, cx);
+                        }
+                        is_open
+                    });
+                    if !is_open.unwrap_or_default() {
+                        (chord.run)(window, cx);
+                    }
+                });
+                Some(match keys {
+                    Some(keys) => row.hint(keys),
+                    None => row,
+                })
+            })
+            .collect()
+    }
+}

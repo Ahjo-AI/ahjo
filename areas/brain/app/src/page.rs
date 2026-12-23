@@ -40,6 +40,7 @@ impl Page for BrainPage {
             })
             .ctrl_shift("b")
             .id("brain.panel")
+            .opens(format!("{}/{PANEL}", Self::ID), "Brain")
             .group(ahjo_app_kit::keymap::group::PANELS)
             .everywhere(),
         ]
@@ -133,10 +134,10 @@ impl Panel {
         self.host.panel_shows(PANEL, cx)
     }
 
-    /// Ctrl+Shift+B: the Brain shows in the window's panel, beside the page, with
-    /// the search taking the keys; or the panel is put away again.
+    /// Ctrl+Shift+B: the Brain shows in the window's panel as it was left, with
+    /// the keyboard in it; or, already there with the keyboard, the panel hides.
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_open(cx) {
+        if self.host.panel_has_keys(PANEL, window, cx) {
             self.host.put_panel_away(cx);
             return;
         }
