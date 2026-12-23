@@ -255,7 +255,10 @@ pub struct Terminals {
     /// The page is the one shown.
     pub shown: bool,
     /// The quota at the rail's foot.
-    pub quota: super::quota::QuotaState,
+    pub quota: crate::store::quota::QuotaState,
+    /// The provider whose quota row the pointer is on, and whether its tip
+    /// shows.
+    pub(super) quota_tip: Option<(String, bool)>,
     /// The diagram last shown in the window's panel, for its chip to take
     /// away again.
     pub diagram: Option<gpui::WeakEntity<super::diagram::DiagramView>>,
@@ -464,6 +467,7 @@ impl Terminals {
         })
         .detach();
         let nodes = host.known_nodes(cx);
+        let quota = crate::store::quota::QuotaState::new(settings.quota.clone());
         let mut s = Self {
             host,
             me: weak,
@@ -475,7 +479,8 @@ impl Terminals {
             settings,
             nodes,
             shown: false,
-            quota: Default::default(),
+            quota,
+            quota_tip: None,
             diagram: None,
             diagram_of: None,
             send_area: cx.focus_handle(),
@@ -718,7 +723,7 @@ impl Terminals {
             self.seen_sent.clear();
             // The quota is read once the serving node answers.
             if first.as_deref() == Some(node.as_str()) {
-                self.read_quota(cx);
+                self.read_quota(true, cx);
             }
         }
         self.nodes = self.host.known_nodes(cx);

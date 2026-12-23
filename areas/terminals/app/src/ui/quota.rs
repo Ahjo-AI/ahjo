@@ -1,157 +1,84 @@
-//! The quota at the foot of the Sessions rail: each harness's weekly
-//! quota left, the five hours instead while they are spent, read from the
-//! serving node when the app first reaches it and again when the pointer
-//! rests on it and the reading is older than [`STALE`]. The arrow reads just one
-//! provider. The tip says each window, agy's accounts and the reading's age.
+//! The quota at the foot of the Sessions rail: a row per provider with its
+//! weekly quota left, the five hours instead while they are spent. The last
+//! readings show at once ([`crate::store::quota`]); each row is read again
+//! alone, when the link opens or the pointer comes to the foot and it is
+//! due, or by its arrow. A row's tip, beside the rail, says each window,
+//! agy's accounts, the reading's age and why the last ask failed.
 
 use super::page::Terminals;
+use crate::store::quota::Row;
 use crate::theme::{Theme, size};
 use ahjo_app_kit::{clock, widgets::kit};
 use ahjo_core::NodeId;
-use ahjo_harness_contract::quota::{Quota, Quotas, ShowQuota, Window};
+use ahjo_harness_contract::quota::{Quota, ShowQuota, Window};
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, InteractiveElement, ParentElement, PathBuilder,
     SharedString, Styled, canvas, div, point, prelude::*, px,
 };
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
-/// A reading older than this is read again when the pointer rests on it.
-pub const STALE: Duration = Duration::from_secs(15 * 60);
 /// Under this percent left, the quota draws in the colour of what needs
 /// the user.
 const LOW: f64 = 10.0;
-
-#[derive(Default)]
-pub struct QuotaState {
-    /// The last answer, and when it came.
-    read: Option<(Result<Quotas, String>, Instant)>,
-    reading: bool,
-    pending: Vec<String>,
-    confirmed: std::collections::HashMap<String, Instant>,
-}
-
-impl QuotaState {
-    fn stale(&self) -> bool {
-        self.pending.is_empty()
-            && !self.reading
-            && self
-                .read
-                .as_ref()
-                .is_none_or(|(_, at)| at.elapsed() >= STALE)
-    }
-
-    fn finish(&mut self, provider: Option<&str>, answer: Result<Quotas, String>) -> bool {
-        let Some((Ok(previous), at)) = &mut self.read else {
-            self.read = Some((answer, Instant::now()));
-            return false;
-        };
-        match (provider, answer) {
-            (None, Ok(mut all)) => {
-                for new in &mut all.harnesses {
-                    if let Some(old) = previous.harnesses.iter().find(|h| h.harness == new.harness)
-                    {
-                        preserve(old, new);
-                    }
-                }
-                self.read = Some((Ok(all), Instant::now()));
-            }
-            (None, Err(error)) => {
-                for old in &mut previous.harnesses {
-                    old.error = Some(error.clone());
-                }
-                *at = Instant::now();
-            }
-            (Some(name), answer) => {
-                if let Some(old) = previous.harnesses.iter_mut().find(|h| h.harness == name) {
-                    match answer.and_then(|all| {
-                        all.harnesses
-                            .into_iter()
-                            .find(|h| h.harness == name)
-                            .ok_or_else(|| "No reading returned".to_string())
-                    }) {
-                        Ok(mut new) => {
-                            preserve(old, &mut new);
-                            *old = new;
-                        }
-                        Err(error) => old.error = Some(error),
-                    }
-                    return old.error.is_none();
-                }
-            }
-        }
-        false
-    }
-}
-
-fn preserve(old: &Quota, new: &mut Quota) {
-    if let Some(error) = new.error.take() {
-        *new = old.clone();
-        new.error = Some(error);
-    }
-}
+/// A reading older than this, in seconds, says its age on its row.
+const OLD: i64 = 60 * 60;
+/// How long the pointer rests on a row before its tip shows.
+const TIP_AFTER: Duration = Duration::from_millis(400);
 
 impl Terminals {
-    /// Reads the quota from the serving node unless a reading is fresh or
-    /// on its way.
-    pub(super) fn read_quota(&mut self, cx: &mut Context<Self>) {
-        if !self.quota.stale() {
-            return;
-        }
-        self.request_quota(None, cx);
-    }
-
-    fn request_quota(&mut self, refresh: Option<String>, cx: &mut Context<Self>) {
-        if self.quota.reading
-            || refresh
-                .as_ref()
-                .is_some_and(|name| self.quota.pending.contains(name))
-        {
-            return;
-        }
+    /// Reads the quotas that are due from the serving node; `opened` when
+    /// its link just opened.
+    pub(super) fn read_quota(&mut self, opened: bool, cx: &mut Context<Self>) {
         let Some(node) = self.host.nodes(cx).first().map(|n| n.id.0.clone()) else {
             return;
         };
-        if let Some(name) = &refresh {
-            self.quota.pending.push(name.clone());
-            self.quota.confirmed.remove(name);
-        } else {
-            self.quota.reading = true;
+        self.quota.of(&node);
+        for provider in self.quota.due(unix_now(), opened) {
+            self.request_quota(provider, false, cx);
+        }
+    }
+
+    /// Asks for `provider`, or all; `pressed` by its arrow, which then shows
+    /// a check for a moment.
+    fn request_quota(&mut self, provider: Option<String>, pressed: bool, cx: &mut Context<Self>) {
+        let Some(node) = self.host.nodes(cx).first().map(|n| n.id.0.clone()) else {
+            return;
+        };
+        self.quota.of(&node);
+        if !self.quota.start(provider.as_deref()) {
+            return;
         }
         cx.notify();
-        let task = self.host.call(
-            NodeId(node),
-            ShowQuota {
-                refresh: refresh.clone(),
-            },
-            cx,
-        );
+        let ask = ShowQuota {
+            refresh: provider.clone(),
+        };
+        let task = self.host.call(NodeId(node.clone()), ask, cx);
         cx.spawn(async move |page, cx| {
-            let answer = task.await;
-            let completed = Instant::now();
-            let confirmed = page.update(cx, |page, cx| {
-                let answer = answer.map_err(|e| e.message);
+            let answer = task.await.map_err(|e| e.message);
+            let read = page.update(cx, |page, cx| {
+                if !page.quota.is_of(&node) {
+                    return false;
+                }
                 if let Err(e) = &answer {
                     log::warn!("the quota did not read: {e}");
                 }
-                let success = page.quota.finish(refresh.as_deref(), answer);
-                if let Some(name) = &refresh {
-                    page.quota.pending.retain(|n| n != name);
-                    if success {
-                        page.quota.confirmed.insert(name.clone(), completed);
-                    }
-                } else {
-                    page.quota.reading = false;
+                let name = provider.as_deref();
+                let read = page.quota.finish(name, answer, unix_now());
+                if let Some(row) = name.and_then(|n| page.quota.row(n)) {
+                    row.confirmed = read && pressed;
                 }
+                page.settings.quota = Some(page.quota.kept());
+                page.save(cx);
                 cx.notify();
-                success
+                read && pressed
             });
-            if let (Ok(true), Some(name)) = (confirmed, refresh) {
+            if let (Ok(true), Some(name)) = (read, provider) {
                 cx.background_executor()
                     .timer(Duration::from_millis(1250))
                     .await;
                 let _ = page.update(cx, |page, cx| {
-                    if page.quota.confirmed.get(&name) == Some(&completed) {
-                        page.quota.confirmed.remove(&name);
+                    if let Some(row) = page.quota.row(&name) {
+                        row.confirmed = false;
                     }
                     cx.notify();
                 });
@@ -160,56 +87,35 @@ impl Terminals {
         .detach();
     }
 
-    /// The rail's foot: a line per harness, or nothing before the first
-    /// reading and when the node reads no harness.
+    /// The rail's foot, or nothing before the first ask and when the node
+    /// reads no provider.
     pub(super) fn quota_foot(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (read, _) = self.quota.read.as_ref()?;
         let now = unix_now();
-        let rows: Vec<AnyElement> = match read {
-            Ok(q) if q.harnesses.is_empty() => return None,
-            Ok(q) => q
-                .harnesses
-                .iter()
-                .map(|h| {
-                    let name = h.harness.clone();
-                    let busy = self.quota.reading || self.quota.pending.contains(&name);
-                    let checked = self.quota.confirmed.contains_key(&name);
-                    let label = format!("Refresh {}", provider(h));
-                    let id = SharedString::from(label.clone());
-                    let accent = t.accent;
-                    let arrow = kit::button(t, id.clone(), "", kit::Kind::Quiet)
-                        .px_0()
-                        .size(px(size::QUOTA_REFRESH))
-                        .tooltip(kit::tip(label))
-                        .when(busy, |b| {
-                            b.bg(t.divider).child(div().with_animation(
-                                id,
-                                Animation::new(Duration::from_millis(950)).repeat(),
-                                move |d, delta| d.child(refresh_mark(accent, delta, false)),
-                            ))
-                        })
-                        .when(!busy, |b| {
-                            b.child(refresh_mark(
-                                if checked { t.done } else { t.text2 },
-                                0.,
-                                checked,
-                            ))
-                            .on_click(cx.listener(
-                                move |page, _, _, cx| page.request_quota(Some(name.clone()), cx),
-                            ))
-                        });
-                    row(t, h, now).child(arrow).into_any_element()
-                })
-                .collect(),
-            Err(e) => vec![
-                div()
-                    .text_size(px(size::NOTE))
-                    .text_color(t.dim)
-                    .child(format!("Quota not read: {e}"))
-                    .into_any_element(),
-            ],
+        let quota = &self.quota;
+        let rows: Vec<AnyElement> = if !quota.rows.is_empty() {
+            (quota.rows.iter())
+                .map(|r| self.quota_row(t, r, now, cx))
+                .collect()
+        } else {
+            let words = match (&quota.failed, quota.listing) {
+                (_, true) => "Reading quotas…".to_string(),
+                (Some(f), _) => format!("Quotas not read: {}", f.why),
+                (None, false) => return None,
+            };
+            let arrow = arrow(t, "Refresh quotas", quota.listing, false)
+                .when(!quota.listing, |b| {
+                    b.on_click(cx.listener(|page, _, _, cx| page.request_quota(None, false, cx)))
+                });
+            let line = div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .text_size(px(size::NOTE))
+                .text_color(t.dim)
+                .child(div().flex_1().min_w_0().child(words))
+                .child(arrow);
+            vec![line.into_any_element()]
         };
-        let tip = self.quota_tip(now);
         Some(
             div()
                 .id("rail-quota")
@@ -222,41 +128,97 @@ impl Terminals {
                 .children(rows)
                 .on_hover(cx.listener(|page, hovered: &bool, _, cx| {
                     if *hovered {
-                        page.read_quota(cx);
+                        page.read_quota(false, cx);
                     }
                 }))
-                .tooltip(ahjo_app_kit::widgets::kit::tip(tip))
                 .into_any_element(),
         )
     }
 
-    /// Every window with its reset, agy's accounts one by one, and how old
-    /// the reading is, in the app's mono face so the columns line up.
-    fn quota_tip(&self, now: i64) -> String {
-        let Some((read, _)) = &self.quota.read else {
-            return String::new();
-        };
-        let mut lines = vec![];
-        match read {
-            Err(e) => lines.push(format!("The quota did not read: {e}")),
-            Ok(q) => {
-                for (n, h) in q.harnesses.iter().enumerate() {
-                    if n > 0 {
-                        lines.push(String::new());
-                    }
-                    tip_lines(&mut lines, h, now);
-                }
+    fn quota_row(&self, t: &Theme, r: &Row, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        let name = r.quota.harness.clone();
+        let label = format!("Refresh {}", provider(&r.quota));
+        let arrow = arrow(t, label, r.reading, r.confirmed).when(!r.reading, |b| {
+            let name = name.clone();
+            b.on_click(
+                cx.listener(move |page, _, _, cx| page.request_quota(Some(name.clone()), true, cx)),
+            )
+        });
+        let tip = (self.quota_tip.as_ref()).is_some_and(|(over, shown)| *shown && *over == name);
+        row(t, r, now)
+            .id(SharedString::from(format!("quota-{name}")))
+            .relative()
+            .child(arrow)
+            .when(tip, |d| {
+                d.child(kit::side_tip(t, tip_lines(r, now).join("\n")))
+            })
+            .on_hover(cx.listener(move |page, hovered: &bool, _, cx| {
+                page.point_at_quota(&name, *hovered, cx)
+            }))
+            .into_any_element()
+    }
+
+    /// The pointer came to `name`'s row or left it: its tip shows once it
+    /// has rested there.
+    fn point_at_quota(&mut self, name: &str, here: bool, cx: &mut Context<Self>) {
+        let on_it = |tip: &Option<(String, bool)>| tip.as_ref().is_some_and(|(n, _)| n == name);
+        if !here {
+            if on_it(&self.quota_tip) {
+                self.quota_tip = None;
+                cx.notify();
             }
+            return;
         }
-        if self.quota.reading {
-            lines.push(String::new());
-            lines.push("Reading again…".into());
-        }
-        lines.join("\n")
+        self.quota_tip = Some((name.to_string(), false));
+        let name = name.to_string();
+        cx.spawn(async move |page, cx| {
+            cx.background_executor().timer(TIP_AFTER).await;
+            let _ = page.update(cx, |page, cx| {
+                if let Some((over, shown)) = &mut page.quota_tip
+                    && *over == name
+                {
+                    *shown = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }
 
-fn tip_lines(lines: &mut Vec<String>, h: &Quota, now: i64) {
+/// A refresh arrow: turning while `busy`, a check once `checked`.
+fn arrow(
+    t: &Theme,
+    label: impl Into<SharedString>,
+    busy: bool,
+    checked: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = label.into();
+    let accent = t.accent;
+    let arrow = kit::button(t, id.clone(), "", kit::Kind::Quiet)
+        .debug_selector({
+            let id = id.clone();
+            move || id.to_string()
+        })
+        .px_0()
+        .size(px(size::QUOTA_REFRESH));
+    if busy {
+        return arrow.bg(t.divider).child(div().with_animation(
+            id,
+            Animation::new(Duration::from_millis(950)).repeat(),
+            move |d, delta| d.child(refresh_mark(accent, delta, false)),
+        ));
+    }
+    let ink = if checked { t.done } else { t.text2 };
+    arrow.child(refresh_mark(ink, 0., checked))
+}
+
+/// Every window with its reset, agy's accounts one by one, how old the
+/// reading is and why the last ask failed, in the app's mono face so the
+/// columns line up.
+fn tip_lines(r: &Row, now: i64) -> Vec<String> {
+    let h = &r.quota;
+    let mut lines = vec![];
     let ms = minute_ms;
     let window = |label: &str, w: &Window| match w.resets_at {
         Some(at) => format!(
@@ -266,13 +228,16 @@ fn tip_lines(lines: &mut Vec<String>, h: &Quota, now: i64) {
         ),
         None => format!("{label:<10}{:>4} left", percent(w.left)),
     };
-    let age = h
-        .read_at
-        .map(|at| format!(", read {}", clock::ago(now.saturating_sub(at))))
-        .unwrap_or_default();
-    lines.push(format!("{}{age}", h.harness));
-    if let Some(e) = &h.error {
-        lines.push(e.clone());
+    // The source's own time where it gives one: Codex says what its last
+    // run saw, however lately the app asked.
+    let age = match h.read_at.or((r.at > 0).then_some(r.at)) {
+        Some(at) => format!(", read {}", clock::ago(now.saturating_sub(at))),
+        None => ", not read yet".into(),
+    };
+    lines.push(format!("{}{age}", provider(h)));
+    if let Some(f) = &r.failed {
+        let when = clock::ago(now.saturating_sub(f.at));
+        lines.push(format!("Failed {when}: {}", f.why));
     }
     if let Some(w) = &h.week {
         lines.push(window(
@@ -299,6 +264,10 @@ fn tip_lines(lines: &mut Vec<String>, h: &Quota, now: i64) {
             (None, None, _) => format!("{:<10}not read", a.name),
         });
     }
+    if r.reading {
+        lines.push("Reading again…".into());
+    }
+    lines
 }
 
 fn provider(h: &Quota) -> &str {
@@ -310,7 +279,8 @@ fn provider(h: &Quota) -> &str {
     }
 }
 
-fn row(t: &Theme, h: &Quota, now: i64) -> gpui::Div {
+fn row(t: &Theme, r: &Row, now: i64) -> gpui::Div {
+    let h = &r.quota;
     let name = div()
         .flex_1()
         .text_color(t.text)
@@ -321,13 +291,17 @@ fn row(t: &Theme, h: &Quota, now: i64) -> gpui::Div {
         .items_center()
         .gap(px(5.))
         .text_size(px(size::NOTE));
+    let failed = r.failed.is_some();
     let Some((w, five)) = h.binding() else {
-        return line
-            .child(name)
-            .child(div().text_color(t.dim).child("not read"));
+        let (ink, words) = match (failed, r.reading) {
+            (_, true) => (t.dim, "reading…"),
+            (true, _) => (t.error, "failed"),
+            _ => (t.dim, "not read"),
+        };
+        return line.child(name).child(div().text_color(ink).child(words));
     };
-    let stale = h.error.is_some();
-    if five && !stale {
+    let old = now.saturating_sub(r.at) >= OLD;
+    if five && w.left <= 0. && !failed && !old {
         let back = w
             .resets_at
             .map(|at| format!("5h · back {}", clock::hhmm(minute_ms(at))))
@@ -336,22 +310,29 @@ fn row(t: &Theme, h: &Quota, now: i64) -> gpui::Div {
             .child(name)
             .child(div().text_color(t.needs).child(back));
     }
-    let low = w.left < LOW;
-    let day = if stale {
-        "stale".into()
+    // What stands beside the name: a failure, else how old an old reading
+    // is, else when the window fills.
+    let (ink, words) = if failed {
+        (t.error, "failed".to_string())
+    } else if old {
+        (t.text2, clock::ago(now.saturating_sub(r.at)))
     } else {
-        w.resets_at
-            .map(|at| clock::day(minute_ms(at), minute_ms(now)))
-            .unwrap_or_default()
+        let day = w.resets_at.map(|at| match five {
+            true => clock::hhmm(minute_ms(at)),
+            false => clock::day(minute_ms(at), minute_ms(now)),
+        });
+        let words = [five.then(|| "5h".to_string()), day];
+        let words: Vec<String> = words.into_iter().flatten().collect();
+        (t.text2, words.join(" · "))
     };
     line.child(dial(t, w.left))
         .child(
             div()
                 .w(px(34.))
                 .text_right()
-                .text_color(if stale {
-                    t.error
-                } else if low {
+                .text_color(if failed || old {
+                    t.dim
+                } else if w.left < LOW {
                     t.needs
                 } else {
                     t.text
@@ -362,8 +343,8 @@ fn row(t: &Theme, h: &Quota, now: i64) -> gpui::Div {
         .child(
             div()
                 .text_size(px(size::SMALL))
-                .text_color(if stale { t.error } else { t.text2 })
-                .child(day),
+                .text_color(ink)
+                .child(words),
         )
 }
 
@@ -428,30 +409,17 @@ fn unix_now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::quota::Failed;
     use ahjo_harness_contract::quota::Account;
 
     #[test]
-    fn a_reading_is_read_again_only_once_stale_and_not_while_one_is_on_its_way() {
-        let mut state = QuotaState::default();
-        assert!(state.stale(), "never read");
-        state.read = Some((Ok(Quotas::default()), Instant::now()));
-        assert!(!state.stale(), "just read");
-        state.read = Some((Ok(Quotas::default()), Instant::now() - STALE));
-        assert!(state.stale());
-        state.reading = true;
-        assert!(!state.stale(), "a reading on its way");
-    }
-
-    #[test]
-    fn the_tip_says_an_error_and_an_account_kept_for_another_use() {
+    fn the_tip_says_a_failure_and_an_account_kept_for_another_use() {
         let week = Some(Window {
             left: 50.,
             resets_at: None,
         });
-        let mut lines = vec![];
-        tip_lines(
-            &mut lines,
-            &Quota {
+        let row = Row {
+            quota: Quota {
                 harness: "agy".into(),
                 week,
                 accounts: vec![
@@ -469,67 +437,22 @@ mod tests {
                 ],
                 ..Quota::default()
             },
-            0,
-        );
+            at: 1_000,
+            failed: Some(Failed {
+                why: "offline".into(),
+                at: 1_000,
+            }),
+            ..Row::default()
+        };
         assert_eq!(
-            lines,
+            tip_lines(&row, 1_000),
             [
-                "agy",
+                "agy, read just now",
+                "Failed just now: offline",
                 "week, all  50% left",
                 "tavern     50% left, kept for tavern",
                 "two       timed out",
             ]
-        );
-    }
-
-    #[test]
-    fn independent_replies_keep_order_and_the_last_good_reading_after_failure() {
-        let plan = |name: &str, left| Quota {
-            harness: name.into(),
-            week: Some(Window {
-                left,
-                resets_at: None,
-            }),
-            ..Quota::default()
-        };
-        let mut state = QuotaState::default();
-        let start = vec![plan("claude", 6.), plan("openai", 48.), plan("agy", 71.)];
-        state.finish(
-            None,
-            Ok(Quotas {
-                harnesses: start.clone(),
-            }),
-        );
-        assert!(state.finish(
-            Some("agy"),
-            Ok(Quotas {
-                harnesses: vec![plan("agy", 65.)]
-            })
-        ));
-        assert!(!state.finish(
-            Some("openai"),
-            Ok(Quotas {
-                harnesses: vec![Quota {
-                    harness: "openai".into(),
-                    error: Some("offline".into()),
-                    ..Quota::default()
-                }]
-            })
-        ));
-        let rows = &state.read.as_ref().unwrap().0.as_ref().unwrap().harnesses;
-        assert_eq!(rows[0], start[0]);
-        assert_eq!(rows[1].week, start[1].week);
-        assert_eq!(rows[1].error.as_deref(), Some("offline"));
-        assert_eq!(rows[2], plan("agy", 65.));
-        assert!(state.finish(
-            Some("openai"),
-            Ok(Quotas {
-                harnesses: vec![plan("openai", 40.)]
-            })
-        ));
-        assert_eq!(
-            state.read.unwrap().0.unwrap().harnesses[1],
-            plan("openai", 40.)
         );
     }
 }

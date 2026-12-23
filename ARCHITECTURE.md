@@ -314,7 +314,7 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Page settings | a setting shown on Swarm's Settings page | `Page::SETTINGS`, `declared::Setting` |
 | Unsaved work | a view holding edits not yet kept, asked about when the window closes | `Host::guard_close` |
 | Theme picker | choosing the theme, in every app | `widgets::theme_picker::button`, `open` |
-| Tip | an explanation shown on hover | `kit::tip` |
+| Tip | an explanation shown on hover: at the pointer, or beside a row it must not cover | `kit::tip`, `kit::side_tip` |
 | Buttons and toggles | an act, a chosen option, a switch, an act in a head, a link in text | `kit::button`, `kit::option`, `kit::toggle`, `pane::act`, `kit::link`, `kit::linked_text` |
 | Folded text | what shows the rest of a text cut short, or cuts it again | `kit::fold` |
 | Folding head actions | a head's actions that fold into its "…" menu when there is no room | `pane::folding`, `pane::Fold` |

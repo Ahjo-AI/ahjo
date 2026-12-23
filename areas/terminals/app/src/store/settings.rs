@@ -55,6 +55,9 @@ pub struct Settings {
     /// (`store::tidy`), so it stays quiet until something new joins it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tidy_seen: Vec<String>,
+    /// The last quota readings, so the dials show at start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota: Option<super::quota::Kept>,
 }
 
 /// What the Settings page lists for the terminals, each under its field's
@@ -126,6 +129,7 @@ impl Default for Settings {
             kept: Default::default(),
             restarts: Default::default(),
             tidy_seen: vec![],
+            quota: None,
         }
     }
 }

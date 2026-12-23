@@ -645,7 +645,35 @@ pub fn tip(
     }
 }
 
+/// The words a [`Tip`] holds, drawn beside the right edge of the thing it is
+/// a child of rather than at the pointer: for a row whose neighbours, or own
+/// controls, a tip at the pointer would cover. The thing is `relative`, and
+/// its page shows this while the pointer rests on it.
+pub fn side_tip(t: &Theme, words: impl Into<SharedString>) -> impl IntoElement + use<> {
+    let tip = tip_panel(t, words.into()).debug_selector(|| "side-tip".into());
+    div().absolute().top_0().right_0().child(
+        gpui::deferred(
+            gpui::anchored()
+                .snap_to_window_with_margin(px(size::POPUP_EDGE))
+                .child(div().pl(px(size::ROW_PAD)).child(tip)),
+        )
+        .with_priority(1),
+    )
+}
+
 pub struct Tip(pub SharedString);
+
+fn tip_panel(t: &Theme, words: SharedString) -> Div {
+    // Drawn outside the page's tree, so it names the app's face itself.
+    panel(t)
+        .font_family(crate::theme::FAMILY)
+        .max_w(px(320.))
+        .px(px(8.))
+        .py(px(4.))
+        .text_size(px(size::NOTE))
+        .text_color(t.text)
+        .child(words)
+}
 
 impl Render for Tip {
     fn render(
@@ -657,17 +685,7 @@ impl Render for Tip {
         if self.0.is_empty() {
             return div().into_any_element();
         }
-        // A tooltip is drawn outside the page's tree, so it names the
-        // app's face itself.
-        panel(t)
-            .font_family(crate::theme::FAMILY)
-            .max_w(px(320.))
-            .px(px(8.))
-            .py(px(4.))
-            .text_size(px(size::NOTE))
-            .text_color(t.text)
-            .child(self.0.clone())
-            .into_any_element()
+        tip_panel(t, self.0.clone()).into_any_element()
     }
 }
 
@@ -684,6 +702,45 @@ mod tests {
             div()
                 .child(device_label(&t, "landmass", "wsl").debug_selector(|| "device-label".into()))
         }
+    }
+
+    /// Three rows at the foot of a list, the middle one's tip showing.
+    struct Foot;
+
+    impl Render for Foot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let t = Theme::default();
+            let row = |n: usize| {
+                div()
+                    .relative()
+                    .h(px(28.))
+                    .debug_selector(move || format!("foot-{n}"))
+                    .when(n == 1, |d| {
+                        d.child(side_tip(
+                            &t,
+                            "claude\nweek 50% left\n5 hours 90% left\nmore\nmore",
+                        ))
+                    })
+            };
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .justify_end()
+                .child(div().w(px(300.)).children((0..3).map(row)))
+        }
+    }
+
+    #[gpui::test]
+    fn a_side_tip_covers_no_row_and_stays_in_the_window(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Foot);
+        let tip = cx.debug_bounds("side-tip").expect("drawn");
+        for row in ["foot-0", "foot-1", "foot-2"] {
+            let row = cx.debug_bounds(row).expect("drawn");
+            assert!(!row.intersects(&tip), "{tip:?} is over {row:?}");
+        }
+        let window = cx.update(|window, _| window.viewport_size());
+        assert!(tip.bottom() <= window.height, "{tip:?} in {window:?}");
     }
 
     /// Two paths in a line of prose, each a link, the words between not.
