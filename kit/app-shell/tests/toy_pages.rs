@@ -1200,7 +1200,7 @@ fn the_panel_keeps_a_tab_for_each_content_and_never_keeps_the_keys(cx: &mut Test
 /// content that names no place for the keyboard; a page change brings back
 /// no panel the user hid; Close others keeps the tab it was asked on; and
 /// content there for one act is asked before the panel hides, also from
-/// behind another tab.
+/// under a tab.
 #[gpui::test]
 fn the_panels_tabs_hold_together_across_pages_and_keys(cx: &mut TestAppContext) {
     use ahjo_app_kit::panel::Panel;
@@ -1363,6 +1363,18 @@ fn what_is_there_for_one_act_stands_under_the_tabs(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(drawn(cx, "issue") && !drawn(cx, "send") && focused(cx, &issue));
+    // Its Close, pressed with the mouse, gives the keyboard back as well.
+    show(cx, &send, true);
+    click(cx, "panel-close");
+    assert!(drawn(cx, "issue") && !drawn(cx, "send") && focused(cx, &issue));
+    // A page asked to put away its tab that Send covers shows it instead.
+    show(cx, &send, true);
+    cx.update(|_, cx| host.put_panel_away(cx));
+    cx.run_until_parked();
+    assert!(drawn(cx, "issue") && !drawn(cx, "send"));
+    show(cx, &send, true);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
 
     // From a hidden panel it opens alone, and leaves it hidden.
     cx.simulate_resize(high);
@@ -1374,6 +1386,18 @@ fn what_is_there_for_one_act_stands_under_the_tabs(cx: &mut TestAppContext) {
     click(cx, "panel-close");
     assert!(!drawn(cx, "send"));
     assert!(!shell.read_with(cx, |s, cx| s.hub().read(cx).panel_is_open()));
+    let in_shell = shell.read_with(cx, gpui::Focusable::focus_handle);
+    let lost = cx.update(|window, _| in_shell.is_focused(window));
+    assert!(!lost, "the page has the keyboard again");
+    // Ctrl+W closes it with the keyboard on its head.
+    show(cx, &send, true);
+    until(cx, "the panel slid in once more", slid_in);
+    let close = cx.debug_bounds("panel-close").expect("its Close");
+    let head = gpui::point(close.left() - px(60.), close.center().y);
+    cx.simulate_click(head, gpui::Modifiers::none());
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(!drawn(cx, "send"));
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 

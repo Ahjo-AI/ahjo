@@ -354,6 +354,7 @@ impl DeskApp {
             head: self.lists(t, cx).into_any_element(),
             content: self.side_panel(t, width, moment, window, cx),
             under: None,
+            close_shown: None,
             focus: self.list_focus.clone(),
             back: None,
             close: Rc::new(move |_, cx| {

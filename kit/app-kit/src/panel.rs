@@ -241,12 +241,6 @@ impl Slide {
 pub type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 type Sized = Rc<dyn Fn(f32, bool, &mut Window, &mut App)>;
 
-/// The row of tabs over a column's head, and what Ctrl+W does.
-pub struct Tabbed {
-    pub row: AnyElement,
-    pub close_shown: Act,
-}
-
 /// A column at the window's edge, as the kit draws it everywhere: Swarm's
 /// panel, and a standalone app's own column (Desk's list of asks). One
 /// header (Back where it applies, the content's head, its close control), the content
@@ -265,7 +259,7 @@ pub struct EdgeColumn {
     /// The width a double click on its grip puts back.
     pub first_width: f32,
     /// Its tabs, over the head: Close then stands at their row's end.
-    pub tabs: Option<Tabbed>,
+    pub tabs: Option<AnyElement>,
     pub head: AnyElement,
     pub content: AnyElement,
     /// What stands under that, and how high it is.
@@ -275,6 +269,8 @@ pub struct EdgeColumn {
     /// Back, when it applies.
     pub back: Option<Act>,
     pub close: Act,
+    /// What Ctrl+W does, where it closes what shows.
+    pub close_shown: Option<Act>,
     /// What Escape does where it is not Close: Swarm's panel closes content
     /// there for one act alone.
     pub escape: Option<Act>,
@@ -300,6 +296,7 @@ impl EdgeColumn {
             focus,
             back,
             close,
+            close_shown,
             escape,
             close_keys,
             sized,
@@ -307,10 +304,6 @@ impl EdgeColumn {
         let on_escape = escape.unwrap_or_else(|| close.clone());
         let shut = kit::close(t, format!("{id}-close"), Some(close_keys))
             .on_click(move |_, window, cx| close(window, cx));
-        let (tabs, close_shown) = match tabs {
-            Some(tabs) => (Some(tabs.row), Some(tabs.close_shown)),
-            None => (None, None),
-        };
         let (over, beside) = match tabs {
             Some(row) => {
                 let row = kit::tab_bar(t)

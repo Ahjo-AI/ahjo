@@ -64,6 +64,9 @@ pub struct Shell {
     pub(crate) panel_drew_tabs: bool,
     /// The tabs cover what is there for one act, for want of room.
     pub(crate) is_passing_covered: bool,
+    /// The panel as last drawn holds only what is there for one act, the
+    /// tabs hidden or covered: a keyboard anywhere in it is in that.
+    pub(crate) is_passing_on_top: bool,
     /// The row of the panel's tabs, and the tab it was last brought to
     /// with the panel's width then.
     pub(crate) panel_scroll: gpui::ScrollHandle,
@@ -239,6 +242,7 @@ impl Shell {
             panel_was: Default::default(),
             panel_drew_tabs: false,
             is_passing_covered: false,
+            is_passing_on_top: false,
             panel_scroll: Default::default(),
             panel_tab_was: None,
             panel_focus,
@@ -489,7 +493,20 @@ impl Shell {
             HubEvent::Show(id) => {
                 self.show_id(id, window, cx);
             }
-            HubEvent::HidePanel => self.put_panel_away(window, cx),
+            HubEvent::HidePanel => {
+                let hub = self.hub.read(cx);
+                let page = self.shown_page().unwrap_or_default();
+                let covered = hub.panel.tabbed_on(page).next();
+                // A page hides its tab, which the user does not see: they
+                // asked for it.
+                match covered.filter(|_| self.is_passing_on_top) {
+                    Some(tab) => {
+                        let name = tab.name.clone();
+                        self.show_panel_tab(&name, window, cx);
+                    }
+                    None => self.put_panel_away(window, cx),
+                }
+            }
             HubEvent::Lent(id) => {
                 if let Some(i) = self.index_of(id) {
                     self.sync_channels(i, cx);
@@ -506,7 +523,9 @@ impl Shell {
                 let now = (name(&tab), name(&passing));
                 let was = std::mem::replace(&mut self.panel_was, now.clone());
                 // What the keyboard is in, and what is there first now.
-                let (is_same, now) = if self.passing_focus.contains_focused(window, cx) {
+                let in_passing =
+                    self.is_passing_on_top || self.passing_focus.contains_focused(window, cx);
+                let (is_same, now) = if in_passing {
                     (was.1 == now.1, passing.or(tab))
                 } else {
                     (was.0 == now.0, tab.or(passing))

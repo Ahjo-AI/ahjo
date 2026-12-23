@@ -488,7 +488,7 @@ impl Shell {
             })
         };
         let mut tab = hub.panel.tabbed_on(page).find(is_on).cloned();
-        let mut passing = hub.panel.passing_on(page).filter(is_on).cloned();
+        let mut passing = hub.panel.all_passing_on(page).find(is_on).cloned();
         let kept = hub.panel.kept_on(page).find(is_on).cloned();
         let tabs_last = hub.panel.tabs_last();
         let side = hub.side_room();
@@ -523,6 +523,7 @@ impl Shell {
             Some(tab) => (tab, passing),
             None => (passing?, None),
         };
+        self.is_passing_on_top = shown.passing;
         let tabs = (!shown.passing).then(|| self.panel_tabs(&shown, width, t, cx));
         let content = shown.view.clone().into_any_element();
         let content = if shown.passing {
@@ -531,7 +532,11 @@ impl Shell {
             content
         };
         let under = under.map(|p| (self.render_under(&p, t, window, cx), low));
-        let (close, escape) = (cx.weak_entity(), cx.weak_entity());
+        let (close, escape, me) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+        let name = shown.name.clone();
+        let close_shown: Act = Rc::new(move |window, cx| {
+            let _ = me.update(cx, |s, cx| s.close_panel_tab(&name, window, cx));
+        });
         let alone = shown.passing.then(|| shown.name.clone());
         let hub = self.hub.clone();
         let column = EdgeColumn {
@@ -558,6 +563,7 @@ impl Shell {
                     None => s.put_panel_away(window, cx),
                 });
             }),
+            close_shown: Some(close_shown),
             escape: Some(Rc::new(move |window, cx| {
                 let _ = escape.update(cx, |s, cx| s.panel_escape(window, cx));
             })),

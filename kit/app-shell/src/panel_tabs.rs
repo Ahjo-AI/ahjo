@@ -4,12 +4,11 @@
 
 use crate::shell::Shell;
 use ahjo_app_kit::menu::MenuRow;
-use ahjo_app_kit::panel::{Act, Panel, Tabbed};
+use ahjo_app_kit::panel::Panel;
 use ahjo_app_kit::popup::OpensPopup;
 use ahjo_app_kit::theme::{Theme, size};
 use ahjo_app_kit::widgets::{kit, pane};
 use gpui::{AnyElement, Context, MouseButton, SharedString, Window, div, prelude::*, px};
-use std::rc::Rc;
 
 /// A tab's words give way in the middle past this many letters.
 const LABEL: usize = 24;
@@ -32,7 +31,7 @@ impl Shell {
         width: f32,
         t: &Theme,
         cx: &mut Context<Self>,
-    ) -> Tabbed {
+    ) -> AnyElement {
         let open = self.panel_contents(cx);
         let at = open.iter().position(|p| p.name == shown.name);
         // The tab shown is brought into sight when it or the panel's width
@@ -88,19 +87,14 @@ impl Shell {
                             .menu_from(me.clone(), |s, _, cx| s.panel_offers(cx)),
                     ),
             );
-        let name = shown.name.clone();
-        let close_shown: Act = Rc::new(move |window, cx| {
-            let _ = me.update(cx, |s, cx| s.close_panel_tab(&name, window, cx));
-        });
-        let row: AnyElement = div()
+        div()
             .flex_1()
             .min_w_0()
             .flex()
             .items_stretch()
             .child(row)
             .child(acts)
-            .into_any_element();
-        Tabbed { row, close_shown }
+            .into_any_element()
     }
 
     /// How many of the `n` tabs the row did not wholly show when it was
@@ -163,7 +157,12 @@ impl Shell {
     }
 
     /// Shows the tab of content `name`, the keyboard in it.
-    fn show_panel_tab(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_panel_tab(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.hub.update(cx, |h, cx| h.select_panel(name, cx));
         if let Some(content) = self.hub.read(cx).panel.get(name).cloned() {
             self.focus_panel(&content, window, cx);
