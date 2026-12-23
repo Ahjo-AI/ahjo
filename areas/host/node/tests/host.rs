@@ -439,6 +439,25 @@ async fn processes_and_services_read_one_machine_with_coded_errors() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn services_of_one_manager_come_with_what_the_other_failed_to_say() {
+    let dir = ahjo_testkit::fresh_dir("host-half-read");
+    let (config, fakes) = fake_machine(&dir);
+    std::fs::remove_file(fakes.join("user.files")).unwrap();
+    let node = Node::start(&[ahjo_host::LISTING], &config).await.unwrap();
+    let body = node.call("service_list", json!({})).await.unwrap();
+    let listed: ServicesListed = serde_json::from_value(body).unwrap();
+    let ids: Vec<&str> = listed.services.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["system/ssh.service"]);
+    let [error] = &listed.errors[..] else {
+        panic!("{:?}", listed.errors);
+    };
+    assert!(error.contains("user's units could not be read"), "{error}");
+    node.stop().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_setup_the_processes_are_systemds_word() {
     // No systemctl at all here: each manager's failure is said, not thrown.

@@ -110,6 +110,7 @@ pub(crate) fn commands(
             Ok(ServicesListed {
                 node: ctx.node.clone(),
                 services,
+                errors,
             })
         }),
         command(&ctx, Effect::Reads, |ctx, args: ServiceShow| async move {

@@ -102,6 +102,10 @@ pub struct ServiceList {}
 pub struct ServicesListed {
     pub node: String,
     pub services: Vec<Service>,
+    /// What could not be read, such as one manager's units: its services
+    /// are missing here. An older node says nothing of it.
+    #[serde(default)]
+    pub errors: Vec<String>,
 }
 
 /// Show one service and the state of its unit.
