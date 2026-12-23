@@ -2447,6 +2447,40 @@ async fn a_brains_model_stays_where_its_server_looks() {
     assert!(!home.join("ahjo/brain-model").exists());
 }
 
+/// An upgrade killed among the model's files is put back by the next
+/// command: the model is whole and of the program's build again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_half_upgraded_is_put_back_whole() {
+    let Some(tmux) = Server::start_in("ahjo-brain-model-halfway") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.brain_build("first", 1);
+    machine.succeeded(&machine.install_brain_build(&first, &["--listen", &another_address()]));
+    let program = digest(&machine.placed("brain"));
+
+    let second = machine.brain_build("second", 2);
+    make_other_ahjo(&second.ahjo);
+    let args = ["upgrade", "brain", "--timeout", HEALTHY_WITHIN, "--json"];
+    let mut upgrade = machine.command(&second.ahjo);
+    upgrade.args(args).arg("--unit-dir");
+    upgrade.arg(machine.dir.join("units"));
+    upgrade.env("AHJO_UPGRADE_STOPS", "placed tokenizer.json=KILL");
+    let out = upgrade.output().unwrap();
+    assert_eq!(out.status.code(), None, "{out:?}");
+    let halfway = machine.model_says();
+    assert!(halfway.iter().any(|(_, says)| says == "second"));
+    assert!(halfway.iter().any(|(_, says)| says == "first"));
+
+    machine.succeeded(&machine.product(&machine.placed("ahjo"), &["upgrade", "brain"]));
+    assert_eq!(machine.model_says(), model_of("first"));
+    assert_eq!(digest(&machine.placed("brain")), program);
+
+    let out = machine.product(&second.ahjo, &args[..args.len() - 1]);
+    machine.succeeded(&out);
+    assert_eq!(machine.model_says(), model_of("second"));
+}
+
 /// A second brain leaves the app with the first, and says how to open the
 /// new one.
 #[tokio::test(flavor = "multi_thread")]
@@ -3540,21 +3574,26 @@ async fn all_installed(name: &str) -> Option<AllInstalled> {
     })
 }
 
+/// An `ahjo` at `to` that runs as this one and differs in its bytes.
+fn make_other_ahjo(to: &Path) {
+    let made = Command::new("sh")
+        .args([
+            "-c",
+            "cp \"$1\" \"$2.new\" && printf other >> \"$2.new\" && mv \"$2.new\" \"$2\"",
+            "sh",
+            AHJO,
+        ])
+        .arg(to)
+        .status();
+    assert!(made.unwrap().success());
+}
+
 /// Swarm, a Desk and a Brain, and a second build of all three whose `ahjo`
 /// differs in its bytes from the first.
 async fn all_to_stop(name: &str) -> Option<AllInstalled> {
     let mut all = all_installed(name).await?;
     let other = all.machine.dir.join("builds/other-ahjo");
-    let made = Command::new("sh")
-        .args([
-            "-c",
-            "cp \"$1\" \"$2\" && printf other >> \"$2\"",
-            "sh",
-            AHJO,
-        ])
-        .arg(&other)
-        .status();
-    assert!(made.unwrap().success());
+    make_other_ahjo(&other);
     all.second = all.machine.builds("other", Some(&other), 2);
     Some(all)
 }

@@ -543,7 +543,10 @@ pub(super) async fn upgrade(
                 }
                 // An app the upgrade leaves as it is, too.
                 if let Some(product) = PRODUCTS.iter().find(|product| product.name == part.name)
-                    && !part.swaps.iter().any(|swap| swap.name.as_deref() == Some(product.app))
+                    && !part
+                        .swaps
+                        .iter()
+                        .any(|swap| swap.name.as_deref() == Some(product.app))
                 {
                     let app = in_place(*product);
                     programs.extend(app.into_iter().filter(|(name, _)| name == product.app));
@@ -991,7 +994,8 @@ async fn run(journal: &mut Journal, flags: &Flags, stops: &mut Stops) -> Option<
             }
             swap.placed = true;
             part.touched = true;
-            step(&format!("placed {}", swap.name));
+            let file = swap.to.file_name().unwrap_or_default().to_string_lossy();
+            step(&format!("placed {}", swap.name.as_deref().unwrap_or(&file)));
             if let Some(signal) = stops.heard() {
                 return Some(stopped(signal).message);
             }
