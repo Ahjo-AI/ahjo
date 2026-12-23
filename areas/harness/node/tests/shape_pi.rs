@@ -970,6 +970,9 @@ async fn package_manifest_and_autoload() {
         "vskill",
         "Project v.",
     );
+    // One-file packages: the entry's filter does not switch them off.
+    put_ext(&srv.join("one-file.ts"));
+    put_ext(&srv.join("project-file.ts"));
     put(
         &agent.join("settings.json"),
         &json!({"packages": [
@@ -978,6 +981,8 @@ async fn package_manifest_and_autoload() {
             srv.join("skills-and-index").to_string_lossy(),
             {"source": srv.join("autoload-pkg").to_string_lossy(),
              "autoload": false, "skills": ["+skills/q"]},
+            {"source": srv.join("one-file.ts").to_string_lossy(),
+             "autoload": false},
             "npm:upkg@1.0.0",
             "npm:vpkg@1.0.0"
         ]})
@@ -987,6 +992,8 @@ async fn package_manifest_and_autoload() {
         &project.join(".pi/settings.json"),
         &json!({"packages": [
             {"source": "npm:upkg", "autoload": false, "skills": ["+skills/uskill"]},
+            {"source": srv.join("project-file.ts").to_string_lossy(),
+             "autoload": false, "extensions": ["-project-file.ts"]},
             "npm:vpkg"
         ]})
         .to_string(),
@@ -1036,6 +1043,13 @@ async fn package_manifest_and_autoload() {
         "a skills folder means no root index: {:#}",
         v["hooks"]
     );
+    // A one-file package loads whatever its entry says.
+    let one = hook("one-file.ts");
+    assert_eq!(one.len(), 1, "{one:#?}");
+    assert_eq!(one[0]["on"], true, "{}", one[0]);
+    let project_one = hook("project-file.ts");
+    assert_eq!(project_one.len(), 1, "{project_one:#?}");
+    assert_eq!(project_one[0]["on"], true, "{}", project_one[0]);
     assert_eq!(skill(&v, "q")["load"], "start");
     assert_eq!(skill(&v, "r")["load"], "off");
     assert_eq!(hook("autoload-pkg/extensions/d.ts")[0]["on"], false);
@@ -1425,6 +1439,87 @@ async fn switched_off_glob_and_described_packages() {
         v["notes"]
             .to_string()
             .contains("1 of 1 prompt template(s) load"),
+        "{:#}",
+        v["notes"]
+    );
+    node.stop().await;
+    for d in [&home, &srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// A skill from a `~` path in the user's settings, switched off with
+/// `pi config`: Pi writes the `-../../` line beside it, measured from
+/// the agent folder, and does not load the skill. The same for an
+/// extension and a prompt, and for `-~/...` and `!~/...` written by
+/// hand; a `+../../` line forces a skill back in over a `!` exclusion.
+#[tokio::test(flavor = "multi_thread")]
+async fn switched_off_from_a_tilde_path() {
+    let home = fresh_dir("ahjo-harness-pi-tilde-home");
+    let srv = fresh_dir("ahjo-harness-pi-tilde-srv");
+    let project = srv.join("proj");
+    std::fs::create_dir_all(project.join(".git")).unwrap();
+    put(&project.join(".git/HEAD"), "ref: refs/heads/main\n");
+    let agent = home.join(".pi/agent");
+    for name in ["c1", "c2", "c3"] {
+        put(
+            &home.join(format!(".claude/skills/{name}/SKILL.md")),
+            &format!("---\nname: {name}\ndescription: {name}.\n---\n"),
+        );
+    }
+    for name in ["off", "on"] {
+        put(
+            &home.join(format!("ext/{name}.ts")),
+            "export default (pi) => { pi.on(\"input\", () => {}); };\n",
+        );
+    }
+    put(&home.join("pr/p.md"), "A prompt.\n");
+    put(
+        &agent.join("settings.json"),
+        &json!({
+            "skills": [
+                "~/.claude/skills",
+                "-../../.claude/skills/c1/SKILL.md",
+                "-~/.claude/skills/c2",
+                "!../../.claude/skills/c3/**",
+                "+../../.claude/skills/c3/SKILL.md"
+            ],
+            "extensions": ["~/ext", "-../../ext/off.ts"],
+            "prompts": ["~/pr", "!~/pr/p.md"]
+        })
+        .to_string(),
+    );
+    let node = start(&home).await;
+    let v = shape(&node, &project).await;
+    let settings = agent.join("settings.json");
+    let settings = settings.to_string_lossy();
+    assert_eq!(skill(&v, "c1")["load"], "off", "{}", skill(&v, "c1"));
+    assert!(
+        skill(&v, "c1")["why"]
+            .as_str()
+            .unwrap()
+            .contains(settings.as_ref()),
+        "{}",
+        skill(&v, "c1")
+    );
+    assert_eq!(skill(&v, "c2")["load"], "off", "{}", skill(&v, "c2"));
+    assert_eq!(skill(&v, "c3")["load"], "start", "{}", skill(&v, "c3"));
+    let hook = |ends: &str| {
+        v["hooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|h| h["run"].as_str().unwrap().ends_with(ends))
+            .collect::<Vec<_>>()
+    };
+    let off = hook("ext/off.ts");
+    assert_eq!(off.len(), 1, "{off:#?}");
+    assert_eq!(off[0]["on"], false, "{}", off[0]);
+    assert_eq!(hook("ext/on.ts")[0]["on"], true);
+    assert!(
+        v["notes"]
+            .to_string()
+            .contains("0 of 1 prompt template(s) load"),
         "{:#}",
         v["notes"]
     );

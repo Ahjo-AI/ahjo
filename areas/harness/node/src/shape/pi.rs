@@ -38,8 +38,10 @@
 //! the outer repository's file loads too (resource-loader.js
 //! `findShadowedContextFile`).
 //!
-//! Packages: a folder's `package.json` `pi` key, when it lists
-//! resources, names all it gives, by path, glob and `!`/`+`/`-`
+//! Packages: a package that is one file loads as an extension
+//! whatever its entry's filter says. A folder's `package.json` `pi`
+//! key, when it lists resources, names all it gives, by path, glob
+//! and `!`/`+`/`-`
 //! patterns; without one its `extensions`, `skills` and `prompts`
 //! folders give, and a local folder with none of those loads its
 //! `index.ts` as an extension. A package entry with filters, or with
@@ -571,13 +573,92 @@ struct Resources {
     prompts: Vec<Resource>,
 }
 
-/// The names a settings pattern can match a resource by: its path, its
-/// path from `base`, its file name, and for a skill its folder's name,
-/// path and path from `base` (package-manager.js `matchesAnyPattern`).
+/// A path's parts with `.` and `..` cleaned out lexically, as Node's
+/// `path.resolve` cleans both sides before `path.relative`
+/// (package-manager.js). Links are not followed. The flag says
+/// whether the path is absolute.
+fn clean_parts(path: &Path) -> (bool, Vec<String>) {
+    let mut absolute = false;
+    let mut parts: Vec<String> = vec![];
+    for part in path.components() {
+        match part {
+            std::path::Component::RootDir => absolute = true,
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if parts.last().is_some_and(|last| last != "..") {
+                    parts.pop();
+                } else if !absolute {
+                    parts.push("..".into());
+                }
+            }
+            other => parts.push(other.as_os_str().to_string_lossy().into_owned()),
+        }
+    }
+    (absolute, parts)
+}
+
+/// `path` cleaned, as a string.
+fn cleaned(path: &Path) -> String {
+    let (absolute, parts) = clean_parts(path);
+    let joined = parts.join("/");
+    if absolute {
+        format!("/{joined}")
+    } else if joined.is_empty() {
+        ".".into()
+    } else {
+        joined
+    }
+}
+
+/// `path` from `base`, with `..` where it leaves `base`, as Node's
+/// `path.relative` gives it: a skill under `~/.claude/skills` is
+/// `../../.claude/skills/...` from the agent folder, which is the
+/// line `pi config` writes to switch it off. Nothing when one side
+/// is absolute and the other is not, or the two are the same folder.
+fn relative(base: &Path, path: &Path) -> Option<String> {
+    let (base_absolute, base_parts) = clean_parts(base);
+    let (path_absolute, path_parts) = clean_parts(path);
+    if base_absolute != path_absolute {
+        return None;
+    }
+    let common = base_parts
+        .iter()
+        .zip(&path_parts)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut out: Vec<&str> = vec![".."; base_parts.len() - common];
+    out.extend(path_parts[common..].iter().map(String::as_str));
+    (!out.is_empty()).then(|| out.join("/"))
+}
+
+/// A pattern as Pi reads it (package-manager.js): a leading `~`
+/// expands to the home folder, for `-`, `+` and `!` alike, and an
+/// absolute pattern also stands cleaned of `..`. A relative pattern
+/// is left as written, so `!./skills/bad` still excludes nothing.
+fn pattern_forms(pattern: &str, home: &Path) -> Vec<String> {
+    let expanded = match pattern.strip_prefix("~/") {
+        Some(rest) => format!("{}/{rest}", shown(home).trim_end_matches('/')),
+        None if pattern == "~" => shown(home),
+        None => pattern.to_owned(),
+    };
+    let mut out = vec![expanded.clone()];
+    if expanded.starts_with('/') {
+        let clean = cleaned(Path::new(&expanded));
+        if clean != expanded {
+            out.push(clean);
+        }
+    }
+    out
+}
+
+/// The names a settings pattern can match a resource by: its path,
+/// its path from `base` with `..` where it leaves `base`, its file
+/// name, and for a skill its folder's name, path and path from
+/// `base` (package-manager.js `matchesAnyPattern`).
 fn candidates(path: &Path, base: &Path) -> Vec<String> {
-    let mut out = vec![shown(path)];
-    if let Ok(rel) = path.strip_prefix(base) {
-        out.push(shown(rel));
+    let mut out = vec![shown(path), cleaned(path)];
+    if let Some(rel) = relative(base, path) {
+        out.push(rel);
     }
     if let Some(name) = path.file_name() {
         out.push(name.to_string_lossy().into_owned());
@@ -586,8 +667,9 @@ fn candidates(path: &Path, base: &Path) -> Vec<String> {
         && let Some(folder) = path.parent()
     {
         out.push(shown(folder));
-        if let Ok(rel) = folder.strip_prefix(base) {
-            out.push(shown(rel));
+        out.push(cleaned(folder));
+        if let Some(rel) = relative(base, folder) {
+            out.push(rel);
         }
         if let Some(name) = folder.file_name() {
             out.push(name.to_string_lossy().into_owned());
@@ -650,35 +732,40 @@ fn expand_braces(pattern: &str) -> Vec<String> {
     out
 }
 
-fn matches_any_pattern(patterns: &[&str], path: &Path, base: &Path) -> bool {
+fn matches_any_pattern(patterns: &[&str], path: &Path, base: &Path, home: &Path) -> bool {
     let names = candidates(path, base);
     patterns.iter().any(|p| {
-        expand_braces(p)
+        pattern_forms(p, home)
             .iter()
-            .any(|p| names.iter().any(|n| path_glob(p, n)))
+            .flat_map(|p| expand_braces(p))
+            .any(|p| names.iter().any(|n| path_glob(&p, n)))
     })
 }
 
 /// The names an exact `+path`/`-path` can match: the path and its path
-/// from `base`, and for a skill its folder's, never a bare file or
-/// folder name (package-manager.js `matchesAnyExactPattern`). A
-/// leading `./` in the pattern is dropped.
-fn matches_any_exact(patterns: &[&str], path: &Path, base: &Path) -> bool {
-    let mut names = vec![shown(path)];
-    if let Ok(rel) = path.strip_prefix(base) {
-        names.push(shown(rel));
+/// from `base`, `..` included, and for a skill its folder's, never a
+/// bare file or folder name (package-manager.js
+/// `matchesAnyExactPattern`). A leading `./` in the pattern is
+/// dropped and a leading `~` expands.
+fn matches_any_exact(patterns: &[&str], path: &Path, base: &Path, home: &Path) -> bool {
+    let mut names = vec![shown(path), cleaned(path)];
+    if let Some(rel) = relative(base, path) {
+        names.push(rel);
     }
     if path.file_name().is_some_and(|n| n == "SKILL.md")
         && let Some(folder) = path.parent()
     {
         names.push(shown(folder));
-        if let Ok(rel) = folder.strip_prefix(base) {
-            names.push(shown(rel));
+        names.push(cleaned(folder));
+        if let Some(rel) = relative(base, folder) {
+            names.push(rel);
         }
     }
     patterns.iter().any(|p| {
         let p = p.strip_prefix("./").unwrap_or(p);
-        names.iter().any(|n| n == p)
+        pattern_forms(p, home)
+            .iter()
+            .any(|p| names.iter().any(|n| n == p))
     })
 }
 
@@ -686,18 +773,18 @@ fn matches_any_exact(patterns: &[&str], path: &Path, base: &Path) -> bool {
 /// glob, `+path` forces in and `-path` forces out, those two exact
 /// paths only, in that order (package-manager.js `isEnabledByOverrides`,
 /// `splitPatterns`).
-fn enabled_by(entries: &[String], path: &Path, base: &Path) -> bool {
+fn enabled_by(entries: &[String], path: &Path, base: &Path, home: &Path) -> bool {
     let mut on = true;
     let excluded: Vec<&str> = entries.iter().filter_map(|e| e.strip_prefix('!')).collect();
-    if matches_any_pattern(&excluded, path, base) {
+    if matches_any_pattern(&excluded, path, base, home) {
         on = false;
     }
     let forced_in: Vec<&str> = entries.iter().filter_map(|e| e.strip_prefix('+')).collect();
-    if matches_any_exact(&forced_in, path, base) {
+    if matches_any_exact(&forced_in, path, base, home) {
         on = true;
     }
     let forced_out: Vec<&str> = entries.iter().filter_map(|e| e.strip_prefix('-')).collect();
-    if matches_any_exact(&forced_out, path, base) {
+    if matches_any_exact(&forced_out, path, base, home) {
         on = false;
     }
     on
@@ -1012,6 +1099,7 @@ fn manifest_files(
     kind: &str,
     origin: Origin,
     manifest: &Value,
+    home: &Path,
 ) -> Vec<(PathBuf, bool)> {
     let entries = strings(&manifest[kind]);
     let mut out: Vec<PathBuf> = vec![];
@@ -1031,7 +1119,7 @@ fn manifest_files(
     }
     out.into_iter()
         .map(|path| {
-            let on = enabled_by(&entries, &path, folder);
+            let on = enabled_by(&entries, &path, folder, home);
             (path, on)
         })
         .collect()
@@ -1053,7 +1141,13 @@ fn convention_files(rec: &mut Recorder, folder: &Path, kind: &str, origin: Origi
 /// loads none. With `autoload: false` nothing loads but what a plain
 /// pattern or a `+path` names (package-manager.js `applyPatterns`,
 /// `applyPackageFilter`).
-fn package_pattern_on(patterns: &[String], autoload_off: bool, path: &Path, base: &Path) -> bool {
+fn package_pattern_on(
+    patterns: &[String],
+    autoload_off: bool,
+    path: &Path,
+    base: &Path,
+    home: &Path,
+) -> bool {
     if patterns.is_empty() {
         return false;
     }
@@ -1063,29 +1157,29 @@ fn package_pattern_on(patterns: &[String], autoload_off: bool, path: &Path, base
         .map(String::as_str)
         .collect();
     let mut on = if autoload_off {
-        !plain.is_empty() && matches_any_pattern(&plain, path, base)
+        !plain.is_empty() && matches_any_pattern(&plain, path, base, home)
     } else {
-        plain.is_empty() || matches_any_pattern(&plain, path, base)
+        plain.is_empty() || matches_any_pattern(&plain, path, base, home)
     };
     let excluded: Vec<&str> = patterns
         .iter()
         .filter_map(|p| p.strip_prefix('!'))
         .collect();
-    if matches_any_pattern(&excluded, path, base) {
+    if matches_any_pattern(&excluded, path, base, home) {
         on = false;
     }
     let forced_in: Vec<&str> = patterns
         .iter()
         .filter_map(|p| p.strip_prefix('+'))
         .collect();
-    if matches_any_exact(&forced_in, path, base) {
+    if matches_any_exact(&forced_in, path, base, home) {
         on = true;
     }
     let forced_out: Vec<&str> = patterns
         .iter()
         .filter_map(|p| p.strip_prefix('-'))
         .collect();
-    if matches_any_exact(&forced_out, path, base) {
+    if matches_any_exact(&forced_out, path, base, home) {
         on = false;
     }
     on
@@ -1095,20 +1189,20 @@ fn package_pattern_on(patterns: &[String], autoload_off: bool, path: &Path, base
 /// with a `!`, `+` or `-` prefix. An `autoload: false` entry enters
 /// only the files its patterns name; the rest must not compete with
 /// the user's entry for the same package.
-fn package_pattern_names(patterns: &[String], path: &Path, base: &Path) -> bool {
+fn package_pattern_names(patterns: &[String], path: &Path, base: &Path, home: &Path) -> bool {
     let globs: Vec<&str> = patterns
         .iter()
         .map(|p| p.strip_prefix('!').unwrap_or(p))
         .filter(|p| !p.starts_with(['+', '-']))
         .collect();
-    if matches_any_pattern(&globs, path, base) {
+    if matches_any_pattern(&globs, path, base, home) {
         return true;
     }
     let exact: Vec<&str> = patterns
         .iter()
         .filter_map(|p| p.strip_prefix(['+', '-']))
         .collect();
-    matches_any_exact(&exact, path, base)
+    matches_any_exact(&exact, path, base, home)
 }
 
 /// The resources of one package folder, as its entry in `file` reads it
@@ -1128,6 +1222,7 @@ fn package_resources(
     entry: &Value,
     file: &Path,
     local: bool,
+    home: &Path,
     out: &mut Resources,
 ) {
     let manifest = pi_manifest(rec, folder, origin);
@@ -1158,7 +1253,7 @@ fn package_resources(
             // applied, else the convention folder
             // (`collectManifestFiles`).
             let all: Vec<PathBuf> = if named_any {
-                manifest_files(rec, folder, kind, origin, manifest_value)
+                manifest_files(rec, folder, kind, origin, manifest_value, home)
                     .into_iter()
                     .filter(|(_, on)| *on)
                     .map(|(path, _)| path)
@@ -1167,13 +1262,13 @@ fn package_resources(
                 convention_files(rec, folder, kind, origin)
             };
             for path in all {
-                let on = package_pattern_on(patterns, autoload_off, &path, folder);
-                let entered = !autoload_off || package_pattern_names(patterns, &path, folder);
+                let on = package_pattern_on(patterns, autoload_off, &path, folder, home);
+                let entered = !autoload_off || package_pattern_names(patterns, &path, folder, home);
                 found.push((path, (!on).then(|| entry_why.clone()), entered));
             }
         } else if autoload_off {
             let all: Vec<PathBuf> = if named_any {
-                manifest_files(rec, folder, kind, origin, manifest_value)
+                manifest_files(rec, folder, kind, origin, manifest_value, home)
                     .into_iter()
                     .filter(|(_, on)| *on)
                     .map(|(path, _)| path)
@@ -1186,7 +1281,7 @@ fn package_resources(
             }
         } else if entry.is_object() {
             if named {
-                for (path, on) in manifest_files(rec, folder, kind, origin, manifest_value) {
+                for (path, on) in manifest_files(rec, folder, kind, origin, manifest_value, home) {
                     found.push((path, (!on).then(|| manifest_why.clone()), true));
                 }
             } else {
@@ -1196,7 +1291,7 @@ fn package_resources(
             }
         } else if let Some(manifest) = &manifest {
             if named {
-                for (path, on) in manifest_files(rec, folder, kind, origin, manifest) {
+                for (path, on) in manifest_files(rec, folder, kind, origin, manifest, home) {
                     found.push((path, (!on).then(|| manifest_why.clone()), true));
                 }
             }
@@ -1444,8 +1539,9 @@ fn settings_entries(
             };
             for path in found {
                 let mut r = Resource::new(path.clone(), origin);
-                if (!filters.is_empty() && !matches_any_pattern(&filters, &path, base))
-                    || !enabled_by(&entries, &path, base)
+                if (!filters.is_empty()
+                    && !matches_any_pattern(&filters, &path, base, &roots.home.dir))
+                    || !enabled_by(&entries, &path, base, &roots.home.dir)
                 {
                     r = r.off(format!(
                         "switched off by a settings pattern in {}",
@@ -1473,12 +1569,13 @@ fn found(
     entries: &[String],
     file: &Path,
     base: &Path,
+    home: &Path,
 ) -> Vec<Resource> {
     paths
         .into_iter()
         .map(|path| {
             let r = Resource::new(path.clone(), origin);
-            if enabled_by(entries, &path, base) {
+            if enabled_by(entries, &path, base, home) {
                 r
             } else {
                 r.off(format!(
@@ -1532,43 +1629,25 @@ fn packages(
         });
         match located {
             Some(path) if path.is_file() => {
-                // A path to a file loads it as an extension.
-                let mut r = Resource::new(path.clone(), origin);
-                let patterns = entry
-                    .get("extensions")
-                    .filter(|v| v.is_array())
-                    .map(strings);
-                let on = match &patterns {
-                    Some(patterns) => package_pattern_on(
-                        patterns,
-                        autoload_off,
-                        &path,
-                        path.parent().unwrap_or(&path),
-                    ),
-                    None => !autoload_off,
-                };
-                if !on {
-                    r = r.off(format!(
-                        "switched off by the package entry in {}",
-                        shown(file)
-                    ));
-                }
-                // An `autoload: false` entry enters the file only
-                // when its patterns name it.
-                r.entered = !autoload_off
-                    || patterns.as_ref().is_some_and(|patterns| {
-                        package_pattern_names(
-                            patterns,
-                            &path,
-                            path.parent().unwrap_or(&path),
-                        )
-                    });
-                out.extensions.push(r);
+                // A path to a file loads it as an extension, whatever
+                // its entry's filter or `autoload: false` says: Pi
+                // ignores filters on a one-file package
+                // (package-manager.js).
+                out.extensions.push(Resource::new(path, origin));
             }
             Some(folder) => {
                 let local = npm_name(source).is_none() && git_path(source).is_none();
                 let mut found = Resources::default();
-                package_resources(rec, &folder, origin, entry, file, local, &mut found);
+                package_resources(
+                    rec,
+                    &folder,
+                    origin,
+                    entry,
+                    file,
+                    local,
+                    &roots.home.dir,
+                    &mut found,
+                );
                 extend(&mut out, found);
             }
             None => rec.notes.push(format!(
@@ -1620,6 +1699,7 @@ fn resources(
         &entries_of(project, "extensions"),
         project_file,
         &project_base,
+        &roots.home.dir,
     ));
     project_folders.skills.extend(found(
         skill_files(&project_base.join("skills"), SkillFolder::Plain),
@@ -1627,6 +1707,7 @@ fn resources(
         &entries_of(project, "skills"),
         project_file,
         &project_base,
+        &roots.home.dir,
     ));
     let home_agents = canonical(&roots.home.dir.join(".agents/skills"));
     let mut d = dir.to_owned();
@@ -1639,6 +1720,7 @@ fn resources(
                 &entries_of(project, "skills"),
                 project_file,
                 &d.join(".agents"),
+                &roots.home.dir,
             ));
         }
         if Some(d.as_path()) == root || d.parent().is_none() {
@@ -1652,6 +1734,7 @@ fn resources(
         &entries_of(project, "prompts"),
         project_file,
         &project_base,
+        &roots.home.dir,
     ));
     gate(&mut project_folders, trust);
     extend(&mut out, project_folders);
@@ -1667,6 +1750,7 @@ fn resources(
         &entries_of(global, "extensions"),
         global_file,
         agent,
+        &roots.home.dir,
     ));
     out.skills.extend(found(
         skill_files(&agent.join("skills"), SkillFolder::Plain),
@@ -1674,6 +1758,7 @@ fn resources(
         &entries_of(global, "skills"),
         global_file,
         agent,
+        &roots.home.dir,
     ));
     out.skills.extend(found(
         skill_files(&roots.home.dir.join(".agents/skills"), SkillFolder::Agents),
@@ -1681,6 +1766,7 @@ fn resources(
         &entries_of(global, "skills"),
         global_file,
         &roots.home.dir.join(".agents"),
+        &roots.home.dir,
     ));
     out.prompts.extend(found(
         md_files(&agent.join("prompts")),
@@ -1688,6 +1774,7 @@ fn resources(
         &entries_of(global, "prompts"),
         global_file,
         agent,
+        &roots.home.dir,
     ));
 
     // Packages last. The same package in both settings files counts

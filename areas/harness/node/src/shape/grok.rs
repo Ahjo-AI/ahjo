@@ -922,7 +922,9 @@ fn skill_file(file: &Path, origin: Origin, folder_name: &str) -> Option<SeenSkil
         .cloned()
         .unwrap_or_else(|| first_paragraph(&text));
     // A name with nothing ASCII in it leaves nothing; Grok then uses
-    // the folder's name.
+    // the folder's name. When neither has an ASCII letter or digit,
+    // Grok does not list the skill at all (seen in `inspect`): it is
+    // shown off, under its folder's name as written.
     let name = skill_name(
         front
             .get("name")
@@ -930,15 +932,15 @@ fn skill_file(file: &Path, origin: Origin, folder_name: &str) -> Option<SeenSkil
             .map(String::as_str)
             .unwrap_or(folder_name),
     );
-    let name = if name.is_empty() {
+    let (name, unlisted) = if name.is_empty() {
         let folder = skill_name(folder_name);
         if folder.is_empty() {
-            folder_name.to_owned()
+            (folder_name.to_owned(), true)
         } else {
-            folder
+            (folder, false)
         }
     } else {
-        name
+        (name, false)
     };
     Some(SeenSkill {
         name,
@@ -946,9 +948,16 @@ fn skill_file(file: &Path, origin: Origin, folder_name: &str) -> Option<SeenSkil
         path: shown(file),
         target: file.parent().and_then(target).map(|p| shown(&p)),
         origin,
-        load: Load::Start,
-        why: (front.get("disable-model-invocation").map(String::as_str) == Some("true"))
-            .then(|| "only when asked for by name".to_owned()),
+        load: if unlisted { Load::Off } else { Load::Start },
+        why: if unlisted {
+            Some(
+                "Grok does not list a skill whose name and folder have no ASCII letter or digit"
+                    .to_owned(),
+            )
+        } else {
+            (front.get("disable-model-invocation").map(String::as_str) == Some("true"))
+                .then(|| "only when asked for by name".to_owned())
+        },
         ..SeenSkill::default()
     })
 }

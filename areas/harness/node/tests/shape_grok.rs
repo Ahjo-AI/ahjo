@@ -833,8 +833,10 @@ async fn hooks_and_skills_as_grok_has_them() {
         &home.join(".cursor/skills/shell/SKILL.md"),
         "---\nname: shell\ndescription: Cursor's shell.\n---\n",
     );
-    // Names outside ASCII: a letter becomes a hyphen, and a name with
-    // nothing left takes its folder's name.
+    // Names outside ASCII: a letter becomes a hyphen. A name with
+    // nothing left takes its folder's name, and when the folder has
+    // no ASCII letter or digit either, Grok does not list the skill
+    // at all; the same for a command file.
     put(
         &home.join(".grok/skills/päivä/SKILL.md"),
         "---\nname: päivä\ndescription: A day.\n---\n",
@@ -846,6 +848,10 @@ async fn hooks_and_skills_as_grok_has_them() {
     put(
         &home.join(".grok/skills/韓国語/SKILL.md"),
         "---\nname: 한국어\ndescription: Korean.\n---\n",
+    );
+    put(
+        &home.join(".grok/commands/日本.md"),
+        "---\ndescription: A command.\n---\n",
     );
     put(
         &home.join(".claude/settings.json"),
@@ -874,8 +880,14 @@ async fn hooks_and_skills_as_grok_has_them() {
     );
     let skill = find(&v, "skills", "name", "my-skill-two");
     assert_eq!(skill["description"], "Does a thing.");
-    for name in ["p-iv", "日本語", "韓国語"] {
-        assert_eq!(find(&v, "skills", "name", name)["load"], "start", "{name}");
+    assert_eq!(find(&v, "skills", "name", "p-iv")["load"], "start");
+    for name in ["日本語", "韓国語", "日本"] {
+        let skill = find(&v, "skills", "name", name);
+        assert_eq!(skill["load"], "off", "{name}: {skill}");
+        assert!(
+            skill["why"].as_str().unwrap().contains("no ASCII"),
+            "{name}: {skill}"
+        );
     }
     assert!(
         !v["skills"]
