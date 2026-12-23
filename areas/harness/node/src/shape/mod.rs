@@ -27,6 +27,7 @@ mod codex;
 pub mod commands;
 pub mod edit;
 mod freehand;
+mod front;
 mod grok;
 mod kept;
 mod pi;
@@ -286,7 +287,7 @@ pub fn source(path: &Path, origin: Origin, hooks: bool) -> Source {
 /// literal block (`>` or `|`) joined into one line.
 pub fn front_matter(text: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    let mut lines = text.lines();
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
     if lines.next().map(str::trim) != Some("---") {
         return out;
     }

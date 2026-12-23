@@ -332,6 +332,16 @@ async fn a_plugin_of_the_project_takes_the_place_of_the_users_of_its_name() {
         .collect();
     let both = [of(&theirs, "start"), of(&deeper, "start"), of(&mine, "off")];
     assert_eq!(skills, both.iter().collect::<Vec<_>>());
+    // Their rules go before the project's own, the user's plugins first.
+    let rules = stand(&v, "instructions").into_iter().map(|(path, _)| path);
+    let rules: Vec<_> = rules.filter(|path| !path.ends_with("more.md")).collect();
+    let first = rules.iter().position(|path| path.contains("/plugins/"));
+    let mut order: Vec<_> = [&mine, &theirs, &deeper]
+        .iter()
+        .map(|at| p(&at.join("rules/r.md")))
+        .collect();
+    order.push(p(&w.project.join("AGENTS.md")));
+    assert_eq!(rules[first.unwrap()..][..4], order, "{rules:#?}");
 
     // The user's manifest says for both folders of one name whether they are off.
     let namesake = w.gemini.join("config/plugins/theirs");

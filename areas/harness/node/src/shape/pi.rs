@@ -58,7 +58,8 @@
 //! resolve in this order: project settings entries, project folders,
 //! user settings entries, user folders, then packages last, and the
 //! first entry for a file wins, on or off (package-manager.js). A
-//! skill with no description does not load; one with
+//! skill with no description, or whose front matter is no YAML, does not
+//! load ([`front`]); one with
 //! `disable-model-invocation` is left out of the prompt and
 //! runs only when asked for by name.
 //!
@@ -89,14 +90,14 @@
 //! servers and the model a session picks are not in its answer.
 
 use super::{
-    Recorder, Roots, ancestors, canonical, front_matter, git_root, ignored_by, instruction, leaves,
-    main_root, path_glob, shown, target,
+    Recorder, Roots, ancestors, canonical, front, front_matter, git_root, ignored_by, instruction,
+    leaves, main_root, path_glob, shown, target,
 };
 use ahjo_harness_contract::shape::{
     Basis, Fact, Hook, HookAt, Instruction, Load, Mode, Origin, SeenSkill, Server, Setting, Shape,
 };
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The version the rules here were checked with, as it gives it itself.
@@ -407,7 +408,8 @@ fn instructions(agent: &Path, dir: &Path, root: Option<&Path>, trust: &Trust) ->
         ("SYSTEM.md", "replaces the system prompt"),
         ("APPEND_SYSTEM.md", "is added to the system prompt"),
     ] {
-        let project = instruction(&dir.join(".pi").join(name), Origin::Project, Load::Start);
+        let own = dir.join(".pi").join(name);
+        let project = instruction(&own, Origin::Project, Load::Start);
         let global = instruction(&agent.join(name), Origin::User, Load::Start);
         match (project, global) {
             (Some(mut p), global) if trust.trusted() => {
@@ -417,7 +419,7 @@ fn instructions(agent: &Path, dir: &Path, root: Option<&Path>, trust: &Trust) ->
                 if let Some(mut g) = global {
                     g.load = Load::Off;
                     g.basis = Some(Basis::Inferred);
-                    g.why = Some(format!("the project's {name} is read instead"));
+                    g.why = Some(format!("the project's {} is read instead", shown(&own)));
                     out.push(g);
                 }
             }
@@ -511,8 +513,8 @@ fn instructions(agent: &Path, dir: &Path, root: Option<&Path>, trust: &Trust) ->
             } else if !first {
                 i.load = Load::Off;
                 i.why = Some(format!(
-                    "{} in this folder is read instead",
-                    winner.as_deref().unwrap_or_default()
+                    "{} is read instead",
+                    shown(&d.join(winner.as_deref().unwrap_or_default()))
                 ));
             }
             if i.load == Load::Start {
@@ -1944,7 +1946,14 @@ fn skills(resources: &[Resource]) -> Vec<SeenSkill> {
                 continue;
             }
         };
-        let front = front_matter(&text);
+        // What Pi cannot read is no skill; its name is told all the same.
+        let strict = front::front(&text, front::Of::PiSkill);
+        let refused = strict == Err(front::Unread::Refused);
+        let long = strict == Err(front::Unread::Long);
+        let front = strict.unwrap_or_else(|why| match why {
+            front::Unread::Refused => front_matter(&text),
+            front::Unread::Long => BTreeMap::new(),
+        });
         let name = front
             .get("name")
             .filter(|n| !n.is_empty())
@@ -1953,7 +1962,8 @@ fn skills(resources: &[Resource]) -> Vec<SeenSkill> {
         let description = front.get("description").cloned().unwrap_or_default();
         // A `.md` file other than `SKILL.md` with no description is not
         // a skill at all (skills.js).
-        if description.trim().is_empty() && r.path.file_name().is_some_and(|n| n != "SKILL.md") {
+        let loose = r.path.file_name().is_some_and(|n| n != "SKILL.md");
+        if loose && !long && (refused || description.trim().is_empty()) {
             continue;
         }
         let mut s = SeenSkill {
@@ -1970,10 +1980,17 @@ fn skills(resources: &[Resource]) -> Vec<SeenSkill> {
         if !r.on {
             s.load = Load::Off;
             s.why = r.off_why.clone();
+        } else if long {
+            s.load = Load::Off;
+            s.why = Some(front::LONG.into());
+            s.basis = Some(Basis::Unknown);
         } else if description.trim().is_empty() {
             // A skill with no description does not load (skills.js).
             s.load = Load::Off;
             s.why = Some("it has no description, so Pi does not load it".into());
+        } else if refused {
+            s.load = Load::Off;
+            s.why = Some("Pi cannot read its front matter as YAML, so it does not load it (a line of text with a colon in it, for one, has to be in quotes)".into());
         } else if front.get("disable-model-invocation").map(String::as_str) == Some("true") {
             s.why = Some("left out of the prompt; only when asked for by name".into());
         }

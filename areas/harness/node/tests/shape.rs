@@ -842,6 +842,52 @@ async fn a_hidden_matcher_and_codex_trust_outlive_an_edit() {
     ended(node, &w).await;
 }
 
+/// What rests on a settings file names it in full, so that a chat which may
+/// not see the file is not told either.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_out_by_a_settings_file_names_it_in_full() {
+    let w = world();
+    let local = w.dir.join(".claude/settings.local.json");
+    let refused = json!({ "disabledMcpjsonServers": ["weather"] });
+    put(&local, &refused.to_string());
+    let servers = json!({ "mcpServers": { "beds": { "command": "own" } } });
+    put(&w.home.join(".claude.json"), &servers.to_string());
+    let codex = w.home.join(".codex/config.toml");
+    let trust = format!(
+        "[projects.{:?}]\ntrust_level = \"untrusted\"\n",
+        w.project.to_string_lossy()
+    );
+    put(&codex, &trust);
+    put(
+        &w.project.join(".codex/config.toml"),
+        "[mcp_servers.beds]\ncommand = \"beds-mcp\"\n",
+    );
+    let hooks =
+        json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "x" }] }] } });
+    put(&w.project.join(".codex/hooks.json"), &hooks.to_string());
+    let node = started(&w).await;
+    let shape = async |harness: &str| {
+        let asked = json!({ "dir": w.dir.to_string_lossy(), "harness": harness });
+        node.call("harness_show_shape", asked).await.unwrap()
+    };
+    let says = |list: &Value, key: &str, file: &Path| {
+        let file = file.to_string_lossy();
+        let all = list.as_array().unwrap().iter();
+        let words = all.filter_map(|one| one[key].as_str());
+        words.filter(|why| why.contains(&*file)).count()
+    };
+    let claude = shape("claude").await;
+    assert_eq!(says(&claude["servers"], "why", &local), 1, "{claude:#}");
+    let project = w.project.join(".mcp.json");
+    assert_eq!(says(&claude["servers"], "why", &project), 1, "{claude:#}");
+    let shown = shape("codex").await;
+    assert_eq!(says(&shown["servers"], "why", &codex), 1, "{shown:#}");
+    assert_eq!(says(&shown["instructions"], "why", &codex), 1, "{shown:#}");
+    // The user's two hooks and the project's one.
+    assert_eq!(says(&shown["hooks"], "note", &codex), 3, "{shown:#}");
+    ended(node, &w).await;
+}
+
 /// A hook switched off is kept with its file's full path, however the file
 /// was named: whether a chat may see it goes by that path.
 #[tokio::test(flavor = "multi_thread")]

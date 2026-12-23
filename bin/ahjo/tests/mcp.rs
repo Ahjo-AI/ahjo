@@ -871,10 +871,31 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
             "env": { "PLACE": "wren" },
             "hooks": { "Stop": [hook("say wren")] },
             "claudeMdExcludes": ["**/rules/q*"],
+            "skillOverrides": { "probe": "name-only" },
         })
         .to_string(),
     )
     .unwrap();
+    // Withheld files that take the place of ones a chat may read: a Pi
+    // skill's and Codex's user instructions.
+    let pi_first = dir.join(".pi/agent/skills/first/SKILL.md");
+    let codex_first = dir.join(".codex/AGENTS.override.md");
+    for (file, text) in [
+        (&pi_first, "---\nname: twice\ndescription: One.\n---\n"),
+        (
+            &dir.join(".pi/agent/skills/later/SKILL.md"),
+            "---\nname: twice\ndescription: Two.\n---\n",
+        ),
+        (&codex_first, "First.\n"),
+        (&dir.join(".codex/AGENTS.md"), "Later.\n"),
+    ] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    // One whose being there is told by the project's trust.
+    let codex_project = workshop.join(".codex/config.toml");
+    std::fs::create_dir_all(workshop.join(".codex")).unwrap();
+    std::fs::write(&codex_project, "model = \"wren\"\n").unwrap();
     let codex_config = dir.join(".codex/config.toml");
     std::fs::create_dir_all(dir.join(".codex")).unwrap();
     std::fs::write(&codex_config, "model = \"open\"\n").unwrap();
@@ -902,7 +923,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     git(&["commit", "-qm", "old"]);
     git(&["mv", "secrets/old.env", "moved.env"]);
     let more = format!(
-        "withheld_from_connectors = [{:?}, {:?}, {:?}, {:?}, {:?}, {:?}, {:?}]\nserved_to_connectors = [{:?}, {:?}]\n\
+        "withheld_from_connectors = [{:?}, {:?}, {:?}, {:?}, {:?}, {:?}, {:?}, {:?}, {:?}, {:?}]\nserved_to_connectors = [{:?}, {:?}]\n\
          [node]\nconnectors = {{ listen = \"127.0.0.1:0\" }}\n[harness]\nhome = {:?}\npath = []\n",
         secrets,
         dir.join("creds.json"),
@@ -911,6 +932,9 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
         own_notes,
         unread,
         codex_config,
+        pi_first,
+        codex_first,
+        codex_project,
         secrets.join("handy.env"),
         secrets.join("alias.env"),
         dir,
@@ -1113,6 +1137,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
         "PLACE",
         "settings.local.json",
         "**/rules/q*",
+        "listed by name only",
         "CLAUDE.local.md",
         "brought.md",
         "further.md",
@@ -1124,11 +1149,42 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
         assert!(!text.contains(kept), "{kept} in {some}");
     }
     assert!(text.contains("not served to a chat"), "{some}");
-    // Nor is a hook or a setting in one changed, and Codex keeps each hook's
-    // switch in a file of its own, withheld here.
+    // Nor does the file whose place a withheld one takes say its name.
+    for (harness, shown, kept) in [
+        ("pi", "skills/later/SKILL.md", "skills/first"),
+        ("codex", ".codex/AGENTS.md", "AGENTS.override.md"),
+        ("codex", ".codex/AGENTS.md", "The project is not trusted"),
+    ] {
+        let asked = json!({ "command": "harness_show_shape",
+                            "arguments": { "dir": path(&workshop), "harness": harness } });
+        let all = call(own, "/mcp/assistant", "swarm_read", asked.clone()).await;
+        let some = call(door, "/mcp/assistant", "swarm_read", asked).await;
+        let (all, some) = (all.to_string(), some.to_string());
+        assert!(all.contains(shown) && all.contains(kept), "{all}");
+        assert!(some.contains(shown) && !some.contains(kept), "{some}");
+        assert!(some.contains("not served to a chat"), "{some}");
+    }
+    // Nor does a server or a hook that is out by a withheld file.
     let codex_hooks = dir.join(".codex/hooks.json");
     let hooks = json!({ "hooks": { "Stop": [hook("say open")] } }).to_string();
     std::fs::write(&codex_hooks, &hooks).unwrap();
+    let servers = json!({ "mcpServers": { "twice": { "command": "x" } } }).to_string();
+    std::fs::write(&unread, &servers).unwrap();
+    std::fs::write(dir.join(".claude.json"), &servers).unwrap();
+    for (harness, shown, kept) in [
+        ("claude", "twice", "server of the same name"),
+        ("codex", "say open", "not trusted yet"),
+    ] {
+        let asked = json!({ "command": "harness_show_shape",
+                            "arguments": { "dir": path(&workshop), "harness": harness } });
+        let all = call(own, "/mcp/assistant", "swarm_read", asked.clone()).await;
+        let some = call(door, "/mcp/assistant", "swarm_read", asked).await;
+        let (all, some) = (all.to_string(), some.to_string());
+        assert!(all.contains(shown) && all.contains(kept), "{all}");
+        assert!(some.contains(shown) && !some.contains(kept), "{some}");
+    }
+    // Nor is a hook or a setting in one changed, and Codex keeps each hook's
+    // switch in a file of its own, withheld here.
     for (harness, file, was) in [
         ("claude", &local, "say wren"),
         ("codex", &codex_hooks, "say open"),

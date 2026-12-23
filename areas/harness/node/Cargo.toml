@@ -19,6 +19,7 @@ axum = { version = "0.8", default-features = false, features = ["json"] }
 ahjo-term = { path = "../../../engine/term" }
 futures-util = "0.3"
 regex = "1"
+saphyr-parser = "0.4"
 schemars.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

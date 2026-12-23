@@ -12,11 +12,13 @@
 //! hooks and servers do not count when a link leads out of the repository;
 //! its `AGENTS.md` and `GEMINI.md` do.
 //!
-//! Rules: the user's `AGENTS.md` and `GEMINI.md`; then, the fewer folders
-//! deep the earlier, `AGENTS.md` and `GEMINI.md` of each folder and its
-//! `.agents`, and the files right in a `rules` folder that say in their
-//! front matter when they load (`trigger`). One file under two names counts
-//! once. Each is cut at 24,000 bytes, what it imports (`@[label](path)`, one
+//! Rules: the user's `AGENTS.md` and `GEMINI.md`; the `rules` folders of the
+//! user's plugins, then of the project's from the root down; then, the fewer
+//! folders deep the earlier, `AGENTS.md` and `GEMINI.md` of each folder and
+//! its `.agents`, and the files right in another `rules` folder. A file in a
+//! `rules` folder says in its front matter when it loads (`trigger`), a
+//! plugin's `AGENTS.md` and `GEMINI.md` always do. One file under two names
+//! counts once. Each is cut at 24,000 bytes, what it imports (`@[label](path)`, one
 //! level) included, and all together at 60,000: the largest are then only
 //! named.
 //!
@@ -53,6 +55,7 @@
 
 mod text;
 
+use super::front::{ASKED, LONG, Of, Unread, front};
 use super::{Roots, ancestors, instruction, shadow, shown, source, target, unread};
 use ahjo_harness_contract::shape::{
     Basis, Fact, Hook, HookAt, Instruction, Load, Mode, Origin, SeenSkill, Server, Setting, Shape,
@@ -61,7 +64,7 @@ use ahjo_harness_contract::shape::{
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
-use text::{ASKED, commented, front, json, marked, strict};
+use text::{commented, json, marked, strict};
 
 /// The version the rules here were checked with, as it gives it itself.
 pub const CHECKED: &str = "1.6.3";
@@ -478,9 +481,17 @@ impl Reader<'_> {
                 return Some(rule);
             }
             used = body(&text);
-            let Some(front) = front(&text, &["globs", "glob"]) else {
-                rule.off("it has no front matter that agy can read");
-                return Some(rule);
+            let front = match front(&text, Of::AgyRule(&["globs", "glob"])) {
+                Ok(front) => front,
+                Err(Unread::Refused) => {
+                    rule.off("it has no front matter that agy can read");
+                    return Some(rule);
+                }
+                Err(Unread::Long) => {
+                    rule.item.basis = Some(Basis::Unknown);
+                    rule.off(LONG);
+                    return Some(rule);
+                }
             };
             let said = |key: &str| front.get(key).filter(|value| !value.is_empty());
             match said("trigger").map(|when| when.trim()) {
@@ -528,7 +539,7 @@ impl Reader<'_> {
             .flat_map(|at| [at.join("AGENTS.md"), at.join("GEMINI.md")])
             .collect();
         // The order they are found in, which decides the name of a file that
-        // has several; that of plugins among them was not seen.
+        // has several; where a plugin's file has another name was not seen.
         let mut found: Vec<(PathBuf, usize, Kind)> = vec![];
         let from = |of: &Folder| Folder {
             path: of.path.clone(),
@@ -567,16 +578,19 @@ impl Reader<'_> {
             }
         }
 
-        let mut out = self.once(
-            user.into_iter().map(|path| (path, 0, Kind::Always)),
-            &folders,
-        );
+        let user = user.into_iter().map(|path| (path, 0, Kind::Always));
+        let mut all = self.once(user, &folders);
         let mut rest = self.once(found.into_iter(), &folders);
-        rest.sort_by_cached_key(|rule| {
-            let path = PathBuf::from(&rule.item.path);
-            (path.components().count(), rule.item.path.clone())
+        rest.sort_by_cached_key(|(at, rule)| {
+            if (own..project).contains(at) {
+                // As found: the user's plugins, then the project's.
+                return (0, *at, String::new());
+            }
+            let deep = Path::new(&rule.item.path).components().count();
+            (1, deep, rule.item.path.clone())
         });
-        out.append(&mut rest);
+        all.append(&mut rest);
+        let mut out: Vec<Rule> = all.into_iter().map(|(_, rule)| rule).collect();
 
         loop {
             let counted = |rule: &&mut Rule| rule.item.load == Load::Start;
@@ -608,23 +622,24 @@ impl Reader<'_> {
         }
     }
 
-    /// The rules among `found` that are there. Of several names for one file
-    /// the first is used, those in a plugin that is off left out.
+    /// The rules among `found` that are there, each with its folder. Of several
+    /// names for one file the first is used, those in a plugin that is off left
+    /// out.
     fn once(
         &mut self,
         found: impl Iterator<Item = (PathBuf, usize, Kind)>,
         folders: &[(Folder, Option<String>)],
-    ) -> Vec<Rule> {
+    ) -> Vec<(usize, Rule)> {
         let mut seen: BTreeMap<PathBuf, String> = BTreeMap::new();
         let mut out = vec![];
-        for (path, folder, kind) in found {
-            let (folder, off) = &folders[folder];
+        for (path, at, kind) in found {
+            let (folder, off) = &folders[at];
             let Some(mut rule) = self.rule(&path, folder, kind) else {
                 continue;
             };
             if let Some(why) = off {
                 rule.off(why);
-                out.push(rule);
+                out.push((at, rule));
                 continue;
             }
             let real = path.canonicalize().unwrap_or(path);
@@ -634,7 +649,7 @@ impl Reader<'_> {
                     seen.insert(real, rule.item.path.clone());
                 }
             }
-            out.push(rule);
+            out.push((at, rule));
         }
         out
     }
@@ -1075,12 +1090,22 @@ fn skills_of(folders: Vec<PathBuf>, of: &Folder, notes: &mut Vec<String>) -> Vec
             notes.push(unread(&file, "text"));
             return None;
         };
-        let front = front(&String::from_utf8_lossy(&text), &[]);
-        let said = |key: &str| front.as_ref()?.get(key).filter(|v| !v.is_empty()).cloned();
+        let front = front(&String::from_utf8_lossy(&text), Of::AgySkill);
+        let long = front == Err(Unread::Long);
+        let said = |key: &str| {
+            front
+                .as_ref()
+                .ok()?
+                .get(key)
+                .filter(|v| !v.is_empty())
+                .cloned()
+        };
         let asked = said(ASKED).unwrap_or_default().to_lowercase();
         let why = if !of.holds(&file) {
             Some("it leads out of the repository")
-        } else if front.is_none() {
+        } else if long {
+            Some(LONG)
+        } else if front.is_err() {
             Some("it has no front matter that agy can read, so agy passes it by")
         } else {
             let yes = ["true", "yes", "on", "y"].contains(&&*asked);
@@ -1098,7 +1123,11 @@ fn skills_of(folders: Vec<PathBuf>, of: &Folder, notes: &mut Vec<String>) -> Vec
                 Load::Start
             },
             why: why.map(str::to_owned),
-            basis: Some(Basis::Observed),
+            basis: Some(if long {
+                Basis::Unknown
+            } else {
+                Basis::Observed
+            }),
             modes: vec![],
         })
     };

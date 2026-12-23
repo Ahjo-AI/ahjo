@@ -152,10 +152,12 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
             });
         }
     }
-    if !trusted && layers.iter().any(|l| l.file.origin == Origin::Project) {
-        notes.push(
-            "The project is not trusted: its .codex/config.toml and hooks are not used".into(),
-        );
+    for l in layers.iter().filter(|l| !l.on) {
+        notes.push(format!(
+            "The project is not trusted in {}: {} and the hooks beside it are not used",
+            shown(&user_file),
+            l.file.path
+        ));
     }
     // Where hooks and settings can go: the user's files, and the folder's
     // own project files.
@@ -170,21 +172,26 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
     shape.instructions = instructions(roots, dir, &project_dirs, &trust, &layers, &mut notes);
     shape.skills = skills(roots, &project_dirs, &user, &effective);
     shape.hooks = hooks(roots, &layers, &user, &mut notes);
-    if effective(&["features", "hooks"]) == Some(Value::Bool(false))
-        || effective(&["features", "codex_hooks"]) == Some(Value::Bool(false))
-    {
+    let off = |key| match decided(&layers, &["features", key]) {
+        Some((Value::Bool(false), file)) => Some(file),
+        _ => None,
+    };
+    if let Some(file) = off("hooks").or_else(|| off("codex_hooks")) {
         for h in &mut shape.hooks {
             h.on = false;
         }
-        notes.push("features.hooks is off: no hook runs".into());
+        notes.push(format!("features.hooks is off in {file}: no hook runs"));
     }
     shape.settings = settings(&layers, given);
-    shape.servers = servers(&layers);
+    shape.servers = servers(&layers, &user_file);
     if user["plugins"]
         .as_object()
         .is_some_and(|p| p.values().any(|v| v["enabled"] != Value::Bool(false)))
     {
-        notes.push("Plugins are on: their skills, hooks and servers are not shown".into());
+        notes.push(format!(
+            "Plugins are on, by {}: their skills, hooks and servers are not shown",
+            shown(&user_file)
+        ));
     }
     shape.notes = notes;
     shape
@@ -220,7 +227,7 @@ fn instructions(
     if let Some(mut i) = instruction(&main, Origin::User, Load::Start) {
         if override_wins {
             i.load = Load::Off;
-            i.why = Some("AGENTS.override.md is read instead".into());
+            i.why = Some(format!("{} is read instead", shown(&over)));
         } else if blank(&main) {
             i.load = Load::Off;
             i.why = Some("blank".into());
@@ -268,7 +275,11 @@ fn instructions(
         }
         if untrusted {
             i.load = Load::Off;
-            i.why = Some("the project is marked untrusted".into());
+            let file = home.join("config.toml");
+            i.why = Some(format!(
+                "the project is marked untrusted in {}",
+                shown(&file)
+            ));
         } else if budget == 0 {
             i.load = Load::Off;
             i.why = Some(format!("project_doc_max_bytes is 0{set_in}"));
@@ -307,7 +318,7 @@ fn instructions(
     // Memories.
     let memories_on = effective(&["features", "memories"]) == Some(Value::Bool(true))
         || effective(&["features", "memory_tool"]) == Some(Value::Bool(true));
-    let use_them = effective(&["memories", "use_memories"]) != Some(Value::Bool(false));
+    let unused = decided(&["memories", "use_memories"]).filter(|(on, _)| *on == Value::Bool(false));
     let folder = if effective(&["memories", "version"]).and_then(|v| v.as_str().map(str::to_owned))
         == Some("v2".into())
     {
@@ -320,15 +331,16 @@ fn instructions(
         Origin::Memory,
         Load::Start,
     ) {
-        if memories_on && use_them {
-            i.why = Some("about 2,500 tokens of it".into());
-        } else {
+        i.why = Some(match (memories_on, unused) {
+            (true, None) => "about 2,500 tokens of it".into(),
+            (true, Some((_, file))) => format!("memories.use_memories is off in {file}"),
+            (false, _) => match decided(&["features", "memories"]) {
+                Some((_, file)) => format!("features.memories is off in {file}"),
+                None => "features.memories is not on".into(),
+            },
+        });
+        if i.why.as_deref() != Some("about 2,500 tokens of it") {
             i.load = Load::Off;
-            i.why = Some(if memories_on {
-                "memories.use_memories is off".into()
-            } else {
-                "features.memories is off".into()
-            });
         }
         out.push(i);
     }
@@ -434,6 +446,10 @@ fn skills(
         }
     });
     // [[skills.config]] in the user's file switches skills by name or path.
+    let off = format!(
+        "switched off by skills.config in {}",
+        shown(&home.join("config.toml"))
+    );
     for entry in user["skills"]["config"].as_array().into_iter().flatten() {
         let on = entry["enabled"].as_bool().unwrap_or(true);
         for s in all.iter_mut() {
@@ -441,13 +457,13 @@ fn skills(
             let pathed = entry["path"].as_str() == Some(s.path.as_str());
             if named || pathed {
                 if on {
-                    if s.why.as_deref() == Some("switched off in skills.config") {
+                    if s.why.as_ref() == Some(&off) {
                         s.load = Load::Start;
                         s.why = None;
                     }
                 } else {
                     s.load = Load::Off;
-                    s.why = Some("switched off in skills.config".into());
+                    s.why = Some(off.clone());
                 }
             }
         }
@@ -520,6 +536,8 @@ pub fn trust_hash(event: &str, matcher: Option<&str>, h: &Value) -> Option<Strin
 
 fn hooks(roots: &Roots, layers: &[Layer], user: &Value, notes: &mut Vec<String>) -> Vec<Hook> {
     let state = &user["hooks"]["state"];
+    // Where the user's trust is kept, in the project and in each hook.
+    let kept = shown(&codex_home(roots).join("config.toml"));
     let mut out = vec![];
     for layer in layers {
         let folder = Path::new(&layer.file.path)
@@ -554,23 +572,22 @@ fn hooks(roots: &Roots, layers: &[Layer], user: &Value, notes: &mut Vec<String>)
                     let trusted = s["trusted_hash"].as_str();
                     h.note = match (current, trusted) {
                         (Some(c), Some(t)) if c == t => None,
-                        (Some(_), Some(_)) => {
-                            Some("changed since it was trusted: review it in Codex's /hooks".into())
-                        }
-                        (Some(_), None) => {
-                            Some("not trusted yet: review it in Codex's /hooks".into())
-                        }
+                        (Some(_), Some(_)) => Some(format!(
+                            "changed since it was trusted in {kept}: review it in Codex's /hooks"
+                        )),
+                        (Some(_), None) => Some(format!(
+                            "not trusted yet in {kept}: review it in Codex's /hooks"
+                        )),
                         (None, _) => Some("Codex does not run this kind of hook".into()),
                     };
                 }
                 if !layer.on {
-                    h.note = Some("the project is not trusted".into());
+                    h.note = Some(format!("the project is not trusted in {kept}"));
                 }
                 out.push(h);
             }
         }
     }
-    let _ = roots;
     out
 }
 
@@ -622,7 +639,8 @@ fn settings(layers: &[Layer], trust: Option<(String, String)>) -> Vec<Setting> {
     out
 }
 
-fn servers(layers: &[Layer]) -> Vec<Server> {
+/// The servers of `layers`; the project's trust is kept in `user_file`.
+fn servers(layers: &[Layer], user_file: &Path) -> Vec<Server> {
     let mut out: Vec<Server> = vec![];
     for layer in layers {
         for (name, v) in layer.value["mcp_servers"].as_object().into_iter().flatten() {
@@ -640,7 +658,10 @@ fn servers(layers: &[Layer]) -> Vec<Server> {
                 origin: layer.file.origin,
                 on,
                 why: if !layer.on {
-                    Some("the project is not trusted".into())
+                    Some(format!(
+                        "the project is not trusted in {}",
+                        shown(user_file)
+                    ))
                 } else if !on {
                     Some("enabled = false".into())
                 } else {

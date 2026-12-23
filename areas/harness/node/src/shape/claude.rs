@@ -81,27 +81,28 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
     shape.instructions = instructions(roots, dir, &project, &layers);
     shape.skills = skills(roots, dir, root.as_deref(), &layers);
     shape.hooks = hooks(&layers, roots);
-    if layers
-        .iter()
-        .any(|(_, v)| v["disableAllHooks"] == Value::Bool(true))
-    {
+    let by = |sets: &dyn Fn(&Value) -> bool| {
+        let file = layers.iter().find(|(_, v)| sets(v));
+        file.map(|(file, _)| file.path.clone())
+    };
+    if let Some(file) = by(&|v| v["disableAllHooks"] == Value::Bool(true)) {
         for h in &mut shape.hooks {
             h.on = false;
         }
-        shape
-            .notes
-            .push("disableAllHooks is set: no hook runs".into());
+        let note = format!("disableAllHooks is set in {file}: no hook runs");
+        shape.notes.push(note);
     }
     shape.settings = settings(&layers);
     shape.servers = servers(roots, dir, &project, &layers, &mut shape.notes);
-    if layers.iter().any(|(_, v)| {
+    let has_plugins = |v: &Value| {
         v["enabledPlugins"]
             .as_object()
             .is_some_and(|p| !p.is_empty())
-    }) {
-        shape
-            .notes
-            .push("Plugins are on: their skills, hooks and servers are not shown".into());
+    };
+    if let Some(file) = by(&has_plugins) {
+        shape.notes.push(format!(
+            "Plugins are on, by {file}: their skills, hooks and servers are not shown"
+        ));
     }
     shape
 }
@@ -302,11 +303,12 @@ pub fn project_key(path: &Path) -> String {
 }
 
 fn memory(roots: &Roots, project: &Path, layers: &[(Source, Value)]) -> Option<Vec<Instruction>> {
-    let mut on = true;
+    // The file that switches it off.
+    let mut off: Option<&str> = None;
     let mut place: Option<(PathBuf, String)> = None;
     for (from, v) in layers {
-        if let Some(b) = v["autoMemoryEnabled"].as_bool() {
-            on = b;
+        if let Some(on) = v["autoMemoryEnabled"].as_bool() {
+            off = (!on).then_some(&*from.path);
         }
         if let Some(d) = v["autoMemoryDirectory"].as_str() {
             let folder = match d.strip_prefix("~/") {
@@ -329,10 +331,14 @@ fn memory(roots: &Roots, project: &Path, layers: &[(Source, Value)]) -> Option<V
     let mut first = instruction(
         &index,
         Origin::Memory,
-        if on { Load::Start } else { Load::Off },
+        if off.is_none() {
+            Load::Start
+        } else {
+            Load::Off
+        },
     )?;
-    if !on {
-        first.why = Some("autoMemoryEnabled is off".into());
+    if let Some(file) = off {
+        first.why = Some(format!("autoMemoryEnabled is off in {file}"));
     } else if first.lines as usize > MEMORY_LINES || first.bytes > MEMORY_BYTES {
         first.why = Some("its first 200 lines or 25 KB".into());
     }
@@ -382,28 +388,33 @@ fn skills(
         }
     }
     shadow(&mut all);
-    let mut overrides: std::collections::BTreeMap<String, String> = Default::default();
-    for (_, v) in layers {
+    // What each is set to, and the file that sets it.
+    let mut overrides: std::collections::BTreeMap<String, (String, &str)> = Default::default();
+    for (from, v) in layers {
         if let Some(o) = v["skillOverrides"].as_object() {
             for (k, x) in o {
                 if let Some(x) = x.as_str() {
-                    overrides.insert(k.clone(), x.to_owned());
+                    overrides.insert(k.clone(), (x.to_owned(), &from.path));
                 }
             }
         }
     }
     for s in &mut all {
-        match overrides.get(&s.name).map(String::as_str) {
-            Some("off") => {
+        let Some((to, file)) = overrides.get(&s.name) else {
+            continue;
+        };
+        let by = format!("by skillOverrides in {file}");
+        match to.as_str() {
+            "off" => {
                 s.load = Load::Off;
-                s.why = Some("switched off in skillOverrides".into());
+                s.why = Some(format!("switched off {by}"));
             }
-            Some("user-invocable-only") => {
+            "user-invocable-only" => {
                 s.load = Load::Off;
-                s.why = Some("only when you type its name".into());
+                s.why = Some(format!("only when you type its name, {by}"));
             }
-            Some("name-only") if s.load == Load::Start => {
-                s.why = Some("listed by name only".into());
+            "name-only" if s.load == Load::Start => {
+                s.why = Some(format!("listed by name only, {by}"));
             }
             _ => {}
         }
@@ -588,28 +599,31 @@ fn servers(
     if let Some(v) = json_file(&mcp_file, notes) {
         // Approved or refused in settings, or at Claude Code's own prompt,
         // which keeps the answer with the project in ~/.claude.json.
-        let mut places: Vec<&Value> = layers.iter().map(|(_, v)| v).collect();
+        let own = shown(&state);
+        let mut places: Vec<(&str, &Value)> =
+            layers.iter().map(|(s, v)| (s.path.as_str(), v)).collect();
         if let Some(s) = &state_value {
             for key in [dir, project] {
-                places.push(&s["projects"][shown(key)]);
+                places.push((&own, &s["projects"][shown(key)]));
             }
         }
-        let disabled: Vec<String> = places
-            .iter()
-            .flat_map(|v| strings(&v["disabledMcpjsonServers"]))
-            .collect();
-        let enabled: Vec<String> = places
-            .iter()
-            .flat_map(|v| strings(&v["enabledMcpjsonServers"]))
-            .collect();
+        let names = |key: &str| {
+            let mut out: Vec<(String, &str)> = vec![];
+            for (file, v) in &places {
+                out.extend(strings(&v[key]).into_iter().map(|name| (name, *file)));
+            }
+            out
+        };
+        let disabled = names("disabledMcpjsonServers");
+        let enabled = names("enabledMcpjsonServers");
         let all = layers
             .iter()
             .any(|(_, v)| v["enableAllProjectMcpServers"] == Value::Bool(true));
         for mut s in named(&mcp_file, Origin::Project, &v["mcpServers"], None) {
-            if disabled.contains(&s.name) {
+            if let Some((_, file)) = disabled.iter().find(|(name, _)| *name == s.name) {
                 s.on = false;
-                s.why = Some("refused in disabledMcpjsonServers".into());
-            } else if !all && !enabled.contains(&s.name) {
+                s.why = Some(format!("refused by disabledMcpjsonServers in {file}"));
+            } else if !all && !enabled.iter().any(|(name, _)| *name == s.name) {
                 s.why = Some("asks before its first use".into());
             }
             out.push(s);
@@ -621,20 +635,21 @@ fn servers(
         Origin::Project => 1,
         _ => 2,
     };
-    let mut seen: Vec<(String, Origin)> = vec![];
+    let mut seen: Vec<(String, Origin, String)> = vec![];
     let mut sorted = out.clone();
     sorted.sort_by_key(|s| rank(s.origin));
     for s in &sorted {
-        if !seen.iter().any(|(n, _)| *n == s.name) {
-            seen.push((s.name.clone(), s.origin));
+        if !seen.iter().any(|(n, ..)| *n == s.name) {
+            seen.push((s.name.clone(), s.origin, s.file.clone()));
         }
     }
     for s in &mut out {
-        if let Some((_, o)) = seen.iter().find(|(n, _)| *n == s.name)
+        if let Some((_, o, file)) = seen.iter().find(|(n, ..)| *n == s.name)
             && *o != s.origin
         {
             s.on = false;
-            s.why = Some(format!("a {} server of the same name wins", o.word()));
+            let word = o.word();
+            s.why = Some(format!("the {word} server of the same name in {file} wins"));
         }
     }
     out

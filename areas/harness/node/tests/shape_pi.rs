@@ -1564,3 +1564,61 @@ async fn switched_off_from_a_tilde_path() {
         std::fs::remove_dir_all(d).unwrap();
     }
 }
+
+/// Pi 1.10.0 parses a skill's front matter as YAML and loads no skill when it
+/// is none, by a real request: a colon in a plain description is enough.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_whose_front_matter_is_no_yaml_is_off_and_says_why() {
+    let w = world();
+    let skills = w.home.join(".pi/agent/skills");
+    for (name, description) in [
+        ("colon", "Use when: a thing"),
+        ("quoted", "\"Use when: a thing\""),
+        ("folded", ">\n  Use when: a thing"),
+        ("time", "Use at 10:30"),
+    ] {
+        let text = format!("---\nname: {name}-skill\ndescription: {description}\n---\nText.\n");
+        put(&skills.join(name).join("SKILL.md"), &text);
+    }
+    let marked = "\u{feff}---\nname: marked-skill\ndescription: With a mark.\n---\n";
+    put(&skills.join("marked/SKILL.md"), marked);
+    // Too long to be taken apart here; what Pi makes of it is not known.
+    let long = format!("---\nname: long-skill\n{}\n---\n", "? ".repeat(1 << 16));
+    put(&skills.join("long/SKILL.md"), &long);
+    // Another by the refused one's name keeps it.
+    let twin = w.home.join(".agents/skills/colon/SKILL.md");
+    put(&twin, "---\nname: colon-skill\ndescription: Good.\n---\n");
+    // No skill at all: a loose file that does not read as one.
+    put(
+        &skills.join("loose.md"),
+        "---\ndescription: Use when: a\n---\n",
+    );
+    let node = start(&w.home).await;
+    let v = shape(&node, &w.dir).await;
+    let skill = |path: &Path| {
+        let all = v["skills"].as_array().unwrap();
+        let found = all.iter().find(|s| s["path"] == *path.to_string_lossy());
+        found.cloned().unwrap_or(Value::Null)
+    };
+    let refused = skill(&skills.join("colon/SKILL.md"));
+    assert_eq!(refused["name"], "colon-skill");
+    assert_eq!(refused["load"], "off", "{refused:#}");
+    assert!(refused["why"].as_str().unwrap().contains("YAML"));
+    let long = skill(&skills.join("long/SKILL.md"));
+    assert_eq!(
+        (&long["load"], &long["basis"]),
+        (&json!("off"), &json!("unknown"))
+    );
+    assert!(long["why"].as_str().unwrap().contains("over 64 KB"));
+    for name in ["quoted", "folded", "time", "marked"] {
+        let good = skill(&skills.join(name).join("SKILL.md"));
+        assert_eq!(good["name"], format!("{name}-skill"));
+        assert_eq!(good["load"], "start", "{good:#}");
+    }
+    assert_eq!(skill(&twin)["load"], "start");
+    assert!(skill(&skills.join("loose.md")).is_null());
+    node.stop().await;
+    for d in [&w.home, &w.srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
