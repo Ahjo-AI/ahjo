@@ -1,4 +1,4 @@
-# A public release of Ahjo Swarm for x86_64 Linux (ahjo-ssz1.2.1). A tag
+# A public release of Ahjo Swarm and Ahjo Desk for x86_64 Linux (ahjo-ssz1.2.1). A tag
 # vX.Y.Z equal to the workspace version starts it; the repository's tag
 # ruleset lets only admins push such a tag, and deploy's single-number tags
 # (v13, v14, ...) match neither that ruleset nor this trigger
@@ -19,8 +19,8 @@
 #            publish.
 #
 # The asset names are what install.sh and ahjo upgrade --release read:
-# ahjo-X.Y.Z-x86_64-linux.tar.gz (one folder of that stem holding ahjo and
-# ahjo-swarm), install.sh, SHA256SUMS (sha256sum's format) and
+# ahjo-X.Y.Z-x86_64-linux.tar.gz (one folder of that stem holding ahjo,
+# ahjo-swarm, desk and ahjo-desk), install.sh, SHA256SUMS (sha256sum's format) and
 # SHA256SUMS.minisig.
 name: Release
 on:
@@ -87,7 +87,7 @@ jobs:
       - run: scripts/release-build
       # Nothing may need a glibc newer than this runner's 2.35.
       - run: |
-          for binary in ahjo ahjo-swarm; do
+          for binary in ahjo ahjo-swarm desk ahjo-desk; do
             newest=$(objdump -T "target/release/$binary" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
             echo "$binary needs $newest"
             if [ "$(printf '%s\n' GLIBC_2.35 "$newest" | sort -V | tail -1)" != GLIBC_2.35 ]; then
@@ -100,7 +100,7 @@ jobs:
         run: |
           stem="ahjo-$VERSION-x86_64-linux"
           mkdir -p "dist/$stem"
-          cp target/release/ahjo target/release/ahjo-swarm "dist/$stem/"
+          cp target/release/{ahjo,ahjo-swarm,desk,ahjo-desk} "dist/$stem/"
           cp bin/ahjo/install.sh dist/
           cd dist
           tar --owner=0 --group=0 --numeric-owner -czf "$stem.tar.gz" "$stem"

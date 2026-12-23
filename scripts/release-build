@@ -14,10 +14,9 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
-# The binaries a release ships. ahjo-desk's and ahjo-brain's servers join
-# with ahjo-ssz1.3.4 and ahjo-ssz1.5.6.
-packages=(ahjo ahjo-app-swarm)
-binaries=(ahjo ahjo-swarm)
+# The binaries a release ships. Ahjo Brain's join with ahjo-ssz1.5.6.
+packages=(ahjo ahjo-app-swarm desk ahjo-app-desk)
+binaries=(ahjo ahjo-swarm desk ahjo-desk)
 
 # What no shipped binary may say, case aside.
 names='perttu|landmass|/srv|ts\.net|wisqi|korpi'

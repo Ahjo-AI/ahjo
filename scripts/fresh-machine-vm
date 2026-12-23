@@ -49,7 +49,7 @@ vm_release() {
 		local target=${CARGO_TARGET_DIR:-$root/target}/release
 		dist=$dir/dist
 		mkdir -p "$dist/$stem"
-		cp "$target/ahjo" "$target/ahjo-swarm" "$dist/$stem/"
+		cp "$target"/{ahjo,ahjo-swarm,desk,ahjo-desk} "$dist/$stem/"
 		cp "$root/bin/ahjo/install.sh" "$dist/"
 		(cd "$dist" && tar --owner=0 --group=0 --numeric-owner -czf "$stem.tar.gz" "$stem" &&
 			rm -r "$stem" && sha256sum "$stem.tar.gz" install.sh >SHA256SUMS)
