@@ -142,8 +142,8 @@ the Windows apps of the same commit, which the node hands to other machines
 build too, and Linux machines that follow it update to it by themselves. Each deploy is a version, Ahjo 13,
 the annotated tag `v13` on the deployed commit, whose message is its notes:
 what moved, which the apps show after they update, in Settings, and
-`ahjo version list` prints. `deploy` does all of it: it fetches, tags main as
-the next version, builds it in the deploy worktree and the Windows apps of the
+`ahjo version list` prints. `deploy` does all of it: it fetches, tags main, or
+the commit of it given with `--commit`, as the next version, builds it in the deploy worktree and the Windows apps of the
 same commit, upgrades the node, reads `ahjo version --json` once and pushes
 the tag. Run it as one background job and wait for it to finish: while `heavy`
 queues the builds it outlasts a foreground command. It stops at the first

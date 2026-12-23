@@ -1,24 +1,28 @@
 #!/usr/bin/env bash
-# deploy: puts origin/main on the user's machine as the next version. Tags
-# the commit v<N> with the notes given, builds main in the deploy worktree and
-# the Windows apps of the same commit (both carry the tag), upgrades the node,
-# reads the node's version once and fails unless it runs the built commit,
-# then pushes the tag. Prints `deployed <build> as Ahjo <N>` only then. Run it as one
-# background job and wait: while `heavy` queues the builds it outlasts a
-# foreground command.
+# deploy: puts origin/main, or a commit of it, on the user's machine as the
+# next version. Tags the commit v<N> with the notes given, builds it in the
+# deploy worktree and the Windows apps of the same commit (both carry the tag),
+# upgrades the node, reads the node's version once and fails unless it runs the
+# built commit, then pushes the tag. Prints `deployed <build> as Ahjo <N>` only
+# then. Run it as one background job and wait: while `heavy` queues the builds
+# it outlasts a foreground command.
 set -euo pipefail
 
 usage() {
   cat <<'EOT'
-usage: deploy --notes <file>
+usage: deploy --notes <file> [--commit <commit>]
        deploy --draft
        deploy --check <commit>
 
-  --notes  tag origin/main as the next version v<N> with the notes in file
+  --notes  tag the commit as the next version v<N> with the notes in file
            (one change a line, for the user; GitHub shows them publicly),
            build it (node and Swarm in the deploy worktree, the Windows apps
            in ahjo-build), upgrade the node, check, push the tag. A commit
            already tagged is deployed again as its own version, notes unused.
+  --commit with --notes: deploy this commit instead of origin/main's newest,
+           such as the one that was tried while main moved on. It must be on
+           origin/main and hold everything the last version does. --draft
+           lists up to origin/main, so leave what is newer out of the notes.
   --draft  print the commits since the last version that change what runs
            (not docs or tests only), material for writing the notes, never
            the notes themselves; fetches tags and changes nothing else
@@ -79,7 +83,12 @@ case ${1:-} in
   -h|--help) usage; exit 0 ;;
   --check) [ $# -eq 2 ] || { usage >&2; exit 2; }; check "$2"; exit ;;
   --draft) [ $# -eq 1 ] || { usage >&2; exit 2; }; draft; exit ;;
-  --notes) [ $# -eq 2 ] || { usage >&2; exit 2; }
+  --notes)
+    [ $# -eq 2 ] || { [ $# -eq 4 ] && [ "$3" = --commit ]; } || { usage >&2; exit 2; }
+    WANT=${4-origin/main}
+    # A hash alone: a name such as HEAD would be the deploy worktree's own.
+    [ $# -eq 2 ] || [[ $WANT =~ ^[0-9a-f]{7,40}$ ]] ||
+      { echo "deploy: --commit takes a commit's hash, not '$WANT'" >&2; exit 2; }
     NOTES=$(realpath -e -- "$2") || { echo "deploy: no notes file $2" >&2; exit 2; } ;;
   *) usage >&2; exit 2 ;;
 esac
@@ -87,8 +96,13 @@ esac
 cd "$DEPLOY"
 git fetch origin
 git fetch --tags origin
-git checkout --detach origin/main
-C=$(git rev-parse HEAD)
+C=$(git rev-parse --verify "$WANT^{commit}") || { echo "deploy: no commit $WANT" >&2; exit 2; }
+git merge-base --is-ancestor "$C" origin/main ||
+  { echo "deploy: $WANT is not on origin/main" >&2; exit 2; }
+NEWEST=$(last_version origin/main)
+[ -z "$NEWEST" ] || git merge-base --is-ancestor "v$NEWEST^{commit}" "$C" ||
+  { echo "deploy: $WANT is older than Ahjo $NEWEST" >&2; exit 2; }
+git checkout --detach "$C"
 # The version: the commit's own v<N> when it has one (a release's vX.Y.Z is
 # not a version here), else the next, tagged here
 # and pushed only once the node runs it.
@@ -113,7 +127,8 @@ git -C "$WIN" fetch origin
 # Every version the deploy worktree has, an earlier one whose push failed too,
 # so the apps' notes leave none out.
 git -C "$WIN" fetch -q "$DEPLOY" '+refs/tags/v*:refs/tags/v*'
-git -C "$WIN" merge --ff-only "$C"
+# Checked out, not merged: a clone already past $C would stay on its newer commit.
+git -C "$WIN" checkout -q --detach "$C"
 (cd "$WIN" && heavy run --memory 8 -- "$CARGO_EXE" build --release -p ahjo-app-swarm -p ahjo-app-brain -p ahjo-app-desk -p ahjo)
 # From the upgrade on, the node may run this version, so its tag stays even
 # if what follows fails: removing it would give its number to another commit.
