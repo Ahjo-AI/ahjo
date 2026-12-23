@@ -28,6 +28,7 @@ use crate::{AgentTools, Command, Effect};
 pub use calls::Commands;
 pub use http::PATH;
 pub(crate) use http::{called, status};
+pub use notice::CALLS;
 pub(crate) use notice::{Door, call_id};
 pub use sets::{Arrival, Client, Reads, Renamed, SET_TOOLS, ToolSet, Vocabulary, chat_name, check};
 pub use stdio::stdio;

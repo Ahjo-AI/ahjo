@@ -837,6 +837,91 @@ fn holds(folder: &std::path::Path, content: &str) -> bool {
     })
 }
 
+/// A node that serves its home, which holds its own folder, with `files`
+/// as its `[files]` section.
+fn node_at_home(tmux: &Server, files: &str) -> Node {
+    let config = tmux.dir().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[terminals]\nsocket = {:?}\n[node]\nconnectors = {{ listen = \"127.0.0.1:0\" }}\n\
+             [files]\n{files}",
+            tmux.socket_path()
+        ),
+    )
+    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ahjo"));
+    command.args(["serve", "--config"]).arg(&config);
+    Node::start(&mut command, "127.0.0.1:0".parse().unwrap())
+}
+
+/// The record of the chats' calls is kept from them on every node
+/// (ahjo-sjwo): by its own path, through a link, or with the folder that
+/// holds it, also when the config, which a chat may write, serves that
+/// folder. The files beside it a chat reads and writes, and this machine's
+/// agents reach the record too.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_record_of_the_chats_calls_is_kept_from_them_on_every_node() {
+    let Some(tmux) = Server::start_in("ahjo-record") else {
+        return;
+    };
+    for files in [
+        "",
+        "withheld_from_connectors = [\"~/.config\"]\nserved_to_connectors = [\"~/.config/ahjo\"]\n",
+    ] {
+        let node = node_at_home(&tmux, files);
+        let door = node.door();
+        let home = json!({ "path": node.home() });
+        let first = call(door, "/mcp/assistant", "file_list", home).await;
+        assert_eq!(first["isError"], false, "{first}");
+        let record = files_named(node.home(), "connector-calls.jsonl").remove(0);
+        let folder = record.parent().unwrap();
+        assert!(folder.ends_with(".config/ahjo"), "{folder:?}");
+        let link = node.home().join("calls");
+        std::os::unix::fs::symlink(&record, &link).unwrap();
+        let other = node.home().join("other.jsonl");
+        std::fs::write(&other, "{}\n").unwrap();
+        let gone = node.home().join("gone");
+        let settings = folder.join("settings.toml");
+        std::fs::write(&settings, "open\n").unwrap();
+
+        let refused = [
+            ("file_read", json!({ "path": record })),
+            ("file_read", json!({ "path": link })),
+            ("file_write", json!({ "path": record, "text": "x" })),
+            ("file_write", json!({ "path": link, "text": "x" })),
+            ("file_delete", json!({ "path": record })),
+            ("file_move", json!({ "path": record, "to": gone })),
+            ("file_move", json!({ "path": other, "to": record })),
+            ("file_delete", json!({ "path": folder })),
+            ("file_move", json!({ "path": folder, "to": gone })),
+        ];
+        let calls = refused.len();
+        for (tool, args) in refused {
+            let answer = call(door, "/mcp/assistant", tool, args.clone()).await;
+            let code = error_of(&answer)["code"].clone();
+            assert_eq!(code, "outside_roots", "{files} {tool} {args}: {answer}");
+        }
+        let list = json!({ "path": folder });
+        let listed = call(door, "/mcp/assistant", "file_list", list).await;
+        assert!(!listed.to_string().contains("connector-calls"), "{listed}");
+        assert!(listed.to_string().contains("settings.toml"), "{listed}");
+        // It stands as it was: a line for every call, the two lists too.
+        let lines = std::fs::read_to_string(&record).unwrap().lines().count();
+        assert_eq!(lines, calls + 2);
+
+        let new = json!({ "path": folder.join("new.toml"), "text": "x" });
+        for (at, tool, args) in [
+            (door, "file_read", json!({ "path": settings })),
+            (door, "file_write", new),
+            (node.address, "file_read", json!({ "path": record })),
+        ] {
+            let served = call(at, "/mcp/assistant", tool, args.clone()).await;
+            assert_eq!(served["isError"], false, "{files} {tool} {args}: {served}");
+        }
+    }
+}
+
 /// `[files] withheld_from_connectors` holds files and folders back from
 /// chats alone (ahjo-insq): through the connectors' door a chat cannot
 /// read, list, find, write, move or delete what is in them, through a link

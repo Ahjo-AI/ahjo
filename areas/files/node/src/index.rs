@@ -147,11 +147,7 @@ impl Index {
         most: usize,
     ) -> Vec<Changed> {
         let items = self.items(roots, FRESH, false);
-        let mut inside: Vec<&Item> = changes(&items, roots)
-            .filter(|i| Path::new(&i.path).starts_with(folder))
-            .collect();
-        inside.sort_unstable_by(|a, b| b.modified.cmp(&a.modified).then(a.path.cmp(&b.path)));
-        inside.truncate(super::recent::CANDIDATES);
+        let inside = newest(&items, roots, |i| Path::new(&i.path).starts_with(folder));
         let paths: Vec<&str> = inside.iter().map(|i| i.path.as_str()).collect();
         let ignored = super::recent::ignored(&paths);
         inside
@@ -368,9 +364,7 @@ fn left_out(roots: &Roots, folder: &Path) -> bool {
 
 fn recent_of(items: &[Item], roots: &Roots, most: usize) -> Vec<Changed> {
     use super::recent;
-    let mut order: Vec<&Item> = changes(items, roots).collect();
-    order.sort_unstable_by(|a, b| b.modified.cmp(&a.modified).then(a.path.cmp(&b.path)));
-    order.truncate(recent::CANDIDATES);
+    let order = newest(items, roots, |_| true);
     let paths: Vec<&str> = order.iter().map(|i| i.path.as_str()).collect();
     let ignored = recent::ignored(&paths);
     let files: Vec<recent::File> = order
@@ -385,15 +379,19 @@ fn recent_of(items: &[Item], roots: &Roots, most: usize) -> Vec<Changed> {
     recent::summarize(&files, &roots, most)
 }
 
-/// The items that count as a change: files of their own, not a link or a
-/// program's state, and none withheld from the current call. Filtered
-/// here, before [`super::recent::summarize`] counts them into folders.
-fn changes<'a>(items: &'a [Item], roots: &'a Roots) -> impl Iterator<Item = &'a Item> {
-    items.iter().filter(|i| {
-        !i.link
-            && !super::recent::machine_state(&i.path[i.name..])
-            && !roots.withheld_from_connectors(Path::new(&i.path))
-    })
+/// The newest of the items `asked` for that count as a change, newest
+/// first: files of their own, not a link or a program's state, and none
+/// withheld from the current call. Whether one is withheld takes the disk,
+/// so it is asked of the newest only, until there are enough.
+fn newest<'a>(items: &'a [Item], roots: &Roots, asked: impl Fn(&Item) -> bool) -> Vec<&'a Item> {
+    let mut order: Vec<&Item> = (items.iter())
+        .filter(|i| !i.link && !super::recent::machine_state(&i.path[i.name..]) && asked(i))
+        .collect();
+    order.sort_unstable_by(|a, b| b.modified.cmp(&a.modified).then(a.path.cmp(&b.path)));
+    (order.into_iter())
+        .filter(|i| !roots.withheld_from_connectors(Path::new(&i.path)))
+        .take(super::recent::CANDIDATES)
+        .collect()
 }
 
 /// A find's words, lowered; none when it has none.

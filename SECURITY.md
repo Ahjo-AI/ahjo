@@ -166,13 +166,16 @@ rules and no tokens, as before.
   door, by their own path, through a link or through the harness's file,
   hook and setting commands, and a folder above one cannot be moved or
   deleted; a path in `served_to_connectors` inside them is served by its
-  own path. The app,
-  the command line and this machine's agents reach them as before. This
-  keeps a chat from reading a secret by accident. It does not stop a chat
-  that sets out to read one: `session_launch` starts an agent that can
-  still print the file (`areas/files/node/src/roots.rs`,
+  own path. The record of the chats' own calls, `connector-calls.jsonl`, is
+  withheld on every node, whatever the config lists or serves, so that a
+  chat's file calls cannot change it; the node's settings are not, unless the
+  user lists them. The app, the command line and this machine's agents reach
+  all of it as before. This keeps a chat from reading a secret by accident.
+  It does not stop a chat that sets out to read one: `session_launch` starts
+  an agent that can still print the file (`areas/files/node/src/roots.rs`,
   `withheld_from_connectors`; `bin/ahjo/tests/mcp.rs`,
-  `what_is_withheld_from_connectors_is_hidden_from_chats_alone`).
+  `what_is_withheld_from_connectors_is_hidden_from_chats_alone` and
+  `the_record_of_the_chats_calls_is_kept_from_them_on_every_node`).
 - **An assistant may work from a computer of its own.** Muse does, on one
   that Meta runs. Its GitHub account has no rights on this repository: it
   sends changes from a fork, and an agent on the user's machine reviews them

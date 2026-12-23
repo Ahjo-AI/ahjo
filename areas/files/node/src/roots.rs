@@ -52,6 +52,9 @@ pub struct Roots {
     /// ([`Roots::withholding_from_connectors`]).
     withheld_from_connectors: Vec<PathBuf>,
     served_to_connectors: Vec<PathBuf>,
+    /// The record of the chats' calls, which nothing served to them opens
+    /// ([`Roots::keeping_from_connectors`]).
+    record: Option<PathBuf>,
     /// The home folder, which a path written from `~` starts at.
     home: Option<PathBuf>,
     /// Where WSL mounts the Windows drives, which a drive path (`E:\\x`)
@@ -132,6 +135,7 @@ impl Roots {
             withheld: Vec::new(),
             withheld_from_connectors: Vec::new(),
             served_to_connectors: Vec::new(),
+            record: None,
             home,
             drives: DRIVES.into(),
         })
@@ -194,6 +198,13 @@ impl Roots {
         Ok(self)
     }
 
+    /// Withholds `record` from the same calls whatever the config says: a
+    /// chat may write the config, so no path served there opens it.
+    pub fn keeping_from_connectors(mut self, record: PathBuf) -> Roots {
+        self.record = Some(record);
+        self
+    }
+
     /// Whether `path` is withheld from the current call: one through the
     /// connectors' door, at or under a path withheld from connectors and
     /// not served to them. A withheld path is matched as written and with
@@ -201,20 +212,20 @@ impl Roots {
     /// the same; a served one only by its own path (the folders above it
     /// resolved), so what it links to is judged by where it leads.
     pub fn withheld_from_connectors(&self, path: &Path) -> bool {
-        if self.withheld_from_connectors.is_empty() || !ahjo_node_kit::mcp::through_connectors() {
+        if !ahjo_node_kit::mcp::through_connectors() {
             return false;
         }
         self.withholds(path) || path.canonicalize().is_ok_and(|real| self.withholds(&real))
     }
 
     fn withholds(&self, path: &Path) -> bool {
-        let withheld = self.withheld_from_connectors.iter().any(|listed| {
-            path.starts_with(listed)
-                || listed
-                    .canonicalize()
-                    .is_ok_and(|real| path.starts_with(real))
-        });
-        withheld
+        let is_in = |listed: &PathBuf| {
+            path.starts_with(listed) || leads_to(listed).is_some_and(|real| path.starts_with(real))
+        };
+        if self.record.as_ref().is_some_and(is_in) {
+            return true;
+        }
+        self.withheld_from_connectors.iter().any(is_in)
             && !self.served_to_connectors.iter().any(|listed| {
                 path.starts_with(listed)
                     || own_path(listed).is_some_and(|own| path.starts_with(own))
@@ -225,17 +236,19 @@ impl Roots {
     /// withheld from the current call along with it: true for a chat's
     /// call on a folder at or above a withheld path.
     pub fn holds_withheld_from_connectors(&self, path: &Path) -> bool {
-        if self.withheld_from_connectors.is_empty() || !ahjo_node_kit::mcp::through_connectors() {
-            return false;
-        }
+        ahjo_node_kit::mcp::through_connectors() && self.holds(path)
+    }
+
+    fn holds(&self, path: &Path) -> bool {
         let real = path.canonicalize().ok();
-        self.withheld_from_connectors.iter().any(|listed| {
+        (self.withheld_from_connectors.iter().chain(&self.record)).any(|listed| {
             listed.starts_with(path)
                 || real.as_ref().is_some_and(|real| {
                     listed.starts_with(real)
-                        || listed
-                            .canonicalize()
-                            .is_ok_and(|listed| listed.starts_with(real))
+                        || [own_path(listed), leads_to(listed)]
+                            .iter()
+                            .flatten()
+                            .any(|listed| listed.starts_with(real))
                 })
         })
     }
@@ -705,6 +718,12 @@ fn real_path(_: &fs::File) -> io::Result<PathBuf> {
     ))
 }
 
+/// Where a listed path leads: every link resolved, or, while nothing is
+/// there, the folders above it.
+fn leads_to(listed: &Path) -> Option<PathBuf> {
+    listed.canonicalize().ok().or_else(|| own_path(listed))
+}
+
 /// How a root reads: its path without Windows' verbatim prefix, which
 /// canonicalising adds (`\\?\C:\work` reads `C:\work`, `\\?\UNC\host\share`
 /// reads `\\host\share`). Only the name changes; the path stays verbatim.
@@ -819,6 +838,28 @@ mod tests {
                 .withholding_from_connectors(vec![withheld], inside)
                 .is_ok()
         );
+    }
+
+    /// The record is withheld before the first call made it, also where the
+    /// node's folder is reached through a link (ahjo-sjwo).
+    #[cfg(unix)]
+    #[test]
+    fn a_record_not_there_yet_is_withheld_through_a_linked_folder() {
+        let scratch = Scratch::new();
+        let root = scratch.dir("root").canonicalize().unwrap();
+        let real = root.join("dotfiles/ahjo");
+        fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, root.join("ahjo")).unwrap();
+        let roots = Roots::new(std::slice::from_ref(&root), None)
+            .unwrap()
+            .keeping_from_connectors(root.join("ahjo/calls.jsonl"));
+        for folder in [&real, &root.join("ahjo")] {
+            assert!(roots.withholds(&folder.join("calls.jsonl")), "{folder:?}");
+            assert!(!roots.withholds(&folder.join("config.toml")), "{folder:?}");
+            assert!(roots.holds(folder), "{folder:?}");
+        }
+        assert!(roots.holds(&root.join("dotfiles")));
+        assert!(!roots.holds(&real.join("config.toml")));
     }
 
     #[cfg(unix)]

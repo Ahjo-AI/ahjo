@@ -96,12 +96,19 @@ impl Files {
         Ok(self)
     }
 
+    /// Withholds the record of the chats' calls from them
+    /// ([`roots::Roots::keeping_from_connectors`]).
+    pub fn keeping_from_connectors(mut self, record: PathBuf) -> Self {
+        self.roots = self.roots.keeping_from_connectors(record);
+        self
+    }
+
     /// Whether the current call is shown `path` in a listing, a find or a
     /// repository's changes: what is withheld from a chat it is not. Every
     /// listing the Files methods give passes through here; reading,
     /// writing and opening are refused in [`roots::Roots::contains`], and
     /// what changed recently is filtered before it is summed up
-    /// (`index::changes`).
+    /// (`index::newest`).
     fn shown(&self, path: &Path) -> bool {
         !self.roots.withheld_from_connectors(path)
     }
@@ -372,7 +379,8 @@ pub fn build(setup: &Setup) -> anyhow::Result<Built> {
                 .map(|p| setup.config.path(p))
                 .collect(),
         )
-        .map_err(|error| anyhow::anyhow!("[files] {error}"))?;
+        .map_err(|error| anyhow::anyhow!("[files] {error}"))?
+        .keeping_from_connectors(setup.dir.join(ahjo_node_kit::mcp::CALLS));
     // A misspelled path would withhold nothing; one made later counts, so
     // this is said, not refused.
     for missing in files.roots.withheld_from_connectors_missing() {

@@ -46,8 +46,8 @@ const KEPT: usize = 64 << 10;
 /// from before it was kept (ahjo-k1dq.1).
 const RECORD_VERSION: u32 = 1;
 
-/// The record of calls, in the node's dir.
-pub(crate) const CALLS: &str = "connector-calls.jsonl";
+/// The record of calls, in the node's dir. Files withholds it from chats.
+pub const CALLS: &str = "connector-calls.jsonl";
 /// The clients seen through the door, one per line, in the node's dir.
 pub(crate) const CLIENTS: &str = "connector-clients";
 
