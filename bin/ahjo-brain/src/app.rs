@@ -1034,7 +1034,11 @@ impl BrainApp {
     /// Opens the page that was asked for before it was read. In a part of the
     /// brain another page may go by its name.
     fn open_what_waited(&mut self, cx: &mut Context<Self>) {
-        let (Some(data), Some(path)) = (self.data.clone(), self.open_on_arrival.take()) else {
+        // Before the first pages come there is nothing to open: it goes on waiting.
+        let Some(data) = self.data.clone() else {
+            return;
+        };
+        let Some(path) = self.open_on_arrival.take() else {
             return;
         };
         let is_partial = self.news.partial.is_some();

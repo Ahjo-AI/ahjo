@@ -816,6 +816,36 @@ fn the_foot_says_whether_commits_are_pushed(cx: &mut TestAppContext) {
     shown(cx, "pushes");
 }
 
+/// The page Brain was opened on is opened once it comes, also when the brain
+/// said before its first page that nothing had changed.
+#[gpui::test]
+fn the_page_asked_for_waits_for_a_brain_that_has_read_nothing_yet(cx: &mut TestAppContext) {
+    let (made, server) = sea_and_wood();
+    let (app, cx) = open((&made, &server.url), 1440., None, cx);
+    app.update(cx, |a, cx| {
+        let whole = a.pages.take().unwrap();
+        (a.data, a.reading) = (None, None);
+        a.open_on_arrival = Some("sea/tides.md".into());
+        // None of its pages yet, then nothing new, then all of them.
+        for (pages, is_whole) in [
+            (Some(Pages::default()), false),
+            (None, false),
+            (Some(Pages::clone(&whole)), true),
+        ] {
+            let news = News {
+                partial: (!is_whole).then(Default::default),
+                ..News::default()
+            };
+            let built = pages.map(|it| (build(&it, &Default::default()), it.into()));
+            let brain = a.brain.clone();
+            let _ = a.refreshed(&brain, Ok((built, news)), cx);
+        }
+        let data = a.data.clone().unwrap();
+        let read = a.reading.map(|p| data.corpus.pages[p].path.clone());
+        assert_eq!(read.as_deref(), Some("sea/tides.md"));
+    });
+}
+
 /// While a brain is read anew its list comes in parts. A page being written
 /// comes back with the part that has it, unless the user has gone on.
 #[gpui::test]
