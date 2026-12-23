@@ -907,7 +907,9 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
 }
 
 /// Focuses `name` on the Sessions page as a reveal does, once its node lists
-/// it with its folder known and `private` as expected.
+/// it with its folder known and `private` as expected: with private
+/// workspaces named, the node lists a session as private until it has read
+/// the folder it was started in, then lists it again.
 fn focus(cx: &mut gpui::VisualTestContext, host: &Host, node: &str, name: &str, private: bool) {
     let sessions = cx
         .update(|_, cx| host.model::<ahjo_terminals_contract::SessionList>(cx))
@@ -920,10 +922,10 @@ fn focus(cx: &mut gpui::VisualTestContext, host: &Host, node: &str, name: &str, 
                 .cloned()
         })
     };
-    until(cx, "the session listed with its folder", |cx| {
-        listed(cx).is_some_and(|s| s.cwd.is_some())
+    let as_expected = format!("{name} listed with its folder and private: {private}");
+    until(cx, &as_expected, |cx| {
+        listed(cx).is_some_and(|s| s.cwd.is_some() && s.private == Some(private))
     });
-    assert_eq!(listed(cx).unwrap().private, Some(private), "{name} private");
     cx.update(|_, cx| {
         host.for_page("toy", &[])
             .ask(

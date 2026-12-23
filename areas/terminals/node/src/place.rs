@@ -14,12 +14,18 @@ use std::time::{Duration, Instant};
 use ahjo_node_kit::checkout;
 use ahjo_terminals_contract::SessionProject;
 use ahjo_terminals_contract::commands::ProjectSummary;
+use tokio::sync::watch;
 
 use crate::projects::Projects;
 
 /// How long what a folder is on disk is remembered: the list is written
 /// each time any session changes.
 const FRESH: Duration = Duration::from_secs(10);
+
+/// How long a read waits for one of the same folder that began before it. A
+/// disk that does not answer holds up each such caller this long, and its
+/// sessions stay private.
+const ANOTHERS: Duration = Duration::from_secs(5);
 
 /// Where a session stands, as the sessions list says it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -54,6 +60,8 @@ struct Folders {
 pub struct Places {
     projects: Arc<Projects>,
     folders: Mutex<Folders>,
+    /// Told when a folder has been read.
+    landed: watch::Sender<()>,
 }
 
 impl Places {
@@ -61,6 +69,7 @@ impl Places {
         Places {
             projects,
             folders: Mutex::default(),
+            landed: watch::channel(()).0,
         }
     }
 
@@ -95,18 +104,38 @@ impl Places {
     }
 
     /// Reads those of `folders` not read lately, so [`Self::of`] can answer.
+    /// One never read that another caller is reading now is waited for:
+    /// until then its session would count as private.
     pub async fn read(self: &Arc<Self>, mut folders: Vec<String>) {
+        let mut landed = self.landed.subscribe();
+        let mut anothers = Vec::new();
         {
             let mut known = self.folders.lock().unwrap();
             folders.retain(|folder| {
-                let fresh = known.read.get(folder);
-                fresh.is_none_or(|(at, _)| at.elapsed() >= FRESH)
-                    && known.reading.insert(folder.clone())
+                if (known.read.get(folder)).is_some_and(|(at, _)| at.elapsed() < FRESH) {
+                    return false;
+                }
+                let mine = known.reading.insert(folder.clone());
+                if !mine {
+                    anothers.push(folder.clone());
+                }
+                mine
             });
         }
-        if folders.is_empty() {
-            return;
+        if !folders.is_empty() {
+            self.read_now(folders).await;
         }
+        let read = landed.wait_for(|()| {
+            let known = self.folders.lock().unwrap();
+            anothers
+                .iter()
+                .all(|folder| known.read.contains_key(folder))
+        });
+        let _ = tokio::time::timeout(ANOTHERS, read).await;
+    }
+
+    /// Reads `folders`, each marked as being read.
+    async fn read_now(self: &Arc<Self>, folders: Vec<String>) {
         let places = self.clone();
         let reading = tokio::task::spawn_blocking(move || {
             let mut changed = false;
@@ -124,6 +153,8 @@ impl Places {
                 };
                 changed |= before.as_ref() != Some(&now);
                 known.read.insert(folder, (Instant::now(), now));
+                drop(known);
+                places.landed.send_replace(());
             }
             if changed {
                 places.projects.tell();
@@ -171,6 +202,8 @@ fn ways(folder: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::launcher::Launcher;
+    use futures_util::FutureExt;
 
     fn project(path: &Path, name: &str) -> ProjectSummary {
         ProjectSummary {
@@ -182,6 +215,48 @@ mod tests {
             git: true,
             unreadable: None,
         }
+    }
+
+    /// The app's list starts a read and does not wait for it; a command that
+    /// asks meanwhile must not take the session for a private one.
+    #[tokio::test]
+    async fn a_folder_another_caller_is_reading_is_waited_for_only_while_it_was_never_read() {
+        let dir = ahjo_testkit::fresh_dir("ahjo-place-reading");
+        let launcher = Launcher::load(dir.join("launch.conf")).unwrap();
+        let projects = Arc::new(Projects::new(Arc::new(launcher), "bd".into(), None));
+        let places = Arc::new(Places::new(projects));
+        let folder = dir.display().to_string();
+        let being_read = || {
+            places
+                .folders
+                .lock()
+                .unwrap()
+                .reading
+                .insert(folder.clone())
+        };
+
+        assert!(being_read());
+        let mut asked = std::pin::pin!(places.read(vec![folder.clone()]));
+        let answered = asked.as_mut().now_or_never();
+        assert!(answered.is_none(), "it waits for the other read");
+        assert!(places.of("$0", &folder).is_none());
+        places.read_now(vec![folder.clone()]).await;
+        asked.await;
+        assert!(places.of("$0", &folder).is_some());
+
+        // Read before, it answers by that while it is read again.
+        let long_ago = Instant::now().checked_sub(FRESH).unwrap();
+        places
+            .folders
+            .lock()
+            .unwrap()
+            .read
+            .get_mut(&folder)
+            .unwrap()
+            .0 = long_ago;
+        assert!(being_read());
+        let answered = places.read(vec![folder.clone()]).now_or_never();
+        assert!(answered.is_some(), "it does not wait");
     }
 
     #[test]
