@@ -294,6 +294,12 @@ async fn a_plugin_of_the_project_takes_the_place_of_the_users_of_its_name() {
         assert!(!loads(&v, list, &mine), "{list} {v:#}");
         assert!(!loads(&v, list, &deeper), "{list} {v:#}");
     }
+    // Of two in one folder a copy goes first, as `-` comes before `/`.
+    let copy = w.project.join(".agents/plugins/theirs-old");
+    plugin(&copy, r#"{"name": "one"}"#, "");
+    let of_copy = shape(&w, &w.dir).await;
+    assert!(loads(&of_copy, "skills", &copy) && !loads(&of_copy, "skills", &theirs));
+    std::fs::remove_dir_all(&copy).unwrap();
     // Its server is started all the same.
     let server = |v: &Value, at: &Path| {
         let mut all = v["servers"].as_array().unwrap().iter();

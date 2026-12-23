@@ -354,7 +354,10 @@ impl Reader<'_> {
         let mut holders: BTreeMap<(bool, String), PathBuf> = BTreeMap::new();
         let mut names = vec![];
         for (base, project) in bases {
-            for path in entries(&base.path.join("plugins")) {
+            let mut folders = entries(&base.path.join("plugins"));
+            // As text, so that a copy (`web-old`) goes before `web/`.
+            folders.sort_by_cached_key(|path| shown(&path.join("")));
+            for path in folders {
                 let manifests = MANIFESTS.iter().map(|at| path.join(at));
                 let manifests: Vec<PathBuf> = manifests.filter(|at| at.is_file()).collect();
                 let Some(first) = manifests.first() else {
@@ -510,27 +513,18 @@ impl Reader<'_> {
         // The order they are found in, which decides the name of a file that
         // has several; that of plugins among them was not seen.
         let mut found: Vec<(PathBuf, usize, Kind)> = vec![];
-        let mut folders = vec![Folder {
-            path: shared.clone(),
-            origin: Origin::User,
-            bound: None,
-        }];
-        for own in &self.project {
-            folders.push(Folder {
-                path: own.path.clone(),
-                origin: own.origin,
-                bound: own.bound.clone(),
-            });
-        }
+        let from = |of: &Folder| Folder {
+            path: of.path.clone(),
+            origin: of.origin,
+            bound: of.bound.clone(),
+        };
+        // Each with why none of its rules loads.
+        let mut folders = vec![(from(&self.shared), None)];
+        folders.extend(self.project.iter().map(|own| (from(own), None)));
         let own = folders.len();
-        for plugin in &self.plugins {
-            folders.push(Folder {
-                path: plugin.folder.path.clone(),
-                origin: Origin::Plugin,
-                bound: plugin.folder.bound.clone(),
-            });
-        }
-        for (at, folder) in folders.iter().enumerate() {
+        let plugins = self.plugins.iter();
+        folders.extend(plugins.map(|plugin| (from(&plugin.folder), plugin.off.clone())));
+        for (at, (folder, _)) in folders.iter().enumerate() {
             for path in entries(&folder.path.join("rules")) {
                 if path.extension().is_some_and(|end| end == "md") {
                     let always =
@@ -540,11 +534,12 @@ impl Reader<'_> {
             }
         }
         let project = folders.len();
-        folders.push(Folder {
+        let whole = Folder {
             path: bound.to_owned(),
             origin: Origin::Project,
             bound: Some(bound.to_owned()),
-        });
+        };
+        folders.push((whole, None));
         for level in self.levels.iter().rev() {
             // These count when the folder is a link out of the repository, too.
             let inner = FOLDERS.iter().map(|name| level.join(name));
@@ -560,14 +555,6 @@ impl Reader<'_> {
             &folders,
         );
         let mut rest = self.once(found.into_iter(), &folders);
-        for rule in &mut rest {
-            let plugin = self.plugins.iter().find(|plugin| {
-                plugin.off.is_some() && Path::new(&rule.item.path).starts_with(&plugin.folder.path)
-            });
-            if let Some(why) = plugin.and_then(|plugin| plugin.off.clone()) {
-                rule.off(why);
-            }
-        }
         rest.sort_by_cached_key(|rule| {
             let path = PathBuf::from(&rule.item.path);
             (path.components().count(), rule.item.path.clone())
@@ -605,18 +592,24 @@ impl Reader<'_> {
     }
 
     /// The rules among `found` that are there. Of several names for one file
-    /// the first is used.
+    /// the first is used, those in a plugin that is off left out.
     fn once(
         &mut self,
         found: impl Iterator<Item = (PathBuf, usize, Kind)>,
-        folders: &[Folder],
+        folders: &[(Folder, Option<String>)],
     ) -> Vec<Rule> {
         let mut seen: BTreeMap<PathBuf, String> = BTreeMap::new();
         let mut out = vec![];
         for (path, folder, kind) in found {
-            let Some(mut rule) = self.rule(&path, &folders[folder], kind) else {
+            let (folder, off) = &folders[folder];
+            let Some(mut rule) = self.rule(&path, folder, kind) else {
                 continue;
             };
+            if let Some(why) = off {
+                rule.off(why);
+                out.push(rule);
+                continue;
+            }
             let real = path.canonicalize().unwrap_or(path);
             match seen.get(&real) {
                 Some(first) => rule.off(format!("the same file as {first}")),
@@ -750,7 +743,9 @@ impl Reader<'_> {
                 true => (None, plugin.off.clone()),
                 false => (plugin.off.clone(), None),
             };
-            files.push((&plugin.folder, format!("{}_", plugin.name), off, silent));
+            let plain = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
+            let name = plugin.name.replace(|c| !plain(c), "_");
+            files.push((&plugin.folder, format!("{name}_"), off, silent));
         }
         files.extend(self.project.iter().map(|f| (f, String::new(), None, None)));
         let mut out: Vec<Server> = vec![];
