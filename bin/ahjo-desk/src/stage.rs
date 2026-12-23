@@ -63,6 +63,39 @@ struct Over {
     fade: f32,
 }
 
+/// What the agent said of `item`, and whether its option is the one
+/// recommended (`rec`); none when there is neither.
+pub(crate) fn caption(t: &Theme, item: &Item, rec: Option<usize>) -> Option<gpui::Div> {
+    let words = [item.tag.as_str(), item.media.caption.as_str()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let is_rec = item.option.is_some() && item.option == rec;
+    (!words.is_empty() || is_rec).then(|| {
+        div()
+            .debug_selector(|| "caption".into())
+            .flex()
+            .items_center()
+            .gap(px(GAP_SMALL))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(tokens::RADIUS))
+            .bg(alpha(t.bg, 0.78))
+            .text_size(px(META))
+            .text_color(t.text)
+            .when(is_rec, |d| {
+                d.child(
+                    div()
+                        .text_color(t.accent)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Recommended"),
+                )
+            })
+            .child(div().truncate().child(words))
+    })
+}
+
 impl DeskApp {
     fn shown(
         &mut self,
@@ -144,7 +177,7 @@ impl DeskApp {
         } else if shown_item.kind() == Some(MediaKind::Page) {
             (self.page_surface(&t, &shown_item, cx), None, vec![at])
         } else if shown_item.kind() == Some(MediaKind::Text) {
-            let sheet = self.written_surface(&t, &ask, key.0, &shown_item, cx);
+            let sheet = self.written_surface(&t, &ask, key.0, &shown_item, rec, cx);
             (sheet, None, vec![at])
         } else {
             self.pictures_surface(&t, &ask, key.0, &items, at, rec, window, cx)
@@ -763,9 +796,9 @@ impl DeskApp {
         // Swiping or fading, the other picture is drawn over the one in
         // front, in one panel.
         let over_at = self
-            .partner(items)
+            .partner(items, Item::compares)
             .filter(|_| self.view.side && mode != Compare::Side)
-            .filter(|&p| p != at && items[p].compares());
+            .filter(|&p| p != at);
         if self.view.side && mode == Compare::Side {
             // Every picture of the ask at once, in the rows and columns
             // that draw them largest, while each still reads; past that,
@@ -779,9 +812,7 @@ impl DeskApp {
             if pictures.len() > 1 && least >= tokens::SIDE_LEAST {
                 slots.extend(pictures);
                 cols = c;
-            } else if let Some(p) = self.partner(items)
-                && items[p].compares()
-            {
+            } else if let Some(p) = self.partner(items, Item::compares) {
                 slots.push(p);
                 cols = tokens::grid(2, room, shape, 2.).0;
             }
@@ -1457,46 +1488,14 @@ impl DeskApp {
             Shown::Failed(w) => quiet(w, t.error),
             Shown::Elsewhere(w) => quiet(w, t.dim),
         };
-        let caption = [item.tag.as_str(), item.media.caption.as_str()]
-            .iter()
-            .filter(|s| !s.is_empty())
-            .copied()
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let is_rec = item.option.is_some() && item.option == rec;
+        let caption = caption(t, item, rec);
         div()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .child(body)
-            .when(!caption.is_empty() || is_rec, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left(px(GAP))
-                        .top(px(GAP))
-                        .max_w(relative(0.8))
-                        .flex()
-                        .items_center()
-                        .gap(px(GAP_SMALL))
-                        .px(px(8.))
-                        .py(px(4.))
-                        .rounded(px(tokens::RADIUS))
-                        .bg(alpha(t.bg, 0.78))
-                        .text_size(px(META))
-                        .text_color(t.text)
-                        .when(is_rec, |d| {
-                            d.child(
-                                div()
-                                    .text_color(t.accent)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Recommended"),
-                            )
-                        })
-                        .child(div().truncate().child(caption)),
-                )
-            })
+            .children(caption.map(|c| c.absolute().left(px(GAP)).top(px(GAP)).max_w(relative(0.8))))
             .when(two && slot == 0, |d| d.border_r_1().border_color(t.divider))
             .into_any_element()
     }

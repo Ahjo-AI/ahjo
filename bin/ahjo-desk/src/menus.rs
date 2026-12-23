@@ -266,7 +266,8 @@ impl DeskApp {
         rows
     }
 
-    /// An attached text: the link under the pointer, the words selected,
+    /// An attached text: the web address under the pointer (as plain text
+    /// writes them), the words selected,
     /// and the file.
     fn written_rows(&self, at: Point<Pixels>, cx: &mut Context<Self>) -> Vec<MenuRow> {
         let mut rows = vec![];
@@ -406,12 +407,17 @@ impl DeskApp {
                 }),
             ));
         }
-        if let Some(i) = self.items().iter().position(|it| it.option == Some(option)) {
+        let items = self.items();
+        if let Some(i) = items.iter().position(|it| it.option == Some(option)) {
+            let what = match items[i].kind() {
+                Some(MediaKind::Text) => "Show its document",
+                _ => "Show its picture",
+            };
             rows.push(MenuRow::new(
-                "Show its picture",
+                what,
                 act.run(move |app, cx| app.show_item(i, cx)),
             ));
-            if !self.read_only() {
+            if items[i].takes_notes() && !self.read_only() {
                 rows.push(MenuRow::new(
                     "Note on its picture",
                     act.run(move |app, cx| {
@@ -440,11 +446,7 @@ impl DeskApp {
             "Show it",
             act.run(move |app, cx| app.show_item(i, cx)),
         )];
-        let markable = matches!(
-            item.kind(),
-            Some(MediaKind::Image | MediaKind::Video | MediaKind::Page)
-        );
-        if markable && !self.read_only() {
+        if item.takes_notes() && !self.read_only() {
             rows.push(MenuRow::new(
                 "Note on the whole of it",
                 act.run(move |app, cx| {

@@ -183,6 +183,14 @@ impl Item {
     pub fn compares(&self) -> bool {
         !matches!(self.kind(), None | Some(MediaKind::Page | MediaKind::Text))
     }
+
+    /// He can write a note on it as a whole.
+    pub fn takes_notes(&self) -> bool {
+        matches!(
+            self.kind(),
+            Some(MediaKind::Image | MediaKind::Video | MediaKind::Page)
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -317,6 +325,8 @@ pub struct DeskApp {
     /// and where it is scrolled.
     pub written: Rc<RefCell<ahjo_app_kit::widgets::select::Selectable>>,
     pub written_scroll: gpui::ScrollHandle,
+    /// Which text those two are of.
+    written_key: String,
     /// Where the document is scrolled.
     pub doc_scroll: gpui::ScrollHandle,
     pub drafts: HashMap<DraftKey, Draft>,
@@ -667,6 +677,7 @@ impl DeskApp {
             grid_at: Rc::new(Cell::new(None)),
             written: Default::default(),
             written_scroll: gpui::ScrollHandle::new(),
+            written_key: String::new(),
             doc_scroll: gpui::ScrollHandle::new(),
             drafts,
             drafts_at,
@@ -1049,7 +1060,6 @@ impl DeskApp {
         self.gesture = None;
         self.current = key;
         self.view = View::default();
-        self.top_of_written();
         self.held = None;
         self.drawing = None;
         self.selected = None;
@@ -1151,18 +1161,18 @@ impl DeskApp {
             .cloned()
     }
 
-    /// The item beside the shown one when comparing: the next that shows
-    /// another option, else the next.
-    pub fn partner(&self, items: &[Item]) -> Option<usize> {
+    /// The item beside the shown one, of those that `may` be: the next that
+    /// shows another option, else the next.
+    pub fn partner(&self, items: &[Item], may: impl Fn(&Item) -> bool) -> Option<usize> {
         if items.len() < 2 {
             return None;
         }
         let at = self.view.item.min(items.len() - 1);
         let n = items.len();
-        (1..n)
-            .map(|k| (at + k) % n)
-            .find(|&j| items[j].option != items[at].option && items[j].compares())
-            .or(Some((at + 1) % n))
+        let next = || (1..n).map(|k| (at + k) % n).filter(|&j| may(&items[j]));
+        next()
+            .find(|&j| items[j].option != items[at].option)
+            .or(next().next())
     }
 
     /// The document's blocks, parsed once per ask and round.
@@ -1507,8 +1517,14 @@ impl DeskApp {
         self.pictures.get(&key)
     }
 
-    /// Another text comes in front: from its top, nothing of it selected.
-    fn top_of_written(&mut self) {
+    /// `m` is the text in front: one that was not is shown from its top,
+    /// nothing of it selected, however it came there.
+    pub fn text_in_front(&mut self, desk: usize, ask: &Ask, m: &Media) {
+        let key = self.media_key(desk, ask, m);
+        if self.written_key == key {
+            return;
+        }
+        self.written_key = key;
         self.written_scroll
             .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
         self.written.borrow_mut().clear();
@@ -1729,9 +1745,6 @@ impl DeskApp {
         if n == 0 {
             return;
         }
-        if self.view.item != i.min(n - 1) {
-            self.top_of_written();
-        }
         self.view.item = i.min(n - 1);
         self.film_scroll.scroll_to_item(self.view.item);
         let cols = self.grid_cols.get().max(1);
@@ -1847,7 +1860,7 @@ impl DeskApp {
     /// what changed between two.
     pub fn flip(&mut self, cx: &mut Context<Self>) {
         let items = self.items();
-        if let Some(p) = self.partner(&items) {
+        if let Some(p) = self.partner(&items, |_| true) {
             self.show_item(p, cx);
         }
     }
@@ -1895,6 +1908,10 @@ impl DeskApp {
     pub fn natural_of_shown(&mut self, cx: &mut Context<Self>) -> Option<(f32, f32)> {
         let items = self.items();
         let item = items.get(self.view.item)?.clone();
+        // What is read has no size of its own, and is not fetched as a picture.
+        if !item.compares() {
+            return None;
+        }
         if item.media.kind() == MediaKind::Video {
             return self
                 .player

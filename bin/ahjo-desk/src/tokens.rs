@@ -361,6 +361,8 @@ pub mod paper {
     pub const SOFT: u32 = 0x5d5447;
     pub const RULE: u32 = 0xd8ccb2;
     pub const EDGE: u32 = 0xd6cbb3;
+    /// A link, in blue-black ink.
+    pub const LINK: u32 = 0x24507a;
     /// The grader's hand, and its wash behind a chosen passage.
     pub const GRADE: u32 = 0xc22a1d;
     pub const GRADE_WASH: f32 = 0.12;
