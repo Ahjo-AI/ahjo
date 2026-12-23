@@ -374,7 +374,12 @@ impl Remote {
             },
             Down::History { id, pane, text } => match self.pending.remove(&id) {
                 Some(Request::History) => vec![Notice::History { id, pane, text }],
-                _ => vec![],
+                _ => {
+                    if let Some(screen) = self.screen(pane) {
+                        screen.lock().forget_history(id);
+                    }
+                    vec![]
+                }
             },
             Down::Match {
                 id,

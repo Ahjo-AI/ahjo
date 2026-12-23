@@ -24,7 +24,7 @@ use crate::private::PrivateWorkspaces;
 use crate::projects::Projects;
 use ahjo_term::backend::Backend;
 use ahjo_term::control::PaneId;
-use ahjo_term::engine::{Delivering, Engine, PaneStream, PaneUpdate, Sent, SessionInfo, Thumbnail};
+use ahjo_term::engine::{Delivering, Engine, PaneStream, Sent, SessionInfo, Thumbnail};
 
 /// Bits of a pane id that are tmux's own; the rest say which server.
 const PANE_BITS: u32 = 24;
@@ -659,9 +659,11 @@ impl Hub {
         server.engine.subscribe(pane)
     }
 
-    pub fn screen(&self, pane: PaneId) -> Option<PaneUpdate> {
-        let (server, pane) = self.pane(pane)?;
-        server.engine.screen(pane)
+    /// Asks for a pane's history, which its subscribers get among its
+    /// updates ([`Engine::history`]).
+    pub async fn history(&self, pane: PaneId) -> Result<()> {
+        let (server, pane) = self.pane(pane).context("unknown pane")?;
+        server.engine.history(pane).await
     }
 
     /// A pane's visible cells and cursor, once seeded.

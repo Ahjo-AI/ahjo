@@ -1,17 +1,20 @@
 //! One client's terminals on the node's socket: the session list on connect
 //! and whenever it changes, the launcher, and the panes it subscribes to: a
 //! full screen first, then output as it happens. A subscription is a task
-//! forwarding one pane's updates; dropping it costs the engine nothing. The
-//! overview is one more such task, sending every session's first pane as
-//! text when it changed, at most twice a second. A client resizes tmux only
-//! by claiming a session's sizing seat, and gives every seat back when it
-//! goes. Launching and deleting sessions run in tasks of their own and
-//! answer with a done frame. A client has at most one search running; a new
-//! one, an empty one, or leaving stops it. Everything goes through the
-//! [`Hub`], so a client sees every tmux server the node follows as one.
+//! forwarding one pane's updates; dropping it costs the engine nothing. A
+//! history of a pane the client watches goes out among those updates, at the
+//! place it was read at, so the client can put it above its screen with no
+//! line missing or twice. The overview is one more such task, sending every
+//! session's first pane as text when it changed, at most twice a second. A
+//! client resizes tmux only by claiming a session's sizing seat, and gives
+//! every seat back when it goes. Launching and deleting sessions run in tasks
+//! of their own and answer with a done frame. A client has at most one search
+//! running; a new one, an empty one, or leaving stops it. Everything goes
+//! through the [`Hub`], so a client sees every tmux server the node follows
+//! as one.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ahjo_node_kit::{BoxFuture, Channel, Client};
@@ -19,7 +22,7 @@ use ahjo_term::control::PaneId;
 use ahjo_term::engine::PaneUpdate;
 use ahjo_term::search::Target;
 use ahjo_terminals_contract::{self as contract, Up};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::frames;
@@ -48,11 +51,75 @@ pub(crate) struct Terminal {
     outgoing: mpsc::Receiver<Vec<u8>>,
     changes: watch::Receiver<u64>,
     launcher_changes: watch::Receiver<Arc<Config>>,
-    subscriptions: HashMap<PaneId, JoinHandle<()>>,
+    subscriptions: HashMap<PaneId, Subscription>,
     overview: Option<JoinHandle<()>>,
     searching: Option<JoinHandle<()>>,
     /// The client looks at the session list while it is connected.
     _looking: Vec<ahjo_term::engine::Looking>,
+}
+
+/// A pane the client watches: the task forwarding it, and the histories
+/// asked for, which that task answers.
+struct Subscription {
+    task: JoinHandle<()>,
+    asked: Arc<Asked>,
+}
+
+impl Subscription {
+    fn start(
+        hub: Arc<Hub>,
+        pane: PaneId,
+        outbox: mpsc::Sender<Vec<u8>>,
+        asked: Vec<u32>,
+    ) -> Subscription {
+        let asked = Arc::new(Asked {
+            ids: Mutex::new(Some(asked)),
+            more: Notify::new(),
+        });
+        let task = tokio::spawn(forward(hub, pane, outbox, asked.clone()));
+        Subscription { task, asked }
+    }
+
+    /// Stops the task and gives the histories it has not answered.
+    async fn end(self) -> Vec<u32> {
+        self.task.abort();
+        let _ = self.task.await;
+        self.asked.end()
+    }
+}
+
+/// The histories a client asked for of a pane it watches, by their ids.
+struct Asked {
+    /// `None` once nothing is forwarded any more, so nothing answers.
+    ids: Mutex<Option<Vec<u32>>>,
+    more: Notify,
+}
+
+impl Asked {
+    /// False if nothing answers any more.
+    fn add(&self, id: u32) -> bool {
+        let mut ids = self.ids.lock().unwrap();
+        let Some(ids) = ids.as_mut() else {
+            return false;
+        };
+        ids.push(id);
+        self.more.notify_one();
+        true
+    }
+
+    fn waiting(&self) -> Vec<u32> {
+        self.ids.lock().unwrap().clone().unwrap_or_default()
+    }
+
+    fn answered(&self, id: u32) {
+        if let Some(ids) = self.ids.lock().unwrap().as_mut() {
+            ids.retain(|waiting| *waiting != id);
+        }
+    }
+
+    fn end(&self) -> Vec<u32> {
+        self.ids.lock().unwrap().take().unwrap_or_default()
+    }
 }
 
 impl Terminal {
@@ -90,15 +157,18 @@ impl Terminal {
         let (hub, outbox, me) = (&self.hub, &self.outbox, self.me);
         match up {
             Up::Subscribe(pane) => {
-                if let Some(old) = self.subscriptions.remove(&pane) {
-                    old.abort();
-                }
-                let task = tokio::spawn(forward(hub.clone(), pane, outbox.clone()));
-                self.subscriptions.insert(pane, task);
+                let asked = match self.subscriptions.remove(&pane) {
+                    Some(old) => old.end().await,
+                    None => Vec::new(),
+                };
+                let new = Subscription::start(hub.clone(), pane, outbox.clone(), asked);
+                self.subscriptions.insert(pane, new);
             }
             Up::Unsubscribe(pane) => {
-                if let Some(task) = self.subscriptions.remove(&pane) {
-                    task.abort();
+                if let Some(old) = self.subscriptions.remove(&pane) {
+                    for id in old.end().await {
+                        tokio::spawn(read_history(hub.clone(), pane, id, outbox.clone()));
+                    }
                 }
             }
             Up::Input(pane, data) => {
@@ -160,17 +230,10 @@ impl Terminal {
                 }
             }
             Up::History { pane, id } => {
-                let (hub, outbox) = (hub.clone(), outbox.clone());
-                tokio::spawn(async move {
-                    let capture = match hub.pane(pane) {
-                        Some((server, own)) => {
-                            ahjo_term::search::capture(server.backend(), own).await.ok()
-                        }
-                        None => None,
-                    };
-                    let frame = contract::history(id, pane, capture.as_deref());
-                    let _ = outbox.send(frame).await;
-                });
+                let watched = self.subscriptions.get(&pane);
+                if !watched.is_some_and(|subscription| subscription.asked.add(id)) {
+                    tokio::spawn(read_history(hub.clone(), pane, id, outbox.clone()));
+                }
             }
         }
     }
@@ -217,6 +280,7 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         let tasks = std::mem::take(&mut self.subscriptions)
             .into_values()
+            .map(|subscription| subscription.task)
             .chain(self.overview.take())
             .chain(self.searching.take());
         for task in tasks {
@@ -276,35 +340,70 @@ async fn search(hub: Arc<Hub>, id: u32, query: String, outbox: mpsc::Sender<Vec<
         .await;
 }
 
-/// Sends one pane's screen and then its updates to a client, until the pane
-/// goes or the client does.
-async fn forward(hub: Arc<Hub>, pane: PaneId, outbox: mpsc::Sender<Vec<u8>>) {
-    let Some(mut stream) = hub.subscribe(pane) else {
-        let _ = outbox.send(contract::pane_gone(pane)).await;
-        return;
+/// Sends the history of a pane the client does not watch: with no screen to
+/// be in step with, it is read on its own.
+async fn read_history(hub: Arc<Hub>, pane: PaneId, id: u32, outbox: mpsc::Sender<Vec<u8>>) {
+    let capture = match hub.pane(pane) {
+        Some((server, own)) => ahjo_term::search::capture(server.backend(), own).await.ok(),
+        None => None,
     };
-    if let Some(screen) = stream.screen.take()
-        && outbox.send(frame(pane, &screen)).await.is_err()
-    {
-        return;
+    let frame = contract::history(id, pane, capture.as_deref());
+    let _ = outbox.send(frame).await;
+}
+
+/// Forwards one pane until it goes or the client does, and then says of each
+/// history still asked for that there is none.
+async fn forward(hub: Arc<Hub>, pane: PaneId, outbox: mpsc::Sender<Vec<u8>>, asked: Arc<Asked>) {
+    if forward_updates(&hub, pane, &outbox, &asked).await.is_ok() {
+        let _ = outbox.send(contract::pane_gone(pane)).await;
     }
-    loop {
-        let update = match stream.updates.recv().await {
-            Ok(update) => update,
-            // Fell behind: a fresh screen replaces everything missed.
-            Err(broadcast::error::RecvError::Lagged(_)) => match hub.screen(pane) {
-                Some(screen) => screen,
-                None => continue,
-            },
-            Err(broadcast::error::RecvError::Closed) => {
-                let _ = outbox.send(contract::pane_gone(pane)).await;
-                return;
+    for id in asked.end() {
+        let _ = outbox.send(contract::history(id, pane, None)).await;
+    }
+}
+
+/// Sends one pane's screen and then its updates, with each history asked for
+/// where it comes among them. Ends once the pane goes, or with an error when
+/// the client does.
+async fn forward_updates(
+    hub: &Hub,
+    pane: PaneId,
+    outbox: &mpsc::Sender<Vec<u8>>,
+    asked: &Asked,
+) -> Result<(), mpsc::error::SendError<Vec<u8>>> {
+    // Again after falling behind: a fresh screen and what follows it replace
+    // everything missed and what is still queued, which that screen holds.
+    while let Some(mut stream) = hub.subscribe(pane) {
+        if let Some(screen) = stream.screen.take() {
+            outbox.send(frame(pane, &screen)).await?;
+        }
+        if !asked.waiting().is_empty() {
+            asked.more.notify_one();
+        }
+        loop {
+            let update = tokio::select! {
+                update = stream.updates.recv() => update,
+                () = asked.more.notified() => {
+                    // Refused only when the pane is gone, which the updates say.
+                    let _ = hub.history(pane).await;
+                    continue;
+                }
+            };
+            match update {
+                Ok(PaneUpdate::History(text)) => {
+                    for id in asked.waiting() {
+                        let history = contract::history(id, pane, text.as_deref());
+                        outbox.send(history).await?;
+                        asked.answered(id);
+                    }
+                }
+                Ok(update) => outbox.send(frame(pane, &update)).await?,
+                Err(broadcast::error::RecvError::Lagged(_)) => break,
+                Err(broadcast::error::RecvError::Closed) => return Ok(()),
             }
-        };
-        if outbox.send(frame(pane, &update)).await.is_err() {
-            return;
         }
     }
+    Ok(())
 }
 
 /// Sends the overview: every session's first pane as text, when it changed,
@@ -332,8 +431,10 @@ fn sessions(hub: &Hub, me: u64) -> Vec<u8> {
     frames::sessions(&list, &hub.events(&list), me, |session| hub.place(session))
 }
 
+/// The frame of an update that is not a history, which has an id of its own.
 fn frame(pane: PaneId, update: &PaneUpdate) -> Vec<u8> {
     match update {
+        PaneUpdate::History(_) => unreachable!("sent to those who asked"),
         PaneUpdate::Screen { cols, rows, bytes } => contract::screen(pane, *cols, *rows, bytes),
         PaneUpdate::Output(bytes) => contract::output(pane, bytes),
     }

@@ -420,6 +420,12 @@ fn text(b: &[u8], at: usize) -> String {
     String::from_utf8_lossy(b.get(at..).unwrap_or_default()).into_owned()
 }
 
+/// The id and pane of a [`HISTORY`] frame that holds one, from its body
+/// without reading the text.
+pub fn history_place(b: &[u8]) -> Option<(u32, PaneId)> {
+    (*b.get(8)? == 1).then_some((u32_at(b, 0)?, u32_at(b, 4)?))
+}
+
 /// Reads a frame from the node, its kind byte and body apart. Unknown or
 /// short frames are `None`.
 pub fn decode_down(kind: u8, b: &[u8]) -> Option<Down> {

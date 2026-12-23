@@ -17,6 +17,9 @@
 //! dropping the client as too far behind. A paused pane is continued and
 //! seeded again. Viewers get the new screen like any reseed.
 //!
+//! A pane's history is read through the same client ([`Engine::history`]), so
+//! viewers get it in step: at the place among the updates that it was read at.
+//!
 //! Claiming the sizing seat makes the session's own client a sizing client
 //! at the app's grid and the client tmux counts as used last, so under
 //! tmux's `window-size latest` the window takes the app's size; typing in
@@ -250,6 +253,9 @@ struct Pane {
     /// When tmux was last seen to give the pane a new size, and when its
     /// program first wrote text after that: its redraw for the size began.
     resized: Option<(tokio::time::Instant, Option<tokio::time::Instant>)>,
+    /// Its history has been asked for and not yet told, and whether the pane
+    /// wrote since it was asked for.
+    reading: Option<bool>,
 }
 
 /// What a viewer of a pane receives.
@@ -264,6 +270,10 @@ pub enum PaneUpdate {
     },
     /// Bytes the pane wrote after the last screen.
     Output(Arc<[u8]>),
+    /// The pane's history and screen ([`crate::search::capture`]'s text) as
+    /// they were after the updates before this one and before those after it.
+    /// `None` if it could not be read.
+    History(Option<Arc<str>>),
 }
 
 /// A subscription to one pane: the screen as it is now, if the pane is
@@ -414,6 +424,7 @@ enum Request {
     Claim { cols: u16, rows: u16 },
     Release,
     RefreshFacts,
+    History(PaneId),
     Send(Delivery),
     Stop,
 }
@@ -691,6 +702,23 @@ impl Engine {
         state.sessions.get_mut(&owner)?.need_output();
         let pane = state.panes.get(&pane)?;
         pane.synced.then(|| pane.screen_update())
+    }
+
+    /// Asks for a pane's history, which each of its viewers then gets as a
+    /// [`PaneUpdate::History`] among its updates. One read answers everyone
+    /// who asked before it is told.
+    pub async fn history(&self, pane: PaneId) -> Result<()> {
+        let requests = {
+            let mut state = self.shared.state.lock().unwrap();
+            let owner = (state.panes.get(&pane))
+                .context("unknown pane")?
+                .owner
+                .clone();
+            let session = state.sessions.get_mut(&owner).context("unknown session")?;
+            session.need_output();
+            session.requests.clone()
+        };
+        tell(&requests, Request::History(pane)).await
     }
 
     /// Reads the visible cells and cursor together from the held screen.
@@ -1368,6 +1396,7 @@ fn discover_unfollowed(shared: &Shared, session: &str, name: &str, found: &Disco
                 looked: 0,
                 input_at: None,
                 resized: None,
+                reading: None,
             }
         });
         if pane.command != *command {
@@ -1539,6 +1568,7 @@ enum Pending {
     CaptureSize(PaneId),
     Capture(PaneId),
     Cursor(PaneId),
+    History(PaneId),
     Input,
     Continue,
     Me,
@@ -1830,6 +1860,8 @@ async fn follow_inner(
     // the session has gone quiet. Shared state changes only when it does.
     let mut active = false;
     let mut last_output = tokio::time::Instant::now();
+    // The pane, ours or not, whose output came last.
+    let mut wrote_last = None;
     // tmux reports a layout change before the programs in the window
     // redraw for their new size (a shell its prompt, vim its screen).
     let mut layout_changed: Option<tokio::time::Instant> = None;
@@ -1930,16 +1962,24 @@ async fn follow_inner(
                                     settle.as_mut().reset(due);
                                 }
                             }
+                            Pending::History(pane) => {
+                                let lines = ok.then_some(lines);
+                                history_read(shared, session, pane, wrote_last, lines, &mut out, &mut pending);
+                            }
                             what => on_reply(shared, session, what, ok, lines, &mut out, &mut pending),
                         }
                     }
                     Event::Notification(Notification::Output { pane, data }) => {
                         deliveries.heard_output(pane, tokio::time::Instant::now());
+                        wrote_last = Some(pane);
                         let mut state = shared.state.lock().unwrap();
                         let id = pane;
                         let Some(pane) = state.panes.get_mut(&pane) else { continue };
                         if pane.owner != session {
                             continue;
+                        }
+                        if let Some(wrote) = &mut pane.reading {
+                            *wrote = true;
                         }
                         // What a program writes just after its window
                         // changed size is its redraw, not news, unless it
@@ -2132,6 +2172,14 @@ async fn follow_inner(
                 }
                 Some(Request::Release) => seat.release(session, &mut out, &mut pending),
                 Some(Request::RefreshFacts) => request_facts(session, &mut out, &mut pending),
+                Some(Request::History(id)) => {
+                    let mut state = shared.state.lock().unwrap();
+                    if let Some(pane) = state.panes.get_mut(&id)
+                        && pane.reading.is_none()
+                    {
+                        read_history(pane, id, &mut out, &mut pending);
+                    }
+                }
                 Some(Request::Send(delivery)) => {
                     layout_changed = None;
                     deliveries.push(session, delivery, &mut out, &mut pending);
@@ -2402,6 +2450,47 @@ fn reseed(pane: &mut Pane, id: PaneId, out: &mut String, pending: &mut VecDeque<
     );
 }
 
+/// Asks for a pane's history, for [`history_read`].
+fn read_history(pane: &mut Pane, id: PaneId, out: &mut String, pending: &mut VecDeque<Pending>) {
+    pane.reading = Some(false);
+    let command = format!("{} %{id}", crate::search::CAPTURE.join(" "));
+    send(out, pending, command, Pending::History(id));
+}
+
+/// A pane's history arrived: viewers get it here, after the output it holds
+/// and before what the pane wrote since. It is read again where that is not
+/// certain:
+///
+/// - the pane is being seeded, so viewers miss output the history holds;
+/// - tmux put output from after the read in front of it. It writes a reply
+///   once all output from before it is out, but goes on with one pane's while
+///   another's holds the reply up. The other's then ends right before the
+///   reply, so a pane that wrote since it was asked, and not last, may be
+///   ahead (`control_write_pending` in tmux's `control.c`).
+fn history_read(
+    shared: &Shared,
+    session: &str,
+    id: PaneId,
+    wrote_last: Option<PaneId>,
+    lines: Option<Vec<String>>,
+    out: &mut String,
+    pending: &mut VecDeque<Pending>,
+) {
+    let mut state = shared.state.lock().unwrap();
+    let Some(pane) = state.panes.get_mut(&id).filter(|p| p.owner == session) else {
+        return;
+    };
+    let may_be_ahead = pane.reading == Some(true) && wrote_last != Some(id);
+    if lines.is_some() && (!pane.synced || may_be_ahead) {
+        read_history(pane, id, out, pending);
+        return;
+    }
+    pane.reading = None;
+    // Every line ends in a newline, as when a command prints them.
+    let text = lines.map(|lines| (lines.join("\n") + "\n").into());
+    pane.tell_viewers(|_| PaneUpdate::History(text));
+}
+
 /// A pane's size, as [`pane_size`] reads it.
 const PANE_SIZE_FORMAT: &str = "#{pane_width} #{pane_height}";
 
@@ -2489,7 +2578,11 @@ fn on_reply(
                 shared.bump();
             }
         }
-        Pending::Version | Pending::Me | Pending::Clients | Pending::Delivery(_) => {
+        Pending::Version
+        | Pending::Me
+        | Pending::Clients
+        | Pending::Delivery(_)
+        | Pending::History(_) => {
             unreachable!("handled in follow_inner")
         }
         Pending::ListPanes if ok => {
@@ -2537,6 +2630,7 @@ fn on_reply(
                         looked: 0,
                         input_at: None,
                         resized: None,
+                        reading: None,
                     }
                 });
                 if pane.owner != session {

@@ -325,6 +325,82 @@ async fn a_paused_pane_is_continued_and_reseeded() {
     engine.stop().await;
 }
 
+/// A history comes among a pane's updates at the place it was read at, also
+/// while another pane of the session floods, which lets tmux send output
+/// from after the read in front of it (ahjo-nsmw): its last rows are the
+/// screen the updates before it draw.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_history_comes_in_step_with_the_output_around_it() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let count = |label: &str| {
+        format!("i=0; while [ $i -lt 1000000 ]; do i=$((i+1)); echo {label}-$i; done")
+    };
+    server.run(&[
+        "new-session",
+        "-d",
+        "-s",
+        "alpha",
+        "-x",
+        "80",
+        "-y",
+        "24",
+        &count("read"),
+    ]);
+    server.run(&["new-window", "-d", "-t", "alpha", &count("beside")]);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    let reading = async {
+        let (mut read, mut wrote) = (0, 0);
+        while read < 30 {
+            let mut stream = engine.subscribe(pane).unwrap();
+            let mut viewer = None;
+            let mut next = stream.screen.take();
+            engine.history(pane).await.unwrap();
+            loop {
+                let update = match next.take() {
+                    Some(update) => update,
+                    None => match stream.updates.recv().await {
+                        Ok(update) => update,
+                        // Fell behind: start over, as a client does.
+                        Err(_) => break,
+                    },
+                };
+                match update {
+                    PaneUpdate::Screen { cols, rows, bytes } => {
+                        let mut fresh = vt100::Parser::new(
+                            rows.try_into().unwrap(),
+                            cols.try_into().unwrap(),
+                            0,
+                        );
+                        fresh.process(&bytes);
+                        viewer = Some(fresh);
+                    }
+                    PaneUpdate::Output(bytes) => {
+                        wrote += 1;
+                        viewer.as_mut().expect("a screen first").process(&bytes);
+                    }
+                    PaneUpdate::History(text) => {
+                        let text = text.expect("the pane's history");
+                        let lines: Vec<&str> = text.lines().collect();
+                        let last = lines[lines.len() - 24..].join("\n");
+                        let shown = viewer.as_ref().expect("a screen first").screen().contents();
+                        assert_eq!(normalise(&last), normalise(&shown), "history {read}");
+                        read += 1;
+                        break;
+                    }
+                }
+            }
+        }
+        assert!(wrote > 0, "nothing was printed as they were read");
+    };
+    tokio::time::timeout(Duration::from_secs(60), reading)
+        .await
+        .expect("30 histories read");
+    engine.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn typing_reaches_the_pane() {
     let Some(server) = Server::start() else {

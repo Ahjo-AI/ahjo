@@ -12,7 +12,7 @@ use crate::store::layout::Side;
 use crate::store::sessions::{self, Key};
 use crate::store::settings::{Kept, Settings, launched_in};
 use crate::store::workspace::{Arrange, LinkState, MAX_WINDOWS, TileState};
-use crate::term::screen::Screen;
+use crate::term::screen::{Grown, Screen};
 use ahjo_app_kit::Host;
 use ahjo_app_kit::chords::Chord;
 use ahjo_app_kit::frame::Status;
@@ -2271,16 +2271,15 @@ impl Terminals {
         let w = self.settings.workspace.focus;
         self.settings.workspace.choose_pane(w, m.pane);
         self.histories.remove(&w);
-        if let Some(id) = self.fleet.history(&m.node, m.pane) {
-            self.history_wanted.insert(
-                id,
-                HistoryTarget::Window {
-                    index: w,
-                    line: Some(m.line as usize),
-                },
-            );
-        }
+        // Watched before it is asked for, so the node sends it in step with
+        // the pane's output.
         self.sync(cx);
+        let pane = PaneAt {
+            node: m.node.clone(),
+            pane: m.pane,
+        };
+        let line = Some(m.line as usize);
+        self.want_history(&pane, HistoryTarget::Window { index: w, line });
         cx.notify();
     }
 
@@ -2332,16 +2331,15 @@ impl Terminals {
         {
             return;
         }
-        if let Some(id) = self.fleet.history(&pane.node, pane.pane) {
-            self.history_wanted.insert(
-                id,
-                HistoryTarget::Window {
-                    index: w,
-                    line: None,
-                },
-            );
-        }
+        let line = None;
+        self.want_history(&pane, HistoryTarget::Window { index: w, line });
         cx.notify();
+    }
+
+    fn want_history(&mut self, pane: &PaneAt, target: HistoryTarget) {
+        if let Some(id) = self.fleet.history(&pane.node, pane.pane) {
+            self.history_wanted.insert(id, target);
+        }
     }
 
     fn history_arrived(
@@ -2351,16 +2349,23 @@ impl Terminals {
         text: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let live = self.fleet.screen(&pane.node, pane.pane);
+        // The live screen keeps rows for the history until it is grown.
+        let forget = || {
+            if let Some(live) = &live {
+                live.lock().forget_history(id);
+            }
+        };
         let Some(target) = self.history_wanted.remove(&id) else {
+            forget();
             return;
         };
         let Some(text) = text else {
             self.report("The pane is gone; its history went with it.", true, None);
             return;
         };
-        let (cols, rows) = self
-            .fleet
-            .screen(&pane.node, pane.pane)
+        let (cols, rows) = live
+            .as_ref()
             .map(|s| {
                 let s = s.lock();
                 (s.cols, s.rows)
@@ -2376,16 +2381,27 @@ impl Terminals {
         match target {
             HistoryTarget::Window { index: w, line } => {
                 if self.slot_pane(w).as_ref() != Some(&pane) {
+                    forget();
                     return;
                 }
                 // On the live screen, so output goes on arriving below;
                 // a window already reading it back keeps the lines it has,
                 // unless a search result needs its line counted afresh.
-                let live = self.fleet.screen(&pane.node, pane.pane).filter(|l| {
+                let grown = live.as_ref().map(|l| {
                     let mut l = l.lock();
-                    (l.has_history() && line.is_none()) || l.grow_history(&text)
+                    if l.has_history() && line.is_none() {
+                        l.forget_history(id);
+                        Grown::Above
+                    } else {
+                        l.grow_history(id, &text)
+                    }
                 });
-                let screen = match live {
+                let screen = match live.filter(|_| grown != Some(Grown::Alternate)) {
+                    Some(_) if grown == Some(Grown::Missed) => {
+                        self.want_history(&pane, target);
+                        cx.notify();
+                        return;
+                    }
                     Some(l) => {
                         if !self.grown.iter().any(|g| Arc::ptr_eq(g, &l)) {
                             self.grown.push(l.clone());

@@ -787,6 +787,95 @@ async fn a_client_searches_scrollback_and_reads_history() {
     drop(ws);
     node.stop().await;
 }
+
+/// A history of a watched pane that is printing comes where the output
+/// before it leaves the client's screen, however many are asked for, and one
+/// is answered also when the client stops watching or starts over
+/// (ahjo-nsmw).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_history_comes_in_step_with_the_output() {
+    let Some(tmux) = Tmux::start() else {
+        return;
+    };
+    let print = "i=0; while :; do i=$((i+1)); echo line-$i; sleep 0.001; done";
+    tmux.run(&[
+        "new-session",
+        "-d",
+        "-s",
+        "alpha",
+        "-x",
+        "80",
+        "-y",
+        "24",
+        print,
+    ]);
+    let node = node(&tmux, "").await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(node.ws()).await.unwrap();
+    let pane = ahjo_testkit::tmux::eventually("alpha's pane", || {
+        Some(node.sessions().list().first()?.panes.first()?.id)
+    })
+    .await;
+    let say = |up: Up| Message::Binary(protocol::encode_up(&up).into());
+    let ask = |id: u32| say(Up::History { pane, id });
+    ws.send(say(Up::Subscribe(pane))).await.unwrap();
+    let mut screen = None;
+    let mut read = 0;
+    for id in 1..=20 {
+        ws.send(ask(id)).await.unwrap();
+        until(&mut ws, "a history in step", |f| {
+            match f[0] {
+                protocol::SCREEN if pane_of(f) == pane => {
+                    let size = |at: usize| u16::from_le_bytes([f[at], f[at + 1]]);
+                    let (cols, rows) = (size(5), size(7));
+                    let mut fresh =
+                        vt100::Parser::new(rows.try_into().unwrap(), cols.try_into().unwrap(), 0);
+                    fresh.process(&f[9..]);
+                    screen = Some(fresh);
+                }
+                protocol::OUTPUT if pane_of(f) == pane => {
+                    screen.as_mut().expect("a screen first").process(&f[5..]);
+                }
+                protocol::HISTORY => {
+                    read += 1;
+                    assert_eq!(u32::from_le_bytes(f[1..5].try_into().unwrap()), read);
+                    let text = std::str::from_utf8(&f[10..]).unwrap();
+                    let lines: Vec<&str> = text.lines().collect();
+                    let last = lines[lines.len() - 24..].join("\n");
+                    let shown = screen.as_ref().expect("a screen first").screen().contents();
+                    assert_eq!(last.trim_end(), shown.trim_end(), "history {read}");
+                }
+                _ => {}
+            }
+            f[0] == protocol::HISTORY
+        })
+        .await;
+    }
+    // Each that is asked for is answered, once.
+    for up in [
+        ask(30),
+        say(Up::Subscribe(pane)),
+        ask(31),
+        say(Up::Unsubscribe(pane)),
+        ask(32),
+    ] {
+        ws.send(up).await.unwrap();
+    }
+    let mut answered = Vec::new();
+    until(&mut ws, "an answer to each", |f| {
+        if f[0] == protocol::HISTORY {
+            assert_eq!(f[9], 1, "it was read");
+            answered.push(u32::from_le_bytes(f[1..5].try_into().unwrap()));
+        }
+        answered.len() == 3
+    })
+    .await;
+    answered.sort();
+    assert_eq!(answered, [30, 31, 32]);
+
+    drop(ws);
+    node.stop().await;
+}
+
 /// Issue #39 over the socket: two tmux servers, the service user's and
 /// another user's, show as one list; a launch, a pane's input, a search and
 /// a delete each reach the right one. Both scratch servers run as whoever

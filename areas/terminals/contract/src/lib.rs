@@ -13,7 +13,7 @@ pub mod session_copy;
 pub mod session_name;
 pub use down::{
     AgentEvent, Down, EventKind, FocusedSession, Harness, Launcher, Pane, Session, SessionList,
-    SessionProject, SizingPane, decode_down, found, launcher, searched, sessions,
+    SessionProject, SizingPane, decode_down, found, history_place, launcher, searched, sessions,
 };
 
 /// Every frame kind the area owns, both ways. 0x1b (the fleet's nodes) and

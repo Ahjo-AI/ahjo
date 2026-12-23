@@ -171,14 +171,18 @@ async fn scan(target: &Target, needle: &Needle, found: &mpsc::Sender<Match>) -> 
     Ok(())
 }
 
+/// The command that prints a pane's whole history and screen, up to its target.
+pub(crate) const CAPTURE: [&str; 7] = ["capture-pane", "-p", "-e", "-J", "-S", "-", "-t"];
+
 /// A pane's whole history and screen, one line per row with wrapped lines
 /// joined, and colours and attributes as escapes. The same rows as a search
-/// reads, so a match's line index finds it here.
+/// reads, so a match's line index finds it here. It is not in step with the
+/// pane's updates; a viewer asks [`crate::engine::Engine::history`].
 pub async fn capture(backend: &dyn Backend, pane: PaneId) -> Result<String> {
     let target = format!("%{pane}");
     tokio::time::timeout(
         BUDGET,
-        backend.command(&["capture-pane", "-p", "-e", "-J", "-S", "-", "-t", &target]),
+        backend.command(&[&CAPTURE[..], &[&target]].concat()),
     )
     .await
     .context("capture-pane took too long")?

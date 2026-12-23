@@ -5,13 +5,16 @@
 //! open, go and leave through [`Page::link`](ahjo_app_kit::Page::link).
 //!
 //! Screens are fed on the network thread by the page's tap, so a busy pane
-//! never waits on the UI; the tap wakes the page once per paint.
+//! never waits on the UI; the tap wakes the page once per paint. A history
+//! goes on to the page, and the tap marks its place in the pane's output.
 
 use crate::remote::{Match, Notice, Remote, Screens, SharedScreen, feed};
 use crate::store::sessions::{self, Key};
 use crate::store::workspace::{Binding, LinkState, TileState, tile_state};
 use ahjo_app_kit::link::socket::Tap;
-use ahjo_terminals_contract::{Launch, OUTPUT, SCREEN, Session, decode_down};
+use ahjo_terminals_contract::{
+    HISTORY, Launch, OUTPUT, SCREEN, Session, decode_down, history_place,
+};
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -36,6 +39,16 @@ impl Remotes {
     pub fn tap(&self, wake: async_channel::Sender<()>) -> Tap {
         let fed = self.fed.clone();
         Arc::new(move |node: &str, kind: u8, body: &[u8]| {
+            if kind == HISTORY {
+                if let Some((id, pane)) = history_place(body) {
+                    let screens = fed.lock().get(node).cloned();
+                    let screen = screens.and_then(|s| s.lock().get(&pane).cloned());
+                    if let Some(screen) = screen {
+                        screen.lock().mark_history(id);
+                    }
+                }
+                return false;
+            }
             if kind != SCREEN && kind != OUTPUT {
                 return false;
             }

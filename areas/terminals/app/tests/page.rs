@@ -5504,6 +5504,96 @@ fn typing_while_reading_history_reaches_the_program_and_keeps_the_history(cx: &m
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
+/// A history opened while the window's program prints holds every line once,
+/// also those printed between tmux's reading of it and its arrival, and the
+/// lines being read stay where they are (ahjo-nsmw).
+#[gpui::test]
+fn a_history_opened_while_a_program_prints_holds_every_line_once(cx: &mut TestAppContext) {
+    let Some(running) = start("history-streaming") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "history-streaming", cx);
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    let folder = settings.parent().unwrap();
+    for round in 0..4 {
+        // It prints until told to stop, so it does all through the read
+        // however slow the machine is, and pauses, so the window gets idle.
+        let stop = folder.join(format!("stop-{round}"));
+        let print = format!(
+            "i=0; while [ ! -e '{}' ]; do i=$((i+1)); echo R{round}-$i-; [ $((i%10)) -ne 0 ] || sleep 0.1; done; echo R{round} ended",
+            stop.display()
+        );
+        tmux(&running, &["send-keys", "-t", "alpha", &print, "Enter"]);
+        let number = |line: &str| -> Option<usize> {
+            let line = line.strip_prefix(&format!("R{round}-"))?;
+            line.strip_suffix('-')?.parse().ok()
+        };
+        let last_on = |text: &str| text.lines().filter_map(number).next_back().unwrap_or(0);
+        until(cx, "a screenful printed", |cx| last_on(&shown(cx)) > 100);
+        let asked_at = last_on(&shown(cx));
+        // The key asks for the history, and the window is busy until after it
+        // has arrived, as lines go on coming.
+        cx.update(|window, cx| {
+            window.dispatch_keystroke(gpui::Keystroke::parse("shift-pageup").unwrap(), cx)
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        until(cx, "the history open", |cx| {
+            page.read_with(cx, |p, _| p.histories.contains_key(&0))
+        });
+        let read = |cx: &mut VisualTestContext| {
+            page.read_with(cx, |p, _| {
+                let text = p.window_text(0).unwrap();
+                text.lines().take(5).collect::<Vec<_>>().join("\n")
+            })
+        };
+        let before = read(cx);
+        // Every row there is, from the oldest line to the live screen's last.
+        let rows = |cx: &mut VisualTestContext| {
+            page.read_with(cx, |p, _| {
+                let mut screen = p.histories[&0].screen.lock();
+                screen.live_view();
+                let last = screen.top();
+                let mut rows = Vec::new();
+                for top in 0..=last {
+                    screen.view(top);
+                    let text = screen.text();
+                    let shown = if top == last { usize::MAX } else { 1 };
+                    rows.extend(text.split('\n').take(shown).map(str::to_string));
+                }
+                screen.live_view();
+                rows
+            })
+        };
+        let live = |cx: &mut VisualTestContext| {
+            page.read_with(cx, |p, _| p.histories[&0].screen.lock().text())
+        };
+        let opened_at = last_on(&live(cx));
+        assert!(opened_at > asked_at, "nothing was printed during the read");
+        until(cx, "more printed below", |cx| {
+            last_on(&live(cx)) > opened_at + 60
+        });
+        std::fs::write(&stop, "").unwrap();
+        let ended = format!("R{round} ended");
+        until(cx, "the end arrived below", |cx| {
+            live(cx).lines().any(|l| l == ended)
+        });
+        let last = last_on(&live(cx));
+        let held: Vec<usize> = rows(cx).iter().filter_map(|row| number(row)).collect();
+        let breaks: Vec<_> = held.windows(2).filter(|w| w[1] != w[0] + 1).collect();
+        assert!(
+            breaks.is_empty() && held.first() == Some(&1) && held.len() == last,
+            "round {round}: {} of {last} lines, asked at {asked_at}, open at {opened_at}, not in order at {breaks:?}",
+            held.len()
+        );
+        assert_eq!(read(cx), before, "the lines being read moved");
+        cx.simulate_keystrokes("shift-end");
+        until(cx, "back at the live screen", |cx| {
+            page.read_with(cx, |p, _| p.histories.is_empty())
+        });
+    }
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 /// Send stands in the panel at the right of the windows, which make room
 /// for it: it covers none of a lone window, and the window has its width
 /// back once it closes.
