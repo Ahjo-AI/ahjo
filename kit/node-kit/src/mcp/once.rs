@@ -234,6 +234,25 @@ mod tests {
     #[derive(Deserialize, JsonSchema)]
     struct Empty {}
 
+    /// A schema of no properties or some gets the key; one whose properties
+    /// are no object, as a forwarded tool's may be, stays as it is.
+    #[test]
+    fn a_key_is_offered_only_where_a_schema_has_room_for_it() {
+        for mut schema in [json!({}), json!({ "properties": { "lamp": {} } })] {
+            offer_key(&mut schema);
+            assert_eq!(schema["properties"][KEY], property(), "{schema}");
+        }
+        for odd in [
+            json!("x"),
+            json!({ "properties": "x" }),
+            json!({ "properties": [1] }),
+        ] {
+            let mut schema = odd.clone();
+            offer_key(&mut schema);
+            assert_eq!(schema, odd);
+        }
+    }
+
     fn command(effect: Effect) -> Command {
         Command::typed("lamp_light", effect, |_: Empty| async { Ok(json!({})) })
     }

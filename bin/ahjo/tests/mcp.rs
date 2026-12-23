@@ -2048,6 +2048,9 @@ async fn a_configured_sets_relays_reach_its_own_forward_alone() {
     assert_eq!(add("/mcp/one", "k2", true).await, "note 3");
     assert_eq!(add("/mcp/one", "k2", true).await, "note 4");
     assert_eq!(writes.load(Ordering::SeqCst), 4);
+    let read = json!({ "command": "notes_find", "arguments": {} });
+    let read = call(door, "/mcp/one", "command_read", read).await;
+    assert_eq!(read["content"][0]["text"], "note 5", "{read}");
     for record in files_named(node.home(), "connector-calls.jsonl") {
         let kept = std::fs::read_to_string(record).unwrap();
         assert!(!kept.contains("notes_add"), "{kept}");
