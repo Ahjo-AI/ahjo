@@ -318,9 +318,12 @@ impl Issue {
                 gpui::canvas(
                     move |b, _, cx| {
                         let was = drawn.replace((f32::from(b.origin.x), f32::from(b.size.width)));
-                        // A new start arranges the next frame: drawn now,
-                        // since a refresh asked while drawing is not one.
-                        if (was.0 - f32::from(b.origin.x)).abs() > 0.5 {
+                        // A new start or width arranges the next frame:
+                        // drawn now, since a refresh asked while drawing is
+                        // not one.
+                        if (was.0 - f32::from(b.origin.x)).abs() > 0.5
+                            || (was.1 - f32::from(b.size.width)).abs() > 0.5
+                        {
                             cx.defer(move |cx| {
                                 let _ = me.update(cx, |_, cx| cx.notify());
                             });
@@ -331,7 +334,9 @@ impl Issue {
                 .absolute()
                 .size_full(),
             )
-            .child(self.grip(t, width, window, cx))
+            // A drag starts from the width drawn, which the room may keep
+            // under the width kept.
+            .child(self.grip(t, width.min(self.list_drawn.get().1), window, cx))
     }
 
     /// The list's edge, dragged to widen or narrow it and kept; a double

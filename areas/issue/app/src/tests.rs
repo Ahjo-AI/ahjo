@@ -745,6 +745,24 @@ fn a_full_screen_window_gives_the_list_more_room_and_the_item_a_second_column(
         aside.bottom() <= text.top(),
         "above: {aside:?} over {text:?}"
     );
+    // However wide the list was dragged, the item keeps its share of what
+    // the facets leave, and a drag starts from the edge as drawn.
+    cx.update(|_, cx| work.update(cx, |w, cx| w.drag_list(800., cx)));
+    let grip = bounds(cx, "issue-grip");
+    let edge = f32::from(grip.origin.x) - crate::tokens::FACETS_W;
+    let most = (900. - crate::tokens::FACETS_W) * crate::tokens::LIST_SHARE;
+    assert!(edge <= most, "the list ends at {edge}, past {most}");
+    let (from, none) = (grip.center(), gpui::Modifiers::default());
+    let to = from - gpui::point(gpui::px(60.), gpui::px(0.));
+    cx.simulate_mouse_move(from, None, none);
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, none);
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
+    let moved = grip.origin.x - bounds(cx, "issue-grip").origin.x;
+    assert!(
+        (moved - gpui::px(60.)).abs() < gpui::px(2.),
+        "moved {moved:?}"
+    );
 }
 
 /// An item's menu and Start name it by key, looked up when used: after

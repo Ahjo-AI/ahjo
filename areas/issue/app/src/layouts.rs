@@ -73,8 +73,16 @@ impl Issue {
                     .min_h_0()
                     .flex()
                     .child(self.facets(t, cx))
-                    .child(list)
-                    .child(detail),
+                    // The list takes its share of the room beside the
+                    // facets, so what a panel or a narrow window takes
+                    // does not come off the item alone.
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(pane::page(t, list, detail)),
+                    ),
             )
     }
 
