@@ -204,9 +204,15 @@ pub(super) fn has_node(units: &Path) -> bool {
     !nodes(units).is_empty()
 }
 
+/// Whether `a` and `b` are one file, also through a linked folder.
+pub(super) fn same_file(a: &Path, b: &Path) -> bool {
+    let real = |path: &Path| std::fs::canonicalize(path).ok();
+    a == b || real(a).is_some_and(|a| real(b) == Some(a))
+}
+
 /// Whether a node here may run `file`.
 pub(super) fn a_node_runs(units: &Path, file: &Path) -> bool {
-    (nodes(units).iter()).any(|binary| binary.as_deref().is_none_or(|binary| binary == file))
+    (nodes(units).iter()).any(|binary| (binary.as_deref()).is_none_or(|it| same_file(it, file)))
 }
 
 /// The `ahjo` each node's unit in `units` runs; none for a unit too old to

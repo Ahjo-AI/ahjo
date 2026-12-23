@@ -854,7 +854,7 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     // The `ahjo` a product alone had here is the node's from now on. One it
     // has in another folder stays, and goes with the last product.
     let alone = placed::Record::ahjo()?;
-    if alone.file().as_ref() == Some(&binary) {
+    if (alone.file()).is_some_and(|file| placed::same_file(&file, &binary)) {
         alone.forget()?;
     }
     // Only once its build serves does the machine follow the node.
@@ -971,8 +971,8 @@ fn uninstall(flags: &Flags) -> Result<Value, Error> {
         // Ahjo Desk or Ahjo Brain here still needs `ahjo`, to be upgraded
         // and removed: it goes with the last of them.
         let alone = placed::Record::ahjo()?;
-        let another =
-            (alone.file()).is_some_and(|file| file != unit.binary && alone.is_ours(&file));
+        let another = (alone.file())
+            .is_some_and(|file| !placed::same_file(&file, &unit.binary) && alone.is_ours(&file));
         if placed::has_product() && !placed::has_node(&units) && !another {
             alone.keep(&unit.binary)?;
             did.push(format!(

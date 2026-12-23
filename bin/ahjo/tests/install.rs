@@ -2274,6 +2274,16 @@ async fn a_node_elsewhere_leaves_desks_ahjo() {
     machine.succeeded(&machine.product(&build, &["uninstall", "desk", "main"]));
     assert!(!desks.exists());
     assert!(machine.installed().exists());
+    machine.succeeded(&machine.ahjo(&build, "uninstall", &[]));
+
+    // One folder under two names holds one `ahjo`: the node's.
+    let link = machine.dir.join("link");
+    std::fs::create_dir_all(machine.dir.join("root")).unwrap();
+    std::os::unix::fs::symlink(machine.dir.join("root"), &link).unwrap();
+    install(&["--root", link.to_str().unwrap()]);
+    machine.succeeded(&machine.install(&build));
+    machine.succeeded(&machine.product(&build, &["uninstall", "desk", "main"]));
+    assert!(machine.installed().exists());
 }
 
 /// An upgrade killed once its files are in place leaves them known as
