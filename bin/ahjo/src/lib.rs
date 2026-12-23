@@ -211,7 +211,9 @@ fn connector_rules(node: &NodeSection) -> String {
     format!(
         "Every tool runs as the user, with the user's access; the user sees the same \
         sessions in the Swarm app and can type into them, and every call here is \
-        recorded. {brief}Run what swarm_search finds with swarm_read if it only \
+        recorded. {brief}Before you send an agent anything more, check with session_show \
+        that it has taken the brief; then put everything in one message and wait for its \
+        answer. Run what swarm_search finds with swarm_read if it only \
         reads, and a change with its own tool or swarm_change, as swarm_search names it. A change that takes idempotency_key is safe to retry with the same key. An error says its \
         code and what to do next: base_required means file_read first and pass its \
         version as base; guard_paused means a guard stopped the write, so tell the user \
@@ -243,9 +245,7 @@ macro_rules! assistant {
                 issues, relays, scheduled prompts, services and the company brain. Start with \
                 attention_show for what needs attention; each item names what to act on. To \
                 hand work to an agent: project_search, then session_launch with a brief that \
-                stands on its own; follow with session_show (wait long-polls). Before you \
-                send an agent anything more, check with session_show that it has taken the \
-                brief; then put everything in one message and wait for its answer. swarm_search \
+                stands on its own; follow with session_show (wait long-polls). swarm_search \
                 finds any other command from your own words.\n\n"
                     .to_owned()
                     + &connector_rules(node)
