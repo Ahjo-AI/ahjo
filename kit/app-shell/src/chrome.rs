@@ -790,11 +790,13 @@ impl Render for Shell {
                             .relative()
                             .child(page)
                             .children(self.veils.page())
-                            .children(frame::stack(&frame, Cover::Page, window, cx)),
+                            .children(frame::stack(&frame, Cover::Page, window, cx))
+                            // Beside an open panel, never over its buttons:
+                            // "Sent" would stand on Send.
+                            .children(frame::notices(&frame, cx)),
                     )
                     .children(right),
             )
-            .children(frame::notices(&frame, cx))
             .children(frame::stack(&frame, Cover::Window, window, cx))
             .children(self.render_echo(cx))
             .children(self.veils.theme())

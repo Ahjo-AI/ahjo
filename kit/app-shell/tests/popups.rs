@@ -309,6 +309,8 @@ fn a_popup_stands_flush_against_what_it_came_from_and_on_screen_at_1366(cx: &mut
 
     // In the bottom right corner: it turns to stay whole on the screen,
     // still against its button.
+    // The notice that no node answers stands over that corner.
+    click(cx, "status-close");
     let button = drawn(cx, "open-corner").unwrap();
     click(cx, "open-corner");
     let popup = drawn(cx, "popup").expect("open beside the corner button");

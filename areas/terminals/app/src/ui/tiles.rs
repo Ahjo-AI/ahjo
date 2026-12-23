@@ -2213,7 +2213,9 @@ impl Terminals {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::term_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::term_mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::term_mouse_up))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::term_mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::term_mouse_up))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(Self::term_mouse_up))
             .on_hover(cx.listener(|s, over: &bool, _, cx| {
                 if !*over {
                     s.hover_link(None, cx);

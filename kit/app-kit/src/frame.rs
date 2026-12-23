@@ -856,15 +856,18 @@ fn menu_input(
     }
 }
 
-/// What the app has to say, at the window's bottom right over the page:
-/// the status line (a failure stays until it is closed or replaced, other
-/// words go after a while) and a toast. Nothing when all is well.
+/// What the app has to say, at the bottom right of what holds it, over the
+/// page: the status line (a failure stays until it is closed or replaced,
+/// other words go after a while) and a toast. Nothing when all is well.
 pub fn notices(frame: &Entity<AppFrame>, cx: &mut App) -> Option<AnyElement> {
     let column = notice_column(frame, size::NOTICE, cx)?
         .absolute()
         .right(px(size::HEAD_PAD))
         .bottom(px(size::HEAD_PAD))
-        .items_end();
+        .items_end()
+        // What lies under a notice is not pressed through it; the wheel
+        // still scrolls it.
+        .block_mouse_except_scroll();
     Some(deferred(column).with_priority(NOTICES).into_any_element())
 }
 
@@ -1604,6 +1607,70 @@ mod tests {
             menu.starts_with("words"),
             "a right click opens the notice's Copy menu: {menu}"
         );
+    }
+
+    /// A page that is one button, the notices over its corner.
+    struct Under {
+        frame: Entity<AppFrame>,
+        pressed: Rc<RefCell<usize>>,
+    }
+
+    impl Render for Under {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let pressed = self.pressed.clone();
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    div()
+                        .id("under")
+                        .size_full()
+                        .on_click(move |_, _, _| *pressed.borrow_mut() += 1),
+                )
+                .children(notices(&self.frame, cx))
+        }
+    }
+
+    /// A press beside a notice's close button sent a message: the Send
+    /// button under the notice took it (ahjo-hbgi).
+    #[gpui::test]
+    fn a_press_on_a_notice_reaches_nothing_under_it(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, VisualTestContext, point};
+        cx.update(|cx| cx.set_global(Theme::default()));
+        let frame = cx.new(|_| AppFrame::default());
+        frame.update(cx, |f, cx| {
+            f.report(Status::failure("Could not rename"), cx);
+            f.toast("Copied", cx);
+        });
+        let pressed = Rc::new(RefCell::new(0));
+        let (shown, seen) = (frame.clone(), pressed.clone());
+        let (_, cx): (_, &mut VisualTestContext) = cx.add_window_view(move |_, cx| {
+            cx.observe(&shown, |_, _, cx| cx.notify()).detach();
+            Under {
+                frame: shown,
+                pressed: seen,
+            }
+        });
+        cx.run_until_parked();
+        let none = Modifiers::none();
+        cx.simulate_click(point(px(10.), px(10.)), none);
+        assert_eq!(*pressed.borrow(), 1, "the page takes a press beside them");
+        for notice in ["status", "toast"] {
+            let b = cx.debug_bounds(notice).expect("drawn");
+            // Its margin, its words, and its last pixels.
+            for at in [
+                b.origin + point(px(3.), px(3.)),
+                b.center(),
+                b.bottom_right() - point(px(3.), px(3.)),
+            ] {
+                cx.simulate_click(at, none);
+                assert_eq!(*pressed.borrow(), 1, "a press on {notice} went through");
+            }
+        }
+        let close = cx.debug_bounds("status-close").expect("drawn").center();
+        cx.simulate_click(close, none);
+        assert!(frame.read_with(cx, |f, _| f.status_shown().is_none()));
+        assert_eq!(*pressed.borrow(), 1);
     }
 
     /// Ctrl+C is the terminal's unless words that show are selected

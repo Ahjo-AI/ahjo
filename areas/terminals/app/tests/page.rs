@@ -6658,11 +6658,24 @@ fn harness_selection(cx: &mut TestAppContext, name: &str) {
     until(cx, "modified drag reached program", |_| {
         std::fs::read(&received).is_ok_and(|b| b.ends_with(b"m") && b.len() > 20)
     });
+    // A press let go outside the terminals, whichever button, is let go
+    // for the program too.
+    for button in [gpui::MouseButton::Middle, gpui::MouseButton::Right] {
+        cx.simulate_mouse_down(a, button, Modifiers::none());
+        let outside = gpui::point(gpui::px(2.), gpui::px(2.));
+        cx.simulate_mouse_up(outside, button, Modifiers::none());
+        assert_eq!(page.read_with(cx, |p, _| p.mouse_down_in), None);
+    }
+    until(cx, "both releases reached the program", |_| {
+        std::fs::read_to_string(&received).is_ok_and(|b| b.contains("\x1b[<2;1;1m"))
+    });
     let row = wrapped + 2;
     let wheel = "\x1b[<64;1;1M".repeat(3);
     assert_eq!(
         std::fs::read_to_string(&received).unwrap(),
-        format!("\x1b[<0;1;1M\x1b[<0;1;1m{wheel}\x1b[<8;1;1M\x1b[<40;7;{row}M\x1b[<8;7;{row}m")
+        format!(
+            "\x1b[<0;1;1M\x1b[<0;1;1m{wheel}\x1b[<8;1;1M\x1b[<40;7;{row}M\x1b[<8;7;{row}m\x1b[<1;1;1M\x1b[<1;1;1m\x1b[<2;1;1M\x1b[<2;1;1m"
+        )
     );
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
