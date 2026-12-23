@@ -31,13 +31,15 @@ impl Keys {
 
 /// The text field of a comment.
 pub fn text(keys: Keys, cx: &mut Context<TextField>) -> TextField {
-    let field = TextField::new(cx, "Add a comment");
+    let field = TextField::new(cx, INVITES);
     match keys {
         Keys::EnterAdds => field.multiline(),
         Keys::EnterBreaks => field.prose(),
     }
 }
 
+/// What an empty comment field says, wherever it stands.
+pub const INVITES: &str = "Add a comment";
 /// Takes back what was written, or gives up what could not be sent.
 pub const DISCARD: &str = "Discard";
 /// Sends a saved comment that did not reach its session once more.

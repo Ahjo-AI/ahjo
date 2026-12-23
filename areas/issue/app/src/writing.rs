@@ -754,8 +754,16 @@ impl Issue {
             .flex_wrap()
             .items_center()
             .gap(px(size::HEAD_GAP))
-            .child(div().flex_1().min_w_0().child(merge.says("")))
-            .children(merge::choices(t, merge.is_settled(), None, true, &on));
+            // In a narrow panel the choices stand under the words.
+            .child(div().flex_auto().max_w_full().child(merge.says("")))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .max_w_full()
+                    .gap(px(size::HEAD_GAP))
+                    .children(merge::choices(t, merge.is_settled(), None, true, &on)),
+            );
         Some(
             div()
                 .debug_selector(|| "issue-both".into())
@@ -1135,7 +1143,11 @@ impl Issue {
                             )
                             .child(pane::meta(t, age, None)),
                     )
-                    .child(markdown::render_part(look, &id, &markdown::parse(&text))),
+                    .child(markdown::render_part(
+                        look,
+                        &id,
+                        &markdown::parse_comment(&text),
+                    )),
             );
         }
         Some(column.children(note.map(|n| div().text_color(t.dim).child(n))))

@@ -182,7 +182,7 @@ impl RelaysPage {
             .text_color(t.dim)
             .cursor_text()
             .hover(|d| d.border_color(t.text2))
-            .child("Write a comment…")
+            .child(ahjo_app_kit::widgets::comment::INVITES)
             .on_click(cx.listener(|page, _, window, cx| page.write_relay_comment(window, cx)))
             .into_any_element()
     }

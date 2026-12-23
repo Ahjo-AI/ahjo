@@ -476,7 +476,7 @@ impl RelaysPage {
         let tip = replies
             .last()
             .map(|n| format!("{}: {}", author(&n.author).1, n.text))
-            .unwrap_or_else(|| "Add a comment".into());
+            .unwrap_or_else(|| comment::INVITES.into());
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())

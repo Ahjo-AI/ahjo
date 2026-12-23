@@ -124,6 +124,20 @@ pub fn parse(text: &str) -> Vec<Block> {
     parse_lines(text).into_iter().map(|(b, _)| b).collect()
 }
 
+/// [`parse`] for what is written in a comment field: a line broken there
+/// stays broken, where a document's lines run on as one paragraph.
+pub fn parse_comment(text: &str) -> Vec<Block> {
+    let lines: Vec<&str> = text.lines().collect();
+    let broken = |(block, at): (Block, Range<usize>)| match block {
+        Block::Paragraph(_) => {
+            let lines: Vec<&str> = lines[at].iter().map(|line| line.trim()).collect();
+            Block::Paragraph(lines.join("\n"))
+        }
+        block => block,
+    };
+    parse_lines(text).into_iter().map(broken).collect()
+}
+
 /// YAML front matter at the very start (`---` lines around `key: value`
 /// lines): its fields as written, and the line after it. A value that
 /// goes on in indented or listed lines keeps them, joined.
@@ -833,6 +847,21 @@ const MARK_GAP: f32 = 14.;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_broken_in_a_comment_stays_broken_and_a_documents_runs_on() {
+        let text = "The cable was fine.\n  It is the driver.\n\n- one\n- two";
+        let words = |blocks: Vec<Block>| match &blocks[0] {
+            Block::Paragraph(words) => words.clone(),
+            other => panic!("a paragraph: {other:?}"),
+        };
+        assert_eq!(
+            words(parse_comment(text)),
+            "The cable was fine.\nIt is the driver."
+        );
+        assert_eq!(words(parse(text)), "The cable was fine. It is the driver.");
+        assert_eq!(parse_comment(text)[1..], parse(text)[1..]);
+    }
 
     #[test]
     fn blocks() {
