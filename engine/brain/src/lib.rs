@@ -51,6 +51,7 @@ use ahjo_core::Error;
 
 pub use changes::{Changed, Changes, Mark};
 pub use check::{Checked, Finding};
+pub use commits::git::make as make_repository;
 pub use commits::{Cleared, Kept, Settle, Stopped, replace};
 use commits::{Made, Turn};
 pub use expiry::Part;

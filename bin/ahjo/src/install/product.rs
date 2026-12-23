@@ -10,7 +10,8 @@
 //! only `[server] home`: no unit, no data, no server here. The product's
 //! program, shared by its instances, goes in `<root>/bin/<product>`, and
 //! what is there and not install's own is never replaced ([`placed`]). Its
-//! app goes beside it, and `ahjo` itself where Swarm's node is not here.
+//! app goes beside it, and `ahjo` itself where Swarm's node is not here. A
+//! brain served here also gets what it searches by meaning with ([`model`]).
 
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -23,8 +24,9 @@ use ahjo_node_kit::product::{Instance, PRODUCTS, Product, SECTION};
 use axum::http::Method;
 use serde_json::{Value, json};
 
+use super::app_address::{self, Said};
 use super::connect::{self, App};
-use super::desk_app::{self, Said};
+use super::model;
 use super::placed::{self, Offered, Record, app_beside};
 use super::unit::ServerUnit;
 use super::{
@@ -77,8 +79,8 @@ not put is left as it is.
 
 pub const UNINSTALL_HELP: &str = "Stop and remove one instance's unit.
 Its data folder stays, and its file moves aside to NAME.toml.removed, which
-ahjo install of the same NAME takes back. The program and the app go with
-the product's last instance, and ahjo itself with the last of all where
+ahjo install of the same NAME takes back. The program and the app, and what
+a brain searches by meaning with, go with the product's last instance, and ahjo itself with the last of all where
 Swarm's node is not installed. Other instances are not touched.
 
   --unit-dir  dir: where units live (default ~/.config/systemd/user)";
@@ -604,6 +606,11 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
         }
         None => Some(app_beside(product, &from)).filter(|app| app.is_file()),
     };
+    // Only a brain served here is searched here.
+    let model = match product.name == "brain" && away.is_none() {
+        true => Some(model::beside(&from)?),
+        false => None,
+    };
     let root = match &flags.root {
         Some(root) => root.clone(),
         None => home()?.join(".local"),
@@ -760,6 +767,10 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     if flags.backup.is_none() {
         beside(product, app, &program, &units, &mut did, &mut notes)?;
     }
+    let model_changed = match &model {
+        Some(files) => model::put(files, &mut did, &mut notes)?,
+        None => false,
+    };
 
     if let Some(folder) = &flags.backup {
         let folder = std::path::absolute(folder).map_err(|e| io("finding", folder, e))?;
@@ -806,7 +817,8 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     };
 
     let mut environment = Vec::new();
-    for variable in ["PATH", "AHJO_TMUX"] {
+    // `XDG_DATA_HOME` too: a brain's model is where this install put it.
+    for variable in ["PATH", "AHJO_TMUX", "XDG_DATA_HOME"] {
         if let Some(value) = std::env::var_os(variable).filter(|v| !v.is_empty()) {
             environment.push((variable.to_owned(), value.to_string_lossy().into_owned()));
         }
@@ -829,7 +841,7 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     if was != "active" {
         super::start(&unit_name, &was)?;
         did.push(format!("started {unit_name}"));
-    } else if unit_changed || file_changed || program_changed {
+    } else if unit_changed || file_changed || program_changed || model_changed {
         systemctl(&["restart", &unit_name])?;
         did.push(format!("restarted {unit_name}"));
     }
@@ -938,12 +950,9 @@ fn beside(
     Ok(())
 }
 
-/// Gives the Desk app the server at `at`, once it is in place.
+/// Gives the product's app the server at `at`, once it is in place.
 fn tell_app(product: Product, at: &str, did: &mut Vec<String>, notes: &mut Vec<String>) {
-    if product.name != "desk" {
-        return;
-    }
-    match desk_app::point_at(at) {
+    match app_address::point_at(product, at) {
         Said::Nothing => {}
         Said::Did(done) => did.push(done),
         Said::Note(note) => notes.push(note),
@@ -1066,10 +1075,8 @@ fn uninstall(flags: &Flags) -> Result<Value, Error> {
     let removed = file.with_extension("toml.removed");
     std::fs::rename(&file, &removed).map_err(|e| io("moving aside", &file, e))?;
     did.push(format!("moved {} to {}", file.display(), removed.display()));
-    if product.name == "desk"
-        && let Some(address) = &address
-    {
-        match desk_app::forget(address) {
+    if let Some(address) = &address {
+        match app_address::forget(product, address) {
             Said::Nothing => {}
             Said::Did(done) | Said::Note(done) => did.push(done),
         }
@@ -1093,6 +1100,9 @@ fn uninstall(flags: &Flags) -> Result<Value, Error> {
             if let (0, placed::Removed::Gone(program)) = (n, removed) {
                 removed_program = Some(program);
             }
+        }
+        if product.name == "brain" {
+            did.extend(model::remove()?);
         }
     }
     let kept = match &data {

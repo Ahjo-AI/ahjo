@@ -121,15 +121,19 @@ impl Places {
         })
     }
 
-    /// Makes the folder of a brain that has none yet.
+    /// Makes the folder of a brain that has none yet, with the Git
+    /// repository its history is kept in.
     pub(crate) fn prepare(&self) -> Result<(), Error> {
         let pages = self.pages.display();
         if self.is_named && !self.pages.is_dir() {
             let message = format!("there is no folder {pages}, which [brain] pages names");
             return Err(Error::new("no_pages_folder", message));
         }
-        std::fs::create_dir_all(&self.pages)
-            .map_err(|error| Error::new("no_pages_folder", format!("{pages}: {error}")))
+        if self.pages.is_dir() {
+            return Ok(());
+        }
+        ahjo_brain_engine::make_repository(&self.pages)
+            .map_err(|error| Error::new("no_pages_folder", format!("{pages}: {}", error.message)))
     }
 }
 
@@ -171,7 +175,11 @@ mod tests {
         let own = read("").unwrap();
         assert_eq!(own.pages, dir.path().join("data/pages"));
         own.prepare().unwrap();
-        assert!(own.pages.is_dir());
+        assert!(own.pages.join(".git").is_dir());
+        // One that is there stays as it is, in Git or not.
+        std::fs::remove_dir_all(own.pages.join(".git")).unwrap();
+        own.prepare().unwrap();
+        assert!(!own.pages.join(".git").exists());
 
         let named = read("[brain]\npages = \"notes\"\n").unwrap();
         assert_eq!(named.pages, dir.path().join("notes"));

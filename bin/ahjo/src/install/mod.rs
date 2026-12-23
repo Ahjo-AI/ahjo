@@ -12,12 +12,13 @@
 //! Sessions survive both: tmux holds them, and the unit's
 //! `KillMode=process` lets a restart signal only the node.
 
+mod app_address;
 mod apps;
 mod connect;
-mod desk_app;
 mod follow;
 mod halfway;
 mod installed;
+mod model;
 mod placed;
 mod product;
 mod release;

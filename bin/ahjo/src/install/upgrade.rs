@@ -53,8 +53,9 @@ use super::halfway::{self, Journal, Phase, Stops, step};
 use super::placed::{Record, ahjo_for, app_beside, has_node};
 use super::product::{files, folder, service};
 use super::{
-    Answered, Flags, Identity, Unit, WAIT, answers, app_path, apps, follow, io, linux_only, place,
-    previous, release, served, source, state, systemctl, unit_dir, version_of, version_of_program,
+    Answered, Flags, Identity, Unit, WAIT, answers, app_path, apps, follow, io, linux_only, model,
+    place, previous, release, served, source, state, systemctl, unit_dir, version_of,
+    version_of_program,
 };
 
 /// Whose stop an upgrade answers.
@@ -93,8 +94,9 @@ impl Scope {
 /// too ([`Journal`]).
 #[derive(Serialize, Deserialize)]
 pub(super) struct Swap {
-    /// What the machines that follow this one ask for it by.
-    name: String,
+    /// What the machines that follow this one ask for it by; none for one
+    /// they are not handed.
+    name: Option<String>,
     /// Where it is recorded as install's own, once the upgrade held.
     pub record: Option<Record>,
     /// That record as it was before the upgrade.
@@ -114,9 +116,9 @@ pub(super) struct Swap {
 }
 
 impl Swap {
-    fn new(name: &str, from: PathBuf, to: PathBuf, record: Option<Record>) -> Swap {
+    fn new(name: Option<&str>, from: PathBuf, to: PathBuf, record: Option<Record>) -> Swap {
         Swap {
-            name: name.to_owned(),
+            name: name.map(str::to_owned),
             record_before: record.as_ref().and_then(Record::text),
             record,
             from,
@@ -472,7 +474,14 @@ pub(super) async fn upgrade(
         // `--from` may name another program: nothing else is `ahjo`.
         version_of(&new)?;
         let (record, to) = ahjo_for(&part.program)?;
-        go_along("ahjo", new, to, record, &mut part.swaps, &mut part.left);
+        go_along(
+            Some("ahjo"),
+            new,
+            to,
+            record,
+            &mut part.swaps,
+            &mut part.left,
+        );
     }
     let mut swarm = None;
     let mut windows_apps = None;
@@ -483,9 +492,9 @@ pub(super) async fn upgrade(
         // The build it replaces, which a failed upgrade puts back. It need
         // not run: then a put-back node is healthy at any version.
         let old = version_of(&binary).ok();
-        let mut swaps = vec![Swap::new("ahjo", from, binary.clone(), None)];
+        let mut swaps = vec![Swap::new(Some("ahjo"), from, binary.clone(), None)];
         if let Some(app) = app {
-            swaps.push(Swap::new("ahjo-swarm", app, app_path(&binary), None));
+            swaps.push(Swap::new(Some("ahjo-swarm"), app, app_path(&binary), None));
         }
         swarm = Some(Part {
             title: "Swarm".into(),
@@ -530,11 +539,11 @@ pub(super) async fn upgrade(
             let mut programs = Vec::new();
             for part in &parts {
                 for swap in &part.swaps {
-                    programs.push((swap.name.clone(), swap.to.clone()));
+                    programs.extend(swap.name.clone().map(|name| (name, swap.to.clone())));
                 }
                 // An app the upgrade leaves as it is, too.
                 if let Some(product) = PRODUCTS.iter().find(|product| product.name == part.name)
-                    && !part.swaps.iter().any(|swap| swap.name == product.app)
+                    && !part.swaps.iter().any(|swap| swap.name.as_deref() == Some(product.app))
                 {
                     let app = in_place(*product);
                     programs.extend(app.into_iter().filter(|(name, _)| name == product.app));
@@ -839,7 +848,7 @@ fn product_part(
     // Its app goes along; one of the user's own stays.
     let mut left = Vec::new();
     let mut swaps = vec![Swap::new(
-        product.name,
+        Some(product.name),
         from.clone(),
         program.clone(),
         Some(record),
@@ -853,13 +862,21 @@ fn product_part(
     if let Some(app) = app {
         let to = app_beside(product, &program);
         go_along(
-            product.app,
+            Some(product.app),
             app,
             to,
             Record::app(product)?,
             &mut swaps,
             &mut left,
         );
+    }
+    // What a brain served here searches with goes along too. It is no
+    // program, so a machine that follows this one is not handed it.
+    if product.name == "brain" && instances.iter().any(|it| it.here().is_ok()) {
+        for file in model::beside(&from)? {
+            let model::File { from, to, record } = file;
+            go_along(None, from, to, record, &mut swaps, &mut left);
+        }
     }
     let version = version_of_program(&from, product.name)?;
     let old = version_of_program(&program, product.name).ok();
@@ -908,7 +925,7 @@ fn product_part(
 /// it is there already, or what is there is the user's own: that is left,
 /// and said.
 fn go_along(
-    name: &str,
+    name: Option<&str>,
     new: PathBuf,
     to: PathBuf,
     record: Record,

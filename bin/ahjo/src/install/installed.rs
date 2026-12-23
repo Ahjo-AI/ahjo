@@ -264,7 +264,7 @@ async fn checked(
 fn table(rows: &[Row]) -> String {
     if rows.is_empty() {
         return "Nothing is installed here. ahjo install puts Swarm in place; \
-                ahjo install desk, an Ahjo Desk."
+                ahjo install desk, an Ahjo Desk; ahjo install brain, an Ahjo Brain."
             .into();
     }
     let mut lines = vec![[

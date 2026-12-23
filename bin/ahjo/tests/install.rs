@@ -164,6 +164,7 @@ impl Machine {
             .env_remove("AHJO_BRAIN")
             .env_remove("DESK_PROJECT")
             .env_remove("AHJO_DESK_CONFIG")
+            .env_remove("AHJO_BRAIN_CONFIG")
             .env_remove("AHJO_SWARM_CONFIG")
             .env("FAKE_SYSTEMD", self.dir.join("systemd"))
             .env("FAKE_SYSTEMD_UNITS", self.dir.join("units"))
@@ -2227,6 +2228,189 @@ async fn two_products_without_a_node_share_one_ahjo() {
     assert!(installed.exists(), "Brain still needs it");
     machine.succeeded(&machine.product(&installed, &["uninstall", "brain", "main"]));
     assert!(!installed.exists());
+}
+
+/// The files of `brain-model` in a build and in place (`install/model.rs`).
+const MODEL: &[&str] = &[
+    "model.onnx",
+    "tokenizer.json",
+    "libonnxruntime.so",
+    "model-LICENSE",
+    "onnxruntime-LICENSE",
+    "onnxruntime-ThirdPartyNotices.txt",
+];
+
+impl Machine {
+    /// As [`Machine::builds`], with the Brain app and a made-up model, whose
+    /// files each say `name`.
+    fn brain_build(&self, name: &str, release: u8) -> Builds {
+        let builds = self.builds(name, None, release);
+        let dir = builds.brain.parent().unwrap();
+        write_script(&dir.join("ahjo-brain"), format!("#!/bin/sh\necho {name}\n"));
+        std::fs::create_dir_all(dir.join("brain-model")).unwrap();
+        for file in MODEL {
+            std::fs::write(dir.join("brain-model").join(file), name).unwrap();
+        }
+        builds
+    }
+
+    fn install_brain_build(&self, build: &Builds, extra: &[&str]) -> Output {
+        // What lamps, standing in for the Brain, reads.
+        let file = self.dir.join("xdg/ahjo/brain/main.toml");
+        if !file.exists() {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "[lamps]\nroom = \"hall\"\n").unwrap();
+        }
+        let root = self.dir.join("root");
+        let mut args = vec!["install", "brain", "main", "--timeout", HEALTHY_WITHIN];
+        args.extend(["--root", root.to_str().unwrap()]);
+        args.extend(extra);
+        self.product(&build.ahjo, &args)
+    }
+
+    fn model(&self) -> PathBuf {
+        self.dir.join("home/.local/share/ahjo/brain-model")
+    }
+
+    /// What each file of the model in place says, by name; empty when there
+    /// is no folder.
+    fn model_says(&self) -> Vec<(String, String)> {
+        let Ok(entries) = std::fs::read_dir(self.model()) else {
+            return Vec::new();
+        };
+        let mut all: Vec<_> = (entries.map(|entry| entry.unwrap()))
+            .map(|entry| {
+                let name = entry.file_name().into_string().unwrap();
+                (name, std::fs::read_to_string(entry.path()).unwrap())
+            })
+            .collect();
+        all.sort();
+        all
+    }
+
+    fn brain_app_settings(&self) -> Value {
+        let text = std::fs::read_to_string(self.dir.join("xdg/ahjo/brain.json"));
+        serde_json::from_str(&text.unwrap()).unwrap()
+    }
+}
+
+/// A model whose every file says `word`.
+fn model_of(word: &str) -> Vec<(String, String)> {
+    let mut all: Vec<_> = (MODEL.iter())
+        .map(|file| ((*file).to_owned(), word.to_owned()))
+        .collect();
+    all.sort();
+    all
+}
+
+/// Brain alone: its install brings the app, told where the server is, and
+/// what it searches by meaning with; an upgrade replaces all of them or
+/// none; and the uninstall leaves nothing of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn brain_alone_brings_its_app_and_model_and_takes_them_away() {
+    let Some(tmux) = Server::start_in("ahjo-brain-alone") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.brain_build("first", 1);
+    let at = another_address();
+    let url = format!("http://{at}");
+    std::fs::create_dir_all(machine.dir.join("xdg/ahjo")).unwrap();
+    let settings = machine.dir.join("xdg/ahjo/brain.json");
+    std::fs::write(&settings, "{\"theme\": \"saga\"}").unwrap();
+    machine.succeeded(&machine.install_brain_build(&first, &["--listen", &at]));
+    assert_eq!(machine.model_says(), model_of("first"));
+    assert_eq!(
+        machine.brain_app_settings(),
+        serde_json::json!({ "theme": "saga", "from": url })
+    );
+    let app = |build: &Builds| {
+        let new = build.brain.with_file_name("ahjo-brain");
+        same_bytes(&machine.placed("ahjo-brain"), &new)
+    };
+    assert!(app(&first));
+    let again = machine.succeeded(&machine.install_brain_build(&first, &[]));
+    assert_eq!(again["changed"], false, "{again}");
+
+    // The new server fails: the model goes back with it.
+    let second = machine.brain_build("second", 2);
+    let fails = machine
+        .dir
+        .join("systemd/ahjo-brain-main.service.restart-fails");
+    std::fs::write(&fails, "").unwrap();
+    let upgrade = || machine.ahjo(&second.ahjo, "upgrade", &[]);
+    machine.refused(&upgrade(), "upgrade_failed");
+    std::fs::remove_file(&fails).unwrap();
+    assert_eq!(machine.model_says(), model_of("first"));
+    assert!(app(&first));
+
+    // A build whose model lacks a file changes nothing.
+    let part = second.brain.with_file_name("brain-model/tokenizer.json");
+    std::fs::remove_file(&part).unwrap();
+    machine.refused(&upgrade(), "no_model");
+    assert!(same_bytes(&machine.placed("brain"), &first.brain));
+    std::fs::write(&part, "second").unwrap();
+
+    machine.succeeded(&upgrade());
+    assert_eq!(machine.model_says(), model_of("second"));
+    assert!(app(&second));
+
+    let gone = machine.product(&machine.placed("ahjo"), &["uninstall", "brain", "main"]);
+    machine.succeeded(&gone);
+    for name in ["ahjo", "brain", "ahjo-brain"] {
+        assert!(!machine.placed(name).exists(), "{name} is left");
+    }
+    assert!(!machine.model().exists());
+    assert!(!machine.dir.join("xdg/ahjo/brain/installed-model").exists());
+    assert_eq!(
+        machine.brain_app_settings(),
+        serde_json::json!({ "theme": "saga" })
+    );
+}
+
+/// A model file of the user's own stays through install, upgrade and
+/// uninstall, and a machine that only uses a brain served elsewhere gets no
+/// model.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_goes_only_where_a_brain_is_served_and_the_users_own_stays() {
+    let Some(tmux) = Server::start_in("ahjo-brain-model-theirs") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.brain_build("first", 1);
+    std::fs::create_dir_all(machine.model()).unwrap();
+    let theirs = machine.model().join("tokenizer.json");
+    std::fs::write(&theirs, "theirs").unwrap();
+    let at = another_address();
+    let done = machine.succeeded(&machine.install_brain_build(&first, &["--listen", &at]));
+    let left = format!("Left {}: ", theirs.display());
+    let summary = done["summary"].as_str().unwrap();
+    assert!(summary.contains(&left), "{summary}");
+    let second = machine.brain_build("second", 2);
+    machine.succeeded(&machine.ahjo(&second.ahjo, "upgrade", &[]));
+    let mut mixed = model_of("second");
+    for (name, says) in &mut mixed {
+        if name == "tokenizer.json" {
+            *says = "theirs".into();
+        }
+    }
+    assert_eq!(machine.model_says(), mixed);
+
+    let client = Machine::new(&tmux);
+    let build = client.brain_build("first", 1);
+    client.succeeded(&client.install_brain_build(&build, &["--home", &at]));
+    assert_eq!(client.model_says(), Vec::new());
+    assert_eq!(
+        client.brain_app_settings(),
+        serde_json::json!({ "from": format!("http://{at}") })
+    );
+    let build = client.brain_build("second", 2);
+    client.succeeded(&client.ahjo(&build.ahjo, "upgrade", &[]));
+    assert_eq!(client.model_says(), Vec::new());
+
+    machine.succeeded(&machine.product(&second.ahjo, &["uninstall", "brain", "main"]));
+    let left = [("tokenizer.json".to_owned(), "theirs".to_owned())];
+    assert_eq!(machine.model_says(), left);
 }
 
 /// `--from` that names another program than `ahjo` is refused, with

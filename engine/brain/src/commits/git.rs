@@ -41,6 +41,15 @@ pub fn git(folder: &Path) -> Command {
     git
 }
 
+/// Makes `folder`, which is not there yet, as a Git repository of its own.
+pub fn make(folder: &Path) -> Result<(), Error> {
+    let above = folder.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(above)
+        .map_err(|error| failed(format!("{}: {error}", above.display())))?;
+    let name = folder.file_name().unwrap_or(folder.as_os_str());
+    out(git(above).args(["init", "-q", "-b", "main"]).arg(name)).map(drop)
+}
+
 pub fn failed(message: impl Into<String>) -> Error {
     Error::new("git_failed", message)
 }
@@ -64,6 +73,7 @@ const WORDS: &[&str] = &[
     "cat-file",
     "commit-tree",
     "diff-tree",
+    "init",
     "log",
     "ls-files",
     "ls-tree",

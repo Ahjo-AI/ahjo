@@ -1,8 +1,8 @@
 //! A signed release as `ahjo upgrade`'s source (`--release`).
 //!
 //! A release carries `ahjo-<version>-<arch>-linux.tar.gz` (holding `ahjo`,
-//! and `ahjo-swarm`, `desk`, `brain` and their apps when they ship), `SHA256SUMS` over its assets and
-//! `SHA256SUMS.minisig`, Minisign's signature over the sums (ahjo-ssz1.2.1).
+//! `ahjo-swarm`, `desk`, `brain`, their apps and the folder `brain-model`),
+//! `SHA256SUMS` over its assets and `SHA256SUMS.minisig`, Minisign's signature over the sums (ahjo-ssz1.2.1).
 //! The sums are checked against the key this build carries, the archive
 //! against the sums, and only then is anything in it run or put in place.
 //! Every refusal happens before the installed build is touched.
@@ -21,6 +21,8 @@ use ahjo_core::versions::compare;
 use ahjo_node_kit::product::PRODUCTS;
 use minisign_verify::{PublicKey, Signature};
 use sha2::{Digest, Sha256};
+
+use super::model;
 
 /// Where Ahjo's releases are published: the one place an upgrade names the
 /// repository's home.
@@ -347,7 +349,8 @@ pub(super) fn sha256(path: &Path) -> Result<String, Error> {
 
 /// Takes `ahjo`, `ahjo-swarm` and each product's program and app out of `archive`
 /// into `into`: regular files at its top or in one folder there, by name.
-/// Anything else in it is left.
+/// The files of `brain-model` there go into a folder of that name, beside
+/// the `brain` they are for. Anything else in it is left.
 fn unpack(archive: &Path, into: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
     let bad = |e: std::io::Error| malformed(format!("unpacking {}: {e}", archive.display()));
     let file = std::fs::File::open(archive).map_err(|e| super::io("reading", archive, e))?;
@@ -374,19 +377,27 @@ fn unpack(archive: &Path, into: &Path) -> Result<Vec<(String, PathBuf)>, Error> 
             .components()
             .filter(|part| *part != Component::CurDir)
             .collect();
-        let name = match parts.as_slice() {
-            [Component::Normal(name)] | [Component::Normal(_), Component::Normal(name)] => {
-                name.to_str()
+        let parts: Option<Vec<&str>> = (parts.iter())
+            .map(|part| match part {
+                Component::Normal(name) => name.to_str(),
+                _ => None,
+            })
+            .collect();
+        let to = match parts.as_deref() {
+            Some([model::FOLDER, name] | [_, model::FOLDER, name])
+                if model::FILES.contains(name) =>
+            {
+                let folder = into.join(model::FOLDER);
+                std::fs::create_dir_all(&folder).map_err(|e| super::io("creating", &folder, e))?;
+                folder.join(name)
             }
-            _ => None,
+            Some([name] | [_, name]) if wanted.contains(name) => into.join(name),
+            _ => continue,
         };
-        let Some(name) = name.filter(|name| wanted.contains(name)) else {
-            continue;
-        };
-        if found.iter().any(|(named, _)| named == name) {
+        if to.exists() {
             return Err(malformed(format!("it holds two of {}", path.display())));
         }
-        let to = into.join(name);
+        let name = to.file_name().unwrap_or_default().to_string_lossy();
         let mut out = std::fs::File::create(&to).map_err(|e| super::io("writing", &to, e))?;
         std::io::copy(&mut entry, &mut out).map_err(bad)?;
         #[cfg(unix)]
@@ -395,7 +406,9 @@ fn unpack(archive: &Path, into: &Path) -> Result<Vec<(String, PathBuf)>, Error> 
             std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755))
                 .map_err(|e| super::io("making executable", &to, e))?;
         }
-        found.push((name.to_owned(), to));
+        if wanted.contains(&&*name) {
+            found.push((name.into_owned(), to));
+        }
     }
     Ok(found)
 }
@@ -412,7 +425,16 @@ mod tests {
             Vec::new(),
             flate2::Compression::fast(),
         ));
-        for name in ["ahjo", "ahjo-swarm", "desk", "ahjo-desk", "notes.txt"] {
+        for name in [
+            "ahjo",
+            "ahjo-swarm",
+            "desk",
+            "ahjo-desk",
+            "brain",
+            "brain-model/model.onnx",
+            "brain-model/other.txt",
+            "notes.txt",
+        ] {
             let mut header = tar::Header::new_gnu();
             header.set_size(name.len() as u64);
             header.set_mode(0o755);
@@ -426,7 +448,10 @@ mod tests {
         let names: Vec<String> = (unpack(&archive, &out).unwrap().into_iter())
             .map(|(name, _)| name)
             .collect();
-        assert_eq!(names, ["ahjo", "ahjo-swarm", "desk", "ahjo-desk"]);
+        assert_eq!(names, ["ahjo", "ahjo-swarm", "desk", "ahjo-desk", "brain"]);
+        // The model is beside the `brain` it is for.
+        assert!(out.join("brain-model/model.onnx").is_file());
+        assert!(!out.join("brain-model/other.txt").exists());
     }
 
     #[test]
