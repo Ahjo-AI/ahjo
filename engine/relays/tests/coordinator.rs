@@ -64,10 +64,13 @@ fn wait_final(c: &Coordinator, id: &str) {
             return;
         }
         let kinds: Vec<&str> = run.events.iter().map(|e| e.kind.as_str()).collect();
+        // A blocked run is not final until someone resumes or cancels it: its
+        // last event says what stopped it.
         assert!(
             Instant::now() < deadline,
-            "run {id} is still {} after a minute, its events {kinds:?}",
-            run.status
+            "run {id} is still {} after a minute, its events {kinds:?}, the last {:?}",
+            run.status,
+            run.events.last()
         );
         std::thread::sleep(Duration::from_millis(5));
     }

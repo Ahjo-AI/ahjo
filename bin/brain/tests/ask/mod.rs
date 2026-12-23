@@ -19,7 +19,7 @@ pub(super) fn serve_with(home: &Home, script: &str, ask: &str) -> Serving {
     let script = format!("#!/bin/sh\ncat > '{at}/prompt'\necho \"$*\" > '{at}/flags'\n{script}\n");
     std::fs::write(bin.join("claude"), script).unwrap();
     std::fs::set_permissions(bin.join("claude"), PermissionsExt::from_mode(0o755)).unwrap();
-    let file = home.config().join("main.toml");
+    let file = home.file();
     let config = std::fs::read_to_string(&file).unwrap();
     std::fs::write(
         &file,

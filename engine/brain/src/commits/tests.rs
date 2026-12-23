@@ -35,8 +35,8 @@ pub fn at(point: &str) {
 }
 
 /// Ends this process where it stands, as a kill does. Not an abort: that
-/// hands a dump of the whole process to the system's crash handler, which made
-/// thousands of these deaths take minutes (ahjo-azjq).
+/// hands a dump of the whole process to the system's crash handler, thousands
+/// of times over (ahjo-azjq).
 fn die_now() -> ! {
     #[cfg(unix)]
     // SAFETY: a signal to this very process, which nothing here outlives.
@@ -77,6 +77,24 @@ const SETTLING: &[&str] = &["indexed", "released", "done"];
 /// The pages that [`at_work`] leaves to commit.
 const OWN: &[&str] = &["page", "gone", "new"];
 
+/// A folder in memory, where the system has room for one and runs hooks in
+/// it: every step of a commit syncs, which on a disk is most of a test's time,
+/// and a killed process, unlike a machine, loses nothing for want of it.
+fn in_memory() -> Option<tempfile::TempDir> {
+    #[cfg(target_os = "linux")]
+    {
+        let memory = "/dev/shm";
+        let is = rustix::fs::statvfs(memory).ok()?;
+        let has_room = is.f_bavail.saturating_mul(is.f_frsize) >= 1 << 30;
+        let runs = !is.f_flag.contains(rustix::fs::StatVfsMountFlags::NOEXEC);
+        if has_room && runs {
+            let mut named = tempfile::Builder::new();
+            return named.prefix("ahjo-brain-test-").tempdir_in(memory).ok();
+        }
+    }
+    None
+}
+
 struct Repository {
     dir: tempfile::TempDir,
     /// The brain's folder in it.
@@ -85,11 +103,7 @@ struct Repository {
 
 impl Repository {
     fn new(sub: &'static str) -> Repository {
-        // In memory where the system has a folder there: every step syncs, and
-        // a killed process, unlike a machine, loses nothing for want of it.
-        let dir = tempfile::tempdir_in("/dev/shm")
-            .or_else(|_| tempfile::tempdir())
-            .unwrap();
+        let dir = in_memory().unwrap_or_else(|| tempfile::tempdir().unwrap());
         let home = Repository { dir, sub };
         fs::create_dir_all(home.pages()).unwrap();
         home.git(&["init", "-q", "-b", "main", home.top().to_str().unwrap()]);

@@ -29,7 +29,7 @@ const PRIVATE: &str = "marzipan-lighthouse";
 
 /// A brain whose file opens the door, on a port of its own.
 fn with_door(home: Home) -> Home {
-    let file = home.config().join("main.toml");
+    let file = home.file();
     let text = std::fs::read_to_string(&file).unwrap();
     let text = text.replace("[brain]", "connectors = \"127.0.0.1:0\"\n[brain]");
     std::fs::write(&file, text).unwrap();
@@ -139,7 +139,7 @@ fn the_door_is_closed_until_the_brains_file_opens_it() {
     let _serving = home.serve();
     let (out, _, code) = home.run(&["connector", "add", "pine", "--may", "read"]);
     assert_eq!(code, 0);
-    let file = home.config().join("main.toml");
+    let file = home.file();
     let how = [
         "answers no chats yet",
         "connectors = \"127.0.0.1:",
@@ -341,22 +341,14 @@ fn a_list_that_does_not_read_lets_nobody_in_and_is_not_written_over() {
     let home = with_door(in_git(GOOD));
     let serving = home.serve();
     let mut chat = Chat::new(&home, "pine", "read");
-    let at = chat.at.clone();
     drop(serving);
     let file = home.config().join("data/connectors.json");
     std::fs::write(&file, "{ half").unwrap();
-    // The door's port is new, and no list can tell it.
-    let config = home.config().join("main.toml");
-    let text = std::fs::read_to_string(&config).unwrap();
-    std::fs::write(
-        &config,
-        text.replace(
-            "connectors = \"127.0.0.1:0\"",
-            &format!("connectors = \"{at}\""),
-        ),
-    )
-    .unwrap();
     let _serving = home.serve();
+    // The door's port is new, and no list can tell it: the server's log does.
+    let said = std::fs::read_to_string(home.dir.path().join("server-said")).unwrap();
+    let door = said.split("have a token on http://").nth(1).unwrap();
+    let at = door.lines().next().unwrap().to_owned();
     chat.at = at;
     assert_eq!(chat.asks("ping", json!({})).0, 401);
     let (_, err, code) = home.run(&["connector", "add", "oak", "--may", "read"]);

@@ -13,6 +13,7 @@ mod writes;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use corpus::{BAD, GOOD, POLICY};
@@ -27,6 +28,10 @@ type Ran = (String, String, i32);
 /// A home of the test's own, with one brain's file in it.
 struct Home {
     dir: tempfile::TempDir,
+    /// Its brain's, that no other test's has: a killed server's port can be
+    /// given to another test's, which then refuses what was meant for this
+    /// one (ahjo-boof).
+    name: String,
 }
 
 impl Home {
@@ -38,16 +43,39 @@ impl Home {
             "[server]\ndata = \"data\"\nlisten = \"127.0.0.1:0\"\n[brain]\npages = '{}'\n",
             home.pages().display()
         );
-        std::fs::write(home.config().join("main.toml"), file).unwrap();
+        std::fs::write(home.file(), file).unwrap();
         home
     }
 
     fn of(text: &str) -> Home {
+        static MADE: AtomicUsize = AtomicUsize::new(0);
+        let made = MADE.fetch_add(1, Ordering::Relaxed);
+        Home::named(format!("test-{}-{made}", std::process::id()), text)
+    }
+
+    fn named(name: String, text: &str) -> Home {
         let dir = tempfile::tempdir().unwrap();
-        let home = Home { dir };
+        let home = Home { dir, name };
         std::fs::create_dir_all(home.config()).unwrap();
-        std::fs::write(home.config().join("main.toml"), text).unwrap();
+        std::fs::write(home.file(), text).unwrap();
         home
+    }
+
+    /// Another machine, on which this brain is known by where it is served.
+    fn away(&self) -> Home {
+        let at = std::fs::read_to_string(self.config().join("data/listen")).unwrap();
+        let text = format!("[server]\nhome = \"{}\"\n", at.trim());
+        Home::named(self.name.clone(), &text)
+    }
+
+    /// Its brain's file.
+    fn file(&self) -> PathBuf {
+        self.config().join(format!("{}.toml", self.name))
+    }
+
+    /// What a command says while its server is not there.
+    fn is_down(&self) -> String {
+        format!("brain: Ahjo Brain \"{}\" is not running\n", self.name)
     }
 
     fn config(&self) -> PathBuf {
@@ -244,10 +272,7 @@ fn filled(pages: &[(&str, &str)]) -> (Home, Serving) {
 fn an_empty_folder_is_a_brain_and_its_first_page_is_read() {
     let home = Home::new();
     let (_, err, code) = home.run(&["map"]);
-    assert_eq!(
-        (err.as_str(), code),
-        ("brain: Ahjo Brain \"main\" is not running\n", 1)
-    );
+    assert_eq!((err, code), (home.is_down(), 1));
     let _serving = home.serve();
     assert_eq!(home.check(&[]), (vec!["ok".into()], 0));
     holds(&home.brain(&["entity"]), &["No page declares an Entity."]);
@@ -843,8 +868,7 @@ fn a_search_finds_pages_and_says_how_well() {
 #[test]
 fn another_machine_reads_the_brain_at_its_home() {
     let (home, _serving) = filled(GOOD);
-    let at = std::fs::read_to_string(home.config().join("data/listen")).unwrap();
-    let away = Home::of(&format!("[server]\nhome = \"{}\"\n", at.trim()));
+    let away = home.away();
     assert_eq!(
         away.brain(&["show", "boats"]),
         home.brain(&["show", "boats"])
@@ -854,6 +878,18 @@ fn another_machine_reads_the_brain_at_its_home() {
         assert_eq!((out.as_str(), code), ("", 1));
         holds(&err, &["its pages are there"]);
     }
+}
+
+#[test]
+fn another_tests_server_at_the_same_address_refuses_it() {
+    let (home, _serving) = filled(GOOD);
+    let other = Home::new();
+    let listens = |home: &Home| home.config().join("data/listen");
+    std::fs::create_dir_all(other.config().join("data")).unwrap();
+    std::fs::copy(listens(&home), listens(&other)).unwrap();
+    let (out, err, code) = other.run(&["map"]);
+    assert_eq!((out.as_str(), code), ("", 1));
+    holds(&err, &[&home.name, &other.name]);
 }
 
 #[test]
@@ -941,8 +977,7 @@ fn a_commit_says_what_became_of_it() {
     home.write("knowledge/crew/new.md", NOTE);
     home.write("knowledge/crew/wrong.md", &format!("{NOTE}[[nowhere]]\n"));
     let commit = |args: &[&str]| home.run(&[&["commit", "-m", "a change"], args].concat());
-    let down = "brain: Ahjo Brain \"main\" is not running\n";
-    assert_eq!(commit(&["--all"]), (String::new(), down.into(), 1));
+    assert_eq!(commit(&["--all"]), (String::new(), home.is_down(), 1));
     let _serving = home.serve();
 
     let (_, err, code) = commit(&[]);

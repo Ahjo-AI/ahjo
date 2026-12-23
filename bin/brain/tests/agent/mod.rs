@@ -445,7 +445,7 @@ fn listens(home: &Home) -> String {
 fn an_agent_on_another_machine_has_them_and_waits_out_a_restart() {
     let home = in_git(GOOD);
     let serving = home.serve();
-    let away = Home::of(&format!("[server]\nhome = \"{}\"\n", listens(&home)));
+    let away = home.away();
     let mut agent = Agent::at(&away);
     let hull = agent.calls("show", json!({"slug": "hull"}));
     assert_eq!(hull["version"], home.json(&["show", "hull"])["version"]);
@@ -513,7 +513,7 @@ fn swarm_forwards_them_and_only_a_named_host_reaches_them_from_outside() {
     assert_eq!(status(&at, &at, elsewhere), 403);
 
     drop(closed);
-    let file = home.config().join("main.toml");
+    let file = home.file();
     let text = std::fs::read_to_string(&file).unwrap();
     let open = text.replace("[brain]", &format!("hosts = [\"{away}\"]\n[brain]"));
     std::fs::write(&file, open).unwrap();

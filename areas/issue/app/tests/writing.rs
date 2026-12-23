@@ -330,13 +330,7 @@ fn state_type_and_priority_change_from_their_words(cx: &mut TestAppContext) {
         ),
         ("issue-what-state", "menu-label-Put back", "status", "open"),
     ] {
-        until(cx, choice, |cx| {
-            if !shows(cx, choice) {
-                click(cx, word);
-            }
-            shows(cx, choice)
-        });
-        click(cx, choice);
+        choose(cx, word, choice);
         until(cx, stored, |_| running.stored(field) == stored);
     }
     // Finishing asks why first.
@@ -361,15 +355,43 @@ fn state_type_and_priority_change_from_their_words(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(settings).unwrap();
 }
 
-/// Opens the state's menu and chooses `choice` there.
-fn choose_state(cx: &mut VisualTestContext, choice: &'static str) {
+/// Opens the menu of `word` and chooses `choice` there. What is stored may not
+/// be answered yet, and until it is the app refuses another change of the same
+/// fact and says to try again: then it is chosen again, as a person does. A
+/// choice that is lost without a word is not.
+fn choose(cx: &mut VisualTestContext, word: &str, choice: &'static str) {
     until(cx, choice, |cx| {
         if !shows(cx, choice) {
-            click(cx, "issue-what-state");
+            click(cx, word);
         }
-        shows(cx, choice)
+        if !shows(cx, choice) {
+            return false;
+        }
+        click(cx, choice);
+        !is_refused(cx)
     });
-    click(cx, choice);
+}
+
+/// Whether the window says the last change must wait; it is told once.
+fn is_refused(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| {
+        let shell = window.root::<ahjo_app_shell::Shell>().flatten().unwrap();
+        let frame = shell.read(cx).hub().read(cx).frame.clone();
+        frame.update(cx, |frame, _| {
+            let is_told = (frame.status.as_ref()).is_some_and(|said| {
+                said.text
+                    .ends_with("still being changed; try again in a moment")
+            });
+            if is_told {
+                frame.status = None;
+            }
+            is_told
+        })
+    })
+}
+
+fn choose_state(cx: &mut VisualTestContext, choice: &'static str) {
+    choose(cx, "issue-what-state", choice);
 }
 
 #[gpui::test]

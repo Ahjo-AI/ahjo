@@ -43,10 +43,16 @@ impl Drop for Ends<'_> {
 /// How long one waits who found the server away.
 const AWAY: Duration = Duration::from_millis(20);
 
-/// Killed before what was asked came, as it came, or while it was done.
-fn is_away(err: &str) -> bool {
-    ["is not running", "does not answer at", "broke off"]
-        .iter()
+/// Killed before what was asked came, as it came, or while it was done; or
+/// another test's server has its port meanwhile, and says it is not this one.
+fn is_away(home: &Home, err: &str) -> bool {
+    let others = [
+        format!(", not brain/{}", home.name),
+        format!("is not Ahjo Brain \"{}\"", home.name),
+    ];
+    let away = ["is not running", "does not answer at", "broke off"];
+    (away.into_iter())
+        .chain(others.iter().map(String::as_str))
         .any(|why| err.contains(why))
 }
 
@@ -77,7 +83,7 @@ fn writes(home: &Home, who: usize, said: &Said, is_over: &AtomicBool) {
         } else {
             // On a slow machine the turn may not come within its wait.
             let is_busy = err.contains("still under way; try again");
-            assert!(is_away(&err) || is_busy, "{err}");
+            assert!(is_away(home, &err) || is_busy, "{err}");
             std::thread::sleep(AWAY);
         }
         times += 1;
@@ -134,7 +140,7 @@ fn searches(home: &Home, is_over: &AtomicBool) {
         // How long an answer may take is for the limits to test: a busy
         // machine may be slow here.
         let is_slow = err.contains("did not answer within");
-        assert!(is_answered || is_slow || is_away(&err), "{err}");
+        assert!(is_answered || is_slow || is_away(home, &err), "{err}");
         if !is_answered {
             std::thread::sleep(AWAY);
         }

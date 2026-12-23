@@ -7,7 +7,7 @@ use super::{Home, Instant, NOTE, PATIENCE, holds, in_git};
 const OVER: &str = "---\nkind: note\nsummary: \"Held once\"\nexpires: 2020-01-01\n---\n# Over\n";
 
 fn turned_on(home: &Home, at: &str) {
-    let file = home.config().join("main.toml");
+    let file = home.file();
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, format!("{text}[brain.gardener]\nat = \"{at}\"\n")).unwrap();
 }
