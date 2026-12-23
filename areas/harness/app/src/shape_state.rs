@@ -62,6 +62,14 @@ impl ShapeView {
         harness(&self.harness).map_or("Claude Code", |h| h.name)
     }
 
+    /// Closes `pick` if it is what is open. An answer that comes after
+    /// something else was opened leaves that open.
+    pub fn close(&mut self, pick: &Pick) {
+        if self.pick == *pick {
+            self.pick = Pick::None;
+        }
+    }
+
     /// Whether what is open is part of `shape` too, which was just read. A
     /// hook is known by its place alone, so another one there is not it: its
     /// form would mix the two.

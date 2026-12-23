@@ -78,7 +78,7 @@ impl Inputs {
             }
         })
         .detach();
-        Self {
+        let inputs = Self {
             folder,
             reader,
             event: field(cx, "PreToolUse"),
@@ -88,7 +88,41 @@ impl Inputs {
             key: field(cx, "permissions.defaultMode"),
             value: field(cx, "A value, as words or JSON"),
             find,
-        }
+        };
+        let i = &inputs;
+        form_keys(
+            &[&i.event, &i.matcher, &i.command, &i.timeout],
+            HarnessPage::hook_save,
+            window,
+            cx,
+        );
+        form_keys(&[&i.key, &i.value], HarnessPage::setting_save, window, cx);
+        inputs
+    }
+}
+
+/// Enter in any of a form's `fields` saves it; Tab and Shift+Tab go to the
+/// next and the one before, in the order given.
+fn form_keys(
+    fields: &[&Entity<TextField>],
+    save: fn(&mut HarnessPage, &mut Context<HarnessPage>),
+    window: &mut Window,
+    cx: &mut Context<HarnessPage>,
+) {
+    let len = fields.len();
+    for (n, field) in fields.iter().enumerate() {
+        let next = fields[(n + 1) % len].clone();
+        let before = fields[(n + len - 1) % len].clone();
+        cx.subscribe_in(*field, window, move |page, _, event, window, cx| {
+            let to = match event {
+                FieldEvent::Submit => return save(page, cx),
+                FieldEvent::Tab => &next,
+                FieldEvent::TabBack => &before,
+                _ => return,
+            };
+            ahjo_app_kit::widgets::field::focus(to, window, cx);
+        })
+        .detach();
     }
 }
 
@@ -470,14 +504,27 @@ impl HarnessPage {
     }
 
     fn hook_send(&mut self, change: sh::HookChange, file: String, cx: &mut Context<Self>) {
+        // The switch is on the hook's row, so what is open stays, unless it
+        // is that hook. Every other change comes from the open form.
+        let from_form = !matches!(change, sh::HookChange::Switch { .. });
+        if from_form && std::mem::replace(&mut self.shape.saving, true) {
+            return;
+        }
+        let closes = match &change {
+            sh::HookChange::Switch { at, .. } => Pick::Hook(file.clone(), at.clone()),
+            _ => self.shape.pick.clone(),
+        };
         let harness = self.shape.harness.clone();
         let node = self.shape.node.clone();
-        let done = |page: &mut Self,
-                    answer: Result<AtNode<HookEdited>, ahjo_core::Error>,
-                    cx: &mut Context<Self>| {
+        let done = move |page: &mut Self,
+                         answer: Result<AtNode<HookEdited>, ahjo_core::Error>,
+                         cx: &mut Context<Self>| {
+            if from_form {
+                page.shape.saving = false;
+            }
             match answer {
                 Ok(_) => {
-                    page.shape.pick = Pick::None;
+                    page.shape.close(&closes);
                     page.shape_load(cx);
                 }
                 Err(e) => page
@@ -598,6 +645,15 @@ impl HarnessPage {
         }
     }
 
+    fn setting_save(&mut self, cx: &mut Context<Self>) {
+        let (Pick::Setting(_, file) | Pick::NewSetting(file)) = self.shape.pick.clone() else {
+            return;
+        };
+        let key = self.inputs.key.read(cx).text.trim().to_owned();
+        let value = typed(self.inputs.value.read(cx).text.trim());
+        self.setting_send(file, key, value, cx);
+    }
+
     fn setting_send(&mut self, file: String, key: String, value: Value, cx: &mut Context<Self>) {
         if key.is_empty() {
             self.host
@@ -615,11 +671,16 @@ impl HarnessPage {
             value,
             unset: Some(unset),
         };
+        if std::mem::replace(&mut self.shape.saving, true) {
+            return;
+        }
+        let closes = self.shape.pick.clone();
         let node = self.shape.node.clone();
-        self.harness_call(&node, edit, cx, |page, answer, cx| {
+        self.harness_call(&node, edit, cx, move |page, answer, cx| {
+            page.shape.saving = false;
             match answer {
                 Ok(_) => {
-                    page.shape.pick = Pick::None;
+                    page.shape.close(&closes);
                     page.shape_load(cx);
                 }
                 Err(e) => page
@@ -1624,19 +1685,10 @@ impl HarnessPage {
                             })),
                     );
                 }
-                let target = file.clone();
                 head = head.child(
                     kit::button(t, "shape-setting-save", "Save", Kind::Primary)
                         .debug_selector(|| "shape-setting-save".into())
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            let file = match &s.shape.pick {
-                                Pick::NewSetting(f) => f.clone(),
-                                _ => target.clone(),
-                            };
-                            let key = s.inputs.key.read(cx).text.trim().to_owned();
-                            let value = typed(s.inputs.value.read(cx).text.trim());
-                            s.setting_send(file, key, value, cx)
-                        })),
+                        .on_click(cx.listener(|s, _, _, cx| s.setting_save(cx))),
                 );
                 let i = &self.inputs;
                 let mut body = div()

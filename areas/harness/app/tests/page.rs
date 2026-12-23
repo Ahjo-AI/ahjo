@@ -490,3 +490,71 @@ fn the_token_estimate_follows_the_files_and_says_what_it_is(cx: &mut TestAppCont
     assert!(heights[1] > heights[0], "{heights:?}");
     std::fs::remove_dir_all(settings).unwrap();
 }
+
+/// A hook switched on its row leaves the file being written open, words and
+/// all; and a form is filled and saved from the keyboard alone.
+#[gpui::test]
+fn a_switched_hook_leaves_the_open_edit_and_forms_take_the_keyboard(cx: &mut TestAppContext) {
+    let running = start();
+    let settings = fresh_dir("ahjo-harness-page-switch");
+    let file = running.home.join(".claude/settings.json");
+    let mine = running.home.join(".claude/CLAUDE.md");
+    let hooks = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo stop"}]}]}}"#;
+    std::fs::write(&file, hooks).unwrap();
+    let cx = on_the_project(&running, &settings, cx);
+    let on_disk = || std::fs::read_to_string(&file).unwrap();
+    click(cx, "shape-instruction-0");
+    click(cx, "shape-edit");
+    cx.simulate_keystrokes("ctrl-end");
+    cx.simulate_input("Say why.");
+    click(cx, "shape-hook-Stop-0-0-switch");
+    until(cx, "the hook switched off", |_| {
+        !on_disk().contains("echo stop")
+    });
+    // The list read again after the switch is what used to close the file.
+    until(cx, "the hook shown as off", |cx| {
+        cx.debug_bounds("shape-hook-Stop-0-0-off").is_some()
+    });
+    assert!(
+        cx.debug_bounds("shape-save").is_some(),
+        "the file is still being edited"
+    );
+    click(cx, "shape-save");
+    until(cx, "the words on disk", |_| {
+        std::fs::read_to_string(&mine).is_ok_and(|s| s.contains("Say why."))
+    });
+    until(cx, "the editor closed", |cx| {
+        cx.debug_bounds("shape-edit").is_some()
+    });
+
+    // The keyboard starts on Run.
+    click(cx, "shape-hook-add");
+    cx.run_until_parked();
+    cx.simulate_input("echo keys");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("7");
+    cx.simulate_keystrokes("shift-tab shift-tab");
+    cx.simulate_input("startup");
+    cx.simulate_keystrokes("enter");
+    until(cx, "the hook on disk", |_| on_disk().contains("echo keys"));
+    let saved: serde_json::Value = serde_json::from_str(&on_disk()).unwrap();
+    assert_eq!(
+        saved["hooks"]["SessionStart"],
+        serde_json::json!([{"matcher": "startup", "hooks": [
+            {"type": "command", "command": "echo keys", "timeout": 7},
+        ]}])
+    );
+    until(cx, "the form closed", |cx| {
+        cx.debug_bounds("shape-hook-save").is_none()
+    });
+    click(cx, "shape-setting-add");
+    cx.run_until_parked();
+    cx.simulate_input("model");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("opus");
+    cx.simulate_keystrokes("enter");
+    until(cx, "the setting on disk", |_| {
+        serde_json::from_str::<serde_json::Value>(&on_disk()).is_ok_and(|s| s["model"] == "opus")
+    });
+    std::fs::remove_dir_all(settings).unwrap();
+}
