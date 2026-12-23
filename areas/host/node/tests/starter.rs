@@ -110,6 +110,7 @@ fn admission(dir: &Path) -> Admission {
             pool: hour,
             wsl: hour,
         },
+        meter_tells_within: Duration::ZERO,
         // Nothing but the ledger wakes whoever waits, except that a job whose
         // starter was killed ends without a word there.
         look_every: Duration::from_millis(50),
@@ -131,14 +132,14 @@ fn readings(reader: &mut Reader, ledger: &Ledger) -> Readings {
         }),
         card_fails: None,
         wsl_available: taken(26 * GIB),
-        ..reader.read(ledger)
+        ..reader.read(ledger, false)
     }
 }
 
 const NO_PROGRAMS: Programs = Programs {
     windows: None,
     card: None,
-    card_fails_after: Duration::ZERO,
+    fails_after: Duration::ZERO,
     hand_back: Vec::new(),
 };
 
@@ -1252,11 +1253,14 @@ fn hold_of(machine: &Machine, asks: &Asks) -> u64 {
 #[test]
 fn a_second_job_of_a_measured_kind_is_given_what_its_kind_held() {
     let machine = Machine::new("measured");
+    for file in ["claims.jsonl", "groups.jsonl"] {
+        machine.put(file, "");
+    }
     machine.host.make_estimates().unwrap();
     let kind = declares("next", None, None);
     assert_eq!(hold_of(&machine, &kind), 16 * GIB, "nothing is known yet");
     let began = now_ms();
-    let holds = |gib| format!("{HOLDS} holds {} 0 {}; begin; wait_for end", GIB, gib * GIB);
+    let holds = |gib| format!("{HOLDS} holds {0} 0 {0}; begin; wait_for end", gib * GIB);
     for claim in ["a", "b", "c", "killed"] {
         let gib = if claim == "killed" { 3 } else { 2 };
         let mut run = machine.start(&declares(claim, None, None), &holds(gib));
@@ -1307,28 +1311,27 @@ fn a_second_job_of_a_measured_kind_is_given_what_its_kind_held() {
     let needs = machine.ledger().granted.remove(0).needs;
     assert_eq!((needs.hold, needs.ceiling), (quarter_more(2), 16 * GIB));
 
-    // Lost, and made again beside a job: now the killed one counts too.
-    std::fs::remove_file(machine.dir.join("state/estimates.json")).unwrap();
-    assert_eq!(hold_of(&machine, &kind), 16 * GIB);
-    let mut other = machine.start(&asks("other", 1), "wait_for end");
+    // The killed one's end was seen by nobody, so they are made again.
     until("the estimates", || {
         hold_of(&machine, &kind) == quarter_more(3)
     });
     machine.put("end", "");
     next.ends_with(0);
-    other.ends_with(0);
     assert_eq!(hold_of(&machine, &kind), quarter_more(3));
 }
 
 #[test]
 fn starters_that_end_at_once_each_add_their_job() {
     let machine = Machine::new("at-once");
+    for file in ["claims.jsonl", "groups.jsonl"] {
+        machine.put(file, "");
+    }
     machine.host.make_estimates().unwrap();
     let claims = ["a", "b", "c", "d", "e", "f"];
     let runs = claims.map(|claim| {
         let asks = declares(claim, Some(GIB), None);
         let peak = if claim == "d" { 4 } else { 1 };
-        let holds = format!("{HOLDS} holds {} 0 {}", GIB, peak * GIB);
+        let holds = format!("{HOLDS} holds {} 0 {}", peak * GIB, peak * GIB);
         machine.start(
             &asks,
             &format!("{holds}; touch \"$D/{claim}\"; wait_for end"),

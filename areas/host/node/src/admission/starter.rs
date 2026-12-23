@@ -75,8 +75,9 @@ pub struct Peak {
     pub beside: Option<u64>,
     /// All memory, as the kernel counts it.
     pub touched: Option<u64>,
-    /// It reached its ceiling, or a process of it was killed for memory.
-    pub was_held_down: bool,
+    /// It reached its ceiling, if only with file cache.
+    pub hit_ceiling: bool,
+    pub was_killed_for_memory: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -501,7 +502,8 @@ impl Peak {
         self.touched = self.touched.max(number("memory.peak"));
         let events = text("memory.events");
         let has_been = |key| cgroup::keyed(&events, key).is_some_and(|times| times > 0);
-        self.was_held_down |= has_been("max") || has_been("oom_kill");
+        self.hit_ceiling |= has_been("max");
+        self.was_killed_for_memory |= has_been("oom_kill");
     }
 
     /// The job as an estimate counts it, none where nothing was read of it.
@@ -510,9 +512,11 @@ impl Peak {
         Some(Ended {
             lasted_ms,
             most_held: most_held.or(self.touched)?,
+            most_kept: self.held.or(self.touched)?,
             memory_peak: self.touched.or(most_held)?,
             ceiling,
-            was_held_down: self.was_held_down,
+            hit_ceiling: self.hit_ceiling,
+            was_killed_for_memory: self.was_killed_for_memory,
         })
     }
 }

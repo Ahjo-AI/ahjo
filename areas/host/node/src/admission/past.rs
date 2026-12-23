@@ -29,18 +29,30 @@ struct Ran {
     peak: Peak,
 }
 
-/// The kinds in the record that `claims` (its `claims.jsonl`) is a part of,
-/// and which of its files could not be read to their end.
-pub(super) fn kinds(claims: &Path) -> Result<(Kinds, Vec<String>), String> {
+/// What the record tells of its jobs.
+pub(super) struct Past {
+    pub kinds: Kinds,
+    /// Its files that are not there or could not be read to their end.
+    pub not_read: Vec<String>,
+    /// All of the jobs were read. A day without its samples takes only those
+    /// along.
+    pub has_all_jobs: bool,
+}
+
+/// The kinds in the record that `claims` (its `claims.jsonl`) is a part of.
+pub(super) fn kinds(claims: &Path) -> Result<Past, String> {
     let dir = claims.parent().ok_or("the record has no folder")?;
     let name = |path: &Path| path.display().to_string();
-    let read = |path: &Path, take: &mut dyn FnMut(&str)| {
-        hours::each_line(path, take).map_err(|error| format!("{}: {error}", name(path)))
+    let read = |path: &Path, take: &mut dyn FnMut(&str)| match hours::each_line(path, take) {
+        Ok(true) => None,
+        Ok(false) => Some(format!("{} is not there or breaks off", name(path))),
+        Err(error) => Some(format!("{}: {error}", name(path))),
     };
+    let mut not_read = Vec::new();
 
     let mut asked: HashMap<String, Asked> = HashMap::new();
     let mut granted: Vec<(String, String)> = Vec::new();
-    read(claims, &mut |line| {
+    not_read.extend(read(claims, &mut |line| {
         let Ok(line) = serde_json::from_str::<ClaimLine>(line) else {
             return;
         };
@@ -61,7 +73,7 @@ pub(super) fn kinds(claims: &Path) -> Result<(Kinds, Vec<String>), String> {
             } => granted.push((line.claim, unit)),
             _ => {}
         }
-    })?;
+    }));
     // Lines written at once can change places.
     for (claim, unit) in granted {
         if let Some(asked) = asked.get_mut(&claim) {
@@ -74,7 +86,7 @@ pub(super) fn kinds(claims: &Path) -> Result<(Kinds, Vec<String>), String> {
         .collect();
 
     let mut ran: HashMap<String, Ran> = HashMap::new();
-    read(&dir.join("groups.jsonl"), &mut |line| {
+    not_read.extend(read(&dir.join("groups.jsonl"), &mut |line| {
         match serde_json::from_str(line) {
             Ok(GroupEvent::Appeared(group)) if of_unit.contains_key(&group.unit) => {
                 let new = Ran {
@@ -96,35 +108,30 @@ pub(super) fn kinds(claims: &Path) -> Result<(Kinds, Vec<String>), String> {
                 ran.peak.held = ran.peak.held.max(end.held_peak);
                 if let Some(ending) = end.ending.value() {
                     ran.peak.touched = ran.peak.touched.max(ending.memory_peak);
-                    ran.peak.was_held_down |=
+                    ran.peak.was_killed_for_memory |=
                         ending.kernel_oom_kills > 0 || ending.oomd_killed.unwrap_or(0) > 0;
                 }
             }
             _ => {}
         }
-    })?;
+    }));
+    let has_all_jobs = not_read.is_empty();
     ran.retain(|_, ran| ran.ended_at.is_some());
 
     let days: BTreeSet<u64> = ran
         .values()
         .flat_map(|ran| ran.at / DAY_MS..=ran.ended_at.unwrap_or(ran.at) / DAY_MS)
         .collect();
-    let mut not_read = Vec::new();
     for day in days {
         let file = dir.join(format!("series/{}.jsonl", hours::day(day * DAY_MS)));
-        let is_whole = read(&file, &mut |line| {
+        not_read.extend(read(&file, &mut |line| {
             let Some(ran) = text_of(line, "group").and_then(|group| ran.get_mut(group)) else {
                 return;
             };
             if let Ok(sample) = serde_json::from_str(line) {
                 ran.peak.add(&sample);
             }
-        });
-        match is_whole {
-            Ok(true) => {}
-            Ok(false) => not_read.push(format!("{} is not there or breaks off", name(&file))),
-            Err(why) => not_read.push(why),
-        }
+        }));
     }
 
     let mut kinds = Kinds::new();
@@ -138,7 +145,11 @@ pub(super) fn kinds(claims: &Path) -> Result<(Kinds, Vec<String>), String> {
             programs.entry(kind.1.clone()).or_default().add(&ended);
         }
     }
-    Ok((kinds, not_read))
+    Ok(Past {
+        kinds,
+        not_read,
+        has_all_jobs,
+    })
 }
 
 impl Peak {
@@ -148,7 +159,7 @@ impl Peak {
         self.beside = self.beside.max(sum(swap.copied(), mapped.copied()));
         self.touched = self.touched.max(sample.memory_peak.value().copied());
         let has_been = |times: Option<&u64>| times.is_some_and(|times| *times > 0);
-        self.was_held_down |=
-            has_been(sample.ceiling_hits.value()) || has_been(sample.oom_kills.value());
+        self.hit_ceiling |= has_been(sample.ceiling_hits.value());
+        self.was_killed_for_memory |= has_been(sample.oom_kills.value());
     }
 }

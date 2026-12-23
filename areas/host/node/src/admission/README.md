@@ -11,6 +11,10 @@ that holds Host to the same, or the reason there is none.
 - **Dropped** says why Host does not do it.
 - **Open** is neither: Host needs it, and no test holds it to it yet.
 
+heavy's own jobs reach Host's estimates only when those are made from the
+record: at the cutover, delete `estimates.json` so that the next starter makes
+it again.
+
 ## heavy: `test_heavy.py` (38)
 
 | Test there | Here |
@@ -19,7 +23,7 @@ that holds Host to the same, or the reason there is none.
 | `low_windows_memory_holds_admission` | Carried. R `the_cache_is_handed_back_once_for_a_request_that_waits_for_windows`, D `what_the_user_holds_back_is_waited_for_however_long` |
 | `declared_windows_need_waits_for_floor_plus_need` | Carried. D `a_windows_job_counts_until_its_ramp_ends`, `a_windows_need_that_can_never_fit_is_refused_as_it_asks`; R `the_cache_is_handed_back_once_for_a_request_that_waits_for_windows` |
 | `a_ramping_windows_job_counts_until_its_ramp_ends` | Carried. D `a_windows_job_counts_until_its_ramp_ends` |
-| `windows_that_does_not_answer_holds_admission` | Carried for one that is late: R `windows_that_is_late_holds_up_everyone`. One that cannot be asked holds up only who needs it: R `windows_that_cannot_be_asked_holds_up_only_who_needs_it` |
+| `windows_that_does_not_answer_holds_admission` | Carried. R `windows_that_is_late_holds_up_everyone`, `windows_that_fails_keeps_its_floor_until_it_failed_again_and_again`. One that cannot be asked at all holds up only who needs it: R `windows_that_cannot_be_asked_holds_up_only_who_needs_it` |
 | `slot_lives_until_last_inheriting_process_exits` | Carried, by the group and not by a descriptor. S `a_daemon_left_behind_keeps_the_room_and_hears_the_signals` |
 | `job_waits_for_room_under_the_shared_slice_cap` | Carried. D and A `small_jobs_pass_a_large_one_that_does_not_fit_yet`, `small_jobs_pass_a_large_one_that_starts_once_it_fits` |
 | `only_clean_page_cache_counts_as_room` | Changed. Page cache is never held, dirty or not: held is anon, shmem and kernel. R `a_group_that_does_not_answer_is_told_and_what_no_grant_holds_counts` |
@@ -74,7 +78,7 @@ that holds Host to the same, or the reason there is none.
 | --- | --- |
 | `00_static_target_contract` | Dropped. It looks for words in gpu-lock's own source |
 | `wrapper_usage_success_failure_custom_and_missing_lock` | Carried. S `the_exit_codes_are_the_ones_callers_know` (no ledger ends with 69, not 66). Open for the usage text: ahjo-1hw9's |
-| `same_user_serialization` | Carried. D `jobs_share_the_card_the_first_of_them_found_free` (one that needs the whole card waits) |
+| `same_user_serialization` | Carried. D `a_card_one_job_has_whole_goes_to_no_other` |
 | `true_cross_user_serialization` | Dropped. One user asks |
 | `direct_exit_waits_and_keeps_lock_until_owned_group_is_empty` | Carried. S `a_daemon_left_behind_keeps_the_room_and_hears_the_signals` |
 | `python_close_fds_descendant_holds_for_direct_exit_zero_and_failure` | Carried, as the one above: no descriptor holds a grant |
@@ -96,19 +100,19 @@ the card. Host holds a grant the same way whatever it needs.
 | --- | --- |
 | `two_claims_overlap_and_overbudget_waits` | Carried. D `jobs_share_the_card_the_first_of_them_found_free` |
 | `simultaneous_admission_is_atomic` | Carried by the one lock, shown for memory and not for the card: A `twenty_asking_at_once_never_pass_the_limits` |
-| `observed_allocations_not_subtracted_twice` | Carried. A `a_card_job_that_ends_after_the_reading_does_not_lower_what_others_share`, D `jobs_share_the_card_the_first_of_them_found_free` |
+| `observed_allocations_not_subtracted_twice` | Carried. D `what_a_running_job_took_of_the_card_counts_once` |
 | `current_free_check_and_queued_cancellation` | Carried. D `an_old_request_for_card_memory_other_programs_use_is_refused` (it waits first), A `a_request_told_to_stop_is_taken_back` |
-| `slow_telemetry_keeps_the_turn` | Carried. R `each_reading_may_be_silent_by_itself`, A `old_readings_and_silent_ones_wait_in_their_place` |
+| `slow_telemetry_keeps_the_turn` | Carried for the answer that comes late, and is followed by the grant: R `a_card_that_is_late_or_full_at_first_is_waited_for`. That the request keeps its place before others is not shown with a late card |
 | `a_budget_the_empty_gpu_has_no_room_for_is_refused_and_frees_the_queue` | Carried. D `an_old_request_for_card_memory_other_programs_use_is_refused` |
-| `memory_a_finished_job_still_gives_back_is_waited_for` | Carried. D `an_old_request_for_card_memory_other_programs_use_is_refused` (not before its time) |
-| `a_large_budget_waits_while_work_runs_or_memory_is_reserved` | Carried. D `what_the_user_holds_back_is_waited_for_however_long`, `a_reserved_card_takes_no_new_job_and_leaves_memory_work_alone` |
+| `memory_a_finished_job_still_gives_back_is_waited_for` | Carried. R `a_card_that_is_late_or_full_at_first_is_waited_for` |
+| `a_large_budget_waits_while_work_runs_or_memory_is_reserved` | Carried in the decision: D `what_a_running_job_took_of_the_card_counts_once` while work runs, `what_the_user_holds_back_is_waited_for_however_long` while memory is reserved. That it starts once the card is free again is not shown for either |
 | `only_looks_in_a_row_at_an_empty_gpu_refuse` | Changed. The time is that of the request, not of looks in a row. Work that ended meanwhile does not refuse: A `a_job_that_ends_after_the_reading_does_not_have_a_request_refused` |
 | `under_a_slice_a_job_keeps_its_turn_while_memory_comes_back` | Changed. A request that does not fit is passed until it is old: D `room_is_kept_for_an_old_request_until_its_process_is_gone`, `a_reserved_card_takes_no_new_job_and_leaves_memory_work_alone` |
-| `failing_telemetry_does_not_refuse_a_job_that_waits_for_the_operator` | Dropped. A card that fails five times in a row over a minute refuses every request for it, a reserved card's too: R `a_card_that_fails_again_and_again_refuses_who_needs_it_with_its_words` |
+| `failing_telemetry_does_not_refuse_a_job_that_waits_for_the_operator` | Carried while all of the card is reserved: R `a_failing_card_that_the_user_keeps_refuses_nobody` |
 | `more_than_the_card_is_refused_when_asked_not_at_its_turn` | Carried. D `a_request_above_the_machine_is_refused_at_once_and_delays_nobody` |
 | `invalid_impossible_and_unavailable_fail_before_payload` | Carried. R `a_card_that_fails_again_and_again_refuses_who_needs_it_with_its_words` (garbled, and two cards), S `the_exit_codes_are_the_ones_callers_know` (no ledger). Open for a declared 0: ahjo-1hw9's |
 | `shared_status_missing_command_and_close_fds_child` | Carried. S `the_exit_codes_are_the_ones_callers_know`, `a_daemon_left_behind_keeps_the_room_and_hears_the_signals` |
-| `canonical_exclusive_and_shared_both_directions` | Carried one way, whole after shared: D `jobs_share_the_card_the_first_of_them_found_free`. Open for shared after whole |
+| `canonical_exclusive_and_shared_both_directions` | Carried. D `jobs_share_the_card_the_first_of_them_found_free` (whole after shared), `a_card_one_job_has_whole_goes_to_no_other` (shared after whole) |
 | `stale_guardian_and_corrupt_ledger_fail_closed` | Carried for a broken ledger: A `a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is`. Changed for a starter that is gone, whose grant ends: A `a_pid_given_again_and_another_boot_hold_nothing` |
 | `oversized_ledger_capacity_fails_closed` | Carried for sizes that cannot be: A `a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is`. The card's size is read, not kept |
 | `same_inode_excludes_direct_apis_both_directions` | Dropped with `gpulock.sh` and `gpulock.py`. While both tools run, nothing keeps them apart: the cutover changes them at once (ahjo-dfmr) |
@@ -119,8 +123,8 @@ the card. Host holds a grant the same way whatever it needs.
 | Test there | Here |
 | --- | --- |
 | `older_exclusive_runs_before_later_small_arrivals` | Changed. Small ones pass until the large one is old: D `an_old_request_keeps_memory_only_once_the_card_is_free`, A `a_request_that_waited_long_starts_before_later_ones_of_its_class` |
-| `guardian_sigkill_retains_both_modes_and_reclaims_after_descendants` | Carried. A `a_killed_starter_leaves_its_grant_to_the_group_and_its_plan_to_nobody`, S `a_second_job_of_a_measured_kind_is_given_what_its_kind_held` |
-| `dead_waiter_removed_without_manual_poll_and_controller_restart` | Carried for the waiter: A `a_starter_nobody_has_waited_for_holds_nothing`, D `room_is_kept_for_an_old_request_until_its_process_is_gone`. There is no controller |
+| `guardian_sigkill_retains_both_modes_and_reclaims_after_descendants` | Carried for the grant, which stays with the group and ends with it: A `a_killed_starter_leaves_its_grant_to_the_group_and_its_plan_to_nobody`. Shown for a job without the card. That others wait meanwhile is not shown; it follows from the grant |
+| `dead_waiter_removed_without_manual_poll_and_controller_restart` | Carried for the waiter, whom the next change of the ledger by anybody removes: A `a_killed_starter_leaves_its_grant_to_the_group_and_its_plan_to_nobody`. That a request waiting behind it then starts is not shown. There is no controller |
 | `operator_drain_recovery_release_and_compatibility` | Carried. A `a_reserved_card_goes_to_no_new_job_and_running_ones_finish`, without the Python import |
 | `the_last_release_touches_idle_and_a_whole_reservation_holds_it` | Open. Host has no idle event yet; its users need one before the cutover (ahjo-dfmr) |
 | `idle_expiry_without_agent_status_does_not_renew` | Open. Warm sessions that yield are left out of this part (design scenario 19) |

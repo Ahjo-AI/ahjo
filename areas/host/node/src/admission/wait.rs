@@ -7,7 +7,7 @@ use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::time::{Duration, Instant};
 
-use ahjo_admission::{Answer, Limit, Shortfall};
+use ahjo_admission::{Answer, CardNeed, Limit, Shortfall};
 use inotify::{Inotify, WatchMask};
 
 use super::{Admission, Answered, Ask, Done, Error, Ledger, Readings, files};
@@ -29,15 +29,16 @@ pub enum Outcome {
 /// [`super::Reader`] is the one that asks the machine.
 pub trait Reads {
     /// Called before each look, with no lock held; for the claims in the
-    /// ledger that have room.
-    fn read(&mut self, ledger: &Ledger) -> Readings;
+    /// ledger that have room. The card is to be asked only where it
+    /// `needs_card`: one that hangs is to hold up nobody else.
+    fn read(&mut self, ledger: &Ledger, needs_card: bool) -> Readings;
 
     /// The request is to wait for Windows' memory. Told once.
     fn windows_is_short(&mut self) {}
 }
 
 impl<F: FnMut(&Ledger) -> Readings> Reads for F {
-    fn read(&mut self, ledger: &Ledger) -> Readings {
+    fn read(&mut self, ledger: &Ledger, _: bool) -> Readings {
         self(ledger)
     }
 }
@@ -76,7 +77,8 @@ impl Admission {
         let changes = Changes::of(self)?;
         let claim = ask.claim.clone();
         let needs_card = ask.needs.card.is_some();
-        let readings = read.read(&files::read(&self.folder)?);
+        let ledger = files::read(&self.folder)?;
+        let readings = read.read(&ledger, needs_card || uses_card(&ledger));
         let outcome = match self.ask(ask, &readings) {
             // Nothing was asked: a claim of this id is another request's.
             Err(error @ Error::Claim(_)) => return Err(error),
@@ -130,14 +132,25 @@ impl Admission {
                 self.give_up(claim)?;
                 return Ok(Outcome::Stopped);
             }
-            let readings = read.read(&files::read(&self.folder)?);
-            if let Some(why) = readings.card_fails.as_ref().filter(|_| needs_card) {
+            let ledger = files::read(&self.folder)?;
+            let readings = read.read(&ledger, needs_card || uses_card(&ledger));
+            // While the user keeps all of the card, nobody waits for its
+            // answer.
+            let waits_for_it = needs_card && ledger.card_reserved != Some(CardNeed::Whole);
+            if let Some(why) = readings.card_fails.as_ref().filter(|_| waits_for_it) {
                 self.refuse_card(claim)?;
                 return Ok(Outcome::CardFails(why.clone()));
             }
             told = self.look(claim, &readings)?;
         }
     }
+}
+
+/// Somebody in the ledger has the card or waits for it.
+fn uses_card(ledger: &Ledger) -> bool {
+    let granted = ledger.granted.iter().map(|grant| &grant.needs);
+    let waiting = ledger.waiting.iter().map(|waiting| &waiting.needs);
+    granted.chain(waiting).any(|needs| needs.card.is_some())
 }
 
 struct Changes<'a> {

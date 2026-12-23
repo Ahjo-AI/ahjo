@@ -403,6 +403,29 @@ fn jobs_share_the_card_the_first_of_them_found_free() {
 }
 
 #[test]
+fn a_card_one_job_has_whole_goes_to_no_other() {
+    let mut now = ledger(&[runs("whole", on_card(CardNeed::Whole))], &[]);
+    now.card_shared = 13 * GIB;
+    for need in [CardNeed::Whole, CardNeed::Memory(GIB)] {
+        let next = asks("next", 60, on_card(need));
+        waits(&now, &readings(), &next, Limit::Card, false);
+    }
+}
+
+#[test]
+fn what_a_running_job_took_of_the_card_counts_once() {
+    let first = runs("first", on_card(CardNeed::Memory(6 * GIB)));
+    let mut now = ledger(&[first], &[]);
+    now.card_shared = 13 * GIB;
+    let mut read = readings();
+    read.card_free = Some(8 * GIB);
+    let next = |gib| asks("next", 60, on_card(CardNeed::Memory(gib * GIB)));
+    // Taken off again, its 6 would leave 2 of these 8.
+    grants(&now, &read, &next(7));
+    waits(&now, &read, &next(12), Limit::Card, false);
+}
+
+#[test]
 fn a_reading_that_does_not_answer_never_grants_and_never_refuses() {
     let old = asks("old", 60, on_card(CardNeed::Memory(GIB)));
     type Silence = fn(&mut Readings);

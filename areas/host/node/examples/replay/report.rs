@@ -357,15 +357,21 @@ pub fn print(record: &Record, loads: &[String]) -> Result<()> {
     for (name, at) in [("Host", 1), ("Host, largest of all earlier", 2)] {
         let whole = |(job, hold): &(&Job, &u64)| **hold == job.declared;
         let holds = jobs.iter().zip(&outcomes[at].0.hold);
+        let reserved: f64 = holds
+            .clone()
+            .map(|(job, &hold)| hold as f64 * job.ran_ms as f64)
+            .sum();
         let far = outcomes[at]
             .1
             .furthest
             .iter()
             .filter(|(over, _)| *over > GIB);
         println!(
-            "- {name}: {} jobs reserve all they declared; {} held over 1 GiB more than reserved",
+            "- {name}: {} jobs reserve all they declared; {} held over 1 GiB more than reserved; \
+             {:.0} GiB-hours reserved",
             holds.filter(whole).count(),
-            far.count()
+            far.count(),
+            reserved / GIB as f64 / HOUR
         );
     }
     println!("\n## Furthest over what Host reserved\n");
@@ -676,7 +682,8 @@ fn made_up(
         memory_after_ms: 0,
         samples,
         memory_peak: touches,
-        was_held_down: false,
+        hit_ceiling: false,
+        was_killed_for_memory: false,
         real_card_wait_ms: 0,
         real_memory_wait_ms: 0,
         left_at: None,

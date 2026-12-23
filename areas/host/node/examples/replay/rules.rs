@@ -144,9 +144,11 @@ impl<'a> Replay<'a> {
                 self.ended.entry(&job.kind).or_default().push(Ended {
                     lasted_ms: job.ran_ms,
                     most_held: job.samples.iter().map(held).max().unwrap_or(0),
+                    most_kept: job.samples.iter().map(|s| s.hard).max().unwrap_or(0),
                     memory_peak: job.memory_peak,
                     ceiling: job.declared,
-                    was_held_down: job.was_held_down,
+                    hit_ceiling: job.hit_ceiling,
+                    was_killed_for_memory: job.was_killed_for_memory,
                 });
             }
             runs

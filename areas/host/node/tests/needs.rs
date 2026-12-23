@@ -36,6 +36,7 @@ struct Past {
     mapped: u64,
     touched: u64,
     ceiling_hits: u64,
+    oom_kills: u64,
 }
 
 const PAST: Past = Past {
@@ -49,6 +50,7 @@ const PAST: Past = Past {
     mapped: 0,
     touched: 8,
     ceiling_hits: 0,
+    oom_kills: 0,
 };
 
 impl Machine {
@@ -76,6 +78,7 @@ impl Machine {
                 repeated_within_ms: 1,
             },
             ages: Ages::default(),
+            meter_tells_within: Duration::ZERO,
             look_every: Duration::from_secs(1),
             repeat_every: Duration::from_secs(1),
             tell: |why| eprintln!("{why}"),
@@ -135,7 +138,7 @@ impl Machine {
                    "memory_peak": past.touched * GIB, "anon": past.held * GIB, "shmem": 0,
                    "kernel": 0, "file": 0, "file_mapped": past.mapped * GIB,
                    "swap": past.swap * GIB, "swap_peak": 0, "ceiling": null,
-                   "ceiling_hits": past.ceiling_hits, "oom_kills": 0, "refaults_file": 0,
+                   "ceiling_hits": past.ceiling_hits, "oom_kills": past.oom_kills, "refaults_file": 0,
                    "major_faults": 0, "mem_pressure_some_us": 0, "mem_pressure_full_us": 0,
                    "io_pressure_some_us": 0, "cpu_usec": 1, "pids": 1}),
         );
@@ -247,11 +250,22 @@ fn a_kind_is_given_the_most_any_of_its_jobs_held_and_a_quarter_more() {
             ..in_("/w/short")
         };
         machine.ran(&format!("short{n}"), short);
+        let cached = Past {
+            ceiling_hits: 1,
+            ..in_("/w/cached")
+        };
+        machine.ran(&format!("cached{n}"), cached);
         let full = Past {
+            held: 7,
             ceiling_hits: 1,
             ..in_("/w/full")
         };
         machine.ran(&format!("full{n}"), full);
+        let killed = Past {
+            oom_kills: 1,
+            ..in_("/w/killed")
+        };
+        machine.ran(&format!("killed{n}"), killed);
         let other = Past {
             program: "node",
             ..in_("/w/node")
@@ -267,9 +281,12 @@ fn a_kind_is_given_the_most_any_of_its_jobs_held_and_a_quarter_more() {
     assert_eq!(machine.holds("/w/new"), 16 * GIB, "no history");
     let nowhere = machine.host.needs(&asker(None, NOTHING));
     assert_eq!(nowhere.hold, 16 * GIB);
-    // Judged by all they touched, and by their ceiling.
+    // Judged by all they touched, and by their ceiling unless only file
+    // cache filled it.
     assert_eq!(machine.holds("/w/short"), 3 * GIB + 3 * GIB / 4);
+    assert_eq!(machine.holds("/w/cached"), GIB + GIB / 4);
     assert_eq!(machine.holds("/w/full"), 10 * GIB);
+    assert_eq!(machine.holds("/w/killed"), 10 * GIB);
 
     let declared = |hold, ceiling| {
         let needs = claims::Needs {
@@ -331,4 +348,61 @@ fn lost_or_broken_estimates_are_made_again_and_cost_no_more_than_the_default() {
     std::fs::remove_file(machine.dir.join(day)).unwrap();
     std::fs::remove_file(machine.estimates()).unwrap();
     is_made_again();
+}
+
+#[test]
+fn a_record_that_lacks_jobs_makes_no_whole_estimates() {
+    let machine = Machine::new("lacks");
+    for n in 0..3 {
+        machine.ran(&format!("x{n}"), PAST);
+    }
+    let record = |file: &str| machine.dir.join("record").join(file);
+    for file in ["groups.jsonl", "claims.jsonl"] {
+        let whole = std::fs::read(record(file)).unwrap();
+        std::fs::remove_file(record(file)).unwrap();
+        machine.host.make_estimates().unwrap();
+        assert_eq!(machine.holds("/w/x"), 16 * GIB, "without {file}");
+
+        // Packed, and cut short.
+        let packed = record(&format!("{file}.gz"));
+        let out = std::fs::File::create(&packed).unwrap();
+        let mut out = flate2::write::GzEncoder::new(out, flate2::Compression::none());
+        out.write_all(&whole).unwrap();
+        let out = out.finish().unwrap();
+        out.set_len(out.metadata().unwrap().len() - 20).unwrap();
+        machine.host.make_estimates().unwrap();
+        assert_eq!(machine.holds("/w/x"), 16 * GIB, "half of {file}");
+
+        std::fs::remove_file(packed).unwrap();
+        std::fs::write(record(file), whole).unwrap();
+    }
+    machine.host.make_estimates().unwrap();
+    assert_eq!(machine.holds("/w/x"), GIB + GIB / 4);
+}
+
+/// The meter tells an end some time after it.
+#[test]
+fn stale_estimates_are_used_and_made_again_once_the_meter_has_told() {
+    let mut machine = Machine::new("stale");
+    for n in 0..3 {
+        machine.ran(&format!("x{n}"), PAST);
+    }
+    machine.host.make_estimates().unwrap();
+    machine.ran("unseen", Past { held: 2, ..PAST });
+    let known = GIB + GIB / 4;
+    machine.host.make_estimates().unwrap();
+    assert_eq!(machine.holds("/w/x"), known, "nothing told of it");
+
+    let file = machine.dir.join("state/ledger.json");
+    let mut ledger: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let at = std::time::SystemTime::now();
+    let unix = at.duration_since(std::time::UNIX_EPOCH).unwrap();
+    ledger["unseen_end_at"] = (unix.as_millis() as u64).into();
+    std::fs::write(&file, ledger.to_string()).unwrap();
+    assert_eq!(machine.holds("/w/x"), known);
+    let within = Duration::from_millis(200);
+    machine.host.meter_tells_within = within;
+    machine.host.make_estimates().unwrap();
+    assert!(at.elapsed().unwrap() >= within - Duration::from_millis(1));
+    assert_eq!(machine.holds("/w/x"), 2 * known);
 }

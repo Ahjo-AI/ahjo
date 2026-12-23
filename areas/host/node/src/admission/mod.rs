@@ -100,6 +100,9 @@ pub struct Admission {
     pub proc: PathBuf,
     pub limits: engine::Settings,
     pub ages: Ages,
+    /// How long after a job's end its line may still be missing in the
+    /// record: the meter asks the journal first.
+    pub meter_tells_within: Duration,
     /// How often a waiting request reads the machine again while the ledger
     /// says nothing new.
     pub look_every: Duration,
@@ -523,6 +526,7 @@ impl Admission {
         for ended in ledger.ended.extract_if(.., |ended| is_over(&ended.starter)) {
             let line = here.released(&ended.claim, None, EndedBy::Unknown);
             ledger.unwritten.push(line);
+            ledger.unseen_end_at = here.at;
         }
         for left in ledger.waiting.extract_if(.., |left| is_over(&left.starter)) {
             let line = here.line(&left.claim, refused(Refusal::AskerGone, None));

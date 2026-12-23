@@ -12,7 +12,7 @@ use super::identity::{Group, Process};
 /// The version of the file's shape. Any change of it is a new version, an
 /// added field too: a build that does not know a field would write the file
 /// back without it, so it refuses the file.
-pub const LEDGER_VERSION: u32 = 2;
+pub const LEDGER_VERSION: u32 = 3;
 
 /// More than any machine has, in bytes (a pebibyte), and more claims than
 /// one could hold: below them no sum the decision makes overflows.
@@ -21,8 +21,8 @@ const MOST_CLAIMS: usize = 4096;
 /// More changes than a ledger lives to see.
 const MOST_FREED: u64 = 1 << 60;
 
-/// Its times are [`super::clock_ms`]'s, but those of the lines in
-/// `unwritten`, which are Unix time.
+/// Its times are [`super::clock_ms`]'s, but `unseen_end_at` and those of the
+/// lines in `unwritten`, which are Unix time.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ledger {
@@ -43,6 +43,10 @@ pub struct Ledger {
     /// Claims whose job is gone and whose starter is still to say how it
     /// ended. They hold no room.
     pub ended: Vec<Ended>,
+    /// When, in Unix time, a claim was last found to be over whose starter
+    /// was gone too: what its job held is in no estimate until they are made
+    /// again from the record.
+    pub unseen_end_at: u64,
     /// What the user keeps of the graphics card.
     pub card_reserved: Option<CardNeed>,
     /// [`engine::Ledger::card_shared`].
@@ -103,6 +107,7 @@ impl Ledger {
             granted: Vec::new(),
             waiting: Vec::new(),
             ended: Vec::new(),
+            unseen_end_at: 0,
             card_reserved: None,
             card_shared: 0,
             unwritten: Vec::new(),

@@ -7,11 +7,13 @@
 //! second time beside itself.
 
 use std::ffi::OsString;
+use std::fs::{OpenOptions, TryLockError};
 use std::io::{self, PipeReader, Read as _};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::starter::First;
@@ -35,12 +37,19 @@ const CARD_ARGS: [&str; 2] = [
     "--format=csv,noheader,nounits",
 ];
 
-/// So many errors of the card in a row, over [`Programs::card_fails_after`]
-/// or longer, are not waited out.
+/// So many errors of one program in a row, over [`Programs::fails_after`] or
+/// longer, are not waited out.
 const ERRORS: u32 = 5;
 
 /// How long an ended program may take to be gone.
 const GONE_WITHIN: Duration = Duration::from_millis(200);
+
+/// Of what a program says no more is read: all it is asked for is a line.
+const MOST_SAID: u64 = 64 << 10;
+
+/// The command that gives the file cache back has it as its input, locked:
+/// the lock lasts as long as the command, whoever started it.
+const HANDING_BACK: &str = "hand-back.lock";
 
 /// What the machine is asked through. None where it has no such thing.
 #[derive(Clone, Debug)]
@@ -49,10 +58,11 @@ pub struct Programs {
     pub windows: Option<Program>,
     /// `nvidia-smi`.
     pub card: Option<Program>,
-    pub card_fails_after: Duration,
+    /// For how long a program fails before its errors are the answer.
+    pub fails_after: Duration,
     /// The command that has WSL give its file cache back to Windows. It is
-    /// started once for a request that waits for Windows' memory, and the
-    /// request looks on meanwhile.
+    /// started once for a request that waits for Windows' memory, unless it
+    /// runs already, and the request looks on meanwhile.
     pub hand_back: Vec<OsString>,
 }
 
@@ -70,11 +80,10 @@ pub struct Reader<'a> {
     admission: &'a Admission,
     windows: Option<Asking>,
     card: Option<Asking>,
-    card_fails_after: Duration,
+    windows_errors: Errors,
+    card_errors: Errors,
     hand_back: Vec<OsString>,
     handing_back: Option<Child>,
-    /// When the first of the card's errors in a row was, and how many.
-    card_errors: Option<(u64, u32)>,
     /// Something to read on it ends a reading early.
     stop: Option<BorrowedFd<'a>>,
 }
@@ -89,6 +98,27 @@ enum NoAnswer {
     /// Not in its time, or the machine could not start it now.
     Silent,
     Failed(String),
+    /// There is no such program that can be started.
+    NotThere(String),
+}
+
+/// The errors of one program in a row.
+struct Errors {
+    /// When the first was, and how many.
+    row: Option<(u64, u32)>,
+    fails_after: Duration,
+}
+
+impl Errors {
+    /// Whether it has now failed so often and so long that it is not waited
+    /// for.
+    fn one_more(&mut self) -> bool {
+        let now = clock_ms();
+        let (since, times) = self.row.unwrap_or((now, 0));
+        self.row = Some((since, times + 1));
+        let lasted = Duration::from_millis(now.saturating_sub(since));
+        times + 1 >= ERRORS && lasted >= self.fails_after
+    }
 }
 
 impl<'a> Reader<'a> {
@@ -101,14 +131,18 @@ impl<'a> Reader<'a> {
             program,
             left: None,
         };
+        let errors = || Errors {
+            row: None,
+            fails_after: programs.fails_after,
+        };
         Reader {
             admission,
+            windows_errors: errors(),
+            card_errors: errors(),
             windows: programs.windows.map(asking),
             card: programs.card.map(asking),
-            card_fails_after: programs.card_fails_after,
             hand_back: programs.hand_back,
             handing_back: None,
-            card_errors: None,
             stop,
         }
     }
@@ -129,10 +163,14 @@ impl<'a> Reader<'a> {
             }
         });
         match answer {
-            Ok(windows) => Some(windows),
+            Ok(windows) => {
+                self.windows_errors.row = None;
+                Some(windows)
+            }
             Err(NoAnswer::Silent) => None,
-            // Without interop the program is not found, or says so and fails.
-            Err(NoAnswer::Failed(_)) => Some(Windows::Absent),
+            Err(NoAnswer::NotThere(_)) => Some(Windows::Absent),
+            // Once is no sign that there is none: its floor holds.
+            Err(NoAnswer::Failed(_)) => self.windows_errors.one_more().then_some(Windows::Absent),
         }
     }
 
@@ -141,7 +179,7 @@ impl<'a> Reader<'a> {
         let headroom = self.admission.limits.card_headroom;
         let answer = match &mut self.card {
             Some(card) => card.ask(&CARD_ARGS, self.stop),
-            None => Err(NoAnswer::Failed("there is no program to ask it".into())),
+            None => Err(NoAnswer::NotThere("there is no program to ask it".into())),
         };
         let answer = answer.and_then(|text| {
             let lines: Vec<&str> = text
@@ -163,24 +201,18 @@ impl<'a> Reader<'a> {
                 ))),
             }
         });
-        let why = match answer {
+        match answer {
             Ok(card) => {
-                self.card_errors = None;
-                return Ok(Some(card));
+                self.card_errors.row = None;
+                Ok(Some(card))
             }
-            Err(NoAnswer::Silent) => {
-                self.card_errors = None;
-                return Ok(None);
+            Err(NoAnswer::Silent) => Ok(None),
+            Err(NoAnswer::Failed(why) | NoAnswer::NotThere(why)) => {
+                match self.card_errors.one_more() {
+                    true => Err(why),
+                    false => Ok(None),
+                }
             }
-            Err(NoAnswer::Failed(why)) => why,
-        };
-        let now = clock_ms();
-        let (since, times) = self.card_errors.unwrap_or((now, 0));
-        self.card_errors = Some((since, times + 1));
-        let is_long = Duration::from_millis(now.saturating_sub(since)) >= self.card_fails_after;
-        match times + 1 >= ERRORS && is_long {
-            true => Err(why),
-            false => Ok(None),
         }
     }
 
@@ -235,12 +267,16 @@ impl<'a> Reader<'a> {
 }
 
 impl Reads for Reader<'_> {
-    fn read(&mut self, ledger: &Ledger) -> Readings {
+    fn read(&mut self, ledger: &Ledger, needs_card: bool) -> Readings {
         self.tell_if_not_handed_back();
         let at = clock_ms();
         let windows = self.windows().map(|value| Taken { at, value });
         let at = clock_ms();
-        let (card, card_fails) = match self.card() {
+        let card = match needs_card {
+            true => self.card(),
+            false => Ok(None),
+        };
+        let (card, card_fails) = match card {
             Ok(card) => (card.map(|value| Taken { at, value }), None),
             Err(why) => (None, Some(why)),
         };
@@ -261,15 +297,27 @@ impl Reads for Reader<'_> {
         let Some((program, args)) = self.hand_back.split_first() else {
             return;
         };
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0);
-        match command.spawn() {
-            Ok(child) => self.handing_back = Some(child),
+        let mut open = OpenOptions::new();
+        let open = open.read(true).write(true).create(true).mode(0o600);
+        let started = open
+            .open(self.admission.folder.join(HANDING_BACK))
+            .and_then(|lock| {
+                match lock.try_lock() {
+                    Ok(()) => {}
+                    Err(TryLockError::WouldBlock) => return Ok(None),
+                    Err(TryLockError::Error(error)) => return Err(error),
+                }
+                let mut command = Command::new(program);
+                command
+                    .args(args)
+                    .stdin(lock)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .process_group(0);
+                command.spawn().map(Some)
+            });
+        match started {
+            Ok(child) => self.handing_back = child,
             Err(error) => self.tell_not_handed_back(&error),
         }
     }
@@ -293,19 +341,24 @@ impl Asking {
                     Some(libc::EAGAIN | libc::ENOMEM | libc::EMFILE | libc::ENFILE) => {
                         NoAnswer::Silent
                     }
-                    _ => NoAnswer::Failed(format!("{name}: {error}")),
+                    _ => NoAnswer::NotThere(format!("{name}: {error}")),
                 });
             }
         };
-        let Some(status) = ends_within(&mut first, self.program.within, stop) else {
-            // Its own group: what it started ends with it.
-            // SAFETY: it has not been waited for, so the group is its own.
-            unsafe { libc::kill(-(first.child.id() as i32), libc::SIGKILL) };
-            if ends_within(&mut first, GONE_WITHIN, None).is_none() {
-                self.left = Some(first);
-            }
+        let is_in_time = ends_within(&first, self.program.within, stop);
+        // Its own group: what it started ends with it, however it ended.
+        // SAFETY: it has not been waited for, so the group is its own.
+        unsafe { libc::kill(-(first.child.id() as i32), libc::SIGKILL) };
+        if !is_in_time {
+            ends_within(&first, GONE_WITHIN, None);
+        }
+        let Some(status) = first.ended() else {
+            self.left = Some(first);
             return Err(NoAnswer::Silent);
         };
+        if !is_in_time {
+            return Err(NoAnswer::Silent);
+        }
         if status.success() {
             return Ok(said(&mut out));
         }
@@ -321,7 +374,7 @@ impl Asking {
         let (out, to_out) = io::pipe()?;
         let (errors, to_errors) = io::pipe()?;
         for pipe in [&out, &errors] {
-            // What it started may have the other end open after it ended.
+            // What left its group may have the other end open after it ended.
             // SAFETY: the descriptor is open.
             if unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
                 return Err(io::Error::last_os_error());
@@ -341,22 +394,19 @@ impl Asking {
     }
 }
 
-/// How `first` ended; none when it did not in that time, or `stop` was heard.
-fn ends_within(
-    first: &mut First,
-    within: Duration,
-    stop: Option<BorrowedFd>,
-) -> Option<ExitStatus> {
+/// Whether `first` ended in that time and before `stop` was heard. It is not
+/// waited for here.
+fn ends_within(first: &First, within: Duration, stop: Option<BorrowedFd>) -> bool {
     let last = Instant::now() + within;
+    let process = first.process.as_fd();
     loop {
-        if let Some(status) = first.ended() {
-            return Some(status);
+        if is_heard(process) {
+            return true;
         }
         let left = last.saturating_duration_since(Instant::now());
         if left.is_zero() || stop.is_some_and(is_heard) {
-            return None;
+            return false;
         }
-        let process = first.process.as_fd();
         match stop {
             Some(stop) => signals::sleep(&[process, stop], left),
             None => signals::sleep(&[process], left),
@@ -364,21 +414,22 @@ fn ends_within(
     }
 }
 
-fn is_heard(stop: BorrowedFd) -> bool {
-    let mut stop = libc::pollfd {
-        fd: stop.as_raw_fd(),
+/// There is something to read on it, or a process it stands for has ended.
+fn is_heard(on: BorrowedFd) -> bool {
+    let mut on = libc::pollfd {
+        fd: on.as_raw_fd(),
         events: libc::POLLIN,
         revents: 0,
     };
     // SAFETY: one descriptor, open for the call.
-    unsafe { libc::poll(&mut stop, 1, 0) > 0 }
+    unsafe { libc::poll(&mut on, 1, 0) > 0 }
 }
 
-/// All that is in the pipe now.
+/// What is in the pipe now, up to [`MOST_SAID`].
 fn said(pipe: &mut PipeReader) -> String {
     let mut bytes = Vec::new();
     // It ends with an error where another still has the pipe open.
-    let _ = pipe.read_to_end(&mut bytes);
+    let _ = pipe.take(MOST_SAID).read_to_end(&mut bytes);
     String::from_utf8_lossy(&bytes).into_owned()
 }
 

@@ -25,6 +25,7 @@ pub struct Taken<T> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Readings {
     pub windows: Option<Taken<Windows>>,
+    /// None too where nobody needs the card, and it was not asked.
     pub card: Option<Taken<Card>>,
     /// Why the card is not to be waited for: it has failed again and again.
     pub card_fails: Option<String>,
@@ -143,7 +144,10 @@ impl Readings {
             Windows::Memory { total, available } => Ok((total, available)),
             Windows::Absent => Err("there is no Windows to ask".into()),
         });
-        let card = fresh(&self.card, ages.card, now);
+        let card = fresh(&self.card, ages.card, now).map_err(|why| match self.card {
+            Some(_) => why,
+            None => "was not asked, or did not answer".into(),
+        });
         let pool = fresh(&self.pool, ages.pool, now);
         let wsl = fresh(&self.wsl_available, ages.wsl, now).copied();
 

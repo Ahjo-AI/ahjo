@@ -112,6 +112,7 @@ fn admission(dir: &Path, rules: &str) -> Admission {
             pool: 60 * MINUTE,
             wsl: 60 * MINUTE,
         },
+        meter_tells_within: Duration::ZERO,
         look_every: Duration::from_millis(rules.look_ms),
         repeat_every: Duration::from_millis(rules.repeat_ms),
         tell: |why| eprintln!("{why}"),
@@ -785,7 +786,7 @@ fn a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is() {
         change(&mut other);
         other.to_string().into_bytes()
     };
-    let newer = changed(&|ledger| ledger["version"] = 3.into());
+    let newer = changed(&|ledger| ledger["version"] = 4.into());
     let twice = changed(&|ledger| {
         let grant = ledger["granted"][0].clone();
         ledger["granted"].as_array_mut().unwrap().push(grant);
@@ -822,7 +823,7 @@ fn a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is() {
     }
     let error = refuses(&newer, "newer");
     assert!(
-        matches!(error, Error::OtherVersion { version: 3, .. }),
+        matches!(error, Error::OtherVersion { version: 4, .. }),
         "{error}"
     );
     std::fs::write(&file, &whole).unwrap();
@@ -836,7 +837,7 @@ fn a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is() {
     assert!(
         waits
             .reply()
-            .starts_with("error: Host's ledger is of version 3")
+            .starts_with("error: Host's ledger is of version 4")
     );
     std::fs::remove_file(&file).unwrap();
     let mut job = machine.job();
@@ -1233,14 +1234,14 @@ fn a_ledger_is_made_only_where_there_is_none_and_no_job_runs() {
     }
 }
 
-/// A file of version 2 is read for as long as that is the version: a change
+/// A file of version 3 is read for as long as that is the version: a change
 /// of its words, in the decision's types too, is a new one.
 #[test]
 fn the_ledgers_words_are_those_of_its_version() {
     let machine = Machine::new("words", RULE);
     let starter = r#"{"boot_id":"b","pid":7,"started":9}"#;
     let text = format!(
-        r#"{{"version":2,"freed":3,"ended_at":6,"windows_ended_at":4,"card_ended_at":5,"granted":[{{"claim":"a","class":"user","granted_at":5,"needs":{{"hold":1,"ceiling":2,"windows":3,"card":{{"memory":4}},"all_cores":true}},"starter":{starter},"unit":"host-a.scope","group":{{"boot_id":"b","path":"jobs.slice/host-a.scope","inode":8}}}}],"waiting":[{{"claim":"c","class":"can_wait","asked_at":1,"repeated_at":2,"needs":{{"hold":1,"ceiling":1,"windows":0,"card":"whole","all_cores":false}},"starter":{starter},"unit":null,"waited_for":[["gpu_busy",false]]}}],"ended":[{{"claim":"e","starter":{starter}}}],"card_reserved":"whole","card_shared":4,"unwritten":[{{"v":1,"boot_id":"b","claim":"e","at":1,"lost":0,"event":"released","exit":0,"ended_by":"self"}}]}}"#
+        r#"{{"version":3,"freed":3,"ended_at":6,"windows_ended_at":4,"card_ended_at":5,"granted":[{{"claim":"a","class":"user","granted_at":5,"needs":{{"hold":1,"ceiling":2,"windows":3,"card":{{"memory":4}},"all_cores":true}},"starter":{starter},"unit":"host-a.scope","group":{{"boot_id":"b","path":"jobs.slice/host-a.scope","inode":8}}}}],"waiting":[{{"claim":"c","class":"can_wait","asked_at":1,"repeated_at":2,"needs":{{"hold":1,"ceiling":1,"windows":0,"card":"whole","all_cores":false}},"starter":{starter},"unit":null,"waited_for":[["gpu_busy",false]]}}],"ended":[{{"claim":"e","starter":{starter}}}],"unseen_end_at":7,"card_reserved":"whole","card_shared":4,"unwritten":[{{"v":1,"boot_id":"b","claim":"e","at":1,"lost":0,"event":"released","exit":0,"ended_by":"self"}}]}}"#
     );
     std::fs::write(machine.dir.join("state/ledger.json"), &text).unwrap();
     let read = serde_json::to_value(machine.ledger()).unwrap();

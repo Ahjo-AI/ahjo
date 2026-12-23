@@ -4,7 +4,7 @@
 
 use std::os::fd::AsFd;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ahjo_admission::{CardNeed, Class, Limit, Needs, Settings};
 use ahjo_host::admission::{
@@ -46,7 +46,7 @@ impl Machine {
             programs: Programs {
                 windows: Some(program("windows")),
                 card: Some(program("card")),
-                card_fails_after: Duration::ZERO,
+                fails_after: Duration::ZERO,
                 hand_back: vec![dir.join("hand-back").into()],
             },
             host: Admission {
@@ -72,6 +72,7 @@ impl Machine {
                     pool: hour,
                     wsl: hour,
                 },
+                meter_tells_within: Duration::ZERO,
                 look_every: Duration::from_millis(1),
                 repeat_every: HOUR,
                 tell: |why| eprintln!("{why}"),
@@ -126,7 +127,7 @@ impl Machine {
     }
 
     fn read(&self) -> Readings {
-        self.reader().read(&self.ledger())
+        self.reader().read(&self.ledger(), true)
     }
 
     /// Asks and waits until there is an answer.
@@ -245,7 +246,7 @@ fn grant(claim: &str) -> Grant {
 fn everything_is_read_anew_with_wsl_last() {
     let machine = Machine::new("all");
     let mut reader = machine.reader();
-    let read = reader.read(&machine.ledger());
+    let read = reader.read(&machine.ledger(), true);
     let windows = read.windows.unwrap();
     let memory = Windows::Memory {
         total: 32 * GIB,
@@ -263,7 +264,7 @@ fn everything_is_read_anew_with_wsl_last() {
     assert!(windows.at <= card.at && card.at <= pool.at && pool.at <= wsl.at);
 
     machine.script("card", "echo '16384, 1024'");
-    let card = reader.read(&machine.ledger()).card.unwrap();
+    let card = reader.read(&machine.ledger(), true).card.unwrap();
     assert_eq!(card.value.free, GIB);
 }
 
@@ -280,7 +281,13 @@ fn a_group_that_does_not_answer_is_told_and_what_no_grant_holds_counts() {
         "anon 20\nshmem 5\nkernel 5\nfile 900\n",
     );
     machine.slice(1, "anon 60\nshmem 20\nkernel 20\nfile 5000\n");
-    let pool = |ledger: &Ledger| machine.reader().read(ledger).pool.map(|pool| pool.value);
+    let pool = |ledger: &Ledger| {
+        machine
+            .reader()
+            .read(ledger, true)
+            .pool
+            .map(|pool| pool.value)
+    };
     let read = pool(&ledger).unwrap();
     let held = [("known".into(), Some(30)), ("silent".into(), None)];
     assert_eq!(read.held, held.into());
@@ -296,28 +303,53 @@ fn a_group_that_does_not_answer_is_told_and_what_no_grant_holds_counts() {
     assert_eq!(pool(&ledger), None);
 }
 
+/// It leaves another with its output open.
+const LEAVES: &str = "sleep 3600 & echo $! > pid";
+
+fn until(what: &str, mut is_so: impl FnMut() -> bool) {
+    let last = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(30));
+    while !is_so() {
+        assert!(Instant::now() < last, "waited too long for {what}");
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
+
+impl Machine {
+    /// What [`LEAVES`] left has ended.
+    fn is_left_ended(&self) -> bool {
+        let pid = self.text("pid");
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
+        // One that nobody waits for stays, as a zombie.
+        !pid.is_empty() && stat.map_or(true, |stat| stat.contains(") Z "))
+    }
+}
+
 #[test]
 fn each_reading_may_be_silent_by_itself() {
     let mut machine = Machine::new("silent");
-    // It leaves another with its output open, and is ended with it.
-    let hangs = "sleep 3600 & echo $! > pid; wait";
+    let hangs = format!("{LEAVES}; wait");
     let late = Duration::from_millis(50);
     let within = |program: &mut Option<Program>, within| program.as_mut().unwrap().within = within;
     let usual = machine.programs.card.as_ref().unwrap().within;
 
-    machine.script("windows", hangs);
+    machine.script("windows", &hangs);
     within(&mut machine.programs.windows, late);
-    let read = machine.read();
-    assert_eq!(read.windows, None, "not the same as no Windows");
-    assert!(read.card.is_some() && read.pool.is_some() && read.wsl_available.is_some());
+    // On a busy machine its time can be over before it left another.
+    until("a program that left another", || {
+        let read = machine.read();
+        assert_eq!(read.windows, None, "not the same as no Windows");
+        assert!(read.card.is_some() && read.pool.is_some() && read.wsl_available.is_some());
+        !machine.text("pid").is_empty()
+    });
+    until("what it left to end", || machine.is_left_ended());
     within(&mut machine.programs.windows, usual);
     machine.script("windows", "echo 100 50");
 
-    machine.script("card", hangs);
+    machine.script("card", &hangs);
     within(&mut machine.programs.card, late);
     let mut reader = machine.reader();
     for _ in 0..6 {
-        let read = reader.read(&machine.ledger());
+        let read = reader.read(&machine.ledger(), true);
         assert_eq!((read.card, read.card_fails), (None, None));
         assert!(read.windows.is_some() && read.wsl_available.is_some());
     }
@@ -328,13 +360,11 @@ fn each_reading_may_be_silent_by_itself() {
 }
 
 #[test]
-fn a_program_that_ended_is_not_waited_for_by_what_it_left() {
+fn what_a_program_left_is_not_waited_for_and_ends_with_it() {
     let machine = Machine::new("left");
-    machine.script(
-        "card",
-        "sh -c 'while [ -d \"$0\" ]; do sleep 0.01; done' \"$PWD\" & echo '16384, 14336'",
-    );
+    machine.script("card", &format!("{LEAVES}; echo '16384, 14336'"));
     assert!(machine.read().card.is_some());
+    until("what it left to end", || machine.is_left_ended());
 }
 
 #[test]
@@ -345,23 +375,56 @@ fn being_told_to_stop_ends_a_reading() {
     let (stop, other) = std::os::unix::net::UnixStream::pair().unwrap();
     drop(other);
     let mut reader = Reader::new(&machine.host, machine.programs.clone(), Some(stop.as_fd()));
-    assert_eq!(reader.read(&machine.ledger()).windows, None);
+    assert_eq!(reader.read(&machine.ledger(), true).windows, None);
 }
 
 #[test]
 fn windows_that_cannot_be_asked_holds_up_only_who_needs_it() {
     let mut machine = Machine::new("absent");
-    for script in ["echo 'no interop' >&2; exit 1", "echo what", "echo 1 2"] {
-        machine.script("windows", script);
-        let read = machine.read().windows.unwrap();
-        assert_eq!(read.value, Windows::Absent, "{script}");
+    for program in [Some("/no/such/program"), None] {
+        let windows = program.map(|path| Program {
+            path: path.into(),
+            folder: None,
+            within: HOUR,
+        });
+        machine.programs.windows = windows;
+        machine.programs.fails_after = HOUR;
+        assert_eq!(machine.read().windows.unwrap().value, Windows::Absent);
     }
-    machine.programs.windows.as_mut().unwrap().path = "/no/such/program".into();
-    assert_eq!(machine.read().windows.unwrap().value, Windows::Absent);
     assert_eq!(machine.asks("build", memory(4)), Outcome::Granted);
     assert_eq!(machine.asks_once("editor", in_windows(1)), Outcome::Stopped);
     assert_eq!(machine.waited_for("editor"), [WaitReason::WindowsSilent]);
     assert_eq!(machine.text("handed"), "");
+}
+
+#[test]
+fn windows_that_fails_keeps_its_floor_until_it_failed_again_and_again() {
+    let mut machine = Machine::new("fails");
+    let fails = "echo asked >> asked; echo 'no interop' >&2; exit 1";
+    machine.script("windows", fails);
+    assert_eq!(machine.asks_once("once", memory(4)), Outcome::Stopped);
+    assert_eq!(machine.waited_for("once"), [WaitReason::WindowsSilent]);
+    std::fs::remove_file(machine.dir.join("asked")).unwrap();
+    assert_eq!(machine.asks("build", memory(4)), Outcome::Granted);
+    assert_eq!(machine.text("asked").lines().count(), 5);
+
+    // An answer between begins anew; one that does not come does not.
+    let read = |reader: &mut Reader| {
+        let read = reader.read(&machine.ledger(), true).windows;
+        read.map(|read| read.value)
+    };
+    let mut reader = machine.reader();
+    assert!((0..4).all(|_| read(&mut reader).is_none()));
+    machine.script("windows", "echo 100 50");
+    assert!(matches!(read(&mut reader), Some(Windows::Memory { .. })));
+    for script in ["echo what", "echo 1 2", "true", fails] {
+        machine.script("windows", script);
+        assert_eq!(read(&mut reader), None, "{script}");
+    }
+    assert_eq!(read(&mut reader), Some(Windows::Absent));
+    machine.programs.fails_after = HOUR;
+    let mut reader = machine.reader();
+    assert!((0..9).all(|_| reader.read(&machine.ledger(), true).windows.is_none()));
 }
 
 #[test]
@@ -415,6 +478,89 @@ fn the_cache_is_handed_back_once_for_a_request_that_waits_for_windows() {
 }
 
 #[test]
+fn one_hand_back_runs_at_a_time_whoever_waits() {
+    let machine = Machine::new("one-hand-back");
+    machine.script(
+        "hand-back",
+        "echo handed >> handed; while [ ! -e go ] && [ -d state ]; do sleep 0.01; done",
+    );
+    let waits = |claim| {
+        assert_eq!(machine.asks_once(claim, in_windows(9)), Outcome::Stopped);
+        assert_eq!(machine.waited_for(claim), [WaitReason::WindowsFloor]);
+    };
+    // It outlives the one that started it.
+    waits("first");
+    until("the first to run", || !machine.text("handed").is_empty());
+    waits("second");
+    waits("third");
+    machine.write("go", "");
+    let lock = std::fs::File::open(machine.dir.join("state/hand-back.lock")).unwrap();
+    until("the first to end", || lock.try_lock().is_ok());
+    lock.unlock().unwrap();
+    waits("fourth");
+    until("the next to run", || {
+        machine.text("handed").lines().count() > 1
+    });
+    until("the next to end", || lock.try_lock().is_ok());
+    assert_eq!(machine.text("handed"), "handed\nhanded\n");
+}
+
+#[test]
+fn the_card_is_asked_only_where_somebody_needs_it() {
+    let machine = Machine::new("asked");
+    machine.script("card", "echo asked >> asked; echo '16384, 14336'");
+    assert_eq!(machine.asks("build", memory(1)), Outcome::Granted);
+    assert_eq!(machine.text("asked"), "");
+    assert_eq!(machine.asks("render", on_card()), Outcome::Granted);
+    assert_eq!(machine.text("asked").lines().count(), 1);
+    assert_eq!(machine.asks("test", memory(1)), Outcome::Granted);
+    assert_eq!(machine.text("asked").lines().count(), 2, "render has it");
+}
+
+/// It hangs twice, then other programs still have its memory, then it is free.
+#[test]
+fn a_card_that_is_late_or_full_at_first_is_waited_for() {
+    let mut machine = Machine::new("late-card");
+    machine.programs.card.as_mut().unwrap().within = Duration::from_millis(200);
+    machine.script(
+        "card",
+        "echo >> looks
+         case $(wc -l < looks) in
+             1 | 2) exec sleep 3600 ;;
+             3 | 4) echo '16384, 1024' ;;
+             *) echo '16384, 14336' ;;
+         esac",
+    );
+    let needs = Needs {
+        card: Some(CardNeed::Memory(8 * GIB)),
+        ..memory(1)
+    };
+    assert_eq!(machine.asks("render", needs), Outcome::Granted);
+    assert_eq!(machine.waited_for("render")[0], WaitReason::GpuSilent);
+}
+
+#[test]
+fn a_failing_card_that_the_user_keeps_refuses_nobody() {
+    let machine = Machine::new("kept");
+    machine.script("card", "echo asked >> asked; exit 9");
+    machine.host.reserve_card(Some(CardNeed::Whole)).unwrap();
+    std::thread::scope(|threads| {
+        let render = threads.spawn(|| machine.asks("render", on_card()));
+        // Whatever happens, it is let go.
+        let has_waited = (0..10_000).any(|_| {
+            std::thread::sleep(Duration::from_millis(3));
+            render.is_finished() || machine.text("asked").lines().count() > 9
+        });
+        let still_waits = !render.is_finished();
+        machine.script("card", "echo '16384, 14336'");
+        machine.host.reserve_card(None).unwrap();
+        assert_eq!(render.join().unwrap(), Outcome::Granted);
+        assert!(has_waited && still_waits);
+    });
+    assert_eq!(machine.waited_for("render"), [WaitReason::GpuReservation]);
+}
+
+#[test]
 fn a_card_that_fails_again_and_again_refuses_who_needs_it_with_its_words() {
     let mut machine = Machine::new("card");
     machine.script("card", "echo asked >> asked; echo 'NVML: lost' >&2; exit 9");
@@ -432,9 +578,11 @@ fn a_card_that_fails_again_and_again_refuses_who_needs_it_with_its_words() {
     assert!(machine.ledger().waiting.is_empty());
     assert_eq!(machine.asks("build", memory(8)), Outcome::Granted);
 
-    // Not before its time, and not for errors with an answer between.
+    // Not before its time, and not for errors with an answer between. No
+    // answer in time is none, and does not begin the count anew.
+    machine.programs.card.as_mut().unwrap().within = Duration::from_secs(1);
     let mut reader = machine.reader();
-    let mut fails = || reader.read(&machine.ledger()).card_fails.is_some();
+    let mut fails = || reader.read(&machine.ledger(), true).card_fails.is_some();
     assert!(!(0..4).any(|_| fails()));
     machine.script("card", "echo '16384, 14336'");
     assert!(!fails());
@@ -442,9 +590,11 @@ fn a_card_that_fails_again_and_again_refuses_who_needs_it_with_its_words() {
         machine.script("card", script);
         assert!(!fails(), "{script}");
     }
+    machine.script("card", "exec sleep 3600");
+    assert!(!fails());
     machine.script("card", "echo '16384, 1'; echo '16384, 1'");
     assert!(fails(), "two cards are not one");
-    machine.programs.card_fails_after = HOUR;
+    machine.programs.fails_after = HOUR;
     let mut reader = machine.reader();
-    assert!((0..9).all(|_| reader.read(&machine.ledger()).card_fails.is_none()));
+    assert!((0..9).all(|_| reader.read(&machine.ledger(), true).card_fails.is_none()));
 }

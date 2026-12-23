@@ -46,7 +46,8 @@ pub struct Job {
     pub memory_after_ms: u64,
     pub samples: Vec<Sample>,
     pub memory_peak: u64,
-    pub was_held_down: bool,
+    pub hit_ceiling: bool,
+    pub was_killed_for_memory: bool,
     pub real_card_wait_ms: u64,
     pub real_memory_wait_ms: u64,
     /// When an asker that was never answered was last heard of.
@@ -300,7 +301,8 @@ fn job(
         memory_after_ms: 0,
         samples: Vec::new(),
         memory_peak: 0,
-        was_held_down: false,
+        hit_ceiling: false,
+        was_killed_for_memory: false,
         real_card_wait_ms: 0,
         real_memory_wait_ms: 0,
         left_at: None,
@@ -339,9 +341,9 @@ fn job(
                     .saturating_sub(read(&sample.shmem) + read(&sample.file_mapped)),
             });
             job.memory_peak = job.memory_peak.max(read(&sample.memory_peak));
-            job.was_held_down |= read(&sample.ceiling_hits) > 0;
+            job.hit_ceiling |= read(&sample.ceiling_hits) > 0;
         }
-        job.was_held_down |= group.was_killed;
+        job.was_killed_for_memory |= group.was_killed;
     }
     let ended_at = ended_at.ok_or("jobs whose end is not known, left out")?;
     let in_claim = ended_at.saturating_sub(granted_at);

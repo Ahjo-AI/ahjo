@@ -19,18 +19,31 @@ pub struct Ended {
     /// into its processes with it. Where these were not read at one moment,
     /// the sum of the most of each.
     pub most_held: u64,
+    /// The most of it that was in memory at once and could not be dropped,
+    /// without swap and mapped files.
+    pub most_kept: u64,
     /// `memory.peak`: file cache included.
     pub memory_peak: u64,
     pub ceiling: u64,
-    /// It reached its ceiling, or was killed for memory: what it would
-    /// have held with more room is not known.
-    pub was_held_down: bool,
+    /// The kernel stopped it at its ceiling, which file cache alone can
+    /// bring about.
+    pub hit_ceiling: bool,
+    pub was_killed_for_memory: bool,
 }
 
 impl Ended {
+    /// What it would have held with more room is not known: it was killed
+    /// for memory, or hit its ceiling while it kept two thirds of it. Of the
+    /// 308 jobs in the record that hit theirs (2026-12-23), those killed kept
+    /// over 90 %; the others fall in two groups, around 30 % (file cache
+    /// filled the rest) and around 85 %, with the fewest from 55 to 70 %.
+    fn was_held_down(&self) -> bool {
+        self.was_killed_for_memory || self.hit_ceiling && self.most_kept >= self.ceiling / 3 * 2
+    }
+
     fn held(&self) -> u64 {
-        if self.was_held_down {
-            self.ceiling
+        if self.was_held_down() {
+            self.ceiling.max(self.most_held)
         } else if self.lasted_ms < SHORT_MS {
             self.memory_peak
         } else {
@@ -85,9 +98,11 @@ mod tests {
         Ended {
             lasted_ms: 60_000,
             most_held,
+            most_kept: most_held,
             memory_peak: 8 * GIB,
             ceiling: 8 * GIB,
-            was_held_down: false,
+            hit_ceiling: false,
+            was_killed_for_memory: false,
         }
     }
 
@@ -124,14 +139,30 @@ mod tests {
     }
 
     #[test]
+    fn a_ceiling_that_file_cache_hit_held_nothing_down() {
+        let hit = |most_kept| Ended {
+            hit_ceiling: true,
+            most_kept,
+            ..held(4 * GIB)
+        };
+        assert_eq!(hold(&[hit(5 * GIB); 3], 16 * GIB), Some(5 * GIB));
+        assert_eq!(hold(&[hit(6 * GIB); 3], 16 * GIB), Some(10 * GIB));
+    }
+
+    #[test]
     fn one_held_down_or_too_short_counts_at_more_than_its_samples() {
         let killed = Ended {
-            was_held_down: true,
+            was_killed_for_memory: true,
             ceiling: 6 * GIB,
             ..held(GIB)
         };
         let ended = [held(GIB), held(GIB), killed];
         assert_eq!(hold(&ended, 16 * GIB), Some(7 * GIB + GIB / 2));
+        let with_swap = Ended {
+            most_held: 8 * GIB,
+            ..killed
+        };
+        assert_eq!(hold(&[with_swap; 3], 16 * GIB), Some(10 * GIB));
         let short = Ended {
             lasted_ms: 3_000,
             memory_peak: 2 * GIB,

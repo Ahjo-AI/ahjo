@@ -4,12 +4,15 @@
 //! A kind is a project and a program. The estimates are in a file of their
 //! own beside the ledger, and each starter adds its job as that ends. While
 //! the file is lost or broken nobody has an estimate; the next starter makes
-//! it again from the record while its job runs. A job counted by both, or by
-//! two that made the file at once, counts once.
+//! it again from the record while its job runs. So it does after a job ended
+//! that no starter saw end, and until then the old ones are used. A job that
+//! its starter adds and the record has too can count as two of its kind's
+//! jobs, and never raises the most they held.
 
 use std::collections::BTreeMap;
 use std::fs::{OpenOptions, TryLockError};
 use std::os::unix::fs::OpenOptionsExt;
+use std::time::Duration;
 
 use ahjo_admission::estimate::{Ended, Kind};
 use ahjo_admission::{CardNeed, Needs};
@@ -17,7 +20,7 @@ use ahjo_host_contract::claims::GpuNeed;
 use ahjo_host_contract::record::Measured;
 use serde::{Deserialize, Serialize};
 
-use super::{Admission, Asker, Error, files, past};
+use super::{Admission, Asker, Error, files, now_ms, past};
 
 const ESTIMATES: &str = "estimates.json";
 /// Held while the file is made again, which reads all of the record.
@@ -37,6 +40,8 @@ struct Estimates {
     /// The record's jobs are in it too, not only those that ended since the
     /// file was lost.
     is_whole: bool,
+    /// The ledger's as they were made: with another there, they are stale.
+    unseen_end_at: u64,
     kinds: Kinds,
 }
 
@@ -90,11 +95,17 @@ impl Admission {
         })
     }
 
-    /// Makes the estimates again in a thread of its own, if they are not
-    /// whole. It is not waited for: it ends with this process at the latest,
-    /// and then the next starter does it.
+    fn are_estimates_good(&self, unseen_end_at: u64) -> bool {
+        self.estimates()
+            .is_some_and(|estimates| estimates.is_whole && estimates.unseen_end_at == unseen_end_at)
+    }
+
+    /// Makes the estimates again in a thread of its own, if they are stale or
+    /// not whole. It is not waited for: it ends with this process at the
+    /// latest, and then the next starter does it.
     pub(super) fn make_estimates_beside(&self) {
-        if self.estimates().is_some_and(|estimates| estimates.is_whole) {
+        let ledger = files::read(&self.folder);
+        if ledger.is_ok_and(|ledger| self.are_estimates_good(ledger.unseen_end_at)) {
             return;
         }
         let admission = self.clone();
@@ -108,8 +119,9 @@ impl Admission {
         }
     }
 
-    /// Makes the estimates from the record, unless they are whole or another
-    /// process is making them.
+    /// Makes the estimates from the record, unless they are good or another
+    /// process is making them. After an end that no starter saw it first
+    /// waits until the meter has told it ([`Admission::meter_tells_within`]).
     pub fn make_estimates(&self) -> Result<(), Error> {
         let path = self.folder.join(MAKING);
         let failed = |error: std::io::Error| Error::Failed(format!("{}: {error}", path.display()));
@@ -121,23 +133,30 @@ impl Admission {
             Err(TryLockError::WouldBlock) => return Ok(()),
             Err(TryLockError::Error(error)) => return Err(failed(error)),
         }
-        if self.estimates().is_some_and(|estimates| estimates.is_whole) {
+        // Read before the record: an end after this leaves them stale.
+        let unseen_end_at = files::read(&self.folder)?.unseen_end_at;
+        if self.are_estimates_good(unseen_end_at) {
             return Ok(());
         }
-        let (kinds, not_read) = past::kinds(&self.record).map_err(Error::Failed)?;
-        for file in not_read {
+        let since = Duration::from_millis(now_ms().saturating_sub(unseen_end_at));
+        std::thread::sleep(self.meter_tells_within.saturating_sub(since));
+        let past = past::kinds(&self.record).map_err(Error::Failed)?;
+        for file in past.not_read {
             (self.tell)(&format!(
                 "Host's estimates lack a part of the record that cannot be read: {file}"
             ));
         }
         self.change_estimates(|estimates| {
-            for (project, programs) in kinds {
+            for (project, programs) in past.kinds {
                 let known = estimates.kinds.entry(project).or_default();
                 for (program, kind) in programs {
                     known.entry(program).or_default().merge(kind);
                 }
             }
-            estimates.is_whole = true;
+            if past.has_all_jobs {
+                estimates.is_whole = true;
+                estimates.unseen_end_at = unseen_end_at;
+            }
         })
     }
 
@@ -146,6 +165,7 @@ impl Admission {
         let mut estimates = self.estimates().unwrap_or(Estimates {
             version: VERSION,
             is_whole: false,
+            unseen_end_at: 0,
             kinds: Kinds::new(),
         });
         change(&mut estimates);
