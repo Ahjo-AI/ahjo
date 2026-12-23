@@ -2259,6 +2259,8 @@ impl FilesPage {
                 // The answer belongs to the file it was sent for, shown or not.
                 let here = p.opened.as_ref().is_some_and(|o| o.key() == key);
                 if status != success {
+                    // Closing was asked of this save, not of a later one.
+                    p.close_after_save.take_if(|(asked, _)| *asked == key);
                     if !here {
                         p.not_saved_away(&key, status, &body, cx);
                     } else {
@@ -2374,13 +2376,6 @@ impl FilesPage {
             if status == 412 && o.on_disk == OnDisk::Same {
                 o.on_disk = OnDisk::Changed;
             }
-        }
-        if self
-            .close_after_save
-            .as_ref()
-            .is_some_and(|(k, _)| k == key)
-        {
-            self.close_after_save = None;
         }
         let name = paths::base_name(&key.1);
         self.fail(

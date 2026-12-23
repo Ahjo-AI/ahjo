@@ -2739,6 +2739,56 @@ fn the_closing_question_ends_with_esc_or_a_save(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Save on the closing question closes the tab with that save only: one
+/// that fails leaves it open, and so does a later save that works
+/// (ahjo-yjuz).
+#[cfg(unix)]
+#[gpui::test]
+fn a_save_and_close_that_failed_closes_nothing_later(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let root = ahjo_testkit::fresh_dir("files-close-failed");
+    std::fs::write(root.join("note.txt"), "before").unwrap();
+    let running = start(root.clone());
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[observed_files], Some(url), None, w, cx)
+    });
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    tree(cx, "file-row-note.txt");
+    click(cx, "file-row-note.txt");
+    until(cx, "viewer", |cx| cx.debug_bounds("files-edit").is_some());
+    click(cx, "files-edit");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("my draft");
+    cx.simulate_keystrokes("ctrl-w");
+    until(cx, "asked before closing", |cx| {
+        cx.debug_bounds("files-closing").is_some()
+    });
+    // A save makes its new file beside the old one: not in this folder.
+    let lock = |mode| {
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    lock(0o555);
+    click(cx, "files-close-save");
+    until(cx, "the save refused", |cx| {
+        cx.debug_bounds("files-unsaved").is_some()
+            && cx.debug_bounds("files-closing").is_none()
+            && page.read_with(cx, |p, _| p.opened.as_ref().is_some_and(|o| !o.saving))
+    });
+    lock(0o755);
+    assert_eq!(std::fs::read(root.join("note.txt")).unwrap(), b"before");
+    page.update(cx, |p, cx| p.save(cx));
+    until(cx, "the later save answered", |cx| {
+        page.read_with(cx, |p, _| p.drafts.is_empty())
+    });
+    assert_eq!(std::fs::read(root.join("note.txt")).unwrap(), b"my draft");
+    assert!(page.read_with(cx, |p, _| p.opened.is_some() && p.tabs.open.len() == 1));
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Deleting takes the unsaved edits under it along, so its row says so
 /// before it is picked, and only then (ahjo-55xq).
 #[gpui::test]
