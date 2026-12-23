@@ -258,21 +258,9 @@ impl FilesPage {
         // Where each change is shown from, against where the view is.
         let tops: Vec<usize> = starts.iter().map(|&s| laid.top_for(s)).collect();
         let at = self.opened.as_ref().map_or(0, |o| o.diff_at);
-        let at_end = self.diff_scroll.is_scrolled_to_end() == Some(true);
-        let next = if forward {
-            // At the end the view cannot stand on the last few changes:
-            // they come one at a time all the same.
-            tops.iter()
-                .position(|&t| t > top)
-                .map(|k| if at_end { k.max(at + 1) } else { k })
-                .or((at_end && at + 1 < tops.len()).then_some(at + 1))
-                .filter(|&k| k < tops.len())
-        } else if at_end && at > 0 && tops.get(at).is_some_and(|&t| t > top) {
-            Some(at - 1)
-        } else {
-            tops.iter().rposition(|&t| t < top)
-        };
-        if let Some(k) = next {
+        // A diff that fits whole does not scroll, and answers nothing.
+        let at_end = self.diff_scroll.is_scrolled_to_end() != Some(false);
+        if let Some(k) = step_to(&tops, at, top, at_end, forward) {
             self.go_diff(k, cx);
         }
     }
@@ -310,6 +298,38 @@ impl FilesPage {
         }
         cx.notify();
     }
+}
+
+/// The change after or before the one the view stands on. `tops` is the row
+/// each is shown from, `at` the one last gone to, `top` the view's first row.
+/// At its end the view cannot start at the last few changes, so it stands
+/// on `at` there; scrolled off it by hand, the next is by where the view is.
+fn step_to(tops: &[usize], at: usize, top: usize, at_end: bool, forward: bool) -> Option<usize> {
+    let stands = tops
+        .get(at)
+        .is_some_and(|&t| t == top || (at_end && t > top));
+    match (stands, forward) {
+        (true, true) => Some(at + 1).filter(|&k| k < tops.len()),
+        (true, false) => at.checked_sub(1),
+        (false, true) => tops.iter().position(|&t| t > top),
+        (false, false) => tops.iter().rposition(|&t| t < top),
+    }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn each_step_goes_to_the_change_beside() {
+    // It fits whole, or ends on the last few: one at a time both ways.
+    assert_eq!(step_to(&[0, 4, 9], 0, 0, true, true), Some(1));
+    assert_eq!(step_to(&[0, 4, 9], 1, 0, true, true), Some(2));
+    assert_eq!(step_to(&[0, 4, 9], 2, 0, true, true), None);
+    assert_eq!(step_to(&[0, 4, 9], 2, 0, true, false), Some(1));
+    assert_eq!(step_to(&[0, 4, 9], 1, 0, true, false), Some(0));
+    // Two shown from the same row are still two.
+    assert_eq!(step_to(&[0, 0, 40], 0, 0, false, true), Some(1));
+    // Scrolled by hand: from where the view is.
+    assert_eq!(step_to(&[0, 40, 80], 0, 50, false, true), Some(2));
+    assert_eq!(step_to(&[0, 40, 80], 2, 50, false, false), Some(1));
 }
 
 /// Folded unchanged lines: how many, and a click shows them.

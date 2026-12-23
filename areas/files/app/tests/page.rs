@@ -4258,6 +4258,49 @@ fn the_changes_view_opens_on_the_first_change_and_steps_through_them(cx: &mut Te
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Changes that all fit on the screen are stepped through too.
+#[gpui::test]
+fn changes_that_fit_whole_are_stepped_one_at_a_time(cx: &mut TestAppContext) {
+    let before: String = (0..30).map(|i| format!("line {i}\n")).collect();
+    let after = before
+        .replace("line 3\n", "line three\n")
+        .replace("line 14\n", "line fourteen\n")
+        .replace("line 25\n", "line twenty-five\n");
+    let root = repository(
+        "files-diff-short",
+        &[("short.txt", before.as_str())],
+        &[("short.txt", after.as_str())],
+    );
+    let running = start(root.clone());
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[observed_files], Some(url), None, w, cx)
+    });
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    tree(cx, "file-row-short.txt");
+    click(cx, "file-row-short.txt");
+    until(cx, "Changes offered", |cx| {
+        cx.debug_bounds("files-changes").is_some()
+    });
+    click(cx, "files-changes");
+    until(cx, "the changes", |cx| {
+        cx.debug_bounds("files-diff-count").is_some()
+    });
+    for (key, at) in [("n", 1), ("n", 2), ("n", 2), ("shift-n", 1), ("shift-n", 0)] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert_eq!(
+            page.read_with(cx, |p, _| p.opened.as_ref().unwrap().diff_at),
+            at,
+            "after {key}"
+        );
+    }
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A find inside files searches the repository of the file open, not only
 /// its folder, and says so; a folder picked narrows it to that folder.
 #[gpui::test]
