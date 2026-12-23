@@ -108,11 +108,36 @@ pub fn read(roots: &Roots, dir: &str, named: &str) -> Result<Shape, Error> {
             fact.from = shown(&roots.home.dir.join(rest));
         }
     }
+    still_unread(&mut shape);
     secret::hide(&mut shape, harness.edits);
     shape.dir = dir.to_string_lossy().into_owned();
     shape.harness = harness.id.to_owned();
     shape.home_dir = roots.home.dir.to_string_lossy().into_owned();
     Ok(shape)
+}
+
+/// A reader gives a file its place in the harness's order and says why it has
+/// it. That the file could not be read comes before that.
+fn still_unread(shape: &mut Shape) {
+    // One that was read has lines, or is empty and is read again for nothing.
+    for i in shape.instructions.iter_mut().filter(|i| i.lines == 0) {
+        let Err(e) = reading::bytes(Path::new(&i.path)) else {
+            continue;
+        };
+        i.why = Some(match i.why.take() {
+            Some(why) if why.starts_with(CANNOT) => why,
+            Some(why) => format!("{}; {why}", cannot(&e)),
+            None => cannot(&e),
+        });
+    }
+}
+
+/// The note on a file a harness looks for that is there and is neither a file
+/// nor a folder: it is passed over, and not in silence.
+fn odd(path: &Path) -> Option<String> {
+    let kind = std::fs::metadata(path).ok()?.file_type();
+    (!kind.is_file() && !kind.is_dir())
+        .then(|| unread(path, "an instruction file: it is no regular file"))
 }
 
 /// The harness `named` by any of its names.
@@ -221,11 +246,15 @@ pub fn instruction(path: &Path, origin: Origin, load: Load) -> Option<Instructio
         (breaks + usize::from(b.last().is_some_and(|&c| c != b'\n'))) as u32
     });
     let why = read.as_ref().err().map(cannot);
-    let lines = read.unwrap_or(0);
-    // What a harness makes of a pipe or a device is not known here.
-    let (load, basis) = match meta.is_file() {
-        true => (load, None),
-        false => (Load::Off, Some(Basis::Unknown)),
+    let denied = |e: &std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
+    let (load, basis) = if !meta.is_file() {
+        // What a harness makes of a pipe or a device is not known here.
+        (Load::Off, Some(Basis::Unknown))
+    } else if read.as_ref().err().is_some_and(denied) {
+        // It runs as the same user, so it cannot read the file either.
+        (Load::Off, None)
+    } else {
+        (load, None)
     };
     Some(Instruction {
         path: shown(path),
@@ -233,7 +262,7 @@ pub fn instruction(path: &Path, origin: Origin, load: Load) -> Option<Instructio
         origin,
         load,
         bytes: meta.len(),
-        lines,
+        lines: read.unwrap_or(0),
         why,
         from: None,
         basis,
@@ -287,9 +316,12 @@ pub fn front_matter(text: &str) -> BTreeMap<String, String> {
     out
 }
 
+/// How every reason begins that a file could not be read here.
+const CANNOT: &str = "this node cannot read it";
+
 /// Why a file that is there is shown without what is in it.
 fn cannot(why: &std::io::Error) -> String {
-    format!("this node cannot read it: {why}")
+    format!("{CANNOT}: {why}")
 }
 
 /// A skill whose `SKILL.md` is there and was not read, under its folder's
@@ -356,10 +388,15 @@ pub fn skills_in(folder: &Path, origin: Origin, prefix: &str) -> Vec<SeenSkill> 
 }
 
 /// Marks each skill whose name an earlier one already took as shadowed by
-/// it: `skills` comes in the harness's order of precedence.
+/// it: `skills` comes in the harness's order of precedence. One that could
+/// not be read takes no name.
 pub fn shadow(skills: &mut [SeenSkill]) {
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
     for s in skills.iter_mut() {
+        if s.why.as_deref().is_some_and(|w| w.starts_with(CANNOT)) {
+            // Its name is its folder's, for want of the one it gives itself.
+            continue;
+        }
         if let Some(first) = seen.get(&s.name) {
             if s.load != Load::Off {
                 s.load = Load::Off;

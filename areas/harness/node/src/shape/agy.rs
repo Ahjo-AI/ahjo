@@ -272,8 +272,15 @@ fn body(text: &str) -> &str {
 
 /// `text` with the files it imports in their place, and those files. What
 /// is imported imports nothing, and an address that leads out of `bound` or
-/// nowhere stays as it is written.
-fn inlined(text: &str, base: &Path, bound: Option<&Path>, home: &Path) -> (String, Vec<PathBuf>) {
+/// nowhere stays as it is written; so does a file that this node cannot
+/// read, which `notes` names.
+fn inlined(
+    text: &str,
+    base: &Path,
+    bound: Option<&Path>,
+    home: &Path,
+    notes: &mut Vec<String>,
+) -> (String, Vec<PathBuf>) {
     let (mut out, mut files) = (String::new(), vec![]);
     let mut rest = text;
     while let Some(at) = rest.find("@[") {
@@ -293,7 +300,13 @@ fn inlined(text: &str, base: &Path, bound: Option<&Path>, home: &Path) -> (Strin
                 None => base.join(to),
             };
             let to = to.canonicalize().ok().filter(|to| inside(bound, to))?;
-            let text = super::reading::bytes(&to).ok()?;
+            let text = super::reading::bytes(&to)
+                .map_err(|why| {
+                    if !to.is_dir() {
+                        notes.push(unread(&to, &format!("text, and a rule imports it: {why}")));
+                    }
+                })
+                .ok()?;
             Some((to, String::from_utf8_lossy(&text).into_owned(), after))
         });
         match file {
@@ -493,7 +506,9 @@ impl Reader<'_> {
         }
         if rule.item.load == Load::Start {
             let base = path.parent().unwrap_or(path);
-            let (text, imports) = inlined(used, base, folder.bound.as_deref(), self.home);
+            let bound = folder.bound.as_deref();
+            let notes = &mut self.shape.notes;
+            let (text, imports) = inlined(used, base, bound, self.home, notes);
             rule.imports = imports;
             rule.size = text.len().min(CUT);
             if text.len() > CUT {
@@ -1384,7 +1399,7 @@ mod tests {
         let at = Path::new("/nowhere");
         for text in ["@[a\n](b) @[c](d", "@[@[a](b)]", "@[", "a"] {
             assert_eq!(
-                inlined(text, at, None, at),
+                inlined(text, at, None, at, &mut vec![]),
                 (text.to_owned(), vec![]),
                 "{text}"
             );

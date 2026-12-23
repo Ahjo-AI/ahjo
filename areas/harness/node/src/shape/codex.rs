@@ -18,7 +18,7 @@
 //! of those and from their `[hooks]`; `[hooks.state]` in the user's file
 //! switches one off and holds the hash it was trusted at.
 
-use super::{Roots, ancestors, edit, instruction, shown, source, toml_file};
+use super::{Roots, ancestors, edit, instruction, odd, shown, source, toml_file};
 use ahjo_core::Error;
 use ahjo_harness_contract::commands::HookEdited;
 use ahjo_harness_contract::shape::{
@@ -167,7 +167,7 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
     ];
     let effective = |key: &[&str]| decided(&layers, key).map(|(value, _)| value);
 
-    shape.instructions = instructions(roots, dir, &project_dirs, &trust, &layers);
+    shape.instructions = instructions(roots, dir, &project_dirs, &trust, &layers, &mut notes);
     shape.skills = skills(roots, &project_dirs, &user, &effective);
     shape.hooks = hooks(roots, &layers, &user, &mut notes);
     if effective(&["features", "hooks"]) == Some(Value::Bool(false))
@@ -196,6 +196,7 @@ fn instructions(
     project_dirs: &[PathBuf],
     trust: &Option<String>,
     layers: &[Layer],
+    notes: &mut Vec<String>,
 ) -> Vec<Instruction> {
     let decided = |key: &[&str]| decided(layers, key);
     let effective = |key: &[&str]| decided(key).map(|(value, _)| value);
@@ -205,9 +206,12 @@ fn instructions(
     let blank = |p: &Path| super::reading::text(p).is_ok_and(|t| t.trim().is_empty());
     let over = home.join("AGENTS.override.md");
     let main = home.join("AGENTS.md");
-    let override_wins = over.is_file() && !blank(&over);
+    // One it may not read it passes over here, and not in a project (0.179.0).
+    let denied = super::reading::bytes(&over)
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    let override_wins = over.is_file() && !blank(&over) && !denied;
     if let Some(mut i) = instruction(&over, Origin::User, Load::Start) {
-        if !override_wins && over.is_file() {
+        if blank(&over) {
             i.load = Load::Off;
             i.why = Some("blank, so AGENTS.md is read".into());
         }
@@ -247,7 +251,11 @@ fn instructions(
         let names = ["AGENTS.override.md".to_owned(), "AGENTS.md".to_owned()]
             .into_iter()
             .chain(fallbacks.iter().cloned());
-        let Some(path) = names.map(|n| d.join(n)).find(|p| p.is_file()) else {
+        let path = names.map(|n| d.join(n)).find(|p| {
+            notes.extend(odd(p));
+            p.is_file()
+        });
+        let Some(path) = path else {
             continue;
         };
         let Some(mut i) = instruction(&path, Origin::Project, Load::Start) else {
@@ -271,6 +279,8 @@ fn instructions(
             } else {
                 "blank".into()
             });
+        } else if i.load == Load::Off {
+            // It may not be read, and nothing else is read in its place.
         } else if used >= budget {
             i.load = Load::Off;
             i.why = Some(format!(
