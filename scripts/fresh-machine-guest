@@ -710,8 +710,6 @@ desk_ask() {
 	lacks tmux git bd
 }
 
-# The app finds the server by the address install wrote for it, with no
-# argument here.
 # Desk's app holds a connection open. Brain's asks and hangs up, and only it
 # asks for the pages' changes, which the server logs.
 app_reached() {
@@ -721,6 +719,8 @@ app_reached() {
 	esac
 }
 
+# The app finds the server by the address install wrote for it, with no
+# argument here.
 product_app() {
 	local shot=$HOME/app/shot.xwd icd app_pid reached=no
 	mkdir -p "$HOME/app"
@@ -978,12 +978,15 @@ brain_write() {
 	else
 		fail brain-search "$(head -c 500 "$answers/brain-search.txt")"
 	fi
-	# A question goes by meaning too, and says so when it could not. The page
-	# holds none of its telling words; the model reads pages in its own time.
+	# A question goes by meaning too, and says so when it could not. Neither
+	# page holds a telling word of its question, and each must come first for
+	# its own. The model reads pages in its own time.
 	for _ in $(seq 1 60); do
-		brain search "Which decayed timber pillar was replaced outdoors?" >"$answers/brain-meaning.txt" 2>&1
-		if grep -q 'The lamp by the gate' "$answers/brain-meaning.txt" &&
-			! grep -qi 'by meaning\|words alone' "$answers/brain-meaning.txt"; then
+		brain search "Which decayed timber pillar was replaced outdoors?" --limit 1 >"$answers/brain-meaning.txt" 2>&1
+		brain search "How do I bake a loaf of sourdough at home?" --limit 1 >"$answers/brain-meaning-2.txt" 2>&1
+		if grep -q 'notes/lamp.md' "$answers/brain-meaning.txt" &&
+			grep -q 'notes/bread.md' "$answers/brain-meaning-2.txt" &&
+			! grep -qi 'by meaning\|words alone' "$answers/brain-meaning.txt" "$answers/brain-meaning-2.txt"; then
 			found=yes
 			break
 		fi
@@ -992,7 +995,7 @@ brain_write() {
 	if [[ $found == yes ]]; then
 		pass brain-meaning "found by what it means"
 	else
-		fail brain-meaning "$(head -c 500 "$answers/brain-meaning.txt")"
+		fail brain-meaning "$(head -c 500 "$answers/brain-meaning.txt"); $(head -c 500 "$answers/brain-meaning-2.txt")"
 	fi
 	if brain show lamp >"$answers/brain-show.txt" 2>&1 && grep -q 'oak post' "$answers/brain-show.txt"; then
 		pass brain-show "the page reads back"
