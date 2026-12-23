@@ -220,6 +220,9 @@ pub struct FilesPage {
     /// What the side shows (or that it is hidden), and what it showed
     /// before it was hidden.
     pub side: Side,
+    /// The side last chosen, as the settings have it: `side` differs after
+    /// Open in Files showed a hidden list, until one is chosen.
+    side_chosen: Side,
     /// The breadcrumb menu that waits for its folder's listing: the folder,
     /// where the menu stands and which it is.
     pub(crate) crumb_due: Option<(
@@ -478,7 +481,8 @@ impl Page for FilesPage {
     }
     fn settings_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let kept: store::Kept = self.host.setting(cx).unwrap_or_default();
-        if kept.side != self.side {
+        if kept.side != self.side_chosen {
+            self.side_chosen = kept.side;
             self.side = kept.side;
             self.laid_out(window, cx);
         }
@@ -798,6 +802,7 @@ impl FilesPage {
             watching: false,
             seen: HashMap::new(),
             side: kept.side,
+            side_chosen: kept.side,
             crumb_due: None,
             side_before: if kept.side == Side::Hidden {
                 Side::Folders
@@ -903,7 +908,10 @@ impl FilesPage {
         owner.update(cx, |page, cx| {
             page.clear_find(cx);
             page.on_node(&self.tree.node, cx);
-            page.set_side(Side::Folders, window, cx);
+            // The list shows what was opened; the layout kept for the next
+            // start stays as chosen.
+            page.side = Side::Folders;
+            page.laid_out(window, cx);
             page.palette = false;
             page.tree.open.extend(self.tree.open.iter().cloned());
             page.read_unread(cx);
@@ -923,6 +931,18 @@ impl FilesPage {
             cx.notify();
         });
         self.host.show(cx);
+        // The page shown takes the keyboard to its list; a picture or media
+        // just opened has its arrows.
+        let media = self
+            .opened
+            .as_ref()
+            .is_some_and(|o| store::kinds::browsable(&o.path));
+        if media {
+            cx.defer_in(window, move |_, window, cx| {
+                let focus = owner.read(cx).media_focus.clone();
+                window.focus(&focus, cx);
+            });
+        }
     }
 
     /// Ctrl+Shift+I, and Ctrl+Shift+O for its find: the Files panel opens,
@@ -3525,6 +3545,7 @@ impl FilesPage {
 
     pub fn set_side(&mut self, layout: Side, window: &mut Window, cx: &mut Context<Self>) {
         self.side = layout;
+        self.side_chosen = layout;
         if layout == Side::Changes {
             self.ask_session_status(cx);
         }

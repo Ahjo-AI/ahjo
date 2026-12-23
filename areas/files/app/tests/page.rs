@@ -19,6 +19,7 @@ fn observed_files_panel(
 ) -> ahjo_app_kit::Mounted {
     ahjo_app_kit::mount(host, window, cx, |host, window, cx| {
         let mut page = ahjo_files_app::FilesPage::new(host.clone(), window, cx);
+        SEARCH_PAGE.with(|page| *page.borrow_mut() = Some(cx.entity()));
         let owner = cx.weak_entity();
         let panel = gpui::AppContext::new(cx, |cx| {
             ahjo_files_app::FilesPage::panel(owner, host, window, cx)
@@ -4319,6 +4320,48 @@ fn a_breadcrumb_menu_fills_when_its_folder_answers(cx: &mut TestAppContext) {
         cx.debug_bounds("menu-label-3 more in the folder").is_some(),
         "the rest counted"
     );
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Open in Files gives a picture its arrows, and shows the list without
+/// changing that the page was set to hide it.
+#[gpui::test]
+fn open_in_files_gives_a_picture_its_arrows_and_keeps_the_layout(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-hop-media");
+    std::fs::write(root.join("pixel.png"), include_bytes!("pixel.png")).unwrap();
+    std::fs::write(root.join("z.glb"), []).unwrap();
+    let running = start(root.clone());
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (shell, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[toy, observed_files_panel], Some(url), None, w, cx)
+    });
+    until(cx, "node connected", |cx| {
+        shell.read_with(cx, |s, cx| {
+            !ahjo_app_kit::Host::new(s.hub()).nodes(cx).is_empty()
+        })
+    });
+    let hidden = ahjo_files_app::store::Side::Hidden;
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    page.update_in(cx, |p, w, cx| p.set_side(hidden, w, cx));
+    cx.simulate_keystrokes("ctrl-shift-o");
+    slid(cx);
+    tree(cx, "file-row-pixel.png");
+    click(cx, "file-row-pixel.png");
+    tree(cx, "file-view-pixel.png");
+    click(cx, "panel-to-files");
+    slid(cx);
+    until(cx, "in Files, its list shown", |cx| {
+        shell.read_with(cx, |s, _| s.shown_page()) == Some("files")
+            && cx.debug_bounds("file-row-z.glb").is_some()
+    });
+    cx.simulate_keystrokes("right");
+    until(cx, "the next one", |cx| {
+        cx.debug_bounds("file-view-z.glb").is_some()
+    });
+    assert_eq!(kept(&shell, cx).side, hidden, "as it was chosen");
     drop(running);
     std::fs::remove_dir_all(root).unwrap();
 }
