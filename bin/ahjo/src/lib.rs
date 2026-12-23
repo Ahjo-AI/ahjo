@@ -211,7 +211,9 @@ fn connector_rules(node: &NodeSection) -> String {
     format!(
         "Every tool runs as the user, with the user's access; the user sees the same \
         sessions in the Swarm app and can type into them, and every call here is \
-        recorded. {brief}Run what swarm_search finds with swarm_read if it only \
+        recorded. {brief}Before you send an agent anything more, check with session_show \
+        that it has taken the brief; then put everything in one message and wait for its \
+        answer. Run what swarm_search finds with swarm_read if it only \
         reads, and a change with its own tool or swarm_change, as swarm_search names it. A change that takes idempotency_key is safe to retry with the same key. An error says its \
         code and what to do next: base_required means file_read first and pass its \
         version as base; guard_paused means a guard stopped the write, so tell the user \
@@ -553,20 +555,25 @@ mod tests {
                 assert!(!told.contains(word), "{}: {word} in {told}", set.name);
             }
             assert!(
-                told.contains("every call here is recorded. Run what swarm_search finds"),
+                told.contains(
+                    "every call here is recorded. Before you send an agent anything more"
+                ),
                 "{told}"
             );
         }
     }
 
     /// With landmass's `[node] brief` the rules read word for word as they
-    /// did when the file was written into them (ahjo-lo6p.2).
+    /// did when the file was written into them (ahjo-lo6p.2), with the
+    /// sentence on sending an agent more that the user added (AH182).
     #[test]
     fn instructions_with_a_brief_read_as_before() {
         const BEFORE: &str = "Every tool runs as the user, with the user's access; the user sees the same \
         sessions in the Swarm app and can type into them, and every call here is \
         recorded. Before session_launch or session_reply, file_read \
-        /home/perttu/skills/swarm-brief/SKILL.md and write the brief as it says. Run what swarm_search finds with swarm_read if it only \
+        /home/perttu/skills/swarm-brief/SKILL.md and write the brief as it says. Before you send an agent anything more, check with session_show \
+        that it has taken the brief; then put everything in one message and wait for its \
+        answer. Run what swarm_search finds with swarm_read if it only \
         reads, and a change with its own tool or swarm_change, as swarm_search names it. A change that takes idempotency_key is safe to retry with the same key. An error says its \
         code and what to do next: base_required means file_read first and pass its \
         version as base; guard_paused means a guard stopped the write, so tell the user \

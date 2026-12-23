@@ -3,14 +3,14 @@
     "muse": {
       "tools": 28,
       "list_bytes": 27577,
-      "instructions_bytes": 1302,
-      "tokens_estimate": 7219
+      "instructions_bytes": 1455,
+      "tokens_estimate": 7258
     },
     "assistant": {
       "tools": 28,
       "list_bytes": 27577,
-      "instructions_bytes": 1302,
-      "tokens_estimate": 7219
+      "instructions_bytes": 1455,
+      "tokens_estimate": 7258
     }
   },
   "discovery": {
