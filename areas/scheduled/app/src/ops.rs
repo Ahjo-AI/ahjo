@@ -447,12 +447,15 @@ impl Ops {
             (None, Some(_)) => State::Done,
             (None, None) => State::Coming,
         };
-        // A transient timer's name is systemd's (`run-r1`): its
+        // A name systemd made up (`run-u12`) says nothing: the timer's
         // description, the command it was made for, says more, unless it
-        // is a private workspace's.
-        let name = match t.transient && !t.is_private && !t.description.is_empty() {
+        // is a private workspace's. A name somebody gave it stands, as the
+        // Processes page has it.
+        let unit = t.unit.strip_suffix(".timer").unwrap_or(&t.unit);
+        let made_up = t.transient && is_systemds_name(unit);
+        let name = match made_up && !t.is_private && !t.description.is_empty() {
             true => t.description.clone(),
-            false => t.unit.strip_suffix(".timer").unwrap_or(&t.unit).to_string(),
+            false => unit.to_string(),
         };
         self.operations.push(Operation {
             key: key.clone(),
@@ -631,6 +634,23 @@ fn took(what: &str, start: Timestamp, end: Option<Timestamp>) -> String {
         }
     };
     format!("{what} in {length}")
+}
+
+/// `unit` is a name `systemd-run` makes up when given none: `run-u12`,
+/// `run-r` and 32 hex digits, or `run-p12-i34`.
+fn is_systemds_name(unit: &str) -> bool {
+    let Some(rest) = unit.strip_prefix("run-") else {
+        return false;
+    };
+    let number = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    match rest.split_at_checked(1) {
+        Some(("u", n)) => number(n),
+        Some(("r", id)) => id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()),
+        Some(("p", n)) => n
+            .split_once("-i")
+            .is_some_and(|(p, i)| number(p) && number(i)),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -1062,21 +1082,23 @@ mod tests {
     }
 
     #[test]
-    fn the_nodes_state_is_the_operations_and_a_transient_timer_is_titled_by_its_description() {
+    fn the_nodes_state_is_the_operations_and_a_timer_systemd_named_is_titled_by_its_description() {
         // The node says its last run failed, though its window holds none.
         let mut failed = timer(vec![]);
         failed.state = Some(ProcessState::Failed);
         let mut made = timer(vec![]);
-        made.unit = "run-r1.timer".into();
+        made.unit = "run-u1.timer".into();
         made.transient = true;
         made.description = "/usr/bin/brain-reindex --all".into();
         made.state = Some(ProcessState::Waiting);
         let mut hidden = made.clone();
-        hidden.unit = "run-r2.timer".into();
+        hidden.unit = "run-u2.timer".into();
         hidden.is_private = true;
+        let mut named = made.clone();
+        named.unit = "run-read.timer".into();
         let ops = Ops::gather(
             &Read {
-                timers: vec![("n", &failed), ("n", &made), ("n", &hidden)],
+                timers: vec![("n", &failed), ("n", &made), ("n", &hidden), ("n", &named)],
                 ..Read::default()
             },
             window(),
@@ -1091,12 +1113,13 @@ mod tests {
             seen,
             vec![
                 ("landmass-backup.timer", "landmass-backup", State::Failed),
+                ("run-read.timer", "run-read", State::Coming),
                 (
-                    "run-r1.timer",
+                    "run-u1.timer",
                     "/usr/bin/brain-reindex --all",
                     State::Coming
                 ),
-                ("run-r2.timer", "run-r2", State::Coming),
+                ("run-u2.timer", "run-u2", State::Coming),
             ]
         );
     }

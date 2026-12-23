@@ -610,7 +610,10 @@ impl ScheduledPage {
                 !timer.description.is_empty() || !timer.commands.is_empty(),
                 |d| {
                     // Its description, and the command lines its service
-                    // runs, as systemd gives them.
+                    // runs, as systemd gives them. Without a description of
+                    // its own systemd gives the command there too.
+                    let described = !timer.description.is_empty()
+                        && !timer.commands.contains(&timer.description);
                     let commands = timer.commands.iter().enumerate().map(|(i, c)| {
                         div()
                             .debug_selector(move || format!("timer-command-{i}"))
@@ -626,7 +629,7 @@ impl ScheduledPage {
                     });
                     d.child(
                         pane::section(t, "What it does")
-                            .when(!timer.description.is_empty(), |s| {
+                            .when(described, |s| {
                                 s.child(div().whitespace_normal().child(timer.description.clone()))
                             })
                             .children(commands),
