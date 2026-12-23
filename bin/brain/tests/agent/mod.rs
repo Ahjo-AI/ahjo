@@ -106,7 +106,7 @@ impl Agent {
 
     /// The code and the words of a call's refusal.
     #[track_caller]
-    fn refused(&mut self, tool: &str, arguments: Value) -> (String, String) {
+    pub(super) fn refused(&mut self, tool: &str, arguments: Value) -> (String, String) {
         let answer = self.asks("tools/call", json!({"name": tool, "arguments": arguments}));
         let result = &answer["result"];
         assert_eq!(result["isError"], true, "{tool}: {answer}");

@@ -186,6 +186,9 @@ pub struct Command {
     pub(crate) error_status: fn(&Error) -> Option<StatusCode>,
     /// Left out of what `command_search` finds ([`Command::unsearched`]).
     pub(crate) unsearched: bool,
+    /// What a cancel of a call with these arguments does
+    /// ([`Command::on_cancel`]).
+    pub(crate) cancelled: Option<Arc<dyn Fn(Value) + Send + Sync>>,
 }
 
 impl Command {
@@ -257,6 +260,7 @@ impl Command {
             understands: understood::<Input>,
             error_status: |_| None,
             unsearched: false,
+            cancelled: None,
         }
     }
 
@@ -294,6 +298,22 @@ impl Command {
     /// which an agent does not ask for. It stays a tool and a verb.
     pub fn unsearched(mut self) -> Self {
         self.unsearched = true;
+        self
+    }
+
+    /// Runs `cancel` with a call's arguments when its caller cancels it, for
+    /// a command whose work may go on when the caller only leaves: one called
+    /// with a `key`. Any other call ends with its connection.
+    pub fn on_cancel<Input: DeserializeOwned>(
+        mut self,
+        cancel: impl Fn(Input) + Send + Sync + 'static,
+    ) -> Self {
+        self.cancelled = Some(Arc::new(move |arguments| {
+            // Arguments the command would refuse began nothing.
+            if let Ok(input) = serde_json::from_value(arguments) {
+                cancel(input);
+            }
+        }));
         self
     }
 

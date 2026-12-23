@@ -201,23 +201,75 @@ fn an_agent_ends_when_nobody_waits_for_it_any_more() {
 }
 
 /// Over `brain mcp`, a question being answered holds up no other call, and
-/// cancelling it ends its agent (ahjo-pwjo).
+/// cancelling it ends its agent (ahjo-pwjo), one with a key too, though that
+/// one goes on when its caller only leaves (ahjo-k1dq.8).
 #[test]
 fn a_question_over_mcp_holds_up_no_call_and_can_be_cancelled() {
+    for asked in [
+        json!({"question": "how is it steered"}),
+        json!({"question": "how is it steered", "key": "steering"}),
+    ] {
+        let home = Home::new();
+        corpus::write(&home.pages(), GOOD);
+        let (_serving, at) = never_answers(&home);
+        let mut agent = Agent::at(&home);
+        // `brain mcp` learns from the list which tools only read.
+        agent.lists();
+        let question = agent.begins("ask_context", asked);
+        ends_after(&at, || {
+            agent.calls("search", json!({"query": "oak"}));
+            agent.says(
+                &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                "params": {"requestId": question}}),
+            );
+        });
+        // The cancelled call is never answered: the next answer is the next call's.
+        agent.calls("search", json!({"query": "oak"}));
+    }
+}
+
+/// A client that gives up before the answer picks it up with the question's
+/// key, and the agent is started once.
+#[test]
+fn a_slow_answer_is_picked_up_with_its_key() {
     let home = Home::new();
     corpus::write(&home.pages(), GOOD);
-    let (_serving, at) = never_answers(&home);
+    let at = home.dir.path().display().to_string();
+    let answers = answers(
+        &[claim("Oak is cheap.", "boats", "Oak is cheap for now.")],
+        "",
+    );
+    let script = format!(
+        "echo began >> '{at}/runs'\nwhile [ ! -e '{at}/go' ]; do sleep 0.1; done\n{answers}"
+    );
+    let _serving = serve_with(&home, &script, "");
+    let asked = json!({"question": "oak", "key": "wood"});
+    // One caller leaves without a word, as a chat's client does.
+    let mut gone = Agent::at(&home);
+    gone.lists();
+    gone.begins("ask_context", asked.clone());
+    let runs = home.dir.path().join("runs");
+    let started = Instant::now();
+    while !runs.exists() {
+        assert!(started.elapsed() < PATIENCE, "the agent never began");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(gone);
+
     let mut agent = Agent::at(&home);
-    // `brain mcp` learns from the list which tools only read.
-    agent.lists();
-    let question = agent.begins("ask_context", json!({"question": "how is it steered"}));
-    ends_after(&at, || {
-        agent.calls("search", json!({"query": "oak"}));
-        agent.says(
-            &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
-            "params": {"requestId": question}}),
-        );
-    });
-    // The cancelled call is never answered: the next answer is the next call's.
-    agent.calls("search", json!({"query": "oak"}));
+    let running = agent.calls("ask_context", asked.clone());
+    holds(
+        running["running"].as_str().unwrap(),
+        &["ask_context again", "the key wood"],
+    );
+    assert_eq!(running.as_object().unwrap().len(), 1, "{running}");
+    std::fs::write(home.dir.path().join("go"), "").unwrap();
+    let answer = agent.calls("ask_context", asked.clone());
+    assert_eq!(answer["claims"][0]["text"], "Oak is cheap.");
+    assert_eq!(agent.calls("ask_context", asked), answer);
+    let other = json!({"question": "rope", "key": "wood"});
+    let (code, why) = agent.refused("ask_context", other);
+    assert_eq!(code, "bad_request");
+    holds(&why, &["used for another question"]);
+    assert_eq!(std::fs::read_to_string(runs).unwrap(), "began\n");
 }

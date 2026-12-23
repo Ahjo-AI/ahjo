@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use ahjo_brain_contract::CHECK_REFUSED;
 use ahjo_brain_contract::pages::{
-    Finding, PageEdit, PageWrite, PageWritten, QuestionAnswered, TextEdit,
+    Claim, Finding, PageEdit, PageWrite, PageWritten, QuestionAnswered, TextEdit, UnsupportedClaim,
 };
 use ahjo_brain_engine::{
     Brain, Document, NotReady, POLICY_FILE, Page, Results, Search as Asked, Shown, Sorts, Unread,
@@ -45,6 +45,39 @@ const INSTRUCTIONS: &str = "Ahjo Brain: what the user and their agents know, as 
 struct AskContext {
     /// A specific question to answer from the Brain.
     question: String,
+    /// Any unique string, so that a slow answer is not lost: the call then answers within 25 s,
+    /// with `running` when the question still runs. Call again with the same question and key to
+    /// wait for that answer, which is kept for an hour. A question nobody waits for ends after 2
+    /// minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
+}
+
+/// The answer to a question, or word that it still runs.
+#[derive(Default, Deserialize, Serialize, JsonSchema)]
+struct AskAnswer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claims: Option<Vec<Claim>>,
+    /// What was asked and the Brain does not hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    missing: Option<String>,
+    /// What the agent claimed and no page bears out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unsupported: Option<Vec<UnsupportedClaim>>,
+    /// There is no answer yet: what to call to wait for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    running: Option<String>,
+}
+
+impl From<QuestionAnswered> for AskAnswer {
+    fn from(answer: QuestionAnswered) -> AskAnswer {
+        AskAnswer {
+            claims: Some(answer.claims),
+            missing: Some(answer.missing),
+            unsupported: Some(answer.unsupported),
+            running: None,
+        }
+    }
 }
 
 /// Search the Brain: what is known across projects and domains (methods, research, lessons) and
@@ -400,7 +433,7 @@ ahjo_core::typed_commands! {
     Entity => "entity", EntityAnswer;
     ReadSource => "read_source", SourceText;
     Map => "map", MapAnswer;
-    AskContext => "ask_context", QuestionAnswered;
+    AskContext => "ask_context", AskAnswer;
     EditPage => "edit_page", Receipt;
     WritePage => "write_page", Receipt;
     PageHistory => "page_history", HistoryAnswer;
@@ -424,7 +457,7 @@ pub fn tools(server: &Server) -> AgentTools {
             entity,
             server.reads(read_source),
             server.reads(map),
-            server.asks(|asked: AskContext| asked.question),
+            ask_context(server),
             server.runs(writes, |brain, asked: EditPage| {
                 let request = PageEdit {
                     page: asked.slug,
@@ -508,6 +541,44 @@ pub fn tools(server: &Server) -> AgentTools {
             }),
         ],
     }
+}
+
+/// Answers a question; one with a key goes on when its caller leaves
+/// ([`crate::keyed`]).
+fn ask_context(server: &Server) -> Command {
+    let (keyed, cancelled) = (server.keyed.clone(), server.keyed.clone());
+    server
+        .asking(move |asker, brain, asked: AskContext| {
+            let keyed = keyed.clone();
+            async move {
+                let AskContext { question, key } = asked;
+                let Some(key) = key else {
+                    return asker.answer(brain, &question).await.map(AskAnswer::from);
+                };
+                let again = format!(
+                    "the question still runs; call ask_context again with the same question and \
+                     the key {key}"
+                );
+                let work = {
+                    let question = question.clone();
+                    async move { asker.answer(brain, &question).await }
+                };
+                let key = (mcp::connector_set(), key);
+                let answer = keyed.ask(key, &question, work).await?;
+                Ok(answer.map_or_else(
+                    || AskAnswer {
+                        running: Some(again),
+                        ..AskAnswer::default()
+                    },
+                    AskAnswer::from,
+                ))
+            }
+        })
+        .on_cancel(move |asked: AskContext| {
+            if let Some(key) = asked.key {
+                cancelled.cancel(&(None, key), &asked.question);
+            }
+        })
 }
 
 /// `command`, whose argument `field` is one of what the brain has now. One

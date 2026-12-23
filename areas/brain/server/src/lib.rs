@@ -24,6 +24,7 @@
 mod agent;
 mod ask;
 mod gardener;
+mod keyed;
 mod settings;
 mod tender;
 mod wire;
@@ -64,6 +65,8 @@ pub const LISTING: Listing = Listing {
 struct Server {
     brain: Arc<Brain>,
     asker: Arc<ask::Asker>,
+    /// The questions asked with a key.
+    keyed: Arc<keyed::Keyed<QuestionAnswered>>,
     /// This machine's folders that a refusal may name, the longest first.
     folders: Arc<[String]>,
     gardener: Arc<gardener::Gardener>,
@@ -102,6 +105,7 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
     Built::now(Server {
         folders,
         asker: Arc::new(asker),
+        keyed: Arc::default(),
         brain,
         gardener,
         _tasks: tasks,
@@ -311,15 +315,25 @@ impl Server {
     where
         C: TypedCommand<Output = QuestionAnswered> + JsonSchema + Send,
     {
+        self.asking(move |asker, brain, asked| async move {
+            asker.answer(brain, &question(asked)).await
+        })
+    }
+
+    /// The command that `run` answers with the user's coding agent.
+    fn asking<C, F, Fut>(&self, run: F) -> Command
+    where
+        C: TypedCommand + JsonSchema + Send,
+        C::Output: JsonSchema,
+        F: Fn(Arc<ask::Asker>, Arc<Brain>, C) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<C::Output, Error>> + Send + 'static,
+    {
         let (brain, asker) = (self.brain.clone(), self.asker.clone());
         let folders = self.folders.clone();
         Command::for_request(Effect::Reads, move |asked: C| {
-            let (brain, asker) = (brain.clone(), asker.clone());
+            let answer = run(asker.clone(), brain.clone(), asked);
             let folders = folders.clone();
-            async move {
-                let answer = asker.answer(brain, &question(asked)).await;
-                answer.map_err(|error| told(error, &folders))
-            }
+            async move { answer.await.map_err(|error| told(error, &folders)) }
         })
         // The agent's model is not on this machine.
         .open_world()

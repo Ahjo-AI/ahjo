@@ -3,7 +3,9 @@
 //! named to `/mcp/<area>,...`, and prints the answer, so the node serves and
 //! logs every call it finishes either way. Calls of tools the server lists
 //! as read-only run beside everything else, so a long one holds up nothing,
-//! and one its client cancels is hung up on, which ends it at the server.
+//! and one its client cancels is hung up on, which ends it at the server. One
+//! called with a `key` goes on there when its caller leaves, so the server is
+//! told of its cancel too.
 //! All other messages go one after another as sent, and a change once begun
 //! runs to its end: cancelling it halfway could leave it half made. A read
 //! sent before a change is answered may not see that change.
@@ -23,6 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 use tokio::net::TcpStream;
 
 use super::http::PATH;
+use super::rpc::{CANCELLED, CANCELS};
 use crate::product;
 
 /// How long a server may take to accept a message's connection: a machine
@@ -80,7 +83,7 @@ async fn relay_between(
     let mut readers: HashSet<String> = HashSet::new();
     // Every message at the server: any number of reads, and one other.
     let mut answers = FuturesUnordered::new();
-    let mut reads: HashMap<String, AbortHandle> = HashMap::new();
+    let mut reads: HashMap<String, (AbortHandle, Option<String>)> = HashMap::new();
     let mut in_turn = false;
     // What waits for that other one, as sent.
     let mut waiting: VecDeque<(Value, String)> = VecDeque::new();
@@ -107,10 +110,13 @@ async fn relay_between(
                 }
                 let message: Value = serde_json::from_str(&line).unwrap_or_default();
                 let id = message["id"].clone();
-                if message["method"] == "notifications/cancelled" {
+                if message["method"] == CANCELLED {
                     let id = &message["params"]["requestId"];
-                    if let Some(read) = reads.remove(&id.to_string()) {
+                    if let Some((read, keyed)) = reads.remove(&id.to_string()) {
                         read.abort();
+                        if let Some(cancel) = keyed {
+                            answers.push(begin(Some(String::new()), cancel).1);
+                        }
                     } else if !id.is_null() {
                         waiting.retain(|(of, _)| of != id);
                     }
@@ -119,7 +125,7 @@ async fn relay_between(
                     && (message["params"]["name"].as_str()).is_some_and(|t| readers.contains(t))
                 {
                     let (handle, read) = begin(Some(id.to_string()), line);
-                    reads.insert(id.to_string(), handle);
+                    reads.insert(id.to_string(), (handle, cancel_of(&message)));
                     answers.push(read);
                 } else {
                     waiting.push_back((id, line));
@@ -143,6 +149,15 @@ async fn relay_between(
             }
         }
     }
+}
+
+/// What tells the server that `call` is cancelled, when it has a key.
+fn cancel_of(call: &Value) -> Option<String> {
+    let asked = &call["params"];
+    asked["arguments"]["key"].as_str()?;
+    let cancels = json!({"name": asked["name"], "arguments": asked["arguments"]});
+    let params = json!({"requestId": call["id"], "_meta": {CANCELS: cancels}});
+    Some(json!({"jsonrpc": "2.0", "method": CANCELLED, "params": params}).to_string())
 }
 
 /// Notes which tools only read, when `answer` is one to `tools/list`.

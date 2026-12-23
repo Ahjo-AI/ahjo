@@ -95,6 +95,13 @@ pub(super) struct Answered {
     pub status: u16,
 }
 
+/// What a client says to cancel a call.
+pub(super) const CANCELLED: &str = "notifications/cancelled";
+
+/// In a cancel's `_meta`: the `name` and `arguments` of the cancelled call.
+/// The request's id alone names no call here, where any client may use it.
+pub(super) const CANCELS: &str = "ahjo/cancels";
+
 /// The answer to one message to the servers `reach` names, if it wants one.
 pub(super) async fn answer(
     mcp: &Mcp,
@@ -115,8 +122,17 @@ pub(super) async fn answer(
             }
         });
     };
-    let id = message.get("id")?;
     let params = message.get("params").unwrap_or(&Value::Null);
+    if method == CANCELLED && !caller.connector {
+        let call = &params["_meta"][CANCELS];
+        if let Some(name) = call["name"].as_str()
+            && let Some(command) = mcp.command(reach, name)
+            && let Some(cancel) = &command.cancelled
+        {
+            cancel(call["arguments"].clone());
+        }
+    }
+    let id = message.get("id")?;
     let modern = params["_meta"].get(PROTOCOL).is_some() || method == "server/discover";
     if !modern {
         let answer = match method {
