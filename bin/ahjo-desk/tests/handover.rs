@@ -190,7 +190,11 @@ fn a_gone_session_s_answer_goes_to_the_project_s_live_session(cx: &mut gpui::Tes
     );
     // Done: the toast says so, and "Sending…" is said no more.
     until(cx, "the toast that it has it", |cx| {
-        cx.debug_bounds("toast").is_some()
+        // Not the one that says the answer was sent, which may still show.
+        app.read_with(cx, |a, cx| {
+            let toast = &a.frame.read(cx).toast;
+            (toast.as_ref()).is_some_and(|t| t.text.ends_with("ctx-gardener has it"))
+        })
     });
     let status = app.read_with(cx, |a, cx| {
         a.frame.read(cx).status_shown().map(|s| s.text.clone())
