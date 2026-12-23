@@ -99,7 +99,8 @@ rules and no tokens, as before.
   and the record are what show it afterwards. A set can still limit `swarm_change` to a list
   (`ToolSet::changes`); no connector's does. No set reaches the `brain_*`
   commands: the sets that forward the brain's MCP bridge list the bridge's
-  tools instead, and what they may do is Context Citadel's.
+  tools instead, and what they may do is decided by the server that serves
+  the brain.
 - **The machine's processes.** Through `swarm_change` a connector
   reaches the `process_*` and `service_*` commands as an agent here does
   (AH135): it can start, stop and restart the user's own units and run a

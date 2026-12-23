@@ -53,9 +53,9 @@ These boundaries hold across them:
   product's command, the Desk app and Ahjo Desk's server; Swarm's app still
   needs a node of its own protocol version.
 - **Three servers, built alike.** Swarm's node, Ahjo Desk's server and Ahjo
-  Brain's server are separate programs on one node kit, so a command, an error
-  and a tool behave the same in each. None needs another to run, and stopping
-  one stops nothing in the others. One server serves one workspace, on one
+  Brain's server are separate Rust programs on one node kit, so a command, an
+  error and a tool behave the same in each. None needs another to run, and
+  stopping one stops nothing in the others. One server serves one workspace, on one
   machine, its home; a private workspace runs its own, with its own data and
   address.
 - **A brain's index is never the truth.** The pages are the user's files and
@@ -63,13 +63,16 @@ These boundaries hold across them:
   deleted at any time.
 - **The app reaches a node only over the node's WebSocket and HTTP
   interface.** No app crate depends on a node crate outside its tests.
-- **The brain belongs to Context Citadel** (`/srv/context-citadel`). That
-  project owns the knowledge, its rules and the one service that writes it.
-  Ahjo Brain and the brain area are its clients: they read the brain's files,
-  send every change to the brain service, and keep no knowledge rules of
-  their own. Swarm's tool sets forward the brain's own MCP tools, or leave
-  the brain to its own connector, and define no brain tool of their own, so
-  every MCP client sees one brain interface.
+- **A brain is the user's, and Ahjo Brain's server is what writes it.** The
+  server checks each change and makes it a commit. What a brain holds and how
+  it is tended belong to that brain. The apps, the `brain` command and chats
+  send each change to the server and keep no knowledge rules of their own.
+  Swarm's tool sets forward the brain's own MCP tools, or leave the brain to
+  its own connector, and define no brain tool of their own, so every MCP
+  client sees one brain interface. Until the user's brain has moved to this
+  server (ahjo-ssz1.6), the program before it, Context Citadel
+  (`/srv/context-citadel`), serves that brain and writes it. After the move
+  its weekly editor still commits checked changes there (AH217).
 - **The Desk app talks to Ahjo Desk's server**, or to the program before it
   (`/srv/desk`) until the user's desks have moved, and to a node only for
   the sessions its asks are about. It tells the session an answer is for,
