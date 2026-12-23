@@ -97,6 +97,24 @@ fn several_desks_are_named_but_for_one_that_is_unlisted() {
 }
 
 #[test]
+fn an_asks_number_alone_opens_it_on_its_desk() {
+    let home = Home::new(&format!(
+        "{LAMPS}[desk.desks.boats]\nprefix = \"LB\"\n\
+         [desk.desks.den]\nprefix = \"D\"\nunlisted = true\n"
+    ));
+    let _server = home.serve_on("lamps");
+    for (id, at) in [("L1", "/lamps#L1"), ("LB12", "/boats#LB12")] {
+        let page = get(&home, &format!("/ask/{id}"));
+        assert_eq!(page.status, 302, "{id}");
+        let at = format!("location: {at}\r\n");
+        assert!(page.head.contains(&at), "{}", page.head);
+    }
+    for id in ["X1", "L", "1", "l1", "L1x", "D1"] {
+        assert_eq!(get(&home, &format!("/ask/{id}")).status, 404, "{id}");
+    }
+}
+
+#[test]
 fn a_theme_is_the_files_of_its_folder_and_no_others() {
     let home = Home::new(&format!("{LAMPS}theme = \"~/look\"\n"));
     home.file("look/style.css", "body{color:red}");

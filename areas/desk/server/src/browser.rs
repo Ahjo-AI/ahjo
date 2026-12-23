@@ -69,6 +69,7 @@ pub(crate) fn routes(settings: Arc<Settings>) -> Router {
     Router::new()
         .route("/", get(desks))
         .route("/{desk}", get(page))
+        .route("/ask/{id}", get(ask))
         .route(&format!("{FILES}/{{build}}/{{name}}"), get(own))
         .route(&format!("{FILES}/theme/{{desk}}/{{*name}}"), get(theme))
         .with_state(settings)
@@ -88,6 +89,19 @@ async fn desks(State(settings): State<Arc<Settings>>) -> Response {
     };
     let lines: String = listed.iter().map(line).collect();
     html(filled(DESKS, &[("build", &BUILD), ("desks", &lines)]))
+}
+
+/// An ask by its number alone, for whoever does not know its desk, such as
+/// Swarm: its prefix says which. An unlisted desk's is not told.
+async fn ask(State(settings): State<Arc<Settings>>, At(id): At<String>) -> Response {
+    let prefix = id.trim_end_matches(|c: char| c.is_ascii_digit());
+    let listed = settings.listed(None).unwrap_or_default();
+    let desk = (listed.iter()).find(|desk| desk.prefix == prefix && id.len() > prefix.len());
+    let at = desk.map(|desk| HeaderValue::from_str(&format!("/{}#{id}", desk.key)));
+    match at {
+        Some(Ok(at)) => (StatusCode::FOUND, [(LOCATION, at)]).into_response(),
+        _ => none(format!("No desk here has an ask {id}")),
+    }
 }
 
 async fn page(State(settings): State<Arc<Settings>>, At(desk): At<String>) -> Response {
