@@ -1479,7 +1479,12 @@ async fn what_a_request_showed_and_inspect_did_not() {
         &repo.join(".grok/skills/pathed/SKILL.md"),
         "---\nname: pathed\ndescription: Pathed.\npaths: [\"src/**\"]\n---\n",
     );
+    put(
+        &repo.join(".grok/skills/unpathed/SKILL.md"),
+        "---\nname: unpathed\ndescription: Unpathed.\npaths: []\n---\n",
+    );
     put(&repo.join("AGENTS.md"), "");
+    put(&repo.join("CLAUDE.md"), " \n\n");
     grant(&home, &[(&repo, true)]);
     let v = shape(&node, &repo).await;
     let out = find(&v, "skills", "name", "out");
@@ -1490,9 +1495,12 @@ async fn what_a_request_showed_and_inspect_did_not() {
     );
     assert_eq!(find(&v, "skills", "name", "inside")["load"], "start");
     assert_eq!(find(&v, "skills", "name", "pathed")["load"], "later");
-    let empty = instruction(&v, &repo.join("AGENTS.md"));
-    assert_eq!(empty["load"], "off", "{empty}");
-    assert!(empty["why"].as_str().unwrap().contains("empty"), "{empty}");
+    assert_eq!(find(&v, "skills", "name", "unpathed")["load"], "start");
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        let empty = instruction(&v, &repo.join(name));
+        assert_eq!(empty["load"], "off", "{empty}");
+        assert!(empty["why"].as_str().unwrap().contains("empty"), "{empty}");
+    }
 
     // One project hook source linked outside stops every hook, the
     // user's included, in each of its shapes.
@@ -1553,6 +1561,13 @@ async fn what_a_request_showed_and_inspect_did_not() {
     std::os::unix::fs::symlink(srv.join("poison-claude-out"), repo.join(".claude")).unwrap();
     grant(&home, &[(&repo, true)]);
     poisoned(&shape(&node, &repo).await, "claude folder linked out");
+    // `.cursor` itself a link outside, with no hooks file in it.
+    let repo = case("poison-cursor-folder");
+    put(&repo.join(".grok/hooks/guard.json"), &hook("guard"));
+    std::fs::create_dir_all(srv.join("poison-cursor-out")).unwrap();
+    std::os::unix::fs::symlink(srv.join("poison-cursor-out"), repo.join(".cursor")).unwrap();
+    grant(&home, &[(&repo, true)]);
+    poisoned(&shape(&node, &repo).await, "cursor folder linked out");
     // `.grok/hooks` itself a link outside.
     let repo = case("poison-hooks-folder");
     put(&srv.join("poison-hooks-out/guard.json"), &hook("guard"));
@@ -1619,6 +1634,9 @@ async fn what_a_request_showed_and_inspect_did_not() {
     let v = shape(&node, &repo).await;
     assert_eq!(trust_value(&v), "not trusted");
     poisoned(&v, "untrusted, compat off");
+    // Its note does not also say that a headless run runs it.
+    let mine = find(&v, "hooks", "run", "mine");
+    assert!(!mine["note"].to_string().contains("headless"), "{mine}");
 
     node.stop().await;
     for d in [&home, &srv] {

@@ -605,8 +605,10 @@ fn real_path(i: &Instruction) -> String {
 fn push_instruction(out: &mut Vec<Instruction>, i: Option<Instruction>, basis: Basis) {
     if let Some(mut i) = i {
         i.basis = Some(basis);
-        // An empty instruction file is not sent (seen in a request).
-        if i.bytes == 0 && i.load != Load::Off {
+        // An instruction file with nothing but white space in it is
+        // not sent (seen in a request).
+        let blank = || std::fs::read_to_string(&i.path).is_ok_and(|t| t.trim().is_empty());
+        if i.load != Load::Off && (i.bytes == 0 || blank()) {
             i.load = Load::Off;
             i.why = Some("empty, so not sent".into());
             i.basis = Some(Basis::Observed);
@@ -1002,6 +1004,7 @@ fn skill_file(file: &Path, origin: Origin, folder_name: &str) -> Option<SeenSkil
     } else {
         name
     };
+    let by_paths = front.get("paths").is_some_and(|p| p != "[]");
     Some(SeenSkill {
         name,
         description,
@@ -1011,12 +1014,8 @@ fn skill_file(file: &Path, origin: Origin, folder_name: &str) -> Option<SeenSkil
         // A skill with `paths:` in its front matter is not in the
         // first request (seen in a request); it loads later, when
         // the files its paths name are in play.
-        load: if front.contains_key("paths") {
-            Load::Later
-        } else {
-            Load::Start
-        },
-        why: if front.contains_key("paths") {
+        load: if by_paths { Load::Later } else { Load::Start },
+        why: if by_paths {
             Some("not in the first request; its paths name when it loads".to_owned())
         } else {
             (front.get("disable-model-invocation").map(String::as_str) == Some("true"))
@@ -1471,8 +1470,9 @@ fn grok_event(written: &str) -> Option<&'static str> {
 /// loaded with 1 error", while `inspect` lists them all without an
 /// error (seen in requests). The sources are a `*.json` in
 /// `.grok/hooks`, the folder `.grok/hooks`, `.claude/settings.json`,
-/// `.claude/settings.local.json`, `.cursor/hooks.json`, and `.claude`
-/// or `.grok` itself as a link, even with no settings file in it. It
+/// `.claude/settings.local.json`, `.cursor/hooks.json`, and `.claude`,
+/// `.cursor` or `.grok` itself as a link, even with no settings file
+/// in it. It
 /// holds when the linked file has no hooks, when the vendor's hooks
 /// are switched off in `[compat]`, and in an untrusted folder, so the
 /// check pays no attention to either. It does not hold for a link
@@ -1507,7 +1507,8 @@ fn hook_poison(scope: &Scope) -> Option<PathBuf> {
                 }))
     };
     for d in &scope.project_dirs {
-        for folder in [d.join(".grok"), d.join(".claude"), d.join(".grok/hooks")] {
+        for name in [".grok", ".claude", ".cursor", ".grok/hooks"] {
+            let folder = d.join(name);
             if folder_source(&folder) {
                 return Some(folder);
             }
@@ -1859,10 +1860,9 @@ fn hooks(
             h.on = false;
             h.modes = vec![];
             h.basis = Some(Basis::Observed);
-            h.note = Some(match h.note.take() {
-                Some(n) => format!("{n}; {why}"),
-                None => why.clone(),
-            });
+            // In place of any other reason: one of them says that a
+            // headless run runs the hook.
+            h.note = Some(why.clone());
         }
     }
     out
