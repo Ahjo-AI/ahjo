@@ -206,6 +206,19 @@ pub struct PendingLaunch {
     pub remember_folder: bool,
 }
 
+/// Keys typed for a session a window's launcher has asked for, before the
+/// session is there to take them (ahjo-zrjt).
+pub struct TypedAhead {
+    /// The tab and window it lands in.
+    at: (usize, usize),
+    session: Key,
+    /// The launch, until the node has answered it.
+    launch: Option<(String, u32)>,
+    bytes: Vec<u8>,
+    /// Where the keyboard was, for a launch that is refused.
+    from: Option<FocusHandle>,
+}
+
 /// Where a session goes once its node says it started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lands {
@@ -248,6 +261,8 @@ pub struct Terminals {
     pub term_focus: FocusHandle,
     /// Peek needs its own focus while another surface is underneath it.
     pub peek_focus: FocusHandle,
+    /// Keys held for sessions on their way.
+    typed_ahead: Vec<TypedAhead>,
     pub fleet: Remotes,
     pub settings: Settings,
     /// The fleet as the app last saw it, by node.
@@ -473,6 +488,7 @@ impl Terminals {
             window: window.window_handle(),
             focus: cx.focus_handle(),
             term_focus: cx.focus_handle(),
+            typed_ahead: vec![],
             peek_focus: cx.focus_handle(),
             fleet,
             settings,
@@ -756,6 +772,7 @@ impl Terminals {
     pub(super) fn after_news(&mut self, cx: &mut Context<Self>) {
         self.remember_sessions(cx);
         self.send_waited(cx);
+        self.type_held(cx);
         self.sync(cx);
         cx.notify();
     }
@@ -867,6 +884,7 @@ impl Terminals {
                     return;
                 };
                 let name = launch.name.clone();
+                self.typing_answered(node, id, answer.is_ok(), window, cx);
                 // A restart answered: its windows were bound all along.
                 self.restarting
                     .retain(|k| !(k.node == node && k.name == name));
@@ -1082,6 +1100,121 @@ impl Terminals {
                 remember_folder: false,
             },
         );
+    }
+
+    /// The keyboard goes to the window whose launcher sent launch `id`: what
+    /// is typed there is held until its session can take it.
+    pub(super) fn hold_typing(
+        &mut self,
+        node: &str,
+        id: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let launch = (node.to_string(), id);
+        let Some(PendingLaunch {
+            launch: asked,
+            lands: Lands::Window { tab, w },
+            ..
+        }) = self.launches.get(&launch)
+        else {
+            return;
+        };
+        self.typed_ahead.push(TypedAhead {
+            at: (*tab, *w),
+            session: Key {
+                node: launch.0.clone(),
+                user: asked.user.clone(),
+                name: asked.name.clone(),
+            },
+            launch: Some(launch),
+            bytes: vec![],
+            from: window.focused(cx),
+        });
+        window.focus(&self.term_focus, cx);
+    }
+
+    /// The keys held for the window that has the keyboard, if any are.
+    fn held_here(&self, cx: &App) -> Option<usize> {
+        if self.peek_on_top(cx) {
+            return None;
+        }
+        let ws = &self.settings.workspace;
+        let here = (ws.active, ws.focus);
+        // Another session put in the window meanwhile takes its own keys.
+        let shown = ws.shown(ws.focus).map(|b| &b.key);
+        (self.typed_ahead.iter())
+            .position(|t| t.at == here && shown.is_none_or(|k| *k == t.session))
+    }
+
+    /// Whether what is typed now is held for a session on its way.
+    pub(super) fn holds_typing(&self, cx: &App) -> bool {
+        self.held_here(cx).is_some()
+    }
+
+    /// Holds `bytes` for the session on its way to the focused window.
+    pub(super) fn hold(&mut self, bytes: &[u8], cx: &App) {
+        if let Some(i) = self.held_here(cx) {
+            let held = &mut self.typed_ahead[i].bytes;
+            // Enter first of all is the launch pressed twice: it must not
+            // answer what the program asks as it starts.
+            if !(held.is_empty() && bytes == b"\r") {
+                held.extend_from_slice(bytes);
+            }
+        }
+    }
+
+    /// The node answered launch `id`: its keys go once its session is
+    /// listed. Refused, they go nowhere, and the keyboard goes back to the
+    /// launcher.
+    fn typing_answered(
+        &mut self,
+        node: &str,
+        id: u32,
+        started: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let launch = (node.to_string(), id);
+        let Some(i) = (self.typed_ahead.iter()).position(|t| t.launch.as_ref() == Some(&launch))
+        else {
+            return;
+        };
+        if started {
+            self.typed_ahead[i].launch = None;
+            self.type_held(cx);
+            return;
+        }
+        let here = self.held_here(cx) == Some(i);
+        let refused = self.typed_ahead.remove(i);
+        if here
+            && self.term_focus.is_focused(window)
+            && let Some(from) = refused.from
+        {
+            window.focus(&from, cx);
+        }
+    }
+
+    /// Types what was held into each session that is there now.
+    pub(super) fn type_held(&mut self, cx: &mut Context<Self>) {
+        let mut typed = false;
+        for held in std::mem::take(&mut self.typed_ahead) {
+            let pane = (self.fleet.session(&held.session))
+                .filter(|_| held.launch.is_none())
+                .and_then(|s| s.panes.first())
+                .map(|p| p.id);
+            match pane {
+                Some(pane) if !held.bytes.is_empty() => {
+                    (self.fleet).input(&held.session.node, pane, &held.bytes);
+                    typed = true;
+                }
+                Some(_) => {}
+                None => self.typed_ahead.push(held),
+            }
+        }
+        if typed {
+            self.flush(cx);
+        }
     }
 
     /// Puts a session that just started where `lands` says, the keyboard
@@ -2286,6 +2419,8 @@ impl Render for Terminals {
             .launchers
             .get(w)
             .filter(|_| self.settings.workspace.shown(w).is_none())
+            // One that sent its launch has given them to the session.
+            .filter(|_| !self.holds_typing(cx))
             .cloned();
         // A launcher not on screen (its window closed, or no longer empty)
         // holding the keyboard would swallow every key: it counts as none.

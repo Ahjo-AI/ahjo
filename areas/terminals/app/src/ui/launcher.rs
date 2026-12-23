@@ -513,7 +513,11 @@ impl Launcher {
             cx.notify();
             Some(id)
         });
-        if sent.is_some() {
+        if let Some(id) = sent {
+            if index < SEND {
+                // What is typed from here on is for the session.
+                shell.update(cx, |s, cx| s.hold_typing(&node, id, window, cx));
+            }
             self.pending = true;
         } else {
             let away = shell.read(cx).where_is(&node).map(|p| p.device);

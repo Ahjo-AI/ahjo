@@ -2628,18 +2628,13 @@ fn work_item_in_terminal_opens_beside_and_focus_is_published(cx: &mut TestAppCon
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
-/// Keep the first launch's shell from becoming ready until after a later
-/// unknown-node ask has reported its failure. The node has already listed
-/// the new session, but has not answered the launch yet.
-#[gpui::test]
-fn late_launch_success_does_not_replace_a_newer_failure(cx: &mut TestAppContext) {
-    let Some(running) = start_with_harness("terminals-launch-status-order", true) else {
-        return;
-    };
-    let (shell, cx, settings) = open_with_alpha(&running, "launch-status-order", cx);
+/// From here on a new session's shell waits until the test runs `tmux
+/// wait-for -S launch-status-release`, its launch unanswered. The file
+/// returned is written once it waits.
+fn gate_new_shells(running: &Running) -> std::path::PathBuf {
     let gate_shell = running.fixture.join("gate-shell");
     let gate_ready = running.fixture.join("gate-ready");
-    let plain_shell = tmux(&running, &["show-options", "-gv", "default-shell"]);
+    let plain_shell = tmux(running, &["show-options", "-gv", "default-shell"]);
     let tmux_program = std::env::var_os("AHJO_TMUX").unwrap_or_else(|| "tmux".into());
     // Preserve tmux's -c invocation of the node's launch gate. Starting
     // bash before the engine attaches can lose its initial
@@ -2654,7 +2649,7 @@ fn late_launch_success_does_not_replace_a_newer_failure(cx: &mut TestAppContext)
         ),
     );
     tmux(
-        &running,
+        running,
         &[
             "set-option",
             "-g",
@@ -2662,6 +2657,19 @@ fn late_launch_success_does_not_replace_a_newer_failure(cx: &mut TestAppContext)
             gate_shell.to_str().unwrap(),
         ],
     );
+    gate_ready
+}
+
+/// Keep the first launch's shell from becoming ready until after a later
+/// unknown-node ask has reported its failure. The node has already listed
+/// the new session, but has not answered the launch yet.
+#[gpui::test]
+fn late_launch_success_does_not_replace_a_newer_failure(cx: &mut TestAppContext) {
+    let Some(running) = start_with_harness("terminals-launch-status-order", true) else {
+        return;
+    };
+    let (shell, cx, settings) = open_with_alpha(&running, "launch-status-order", cx);
+    let gate_ready = gate_new_shells(&running);
     let page = PAGE.with(|p| p.borrow().clone()).unwrap();
     cx.update(|_, cx| {
         page.update(cx, |p, cx| {
@@ -4329,6 +4337,103 @@ fn the_name_field_shows_the_name_the_launch_takes(cx: &mut TestAppContext) {
     until(cx, "launched under the name shown", |_| {
         sessions_named(&running, "named").contains(&"named-2".to_string())
     });
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// Keys typed right after Enter, before the node has answered the launch,
+/// reach the session it starts (ahjo-zrjt).
+#[gpui::test]
+fn keys_typed_while_a_launch_is_pending_reach_its_session(cx: &mut TestAppContext) {
+    let Some(running) = start_with_restart_harness("terminals-launch-typed", true, true) else {
+        return;
+    };
+    let folder = running.fixture.join("typed");
+    std::fs::create_dir(&folder).unwrap();
+    let settings = ahjo_testkit::fresh_dir("launch-typed-settings").join("app.json");
+    let cx = launcher_in(cx, &running, &settings, &folder);
+    until(cx, "the name suggested", |cx| {
+        cx.debug_bounds("launch-name-0-typed").is_some()
+    });
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    let gate = gate_new_shells(&running);
+    // The second Enter is the first pressed twice: it is not for the program.
+    cx.simulate_keystrokes("enter enter");
+    until(cx, "the session listed, its launch unanswered", |cx| {
+        gate.exists()
+            && page.read_with(cx, |p, _| {
+                p.launches.len() == 1 && p.fleet.all.iter().any(|s| s.name == "typed")
+            })
+    });
+    cx.simulate_input("early words");
+    cx.simulate_keystrokes("backspace");
+    // Another session put in the window takes its own keys.
+    let alpha = Key {
+        node: running.node.clone(),
+        user: String::new(),
+        name: "alpha".into(),
+    };
+    page.update(cx, |p, cx| {
+        p.settings.workspace.bind_in(0, 0, alpha.clone(), None);
+        p.sync(cx);
+        cx.notify();
+    });
+    until(cx, "alpha in the window", |cx| {
+        page.read_with(cx, |p, _| p.slot_pane(0).is_some())
+    });
+    cx.simulate_input("for-alpha");
+    until(cx, "alpha took its keys", |_| {
+        tmux(&running, &["capture-pane", "-p", "-t", "alpha"]).contains("for-alpha")
+    });
+    page.update(cx, |p, cx| {
+        p.settings.workspace.unbind(0, &alpha);
+        p.sync(cx);
+        cx.notify();
+    });
+    tmux(&running, &["wait-for", "-S", "launch-status-release"]);
+    until(cx, "the held keys in the session's terminal", |_| {
+        let text = tmux(&running, &["capture-pane", "-p", "-t", "typed"]);
+        assert!(!text.contains("for-alpha"), "alpha's keys went astray");
+        text.contains("early word")
+    });
+    assert_eq!(sessions_named(&running, "typed"), ["typed"]);
+    // What is typed now goes straight on.
+    cx.simulate_input("-late");
+    until(cx, "later keys follow", |_| {
+        tmux(&running, &["capture-pane", "-p", "-t", "typed"]).contains("early word-late")
+    });
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// A launch the node refuses gives the keyboard back to its launcher
+/// (ahjo-zrjt).
+#[gpui::test]
+fn a_refused_launch_gives_the_keyboard_back(cx: &mut TestAppContext) {
+    let Some(running) = start_with_restart_harness("terminals-launch-back", true, true) else {
+        return;
+    };
+    let folder = running.fixture.join("back");
+    std::fs::create_dir(&folder).unwrap();
+    let settings = ahjo_testkit::fresh_dir("launch-back-settings").join("app.json");
+    let cx = launcher_in(cx, &running, &settings, &folder);
+    until(cx, "the name suggested", |cx| {
+        cx.debug_bounds("launch-name-0-back").is_some()
+    });
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    let in_launcher = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let launcher = page.read(cx).launchers[0].clone();
+            launcher.read(cx).holds_keyboard(window, cx)
+        })
+    };
+    std::fs::remove_dir(&folder).unwrap();
+    // Not parked in between, so the answer cannot have come yet.
+    cx.update(|window, cx| window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx));
+    assert!(!in_launcher(cx), "the keyboard is the session's");
+    until(cx, "refused", |cx| {
+        cx.debug_bounds("launch-problem-0").is_some()
+    });
+    assert!(in_launcher(cx), "the keyboard is not back in the launcher");
+    assert!(sessions_named(&running, "back").is_empty());
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 

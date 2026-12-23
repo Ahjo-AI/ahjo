@@ -322,8 +322,15 @@ impl Terminals {
         let grid = grid.child(
             canvas(
                 |_, _, _| (),
-                move |_, _, window, cx| {
+                move |bounds, _, window, cx| {
                     let entity = entity.clone();
+                    // No terminal is there yet to hear text for a session
+                    // on its way.
+                    if entity.read(cx).holds_typing(cx) {
+                        let focus = entity.read(cx).term_focus.clone();
+                        let text = ElementInputHandler::new(bounds, entity.clone());
+                        window.handle_input(&focus, text, cx);
+                    }
                     let (divider, selecting) = {
                         let s = entity.read(cx);
                         (s.divider.clone(), s.selecting.clone())
@@ -1898,7 +1905,8 @@ impl Terminals {
     /// or the focused window). A history being read stays open: the
     /// program's input is docked below it.
     pub fn send_input(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
-        let Some(pane) = self.focused_pane(cx) else {
+        let Some(pane) = self.focused_pane(cx).filter(|_| !self.holds_typing(cx)) else {
+            self.hold(bytes, cx);
             return;
         };
         if let Some(s) = self.fleet.screen(&pane.node, pane.pane) {
@@ -2053,6 +2061,19 @@ impl Terminals {
         let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
             return;
         };
+        if self.holds_typing(cx) {
+            // Whether its program will take lines as one paste is not known
+            // yet; as typed keys, each line break would submit.
+            let line = text.trim_end_matches(['\n', '\r']);
+            if line.contains(['\n', '\r']) {
+                let why = "The session is still starting; paste again once it is there.";
+                self.report(why, true, None);
+                self.flush(cx);
+            } else {
+                self.send_input(line.as_bytes(), cx);
+            }
+            return;
+        }
         let Some(pane) = self.focused_pane(cx) else {
             return;
         };
@@ -2148,9 +2169,10 @@ impl Terminals {
             cx.stop_propagation();
             return;
         }
-        // A window with no session (its launcher) has no program to type
-        // into: its keys go on to the app.
-        if e.prefer_character_input || self.focused_pane(cx).is_none() {
+        // A window with no session (its launcher), and none on its way, has
+        // no program to type into: its keys go on to the app.
+        let takes = self.focused_pane(cx).is_some() || self.holds_typing(cx);
+        if e.prefer_character_input || !takes {
             return;
         }
         let app_cursor = self
