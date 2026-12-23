@@ -1591,11 +1591,21 @@ impl FilesPage {
             self.back_from_find();
         }
     }
+    /// The list shows its own rows again under a find's words, which stay
+    /// in the field and find again once they are edited.
+    pub(crate) fn set_find_aside(&mut self) {
+        if self.find.is_some() || self.jump.is_some() {
+            self.find = None;
+            self.jump = None;
+            self.find_revision += 1;
+            self.back_from_find();
+        }
+    }
     /// The find is over: the list is where it was when the find began, or
-    /// on the file the find opened.
+    /// on the file the find opened. With no find on, or one set aside, it
+    /// is there already.
     fn back_from_find(&mut self) {
         let Some((pick, place, open)) = self.before_find.take() else {
-            self.pick = None;
             return;
         };
         self.pick = pick;
@@ -3303,6 +3313,12 @@ impl FilesPage {
             let _ = self.host.set_setting(&kept, cx);
         }
         self.laid_out(window, cx);
+    }
+
+    /// Folders or Changes pressed: its list shows, over a find too.
+    pub(crate) fn press_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_side(side, window, cx);
+        self.set_find_aside();
     }
 
     /// The find takes the keyboard: in the list, or (Reader) opened over

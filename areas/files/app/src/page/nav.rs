@@ -553,6 +553,8 @@ impl FilesPage {
         }
         if let Some(path) = self.opened.as_ref().map(|o| o.path.clone()) {
             self.show_in_tree(&path, cx);
+        } else {
+            self.set_find_aside();
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -798,6 +800,11 @@ impl FilesPage {
             self.typed(selected, cx);
         } else {
             self.reselect_query(cx);
+            // Words a tab set aside are looked for again.
+            let words = self.query.read(cx).text.clone();
+            if self.find.is_none() && !words.trim().is_empty() {
+                self.typed(words, cx);
+            }
         }
         self.find_anywhere(window, cx);
         if self.find.is_some() {

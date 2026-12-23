@@ -3805,6 +3805,137 @@ fn the_folders_come_back_on_the_file_a_find_opened(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Files over [`a_folder_to_find_in`], its newest file open.
+fn with_a_find<'a>(
+    cx: &'a mut TestAppContext,
+    running: &Served<()>,
+) -> (
+    gpui::Entity<ahjo_files_app::FilesPage>,
+    &'a mut VisualTestContext,
+) {
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[observed_files], Some(url), None, w, cx)
+    });
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    until(cx, "the newest file and the folders", |cx| {
+        cx.debug_bounds("file-view-plan.md").is_some()
+            && cx.debug_bounds("file-row-loose.txt").is_some()
+    });
+    (page, cx)
+}
+fn a_folder_to_find_in(name: &str) -> std::path::PathBuf {
+    let root = ahjo_testkit::fresh_dir(name);
+    std::fs::create_dir(root.join("proj")).unwrap();
+    for (name, text, ago) in [
+        ("proj/plan.md", "What the plan is.\n", 10),
+        ("loose.txt", "loose", 20),
+    ] {
+        std::fs::write(root.join(name), text).unwrap();
+        modified(&root.join(name), ago);
+    }
+    root
+}
+fn find_plan(cx: &mut VisualTestContext) {
+    click(cx, "files-search");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("plan");
+    cx.executor().advance_clock(Duration::from_millis(300));
+    shows(cx, "hit-plan.md");
+}
+
+/// Folders or Changes pressed over a find shows that list, the words kept
+/// in the field; the keyboard steps through the list shown, and an edit of
+/// the words finds again (ahjo-swo2).
+#[gpui::test]
+fn a_tab_pressed_over_a_find_shows_its_list_until_the_words_are_edited(cx: &mut TestAppContext) {
+    let root = a_folder_to_find_in("files-tab-over-find");
+    let running = start(root.clone());
+    let (page, cx) = with_a_find(cx, &running);
+    let words =
+        |cx: &mut VisualTestContext| page.read_with(cx, |p, cx| p.query.read(cx).text.clone());
+    // From the other tab, and the tab already chosen.
+    for (tab, row) in [
+        ("files-side-changes", "group-proj"),
+        ("files-side-changes", "group-proj"),
+        ("files-side-folders", "file-row-loose.txt"),
+        ("files-side-folders", "file-row-loose.txt"),
+    ] {
+        find_plan(cx);
+        assert!(cx.debug_bounds(row).is_none(), "the find's results show");
+        click(cx, tab);
+        until(cx, "the tab's own list", |cx| {
+            cx.debug_bounds(row).is_some() && cx.debug_bounds("hit-plan.md").is_none()
+        });
+        assert_eq!(words(cx), "plan");
+        cx.simulate_keystrokes("home down");
+        page.read_with(cx, |p, _| assert_eq!(p.pick.as_ref(), p.picks().get(1)));
+        cx.simulate_keystrokes("ctrl-p end");
+        cx.simulate_input(".md");
+        cx.executor().advance_clock(Duration::from_millis(300));
+        shows(cx, "hit-plan.md");
+        assert_eq!(words(cx), "plan.md");
+        assert!(cx.debug_bounds(row).is_none(), "the results again");
+        // Pressed before the find has asked, it is never answered.
+        cx.simulate_input("x");
+        click(cx, tab);
+        cx.executor().advance_clock(Duration::from_millis(300));
+        shows(cx, row);
+        page.read_with(cx, |p, _| assert!(p.find.is_none()));
+    }
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// With a find's words set aside the keys go on: Esc in the field leaves the
+/// list on its row, Ctrl+Shift+F looks for the words inside the files, and
+/// Ctrl+Shift+E shows the folders as pressing Folders does (ahjo-swo2).
+#[gpui::test]
+fn the_keys_go_on_after_a_find_is_set_aside(cx: &mut TestAppContext) {
+    let root = a_folder_to_find_in("files-find-aside-keys");
+    let running = start(root.clone());
+    let (page, cx) = with_a_find(cx, &running);
+    let words =
+        |cx: &mut VisualTestContext| page.read_with(cx, |p, cx| p.query.read(cx).text.clone());
+    cx.simulate_keystrokes("ctrl-w");
+    until(cx, "nothing open", |cx| {
+        cx.debug_bounds("file-view-plan.md").is_none()
+    });
+    page.update_in(cx, |p, w, cx| w.focus(&p.focus, cx));
+    cx.simulate_keystrokes("home down");
+    let picked = page.read_with(cx, |p, _| p.pick.clone());
+    assert!(picked.is_some());
+    find_plan(cx);
+    click(cx, "files-side-folders");
+    shows(cx, "file-row-loose.txt");
+    assert_eq!(page.read_with(cx, |p, _| p.pick.clone()), picked);
+    click(cx, "files-search");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(words(cx), "");
+    assert_eq!(page.read_with(cx, |p, _| p.pick.clone()), picked);
+
+    find_plan(cx);
+    click(cx, "files-side-folders");
+    shows(cx, "file-row-loose.txt");
+    cx.simulate_keystrokes("ctrl-shift-f");
+    cx.executor().advance_clock(Duration::from_millis(300));
+    shows(cx, "hit-file-plan.md");
+    assert_eq!(words(cx), "plan");
+
+    cx.simulate_keystrokes("ctrl-shift-e");
+    until(cx, "the folders", |cx| {
+        cx.debug_bounds("file-row-loose.txt").is_some()
+            && cx.debug_bounds("hit-file-plan.md").is_none()
+    });
+    assert_eq!(words(cx), "plan");
+    cx.simulate_keystrokes("home down");
+    page.read_with(cx, |p, _| assert_eq!(p.pick.as_ref(), p.picks().get(1)));
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Unsaved edits in the main Files page hold the app window open.
 #[gpui::test]
 fn unsaved_file_holds_the_window_until_the_user_decides(cx: &mut TestAppContext) {

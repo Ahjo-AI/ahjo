@@ -541,7 +541,7 @@ impl FilesPage {
                     .hover(|d| d.text_color(t.text))
                     .tooltip(kit::tip(side.what()))
                     .child(side.word().to_uppercase())
-                    .on_click(cx.listener(move |p, _, w, cx| p.set_side(side, w, cx))),
+                    .on_click(cx.listener(move |p, _, w, cx| p.press_side(side, w, cx))),
             );
         }
         bar.child(div().flex_1()).child(
