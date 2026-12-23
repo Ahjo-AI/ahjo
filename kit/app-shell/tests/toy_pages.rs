@@ -2214,9 +2214,13 @@ fn the_users_panels_come_back_after_a_restart(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(drawn(cx, gone));
     assert_eq!(reopened(cx), ["one", "two", "refused"]);
-    cx.simulate_keystrokes("ctrl-w ctrl-w");
+    cx.simulate_keystrokes("ctrl-w");
     cx.run_until_parked();
-    assert!(drawn(cx, "panel-offers"));
+    assert!(!drawn(cx, "panel-tab-no-such-page/four"));
+    assert!(drawn(cx, "panel-tab-toy-a/refused"));
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(!drawn(cx, "panel-tab-toy-a/refused"));
 
     // Closing the app writes them as they are now.
     shell.update(cx, |s, cx| assert!(s.saved(cx)));
