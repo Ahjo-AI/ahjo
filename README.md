@@ -107,10 +107,6 @@ agent to run. It needs tmux, Git and Beads, and says how to get any that are
 missing. Windows apps are built by hand on Windows
 ([docs/other-machines.md](docs/other-machines.md)).
 
-**The first release is not out yet.** Until it is, the install command
-finds nothing to install: build from source instead, as
-[Build from source](#build-from-source) says.
-
 ### Requirements
 
 - Linux on x86_64, or WSL 2 on Windows, with systemd user services. If
@@ -249,7 +245,7 @@ guards and what it leaves to you.
 
 ### Build from source
 
-To change Ahjo, or before the first release, build it yourself. You need
+To change Ahjo, build it yourself. You need
 [rustup](https://rustup.rs) (the repository pins its Rust toolchain, and
 rustup fetches it on the first build), a C compiler and the libraries the app
 draws its window with. On Debian or Ubuntu:
