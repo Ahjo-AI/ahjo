@@ -68,6 +68,11 @@ fn skills_and_agent_views_remain_accessible(cx: &mut TestAppContext) {
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
     until(cx, selector, |cx| cx.debug_bounds(selector).is_some());
     let at = cx.debug_bounds(selector).unwrap().center();
+    let window = cx.update(|window, _| window.viewport_size());
+    assert!(
+        at.x < window.width && at.y < window.height,
+        "{selector} at {at:?} is outside the window, {window:?}"
+    );
     cx.simulate_click(at, Modifiers::none());
 }
 
@@ -338,6 +343,8 @@ fn a_harness_that_is_only_shown_offers_no_way_to_change_it(cx: &mut TestAppConte
 
     let settings = fresh_dir("ahjo-harness-page-shown");
     let cx = on_the_project(&running, &settings, cx);
+    // High enough for the whole page, so that nothing has to be scrolled to.
+    cx.simulate_resize(size(px(1600.), px(2400.)));
     // Claude Code's page has what the other's must not.
     until(cx, "Claude Code's page", |cx| {
         cx.debug_bounds("shape-hook-add").is_some()
