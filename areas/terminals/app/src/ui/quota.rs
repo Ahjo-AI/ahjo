@@ -6,14 +6,14 @@
 //! agy's accounts, the reading's age and why the last ask failed.
 
 use super::page::Terminals;
-use crate::store::quota::Row;
+use crate::store::quota::{Kept, QuotaState, Row};
 use crate::theme::{Theme, size};
-use ahjo_app_kit::{clock, widgets::kit};
+use ahjo_app_kit::{Host, clock, widgets::kit};
 use ahjo_core::NodeId;
 use ahjo_harness_contract::quota::{Quota, ShowQuota, Window};
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, InteractiveElement, ParentElement, PathBuilder,
-    SharedString, Styled, canvas, div, point, prelude::*, px,
+    Animation, AnimationExt, AnyElement, App, Context, InteractiveElement, ParentElement,
+    PathBuilder, SharedString, Styled, Task, canvas, div, point, prelude::*, px,
 };
 use std::time::{Duration, SystemTime};
 
@@ -24,6 +24,26 @@ const LOW: f64 = 10.0;
 const OLD: i64 = 60 * 60;
 /// How long the pointer rests on a row before its tip shows.
 const TIP_AFTER: Duration = Duration::from_millis(400);
+
+/// The app's section for the readings. Its own, not the Sessions page's: an
+/// app that does not know them must still read that page's settings, and
+/// readings that do not decode cost only themselves.
+const SECTION: &str = "quotas";
+
+pub(super) fn kept(host: &Host, cx: &App) -> QuotaState {
+    let kept = host.for_page(SECTION, &[]).setting::<Kept>(cx);
+    QuotaState::new(kept.unwrap_or_else(|e| {
+        log::warn!("the kept quota readings did not read: {}", e.message);
+        Kept::default()
+    }))
+}
+
+/// The row the pointer is on; its tip shows once it has rested there.
+pub struct Pointed {
+    provider: String,
+    tip: bool,
+    _rest: Task<()>,
+}
 
 impl Terminals {
     /// Reads the quotas that are due from the serving node; `opened` when
@@ -62,13 +82,18 @@ impl Terminals {
                 if let Err(e) = &answer {
                     log::warn!("the quota did not read: {e}");
                 }
+                let before = page.quota.kept();
                 let name = provider.as_deref();
                 let read = page.quota.finish(name, answer, unix_now());
                 if let Some(row) = name.and_then(|n| page.quota.row(n)) {
                     row.confirmed = read && pressed;
                 }
-                page.settings.quota = Some(page.quota.kept());
-                page.save(cx);
+                let kept = page.quota.kept();
+                if kept != before
+                    && let Err(e) = page.host.for_page(SECTION, &[]).set_setting(&kept, cx)
+                {
+                    log::warn!("the quota readings were not kept: {}", e.message);
+                }
                 cx.notify();
                 read && pressed
             });
@@ -144,7 +169,7 @@ impl Terminals {
                 cx.listener(move |page, _, _, cx| page.request_quota(Some(name.clone()), true, cx)),
             )
         });
-        let tip = (self.quota_tip.as_ref()).is_some_and(|(over, shown)| *shown && *over == name);
+        let tip = (self.quota_tip.as_ref()).is_some_and(|p| p.tip && p.provider == name);
         row(t, r, now)
             .id(SharedString::from(format!("quota-{name}")))
             .relative()
@@ -158,31 +183,29 @@ impl Terminals {
             .into_any_element()
     }
 
-    /// The pointer came to `name`'s row or left it: its tip shows once it
-    /// has rested there.
+    /// The pointer came to `name`'s row or left it.
     fn point_at_quota(&mut self, name: &str, here: bool, cx: &mut Context<Self>) {
-        let on_it = |tip: &Option<(String, bool)>| tip.as_ref().is_some_and(|(n, _)| n == name);
         if !here {
-            if on_it(&self.quota_tip) {
+            if (self.quota_tip.as_ref()).is_some_and(|p| p.provider == name) {
                 self.quota_tip = None;
                 cx.notify();
             }
             return;
         }
-        self.quota_tip = Some((name.to_string(), false));
-        let name = name.to_string();
-        cx.spawn(async move |page, cx| {
+        let rest = cx.spawn(async move |page, cx| {
             cx.background_executor().timer(TIP_AFTER).await;
             let _ = page.update(cx, |page, cx| {
-                if let Some((over, shown)) = &mut page.quota_tip
-                    && *over == name
-                {
-                    *shown = true;
+                if let Some(pointed) = &mut page.quota_tip {
+                    pointed.tip = true;
                     cx.notify();
                 }
             });
-        })
-        .detach();
+        });
+        self.quota_tip = Some(Pointed {
+            provider: name.to_string(),
+            tip: false,
+            _rest: rest,
+        });
     }
 }
 
@@ -300,7 +323,10 @@ fn row(t: &Theme, r: &Row, now: i64) -> gpui::Div {
         };
         return line.child(name).child(div().text_color(ink).child(words));
     };
-    let old = now.saturating_sub(r.at) >= OLD;
+    // The source's own time where it gives one: Codex says what its last run
+    // saw. A window that has filled since says nothing of now either.
+    let age = now.saturating_sub(h.read_at.unwrap_or(r.at));
+    let old = age >= OLD || w.resets_at.is_some_and(|at| at <= now);
     if five && w.left <= 0. && !failed && !old {
         let back = w
             .resets_at
@@ -315,7 +341,7 @@ fn row(t: &Theme, r: &Row, now: i64) -> gpui::Div {
     let (ink, words) = if failed {
         (t.error, "failed".to_string())
     } else if old {
-        (t.text2, clock::ago(now.saturating_sub(r.at)))
+        (t.text2, clock::ago(age))
     } else {
         let day = w.resets_at.map(|at| match five {
             true => clock::hhmm(minute_ms(at)),

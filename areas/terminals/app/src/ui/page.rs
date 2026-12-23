@@ -256,9 +256,8 @@ pub struct Terminals {
     pub shown: bool,
     /// The quota at the rail's foot.
     pub quota: crate::store::quota::QuotaState,
-    /// The provider whose quota row the pointer is on, and whether its tip
-    /// shows.
-    pub(super) quota_tip: Option<(String, bool)>,
+    /// The quota row the pointer is on.
+    pub(super) quota_tip: Option<super::quota::Pointed>,
     /// The diagram last shown in the window's panel, for its chip to take
     /// away again.
     pub diagram: Option<gpui::WeakEntity<super::diagram::DiagramView>>,
@@ -467,7 +466,7 @@ impl Terminals {
         })
         .detach();
         let nodes = host.known_nodes(cx);
-        let quota = crate::store::quota::QuotaState::new(settings.quota.clone());
+        let quota = super::quota::kept(&host, cx);
         let mut s = Self {
             host,
             me: weak,
@@ -2183,6 +2182,8 @@ impl Page for Terminals {
     /// panel, beside any page.
     fn shown(&mut self, shown: bool, _: &mut Window, cx: &mut Context<Self>) {
         self.shown = shown;
+        // The rail may go without telling its rows the pointer left.
+        self.quota_tip = None;
         if !shown {
             for glance in [surface::PEEK, surface::OVERVIEW] {
                 if self.is_open(glance, cx) {

@@ -1,6 +1,6 @@
 //! The quota readings behind the dials at the rail's foot: each provider's
 //! last good reading, apart from its last failure, and which are due to be
-//! read again. Kept in the page's settings, so the dials show at start.
+//! read again. Kept across restarts, so the dials show at start.
 
 use ahjo_harness_contract::quota::{Quota, Quotas};
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,7 @@ const STALE: i64 = 15 * 60;
 /// taken from the node's list shows within a day.
 const LIST_STALE: i64 = 24 * 60 * 60;
 
-/// The readings as the settings keep them, of the serving node `node`.
+/// The readings as the app keeps them, of the serving node `node`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Kept {
@@ -107,8 +107,7 @@ impl Row {
 }
 
 impl QuotaState {
-    pub fn new(kept: Option<Kept>) -> Self {
-        let kept = kept.unwrap_or_default();
+    pub fn new(kept: Kept) -> Self {
         Self {
             node: kept.node,
             listed_at: kept.listed_at,
@@ -154,7 +153,9 @@ impl QuotaState {
     /// `opened` is the link just opening, which a failure does not rest for.
     pub fn due(&self, now: i64, opened: bool) -> Vec<Option<String>> {
         let rested = (self.failed.as_ref()).is_none_or(|f| opened || passed(f.at, 60, now));
-        let list = !self.listing && rested && passed(self.listed_at, LIST_STALE, now);
+        // A node that gave no provider has no foot to point at or press.
+        let none = opened && self.rows.is_empty();
+        let list = !self.listing && rested && (none || passed(self.listed_at, LIST_STALE, now));
         let rows = (self.rows.iter())
             .filter(|r| r.due(now, opened))
             .map(|r| Some(r.quota.harness.clone()));
@@ -189,15 +190,15 @@ impl QuotaState {
                 Ok(all) => {
                     let mut old = std::mem::take(&mut self.rows);
                     for quota in all.harnesses {
+                        // A row there is asked for alone, and this answer,
+                        // as slow as its slowest, may be older than its own.
                         let at = old.iter().position(|r| r.quota.harness == quota.harness);
-                        let mut row = at.map(|i| old.remove(i)).unwrap_or_else(|| Row {
-                            quota: Quota {
-                                harness: quota.harness.clone(),
-                                ..Quota::default()
-                            },
-                            ..Row::default()
+                        let row = at.map(|i| old.remove(i)).unwrap_or_else(|| {
+                            let mut row = Row::default();
+                            row.quota.harness = quota.harness.clone();
+                            row.take(Ok(quota), now);
+                            row
                         });
-                        row.take(Ok(quota), now);
                         self.rows.push(row);
                     }
                     self.listed_at = now;
@@ -304,6 +305,10 @@ mod tests {
         assert_eq!(state.due(NOW + 59, false), []);
         assert_eq!(state.due(NOW + 60, false), [None]);
         assert_eq!(state.due(NOW + 1, true), [None]);
+        // A node with no provider is asked again as its link opens.
+        state.finish(None, all(vec![]), NOW);
+        assert_eq!(state.due(NOW + 60, false), []);
+        assert_eq!(state.due(NOW + 60, true), [None]);
     }
 
     #[test]
@@ -320,13 +325,30 @@ mod tests {
     #[test]
     fn kept_readings_come_back_for_their_node_and_the_list_is_asked_daily() {
         let state = read(&["claude"]);
-        let mut again = QuotaState::new(Some(state.kept()));
+        let mut again = QuotaState::new(state.kept());
         assert_eq!(again.rows, state.rows);
         again.of("node");
         assert_eq!(again.due(NOW + 1, true), []);
         let tomorrow = NOW + LIST_STALE;
         assert_eq!(again.due(tomorrow, true), [Some("claude".into()), None]);
-        again.finish(None, all(vec![plan("openai", 9.)]), tomorrow);
+        // Claude's own answer comes first; the list's, older, leaves it.
+        again.start(Some("claude"));
+        again.start(None);
+        again.finish(Some("claude"), all(vec![plan("claude", 20.)]), tomorrow);
+        let failed = Quota {
+            error: Some("asked too often".into()),
+            ..plan("claude", 0.)
+        };
+        again.finish(None, all(vec![plan("openai", 9.), failed]), tomorrow + 20);
+        let names: Vec<&str> = again.rows.iter().map(|r| &*r.quota.harness).collect();
+        assert_eq!(
+            names,
+            ["openai", "claude"],
+            "a new provider comes in its place"
+        );
+        assert_eq!(again.rows[1].quota, plan("claude", 20.));
+        assert_eq!(again.rows[1].failed, None);
+        again.finish(None, all(vec![plan("openai", 9.)]), tomorrow + 30);
         assert_eq!(again.rows.len(), 1, "a provider taken off the node goes");
         again.of("other");
         assert!(again.rows.is_empty());

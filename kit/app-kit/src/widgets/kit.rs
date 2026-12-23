@@ -648,8 +648,9 @@ pub fn tip(
 /// The words a [`Tip`] holds, drawn beside the right edge of the thing it is
 /// a child of rather than at the pointer: for a row whose neighbours, or own
 /// controls, a tip at the pointer would cover. The thing is `relative`, and
-/// its page shows this while the pointer rests on it.
-pub fn side_tip(t: &Theme, words: impl Into<SharedString>) -> impl IntoElement + use<> {
+/// its page shows this while the pointer rests on it. In a window with no
+/// room on the right it is pushed back over the thing.
+pub fn side_tip(t: &Theme, words: impl Into<SharedString>) -> Div {
     let tip = tip_panel(t, words.into()).debug_selector(|| "side-tip".into());
     div().absolute().top_0().right_0().child(
         gpui::deferred(

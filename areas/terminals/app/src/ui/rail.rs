@@ -260,6 +260,8 @@ impl Terminals {
     /// square of its name's first letters, in the rail's order, with what
     /// it asks or last reported at its corner; a click acts as on its row.
     pub fn render_narrow_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // The quota rows are not drawn here, so none says the pointer left.
+        self.quota_tip = None;
         let t = theme(cx).clone();
         let mut list = pane::scroll("rail-narrow")
             .debug_selector(|| "rail-narrow".into())
