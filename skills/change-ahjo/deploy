@@ -21,8 +21,10 @@ usage: deploy --notes <file> [--commit <commit>]
            already tagged is deployed again as its own version, notes unused.
   --commit with --notes: deploy this commit instead of origin/main's newest,
            such as the one that was tried while main moved on. It must be on
-           origin/main and hold everything the last version does. --draft
-           lists up to origin/main, so leave what is newer out of the notes.
+           origin/main and hold everything the last version does; a version
+           whose upgrade failed does not count while the commit holds
+           everything the node runs. --draft lists up to origin/main, so
+           leave what is newer out of the notes.
   --draft  print the commits since the last version that change what runs
            (not docs or tests only), material for writing the notes, never
            the notes themselves; fetches tags and changes nothing else
@@ -31,14 +33,20 @@ usage: deploy --notes <file> [--commit <commit>]
 EOT
 }
 
+# The version the node runs, <version>+<commit>.
+node_version() {
+  local json
+  json=$(ahjo version --json) || { echo "deploy: ahjo version failed" >&2; return 1; }
+  jq -er '.node.version' <<< "$json" ||
+    { echo "deploy: no node.version in: $json" >&2; return 1; }
+}
+
 # The last step. `ahjo upgrade` already waits for the new node to be healthy
 # and fails with upgrade_failed otherwise, so this reads the version once.
 check() {
-  local want=${1:0:7} json version
+  local want=${1:0:7} version
   [ ${#want} -eq 7 ] || { echo "deploy: no commit to check" >&2; return 2; }
-  json=$(ahjo version --json) || { echo "deploy: ahjo version failed" >&2; return 1; }
-  version=$(jq -er '.node.version' <<< "$json") ||
-    { echo "deploy: no node.version in: $json" >&2; return 1; }
+  version=$(node_version) || return 1
   case $version in
     *"+$want") echo "deployed $version" ;;
     *) echo "deploy: the node runs $version, not the built commit $want" >&2; return 1 ;;
@@ -54,6 +62,13 @@ CARGO_EXE=/mnt/c/Users/pertt/.cargo/bin/cargo.exe
 last_version() {
   git -C "$DEPLOY" tag -l 'v[0-9]*' --merged "$1" | sed 's/^v//' |
     { grep -E '^[0-9]+$' || true; } | sort -n | tail -1
+}
+
+# Whether a commit holds everything the node runs; not when that is unknown.
+holds_node() {
+  local version
+  version=$(node_version) || return 1
+  git merge-base --is-ancestor "${version##*+}^{commit}" "$1" 2>/dev/null
 }
 
 # The commits since the last version whose files are not all docs or tests,
@@ -99,9 +114,15 @@ git fetch --tags origin
 C=$(git rev-parse --verify "$WANT^{commit}") || { echo "deploy: no commit $WANT" >&2; exit 2; }
 git merge-base --is-ancestor "$C" origin/main ||
   { echo "deploy: $WANT is not on origin/main" >&2; exit 2; }
-NEWEST=$(last_version origin/main)
-[ -z "$NEWEST" ] || git merge-base --is-ancestor "v$NEWEST^{commit}" "$C" ||
-  { echo "deploy: $WANT is older than Ahjo $NEWEST" >&2; exit 2; }
+# The versions the commit leaves out, newest first. One whose upgrade failed
+# keeps its tag (below) and stands in the way only of a commit older than what
+# the node runs.
+MISSED=$(git tag -l 'v[0-9]*' --merged origin/main --no-merged "$C" |
+  { grep -E '^v[0-9]+$' || true; } | sort -rV)
+for V in $MISSED; do
+  git show-ref --verify -q "refs/upgrade-failed/$V" && holds_node "$C" ||
+    { echo "deploy: $WANT is older than Ahjo ${V#v}" >&2; exit 2; }
+done
 git checkout --detach "$C"
 # The version: the commit's own v<N> when it has one (a release's vX.Y.Z is
 # not a version here), else the next, tagged here
@@ -111,7 +132,8 @@ MADE=
 if [ -z "$TAG" ]; then
   grep -q '[^[:space:]]' "$NOTES" 2>/dev/null ||
     { echo "deploy: $NOTES holds no notes; deploy --draft lists what moved" >&2; exit 2; }
-  LAST=$(last_version "$C")
+  # After every version there is, one the commit leaves out too.
+  LAST=$(last_version origin/main)
   TAG=v$(( ${LAST:-0} + 1 ))
   git tag -a "$TAG" -F "$NOTES" "$C"
   MADE=$TAG
@@ -134,7 +156,12 @@ git -C "$WIN" checkout -q --detach "$C"
 # if what follows fails: removing it would give its number to another commit.
 PUSH=$MADE MADE=
 fail() { echo "deploy: $1" >&2; [ -n "$PUSH" ] && echo "deploy: $TAG is kept here; once the node runs it: git -C $DEPLOY push origin $TAG" >&2; exit 1; }
-target/release/ahjo upgrade --app target/release/ahjo-swarm --windows-apps "$WIN/target/release" || fail "the upgrade failed"
+target/release/ahjo upgrade --app target/release/ahjo-swarm --windows-apps "$WIN/target/release" || {
+  # For the next deploy, which may be of an earlier commit.
+  git update-ref "refs/upgrade-failed/$TAG" "$C"
+  fail "the upgrade failed"
+}
+git update-ref -d "refs/upgrade-failed/$TAG"
 done_line=$(check "$C") || fail "the check failed"
 if [ -n "$PUSH" ]; then
   git push -q origin "refs/tags/$TAG" || fail "the node runs $TAG, but its tag is not on origin"
