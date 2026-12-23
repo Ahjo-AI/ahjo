@@ -341,6 +341,62 @@ async fn a_history_comes_while_another_pane_floods() {
     histories_beside("yes beside").await;
 }
 
+/// A resize seeds the pane again, also in the middle of a read of its
+/// history. The history still comes, and is not told as failed (ahjo-nsmw).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_history_comes_while_its_window_is_resized_beside_a_flood() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let print = "i=0; while :; do i=$((i+1)); echo read-$i; done";
+    server.run(&[
+        "new-session",
+        "-d",
+        "-s",
+        "alpha",
+        "-x",
+        "80",
+        "-y",
+        "24",
+        print,
+    ]);
+    server.run(&["new-window", "-d", "-t", "alpha", "yes beside"]);
+    let engine = Engine::start(server.socket());
+    let pane = seeded_pane(&engine).await;
+    let mut stream = engine.subscribe(pane).unwrap();
+    engine.history(pane).await.unwrap();
+    let (mut read, mut rows) = (0, 24);
+    let reading = async {
+        let mut resize = tokio::time::interval(Duration::from_millis(150));
+        while read < 20 {
+            tokio::select! {
+                update = stream.updates.recv() => match update {
+                    Ok(PaneUpdate::History(text)) => {
+                        let text = text.expect("the pane's history");
+                        assert!(text.contains("read-"), "{text}");
+                        read += 1;
+                        engine.history(pane).await.unwrap();
+                    }
+                    Ok(_) => {}
+                    // Fell behind: start over, as a client does.
+                    Err(_) => {
+                        stream = engine.subscribe(pane).unwrap();
+                        engine.history(pane).await.unwrap();
+                    }
+                },
+                _ = resize.tick() => {
+                    rows = if rows == 24 { 30 } else { 24 };
+                    let rows = rows.to_string();
+                    server.run(&["resize-window", "-t", "alpha:0", "-x", "80", "-y", &rows]);
+                }
+            }
+        }
+    };
+    let done = tokio::time::timeout(Duration::from_secs(60), reading).await;
+    assert!(done.is_ok(), "{read} of 20 histories read");
+    engine.stop().await;
+}
+
 /// 30 histories of a printing pane, with `beside` running in another.
 async fn histories_beside(beside: &str) {
     let Some(server) = Server::start() else {

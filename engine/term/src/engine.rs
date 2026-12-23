@@ -2603,7 +2603,7 @@ fn history_read(
     let read = lines.map(|lines| Arc::from(lines.join("\n") + "\n"));
     match &mut pane.reading {
         // Told once the screen read with it is seeded.
-        Some(Reading::Continued { text, .. }) => *text = read,
+        Some(Reading::Continued { text, .. }) if read.is_some() => *text = read,
         Some(Reading::Running { reads, .. }) if read.is_some() && !pane.synced => {
             let reads = *reads;
             read_history(pane, id, reads, out, pending);
@@ -2620,7 +2620,12 @@ fn history_read(
                 send(out, pending, command, Pending::Pause(id));
             }
         }
-        _ => {
+        reading => {
+            if let Some(Reading::Continued { .. }) = reading {
+                // Its screen does not come either. Should the pane still be
+                // there, the next listing seeds it.
+                pane.seeding = false;
+            }
             pane.reading = None;
             pane.tell_viewers(|_| PaneUpdate::History(read));
         }
@@ -2831,6 +2836,11 @@ fn on_reply(
             let Some(pane) = state.panes.get_mut(&id) else {
                 return;
             };
+            if matches!(pane.reading, Some(Reading::Continued { text: None, .. })) {
+                // Asked for before the pane was continued, as it was resized:
+                // the screen read with the history is still to come.
+                return;
+            }
             if pane.late_output {
                 // The output is not in the capture, and the cursor reply may
                 // already include it. Retry rather than replaying it at the
@@ -2898,8 +2908,6 @@ fn on_reply(
             pane.synced = true;
             pane.seeding = false;
             pane.changes += 1;
-            // A prompt may already be up, with no output to come.
-            pane.look();
             pane.tell_viewers(Pane::screen_update);
             if let Some(Reading::Continued { wrote, text }) = pane
                 .reading
@@ -2912,6 +2920,8 @@ fn on_reply(
                     pane.tell_viewers(|_| PaneUpdate::Output(data.into()));
                 }
             }
+            // A prompt may already be up, with no output to come.
+            pane.look();
             drop(state);
             shared.bump();
         }
