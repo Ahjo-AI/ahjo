@@ -4341,7 +4341,8 @@ fn the_name_field_shows_the_name_the_launch_takes(cx: &mut TestAppContext) {
 }
 
 /// Keys typed right after Enter, before the node has answered the launch,
-/// reach the session it starts (ahjo-zrjt).
+/// reach the session it starts, and the Name field keeps the name it
+/// launched while its session is listed first (ahjo-zrjt, ahjo-62zg).
 #[gpui::test]
 fn keys_typed_while_a_launch_is_pending_reach_its_session(cx: &mut TestAppContext) {
     let Some(running) = start_with_restart_harness("terminals-launch-typed", true, true) else {
@@ -4364,6 +4365,13 @@ fn keys_typed_while_a_launch_is_pending_reach_its_session(cx: &mut TestAppContex
                 p.launches.len() == 1 && p.fleet.all.iter().any(|s| s.name == "typed")
             })
     });
+    for _ in 0..3 {
+        until(cx, "a frame", |_| true);
+        assert!(
+            cx.debug_bounds("launch-name-0-typed").is_some(),
+            "the Name field changed under its own launch"
+        );
+    }
     cx.simulate_input("early words");
     cx.simulate_keystrokes("backspace");
     // Another session put in the window takes its own keys.

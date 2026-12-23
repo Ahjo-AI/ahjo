@@ -56,7 +56,8 @@ pub struct Launcher {
     /// The user typed a name: stop suggesting one.
     named: bool,
     flags_touched: bool,
-    pending: bool,
+    /// The name of the launch sent and not yet answered.
+    pending: Option<String>,
     problem: Option<String>,
     host: Host,
     catalogue_key: Option<(String, String)>,
@@ -152,7 +153,7 @@ impl Launcher {
             name,
             named: false,
             flags_touched: false,
-            pending: false,
+            pending: None,
             problem: None,
             host,
             catalogue_key: None,
@@ -228,7 +229,7 @@ impl Launcher {
     }
 
     pub fn done(&mut self, cx: &mut Context<Self>) {
-        self.pending = false;
+        self.pending = None;
         self.problem = None;
         self.named = false;
         self.folder.update(cx, |f, _| f.reset_recent());
@@ -248,7 +249,7 @@ impl Launcher {
     /// The node refused the launch: why, on the problem line, with the
     /// values kept.
     pub fn refused(&mut self, why: String, cx: &mut Context<Self>) {
-        self.pending = false;
+        self.pending = None;
         self.problem = Some(why);
         cx.notify();
     }
@@ -395,16 +396,20 @@ impl Launcher {
             .filter(|s| s.user.as_deref().unwrap_or("") == self.user)
             .map(|s| s.name.as_str())
             .collect();
-        let suggested = ahjo_terminals_contract::session_name::from_folder(
-            ahjo_terminals_contract::session_name::Harness {
-                id: &h.id,
-                command: &h.command,
-            },
-            &folder,
-            &self.folder.read(cx).projects(),
-            self.home(l),
-            &taken,
-        );
+        // A launch sent keeps its name: the node lists the new session
+        // before it answers, which would take the name from its own launcher.
+        let suggested = self.pending.clone().unwrap_or_else(|| {
+            ahjo_terminals_contract::session_name::from_folder(
+                ahjo_terminals_contract::session_name::Harness {
+                    id: &h.id,
+                    command: &h.command,
+                },
+                &folder,
+                &self.folder.read(cx).projects(),
+                self.home(l),
+                &taken,
+            )
+        });
         // What the field shows, or will on the next frame: what it holds
         // while it has the keyboard or a name was typed, else the
         // suggestion it is filled with.
@@ -428,7 +433,7 @@ impl Launcher {
 
     fn launch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // One launch at a time: a second Enter or click waits for its answer.
-        if self.pending {
+        if self.pending.is_some() {
             return;
         }
         let Some(shell) = self.shell.upgrade() else {
@@ -518,7 +523,7 @@ impl Launcher {
                 // What is typed from here on is for the session.
                 shell.update(cx, |s, cx| s.hold_typing(&node, id, window, cx));
             }
-            self.pending = true;
+            self.pending = Some(name);
         } else {
             let away = shell.read(cx).where_is(&node).map(|p| p.device);
             self.problem = Some(match away {
@@ -750,7 +755,7 @@ impl Render for Launcher {
             .filter(|x| !x.is_empty())
             .unwrap_or("~")
             .to_string();
-        let button_label = if self.pending {
+        let button_label = if self.pending.is_some() {
             "Launching…".to_string()
         } else if command.is_empty() {
             format!("Open shell in {place}")
