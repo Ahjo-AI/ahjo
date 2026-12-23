@@ -132,37 +132,22 @@ impl Coordinator {
         if only.is_none()
             && let Some(first) = events.first()
             && let Some(cwd) = first.data.get("cwd").and_then(Value::as_str)
-            && let Ok(started) = time::OffsetDateTime::parse(
-                &first.timestamp,
-                &time::format_description::well_known::Rfc3339,
-            )
         {
-            // A finished run wrote nothing after it ended: what changed
-            // later in its folder is another run's or the user's.
-            let ended = events
-                .iter()
-                .rev()
-                .find(|e| {
-                    matches!(
-                        e.kind.as_str(),
-                        "run_started"
-                            | "run_resumed"
-                            | "run_succeeded"
-                            | "run_failed"
-                            | "run_picked"
-                            | "run_canceled"
-                    )
-                })
-                .filter(|e| !matches!(e.kind.as_str(), "run_started" | "run_resumed"))
-                .and_then(|e| {
-                    time::OffsetDateTime::parse(
-                        &e.timestamp,
-                        &time::format_description::well_known::Rfc3339,
-                    )
-                    .ok()
-                })
-                .map(|at| std::time::SystemTime::from(at) + SETTLE);
-            changed(Path::new(cwd), started.into(), ended, 0, &mut written);
+            let ended = ended(&events);
+            let repository = first.data.get("repository").and_then(Value::as_str);
+            if repository.is_none_or(str::is_empty) {
+                let (files, more) =
+                    crate::run_written::written(self, id, &events, Path::new(cwd), ended.is_some())
+                        .map_err(crate::error::io)?;
+                written = files;
+                truncated |= more;
+            } else if let Some(started) = at(first) {
+                // A checkout is the run's own, so its file times tell. A
+                // finished run wrote nothing after it ended: what changed
+                // later is another run's or the user's.
+                let until = ended.and_then(at).map(|at| at + SETTLE);
+                changed(Path::new(cwd), started, until, 0, &mut written);
+            }
         }
         Ok(RunEvidence {
             run_id: id.into(),
@@ -173,6 +158,31 @@ impl Coordinator {
             truncated,
         })
     }
+}
+/// The event that ended the run, unless it goes on or was taken up again.
+fn ended(events: &[RunEvent]) -> Option<&RunEvent> {
+    events
+        .iter()
+        .rev()
+        .find(|e| {
+            matches!(
+                e.kind.as_str(),
+                "run_started"
+                    | "run_resumed"
+                    | "run_succeeded"
+                    | "run_failed"
+                    | "run_picked"
+                    | "run_canceled"
+            )
+        })
+        .filter(|e| !matches!(e.kind.as_str(), "run_started" | "run_resumed"))
+}
+/// When `event` was written.
+fn at(event: &RunEvent) -> Option<std::time::SystemTime> {
+    let format = &time::format_description::well_known::Rfc3339;
+    time::OffsetDateTime::parse(&event.timestamp, format)
+        .ok()
+        .map(Into::into)
 }
 fn problem(event: &RunEvent) -> bool {
     match event.kind.as_str() {
@@ -239,6 +249,7 @@ fn changed(
                     files,
                     more: seen > COUNTED_MOST,
                     folded: folded.to_owned(),
+                    copy: String::new(),
                 });
             }
         } else if kind.is_dir() {
@@ -255,6 +266,7 @@ fn changed(
                 files: 0,
                 more: false,
                 folded: String::new(),
+                copy: String::new(),
             });
         }
     }
@@ -271,7 +283,7 @@ const DEPENDENCIES: [&str; 4] = ["node_modules", "bower_components", "site-packa
 /// `vendor` may be the run's own work, so only `CACHEDIR.TAG` (which Cargo
 /// writes into its `target`) or Python's `__pycache__` makes one build
 /// output.
-fn folded(dir: &Path) -> Option<&'static str> {
+pub(crate) fn folded(dir: &Path) -> Option<&'static str> {
     let name = dir.file_name()?.to_string_lossy();
     if DEPENDENCIES.contains(&name.as_ref()) {
         Some("dependencies")

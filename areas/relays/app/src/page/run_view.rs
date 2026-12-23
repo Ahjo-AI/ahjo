@@ -598,14 +598,14 @@ impl RelaysPage {
         if written.is_empty() {
             return Some(section);
         }
-        // What else the agents left in the folder: the first few, the
+        // What else the agents wrote: the first few, the
         // rest one click away, so the steps stay in reach (ahjo-k8fg.6).
         let files: u64 = written.iter().map(|(_, w)| w.files.max(1)).sum();
         let more = written.iter().any(|(_, w)| w.more);
         section = section.child(
             pane::meta(
                 t,
-                format!("Also left in the folder: {}", count(files, more, "file")),
+                format!("Also written: {}", count(files, more, "file")),
                 None,
             )
             .pt(px(size::HEAD_GAP))
@@ -628,6 +628,11 @@ impl RelaysPage {
                 )
             } else {
                 String::new()
+            };
+            let note = match (file.copy.is_empty(), note.is_empty()) {
+                (true, _) => note,
+                (false, true) => "not landed".into(),
+                (false, false) => format!("{note} · not landed"),
             };
             list = list.child(self.output(t, run, output, &note, node, node_name, name_of, cx));
         }

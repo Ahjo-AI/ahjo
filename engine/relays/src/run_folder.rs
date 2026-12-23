@@ -180,13 +180,13 @@ fn skipped(
     workspace: &Path,
     copying: bool,
 ) -> io::Result<crate::folder_skip::Frozen> {
-    let path = run_dir(c, id).join("skip.json");
-    match fs::read(&path) {
-        Ok(bytes) => return serde_json::from_slice(&bytes).map_err(io::Error::other),
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        Err(_) if !copying => return Ok(crate::folder_skip::Frozen::default()),
-        Err(_) => {}
+    if let Some(kept) = frozen(c, id)? {
+        return Ok(kept);
     }
+    if !copying {
+        return Ok(crate::folder_skip::Frozen::default());
+    }
+    let path = run_dir(c, id).join("skip.json");
     let paths = crate::folder_skip::declared(workspace)
         .map_err(|error| io::Error::new(error.kind(), format!("folder_skip_invalid: {error}")))?;
     let (bytes, files) = crate::folder_skip::size(workspace, &paths);
@@ -204,6 +204,17 @@ fn skipped(
     fs::File::open(&next)?.sync_all()?;
     fs::rename(next, path)?;
     Ok(frozen)
+}
+
+/// What [`skipped`] kept of the run folder's declaration, if it has yet.
+fn frozen(c: &Coordinator, id: &str) -> io::Result<Option<crate::folder_skip::Frozen>> {
+    match fs::read(run_dir(c, id).join("skip.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(io::Error::other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// The declared paths inside a step's own copy at `work`, so that bringing
@@ -398,8 +409,19 @@ pub(crate) fn snapshot(
         }
         fs::rename(stage, &target)?;
     }
+    // Kept once per attempt; a restart between the seal and this record
+    // comes back here, and an attempt that landed has no copies left.
+    let base = dir.join("base");
+    let kept = events.iter().any(|e| {
+        e.kind == crate::run_written::CHANGES && e.card_id == node && e.attempt == attempt
+    });
+    let changes = if (kept && recorded) || !base.exists() {
+        None
+    } else {
+        Some(crate::folder_snapshot::changes(&base, &target)?)
+    };
     if !recorded {
-        if crate::folder_snapshot::same(&dir.join("base"), &target)? {
+        if changes.as_ref().is_some_and(|changes| changes.none) {
             checkpoint_work(c, id, node)?;
             crate::kept_copy::remove_tree(&step_dir(c, id, node).join("base"))?;
             crate::kept_copy::remove_tree(&dir)?;
@@ -419,7 +441,46 @@ pub(crate) fn snapshot(
             return Err(io::Error::new(io::ErrorKind::Interrupted, "run canceled"));
         }
     }
+    if let Some(changes) = changes.filter(|changes| !kept && !changes.none) {
+        let skipped = frozen(c, id)?.unwrap_or_default().paths;
+        let record = crate::run_written::Record::of(&target, &changes, &skipped);
+        let data = serde_json::to_value(record).map_err(io::Error::other)?;
+        let changed = event(crate::run_written::CHANGES, node, attempt, data);
+        if !append_live(c, id, control, changed)? {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "run canceled"));
+        }
+    }
     Ok(())
+}
+
+/// Whether the attempt finished and its copy is kept.
+pub(crate) fn sealed(c: &Coordinator, id: &str, node: &str, attempt: i64) -> bool {
+    attempt_dir(c, id, node, attempt).join("work").exists()
+}
+
+/// What an attempt that has not finished changed in its copy so far, which
+/// may be nothing, with where the copy is; none when it has no copy.
+pub(crate) fn unfinished(
+    c: &Coordinator,
+    id: &str,
+    node: &str,
+    attempt: i64,
+) -> io::Result<Option<(PathBuf, crate::run_written::Record)>> {
+    let dir = attempt_dir(c, id, node, attempt);
+    let sealed = dir.join("work");
+    let work = if sealed.exists() {
+        sealed
+    } else {
+        step_dir(c, id, node).join("work")
+    };
+    let base = dir.join("base");
+    if !base.exists() || !work.exists() {
+        return Ok(None);
+    }
+    let changes = crate::folder_snapshot::changes(&base, &work)?;
+    let skipped = frozen(c, id)?.unwrap_or_default().paths;
+    let record = crate::run_written::Record::of(&work, &changes, &skipped);
+    Ok(Some((work, record)))
 }
 
 /// A judge's folder is its own: what it wrote there (a critic's notes and

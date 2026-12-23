@@ -89,6 +89,7 @@ mod run_wait;
 mod run_worker;
 mod run_workspace;
 mod run_workspace_recovery;
+mod run_written;
 mod seats;
 mod state_upgrade;
 mod store;

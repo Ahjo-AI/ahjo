@@ -69,6 +69,10 @@ pub struct WrittenFile {
     /// `__pycache__`). Empty for a file.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub folded: String,
+    /// Where the file is while the step's change has not landed in the run
+    /// folder: in the step's own copy. Empty once it is at `path`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub copy: String,
 }
 
 fn is_zero(n: &u64) -> bool {

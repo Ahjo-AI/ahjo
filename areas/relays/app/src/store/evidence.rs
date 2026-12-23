@@ -28,7 +28,11 @@ pub fn written_outputs(
             let output = RunOutput {
                 name: w.path.strip_prefix(&base).unwrap_or(&w.path).to_owned(),
                 kind: if w.files > 0 { "folder" } else { "file" }.into(),
-                value: w.path.clone(),
+                value: if w.copy.is_empty() {
+                    w.path.clone()
+                } else {
+                    w.copy.clone()
+                },
                 card_id: String::new(),
                 port_id: String::new(),
                 attempt: 0,

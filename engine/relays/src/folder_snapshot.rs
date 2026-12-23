@@ -78,9 +78,34 @@ pub(crate) fn snapshot(source: &Path, destination: &Path, excluded: &[PathBuf]) 
     result
 }
 
-/// Whether two snapshots have identical entries and permissions.
-pub(crate) fn same(first: &Path, second: &Path) -> io::Result<bool> {
-    Ok(scan(first, &[])? == scan(second, &[])?)
+/// What a copy changed, each path relative to it.
+pub(crate) struct Changes {
+    /// Files and links made or changed.
+    pub written: Vec<PathBuf>,
+    /// What is gone, a folder standing for all it held.
+    pub removed: Vec<PathBuf>,
+    /// Entries and permissions are as they were.
+    pub none: bool,
+}
+
+/// What `work` changed since `base`, the copy it started as.
+pub(crate) fn changes(base: &Path, work: &Path) -> io::Result<Changes> {
+    let (before, after) = (scan(base, &[])?, scan(work, &[])?);
+    let changed = differences(&before, &after);
+    let none = changed.is_empty();
+    let gone = |path: &Path| before.contains_key(path) && !after.contains_key(path);
+    let (removed, kept): (Vec<_>, Vec<_>) = changed.into_iter().partition(|path| gone(path));
+    Ok(Changes {
+        written: kept
+            .into_iter()
+            .filter(|path| after[path].kind != Kind::Directory)
+            .collect(),
+        removed: removed
+            .into_iter()
+            .filter(|path| !path.parent().is_some_and(gone))
+            .collect(),
+        none,
+    })
 }
 
 /// Publish the selected attempt, refusing before publication when the run

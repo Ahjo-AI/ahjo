@@ -5,6 +5,9 @@ use ahjo_testkit::{node::Node, sessions};
 use serde_json::{Value, json};
 
 struct Scripted {
+    /// Whether the working step writes a file in its copy, and one lands in
+    /// the run folder from outside meanwhile.
+    writes: bool,
     /// A run folder the judge changes behind the attempts' backs, when a
     /// test sets one: someone else editing it while the run goes on.
     intrude: Option<std::path::PathBuf>,
@@ -23,6 +26,27 @@ impl Executor for Scripted {
             .brief
             .as_ref()
             .is_some_and(|b| b.goal.contains("alwaysfail"));
+        let goal = request.step.brief.as_ref().map_or("", |b| b.goal.as_str());
+        if self.writes && !judge && goal.contains("undo") && attempt > 1 {
+            std::fs::remove_dir_all(request.cwd.join("notes")).unwrap();
+            return Err(ahjo_core::Error::new("seat_stuck", "no record of the turn"));
+        }
+        if self.writes && !judge {
+            std::fs::create_dir_all(request.cwd.join("notes")).unwrap();
+            std::fs::write(request.cwd.join("notes/own.md"), "the step's").unwrap();
+            if let Some(folder) = &self.intrude {
+                std::fs::write(folder.join("outside.md"), "someone else's").unwrap();
+            }
+            if goal.contains("socket") {
+                // Bound at a short path: a socket's own path is limited.
+                let short = self.intrude.as_ref().unwrap().with_file_name("s");
+                drop(std::os::unix::net::UnixListener::bind(&short).unwrap());
+                std::fs::rename(short, request.cwd.join("socket")).unwrap();
+            }
+            if goal.contains("stuck") {
+                return Err(ahjo_core::Error::new("seat_stuck", "no record of the turn"));
+            }
+        }
         let mut result = LabExecutor.execute_step(request, sink)?;
         if judge && let Some(folder) = &self.intrude {
             for n in 0..12 {
@@ -50,7 +74,13 @@ impl Executor for Scripted {
     }
 }
 fn build(setup: &Setup) -> anyhow::Result<Built> {
-    ahjo_relays::build_with_executor(setup, Some(Box::new(Scripted { intrude: None })))
+    ahjo_relays::build_with_executor(
+        setup,
+        Some(Box::new(Scripted {
+            writes: false,
+            intrude: None,
+        })),
+    )
 }
 const LAB: Listing = Listing {
     build: &build,
@@ -60,7 +90,28 @@ const LAB: Listing = Listing {
 const INTRUDING: Listing = Listing {
     build: &|setup| {
         let intrude = Some(setup.dir.clone());
-        ahjo_relays::build_with_executor(setup, Some(Box::new(Scripted { intrude })))
+        ahjo_relays::build_with_executor(
+            setup,
+            Some(Box::new(Scripted {
+                writes: false,
+                intrude,
+            })),
+        )
+    },
+    ..ahjo_relays::LISTING
+};
+/// The lab, its step writing in its copy while someone else writes the run
+/// folder.
+const WRITING: Listing = Listing {
+    build: &|setup| {
+        let intrude = Some(setup.dir.join("shared"));
+        ahjo_relays::build_with_executor(
+            setup,
+            Some(Box::new(Scripted {
+                writes: true,
+                intrude,
+            })),
+        )
     },
     ..ahjo_relays::LISTING
 };
@@ -105,13 +156,16 @@ async fn cli(node: &Node, args: &[&str]) -> Value {
     serde_json::from_slice(&out).unwrap()
 }
 async fn start(node: &Node, relay: String) -> String {
+    start_in(node, relay, node.dir()).await
+}
+async fn start_in(node: &Node, relay: String, cwd: &std::path::Path) -> String {
     let root = node.dir().join("relays/relays");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("hello.relay.toml"), relay).unwrap();
     let answer = node
         .call(
             "relay_run",
-            json!({"relay":"hello","input":"inp_hello","inputs":{"brief":"ship"},"cwd":node.dir()}),
+            json!({"relay":"hello","input":"inp_hello","inputs":{"brief":"ship"},"cwd":cwd}),
         )
         .await
         .unwrap();
@@ -316,5 +370,103 @@ async fn a_run_folder_changed_under_an_attempt_blocks_with_its_resume_command() 
         "{shown}"
     );
     assert_eq!(waiting["next"], shown["next"]);
+    node.stop().await;
+}
+
+/// ahjo-rrlz: another session wrote two files in the run folder while a
+/// seat worked, and the evidence named those and not the seat's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn written_is_what_a_step_changed_in_its_copy_and_never_what_others_wrote() {
+    let node = Node::start(&[sessions::LISTING, ahjo_issue::LISTING, WRITING], "")
+        .await
+        .unwrap();
+    let shared = node.dir().join("shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    let own = shared.canonicalize().unwrap().join("notes/own.md");
+    let solo =
+        include_str!("../../../../engine/relays/tests/parity/runs/relays/solo-lab.relay.toml");
+
+    // The step landed: its file is in the run folder.
+    let id = start_in(&node, solo.into(), &shared).await;
+    let done = cli(&node, &["wait", &id, "--until", "final", "--timeout", "60"]).await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    assert!(shared.join("outside.md").exists() && own.exists());
+    let shown = cli(&node, &["show", &id, "--evidence"]).await;
+    let written = &shown["evidence"]["written"];
+    assert_eq!(written, &json!([{"path":own,"size":10}]), "{shown}");
+
+    // The step stopped before it finished: its file is in its own copy.
+    std::fs::remove_dir_all(shared.join("notes")).unwrap();
+    let stuck = solo.replace(
+        "Return a short result using the supplied output contract.",
+        "stuck",
+    );
+    let id = start_in(&node, stuck, &shared).await;
+    let waiting = cli(&node, &["wait", &id, "--timeout", "60"]).await;
+    assert_eq!(waiting["status"], "blocked", "{waiting}");
+    let shown = cli(&node, &["show", &id, "--evidence"]).await;
+    let written = shown["evidence"]["written"].as_array().unwrap();
+    assert_eq!(written.len(), 1, "{shown}");
+    assert_eq!(written[0]["path"], json!(own));
+    assert!(!own.exists());
+    let copy = std::fs::read_to_string(written[0]["copy"].as_str().unwrap()).unwrap();
+    assert_eq!(copy, "the step's");
+
+    // A copy that cannot be read costs the list, not the block's reason.
+    let socket = solo.replace(
+        "Return a short result using the supplied output contract.",
+        "stuck with a socket",
+    );
+    let id = start_in(&node, socket, &shared).await;
+    let waiting = cli(&node, &["wait", &id, "--timeout", "60"]).await;
+    assert_eq!(waiting["status"], "blocked", "{waiting}");
+    let evidence = cli(&node, &["show", &id, "--evidence"]).await["evidence"].take();
+    assert_eq!(evidence["truncated"], true, "{evidence}");
+    let problems = evidence["problems"].as_array().unwrap();
+    assert!(
+        problems.iter().any(|p| p["code"] == "seat_stuck"),
+        "{evidence}"
+    );
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn written_follows_the_last_attempt_of_a_step_its_gate_sent_back() {
+    let node = Node::start(&[sessions::LISTING, ahjo_issue::LISTING, WRITING], "")
+        .await
+        .unwrap();
+    let shared = node.dir().join("shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    let own = shared.canonicalize().unwrap().join("notes/own.md");
+
+    // Passed on its second attempt, and the folder changed under it: the
+    // attempt waits in its copy, and the judge's edits are not the step's.
+    let id = start_in(&node, relay(false), &shared).await;
+    let waiting = cli(&node, &["wait", &id, "--timeout", "60"]).await;
+    assert_eq!(waiting["status"], "blocked", "{waiting}");
+    let shown = cli(&node, &["show", &id, "--evidence"]).await;
+    let written = shown["evidence"]["written"].as_array().unwrap();
+    assert_eq!(written.len(), 1, "{shown}");
+    assert_eq!(written[0]["path"], json!(own));
+    assert!(std::path::Path::new(written[0]["copy"].as_str().unwrap()).exists());
+
+    // The second attempt took back what the first wrote, then stopped.
+    let undo = relay(false).replace(
+        "Return a short result using the supplied output contract.",
+        "undo",
+    );
+    let id = start_in(&node, undo, &shared).await;
+    let waiting = cli(&node, &["wait", &id, "--timeout", "60"]).await;
+    assert_eq!(waiting["status"], "blocked", "{waiting}");
+    let evidence = cli(&node, &["show", &id, "--evidence"]).await["evidence"].take();
+    let problems = evidence["problems"].as_array().unwrap();
+    assert!(
+        problems.iter().any(|p| p["code"] == "seat_stuck"),
+        "{evidence}"
+    );
+    assert!(
+        evidence["written"].as_array().is_none_or(Vec::is_empty),
+        "{evidence}"
+    );
     node.stop().await;
 }
