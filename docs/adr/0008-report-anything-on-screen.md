@@ -1,9 +1,9 @@
 # Report anything on screen from Swarm
 
-While Swarm runs on Windows, it registers one global key with the system
-(`bin/ahjo-swarm/src/global_key.rs`): the one the user gave the report in
+While Swarm runs on Windows or X11, it takes one global key from the system
+(`bin/ahjo-swarm/src/global_key.rs`, `x11.rs`): the one the user gave the report in
 Settings, given back while shortcuts are off. When another program has it, or
-the system hands no key over, Settings says so and the key works inside
+the system hands no key over, as Wayland, Settings says so and the key works inside
 Swarm's window only. The key freezes the monitor under the
 pointer before anything draws, and opens the pin layer over it
 (`kit/app-kit/src/pin_layer.rs`), where the user points at what the report is
@@ -47,7 +47,8 @@ the sessions drawn in what the window shows at that moment are the ones the
 picture shows. A picture of the whole monitor shows them only when Swarm's
 window is on that monitor and no one solid window covers it, both just
 before and just after the picture is taken; where the pin stands does not
-matter, because the whole monitor goes. The node of each is asked again
+matter, because the whole monitor goes. X11 does not tell Swarm which windows
+show, so there every picture counts as one that may show them. The node of each is asked again
 whether it is private, by the folders its panes are in now (ahjo-l7r2), and
 filing waits for the answers. A session that has ended, its last screen
 kept, is one no node can say this of. If one is private, or its node does

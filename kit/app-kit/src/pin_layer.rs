@@ -342,6 +342,9 @@ pub fn open(
                 // SAFETY: this live window owns the borrowed HWND.
                 let _ = unsafe { SetForegroundWindow(HWND(raw.hwnd.get() as _)) };
             }
+            if let Some(takes) = cx.try_global::<TakesKeyboard>() {
+                takes.0(window, bounds.origin, scale);
+            }
             window.focus(&focus, cx);
             layer
         },
@@ -349,6 +352,12 @@ pub fn open(
     .and_then(|handle: WindowHandle<PinLayer>| handle.entity(cx))
     .map_err(|e| Error::new("pin_layer_failed", e.to_string()))
 }
+
+/// How the app's binary gives the layer's window the keyboard, where the
+/// system does not: its corner, and the screen's pixels for each of its own.
+pub struct TakesKeyboard(pub fn(&Window, Point<Pixels>, f32));
+
+impl gpui::Global for TakesKeyboard {}
 
 /// Closes the layer, as filing does, once its window has finished what
 /// it is doing (filing is heard while its report box handles a key). It

@@ -817,6 +817,7 @@ fn monitor(
         },
         bounds,
         windows_before: windows.clone(),
+        names_windows: true,
         windows,
     })
 }

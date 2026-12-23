@@ -3,6 +3,10 @@
 
 mod capture;
 mod global_key;
+#[cfg(target_os = "linux")]
+mod x11;
+#[cfg(target_os = "linux")]
+mod x11_keyboard;
 
 use ahjo_app_kit::Build;
 use ahjo_app_shell::start;
@@ -135,6 +139,8 @@ pub fn run() {
             Ok(window) => window,
             Err(e) => panic!("the window did not open: {e}"),
         };
+        #[cfg(target_os = "linux")]
+        cx.set_global(ahjo_app_kit::pin_layer::TakesKeyboard(x11_keyboard::take));
         let followed = shell.update(cx, |shell, window, cx| {
             shell.follow_global_key(
                 ahjo_issue_app::REPORT_ID,

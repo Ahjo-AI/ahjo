@@ -6,9 +6,10 @@
 //! window back, and says so as the error. Here, not in the kit, because
 //! the binary is what links the platform.
 //!
-//! A report stands on the whole monitor under the pointer (ADR 0008),
-//! which only Windows is read for so far: the screen's own pixels and the
-//! windows on it, front first, each with its title and program.
+//! A report stands on the whole monitor under the pointer (ADR 0008): the
+//! screen's own pixels and, on Windows, the windows on it, front first, each
+//! with its title and program. X11 names no windows, so a picture of its
+//! screen always counts as one that may show Swarm's.
 
 use ahjo_app_kit::capture::{Picture, Screen};
 use ahjo_core::Error;
@@ -18,7 +19,9 @@ use gpui::{App, Window};
 pub fn screen(cx: &App) -> Result<Screen, Error> {
     #[cfg(windows)]
     return win32::screen(cx);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    return x11::screen(cx);
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = cx;
         Err(Error::new(
@@ -53,40 +56,101 @@ pub fn window(window: &Window) -> Result<Picture, Error> {
 
 #[cfg(target_os = "linux")]
 mod x11 {
-    use ahjo_app_kit::capture::Picture;
+    use ahjo_app_kit::capture::{Picture, Screen};
     use ahjo_core::Error;
+    use gpui::{App, Bounds, point, px, size};
     use x11rb::connection::Connection;
+    use x11rb::protocol::randr::ConnectionExt as _;
     use x11rb::protocol::xproto::{ConnectionExt, ImageFormat, ImageOrder};
+    use x11rb::rust_connection::RustConnection;
+
+    fn failed(e: &dyn std::fmt::Display) -> Error {
+        Error::new("capture_failed", e.to_string())
+    }
+
+    /// The monitor under the pointer, from the root window's image, which
+    /// has every window on it.
+    pub fn screen(cx: &App) -> Result<Screen, Error> {
+        let (conn, screen) = crate::x11::connect().map_err(|system| {
+            Error::new(
+                "capture_unsupported",
+                format!("the screen is not read on {system}"),
+            )
+        })?;
+        let root = &conn.setup().roots[screen];
+        let at = conn
+            .query_pointer(root.root)
+            .map_err(|e| failed(&e))?
+            .reply()
+            .map_err(|e| failed(&e))?;
+        let monitors = conn
+            .randr_get_monitors(root.root, true)
+            .map_err(|e| failed(&e))?
+            .reply();
+        // A server without RandR 1.5 has one monitor: its screen.
+        let (x, y, width, height) = (monitors.iter())
+            .flat_map(|m| &m.monitors)
+            .map(|m| (m.x, m.y, m.width, m.height))
+            .find(|&(x, y, w, h)| {
+                (i32::from(x)..i32::from(x) + i32::from(w)).contains(&i32::from(at.root_x))
+                    && (i32::from(y)..i32::from(y) + i32::from(h)).contains(&i32::from(at.root_y))
+            })
+            .unwrap_or((0, 0, root.width_in_pixels, root.height_in_pixels));
+        // gpui's one X display is the whole screen, in its own pixels.
+        let display = (cx.displays().first())
+            .ok_or_else(|| failed(&"the app knows no display"))?
+            .bounds();
+        let scale = f32::from(root.width_in_pixels) / f32::from(display.size.width).max(1.);
+        Ok(Screen {
+            picture: image(&conn, root.root, (x, y), (width, height))?,
+            bounds: Bounds {
+                origin: point(px(f32::from(x) / scale), px(f32::from(y) / scale)),
+                size: size(px(f32::from(width) / scale), px(f32::from(height) / scale)),
+            },
+            windows: Vec::new(),
+            windows_before: Vec::new(),
+            names_windows: false,
+        })
+    }
 
     /// The X window `id`'s image, from a connection of its own to the
     /// display the app is on.
     pub fn capture(id: u32) -> Result<Picture, Error> {
-        let failed = |e: &dyn std::fmt::Display| Error::new("capture_failed", e.to_string());
         let (conn, _) = x11rb::connect(None).map_err(|e| failed(&e))?;
         let geometry = conn
             .get_geometry(id)
             .map_err(|e| failed(&e))?
             .reply()
             .map_err(|e| failed(&e))?;
+        image(&conn, id, (0, 0), (geometry.width, geometry.height))
+    }
+
+    /// The part of `drawable` at `at`, of this size.
+    fn image(
+        conn: &RustConnection,
+        drawable: u32,
+        at: (i16, i16),
+        size: (u16, u16),
+    ) -> Result<Picture, Error> {
         let image = conn
             .get_image(
                 ImageFormat::Z_PIXMAP,
-                id,
-                0,
-                0,
-                geometry.width,
-                geometry.height,
+                drawable,
+                at.0,
+                at.1,
+                size.0,
+                size.1,
                 !0,
             )
             .map_err(|e| failed(&e))?
             .reply()
             .map_err(|e| failed(&e))?;
-        let (width, height) = (geometry.width as u32, geometry.height as u32);
+        let (width, height) = (u32::from(size.0), u32::from(size.1));
         let pixels = (width * height) as usize;
         if !matches!(image.depth, 24 | 32) || image.data.len() < pixels * 4 {
             return Err(Error::new(
                 "capture_unsupported",
-                format!("the window's pixels are {} bits deep", image.depth),
+                format!("the pixels are {} bits deep", image.depth),
             ));
         }
         let lsb = conn.setup().image_byte_order == ImageOrder::LSB_FIRST;
@@ -286,6 +350,7 @@ mod win32 {
             bounds,
             windows: shown_on(on, scale)?,
             windows_before,
+            names_windows: true,
         })
     }
 

@@ -9,13 +9,10 @@ use ahjo_app_shell::global_key::Holder;
 pub fn holder() -> Result<Holder, &'static str> {
     #[cfg(windows)]
     return win32::holder();
-    #[cfg(not(windows))]
-    // Swarm runs under Wayland through its X server, which hears a key only
-    // while an X program has the keyboard.
-    match std::env::var_os("WAYLAND_DISPLAY") {
-        Some(_) => Err("Wayland"),
-        None => Err("this system"),
-    }
+    #[cfg(target_os = "linux")]
+    return crate::x11::holder();
+    #[cfg(not(any(windows, target_os = "linux")))]
+    Err("this system")
 }
 
 /// Windows hands the key to a thread of its own, which holds it until

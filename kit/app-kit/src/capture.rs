@@ -58,6 +58,9 @@ pub struct Screen {
     /// The same, read just before the picture was taken: windows move while
     /// it is.
     pub windows_before: Vec<Shown>,
+    /// Whether the system says which windows show. One that does not names
+    /// none, and any of them may be in the picture.
+    pub names_windows: bool,
 }
 
 impl Screen {
@@ -75,7 +78,7 @@ impl Screen {
                         .any(|w| w.is_solid && seen.intersect(&w.bounds) == seen)
             })
         };
-        shows(&self.windows_before) || shows(&self.windows)
+        !self.names_windows || shows(&self.windows_before) || shows(&self.windows)
     }
 }
 
@@ -126,6 +129,7 @@ mod tests {
                 bounds: at(1920., 0., 800., 600.),
                 windows,
                 windows_before,
+                names_windows: true,
             }
             .shows_own_window()
         };

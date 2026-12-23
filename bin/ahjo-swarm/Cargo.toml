@@ -21,6 +21,7 @@ ahjo-app-kit = { path = "../../kit/app-kit" }
 ahjo-app-shell = { path = "../../kit/app-shell" }
 gpui = { package = "gpui-pre", version = "=0.3.12" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12" }
+async-channel = "2"
 log = "0.4"
 ahjo-core = { path = "../../kit/core" }
 raw-window-handle = "0.6"
@@ -38,7 +39,7 @@ ahjo-plugins-app = { path = "../../areas/plugins/app" }
 # Linux builds are for testing on an invisible X display; the product is Windows.
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["x11"] }
-x11rb = "0.13"
+x11rb = { version = "0.13", features = ["randr"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
@@ -50,13 +51,11 @@ windows = { version = "0.62", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
-async-channel = "2"
 
 [build-dependencies]
 # gpui builds the same version for its own Windows resource.
 embed-resource = "3"
 
 [dev-dependencies]
-async-channel = "2"
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
 serde_json = "1"
