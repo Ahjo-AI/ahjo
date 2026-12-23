@@ -389,14 +389,35 @@ impl Area for WorkArea {
         let text = Command::for_request(Effect::Reads, move |args: ReadSnapshot| {
             let work = work.clone();
             async move {
-                if let Some(text) = work.last().text(&args.reference) {
+                let last = work.last();
+                if let Some(text) = last.text(&args.reference) {
                     return Ok(SnapshotTextRead {
                         text: text.to_owned(),
+                        parts: last.parts(&args.reference),
                     });
                 }
                 let reference = work.place(&args.reference).await?;
                 let item = work.read(&reference).await?;
-                Ok(SnapshotTextRead { text: item.body })
+                Ok(SnapshotTextRead {
+                    parts: item.written_parts(),
+                    text: item.body,
+                })
+            }
+        });
+        let work = self.work.clone();
+        let write = Command::for_request(Effect::Sets, move |args: WriteIssue| {
+            let work = work.clone();
+            async move { work.write(&args).await }
+        });
+        let work = self.work.clone();
+        let comments = Command::for_request(Effect::Reads, move |args: ListComments| {
+            let work = work.clone();
+            async move {
+                let reference = work.place(&args.reference).await?;
+                let item = work.read(&reference).await?;
+                Ok(CommentsListed {
+                    comments: work.all_comments(&item).await?,
+                })
             }
         });
         let work = self.work.clone();
@@ -420,6 +441,7 @@ impl Area for WorkArea {
             create,
             edit,
             text,
+            write,
             report_file,
             report_sort,
         ]
@@ -431,6 +453,7 @@ impl Area for WorkArea {
             release,
             end,
             comment,
+            comments,
             link,
             unlink,
             report_list,

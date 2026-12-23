@@ -77,6 +77,7 @@ issue_show reads open-world
 issue_create writes open-world
 issue_edit sets open-world
 issue_read_snapshot reads open-world
+issue_write sets open-world
 report_create writes open-world
 report_move writes open-world
 issue_search_snapshot reads
@@ -84,6 +85,7 @@ issue_claim sets
 issue_release sets
 issue_end_work destroys
 issue_comment writes
+issue_list_comments reads
 issue_link sets
 issue_unlink sets
 report_list reads

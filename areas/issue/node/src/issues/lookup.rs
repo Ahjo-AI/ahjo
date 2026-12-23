@@ -166,6 +166,7 @@ impl Issues {
             {
                 out.push(Item {
                     body: String::new(),
+                    parts: Vec::new(),
                     ..found.clone()
                 });
             }

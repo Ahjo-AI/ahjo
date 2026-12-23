@@ -1,5 +1,5 @@
 //! Typed issue commands shared by the node and clients.
-use crate::{Item, Line, Listed};
+use crate::{Item, Line, Listed, TextPart};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -415,6 +415,52 @@ pub struct ReadSnapshot {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct SnapshotTextRead {
     pub text: String,
+    /// The same text as the pieces it is made of, each as written, for an
+    /// app that edits one; none for a pull request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<WrittenPart>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WrittenPart {
+    pub part: TextPart,
+    pub text: String,
+}
+/// For the app's own fields: replaces one text while it still says `was`,
+/// else writes nothing and answers what it says now.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WriteIssue {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub part: TextPart,
+    pub text: String,
+    /// What the text said when the edit started.
+    pub was: String,
+}
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct IssueWritten {
+    pub outcome: WriteOutcome,
+    /// What the text says now.
+    pub now: String,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WriteOutcome {
+    /// It says what was sent, also when it already did.
+    Written,
+    /// Somebody else changed it since the edit started; nothing was written.
+    Changed,
+}
+/// Every comment on one Bead, oldest first.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListComments {
+    #[serde(rename = "ref")]
+    pub reference: String,
+}
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct CommentsListed {
+    pub comments: Vec<IssueComment>,
 }
 /// Search the last snapshot without refreshing it, including its private text.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -483,5 +529,7 @@ ahjo_core::typed_commands! {
     LinkIssue => "issue_link", IssueShown, timeout Duration::from_secs(95);
     UnlinkIssue => "issue_unlink", IssueShown, timeout Duration::from_secs(95);
     ReadSnapshot => "issue_read_snapshot", SnapshotTextRead, timeout Duration::from_secs(30);
+    WriteIssue => "issue_write", IssueWritten, timeout Duration::from_secs(95);
+    ListComments => "issue_list_comments", CommentsListed, timeout Duration::from_secs(35);
     SearchSnapshot => "issue_search_snapshot", SnapshotMatches, timeout Duration::from_secs(30);
 }

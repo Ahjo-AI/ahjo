@@ -43,7 +43,30 @@ pub struct Item {
     /// Markdown: the description, then a Bead's design, acceptance criteria,
     /// notes and close reason under their own headings.
     pub body: String,
+    // Where each written text stands in `body`: the node's alone, never sent.
+    #[serde(skip)]
+    pub parts: Vec<(TextPart, std::ops::Range<usize>)>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub comment_count: u32,
     pub family: Family,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// One of an item's written texts, each edited on its own. A GitHub issue
+/// has its title and description alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TextPart {
+    Title,
+    Description,
+    Design,
+    Acceptance,
+    Notes,
+    /// Why it closed; written by closing it.
+    Reason,
 }
 
 /// The items an item is linked with, by canonical reference; a Bead in
@@ -109,6 +132,27 @@ impl Family {
 }
 
 impl Item {
+    /// Its texts under the title, in the order `body` holds them.
+    pub fn written_parts(&self) -> Vec<crate::commands::WrittenPart> {
+        let written = |(part, _): &(TextPart, _)| crate::commands::WrittenPart {
+            part: *part,
+            text: self.written(*part).to_owned(),
+        };
+        self.parts.iter().map(written).collect()
+    }
+
+    /// What stands in one of its texts now; empty when nothing is written.
+    pub fn written(&self, part: TextPart) -> &str {
+        if part == TextPart::Title {
+            return &self.title;
+        }
+        self.parts
+            .iter()
+            .find(|(p, _)| *p == part)
+            .and_then(|(_, at)| self.body.get(at.clone()))
+            .unwrap_or("")
+    }
+
     /// The one line that names the item to an agent, as CHROTE's Send
     /// writes it: `bead <id>: <title>`, with the store's folder after the id
     /// when `store` is given because the id alone does not place it, or

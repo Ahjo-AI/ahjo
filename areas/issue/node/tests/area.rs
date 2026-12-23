@@ -39,6 +39,8 @@ fn commands_are_registered_for_cli_and_mcp() {
             "issue_link",
             "issue_unlink",
             "issue_read_snapshot",
+            "issue_write",
+            "issue_list_comments",
             "issue_search_snapshot"
         ]
     );

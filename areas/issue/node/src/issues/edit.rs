@@ -4,11 +4,14 @@
 //! carries a code of the contract's with the safe next step.
 
 use ahjo_core::Error;
-use ahjo_issue_contract::commands::{EditIssue, IssueComment, IssueLinkKind, SHOWN_COMMENTS};
+use ahjo_issue_contract::commands::{
+    EditIssue, IssueComment, IssueLinkKind, IssueWritten, SHOWN_COMMENTS, WriteIssue, WriteOutcome,
+};
 use ahjo_issue_contract::issue_ref::IssueRef;
 use ahjo_issue_contract::{
     BAD_REQUEST, CHANGE_UNKNOWN, CLAIMED, CYCLE, INVALID_REFERENCE, INVALID_VALUE, LINK_CONFLICT,
     NO_STORE, NOT_CLAIMABLE, NOT_FOUND, NOT_LINKED, NOT_SUPPORTED, OTHER_STORE, TRACKER_ERROR,
+    TextPart,
 };
 
 use super::beads::{TRY_AGAIN, change_unknown};
@@ -127,6 +130,65 @@ impl Issues {
         }
         self.refresh();
         self.changed(&reference).await
+    }
+
+    /// Replaces one text while it still says what the edit started from.
+    /// Neither tracker has a compare-and-set, so a change made between this
+    /// read and this write is still lost.
+    pub async fn write(&self, asked: &WriteIssue) -> Result<IssueWritten, Error> {
+        let text = asked.text.trim();
+        let new = || Some(text.to_owned());
+        let mut edit = EditIssue::default();
+        match asked.part {
+            TextPart::Title if text.is_empty() || text.contains('\n') => {
+                return Err(Error::new(BAD_REQUEST, "a title is one line, not empty"));
+            }
+            TextPart::Title => edit.title = new(),
+            TextPart::Description => edit.description = new(),
+            TextPart::Design => edit.design = new(),
+            TextPart::Acceptance => edit.acceptance = new(),
+            TextPart::Notes => edit.notes = new(),
+            TextPart::Reason => {
+                return Err(Error::new(
+                    NOT_SUPPORTED,
+                    "why it closed is written by closing it",
+                ));
+            }
+        }
+        let reference = self.place(&asked.reference).await?;
+        if matches!(reference, IssueRef::Issue { .. }) {
+            github_takes(&edit)?;
+        }
+        let current = self.read(&reference).await?;
+        let now = current.written(asked.part);
+        let answer = |outcome, now: &str| {
+            Ok(IssueWritten {
+                outcome,
+                now: now.to_owned(),
+            })
+        };
+        // A retry of a write that did arrive finds its own text.
+        if is_same_text(now, text) {
+            return answer(WriteOutcome::Written, now);
+        }
+        if !is_same_text(now, &asked.was) {
+            return answer(WriteOutcome::Changed, now);
+        }
+        match &reference {
+            IssueRef::Bead { folder, id, .. } => {
+                self.edit_bead(folder, id, &current, &edit).await?
+            }
+            IssueRef::Issue {
+                owner,
+                repo,
+                number,
+            } => {
+                self.edit_github(&format!("{owner}/{repo}"), *number, &current, &edit)
+                    .await?
+            }
+        }
+        self.refresh();
+        answer(WriteOutcome::Written, text)
     }
 
     async fn edit_bead(
@@ -355,30 +417,33 @@ impl Issues {
             .write(&bead.folder, &args)
             .await
             .map_err(refused)?;
-        // A comment changes nothing the list shows, so the snapshot stands.
+        // The list shows only how many there are, which the store's watcher
+        // sends on.
         self.changed(&bead.reference).await
     }
 
     /// A Bead's latest comments, at most [`SHOWN_COMMENTS`] with the newest
     /// last, and how many earlier ones there are; none for a GitHub issue.
     pub async fn comments(&self, item: &Item) -> Result<(Vec<IssueComment>, usize), Error> {
+        let mut all = self.all_comments(item).await?;
+        let earlier = all.len().saturating_sub(SHOWN_COMMENTS);
+        Ok((all.split_off(earlier), earlier))
+    }
+
+    /// Every comment on a Bead, the newest last; none for a GitHub issue.
+    pub async fn all_comments(&self, item: &Item) -> Result<Vec<IssueComment>, Error> {
         let Ok(IssueRef::Bead { folder, id, .. }) =
             ahjo_issue_contract::issue_ref::parse_resolved(&item.reference)
         else {
-            return Ok((Vec::new(), 0));
+            return Ok(Vec::new());
         };
         let all = self.0.bd.comments(&folder, &id).await.map_err(refused)?;
-        let earlier = all.len().saturating_sub(SHOWN_COMMENTS);
-        let shown = all
-            .into_iter()
-            .skip(earlier)
-            .map(|c| IssueComment {
-                author: c.author,
-                created: c.created_at,
-                text: c.text,
-            })
-            .collect();
-        Ok((shown, earlier))
+        let comment = |c: super::beads::Comment| IssueComment {
+            author: c.author,
+            created: c.created_at,
+            text: c.text,
+        };
+        Ok(all.into_iter().map(comment).collect())
     }
 
     /// Links `written` to `to` as `kind` says, read "ref <kind> to".
@@ -532,6 +597,12 @@ impl Issues {
             )),
         }
     }
+}
+
+/// Whether two texts say the same: a tracker may keep another line ending,
+/// and the space around a text is not shown.
+fn is_same_text(a: &str, b: &str) -> bool {
+    a.trim().lines().eq(b.trim().lines())
 }
 
 /// Refuses, by name, the first field `edit` gives that a GitHub issue does

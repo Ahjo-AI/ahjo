@@ -2,7 +2,9 @@
 //! Bead's family worked out from the whole store.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
+use ahjo_issue_contract::TextPart;
 use ahjo_issue_contract::issue_ref::IssueRef;
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -52,33 +54,38 @@ pub fn parse(json: &str, node: &str, folder: &str) -> Result<Vec<Item>> {
     }
     let mut items: Vec<Item> = raw
         .iter()
-        .map(|bead| Item {
-            reference: reference(&bead.id),
-            id: bead.id.clone(),
-            title: bead.title.clone(),
-            status: bead.status.clone(),
-            kind: bead.issue_type.clone(),
-            priority: bead.priority,
-            url: None,
-            author: bead.created_by.clone(),
-            // An empty assignee is nobody.
-            assignees: bead
-                .assignee
-                .iter()
-                .filter(|a| !a.trim().is_empty())
-                .cloned()
-                .collect(),
-            labels: bead.labels.clone(),
-            created: bead.created_at.clone(),
-            updated: bead.updated_at.clone(),
-            closed: bead.closed_at.clone(),
-            started: bead.started_at.clone(),
-            until: bead.defer_until.clone(),
-            body: body(bead),
-            family: Family {
-                parent: bead.parent.as_deref().map(reference),
-                ..families.remove(bead.id.as_str()).unwrap_or_default()
-            },
+        .map(|bead| {
+            let (body, parts) = body(bead);
+            Item {
+                reference: reference(&bead.id),
+                id: bead.id.clone(),
+                title: bead.title.clone(),
+                status: bead.status.clone(),
+                kind: bead.issue_type.clone(),
+                priority: bead.priority,
+                url: None,
+                author: bead.created_by.clone(),
+                // An empty assignee is nobody.
+                assignees: bead
+                    .assignee
+                    .iter()
+                    .filter(|a| !a.trim().is_empty())
+                    .cloned()
+                    .collect(),
+                labels: bead.labels.clone(),
+                created: bead.created_at.clone(),
+                updated: bead.updated_at.clone(),
+                closed: bead.closed_at.clone(),
+                started: bead.started_at.clone(),
+                until: bead.defer_until.clone(),
+                body,
+                parts,
+                comment_count: bead.comment_count,
+                family: Family {
+                    parent: bead.parent.as_deref().map(reference),
+                    ..families.remove(bead.id.as_str()).unwrap_or_default()
+                },
+            }
         })
         .collect();
     items.sort_by(|a, b| b.updated.cmp(&a.updated));
@@ -94,23 +101,34 @@ fn push_once(list: &mut Vec<String>, reference: String) {
     }
 }
 
-/// The description, then the other written fields under headings.
-fn body(bead: &RawBead) -> String {
+/// The description, then the other written fields under headings, and where
+/// each stands in it.
+fn body(bead: &RawBead) -> (String, Vec<(TextPart, Range<usize>)>) {
     let mut body = bead.description.trim().to_owned();
-    for (heading, text) in [
-        ("Design", &bead.design),
-        ("Acceptance criteria", &bead.acceptance_criteria),
-        ("Notes", &bead.notes),
-        ("Close reason", &bead.close_reason),
+    let mut parts = Vec::new();
+    if !body.is_empty() {
+        parts.push((TextPart::Description, 0..body.len()));
+    }
+    for (part, heading, text) in [
+        (TextPart::Design, "Design", &bead.design),
+        (
+            TextPart::Acceptance,
+            "Acceptance criteria",
+            &bead.acceptance_criteria,
+        ),
+        (TextPart::Notes, "Notes", &bead.notes),
+        (TextPart::Reason, "Close reason", &bead.close_reason),
     ] {
         if let Some(text) = text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
             if !body.is_empty() {
                 body.push_str("\n\n");
             }
-            body.push_str(&format!("## {heading}\n\n{text}"));
+            body.push_str(&format!("## {heading}\n\n"));
+            parts.push((part, body.len()..body.len() + text.len()));
+            body.push_str(text);
         }
     }
-    body
+    (body, parts)
 }
 
 #[derive(Deserialize)]
@@ -146,6 +164,8 @@ struct RawBead {
     notes: Option<String>,
     #[serde(default)]
     close_reason: Option<String>,
+    #[serde(default)]
+    comment_count: u32,
     #[serde(default)]
     parent: Option<String>,
     #[serde(default)]
@@ -201,6 +221,9 @@ mod tests {
             old.body
                 .ends_with("## Close reason\n\nSuperseded by the seam")
         );
+        assert_eq!(old.written(TextPart::Reason), "Superseded by the seam");
+        assert_eq!(old.written(TextPart::Notes), "");
+        assert!(old.body.starts_with(old.written(TextPart::Description)));
         assert!(
             items.windows(2).all(|w| w[0].updated >= w[1].updated),
             "newest first"

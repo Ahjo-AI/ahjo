@@ -3,7 +3,9 @@
 //! and asks the node which items' text holds the words it searches for
 //! (`docs/work.md`, The seam).
 
+use crate::commands::WrittenPart;
 use crate::model::{ProjectView, Snapshot};
+use crate::{Item, TextPart};
 
 impl Snapshot {
     /// This snapshot with every item's text left out, as the channel sends
@@ -36,6 +38,13 @@ impl Snapshot {
             .map(|(_, text)| text.body)
     }
 
+    /// The pieces [`Self::text`] is made of; none for a pull request.
+    pub fn parts(&self, reference: &str) -> Vec<WrittenPart> {
+        self.texts()
+            .find(|(r, _)| r == reference)
+            .map_or_else(Vec::new, |(_, text)| text.parts())
+    }
+
     /// The references of the items holding every one of `terms` (see
     /// [`terms`]) in their id, title, labels or text.
     pub fn matching(&self, terms: &[String]) -> Vec<String> {
@@ -65,6 +74,7 @@ impl Snapshot {
                             title: &i.title,
                             labels: &i.labels,
                             body: &i.body,
+                            source: Source::Bead(i),
                         };
                         (i.reference.clone(), text)
                     })
@@ -76,19 +86,20 @@ impl Snapshot {
                         let issues = w
                             .issues
                             .iter()
-                            .map(|i| (i.number, &i.title, &i.labels, &i.body));
+                            .map(|i| (i.number, &i.title, &i.labels, &i.body, Source::Issue));
                         let pulls = w
                             .pulls
                             .iter()
-                            .map(|p| (p.number, &p.title, &p.labels, &p.body));
+                            .map(|p| (p.number, &p.title, &p.labels, &p.body, Source::Pull));
                         issues.chain(pulls)
                     })
-                    .map(|(n, title, labels, body)| {
+                    .map(|(n, title, labels, body, source)| {
                         let text = Text {
                             id: format!("#{n}"),
                             title,
                             labels,
                             body,
+                            source,
                         };
                         (github_reference(&repo.name, n), text)
                     })
@@ -128,11 +139,30 @@ struct Text<'a> {
     title: &'a str,
     labels: &'a [String],
     body: &'a str,
+    source: Source<'a>,
+}
+
+/// What the text is of, which says what pieces it is written in.
+enum Source<'a> {
+    Bead(&'a Item),
+    Issue,
+    Pull,
 }
 
 impl Text<'_> {
     fn haystack(&self) -> String {
         haystack(&self.id, self.title, self.body, self.labels)
+    }
+
+    fn parts(&self) -> Vec<WrittenPart> {
+        match self.source {
+            Source::Bead(item) => item.written_parts(),
+            Source::Issue => vec![WrittenPart {
+                part: TextPart::Description,
+                text: self.body.to_owned(),
+            }],
+            Source::Pull => Vec::new(),
+        }
     }
 }
 

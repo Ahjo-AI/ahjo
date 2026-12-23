@@ -57,6 +57,11 @@ pub fn parse(json: &str, owner: &str, repo: &str) -> Result<Item> {
         closed: raw.closed_at,
         started: None,
         until: None,
+        parts: vec![(
+            ahjo_issue_contract::TextPart::Description,
+            0..raw.body.len(),
+        )],
+        comment_count: 0,
         body: raw.body,
         family: Family {
             parent: raw.parent.as_ref().map(reference),

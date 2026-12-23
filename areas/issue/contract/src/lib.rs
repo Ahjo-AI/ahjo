@@ -10,7 +10,7 @@ pub mod text;
 /// The syntax of a work item's reference, for pages that recognise one in text.
 pub use ahjo_issue_ref as issue_ref;
 pub use ahjo_issue_ref::IssueRef;
-pub use item::{Family, Item};
+pub use item::{Family, Item, TextPart};
 pub use list::{Line, List, Listed};
 pub use model::*;
 pub use resolver::{Found, Resolver, Resolving};

@@ -212,6 +212,80 @@ async fn a_beads_own_texts_are_written_each_in_its_field() {
     }
 }
 
+/// A person's edit takes minutes, and an agent may write the same text
+/// meanwhile: neither one's words may be lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_changed_since_the_edit_started_is_not_written_over() {
+    let (node, dir) = start("issue-write", "wr", 1).await;
+    let write = |part: &str, text: &str, was: &str| {
+        let args = json!({"ref": "wr-1", "part": part, "text": text, "was": was});
+        node.call("issue_write", args)
+    };
+    calls(&dir);
+    let answer = write("description", "Mine\n", "D1").await.unwrap();
+    assert_eq!(answer, json!({"outcome": "written", "now": "Mine"}));
+    assert_eq!(writes(&dir), ["update wr-1 --description=Mine"]);
+
+    // The same write again, its first answer lost, is not a clash.
+    let answer = write("description", "Mine", "D1").await.unwrap();
+    assert_eq!(answer["outcome"], "written");
+    assert!(writes(&dir).is_empty());
+
+    let edit = json!({"ref": "wr-1", "description": "Theirs", "notes": "N"});
+    node.call("issue_edit", edit).await.unwrap();
+    calls(&dir);
+    let answer = write("description", "Mine, longer", "Mine").await.unwrap();
+    assert_eq!(answer, json!({"outcome": "changed", "now": "Theirs"}));
+    assert!(writes(&dir).is_empty());
+    assert_eq!(stored(&dir, "wr-1", "description"), "Theirs");
+    // Theirs seen, mine replaces it; another text's change is no clash.
+    write("description", "Mine, longer", "Theirs")
+        .await
+        .unwrap();
+    assert_eq!(stored(&dir, "wr-1", "description"), "Mine, longer");
+    assert_eq!(stored(&dir, "wr-1", "notes"), "N");
+
+    // A text not written yet starts from nothing; a title stands alone.
+    write("design", "## Plan\n\nOne", "").await.unwrap();
+    assert_eq!(stored(&dir, "wr-1", "design"), "## Plan\n\nOne");
+    write("title", "T1 again", "T1").await.unwrap();
+    assert_eq!(stored(&dir, "wr-1", "title"), "T1 again");
+
+    let read = json!({"reference": "wr-1"});
+    let read = node.call("issue_read_snapshot", read).await.unwrap();
+    assert_eq!(
+        read["parts"],
+        json!([
+            {"part": "description", "text": "Mine, longer"},
+            {"part": "design", "text": "## Plan\n\nOne"},
+            {"part": "notes", "text": "N"},
+        ])
+    );
+
+    for (args, expected) in [
+        (
+            json!({"ref": "wr-1", "part": "title", "text": " ", "was": "T1 again"}),
+            "bad_request",
+        ),
+        (
+            json!({"ref": "wr-1", "part": "reason", "text": "x", "was": ""}),
+            "not_supported",
+        ),
+        (
+            json!({"ref": "o/r#3", "part": "notes", "text": "x", "was": ""}),
+            "not_supported",
+        ),
+    ] {
+        assert_eq!(
+            code(&node, "issue_write", args.clone()).await,
+            expected,
+            "{args}"
+        );
+    }
+    node.stop().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn refusals_name_what_was_wrong() {
     let (node, dir) = start("issue-refusals", "rf", 2).await;
@@ -327,6 +401,14 @@ async fn comments_are_added_and_read_back_newest_last() {
     assert_eq!(shown["earlier_comments"], 3);
     assert_eq!(comments[0]["text"], "C4");
     assert_eq!(comments[19]["text"], "C23");
+    let all = node
+        .call("issue_list_comments", json!({"ref": "cm-1"}))
+        .await
+        .unwrap();
+    let all = all["comments"].as_array().unwrap();
+    assert_eq!(all.len(), 23);
+    assert_eq!(all[1]["text"], "--status=closed");
+    assert_eq!(all[22]["text"], "C23");
 
     // Refusals write nothing.
     calls(&dir);
