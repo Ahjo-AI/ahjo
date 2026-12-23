@@ -1,6 +1,7 @@
 //! Serving one instance of a product.
 
 use std::fs::{File, TryLockError};
+use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
@@ -274,10 +275,25 @@ impl Instance {
 /// How long a folder is waited for that is held while no server answers.
 const LEFT: Duration = Duration::from_secs(3);
 
-/// Whether something listens where the server of `data` recorded it does.
+/// Whether a server answers where the one of `data` recorded it does. That
+/// it takes a connection says nothing: whoever has a killed server's lock
+/// has the socket it listened on, too.
 fn is_answered(data: &Path) -> bool {
-    (address::recorded(data).and_then(|at| at.parse().ok()))
-        .is_some_and(|at| TcpStream::connect_timeout(&at, Duration::from_millis(500)).is_ok())
+    let Some(at) = address::recorded(data).and_then(|at| at.parse().ok()) else {
+        return false;
+    };
+    let answer = |at: SocketAddr| -> std::io::Result<()> {
+        let most = Duration::from_millis(500);
+        let mut server = TcpStream::connect_timeout(&at, most)?;
+        server.set_write_timeout(Some(most))?;
+        server.set_read_timeout(Some(most))?;
+        write!(
+            server,
+            "GET /api/health HTTP/1.1\r\nHost: {at}\r\nConnection: close\r\n\r\n"
+        )?;
+        server.read_exact(&mut [0])
+    };
+    answer(at).is_ok()
 }
 
 /// Takes the instance's data folder, until the file is dropped or the
@@ -286,7 +302,7 @@ fn is_answered(data: &Path) -> bool {
 /// waited for, or a server could not be started again at once. So is whoever
 /// else has the folder and does not answer at a recorded address, such as a
 /// server that is stopping or has not recorded one yet. When another program
-/// listens at the address a killed server had, it is refused at once.
+/// answers at the address a killed server had, it is refused at once.
 fn take(product: Product, data: &Path) -> Result<File> {
     std::fs::create_dir_all(data).with_context(|| format!("creating {}", data.display()))?;
     let path = data.join(LOCK);
