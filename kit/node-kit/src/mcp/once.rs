@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
-use crate::{Command, Effect};
+use crate::Command;
 
 /// The argument that carries a key.
 pub const KEY: &str = "idempotency_key";
@@ -229,6 +229,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::Effect;
     use schemars::JsonSchema;
     use serde::Deserialize;
 

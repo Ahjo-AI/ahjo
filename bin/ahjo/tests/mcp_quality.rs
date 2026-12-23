@@ -287,6 +287,13 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
         assert_eq!(found, [name]);
     }
 
+    // A null for a field that may be left out is taken still, though the
+    // schema no longer offers it.
+    let nulls = json!({ "query": "host_show", "area": null, "cursor": null });
+    let params = json!({ "name": "command_search", "arguments": nulls });
+    let (_, taken) = post(address, "/mcp/muse", request("tools/call", params)).await;
+    assert_eq!(taken["result"]["isError"], false, "{taken}");
+
     // Finding nothing costs no more than finding something.
     for query in ["zzyzx", "xylophone quartet rehearsal"] {
         let (found, size) = search(address, query).await;

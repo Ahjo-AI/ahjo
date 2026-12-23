@@ -1,13 +1,16 @@
 //! A tool's input schema as a chat is given it. A model reads every schema
 //! of its tool list, so what a derived schema repeats or says for the
-//! command line's sake is left out. What the tool takes stays the same.
+//! command line's sake is left out. The tool goes on taking all it took: a
+//! null for a field that may be left out too, which the schema no longer
+//! offers.
 
 use serde_json::Value;
 
 /// Takes out of `schema`, a tool's: its own title and description, which
 /// the tool has beside it; and everywhere in it the titles, the marks for
 /// the command line, a null where a field may be left out, a default of
-/// null or false, and the bounds that only say how a number is stored.
+/// null or false, and the bounds that only say how a number is stored. A bound
+/// of the tool's own stays.
 pub(super) fn lighten(schema: &mut Value) {
     if let Some(fields) = schema.as_object_mut() {
         fields.shift_remove("$schema");
@@ -30,15 +33,13 @@ fn part(schema: &mut Value, required: bool) {
     if let Some(Value::String(said)) = fields.get_mut("description") {
         *said = said.replace('\n', " ");
     }
-    let stored = |format: &Value| {
-        let format = format.as_str().unwrap_or_default();
-        format.starts_with("uint") || format.starts_with("int")
-    };
-    if fields.get("format").is_some_and(stored) {
+    let format = fields.get("format").and_then(Value::as_str);
+    if let Some((least, most)) = format.and_then(stored) {
         fields.shift_remove("format");
-        fields.shift_remove("maximum");
-        if fields.get("minimum").and_then(Value::as_f64) == Some(0.0) {
-            fields.shift_remove("minimum");
+        for (key, bound) in [("minimum", least), ("maximum", most)] {
+            if bound.is_some() && fields.get(key).and_then(Value::as_f64) == bound {
+                fields.shift_remove(key);
+            }
         }
     }
     if !required {
@@ -71,6 +72,28 @@ fn part(schema: &mut Value, required: bool) {
             some.iter_mut().for_each(|one| part(one, true));
         }
     }
+}
+
+/// The least and the most a whole number stored as `format` can be, as a
+/// derived schema says them: only for the small ones. None for any other
+/// format.
+fn stored(format: &str) -> Option<(Option<f64>, Option<f64>)> {
+    let (signed, bits) = match format.strip_prefix("uint") {
+        Some(bits) => (false, bits),
+        None => (true, format.strip_prefix("int")?),
+    };
+    let bits = match bits {
+        "" => None,
+        bits => Some(bits.parse::<i32>().ok()?),
+    };
+    let small = bits.filter(|bits| *bits <= 32);
+    Some(match signed {
+        false => (Some(0.0), small.map(|bits| 2f64.powi(bits) - 1.0)),
+        true => (
+            small.map(|bits| -(2f64.powi(bits - 1))),
+            small.map(|bits| 2f64.powi(bits - 1) - 1.0),
+        ),
+    })
 }
 
 /// Takes the null out of what a field that may be left out can be.
@@ -118,6 +141,8 @@ mod tests {
                 "watts": { "type": ["integer", "null"], "format": "uint16",
                            "minimum": 1, "maximum": 65535 },
                 "hours": { "type": "integer", "format": "uint", "minimum": 0 },
+                "lamps": { "type": "integer", "format": "uint32", "minimum": 0, "maximum": 200 },
+                "step": { "type": "integer", "format": "int32", "minimum": 0 },
                 "share": { "type": "number", "format": "double", "minimum": 0, "maximum": 1 },
                 "kind": { "anyOf": [{ "$ref": "#/$defs/Kind" }, { "type": "null" }],
                           "description": "Which." },
@@ -138,6 +163,9 @@ mod tests {
                     "warm": { "type": "boolean", "default": true },
                     "watts": { "type": "integer", "minimum": 1 },
                     "hours": { "type": "integer" },
+                    // Its own bounds, not its storage's.
+                    "lamps": { "type": "integer", "maximum": 200 },
+                    "step": { "type": "integer", "minimum": 0 },
                     "share": { "type": "number", "format": "double", "minimum": 0, "maximum": 1 },
                     "kind": { "$ref": "#/$defs/Kind", "description": "Which." },
                     // It must be given, and may be null.

@@ -245,7 +245,8 @@ fn connector_rules(node: &NodeSection) -> String {
         code and what to do next: base_required means file_read first and pass its \
         version as base; guard_paused means a guard stopped the write, so tell the user \
         its reason before repeating it. To see a screenshot or render an agent made, \
-        run file_list_images on the folder it saved to, then file_read_image."
+        run file_list_images on the folder it saved to, then file_read_image, both with \
+        command_read."
     )
 }
 
@@ -615,7 +616,8 @@ mod tests {
         code and what to do next: base_required means file_read first and pass its \
         version as base; guard_paused means a guard stopped the write, so tell the user \
         its reason before repeating it. To see a screenshot or render an agent made, \
-        run file_list_images on the folder it saved to, then file_read_image.";
+        run file_list_images on the folder it saved to, then file_read_image, both with \
+        command_read.";
         let landmass = NodeSection {
             brief: Some("/home/perttu/skills/swarm-brief/SKILL.md".into()),
             ..NodeSection::default()
