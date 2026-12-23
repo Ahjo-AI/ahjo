@@ -47,11 +47,7 @@ pub const SEND_AGAIN: &str = "Send again";
 
 /// Why what was written did not arrive: a line of its own between the text
 /// and its acts, as wide as they are.
-pub fn said(
-    t: &Theme,
-    selector: impl Into<String>,
-    why: impl Into<SharedString>,
-) -> impl IntoElement + use<> {
+pub fn said(t: &Theme, selector: impl Into<String>, why: impl Into<SharedString>) -> gpui::Div {
     let (selector, why) = (selector.into(), why.into());
     div()
         .debug_selector(move || selector)

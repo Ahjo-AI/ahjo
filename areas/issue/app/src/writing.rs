@@ -725,13 +725,7 @@ impl Issue {
 
     /// Why a draft's last save did not arrive, on a line of its own over its
     /// acts.
-    fn said_of(
-        &self,
-        t: &Theme,
-        reference: &str,
-        field: Field,
-        cx: &gpui::App,
-    ) -> Option<impl IntoElement + use<>> {
+    fn said_of(&self, t: &Theme, reference: &str, field: Field, cx: &gpui::App) -> Option<Div> {
         let said = self.drafts.read(cx).get(reference, field)?.said.clone()?;
         Some(comment::said(t, "issue-not-saved", said))
     }
@@ -835,10 +829,7 @@ impl Issue {
         over.extend(self.both_texts(t, reference, TextPart::Title, place, cx));
         over.extend(self.discard_asked(t, reference, title, place, cx));
         let drafts = self.drafts.read(cx);
-        over.extend(
-            self.said_of(t, reference, title, cx)
-                .map(|said| div().child(said)),
-        );
+        over.extend(self.said_of(t, reference, title, cx));
         if let Some(finish) = drafts.get(reference, Field::Finish).cloned() {
             let asked = self.discard_asked(t, reference, Field::Finish, place, cx);
             let acts = div().flex_none().flex().gap(px(size::HEAD_GAP));
