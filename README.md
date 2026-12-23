@@ -105,8 +105,8 @@ desk --help      # how an agent asks
 
 It puts the `desk` command, the app and `ahjo` in `~/.local/bin` and starts
 the desk's server as a systemd user service on `127.0.0.1:7320`. `ahjo
-upgrade` updates it, and `ahjo uninstall desk` removes it and keeps your
-questions and answers.
+upgrade --release latest` updates it, and `ahjo uninstall desk` removes it
+and keeps your questions and answers.
 
 ![Ahjo Desk: an agent's question with two options side by side](docs/images/desk-compare.png)
 <sub>An agent's question in Ahjo Desk, with its two options side by side.</sub>

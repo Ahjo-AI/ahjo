@@ -341,6 +341,8 @@ async fn from_backup(flags: &Flags, folder: &Path) -> Result<Value, Error> {
         data: Some(data.clone()),
         ..flags.clone()
     };
+    let beside_before =
+        [Record::app(product)?, Record::ahjo()?].map(|record| (record.clone(), record.0.exists()));
     let error = match install(&flags).await {
         Ok(mut done) => {
             // The desk is made, whatever becomes of the copy.
@@ -402,6 +404,12 @@ async fn from_backup(flags: &Flags, folder: &Path) -> Result<Value, Error> {
             }
         }
         Err(e) => gone(Err(e), &data),
+    }
+    // So do an app and an `ahjo` it was the first to put here.
+    for (record, was_there) in &beside_before {
+        if !was_there && let Err(e) = record.remove() {
+            gone(Err(std::io::Error::other(e.message)), &record.0);
+        }
     }
     // A program put where there was none, or in another --root, goes.
     // One the user has put there since, such as a link, is theirs.
@@ -579,6 +587,18 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
         )
     })?;
     let version = version_of_program(&from, product.name)?;
+    let app = match &flags.app {
+        Some(app) => {
+            let wrong =
+                |why: String| Error::new("no_binary", format!("--app {}: {why}", app.display()));
+            let app = std::fs::canonicalize(app).map_err(|e| wrong(e.to_string()))?;
+            if !app.is_file() {
+                return Err(wrong("not a file".into()));
+            }
+            Some(app)
+        }
+        None => Some(app_beside(product, &from)).filter(|app| app.is_file()),
+    };
     let root = match &flags.root {
         Some(root) => root.clone(),
         None => home()?.join(".local"),
@@ -727,6 +747,14 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
         record.put(&from, &program)?;
         did.push(format!("put {} at {}", from.display(), program.display()));
     }
+    // Before its server starts: one that then does not answer can be
+    // removed with the `ahjo` put here. One made from a backup is taken
+    // away whole when it fails, so there they come last.
+    let mut notes = Vec::new();
+    let app = app.as_deref();
+    if flags.backup.is_none() {
+        beside(product, app, &program, &units, &mut did, &mut notes)?;
+    }
 
     if let Some(folder) = &flags.backup {
         let folder = std::path::absolute(folder).map_err(|e| io("finding", folder, e))?;
@@ -746,7 +774,7 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
             Ok(_) => format!("It answers at {given}."),
             Err(why) => format!("It does not answer at {given} now: {why}."),
         };
-        let notes = beside(flags, &from, &program, &units, &home_at, &mut did)?;
+        tell_app(product, &home_at, &mut did, &mut notes);
         let offered = connect::offer(App::Product(product), &name).await;
         let summary = format!(
             "{}\n{} \"{name}\" is served by {given}; nothing of it runs here. {reach}\n\
@@ -827,14 +855,10 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
             port = listen.port()
         ),
     };
-    let notes = beside(
-        flags,
-        &from,
-        &program,
-        &units,
-        &listen.to_string(),
-        &mut did,
-    )?;
+    if flags.backup.is_some() {
+        beside(product, app, &program, &units, &mut did, &mut notes)?;
+    }
+    tell_app(product, &listen.to_string(), &mut did, &mut notes);
     // Beside the instances of the same name it uses or that use it, once.
     let offered = connect::offer(App::Product(product), &name).await;
     let summary = format!(
@@ -879,19 +903,16 @@ fn at_home(given: &str, product: Product) -> String {
     }
 }
 
-/// Once the instance is in place: its app beside `program`, with the
-/// address `at`, and `ahjo` itself where no node has put it. Adds what it
-/// did to `did`, and answers what the user should know besides.
+/// Puts the product's app beside `program`, and `ahjo` itself where no node
+/// has one. Adds what it did to `did`, and what it left to `notes`.
 fn beside(
-    flags: &Flags,
-    from: &Path,
+    product: Product,
+    app: Option<&Path>,
     program: &Path,
     units: &Path,
-    at: &str,
     did: &mut Vec<String>,
-) -> Result<Vec<String>, Error> {
-    let product = flags.product;
-    let mut notes = Vec::new();
+    notes: &mut Vec<String>,
+) -> Result<(), Error> {
     let mut offer = |record: Record, from: &Path, to: &Path| {
         match record.offer(from, to)? {
             Offered::Same => {}
@@ -900,29 +921,28 @@ fn beside(
         }
         Ok::<(), Error>(())
     };
-    let app = match &flags.app {
-        Some(app) => Some(
-            std::fs::canonicalize(app)
-                .map_err(|e| Error::new("no_binary", format!("--app {}: {e}", app.display())))?,
-        ),
-        None => Some(app_beside(product, from)).filter(|app| app.is_file()),
-    };
     if let Some(app) = app {
-        offer(Record::app(product)?, &app, &app_beside(product, program))?;
+        offer(Record::app(product)?, app, &app_beside(product, program))?;
     }
     if !placed::has_node(units) {
         let running = std::env::current_exe()
             .map_err(|e| Error::new("io", format!("finding the running ahjo: {e}")))?;
-        offer(Record::ahjo()?, &running, &program.with_file_name("ahjo"))?;
+        let (record, to) = placed::ahjo_for(program)?;
+        offer(record, &running, &to)?;
     }
-    if product.name == "desk" {
-        match desk_app::point_at(at)? {
-            Said::Nothing => {}
-            Said::Did(done) => did.push(done),
-            Said::Note(note) => notes.push(note),
-        }
+    Ok(())
+}
+
+/// Gives the Desk app the server at `at`, once it is in place.
+fn tell_app(product: Product, at: &str, did: &mut Vec<String>, notes: &mut Vec<String>) {
+    if product.name != "desk" {
+        return;
     }
-    Ok(notes)
+    match desk_app::point_at(at) {
+        Said::Nothing => {}
+        Said::Did(done) => did.push(done),
+        Said::Note(note) => notes.push(note),
+    }
 }
 
 fn said(did: &[String]) -> String {
@@ -1044,7 +1064,10 @@ fn uninstall(flags: &Flags) -> Result<Value, Error> {
     if product.name == "desk"
         && let Some(address) = &address
     {
-        did.extend(desk_app::forget(address)?);
+        match desk_app::forget(address) {
+            Said::Nothing => {}
+            Said::Did(done) | Said::Note(done) => did.push(done),
+        }
     }
     // The program and the app go with the last instance, and `ahjo` with
     // the last of all where no node runs it: only what install put there.

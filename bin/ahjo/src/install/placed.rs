@@ -92,7 +92,9 @@ impl Record {
     }
 
     /// As [`Record::put`], where `to` differs and is install's to replace,
-    /// and says so; one of the user's own is left, and that is said.
+    /// and says so; one of the user's own is left, and that is said. One
+    /// with the same bytes that install did not put there is the user's
+    /// too: it gets no record, so no upgrade or uninstall touches it.
     pub fn offer(&self, from: &Path, to: &Path) -> Result<Offered, Error> {
         if same_bytes(from, to) {
             return Ok(Offered::Same);
@@ -164,6 +166,17 @@ impl Removed {
             ),
         }
     }
+}
+
+/// Where a product's install or upgrade puts `ahjo`: where one of
+/// install's own already is, or beside `program`. There is one for the
+/// machine, whatever folders the products are in.
+pub(super) fn ahjo_for(program: &Path) -> Result<(Record, PathBuf), Error> {
+    let record = Record::ahjo()?;
+    let to = (record.file())
+        .filter(|file| record.is_ours(file))
+        .unwrap_or_else(|| program.with_file_name("ahjo"));
+    Ok((record, to))
 }
 
 /// The product's app, beside its program.

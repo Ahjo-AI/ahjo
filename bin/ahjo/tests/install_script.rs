@@ -579,7 +579,7 @@ fn desk_alone_installs_without_what_only_swarm_needs() {
         .run(&["desk", "--version", "0.1.0"])
         .exits(8)
         .says("ahjo install desk failed")
-        .says("ahjo upgrade desk replaces it");
+        .says("ahjo upgrade --release 0.1.0 replaces it");
 }
 
 #[test]
@@ -866,7 +866,7 @@ fn a_failing_ahjo_install_and_a_wrong_command_line_have_their_codes() {
         .run(&[])
         .exits(8)
         .says("ahjo install failed")
-        .says("ahjo upgrade replaces it");
+        .says("ahjo upgrade --release 0.2.0 replaces it");
 
     let trial = Trial::new().with_releases();
     trial

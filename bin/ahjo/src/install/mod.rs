@@ -851,10 +851,13 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
                 ),
             )
         })?;
-    // The `ahjo` a product alone had here is the node's from now on.
+    // The `ahjo` a product alone had here is the node's from now on, and
+    // one it had elsewhere is not needed beside the node's.
     let alone = placed::Record::ahjo()?;
     if alone.file().as_ref() == Some(&binary) {
         alone.forget()?;
+    } else if let Some(removed) = alone.remove()? {
+        did.push(removed.said());
     }
     // Only once its build serves does the machine follow the node.
     if let Some(record) = &follows {
@@ -969,8 +972,11 @@ fn uninstall(flags: &Flags) -> Result<Value, Error> {
         let mut paths = vec![previous(&unit.binary), app.clone(), previous(&app)];
         // Ahjo Desk or Ahjo Brain here still needs `ahjo`, to be upgraded
         // and removed: it goes with the last of them.
-        if placed::has_product() && !placed::has_node(&units) {
-            placed::Record::ahjo()?.keep(&unit.binary)?;
+        let alone = placed::Record::ahjo()?;
+        let another =
+            (alone.file()).is_some_and(|file| file != unit.binary && alone.is_ours(&file));
+        if placed::has_product() && !placed::has_node(&units) && !another {
+            alone.keep(&unit.binary)?;
             did.push(format!(
                 "left {}, for what else is installed here",
                 unit.binary.display()

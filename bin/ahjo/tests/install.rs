@@ -163,6 +163,8 @@ impl Machine {
             .env_remove("AHJO_DESK")
             .env_remove("AHJO_BRAIN")
             .env_remove("DESK_PROJECT")
+            .env_remove("AHJO_DESK_CONFIG")
+            .env_remove("AHJO_SWARM_CONFIG")
             .env("FAKE_SYSTEMD", self.dir.join("systemd"))
             .env("FAKE_SYSTEMD_UNITS", self.dir.join("units"))
             .env("FAKE_RELEASES", self.dir.join("releases"))
@@ -2171,12 +2173,130 @@ async fn ahjo_is_swarms_while_its_node_is_here_and_desks_after() {
         &second.with_file_name("ahjo-desk")
     ));
 
+    // An app the upgrade finds as it should be is still handed out.
+    let app = second.with_file_name("ahjo-desk");
+    let third = machine.desk_build("third");
+    std::fs::copy(&app, third.with_file_name("ahjo-desk")).unwrap();
+    machine.succeeded(&machine.ahjo(&third, "upgrade", &[]));
+    assert!(same_bytes(&machine.handed_out("ahjo-desk"), &app));
+
     machine.succeeded(&machine.ahjo(&second, "uninstall", &[]));
-    assert!(same_bytes(&machine.placed("ahjo"), &first));
+    assert!(same_bytes(&machine.placed("ahjo"), &third));
     machine.succeeded(&machine.product(&second, &["uninstall", "desk", "main"]));
     for name in ["ahjo", "desk", "ahjo-desk"] {
         assert!(!machine.placed(name).exists(), "{name} is left");
     }
+}
+
+/// With Desk and Brain and no node, the installed `ahjo` upgrades both and
+/// itself from the build `--from` names, and nothing is left behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_products_without_a_node_share_one_ahjo() {
+    let Some(tmux) = Server::start_in("ahjo-two-products") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.builds("first", None, 1);
+    let changed = machine.desk_build("changed");
+    let second = machine.builds("second", Some(&changed), 2);
+    let brain_file = machine.dir.join("xdg/ahjo/brain/main.toml");
+    std::fs::create_dir_all(brain_file.parent().unwrap()).unwrap();
+    std::fs::write(&brain_file, "[lamps]\nroom = \"hall\"\n").unwrap();
+    // The Brain in a folder of its own: `ahjo` stays the one beside Desk.
+    let install = |product: &str, program: &Path, root: &str| {
+        let (root, at) = (machine.dir.join(root), another_address());
+        let mut args = vec!["install", product, "main", "--timeout", HEALTHY_WITHIN];
+        args.extend(["--root", root.to_str().unwrap(), "--listen", &at]);
+        args.extend(["--from", program.to_str().unwrap()]);
+        machine.succeeded(&machine.product(&first.ahjo, &args));
+    };
+    install("desk", &first.desk, "root");
+    install("brain", &first.brain, "root-2");
+    assert!(!machine.dir.join("root-2/bin/ahjo").exists());
+
+    let installed = machine.placed("ahjo");
+    let from = ["--from", second.ahjo.to_str().unwrap()];
+    let upgraded = machine.succeeded(&machine.ahjo(&installed, "upgrade", &from));
+    assert_eq!(upgraded["products"].as_array().unwrap().len(), 2);
+    let summary = upgraded["summary"].as_str().unwrap();
+    assert!(!summary.contains("not all removed"), "{summary}");
+    assert!(same_bytes(&installed, &second.ahjo));
+    assert_eq!(machine.leftovers(), Vec::<String>::new());
+
+    machine.succeeded(&machine.product(&installed, &["uninstall", "desk", "main"]));
+    assert!(installed.exists(), "Brain still needs it");
+    machine.succeeded(&machine.product(&installed, &["uninstall", "brain", "main"]));
+    assert!(!installed.exists());
+}
+
+/// Settings of the Desk app that do not read as its own stop neither an
+/// install nor an uninstall, and stay as they are; a link to them is
+/// written through.
+#[tokio::test(flavor = "multi_thread")]
+async fn desk_app_settings_that_do_not_read_stop_nothing() {
+    let Some(tmux) = Server::start_in("ahjo-desk-settings") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let build = machine.desk_build("first");
+    let settings = machine.dir.join("xdg/ahjo/desk.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let at = another_address();
+    for unread in [
+        &b"{\"desks\": {\"url\": \"http://mine:1\"}}"[..],
+        b"\xff\xfe",
+    ] {
+        std::fs::write(&settings, unread).unwrap();
+        let done = machine.succeeded(&machine.install_desk_build(&build, &["--listen", &at]));
+        let summary = done["summary"].as_str().unwrap();
+        assert!(summary.contains("was not told of"), "{summary}");
+        machine.succeeded(&machine.product(&build, &["uninstall", "desk", "main"]));
+        assert_eq!(std::fs::read(&settings).unwrap(), unread);
+        assert_eq!(machine.leftovers(), Vec::<String>::new());
+        assert!(!machine.placed("ahjo").exists() && !machine.placed("desk").exists());
+    }
+
+    std::fs::remove_file(&settings).unwrap();
+    let elsewhere = machine.dir.join("dotfiles-desk.json");
+    std::fs::write(&elsewhere, "{}").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &settings).unwrap();
+    machine.succeeded(&machine.install_desk_build(&build, &["--listen", &at]));
+    assert!(std::fs::symlink_metadata(&settings).unwrap().is_symlink());
+    assert!(
+        std::fs::read_to_string(&elsewhere).unwrap().contains(&at),
+        "the link's file was not written"
+    );
+}
+
+/// An `--app` that is not there is refused before anything changes, and a
+/// server that never answers leaves the `ahjo` that can remove it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_desk_that_fails_to_install_changes_nothing_or_can_be_removed() {
+    let Some(tmux) = Server::start_in("ahjo-desk-fails") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let build = machine.desk_build("first");
+    let refused = machine.install_desk_build(&build, &["--app", "/nowhere/ahjo-desk"]);
+    machine.refused(&refused, "no_binary");
+    assert!(!machine.desk_file("main").exists());
+    assert!(!machine.dir.join("root").exists());
+
+    let broken = machine.dir.join("broken-desk");
+    let version = Command::new(desk_program()).arg("--version").output();
+    let version = String::from_utf8(version.unwrap().stdout).unwrap();
+    write_script(
+        &broken,
+        format!("#!/bin/sh\n[ \"$1\" = --version ] && echo '{version}' && exit\nexit 3\n"),
+    );
+    let root = machine.dir.join("root");
+    let mut args = vec!["install", "desk", "main", "--timeout", "2"];
+    args.extend(["--root", root.to_str().unwrap()]);
+    args.extend(["--from", broken.to_str().unwrap()]);
+    machine.refused(&machine.product(&build, &args), "install_unhealthy");
+    let gone = machine.product(&machine.placed("ahjo"), &["uninstall", "desk", "main"]);
+    machine.succeeded(&gone);
+    assert!(!machine.placed("ahjo").exists() && !machine.placed("desk").exists());
 }
 
 /// A new machine gets the desk of another in one command, and one that

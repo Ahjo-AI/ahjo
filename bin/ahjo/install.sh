@@ -162,8 +162,9 @@ check_systemd() {
 
 check_optional() {
 	if [ "$product" = desk ]; then
-		have ffmpeg && have ffprobe ||
+		if ! have ffmpeg || ! have ffprobe; then
 			warn "ffmpeg is not on PATH; Ahjo Desk works without it, but does not prepare clips for the phone. On Ubuntu or Debian: sudo apt-get install -y ffmpeg"
+		fi
 		return
 	fi
 	for program in gh claude codex; do
@@ -262,7 +263,7 @@ install_product() {
 	if [ "$product" = desk ]; then
 		say "installing: ahjo install desk, into $HOME/.local/bin as a systemd user unit"
 		"$dir/ahjo" install desk --app "$app" </dev/null || die 8 "ahjo install desk failed (above)" \
-			"if Ahjo Desk already runs here, ahjo upgrade desk replaces it"
+			"if another build of Ahjo Desk already runs here, ahjo upgrade --release $version replaces it"
 		say "done: Ahjo Desk $version is installed; open the app with ahjo-desk, and an agent asks with desk ask (desk --help)"
 	else
 		install_swarm
@@ -285,7 +286,7 @@ install_product() {
 install_swarm() {
 	say "installing: ahjo install, into $HOME/.local/bin as the systemd user unit ahjo.service"
 	"$dir/ahjo" install --app "$app" </dev/null || die 8 "ahjo install failed (above)" \
-		"if another Ahjo already runs here, ahjo upgrade replaces it"
+		"if another build of Ahjo already runs here, ahjo upgrade --release $version replaces it"
 	say "done: Ahjo $version is installed; open the app with ahjo-swarm, or see ahjo help; ahjo area list says what else you can set up"
 }
 

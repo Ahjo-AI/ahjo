@@ -43,7 +43,7 @@ use ahjo_core::Error;
 use ahjo_node_kit::product::{Instance, PRODUCTS, Place, Product};
 use serde_json::{Value, json};
 
-use super::placed::{Record, app_beside, has_node};
+use super::placed::{Record, ahjo_for, app_beside, has_node};
 use super::product::{files, folder, service};
 use super::{
     Answered, Flags, Identity, Unit, WAIT, answers, app_path, apps, follow, io, linux_only, place,
@@ -119,6 +119,14 @@ impl Swap {
         };
         if self.back.is_ok() {
             self.placed = false;
+            // The record made before it was placed names both builds, so
+            // the old one is known as install's own even if this fails.
+            if let Some(record) = &self.record {
+                let _ = match self.kept {
+                    true => record.keep(&self.to),
+                    false => record.forget(),
+                };
+            }
         }
     }
 
@@ -405,6 +413,25 @@ pub(super) async fn upgrade(
             installed,
         )?);
     }
+    // `ahjo` goes with the first of them where no node has it: once, for
+    // however many products are here.
+    if !has_node(&units)
+        && let Some(part) = parts.first_mut()
+    {
+        let new = match (&release, scope, &flags.from) {
+            (Some(release), ..) => release.ahjo.clone(),
+            (None, Scope::Product(_), Some(program))
+                if program.with_file_name("ahjo").is_file() =>
+            {
+                program.with_file_name("ahjo")
+            }
+            (None, Scope::Product(_), _) | (None, _, None) => std::env::current_exe()
+                .map_err(|e| Error::new("io", format!("finding the running ahjo: {e}")))?,
+            (None, _, Some(ahjo)) => ahjo.clone(),
+        };
+        let (record, to) = ahjo_for(&part.program)?;
+        go_along("ahjo", new, to, record, &mut part.swaps, &mut part.left);
+    }
     let mut swarm = None;
     let mut windows_apps = None;
     let mut apps_dir = None;
@@ -461,6 +488,13 @@ pub(super) async fn upgrade(
             for part in &parts {
                 for swap in &part.swaps {
                     programs.push((swap.name.to_owned(), swap.to.clone()));
+                }
+                // An app the upgrade leaves as it is, too.
+                if let Some(product) = PRODUCTS.iter().find(|product| product.name == part.name)
+                    && !part.swaps.iter().any(|swap| swap.name == product.app)
+                {
+                    let app = in_place(*product);
+                    programs.extend(app.into_iter().filter(|(name, _)| name == product.app));
                 }
             }
             // Swarm alone: the products here stay as they are, and are
@@ -693,46 +727,30 @@ fn product_part(
             ),
         ));
     }
-    // Its app goes along, and `ahjo` where no node has its own: the user's
-    // own files stay.
+    // Its app goes along; one of the user's own stays.
     let mut left = Vec::new();
-    let beside = |name: &str, from: &Path| match release {
-        Some(release) if name == "ahjo" => Some(release.ahjo.clone()),
-        Some(release) => (release.programs.iter())
-            .find(|(named, _)| named == name)
-            .map(|(_, path)| path.clone()),
-        None => std::fs::canonicalize(from).ok(),
-    };
-    let mut also = vec![(
-        product.app,
-        beside(product.app, &app_beside(product, &from)),
-        app_beside(product, &program),
-        Record::app(product)?,
-    )];
-    if !has_node(units) {
-        let running = std::env::current_exe()
-            .map_err(|e| Error::new("io", format!("finding the running ahjo: {e}")))?;
-        let record = Record::ahjo()?;
-        let to = record.file().unwrap_or(program.with_file_name("ahjo"));
-        also.push(("ahjo", beside("ahjo", &running), to, record));
-    }
     let mut swaps = vec![Swap::new(
         product.name,
         from.clone(),
         program.clone(),
         Some(record),
     )];
-    for (name, new, to, record) in also {
-        let Some(new) = new.filter(|new| !super::same_bytes(new, &to)) else {
-            continue;
-        };
-        match record.may_replace(&to) {
-            true => swaps.push(Swap::new(name, new, to, Some(record))),
-            false => left.push(format!(
-                "Left {}: ahjo install did not put it there.",
-                to.display()
-            )),
-        }
+    let app = match release {
+        Some(release) => (release.programs.iter())
+            .find(|(name, _)| name == product.app)
+            .map(|(_, path)| path.clone()),
+        None => std::fs::canonicalize(app_beside(product, &from)).ok(),
+    };
+    if let Some(app) = app {
+        let to = app_beside(product, &program);
+        go_along(
+            product.app,
+            app,
+            to,
+            Record::app(product)?,
+            &mut swaps,
+            &mut left,
+        );
     }
     let version = version_of_program(&from, product.name)?;
     let old = version_of_program(&program, product.name).ok();
@@ -776,6 +794,29 @@ fn product_part(
     })
 }
 
+/// Has the upgrade put `new` at `to` along with a product's program, unless
+/// it is there already, or what is there is the user's own: that is left,
+/// and said.
+fn go_along(
+    name: &'static str,
+    new: PathBuf,
+    to: PathBuf,
+    record: Record,
+    swaps: &mut Vec<Swap>,
+    left: &mut Vec<String>,
+) {
+    if super::same_bytes(&new, &to) {
+        return;
+    }
+    match record.may_replace(&to) {
+        true => swaps.push(Swap::new(name, new, to, Some(record))),
+        false => left.push(format!(
+            "Left {}: ahjo install did not put it there.",
+            to.display()
+        )),
+    }
+}
+
 /// Keeps every file the upgrade replaces beside it: a hard link where it can
 /// be, since [`place`] renames a new file over the old and never writes into
 /// it, so the kept one stays the old build's bytes.
@@ -802,7 +843,13 @@ fn keep(parts: &mut [Part]) -> Result<(), Error> {
 async fn run(parts: &mut [Part], flags: &Flags) -> Option<String> {
     for part in parts.iter_mut() {
         for swap in &mut part.swaps {
-            if let Err(error) = place(&swap.from, &swap.to) {
+            // Recorded first, so files an upgrade cut off here put in place
+            // are still known as install's own.
+            let recorded = match &swap.record {
+                Some(record) => record.expect(&swap.to, &swap.from),
+                None => Ok(()),
+            };
+            if let Err(error) = recorded.and_then(|()| place(&swap.from, &swap.to)) {
                 return Some(format!(
                     "putting {} in place failed: {}",
                     swap.to.display(),
