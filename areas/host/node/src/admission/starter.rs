@@ -546,9 +546,10 @@ impl Error {
     /// What a starter ends with when it could not ask.
     pub(super) fn exit_code(&self) -> i32 {
         match self {
-            Error::NoLedger(_) | Error::Unreadable { .. } | Error::OtherVersion { .. } => {
-                LEDGER_UNREADABLE
-            }
+            Error::NoLedger(_)
+            | Error::Unreadable { .. }
+            | Error::Broken { .. }
+            | Error::OtherVersion { .. } => LEDGER_UNREADABLE,
             Error::NotToHave(_) => NO_ROOM,
             Error::NotEmpty(_) | Error::Claim(_) | Error::Failed(_) => COULD_NOT_START,
         }

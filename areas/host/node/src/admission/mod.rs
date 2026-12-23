@@ -11,7 +11,8 @@
 //! - **The file** is replaced whole, on the disk before anyone acts on it.
 //!   One that is missing, cut short, of another version or that cannot be
 //!   true refuses every request; it is never taken for an empty machine. Only
-//!   [`Admission::create`] makes one.
+//!   [`Admission::create`] makes one, and [`Admission::repair`] one in the
+//!   place of a broken one.
 //! - **A grant** is planned first: its starter holds it. Once the job's group
 //!   exists the starter confirms it ([`Admission::confirm`]), and from then
 //!   on the group holds it, whatever becomes of the starter. A grant ends
@@ -54,6 +55,7 @@ mod machine;
 mod needs;
 mod past;
 mod readings;
+mod repair;
 mod sccache;
 mod scope;
 mod signals;
@@ -81,6 +83,7 @@ pub use ledger::{Ended, Grant, LEDGER_VERSION, Ledger, Waiting};
 pub use machine::{Program, Programs, Reader};
 pub use needs::project_of;
 pub use readings::{Ages, Card, Pool, Readings, Taken, Windows};
+pub use repair::{Figures, Repaired, RepairedJob};
 pub use sccache::Sccache;
 pub use scope::{Scope, Scopes, SystemdRun, gate};
 pub use signals::Signals;
@@ -128,16 +131,14 @@ pub struct Admission {
 pub enum Error {
     /// The ledger or its lock is not there.
     NoLedger(PathBuf),
-    Unreadable {
-        file: PathBuf,
-        why: String,
-    },
+    /// The disk did not give it: what is in it is not known.
+    Unreadable { file: PathBuf, why: String },
+    /// What is in it is cut short, or cannot be true.
+    Broken { file: PathBuf, why: String },
     /// Written by another build, newer when the number is higher.
-    OtherVersion {
-        file: PathBuf,
-        version: u32,
-    },
-    /// [`Admission::create`] will not start over what is there.
+    OtherVersion { file: PathBuf, version: u32 },
+    /// [`Admission::create`] and [`Admission::repair`] will not start over
+    /// what is there.
     NotEmpty(String),
     /// What was asked does not fit the claim: nothing was changed.
     Claim(String),
@@ -153,13 +154,20 @@ impl std::fmt::Display for Error {
             Error::NoLedger(file) => write!(
                 f,
                 "Host's ledger is not there ({}), so no job is given room. ahjo host create makes \
-                 a new one",
+                 a new one, and ahjo host repair one with the jobs in it that run",
                 file.display()
             ),
             Error::Unreadable { file, why } => write!(
                 f,
                 "Host's ledger cannot be read ({}: {why}), so no job is given room",
                 file.display()
+            ),
+            Error::Broken { file, why } => write!(
+                f,
+                "Host's ledger is broken ({}: {why}), so no job is given room. ahjo host repair \
+                 --state {} makes it again from the jobs that run",
+                file.display(),
+                file.parent().unwrap_or(file).display()
             ),
             Error::OtherVersion { file, version } => write!(
                 f,
@@ -281,7 +289,10 @@ impl Admission {
         let slice = self.cgroups.join(&self.job_slice);
         match identity::populated(&self.cgroups, &slice) {
             Standing::Over => files::write(&self.folder, &Ledger::empty()),
-            Standing::Holds => Err(Error::NotEmpty(format!("jobs run in {}", slice.display()))),
+            Standing::Holds => Err(Error::NotEmpty(format!(
+                "jobs run in {}. ahjo host repair makes one with them in it",
+                slice.display()
+            ))),
             Standing::Unknown(why) => Err(Error::NotEmpty(format!(
                 "whether jobs run cannot be told ({why})"
             ))),
@@ -590,11 +601,7 @@ impl Admission {
     ) -> Result<Done<T>, Error> {
         let _lock = files::Lock::take(&self.folder)?;
         let before = files::read(&self.folder)?;
-        let here = Here {
-            now: clock_ms(),
-            at: now_ms(),
-            boot: self.boot()?,
-        };
+        let here = self.here()?;
         let mut ledger = before.clone();
         self.reconcile(&mut ledger, &here);
         let told = change(&mut ledger, &here)?;
@@ -612,22 +619,36 @@ impl Admission {
                 freed: before.freed,
             });
         }
-        if !ledger.unwritten.is_empty() {
-            let recorded = files::append(&self.record, &ledger.unwritten)
-                .map_err(|error| format!("{}: {error}", self.record.display()))
-                .and_then(|()| {
-                    ledger.unwritten.clear();
-                    files::write(&self.folder, &ledger).map_err(|error| error.to_string())
-                });
-            if let Err(why) = recorded {
-                *unwritten = Some(format!(
-                    "Host's record is behind, and is tried again at the next change: {why}"
-                ));
-            }
-        }
+        *unwritten = self.move_to_record(&mut ledger);
         Ok(Done {
             told,
             freed: ledger.freed,
+        })
+    }
+
+    /// Moves the new lines of a ledger that is written to the record. What to
+    /// tell, where they stay in the ledger.
+    fn move_to_record(&self, ledger: &mut Ledger) -> Option<String> {
+        if ledger.unwritten.is_empty() {
+            return None;
+        }
+        let recorded = files::append(&self.record, &ledger.unwritten)
+            .map_err(|error| format!("{}: {error}", self.record.display()))
+            .and_then(|()| {
+                ledger.unwritten.clear();
+                files::write(&self.folder, ledger).map_err(|error| error.to_string())
+            });
+        let why = recorded.err()?;
+        Some(format!(
+            "Host's record is behind, and is tried again at the next change: {why}"
+        ))
+    }
+
+    fn here(&self) -> Result<Here, Error> {
+        Ok(Here {
+            now: clock_ms(),
+            at: now_ms(),
+            boot: self.boot()?,
         })
     }
 

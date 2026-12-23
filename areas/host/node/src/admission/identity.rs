@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::heavy::start_ticks;
+use crate::heavy::{START_SLACK, boot_time, clock_ticks, start_ticks};
 use crate::meter::cgroup::keyed;
 
 /// Whether what holds a claim is still there.
@@ -42,6 +42,31 @@ impl Process {
             started: start_ticks(&stat)
                 .ok_or_else(|| format!("{} has no start time", file.display()))?,
         })
+    }
+
+    /// The process that asked as `pid` at `asked_at` (Unix ms), if it still
+    /// runs: one that started later has the pid of one that is gone. A clock
+    /// that was set since can make this wrong either way, so nothing but the
+    /// end of a claim without room may hang on it.
+    pub(super) fn that_asked(proc: &Path, boot: &str, pid: u32, asked_at: u64) -> Option<Process> {
+        let read = |file: String| std::fs::read_to_string(proc.join(file)).ok();
+        let booted = boot_time(&read("stat".into())?)?;
+        let started = start_ticks(&read(format!("{pid}/stat"))?)?;
+        let is_it = booted + started * 1000 / clock_ticks() <= asked_at + START_SLACK;
+        is_it.then(|| Process {
+            boot_id: boot.to_owned(),
+            pid,
+            started,
+        })
+    }
+
+    /// In place of one that is gone, or that nobody can name.
+    pub(super) fn gone() -> Process {
+        Process {
+            boot_id: String::new(),
+            pid: 0,
+            started: 0,
+        }
     }
 
     pub fn standing(&self, proc: &Path, boot: &str) -> Standing {
@@ -141,7 +166,7 @@ pub(super) fn populated(root: &Path, dir: &Path) -> Standing {
 }
 
 /// A folder that is not there is a group that ended only where the tree is.
-fn gone(root: &Path) -> Standing {
+pub(super) fn gone(root: &Path) -> Standing {
     match root.join("cgroup.procs").exists() {
         true => Standing::Over,
         false => Standing::Unknown(format!("no cgroup tree at {}", root.display())),

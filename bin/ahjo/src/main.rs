@@ -211,7 +211,8 @@ async fn host_help(args: &[String]) -> Result<i32> {
         "This machine's own verbs, for Linux, which need no node (--help says more):
   ahjo host run      wait until there is room for a command, and run it
   ahjo host change   more or less room for the job this runs in
-  ahjo host create   make the ledger of a new state folder"
+  ahjo host create   make the ledger of a new state folder
+  ahjo host repair   make a broken ledger again, with the jobs that run"
     );
     println!("\nThe node's:");
     match cli::run("host", args, &mut std::io::stdout()).await {

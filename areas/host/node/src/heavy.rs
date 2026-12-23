@@ -39,7 +39,7 @@ const DAY: u64 = 24 * HOUR;
 /// clock, and on WSL the clock steps forward after the host sleeps, so a
 /// process's start read through it can land minutes late; a pid reused
 /// within these minutes of a claim is taken for its asker.
-const START_SLACK: u64 = 5 * 60_000;
+pub(crate) const START_SLACK: u64 = 5 * 60_000;
 
 /// The records' reader, kept for the node's life.
 pub struct Heavy {
@@ -57,10 +57,7 @@ impl Heavy {
         Heavy {
             records,
             proc,
-            ticks: match unsafe { libc::sysconf(libc::_SC_CLK_TCK) } {
-                t if t > 0 => t as u64,
-                _ => 100,
-            },
+            ticks: clock_ticks(),
             kept: Mutex::default(),
         }
     }
@@ -109,8 +106,17 @@ impl Heavy {
     }
 }
 
+/// The process table's clock ticks a second.
+pub(crate) fn clock_ticks() -> u64 {
+    // SAFETY: it only reads.
+    match unsafe { libc::sysconf(libc::_SC_CLK_TCK) } {
+        t if t > 0 => t as u64,
+        _ => 100,
+    }
+}
+
 /// When the machine booted, Unix ms, from `/proc/stat`'s `btime`.
-fn boot_time(stat: &str) -> Option<u64> {
+pub(crate) fn boot_time(stat: &str) -> Option<u64> {
     let secs: u64 = stat
         .lines()
         .find_map(|line| line.strip_prefix("btime "))?

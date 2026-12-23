@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 use ahjo_admission::{CardNeed, Limit, Needs, Refused, Settings, Shortfall};
 use ahjo_host_contract::claims::{self, FigureFrom, JobMeasured, WaitReason};
 
+use super::{Figures, Repaired, RepairedJob};
+
 /// At most so often is it told why a job waits.
 const BETWEEN: Duration = Duration::from_secs(60);
 
@@ -62,6 +64,12 @@ pub(super) fn why_it_waits(
              and has {available}"
         ),
         WaitReason::WslSilent => "WSL's free memory could not be read".into(),
+        // A repaired ledger has a job of which nobody knows.
+        WaitReason::WindowsFloor if short.needed == u64::MAX => {
+            "a job runs that may still take any of Windows' memory: what it needs is not known, \
+             and it is given some minutes to take it"
+                .into()
+        }
         WaitReason::WindowsFloor => {
             format!("Windows needs {needed} free, with what stays free, and has {available}")
         }
@@ -257,6 +265,70 @@ pub(super) fn ended(program: &str, declared: &claims::Needs, measured: &JobMeasu
         most(measured.held),
         most(measured.touched)
     )
+}
+
+pub(super) fn repaired(repaired: &Repaired) -> Vec<String> {
+    let mut said = vec![match &repaired.kept {
+        Some(kept) => format!(
+            "Host's ledger is made again. The broken one is kept as {}",
+            kept.display()
+        ),
+        None => "Host's ledger is made again. There was none to keep".into(),
+    }];
+    if let Some(why) = &repaired.record_not_read {
+        said.push(format!(
+            "The record could not be read, so nothing is known of any job but its scope: {why}"
+        ));
+    }
+    if repaired.jobs.is_empty() {
+        said.push("No job runs".into());
+    }
+    said.extend(repaired.jobs.iter().map(keeps));
+    match repaired.ended {
+        0 => {}
+        1 => said.push("1 job that had been given room runs no more".into()),
+        n => said.push(format!("{n} jobs that had been given room run no more")),
+    }
+    said.push(
+        "Lost: the requests that waited, and the jobs that had room but had not begun. Each ends \
+         with exit code 69 or 125: start it again"
+            .into(),
+    );
+    said.push(
+        "Lost: what was kept of the graphics card for the user, if any was. It is to be kept \
+         anew"
+            .into(),
+    );
+    said
+}
+
+fn keeps(job: &RepairedJob) -> String {
+    let needs = &job.needs;
+    let mut room = format!("{} of memory", gib(needs.hold));
+    if needs.windows > 0 && needs.windows < u64::MAX {
+        room += &format!(", {} of Windows' memory", gib(needs.windows));
+    }
+    match needs.card {
+        Some(CardNeed::Whole) => room += ", the whole graphics card",
+        Some(CardNeed::Memory(0)) => room += ", what the others leave of the graphics card",
+        Some(CardNeed::Memory(memory)) => {
+            room += &format!(", {} of the graphics card", gib(memory))
+        }
+        None => {}
+    }
+    let program = job.program.as_deref().unwrap_or("A job");
+    let why = match job.figures {
+        Figures::Record => "",
+        Figures::RecordCutShort => {
+            ". That is the most it may have: a line of the record is cut short, which may have \
+             told of a change"
+        }
+        Figures::NotInRecord => {
+            ". That is the most it may have, until it ends: the record does not tell what it was \
+             given"
+        }
+    };
+    format!("{program} runs on and keeps {room} ({}){why}", job.unit)
 }
 
 #[cfg(test)]

@@ -17,8 +17,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ahjo_admission::{CardNeed, Class, Needs, Refused, Settings, Shortfall};
 use ahjo_host::admission::{
-    Admission, Ages, Ask, Asker, Card, Change, Error, Ledger, Outcome, Pool, Readings, Taken,
-    Windows, clock_ms,
+    Admission, Ages, Ask, Asker, Card, Change, Error, Figures, Ledger, Outcome, Pool, Readings,
+    Repaired, Taken, Windows, clock_ms,
 };
 use ahjo_host_contract::claims::{self, ClaimEvent, ClaimLine, EndedBy, Refusal, WaitReason};
 use ahjo_host_contract::record::{Measured, UserRef};
@@ -199,6 +199,7 @@ enum Say {
     /// Other room for the claim's job, in GiB: the hold, the card, and
     /// whether to wait for it.
     Change(String, Option<u64>, Option<u64>, bool),
+    Repair,
     /// Heard while it waits.
     Stop,
     /// Asks for `Needs`, runs in a group of its own and ends. With a number,
@@ -305,6 +306,7 @@ fn child() {
             Say::Confirm(claim, path) => done(host.confirm(&claim, &path)),
             Say::Release(claim, exit) => done(host.release(&claim, exit, None)),
             Say::GiveUp(claim) => done(host.give_up(&claim)),
+            Say::Repair => done(host.repair().map(|_| ())),
             Say::Stop => continue,
             Say::Run(claim, needs, together) => {
                 assert_eq!(wait(&claim, Class::Agent, needs), Ok(Outcome::Granted));
@@ -877,7 +879,7 @@ fn a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is() {
     };
     for length in (0..whole.len()).step_by(7) {
         let error = refuses(&whole[..length], &format!("cut at {length}"));
-        assert!(matches!(error, Error::Unreadable { .. }), "{error}");
+        assert!(matches!(error, Error::Broken { .. }), "{error}");
     }
     for (bytes, what) in [
         (&twice, "twice"),
@@ -887,7 +889,7 @@ fn a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is() {
         (&freed, "freed"),
     ] {
         let error = refuses(bytes, what);
-        assert!(matches!(error, Error::Unreadable { .. }), "{what}: {error}");
+        assert!(matches!(error, Error::Broken { .. }), "{what}: {error}");
     }
     let error = refuses(&newer, "newer");
     assert!(
@@ -1961,7 +1963,7 @@ fn a_request_that_fails_is_taken_back() {
     drop(write);
     let reply = waits.reply();
     assert!(
-        reply.starts_with("error: Host's ledger cannot be read"),
+        reply.starts_with("error: Host's ledger is broken"),
         "{reply}"
     );
     let ledger = machine.ledger();
@@ -2336,4 +2338,518 @@ fn killed_at_any_step_a_change_is_made_or_not_and_the_claim_stays() {
     assert!(count(|(was_made, _)| !was_made) > 0);
     assert!(count(|(was_made, _)| *was_made) > 0);
     assert!(count(|(_, was_told_twice)| *was_told_twice) > 0);
+}
+
+// A broken ledger, made again.
+
+const BROKEN: &str = "{\"version\":5,\"freed\":3,\"gran";
+
+impl Machine {
+    fn ledger_file(&self) -> PathBuf {
+        self.dir.join("state/ledger.json")
+    }
+
+    fn breaks(&self) {
+        write_whole(&self.ledger_file(), BROKEN);
+    }
+
+    fn breaks_and_repairs(&self) -> Repaired {
+        self.breaks();
+        self.host.repair().unwrap()
+    }
+
+    /// Changes the text of the record.
+    fn edits_record(&self, change: impl FnOnce(String) -> String) {
+        let file = self.dir.join("claims.jsonl");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, change(text)).unwrap();
+    }
+
+    /// The broken ledgers that are kept, by what is in them.
+    fn kept(&self) -> Vec<String> {
+        let files = std::fs::read_dir(self.dir.join("state")).unwrap();
+        let files = files.map(|file| file.unwrap().path());
+        let is_kept = |file: &PathBuf| file.to_string_lossy().contains("ledger.broken-");
+        let kept = files.filter(is_kept);
+        kept.map(|file| std::fs::read_to_string(file).unwrap())
+            .collect()
+    }
+}
+
+/// Without the record's lines that `is_lost` says so of.
+fn without(text: &str, is_lost: impl Fn(&str) -> bool) -> String {
+    let lines = text.split_inclusive('\n');
+    lines.filter(|line| !is_lost(line)).collect()
+}
+
+#[test]
+fn a_repaired_ledger_has_the_live_jobs_with_their_last_figures_and_starters() {
+    let machine = Machine::new("repair", RULE);
+    let mut service = machine.gets(
+        "service",
+        Class::User,
+        Needs {
+            windows: GIB,
+            all_cores: true,
+            ..on_card(2, CardNeed::Memory(4 * GIB))
+        },
+    );
+    machine.edit(|ledger| ledger.granted[0].needs.ceiling = 9 * GIB);
+    machine.edits_record(|text| {
+        let given = format!("\"wsl_ceiling\":{}", 2 * GIB);
+        assert!(text.contains(&given));
+        text.replace(&given, &format!("\"wsl_ceiling\":{}", 9 * GIB))
+    });
+    let path = make_group(&machine.dir, "service");
+    service.does(Say::Confirm("service".into(), path));
+    let mut build = machine.gets("build", Class::Agent, memory(5));
+    let path = make_group(&machine.dir, "build");
+    build.does(Say::Confirm("build".into(), path));
+    for hold in [6, 3] {
+        assert_eq!(machine.changes("service", Some(hold), Some(3)), "granted");
+    }
+    let mut planned = machine.gets("planned", Class::Agent, memory(1));
+    let mut gone = machine.gets("gone", Class::Agent, memory(1));
+    let path = make_group(&machine.dir, "gone");
+    gone.does(Say::Confirm("gone".into(), path));
+    let waits = machine.waits("waits", Class::Agent, memory(12));
+    machine
+        .host
+        .reserve_card(Some(CardNeed::Memory(GIB)))
+        .unwrap();
+    let before = machine.ledger();
+
+    machine.breaks();
+    let told = waits.reply();
+    let folder = machine.dir.join("state");
+    let command = format!("ahjo host repair --state {}", folder.display());
+    assert!(told.starts_with("error: Host's ledger is broken"), "{told}");
+    assert!(told.contains(&command), "{told}");
+    gone.dies();
+    remove_group(&machine.dir, "gone");
+    let from = clock_ms();
+    let repaired = machine.host.repair().unwrap();
+
+    let kept = repaired.kept.unwrap();
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), BROKEN);
+    assert_eq!((repaired.ended, repaired.record_not_read), (2, None));
+    let figures: Vec<_> = repaired.jobs.iter().map(|job| job.figures).collect();
+    assert_eq!(figures, [Figures::Record; 2]);
+
+    let ledger = machine.ledger();
+    for claim in ["service", "build"] {
+        let find = |ledger: &Ledger| {
+            let mut granted = ledger.granted.iter();
+            granted.find(|grant| grant.claim == claim).unwrap().clone()
+        };
+        let (was, mut is) = (find(&before), find(&ledger));
+        assert!((from..=clock_ms()).contains(&is.granted_at));
+        is.granted_at = was.granted_at;
+        assert_eq!(is, was);
+    }
+    assert_eq!(ledger.granted.len(), 2);
+    assert_eq!(ledger.card_shared, 3 * GIB);
+    assert_eq!((ledger.card_reserved, ledger.waiting.len()), (None, 0));
+    assert!(ledger.unseen_end_at > 0 && ledger.unwritten.is_empty());
+    for at in [
+        ledger.ended_at,
+        ledger.windows_ended_at,
+        ledger.card_ended_at,
+        ledger.memory_given_back_at,
+        ledger.card_given_back_at,
+    ] {
+        assert!((from..=clock_ms()).contains(&at));
+    }
+
+    // Once more finds a good one.
+    let again = machine.host.repair().unwrap_err();
+    assert!(matches!(again, Error::NotEmpty(_)), "{again}");
+    assert_eq!(machine.ledger(), ledger);
+
+    // Of the 16 GiB for jobs 3 and 5 are taken, and of the card all.
+    let _more = machine.waits("more", Class::Agent, memory(9));
+    let _part = machine.waits("part", Class::Agent, on_card(1, CardNeed::Memory(1)));
+    assert_eq!(machine.waited_for("part"), [(WaitReason::GpuMemory, false)]);
+    machine.takes("rest", memory(8));
+
+    // The one whose starter is dead has its line; the other's says it.
+    assert_eq!(machine.released("gone"), [(None, Some(EndedBy::Unknown))]);
+    assert_eq!(machine.released("planned"), []);
+    let path = make_group(&machine.dir, "planned");
+    planned.say(&Say::Confirm("planned".into(), path));
+    assert!(planned.reply().contains("has no room"));
+    planned.does(Say::Release("planned".into(), None));
+    let not_started = (None, Some(EndedBy::NotStarted));
+    assert_eq!(machine.released("planned"), [not_started]);
+    remove_group(&machine.dir, "build");
+    build.does(Say::Release("build".into(), Some(3)));
+    let itself = (Some(3), Some(EndedBy::Itself));
+    assert_eq!(machine.released("build"), [itself]);
+}
+
+/// Its starter waits to confirm it, or had, and has not heard so.
+#[test]
+fn a_job_behind_its_gate_is_confirmed_in_the_repaired_ledger() {
+    for (is_in_record, label) in [(true, "gate"), (false, "gate-lost")] {
+        let machine = Machine::new(&format!("repair-{label}"), RULE);
+        let mut job = machine.gets("job", Class::Agent, memory(4));
+        let path = make_group(&machine.dir, "job");
+        if !is_in_record {
+            machine.edits_record(|text| without(&text, |line| line.contains("\"granted\"")));
+        }
+        machine.breaks_and_repairs();
+        assert_eq!(machine.has("job"), (4, None));
+        job.does(Say::Confirm("job".into(), path));
+        remove_group(&machine.dir, "job");
+        job.does(Say::Release("job".into(), Some(0)));
+        let itself = (Some(0), Some(EndedBy::Itself));
+        assert_eq!(machine.released("job"), [itself]);
+    }
+}
+
+#[test]
+fn a_live_scope_the_record_does_not_tell_of_holds_all_it_may() {
+    for (limit, hold) in [(Some("3221225472\n"), 3), (Some("max\n"), 16), (None, 16)] {
+        let machine = Machine::new(&format!("repair-unknown-{hold}-{}", limit.is_some()), RULE);
+        runs(&machine, "known", on_card(1, CardNeed::Memory(4 * GIB)));
+        let path = make_group(&machine.dir, "unknown");
+        if let Some(limit) = limit {
+            let file = machine.dir.join("cgroup").join(path).join("memory.max");
+            std::fs::write(file, limit).unwrap();
+        }
+        let repaired = machine.breaks_and_repairs();
+        let figures: Vec<_> = repaired.jobs.iter().map(|job| job.figures).collect();
+        assert_eq!(figures, [Figures::Record, Figures::NotInRecord]);
+        // Beside a part of the card nobody has it whole: it has what is left.
+        assert_eq!(machine.has("unknown"), (hold, Some(CardNeed::Memory(0))));
+        let ledger = machine.ledger();
+        let unknown = ledger
+            .granted
+            .iter()
+            .find(|g| g.claim == "unknown")
+            .unwrap();
+        assert!(unknown.needs.all_cores);
+        assert_eq!(unknown.starter.pid, 0);
+        if hold == 16 {
+            continue;
+        }
+
+        // It may still take any of Windows' memory, for as long as any job is
+        // given to take what it said.
+        let waits = machine.waits("next", Class::Agent, memory(1));
+        assert_eq!(
+            machine.waited_for("next"),
+            [(WaitReason::WindowsFloor, false)]
+        );
+        machine.edit(|ledger| {
+            for grant in &mut ledger.granted {
+                grant.needs.windows = 0;
+            }
+            ledger.freed += 1;
+        });
+        assert_eq!(waits.reply(), "granted");
+        // Of the card there is what the known one gives back, and no more.
+        let part = |gib| on_card(1, CardNeed::Memory(gib * GIB));
+        let _large = machine.waits("large", Class::Agent, part(5));
+        let small = machine.waits("small", Class::Agent, part(4));
+        remove_group(&machine.dir, "known");
+        machine.passes();
+        assert_eq!(small.reply(), "granted");
+        assert_eq!(
+            machine.waited_for("large"),
+            [(WaitReason::GpuMemory, false)]
+        );
+    }
+}
+
+#[test]
+fn an_unknown_job_alone_has_the_whole_card() {
+    let machine = Machine::new("repair-alone", RULE);
+    make_group(&machine.dir, "unknown");
+    let repaired = machine.breaks_and_repairs();
+    assert_eq!(repaired.jobs[0].program, None);
+    assert_eq!(machine.has("unknown"), (16, Some(CardNeed::Whole)));
+}
+
+/// The last line is of a change from 4 GiB to 8, cut anywhere.
+#[test]
+fn a_change_whose_line_is_cut_short_never_leaves_a_job_with_less_than_it_has() {
+    let machine = Machine::new("repair-cut", RULE);
+    runs(&machine, "service", room_to_grow(4));
+    runs(&machine, "other", memory(2));
+    assert_eq!(machine.changes("service", Some(8), Some(2)), "granted");
+    let whole = std::fs::read(machine.dir.join("claims.jsonl")).unwrap();
+    let last = whole[..whole.len() - 1].iter().rposition(|b| *b == b'\n');
+    let last = last.unwrap() + 1;
+    let ceiling = machine.ledger().granted[0].needs.ceiling / GIB;
+    let named = whole[last..]
+        .windows(9)
+        .position(|part| part == b"\"service\"");
+    let named = last + named.unwrap() + 9;
+    let cuts = (last + 1..whole.len() - 1).step_by(5);
+    for cut in cuts.chain([named - 1, named]) {
+        std::fs::write(machine.dir.join("claims.jsonl"), &whole[..cut]).unwrap();
+        let repaired = machine.breaks_and_repairs();
+        let service = |job: &&ahjo_host::admission::RepairedJob| job.unit.contains("service");
+        let service = repaired.jobs.iter().find(service).unwrap();
+        assert_eq!(service.figures, Figures::RecordCutShort, "cut at {cut}");
+        assert_eq!(service.needs.hold / GIB, ceiling, "cut at {cut}");
+        assert!(service.needs.card.is_some(), "cut at {cut}");
+        // Whose line it was can be read, or else it can be anyone's.
+        let other = repaired.jobs.iter().find(|job| job.unit.contains("other"));
+        let expected = match cut >= named {
+            true => Figures::Record,
+            false => Figures::RecordCutShort,
+        };
+        assert_eq!(other.unwrap().figures, expected, "cut at {cut}");
+    }
+    std::fs::write(machine.dir.join("claims.jsonl"), &whole).unwrap();
+    machine.breaks_and_repairs();
+    assert_eq!(machine.has("service"), (8, Some(CardNeed::Memory(2))));
+
+    // The next writer wrote it again, whole.
+    let mut mended = whole[..whole.len() - 9].to_vec();
+    mended.push(b'\n');
+    mended.extend(&whole[last..]);
+    std::fs::write(machine.dir.join("claims.jsonl"), &mended).unwrap();
+    machine.breaks_and_repairs();
+    assert_eq!(machine.has("service"), (8, Some(CardNeed::Memory(2))));
+}
+
+/// A line that says no figures is cut: they are known all the same.
+#[test]
+fn another_line_cut_short_costs_no_job_its_figures() {
+    let machine = Machine::new("repair-cut-other", RULE);
+    runs(&machine, "runs", memory(4));
+    runs(&machine, "done", memory(1));
+    remove_group(&machine.dir, "done");
+    machine.host.release("done", Some(0), None).unwrap();
+    let mut ends = machine.gets("ends", Class::Agent, memory(1));
+    let path = make_group(&machine.dir, "ends");
+    ends.does(Say::Confirm("ends".into(), path));
+    remove_group(&machine.dir, "ends");
+    ends.does(Say::Release("ends".into(), Some(0)));
+    ends.dies();
+    machine.edits_record(|text| text[..text.len() - 20].to_owned());
+    let repaired = machine.breaks_and_repairs();
+    assert_eq!(repaired.jobs[0].figures, Figures::Record);
+    assert_eq!(repaired.ended, 1, "the end of the other is there");
+    let text = std::fs::read_to_string(machine.dir.join("claims.jsonl")).unwrap();
+    let last: ClaimLine = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert_eq!(last.claim, "ends");
+    let ClaimEvent::Released { ended_by, .. } = last.event else {
+        panic!("{last:?}");
+    };
+    assert_eq!(ended_by, Some(EndedBy::Unknown));
+
+    machine.edits_record(|text| {
+        let asked = without(&text, |line| !line.contains("\"asked\""));
+        let cut = r#"{"v":1,"boot_id":"b","claim":"runs","at":1,"lost":0,"event":"waited","re"#;
+        asked + cut
+    });
+    let repaired = machine.breaks_and_repairs();
+    assert_eq!(repaired.jobs[0].figures, Figures::Record);
+    assert_eq!(machine.has("runs"), (4, None));
+}
+
+/// A crash between record and ledger has lines written a second time.
+#[test]
+fn a_change_told_again_after_a_later_one_does_not_count() {
+    let machine = Machine::new("repair-twice", RULE);
+    runs(&machine, "service", room_to_grow(2));
+    for hold in [3, 7] {
+        assert_eq!(machine.changes("service", Some(hold), None), "granted");
+    }
+    machine.edits_record(|text| {
+        let first = text.lines().find(|line| line.contains("\"changed\""));
+        format!("{text}{}\n", first.unwrap())
+    });
+    machine.breaks_and_repairs();
+    assert_eq!(machine.has("service"), (7, None));
+}
+
+#[test]
+fn a_record_that_cannot_be_read_leaves_every_job_with_the_most() {
+    let machine = Machine::new("repair-record", RULE);
+    runs(&machine, "one", memory(2));
+    runs(&machine, "two", memory(2));
+    let record = machine.dir.join("claims.jsonl");
+    std::fs::remove_file(&record).unwrap();
+    for is_a_folder in [false, true] {
+        if is_a_folder {
+            std::fs::create_dir(&record).unwrap();
+        }
+        let repaired = machine.breaks_and_repairs();
+        assert!(repaired.record_not_read.is_some());
+        let figures: Vec<_> = repaired.jobs.iter().map(|job| job.figures).collect();
+        assert_eq!(figures, [Figures::NotInRecord; 2]);
+        for claim in ["one", "two"] {
+            assert_eq!(machine.has(claim), (16, Some(CardNeed::Memory(0))));
+        }
+    }
+}
+
+/// After a restart the pid of a starter is another's: here this test's.
+#[test]
+fn a_starters_pid_used_again_is_not_the_starter() {
+    let machine = Machine::new("repair-pid", RULE);
+    for claim in ["now", "earlier", "other-boot"] {
+        machine.takes(claim, memory(1));
+    }
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    machine.edits_record(|text| {
+        let lines = text.lines().map(|line| {
+            let mut line: serde_json::Value = serde_json::from_str(line).unwrap();
+            match line["claim"].as_str().unwrap() {
+                // Asked before this process was there.
+                "earlier" => line["at"] = 1.into(),
+                "other-boot" => line["boot_id"] = "another".into(),
+                _ => assert_eq!(line["boot_id"], boot.trim()),
+            }
+            format!("{line}\n")
+        });
+        lines.collect()
+    });
+    assert_eq!(machine.breaks_and_repairs().ended, 3);
+    let ended = machine.ledger().ended;
+    let [now] = &ended[..] else {
+        panic!("{ended:?}");
+    };
+    assert_eq!(now.claim, "now");
+    assert_eq!(now.starter.pid, std::process::id());
+    let unknown = (None, Some(EndedBy::Unknown));
+    for claim in ["earlier", "other-boot"] {
+        assert_eq!(machine.released(claim), [unknown]);
+    }
+    // Others' lines in the record are not Host's to end.
+    assert_eq!(machine.released("now"), []);
+}
+
+#[test]
+fn nothing_is_given_by_what_was_read_before_a_repair() {
+    let machine = Machine::new("repair-stale", RULE);
+    runs(&machine, "runs", memory(4));
+    let stale = readings(&machine.dir, &machine.ledger());
+    machine.breaks_and_repairs();
+    // Neither are the estimates: they may lack an end.
+    assert!(machine.ledger().unseen_end_at > 0);
+    let mut looks = 0;
+    let outcome = asks_reading(&machine, "next", memory(1), |n, _, read| {
+        looks = n;
+        if n == 1 { stale.clone() } else { read }
+    });
+    assert_eq!((outcome, looks), (Ok(Outcome::Granted), 2));
+}
+
+#[test]
+fn a_ledger_that_is_gone_is_made_again_with_the_jobs_in_it() {
+    let machine = Machine::new("repair-gone", RULE);
+    runs(&machine, "runs", memory(4));
+    std::fs::write(
+        machine.dir.join("cgroup").join(SLICE).join("cgroup.events"),
+        "populated 1\n",
+    )
+    .unwrap();
+    std::fs::remove_file(machine.ledger_file()).unwrap();
+    let refused = machine.host.create().unwrap_err().to_string();
+    assert!(refused.contains("ahjo host repair"), "{refused}");
+    assert_eq!(machine.host.repair().unwrap().kept, None);
+    assert_eq!(machine.has("runs"), (4, None));
+}
+
+#[test]
+fn a_repair_refuses_what_it_may_not_or_cannot_judge_and_changes_nothing() {
+    let machine = Machine::new("repair-refuses", RULE);
+    runs(&machine, "runs", memory(4));
+    let good = std::fs::read_to_string(machine.ledger_file()).unwrap();
+    let newer = good.replace("\"version\":5", "\"version\":6");
+    let older = good.replace("\"version\":5", "\"version\":4");
+    let refuses = |text: &str, words: &str| {
+        write_whole(&machine.ledger_file(), text);
+        let record = machine.record();
+        let error = machine.host.repair().unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+        let now = std::fs::read_to_string(machine.ledger_file()).unwrap();
+        assert_eq!(now, text);
+        assert_eq!(machine.kept(), Vec::<String>::new());
+        assert_eq!(machine.record(), record);
+    };
+    refuses(&good, "can be read and is not broken");
+    refuses(&newer, "is of version 6");
+    refuses(&newer[..newer.len() / 2], "is of version 6");
+    refuses(&older, "is of version 4");
+
+    let scope = machine.dir.join("cgroup").join(group_path("runs"));
+    std::fs::write(scope.join("cgroup.events"), "frozen 0\n").unwrap();
+    refuses(BROKEN, "which jobs run cannot be told");
+    std::fs::write(scope.join("cgroup.events"), "populated 1\n").unwrap();
+    std::fs::remove_file(machine.dir.join("cgroup/cgroup.procs")).unwrap();
+    refuses(BROKEN, "which jobs run cannot be told");
+    std::fs::write(machine.dir.join("cgroup/cgroup.procs"), "").unwrap();
+
+    // The disk does not give it.
+    std::fs::remove_file(machine.ledger_file()).unwrap();
+    std::fs::create_dir(machine.ledger_file()).unwrap();
+    let error = machine.host.repair().unwrap_err();
+    assert!(matches!(error, Error::Unreadable { .. }), "{error}");
+    assert!(!error.to_string().contains("ahjo host repair"), "{error}");
+}
+
+/// Kills a repair before its `step`th system call. None once it had fewer;
+/// else whether the new ledger was in place.
+fn repair_killed_at(step: usize) -> Option<bool> {
+    let machine = Machine::new("kill-repair", RULE);
+    runs(&machine, "runs", on_card(4, CardNeed::Memory(GIB)));
+    let mut ended = machine.gets("ended", Class::Agent, memory(1));
+    ended.dies();
+    machine.breaks();
+    let call = kills(&machine, &Say::Repair, step);
+    let at = format!("killed before call {step} ({call:?})");
+    let is_made = machine.host.show().is_ok();
+    match is_made {
+        true => assert_eq!(machine.kept(), [BROKEN], "{at}"),
+        false => {
+            let left = std::fs::read_to_string(machine.ledger_file()).unwrap();
+            assert_eq!(left, BROKEN, "{at}");
+            machine.host.repair().unwrap();
+        }
+    }
+    assert_eq!(machine.kept(), [BROKEN], "{at}: kept once");
+    machine.passes();
+    machine.host.reserve_card(Some(CardNeed::Whole)).unwrap();
+    machine.host.reserve_card(None).unwrap();
+    assert_eq!(machine.granted(), ["runs"], "{at}");
+    assert_eq!(machine.has("runs"), (4, Some(CardNeed::Memory(1))), "{at}");
+    assert!(machine.ledger().unwritten.is_empty(), "{at}");
+    let released = machine.released("ended");
+    assert!(!released.is_empty(), "{at}");
+    let unknown = (None, Some(EndedBy::Unknown));
+    assert!(released.iter().all(|end| *end == unknown), "{at}");
+    call.map(|_| is_made)
+}
+
+#[test]
+fn killed_at_any_step_a_repair_loses_neither_ledger_and_can_be_asked_again() {
+    let left = at_every_step(repair_killed_at);
+    assert!(left.contains(&true) && left.contains(&false));
+}
+
+/// Whoever comes while it is made waits for it: the lock is one.
+#[test]
+fn of_two_repairs_at_once_one_makes_the_ledger() {
+    let machine = Machine::new("repair-two", RULE);
+    runs(&machine, "runs", memory(4));
+    machine.breaks();
+    let lock = std::fs::File::open(machine.dir.join("state/ledger.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut both = [machine.job(), machine.job()];
+    for job in &mut both {
+        job.say(&Say::Repair);
+    }
+    lock.unlock().unwrap();
+    let mut replies = both.each_ref().map(Job::reply);
+    replies.sort();
+    assert_eq!(replies[0], "done");
+    assert!(replies[1].contains("is not broken"), "{replies:?}");
+    assert_eq!(machine.kept(), [BROKEN]);
 }

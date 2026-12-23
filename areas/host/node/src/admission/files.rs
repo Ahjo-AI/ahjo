@@ -3,8 +3,9 @@
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Read as _, Seek, SeekFrom, Write};
 use std::marker::PhantomData;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use ahjo_host_contract::claims::ClaimLine;
 use ahjo_node_kit::whole_file;
@@ -128,23 +129,37 @@ pub(super) fn read(folder: &Path) -> Result<Ledger, Error> {
     let file = folder.join(LEDGER);
     let bytes = std::fs::read(&file).map_err(|error| match error.kind() {
         ErrorKind::NotFound => Error::NoLedger(file.clone()),
-        _ => unreadable(&file, error),
+        _ => Error::Unreadable {
+            file: file.clone(),
+            why: error.to_string(),
+        },
     })?;
-    let Versioned { version } =
-        serde_json::from_slice(&bytes).map_err(|error| unreadable(&file, error))?;
+    let version = match serde_json::from_slice(&bytes) {
+        Ok(Versioned { version }) => version,
+        Err(error) => match first_version(&bytes) {
+            Some(version) if version != LEDGER_VERSION => version,
+            _ => return Err(broken(&file, error)),
+        },
+    };
     if version != LEDGER_VERSION {
         return Err(Error::OtherVersion { file, version });
     }
-    let ledger: Ledger =
-        serde_json::from_slice(&bytes).map_err(|error| unreadable(&file, error))?;
+    let ledger: Ledger = serde_json::from_slice(&bytes).map_err(|error| broken(&file, error))?;
     match ledger.impossible() {
-        Some(why) => Err(unreadable(&file, why)),
+        Some(why) => Err(broken(&file, why)),
         None => Ok(ledger),
     }
 }
 
-fn unreadable(file: &Path, why: impl std::fmt::Display) -> Error {
-    Error::Unreadable {
+/// The version a ledger cut short begins with, where all of it is there.
+fn first_version(bytes: &[u8]) -> Option<u32> {
+    let rest = bytes.strip_prefix(b"{\"version\":")?;
+    let end = rest.iter().position(|byte| !byte.is_ascii_digit())?;
+    std::str::from_utf8(&rest[..end]).ok()?.parse().ok()
+}
+
+fn broken(file: &Path, why: impl std::fmt::Display) -> Error {
+    Error::Broken {
         file: file.to_owned(),
         why: why.to_string(),
     }
@@ -172,6 +187,36 @@ pub(super) fn write_beside(folder: &Path, file: &str, value: &impl Serialize) ->
         File::open(folder)?.sync_all()
     };
     write().map_err(|error| Error::Failed(format!("{}: {error}", file.display())))
+}
+
+/// Gives the ledger's file a second name beside it, on the disk when this
+/// returns: the file stays there when the ledger is replaced. The caller holds
+/// the lock. Done again for the same file, it finds the name it gave.
+pub(super) fn keep(folder: &Path) -> Result<PathBuf, Error> {
+    let file = folder.join(LEDGER);
+    let keep = || -> io::Result<PathBuf> {
+        let kept = std::fs::symlink_metadata(&file)?;
+        if !kept.is_file() {
+            return Err(io::Error::other("it is not a file"));
+        }
+        let since = kept.modified()?.duration_since(UNIX_EPOCH);
+        let written_at = since.unwrap_or_default().as_millis();
+        let mut name = folder.join(format!("ledger.broken-{written_at}.json"));
+        let mut others = 0;
+        while let Err(error) = std::fs::hard_link(&file, &name) {
+            if error.kind() != ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+            if std::fs::symlink_metadata(&name)?.ino() == kept.ino() {
+                break;
+            }
+            others += 1;
+            name = folder.join(format!("ledger.broken-{written_at}-{others}.json"));
+        }
+        File::open(folder)?.sync_all()?;
+        Ok(name)
+    };
+    keep().map_err(|error| Error::Failed(format!("{} is not kept: {error}", file.display())))
 }
 
 /// Removes what a process killed while it wrote left beside the ledger: with

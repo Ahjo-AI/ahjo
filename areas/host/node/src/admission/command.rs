@@ -1,5 +1,5 @@
-//! `ahjo host run`, `ahjo host change` and `ahjo host create`: the binary's
-//! own verbs, which ask no node. What they go by is in the state folder they
+//! `ahjo host run`, `change`, `create` and `repair`: the binary's own verbs,
+//! which ask no node. What they go by is in the state folder they
 //! are given; without one they refuse, since heavy and gpu-lock give out this
 //! machine's room.
 //!
@@ -22,8 +22,9 @@ use super::scope::COULD_NOT_START;
 use super::signals::can_write;
 use super::starter::{LEDGER_UNREADABLE, NO_ROOM};
 use super::{
-    Admission, Ages, Ask, Asker, CLAIM_VARIABLE, Change, Exit, Job, Outcome, Program, Programs,
-    Reader, STATE_VARIABLE, Sccache, Signals, Starter, SystemdRun, gate, own_group, words,
+    Admission, Ages, Ask, Asker, CLAIM_VARIABLE, Change, Error, Exit, Job, Outcome, Program,
+    Programs, Reader, STATE_VARIABLE, Sccache, Signals, Starter, SystemdRun, gate, own_group,
+    words,
 };
 use crate::meter::machine;
 
@@ -34,6 +35,8 @@ const RUN_USAGE: &str =
     "usage: ahjo host run [--memory GiB] [--hold GiB] [options] -- command [args]";
 const CHANGE_USAGE: &str = "usage: ahjo host change [--hold GiB] [--card GiB] [--wait]";
 const CREATE_USAGE: &str = "usage: ahjo host create --state folder";
+
+const REPAIR_USAGE: &str = "usage: ahjo host repair --state folder";
 
 const RUN_HELP: &str = "
 Wait until this machine has room for a command, run it, and say at the end
@@ -103,6 +106,26 @@ made over one that is there, or while a job runs in the folder's slice.
            all_core_jobs, windows_ramp_s, front_after_s, repeated_within_s,
            repeat_every_s, look_every_s, sample_every_s, starts_within_s";
 
+const REPAIR_HELP: &str = "
+Make the ledger of a state folder again when it is broken or gone, with the
+jobs that run in it. They go on and keep their room, as the folder's
+claims.jsonl tells it. A job of which that does not tell keeps the most it may
+have until it ends: its memory limit or else all of the memory for jobs, and
+what is left of the graphics card.
+
+The broken ledger is kept beside the new one. Lost are the requests that
+waited and the jobs that had room but had not begun: each ends with exit code
+69 or 125, and has to be started again. So is what was kept of the graphics
+card for the user.
+
+It changes nothing where the ledger can be read, is of another version or is
+kept from it by the disk, or where it cannot see which jobs run.
+
+  --state  folder: the state folder, with its settings.toml
+
+Exit codes: 0 the ledger is made again; 1 nothing was changed, or not all of
+it was done and it can be asked again; 2 the command line was wrong.";
+
 const NOT_HERE_YET: &str = "Host does not give out room on this machine yet: use heavy run, or \
                             run_gpu_job.sh for the graphics card";
 
@@ -136,9 +159,17 @@ pub fn run(verb: &OsStr, args: Vec<OsString>) -> Option<i32> {
         "run" if asks_help => print(RUN_USAGE, RUN_HELP),
         "change" if asks_help => print(CHANGE_USAGE, CHANGE_HELP),
         "create" if asks_help => print(CREATE_USAGE, CREATE_HELP),
+        "repair" if asks_help => print(REPAIR_USAGE, REPAIR_HELP),
         "run" => run_job(args),
         "change" => change(args),
-        "create" => create(args),
+        "create" => in_folder(args, CREATE_USAGE, |admission| {
+            admission.create().map(|()| Vec::new())
+        }),
+        "repair" => in_folder(args, REPAIR_USAGE, |admission| {
+            admission
+                .repair()
+                .map(|repaired| words::repaired(&repaired))
+        }),
         GATE => gate(args.into_iter()),
         _ => return None,
     })
@@ -166,7 +197,13 @@ fn ends(code: i32, why: &str) -> i32 {
     code
 }
 
-fn create(args: Vec<OsString>) -> i32 {
+/// Runs a verb that is given a state folder and nothing else, and says what it
+/// came to.
+fn in_folder(
+    args: Vec<OsString>,
+    usage: &str,
+    verb: impl FnOnce(&Admission) -> Result<Vec<String>, Error>,
+) -> i32 {
     let mut state = None;
     let mut args = Args(args.into_iter());
     while let Some(option) = args.next_option() {
@@ -176,20 +213,19 @@ fn create(args: Vec<OsString>) -> i32 {
         });
         match given {
             Ok(folder) => state = Some(folder),
-            Err(why) => return ends(2, &format!("{why}\n{CREATE_USAGE}")),
+            Err(why) => return ends(2, &format!("{why}\n{usage}")),
         }
     }
     let Some(state) = state.filter(|state| !state.is_empty()) else {
-        return ends(2, &format!("Say which folder with --state\n{CREATE_USAGE}"));
+        return ends(2, &format!("Say which folder with --state\n{usage}"));
     };
-    let made = Settings::read(Path::new(&state)).and_then(|settings| {
-        settings
-            .admission
-            .create()
-            .map_err(|error| error.to_string())
-    });
-    match made {
-        Ok(()) => 0,
+    let done = Settings::read(Path::new(&state))
+        .and_then(|settings| verb(&settings.admission).map_err(|error| error.to_string()));
+    match done {
+        Ok(said) => {
+            said.iter().for_each(|words| tell(words));
+            0
+        }
         Err(why) => ends(1, &why),
     }
 }

@@ -89,7 +89,7 @@ impl Machine {
             _over: Warden::new(r#"touch "$1/over""#, &[dir.as_os_str()]),
             dir,
         };
-        for own in ["self", "sys"] {
+        for own in ["self", "stat", "sys"] {
             symlink(
                 Path::new("/proc").join(own),
                 machine.dir.join("proc").join(own),
@@ -972,6 +972,61 @@ fn a_new_binary_in_its_place_stops_no_job_that_runs_or_waits() {
     let exits: Vec<_> = machine.released().into_iter().map(|r| (r.0, r.1)).collect();
     let itself = Some(EndedBy::Itself);
     assert_eq!(exits, [(Some(3), itself), (Some(4), itself)]);
+}
+
+#[test]
+fn a_broken_ledger_is_repaired_while_its_jobs_run() {
+    let machine = Machine::new("repair");
+    let mut first = machine.start(&["--memory=2"], "begin; wait_for end; exit 3");
+    machine.until_has("began");
+    machine.until_measured();
+    let claim = machine.text("began").trim().to_owned();
+    let mut waits = machine.start(&["--memory=3"], "exit 0");
+    machine.until_said("sh waits:");
+    machine.put("state/ledger.json", "{\"version\":5,");
+    assert_eq!(waits.ends().code(), Some(69));
+    let state = machine.dir.join("state");
+    machine.until_said(&format!("ahjo host repair --state {}", state.display()));
+
+    let (code, said) = machine.told(&["repair", "--now"]);
+    assert_eq!(code, Some(2));
+    assert!(
+        said.contains("usage: ahjo host repair --state folder"),
+        "{said}"
+    );
+    let (code, said) = machine.told(&["repair"]);
+    assert_eq!(code, Some(0), "{said}");
+    let mut lines = said.lines();
+    let first_line = lines.next().unwrap();
+    let kept = first_line
+        .strip_prefix("ahjo host: Host's ledger is made again. The broken one is kept as ")
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "{\"version\":5,");
+    let rest: Vec<&str> = lines.collect();
+    assert_eq!(
+        rest,
+        [
+            format!("ahjo host: sh runs on and keeps 2 GiB of memory (host-{claim}.scope)"),
+            "ahjo host: Lost: the requests that waited, and the jobs that had room but had not \
+             begun. Each ends with exit code 69 or 125: start it again"
+                .into(),
+            "ahjo host: Lost: what was kept of the graphics card for the user, if any was. It is \
+             to be kept anew"
+                .into(),
+        ]
+    );
+    let (code, said) = machine.told(&["repair"]);
+    assert_eq!(code, Some(1));
+    assert!(said.contains("can be read and is not broken"), "{said}");
+
+    assert_eq!(
+        machine.ends(&["run", "--memory=2", "--", "true"]).code(),
+        Some(0)
+    );
+    machine.put("end", "");
+    assert_eq!(first.ends().code(), Some(3));
+    let ended = (Some(3), Some(EndedBy::Itself), Some(MEASURED));
+    assert_eq!(machine.released().last(), Some(&ended));
 }
 
 #[test]

@@ -243,7 +243,10 @@ to the same folder, as `areas/host/contract/src/claims.rs` defines it.
 by themselves, through `engine/admission`, under a lock on one state file that
 they and the node's Host area write through the same crate. They are the
 binary's own verbs, for the command line only. No process is in charge, so
-stopping the node stops no job and no request.
+stopping the node stops no job and no request. A state file that is missing or
+broken refuses every request and is never taken for an empty machine;
+`ahjo host repair` makes it again, only when asked, from the jobs' scopes that
+are alive and the record, and keeps the broken one.
 
 **What was said is added, never rewritten.** The desk keeps its records in
 one database file that only its server opens. Rounds, answers, marks and
