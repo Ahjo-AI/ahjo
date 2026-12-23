@@ -116,6 +116,7 @@ impl Shell {
             });
         }
         let plus = kit::joined_part(t, "panel-add", PLUS, false)
+            .border_r_0()
             .debug_selector(|| "panel-add".into())
             .tooltip(kit::tip("New panel"))
             .on_click(cx.listener(|s, _, window, cx| s.new_panel(window, cx)));
