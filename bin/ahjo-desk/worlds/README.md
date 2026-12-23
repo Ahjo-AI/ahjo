@@ -6,8 +6,8 @@ pictures go when an ask has none, and it moves. It is made of two painted
 layers that code lights and moves (desk AH195, 2026-12-23). Perttu picks a
 world's look; the steps below bring them something to pick from.
 
-Everything here is made without the graphics card. A picture takes about a
-minute, and pictures are made side by side.
+Everything here is made without the graphics card. A picture takes one to
+two minutes, and pictures are made side by side.
 
 ## Steps
 
@@ -35,12 +35,15 @@ minute, and pictures are made side by side.
    the bar for everything after it: change it now, not after the split.
    For a project's first world, ask Perttu here, with two or three large
    pictures alone. Split and paint the rest only for the one he picks: a full
-   set is seven pictures more, which `paint` makes with Codex, from the weekly
-   allowance its reviews share.
+   set is seven pictures more. `paint` makes them with Grok, and only the
+   foreground with Codex (gpt-6.1-terra), from the weekly allowance its reviews
+   share: Grok makes no see-through picture.
 3. **Split it**: `./paint split <dir> "<what stands in front>" "<what is seen
    behind it>"` makes `back.png`, opaque, and `fore.png`, transparent around
    the subject. Lay one over the other and look: they line up by themselves
-   nearly always. To make one again, move it away and run the same command: the
+   nearly always. Then hold `fore.png` beside `stage.png`: the cut-out sometimes
+   ends a limb in mid-air or draws the subject too large. A limb that is
+   missing can be put back from `stage.png` with a mask. To make one again, move it away and run the same command: the
    layer still there is kept. Lights stay painted **on**.
    Then `./paint finish <dir>`.
 4. **Write the scene**, `scenes/<project>.js`, starting from the one nearest
@@ -54,6 +57,11 @@ minute, and pictures are made side by side.
 6. **Paint the other places**, each for its own shape: `./paint places <dir>
    tile "…" band "…" row1 "…" row2 "…" row3 "…"`, then `./paint finish
    <dir>`. The script holds each place's rules; you say what is in it.
+   Look at every picture before `finish`: Grok paints them 16:9, and now and
+   then puts bars in one or pastes a strip on another picture. Make those
+   again. `finish` cuts rows and band to their middle strip; look at
+   `band.jpg`, and when the cut misses the subject, move it by hand with
+   ffmpeg's `crop`.
 7. **Render the loop**: `node render.js loop scenes/<project>.js <dir>` makes
    `stage.mp4`, eight seconds without a seam, at the stage's size in a 1920 x
    1080 window, and its still `stage.jpg`. Width, height, seconds and frames a
