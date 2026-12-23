@@ -235,7 +235,7 @@ pub struct GroupSample {
     /// this meter began to read it, in bytes: read several times between
     /// samples, since a build's peaks are shorter than the time between
     /// two. Not there for a group read each minute, for a job's sample
-    /// beside its attribution, and in records from before 2026-12-23.
+    /// beside its attribution, and in records from before it was read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_peak: Option<u64>,
     /// `memory.swap.current`.

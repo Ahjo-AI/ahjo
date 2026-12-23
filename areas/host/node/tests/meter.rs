@@ -715,57 +715,43 @@ async fn a_new_version_works_the_hours_out_again_after_the_old() {
     std::fs::remove_dir_all(&machine.dir).unwrap();
 }
 
-/// A build's peak is shorter than the time between two samples: the meter
-/// reads what a job holds in between, and says it with the next sample and
-/// at the job's end.
+/// The most a job held stays on its later samples and on its end.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_jobs_peak_between_two_samples_is_kept() {
-    let mut machine = Machine::new("meter-peak");
-    // Sampled as the meter starts to see it, then not again for a while.
-    machine.settings.job_every = Duration::from_secs(3);
+async fn a_jobs_peak_is_on_its_later_samples_and_its_end() {
+    let machine = Machine::new("meter-peak");
     let _meter = machine.start();
     let mut job = job_process(&machine.dir);
     let unit = "heavy-0f1e2d3c4b5a69788796a5b4c3d2e1f0.scope";
     let rel = format!("{MANAGER}/heavyjobs.slice/{unit}");
     machine.group(&rel, job.id());
-    let stat = machine.root().join(&rel).join("memory.stat");
     let holds = |anon: u64| {
         // Put in place whole, as the kernel gives it.
         let next = machine.dir.join("next.stat");
         std::fs::write(&next, format!("anon {anon}\nfile 9\nkernel 30\nshmem 5\n")).unwrap();
-        std::fs::rename(&next, &stat).unwrap();
+        std::fs::rename(&next, machine.root().join(&rel).join("memory.stat")).unwrap();
     };
-    let sampled =
-        |peak: u64| move |lines: &[GroupSample]| lines.iter().any(|s| s.held_peak == Some(peak));
+    holds(70_000);
     machine
-        .until::<GroupSample>("series", "a sample", |lines| {
-            lines.iter().any(|s| s.held_peak.is_some())
+        .until::<GroupSample>("series", "the peak", |lines| {
+            lines.iter().any(|s| s.held_peak == Some(70_035))
         })
         .await;
-
-    holds(70_000);
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    holds(1_000);
-    let lines = machine
-        .until("series", "the peak with the next sample", sampled(70_035))
+    holds(2_000);
+    machine
+        .until::<GroupSample>("series", "a lower sample with the peak", |lines| {
+            lines
+                .iter()
+                .any(|s| s.anon == Measured::Value(2_000) && s.held_peak == Some(70_035))
+        })
         .await;
-    let line = lines.iter().find(|s| s.held_peak == Some(70_035)).unwrap();
-    assert_eq!(line.anon, Measured::Value(1_000));
-
-    // A higher one after the last sample is on the job's end.
-    holds(90_000);
-    tokio::time::sleep(Duration::from_millis(500)).await;
     std::fs::remove_dir_all(machine.root().join(&rel)).unwrap();
     job.kill().unwrap();
     job.wait().unwrap();
-    let groups = machine
-        .until::<GroupEvent>("groups.jsonl", "its end", |lines| {
-            lines.iter().any(|l| matches!(l, GroupEvent::Ended(_)))
+    machine
+        .until::<GroupEvent>("groups.jsonl", "its end with the peak", |lines| {
+            lines
+                .iter()
+                .any(|l| matches!(l, GroupEvent::Ended(e) if e.held_peak == Some(70_035)))
         })
         .await;
-    let peak = groups.iter().find_map(|l| match l {
-        GroupEvent::Ended(e) => e.held_peak,
-        _ => None,
-    });
-    assert_eq!(peak, Some(90_035));
 }

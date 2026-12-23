@@ -118,11 +118,12 @@ pub struct PastJob {
     /// measured per job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<GpuNeed>,
-    /// The most memory its samples show that could not be dropped
-    /// (anonymous, shared and kernel), in bytes. It held at least this:
-    /// a peak shorter than the time between two reads is missed, a fifth of
-    /// a second, and two seconds for jobs from before 2026-12-23. For a gpu-lock job this and the next two are those
-    /// of the heavy job it ran through.
+    /// The most memory it was seen to hold that could not be dropped
+    /// (anonymous, shared and kernel), in bytes. It held at least this: a
+    /// peak shorter than the time between two reads can be missed, a fifth
+    /// of a second, or two seconds in jobs from before the meter read them
+    /// so often. For a gpu-lock job this and the next two are those of the
+    /// heavy job it ran through.
     pub held_at_least: Measured<u64>,
     /// The most memory it reached, file cache included.
     pub touched: Measured<u64>,

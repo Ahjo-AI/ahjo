@@ -6,12 +6,14 @@
 //! - **Groups** are found by the kernel's inotify events on each slice
 //!   (`tree.rs`), so finding them costs nothing while nothing changes.
 //! - **Samples.** A job (a group in a job slice, `heavyjobs.slice`) is read
-//!   every [`JOB_EVERY`] while one runs, and not at all while none does.
+//!   every [`JOB_EVERY`] while one runs, and not at all while none does;
+//!   what it holds is read every [`HELD_EVERY`] too, for its peak.
 //!   Every other group, each slice and the machine are read once a minute,
 //!   with the node's own minute reading (`Meter::minute`), and each group
 //!   once more a second after it appears, with its attribution.
 //! - **Endings.** A group's cgroup is gone when it ends, so nothing is
-//!   read from it then: its counters stop at its last sample, and how it
+//!   read from it then: its counters stop at its last sample (a job's
+//!   peak at its last read), and how it
 //!   ended (a clean exit, a kill and by which guard, its final CPU time) is
 //!   read from the journal a few seconds later (`journal.rs`).
 //! - **Gaps.** While the node is down nothing is measured. Each start
@@ -66,10 +68,10 @@ use tree::{Change, Tree};
 /// How often a running job is read.
 pub const JOB_EVERY: Duration = Duration::from_secs(2);
 
-/// How often a running job's held memory is read, for its peak. Against a
-/// reader every 0.1 s over 68 real jobs, reads 2 s apart missed over half
-/// of the peaks by more than 256 MiB or 5 %; reads 0.2 s apart missed none
-/// by that much (ahjo-xzfe, 2026-12-23).
+/// How often a running job's held memory is read, for its peak. Worked out
+/// from 68 real jobs over 10 s and 100 MiB, each read every 0.1 s: reads
+/// 2 s apart miss over half of the peaks by more than 256 MiB or 5 %, and
+/// reads 0.2 s apart none by that much (ahjo-xzfe, 2026-12-23).
 pub const HELD_EVERY: Duration = Duration::from_millis(200);
 
 /// What the meter reads and where it writes; [`Settings::of_this_machine`]
@@ -239,6 +241,17 @@ struct Live {
     last_sample_at: Option<u64>,
     /// The most memory a job held, over every read of it.
     held_peak: Option<u64>,
+}
+
+impl Live {
+    /// Reads what the job at `dir` holds now, for its peak. One that cannot
+    /// be read, or is another job by now, changes nothing.
+    fn hold(&mut self, dir: &Path) {
+        let held = cgroup::held(dir);
+        if held > self.held_peak && inode_at(dir) == Some(self.inode) {
+            self.held_peak = held;
+        }
+    }
 }
 
 /// A group gone, waiting for the journal.
@@ -775,11 +788,7 @@ impl State {
     fn hold(&mut self) {
         let jobs = |cadence| cadence == SampleCadence::Job;
         for (rel, live) in self.live.iter_mut().filter(|(_, l)| jobs(l.cadence)) {
-            let dir = self.settings.root.join(rel);
-            let held = cgroup::held(&dir);
-            if held > live.held_peak && inode_at(&dir) == Some(live.inode) {
-                live.held_peak = held;
-            }
+            live.hold(&self.settings.root.join(rel));
         }
     }
 
@@ -877,6 +886,9 @@ impl State {
                     let t = Some(sample.t);
                     if let Some(live) = self.live.values_mut().find(|l| l.group == sample.group) {
                         live.last_sample_at = live.last_sample_at.max(t);
+                        if live.cadence == SampleCadence::Job {
+                            live.held_peak = live.held_peak.max(sample.held());
+                        }
                     } else if let Some(gone) = self.gone.get_mut(&sample.group) {
                         gone.last_sample_at = gone.last_sample_at.max(t);
                     }
@@ -952,4 +964,44 @@ fn unit(rel: &Path) -> String {
     rel.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A build's peak is shorter than the time between two samples; what
+    /// could not be read, or is another job's, is no peak of it.
+    #[test]
+    fn a_jobs_peak_is_the_most_of_every_read_of_it() {
+        let dir = ahjo_testkit::fresh_dir("meter-live-peak");
+        std::fs::create_dir_all(&dir).unwrap();
+        let stat = |text: &str| std::fs::write(dir.join("memory.stat"), text).unwrap();
+        let mut live = Live {
+            group: "g".into(),
+            inode: inode_at(&dir).unwrap(),
+            unit: "heavy-1.scope".into(),
+            uid: None,
+            cadence: SampleCadence::Job,
+            since: 0,
+            last_sample_at: None,
+            held_peak: None,
+        };
+        live.hold(&dir);
+        assert_eq!(live.held_peak, None);
+        stat("anon 700\nfile 9000\nkernel 30\nshmem 5\n");
+        live.hold(&dir);
+        stat("anon 100\nfile 9000\nkernel 30\nshmem 5\n");
+        live.hold(&dir);
+        assert_eq!(live.held_peak, Some(735));
+        // Cut short: no shared memory is said, which is not none.
+        stat("anon 99999\nfile 9000\nkernel 30\n");
+        live.hold(&dir);
+        assert_eq!(live.held_peak, Some(735));
+        stat("anon 99999\nfile 9000\nkernel 30\nshmem 5\n");
+        live.inode += 1;
+        live.hold(&dir);
+        assert_eq!(live.held_peak, Some(735));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
