@@ -106,6 +106,19 @@ echo "TIME install: $(vm_took "$began") s, install.sh desk from start to Desk's 
 echo "$out"
 expect install-desk 0 "Ahjo Desk $version is installed" "exit 0"
 as stranger "cat > answers/install-desk.txt" <<<"$out"
+# The unit keeps the PATH of who installs, and Ubuntu's ~/.profile adds
+# ~/.local/bin to it once the first install has made that folder: the next
+# login's install may write that one line anew.
+step "install.sh desk at the next login (only PATH may change)"
+unit=$(guest desk-unit)
+out=$(guest install desk)
+echo "$out"
+expect install-next-login 0 "Ahjo Desk $version is installed" "exit 0"
+if [[ -n $unit && $unit == "$(guest desk-unit)" ]]; then
+	echo "PASS install-keeps-unit: the unit is as it was, but for PATH" | tee -a "$results"
+else
+	echo "FAIL install-keeps-unit: the unit changed beyond PATH: $(diff <(echo "$unit") <(guest desk-unit))" | tee -a "$results"
+fi
 step "install.sh desk again (nothing changes)"
 out=$(guest install desk)
 echo "$out"

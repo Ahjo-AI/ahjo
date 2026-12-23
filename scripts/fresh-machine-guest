@@ -632,8 +632,8 @@ desk_checks() {
 	else
 		fail no-node "Ahjo Swarm or a node of it is here"
 	fi
-	if ahjo installed >"$answers/installed.txt" 2>&1 && grep -q 'Ahjo Desk' "$answers/installed.txt"; then
-		pass installed "ahjo installed names Ahjo Desk"
+	if ahjo installed >"$answers/installed.txt" 2>&1 && grep -Eq '^desk +main +127\.0\.0\.1:'"$desk_port"' .* ok$' "$answers/installed.txt"; then
+		pass installed "ahjo installed lists Desk, and that it is well"
 	else
 		fail installed "ahjo installed: $(head -c 300 "$answers/installed.txt")"
 	fi
@@ -655,11 +655,15 @@ desk_ask() {
 		return
 	fi
 	echo "$id" >"$answers/desk-id.txt"
+	# The page's script fetches the asks from here; nothing runs it.
 	page=$answers/desk-page.html
-	if curl -fsSL -m 20 "$desk_at/" >"$page" && grep -q "Which wood for the lamp?" "$page"; then
-		pass desk-page "the browser page shows the ask"
+	if curl -fsSL -m 20 "$desk_at/desk" >"$page" && grep -q 'data-desk="desk"' "$page" &&
+		curl -fsS -m 20 -H 'Content-Type: application/json' -d '{"desk":"desk"}' \
+			"$desk_at/api/call/ask_list" >"$answers/desk-asks.json" &&
+		grep -q "Which wood for the lamp?" "$answers/desk-asks.json"; then
+		pass desk-page "the browser gets the desk's page, and the ask in the list it fetches"
 	else
-		fail desk-page "the browser page does not show the ask: $(head -c 200 "$page")"
+		fail desk-page "page: $(head -c 200 "$page"); list: $(head -c 200 "$answers/desk-asks.json")"
 	fi
 	desk wait "$id" --timeout 90 >"$answers/desk-wait.txt" 2>&1 &
 	waiting=$!
@@ -724,6 +728,11 @@ desk_app() {
 	names_check
 }
 
+# What the server's unit says, but for PATH.
+desk_unit() {
+	grep -v '^Environment="\?PATH=' "$HOME/.config/systemd/user/$desk_unit"
+}
+
 desk_uninstall() {
 	local out code left=() program data=$HOME/.local/share/ahjo/desk extra
 	out=$(ahjo uninstall desk 2>&1)
@@ -770,13 +779,13 @@ desk_kept() {
 
 case ${1-} in
 before | install | checks | app | uninstall | listen | deploy | follow | followed) "$@" ;;
-follow-before | follow-checks | follow-refuses | desk-before | desk-checks | desk-ask | desk-app | desk-uninstall | desk-kept)
+follow-before | follow-checks | follow-refuses | desk-before | desk-checks | desk-ask | desk-unit | desk-app | desk-uninstall | desk-kept)
 	command=${1//-/_}
 	shift
 	"$command" "$@"
 	;;
 *)
-	echo "usage: fresh-machine-guest before|install [args]|checks|app [display]|uninstall|listen ADDR|deploy NAME URL|follow-before|follow URL|follow-checks URL|followed SHA|follow-refuses|desk-before|desk-checks|desk-ask|desk-app|desk-uninstall|desk-kept" >&2
+	echo "usage: fresh-machine-guest before|install [args]|checks|app [display]|uninstall|listen ADDR|deploy NAME URL|follow-before|follow URL|follow-checks URL|followed SHA|follow-refuses|desk-before|desk-checks|desk-ask|desk-unit|desk-app|desk-uninstall|desk-kept" >&2
 	exit 2
 	;;
 esac
