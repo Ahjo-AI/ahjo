@@ -1,11 +1,7 @@
 // Korpi in painted layers: the valley and the ledge are paintings, everything that lives is code.
 WORLDS.scene = {
-  name: 'Korpi', images: ['back.webp', 'fore.webp'], places: {stage:{cam:[0,0,1],sun:[.876,.752],subj:[0,0,0,0]}},
-  scene: `
-uniform sampler2D im0,im1;
-vec3 back(vec2 u){return texture(im0,vec2(u.x,1.-u.y)).rgb;}
-vec4 fore(vec2 u){return texture(im1,vec2(u.x,1.-u.y));}
-float lum(vec3 c){return dot(c,vec3(.3,.6,.1));}
+  sun:[.876,.752],
+  scene: PAINTED + `
 // Where the painting is open water: bright or blue, below the horizon, off the village and the shores.
 float wet1(vec2 u){vec3 c=back(u);float z=.735-u.y;return smoothstep(.004,.016,z)*smoothstep(.27,.40,lum(c)+.55*max(c.b-c.r,0.))*smoothstep(.46,.56,u.x+z*.10)
   *(1.-smoothstep(.02,.0,abs(u.x-.66)-.105)*smoothstep(.02,.0,abs(u.y-.43)-.065));}

@@ -1,6 +1,6 @@
 // Totem, look A: two sign stones by the lake under the northern lights. The light is the signs' ice-cyan.
 WORLDS.scene = {
-  name: 'Totem', images: ['back.webp', 'fore.webp'], places: {stage:{cam:[0,0,1],sun:[.858,.762],subj:[0,0,0,0]}},
+  sun:[.858,.762],
   scene: PAINTED + `
 float green(vec3 c){return smoothstep(.03,.30,c.g-max(c.r,c.b*.86));}
 float cyan(vec3 c){return smoothstep(.10,.42,min(c.g,c.b)-c.r);}

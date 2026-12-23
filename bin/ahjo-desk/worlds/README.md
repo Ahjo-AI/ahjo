@@ -16,6 +16,14 @@ minute, and pictures are made side by side.
    Name its one light (the low sun, an ember, a sign waking in a stone): it
    lights the painting and becomes the colour of action and focus. Look at the
    worlds there are, and choose a light and a ground none of them has.
+   Then choose its colours and faces, the keys of `[world]`
+   (`/srv/desk/README.md`). The light must not be taken for a state: hold it
+   beside `done`, `failed`, `needs` and `running` of every theme
+   (`kit/app-kit/src/theme.rs`) and change it if you hesitate. Text stands at
+   least 4.5:1 on the world's grounds; the app lifts an ink that does not, so
+   what you chose is not what shows. A face shows only where it is installed
+   or carried by the app (`kit/app-kit/assets/fonts`); without it the theme's
+   own face stands there, and nothing says so.
 2. **Paint the stage** with image generation (skill `codex-image-edits`), two
    takes of each idea, square. Give it a picture of the project as reference
    for the place, and another world's stage for the oil-paint hand. Rules
@@ -24,10 +32,11 @@ minute, and pictures are made side by side.
 3. **Split it**: `./paint split <dir> "<what stands in front>" "<what is seen
    behind it>"` makes `back.png`, opaque, and `fore.png`, transparent around
    the subject. Lay one over the other and look: they line up by themselves
-   nearly always; make one again if they do not. Lights stay painted **on**.
+   nearly always. To make one again, move it away and run the same command: the
+   layer still there is kept. Lights stay painted **on**.
    Then `./paint finish <dir>`.
 4. **Write the scene**, `scenes/<project>.js`, starting from the one nearest
-   to it: `totem-lights.js` has a sky and water, `totem-hand.js` mist and a
+   to it (every scene takes its helpers from `painted.js`): `totem-lights.js` has a sky and water, `totem-hand.js` mist and a
    light that spreads, `korpi.js` a sun, smoke and windows. See The scene.
 5. **Look**: `node render.js stills scenes/<project>.js <dir>` draws three
    widths at three moments in one picture. Check that the subject and its
@@ -38,9 +47,15 @@ minute, and pictures are made side by side.
    tile "…" band "…" row1 "…" row2 "…" row3 "…"`, then `./paint finish
    <dir>`. The script holds each place's rules; you say what is in it.
 7. **Render the loop**: `node render.js loop scenes/<project>.js <dir>` makes
-   `stage.mp4`, eight seconds without a seam, and its still `stage.jpg`.
+   `stage.mp4`, eight seconds without a seam, at the stage's size in a 1920 x
+   1080 window, and its still `stage.jpg`. Width, height, seconds and frames a
+   second can follow; a larger window enlarges it.
 8. **Show it** in the whole Desk with real asks of the project, at 1920 and
-   1600 wide, and have another agent look at it cold. Then put it on the
+   1600 wide. Totem's page is the example to copy into your own folder:
+   `/srv/data/ahjo-desk/evidence/ahjo-oncw/worlds/totem/build.py` writes one
+   `desk.html` of the whole Desk, drawn live from `scenes/`. Change its asks
+   (`ASKS`, `TQ11`), its `looks` (colours, faces, sizes) and the names
+   `totem`, `lights` and `hand`. Keep private work out of the page. Have another agent look at it cold. Then put it on the
    desk. A project's first world comes as two looks, side by side with the
    same asks, and the loops as clips.
 9. **After the pick**, put the pictures in the project's work folder under

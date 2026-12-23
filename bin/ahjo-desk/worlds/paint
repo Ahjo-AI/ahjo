@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The painted parts of a world, made with Codex's image generation. See README.md.
-#   paint split  <dir> "<what stands in front>" "<what is seen behind it>"   from <dir>/stage.png
+#   paint split  <dir> "<what stands in front>" "<what is seen behind it>"   from <dir>/stage.png; a layer that exists is kept
 #   paint places <dir> <tile|band|row1|row2|row3> "<its scene>" [<place> "<its scene>" ...]
 #   paint finish <dir>                       the layers and places at the sizes the Desk takes, in <dir>
 # Every picture of one call is made at the same time, about a minute in all. A picture that exists is never replaced.
@@ -14,7 +14,11 @@ if [ "$what" = finish ]; then
   for r in row1 row2 row3; do [ ! -f $r.png ] || ff $r.png -vf scale=1296:432:flags=lanczos -q:v 2 $r.jpg; done
   [ ! -f band.png ] || ff band.png -vf "crop=iw:trunc(iw/7.2)" -q:v 2 band.jpg
   [ ! -f tile.png ] || ff tile.png -vf scale=256:256:flags=lanczos tile-256.png
-  ls -1 *.webp *.jpg tile-256.png 2>/dev/null || true
+  made=0
+  for f in back.webp fore.webp band.jpg row1.jpg row2.jpg row3.jpg tile-256.png; do
+    if [ -f $f ]; then echo "$dir/$f"; made=1; else echo "paint: no picture for $f yet" >&2; fi
+  done
+  [ $made = 1 ] || { echo "paint: nothing to finish in $dir" >&2; exit 1; }
   exit
 fi
 [ $# -ge 2 ] || usage
@@ -36,8 +40,12 @@ case $what in
 split)
   [ $# -eq 2 ] || usage
   names=(back fore)
-  words=(". Repaint the reference with this REMOVED: $1. Show what lies behind it: $2, continuing to the bottom edge, everything else exactly where it is, $same. No text."
-    " and transparent_background=true. Cut out ONLY the near foreground, exactly as painted, $same: $1. Everything else must be fully transparent. No halo at the edges, no text.") ;;
+  layers=(". Repaint the reference with this REMOVED: $1. Show what lies behind it: $2, continuing to the bottom edge, everything else exactly where it is, $same. No text."
+    " and transparent_background=true. Cut out ONLY the near foreground, exactly as painted, $same: $1. Everything else must be fully transparent. No halo at the edges, no text.")
+  for i in 0 1; do
+    if [ -e "$dir/${names[$i]}.png" ]; then echo "paint: ${names[$i]}.png is there and kept" >&2; unset "names[$i]"; else words[$i]=${layers[$i]}; fi
+  done
+  [ ${#names[@]} -gt 0 ] || { echo "paint: both layers exist; move away the one to make again" >&2; exit 1; } ;;
 places)
   [ $(($# % 2)) -eq 0 ] || usage
   while [ $# -gt 0 ]; do

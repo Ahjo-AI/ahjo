@@ -1,6 +1,6 @@
 // Totem, look B: the shaman's hand on the stone. The light is foxfire, lichen yellow-green, and it starts at the palm.
 WORLDS.scene = {
-  name: 'Totem', images: ['back.webp', 'fore.webp'], places: {stage:{cam:[0,0,1],sun:[.59,.943],subj:[0,0,0,0]}},
+  sun:[.59,.943],
   scene: PAINTED + `
 float fox(vec3 c){return smoothstep(.10,.55,min(c.r,c.g)-c.b)*smoothstep(-.02,.05,c.g-c.r);}
 // Light leaving the palm in slow rings.
