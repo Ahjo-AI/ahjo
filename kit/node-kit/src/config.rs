@@ -311,17 +311,44 @@ impl Config {
     }
 
     /// A path as the file means it: `~` the home folder, a relative path in
-    /// the file's folder.
+    /// the file's folder. With no home known, `~` is a place that cannot
+    /// exist, so reading it fails rather than finding another file.
     pub fn path(&self, path: &Path) -> PathBuf {
-        let home = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from);
+        self.path_with(path, home())
+    }
+
+    /// The path of something to withhold: refused where [`Config::path`]
+    /// would give a place that cannot exist, which withholds nothing.
+    pub fn withheld_path(&self, path: &Path) -> anyhow::Result<PathBuf> {
+        self.withheld_path_with(path, home())
+    }
+
+    fn withheld_path_with(&self, path: &Path, home: Option<PathBuf>) -> anyhow::Result<PathBuf> {
+        anyhow::ensure!(
+            home.is_some() || !path.starts_with("~"),
+            "{} is to be withheld, but no home folder is known: set HOME",
+            path.display()
+        );
+        Ok(self.path_with(path, home))
+    }
+
+    fn path_with(&self, path: &Path, home: Option<PathBuf>) -> PathBuf {
         match (path.strip_prefix("~"), home) {
             (Ok(rest), Some(home)) => home.join(rest),
+            // Below the config file, which is no folder.
+            (Ok(_), None) => self.file.join(path),
             _ if path.is_relative() => self.file.parent().unwrap_or(Path::new(".")).join(path),
             _ => path.to_owned(),
         }
     }
+}
+
+/// The home folder the environment names; an empty name is none.
+pub(crate) fn home() -> Option<PathBuf> {
+    (["HOME", "USERPROFILE"].iter())
+        .filter_map(std::env::var_os)
+        .find(|home| !home.is_empty())
+        .map(PathBuf::from)
 }
 
 #[cfg(test)]
@@ -376,6 +403,15 @@ rooms = ['{srv}', "notes", "~/notes"]
             rooms,
             [PathBuf::from(srv), dir.join("notes"), home.join("notes")]
         );
+        // With no home, `~/notes` is not the folder `~` beside the file.
+        std::fs::create_dir(dir.join("~")).unwrap();
+        std::fs::write(dir.join("~/notes"), "").unwrap();
+        let homeless = config.path_with(Path::new("~/notes"), None);
+        assert!(std::fs::read(&homeless).is_err());
+        assert!(std::fs::create_dir_all(&homeless).is_err());
+        let withheld = |path: &str| config.withheld_path_with(Path::new(path), None);
+        assert!(withheld("~/notes").is_err(), "it would withhold nothing");
+        assert_eq!(withheld("notes").unwrap(), dir.join("notes"));
         let absent = Config::load(&dir.join("absent.toml")).unwrap();
         assert_eq!(absent.node().unwrap(), NodeSection::default());
         assert_eq!(absent.section::<Lights>("lights").unwrap().brightness, 0);

@@ -2,7 +2,7 @@
 
 use std::fs::{File, TryLockError};
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -94,9 +94,7 @@ pub async fn serve(instance: &Instance, areas: &[Listing]) -> Result<Server> {
     let setup = Setup {
         node: node.clone(),
         dir: here.data.clone(),
-        home: std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from),
+        home: crate::config::home(),
         apps: None,
         config: instance.config.clone(),
         address,

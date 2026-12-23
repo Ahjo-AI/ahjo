@@ -360,7 +360,7 @@ impl Mcp {
                 anyhow::ensure!(path.is_dir(), "connector {name} root must be a folder");
             }
             for path in &mut files.withheld {
-                *path = config.path(path);
+                *path = config.withheld_path(path)?;
             }
             if let Some(base) = &set.base {
                 anyhow::ensure!(

@@ -366,8 +366,8 @@ pub fn build(setup: &Setup) -> anyhow::Result<Built> {
         .with_guards(guards)
         .withholding_from_connectors(
             (section.withheld_from_connectors.iter())
-                .map(|p| setup.config.path(p))
-                .collect(),
+                .map(|p| setup.config.withheld_path(p))
+                .collect::<anyhow::Result<_>>()?,
             (section.served_to_connectors.iter())
                 .map(|p| setup.config.path(p))
                 .collect(),

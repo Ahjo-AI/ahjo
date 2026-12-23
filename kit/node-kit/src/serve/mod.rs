@@ -226,11 +226,7 @@ pub async fn start_with_config_commit(
     };
     let address = listener.local_addr()?;
     let events = Arc::new(Log::default());
-    let home = home.or_else(|| {
-        std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
-    });
+    let home = home.or_else(crate::config::home);
     let apps_dir = match &section.apps {
         Some(dir) => Some(config.path(dir)),
         None => apps::in_data_home(
