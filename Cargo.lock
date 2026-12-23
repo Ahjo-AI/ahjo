@@ -168,6 +168,9 @@ dependencies = [
 [[package]]
 name = "ahjo-admission"
 version = "0.0.1"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "ahjo-app-brain"

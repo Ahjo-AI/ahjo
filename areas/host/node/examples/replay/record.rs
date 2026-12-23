@@ -239,6 +239,12 @@ pub fn load(folder: &Path, from: u64, until: u64) -> Result<Record> {
     let (mut jobs, mut vanished) = (Vec::new(), Vec::new());
     for (id, claim) in &claims {
         let (_, asked) = claim.asked.as_ref().unwrap();
+        if asked.by == AskedOf::Host {
+            *counts
+                .entry("jobs Host itself admitted, left out")
+                .or_default() += 1;
+            continue;
+        }
         if asked
             .within
             .as_ref()
@@ -247,7 +253,7 @@ pub fn load(folder: &Path, from: u64, until: u64) -> Result<Record> {
             continue; // part of its card job
         }
         let memory = match asked.by {
-            AskedOf::Heavy => Some(claim),
+            AskedOf::Heavy | AskedOf::Host => Some(claim),
             AskedOf::GpuLock => inside.get(id).map(|inner| &claims[inner]),
         };
         match job(id, claim, memory, &groups) {

@@ -7,6 +7,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 /// The machine's limits and the rule's settings, in bytes and milliseconds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -28,8 +30,12 @@ pub struct Settings {
     pub repeated_within_ms: u64,
 }
 
+// Class, CardNeed and Needs are written in Host's ledger file as they are
+// here: a rename is a new version of it (areas/host/node/src/admission).
+
 /// Whose work it is, first served first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Class {
     /// The user's own programs.
     User,
@@ -39,13 +45,15 @@ pub enum Class {
     CanWait,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CardNeed {
     Whole,
     Memory(u64),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Needs {
     /// WSL memory the job holds throughout: reserved.
     pub hold: u64,

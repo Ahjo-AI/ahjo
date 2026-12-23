@@ -507,3 +507,37 @@ fn a_replaced_or_regrown_file_is_read_afresh() {
     let shown = heavy.show("n".into(), NOW).unwrap();
     assert_eq!((shown.day.done, shown.day.failed), (0, 6));
 }
+
+/// Host's claims are not heavy's, and a claims line that cannot be read is
+/// told, once, for as long as the week holds it.
+#[test]
+fn hosts_claims_are_passed_over_and_unread_lines_counted() {
+    let r = Records::new("heavy-host-claims");
+    r.job(1, NOW - HOUR, 60_000, NOW - HOUR / 2, "success", 0);
+    let heavy = r.heavy();
+    let before = heavy.show("n".into(), NOW).unwrap();
+    assert_eq!(before.not_read, None);
+    let at = NOW - 1000;
+    r.add_text(
+        "claims.jsonl",
+        &format!(
+            concat!(
+                r#"{{"event":"asked","v":1,"boot_id":"{boot}","claim":"h","at":{at},"lost":0,"by":"host","how":"run","pid":1,"program":"p","user":{{"uid":1,"name":null}},"project_folder":"/p","session":{{"not_measured":"none"}},"within":null,"priority":null,"declared":{{"wsl_memory":null,"windows_memory":null,"gpu":null}},"applied":{{"wsl_memory":1,"windows_memory":0,"gpu":null}},"settings":{{"gpu_lock":{{"headroom":1,"passes_max":1}}}}}}"#,
+                "\n",
+                r#"{{"event":"refused","v":1,"boot_id":"{boot}","claim":"h","at":{at},"lost":0,"why":"asker_gone"}}"#,
+                "\n",
+                r#"{{"event":"waited","v":1,"boot_id":"{boot}","cla"#,
+                "\n"
+            ),
+            boot = BOOT,
+            at = at
+        ),
+    );
+    let after = heavy.show("n".into(), NOW).unwrap();
+    let unread = Some("claims.jsonl: 1 line could not be read".to_owned());
+    assert_eq!(after.not_read, unread);
+    assert_eq!((after.waiting, &after.week), (0, &before.week));
+    assert_eq!(heavy.show("n".into(), NOW).unwrap().not_read, unread);
+    let later = heavy.show("n".into(), NOW + 9 * DAY).unwrap();
+    assert_eq!(later.not_read, None);
+}

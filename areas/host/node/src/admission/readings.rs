@@ -1,0 +1,126 @@
+//! What was read of the machine, each value with the time it was read. The
+//! caller reads before the lock is taken, so one that got old while it
+//! waited for the lock is taken as not read: the request waits, in its place.
+
+use std::collections::BTreeMap;
+
+use ahjo_admission as engine;
+use ahjo_host_contract::claims;
+use ahjo_host_contract::record::Measured;
+
+use super::ledger::Ledger;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Taken<T> {
+    /// Unix ms.
+    pub at: u64,
+    pub value: T,
+}
+
+/// Each none where nothing answered. Read them in this order: free memory
+/// in WSL changes fastest.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Readings {
+    pub windows_available: Option<Taken<u64>>,
+    pub card: Option<Taken<Card>>,
+    pub pool: Option<Taken<Pool>>,
+    pub wsl_available: Option<Taken<u64>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Card {
+    pub total: u64,
+    pub free: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pool {
+    /// What each group holds that had a grant when the ledger was read, by
+    /// claim; none where it did not answer. A grant left out had no group
+    /// yet, and all it was promised is still to come.
+    pub held: BTreeMap<String, Option<u64>>,
+    /// [`engine::Readings::pool_other`].
+    pub other: u64,
+}
+
+/// How old each reading may be when the lock is held, in milliseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ages {
+    pub windows: u64,
+    pub card: u64,
+    pub pool: u64,
+    pub wsl: u64,
+}
+
+impl Default for Ages {
+    fn default() -> Ages {
+        Ages {
+            windows: 30_000,
+            card: 10_000,
+            pool: 5_000,
+            wsl: 5_000,
+        }
+    }
+}
+
+/// The reading's value while it is no older than `most`. One from after
+/// `now` was taken before the clock was set back, so its age is not known.
+fn fresh<T>(taken: &Option<Taken<T>>, most: u64, now: u64) -> Result<&T, String> {
+    let taken = taken.as_ref().ok_or("did not answer")?;
+    match now.checked_sub(taken.at) {
+        Some(age) if age <= most => Ok(&taken.value),
+        Some(age) => Err(format!("read {age} ms before, the most is {most}")),
+        None => Err("read before the clock was set back".into()),
+    }
+}
+
+impl Readings {
+    /// What of them may be used at `now`, for the decision and as the claim's
+    /// lines tell it.
+    pub(super) fn at(
+        &self,
+        now: u64,
+        ages: &Ages,
+        ledger: &Ledger,
+    ) -> (engine::Readings, claims::Readings) {
+        let windows = fresh(&self.windows_available, ages.windows, now).copied();
+        let card = fresh(&self.card, ages.card, now);
+        let pool = fresh(&self.pool, ages.pool, now);
+        let wsl = fresh(&self.wsl_available, ages.wsl, now).copied();
+
+        let mut held = BTreeMap::new();
+        for grant in &ledger.granted {
+            let read = pool
+                .as_ref()
+                .ok()
+                .and_then(|pool| pool.held.get(&grant.claim));
+            if let Some(bytes) = read.copied().unwrap_or(Some(0)) {
+                held.insert(grant.claim.clone(), bytes);
+            }
+        }
+        let told = claims::Readings::Host {
+            pool_held: pool
+                .clone()
+                .and_then(|pool| {
+                    let held: Option<u64> = pool.held.values().copied().sum();
+                    held.ok_or_else(|| "a job did not answer".into())
+                })
+                .into(),
+            pool_other: pool.clone().map(|pool| pool.other).into(),
+            wsl_available: wsl.clone().into(),
+            windows_available: windows.clone().into(),
+            gpu_total: card.clone().map(|card| card.total).into(),
+            gpu_free: Measured::from(card.clone().map(|card| card.free)),
+            granted: ledger.granted.len() as u32,
+        };
+        let readings = engine::Readings {
+            held,
+            pool_other: pool.ok().map(|pool| pool.other),
+            wsl_available: wsl.ok(),
+            windows_available: windows.ok(),
+            card_total: card.clone().ok().map(|card| card.total),
+            card_free: card.ok().map(|card| card.free),
+        };
+        (readings, told)
+    }
+}

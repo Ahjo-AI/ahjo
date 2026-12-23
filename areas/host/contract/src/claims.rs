@@ -1,9 +1,11 @@
-//! What heavy and gpu-lock were asked, and what they answered: the lines
-//! of `/srv/data/host/claims.jsonl`, beside what the meter measures
+//! What heavy, gpu-lock and Host were asked, and what they answered: the
+//! lines of `/srv/data/host/claims.jsonl`, beside what the meter measures
 //! ([`crate::record`]). Replay reads them to try another rule on what
 //! really ran.
 //!
-//! The writers are `/srv`'s own tools, in Python: `/srv/tools/heavy/heavy`
+//! Host's lines (`by` is `host`) are written by its admission ledger
+//! (`areas/host/node/src/admission`), which nothing installed calls yet.
+//! The other writers are `/srv`'s own tools, in Python: `/srv/tools/heavy/heavy`
 //! and `/srv/gpu-lock/gpu_claims.py`, through
 //! `/srv/tools/heavy/host_claims.py`. `tests/claims-sample.jsonl` in this
 //! crate is made from runs of the two; `test_host_claims.py` beside the
@@ -30,6 +32,10 @@
 //! - A request turned away before it queues (more than the pool holds, a
 //!   bad option) leaves no line, and neither does a job started inside a
 //!   job that already has room.
+//! - Host writes `released` for every claim it granted, with `ended_by`,
+//!   and `granted` names the scope the job was to start in. A crash can
+//!   make it write a line twice: a reader drops the second of the same
+//!   claim and event (for `waited`, of the same reason too).
 //! - The folder is its owner's alone, so another user's claims are not
 //!   recorded; the meter still measures the memory heavy's pool uses.
 //! - A line that could not be written is gone: the claim's next line
@@ -76,21 +82,45 @@ pub enum ClaimEvent {
         reason: WaitReason,
         numbers: Option<WaitNumbers>,
         readings: Readings,
+        /// Host's: it fits, and room is kept for a request before it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        behind_another: bool,
     },
     Granted {
-        /// heavy's scope, the `unit` of a group the meter measures.
+        /// heavy's or Host's scope, the `unit` of a group the meter measures.
         unit: Option<String>,
         readings: Readings,
     },
     Refused {
         why: Refusal,
+        /// Host's: the limit it does not fit under, and by how much.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<WaitReason>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        numbers: Option<WaitNumbers>,
     },
-    /// gpu-lock's claim ended: its payload and everything it started are
-    /// gone. `exit` is the payload's exit code, 128 and the signal when a
-    /// signal ended it.
+    /// gpu-lock's or Host's claim ended: its payload and everything it
+    /// started are gone. `exit` is the payload's exit code, 128 and the
+    /// signal when a signal ended it.
     Released {
         exit: Option<i32>,
+        /// On each of Host's, and on none of gpu-lock's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ended_by: Option<EndedBy>,
     },
+}
+
+/// How a claim of Host's came to its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EndedBy {
+    /// The job's own work ended, seen by the process that started it.
+    #[serde(rename = "self")]
+    Itself,
+    /// It was given room and its starter gave that back unused.
+    NotStarted,
+    /// Its starter was gone, so nobody saw how it ended.
+    Unknown,
 }
 
 /// Which tool was asked.
@@ -99,6 +129,7 @@ pub enum ClaimEvent {
 pub enum AskedOf {
     Heavy,
     GpuLock,
+    Host,
 }
 
 /// By which way in.
@@ -106,6 +137,7 @@ pub enum AskedOf {
 #[serde(rename_all = "snake_case")]
 pub enum AskedHow {
     /// `heavy run`: waits for a slot and memory, for as long as it takes.
+    /// All of Host's: waits for everything it needs at once.
     Run,
     /// `heavy scope`: needs no slot, and gives up after a time.
     Scope,
@@ -134,6 +166,9 @@ pub struct Asked {
     pub within: Option<String>,
     /// gpu-lock's priority when asked: 1 when the user waits for it.
     pub priority: Option<i64>,
+    /// Host's: whose work it is, which is its place in the order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<ClaimClass>,
     /// What the asker said, null where it said nothing.
     pub declared: Needs,
     /// What the tool went by: what was declared, or its own default.
@@ -142,22 +177,42 @@ pub struct Asked {
 }
 
 /// The session the asker's environment names. Its tmux session's name is
-/// on the group's attribution line, when the claim was granted.
+/// on the group's attribution line, when the claim was granted. Each field
+/// is written, null or not: `{"not_measured": ..}` is no session of nulls.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AskingSession {
+    #[serde(deserialize_with = "Option::deserialize")]
     pub tmux_pane: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub harness: Option<String>,
     /// The harness's own id for the conversation.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub key: Option<String>,
+}
+
+/// Whose work a claim is for, first served first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaimClass {
+    User,
+    Agent,
+    CanWait,
 }
 
 /// Bytes; null where the tool has no say.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Needs {
-    /// heavy's `--memory`, which it both reserves and makes the ceiling.
+    /// What is reserved. heavy's `--memory`, which it makes the ceiling
+    /// too.
     pub wsl_memory: Option<u64>,
+    /// Host's: the most it may touch, enforced and not reserved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wsl_ceiling: Option<u64>,
     pub windows_memory: Option<u64>,
     pub gpu: Option<GpuNeed>,
+    /// Host's: it uses every core.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_cores: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -190,10 +245,26 @@ pub enum Settings {
         /// How many later requests may pass the oldest.
         passes_max: u32,
     },
+    Host {
+        pool: u64,
+        wsl_total: u64,
+        wsl_floor: u64,
+        windows_floor: u64,
+        /// How long a granted job's Windows memory is taken as not yet
+        /// used.
+        windows_ramp_ms: u64,
+        /// How many jobs that use every core run at once.
+        all_core_jobs: u32,
+        gpu_headroom: u64,
+        /// When room begins to be kept for a waiting request.
+        front_after_ms: u64,
+        /// A request not repeated for this long is passed over.
+        repeated_within_ms: u64,
+    },
 }
 
-/// What the tool read for this answer, in bytes. It stops reading at the
-/// first limit that says wait.
+/// What the tool read for this answer, in bytes. heavy and gpu-lock stop
+/// reading at the first limit that says wait.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Readings {
@@ -219,6 +290,18 @@ pub enum Readings {
         /// How many jobs run.
         running: Measured<u32>,
     },
+    Host {
+        /// What the granted jobs hold together that cannot be dropped, and
+        /// what else in the pool does.
+        pool_held: Measured<u64>,
+        pool_other: Measured<u64>,
+        wsl_available: Measured<u64>,
+        windows_available: Measured<u64>,
+        gpu_total: Measured<u64>,
+        gpu_free: Measured<u64>,
+        /// How many claims had room.
+        granted: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -230,20 +313,26 @@ pub enum WaitReason {
     Pool,
     /// heavy: a slice above the pool is too full.
     SliceAbove,
+    /// Host: what the pool's jobs hold was not read.
+    PoolSilent,
     WslFloor,
+    /// Host: WSL's free memory was not read.
+    WslSilent,
     WindowsFloor,
-    /// heavy: Windows did not say how much memory it has.
+    /// Host: as many jobs that use every core run as may.
+    Cores,
+    /// heavy, Host: Windows did not say how much memory it has.
     WindowsSilent,
-    /// gpu-lock: the user reserved the card.
+    /// gpu-lock, Host: the user reserved the card (for Host, all of it).
     GpuReservation,
     /// gpu-lock: another request goes first.
     GpuEarlierRequest,
     /// gpu-lock: a payload outlived its guardian.
     GpuOrphan,
-    /// gpu-lock: one of the two wants the whole card.
+    /// gpu-lock, Host: one of the two wants the whole card.
     GpuBusy,
     GpuMemory,
-    /// gpu-lock: the card did not say how much memory it has.
+    /// gpu-lock, Host: the card did not say how much memory it has.
     GpuSilent,
     /// gpu-lock: something holds the lock without a claim.
     GpuUnmanaged,
@@ -251,8 +340,9 @@ pub enum WaitReason {
     Other,
 }
 
-/// heavy's sum behind a wait, in bytes: `needed` counts the floor and what
-/// running jobs were promised, where the reason does.
+/// heavy's or Host's sum behind a wait, in bytes (for `cores`, jobs):
+/// `needed` counts the floor and what running jobs were promised, where the
+/// reason does.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WaitNumbers {
     pub needed: u64,
@@ -267,10 +357,15 @@ pub struct WaitNumbers {
 pub enum Refusal {
     /// `heavy scope` waited its time.
     NoRoomInTime,
-    /// gpu-lock: more than the card has.
+    /// gpu-lock: more than the card has. Host: more than the machine has.
     AboveMachineLimit,
+    /// Host: it waited its time, and would not fit even with every job
+    /// that has room gone.
+    DoesNotFitAlone,
     /// The asker was told to stop while it waited.
     AskerGaveUp,
+    /// Host: its process was gone while it waited.
+    AskerGone,
     /// The tool could not decide (its state unreadable, say).
     Failed,
 }
@@ -282,6 +377,39 @@ mod tests {
     /// Written by `/srv/tools/heavy/test_host_claims.py`, from runs of
     /// heavy and gpu-lock.
     const SAMPLE: &str = include_str!("../tests/claims-sample.jsonl");
+
+    /// Host's lines, as `areas/host/node/src/admission` writes them. A line
+    /// written once is read for good: change these only by adding to them.
+    #[test]
+    fn what_host_writes_reads_back_unchanged() {
+        let line = |event: &str| {
+            format!(r#"{{"v":1,"boot_id":"b","claim":"c","at":5,"lost":0,"event":{event}}}"#)
+        };
+        let readings = r#""readings":{"host":{"pool_held":1,"pool_other":{"not_measured":"did not answer"},"wsl_available":2,"windows_available":3,"gpu_total":4,"gpu_free":5,"granted":1}}"#;
+        for text in [
+            line(
+                r#""asked","by":"host","how":"run","pid":7,"program":"cargo","user":{"uid":1000,"name":null},"project_folder":"/w/p","session":{"not_measured":"none"},"within":null,"priority":null,"class":"can_wait","declared":{"wsl_memory":null,"windows_memory":null,"gpu":null},"applied":{"wsl_memory":1,"wsl_ceiling":2,"windows_memory":0,"gpu":"whole","all_cores":true},"settings":{"host":{"pool":1,"wsl_total":1,"wsl_floor":1,"windows_floor":1,"windows_ramp_ms":1,"all_core_jobs":2,"gpu_headroom":1,"front_after_ms":1,"repeated_within_ms":1}}"#,
+            ),
+            line(&format!(
+                r#""waited","reason":"cores","numbers":{{"needed":3,"available":2}},{readings},"behind_another":true"#
+            )),
+            line(&format!(
+                r#""waited","reason":"pool_silent","numbers":null,{readings}"#
+            )),
+            line(&format!(r#""granted","unit":"host-c.scope",{readings}"#)),
+            line(
+                r#""refused","why":"does_not_fit_alone","limit":"wsl_floor","numbers":{"needed":3,"available":2}"#,
+            ),
+            line(r#""refused","why":"asker_gone""#),
+            line(r#""released","exit":0,"ended_by":"self""#),
+            line(r#""released","exit":null,"ended_by":"unknown""#),
+        ] {
+            let raw: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let line: ClaimLine =
+                serde_json::from_str(&text).unwrap_or_else(|error| panic!("{error}: {text}"));
+            assert_eq!(serde_json::to_value(&line).unwrap(), raw);
+        }
+    }
 
     #[test]
     fn what_the_tools_write_reads_back_unchanged() {

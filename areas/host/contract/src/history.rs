@@ -103,13 +103,14 @@ pub struct PastJob {
     /// Why it was refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<Refusal>,
-    /// gpu-lock's jobs only: heavy does not learn its jobs' exit codes.
+    /// gpu-lock's and Host's jobs: heavy does not learn its jobs' exit
+    /// codes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<i32>,
     /// Bytes it said it needs; none when it said nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared_memory: Option<u64>,
-    /// Bytes heavy reserved for it and capped it at.
+    /// Bytes reserved for it. heavy's are its ceiling too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserved_memory: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -138,9 +139,9 @@ pub enum JobOutcome {
     NoAnswer,
     Refused,
     Running,
-    /// gpu-lock's job exited with 0.
+    /// gpu-lock's or Host's job exited with 0.
     Done,
-    /// gpu-lock's job exited with another code, or systemd read a heavy
+    /// gpu-lock's or Host's job exited with another code, or systemd read a heavy
     /// job's end as a failure.
     Failed,
     /// A heavy job's end. Whether its command succeeded is not recorded.

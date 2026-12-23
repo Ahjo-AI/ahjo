@@ -36,7 +36,7 @@
 //! group's.
 
 mod attribution;
-mod cgroup;
+pub(crate) mod cgroup;
 pub mod hours;
 mod journal;
 mod machine;

@@ -19,7 +19,7 @@ use ahjo_host_contract::record::{
 };
 use ahjo_host_contract::{BAD_REQUEST, UNAVAILABLE};
 
-use crate::heavy::{Tail, end_of, text_of};
+use crate::heavy::{Tail, end_of, text_of, unread_claims};
 use crate::meter::hours::{self, Privacy, PrivateList};
 
 const DAY_MS: u64 = 24 * hours::HOUR_MS;
@@ -36,7 +36,7 @@ struct Claim {
     waited_for: Vec<WaitReason>,
     /// When it was answered, and what: the scope it was given, if any.
     answer: Option<(u64, Result<Option<String>, Refusal>)>,
-    /// gpu-lock's end.
+    /// gpu-lock's or Host's end.
     released: Option<(u64, Option<i32>)>,
 }
 
@@ -96,10 +96,11 @@ pub fn show(
     let mut not_read = Vec::new();
     let mut tell = |file: &str, error: std::io::Error| not_read.push(format!("{file}: {error}"));
 
-    let (claims, began) = claims(&dir.join("claims.jsonl"), from).unwrap_or_else(|error| {
+    let (claims, began, unread) = claims(&dir.join("claims.jsonl"), from).unwrap_or_else(|error| {
         tell("claims.jsonl", error);
         Default::default()
     });
+    let unread = unread_claims(unread);
     let units = claims
         .values()
         .filter_map(|claim| claim.unit().map(str::to_owned))
@@ -209,7 +210,7 @@ pub fn show(
             ),
             (None, true) => None,
         },
-        not_read,
+        not_read: not_read.into_iter().chain(unread).collect(),
     })
 }
 
@@ -227,28 +228,30 @@ impl Claim {
     }
 }
 
-/// The claims asked at or after about `from`, and when the file begins.
-fn claims(file: &Path, from: u64) -> std::io::Result<(HashMap<String, Claim>, Option<u64>)> {
+/// The claims asked at or after about `from`, when the file begins, and how
+/// many lines could not be read.
+type Claims = (HashMap<String, Claim>, Option<u64>, usize);
+
+fn claims(file: &Path, from: u64) -> std::io::Result<Claims> {
     let mut tail = Tail::default();
-    let (_, lines) = tail.read(file, from.saturating_sub(MARGIN), |_| true)?;
+    let (_, lines) = tail.read(file, from.saturating_sub(MARGIN), |line| !line.is_empty())?;
+    let mut unread = 0;
     let mut claims: HashMap<String, Claim> = HashMap::new();
     let mut later = Vec::new();
     for line in lines {
         let Ok(line) = serde_json::from_str::<ClaimLine>(&line) else {
+            unread += 1;
             continue;
         };
         match line.event {
             ClaimEvent::Asked(asked) => {
-                claims.insert(
-                    line.claim,
-                    Claim {
-                        at: line.at,
-                        asked: *asked,
-                        waited_for: vec![],
-                        answer: None,
-                        released: None,
-                    },
-                );
+                claims.entry(line.claim).or_insert(Claim {
+                    at: line.at,
+                    asked: *asked,
+                    waited_for: vec![],
+                    answer: None,
+                    released: None,
+                });
             }
             event => later.push((line.claim, line.at, event)),
         }
@@ -260,14 +263,17 @@ fn claims(file: &Path, from: u64) -> std::io::Result<(HashMap<String, Claim>, Op
             continue;
         };
         match event {
+            // Host can write a line twice, and waits for one reason both
+            // on its own account and behind another.
+            ClaimEvent::Waited { reason, .. } if claim.waited_for.contains(&reason) => {}
             ClaimEvent::Waited { reason, .. } => claim.waited_for.push(reason),
             ClaimEvent::Granted { unit, .. } => claim.answer = Some((at, Ok(unit))),
-            ClaimEvent::Refused { why } => claim.answer = Some((at, Err(why))),
-            ClaimEvent::Released { exit } => claim.released = Some((at, exit)),
+            ClaimEvent::Refused { why, .. } => claim.answer = Some((at, Err(why))),
+            ClaimEvent::Released { exit, .. } => claim.released = Some((at, exit)),
             ClaimEvent::Asked(_) => {}
         }
     }
-    Ok((claims, tail.began()))
+    Ok((claims, tail.began(), unread))
 }
 
 /// The scopes named in `units`, by unit.
@@ -380,7 +386,7 @@ fn job(id: &str, claim: &Claim, ran_in: &[&Scope]) -> PastJob {
     let unmeasured = match (&claim.answer, asked.by) {
         _ if ran_in.len() > 1 => "it ran through several heavy jobs, each listed with its own",
         (Some((_, Ok(_))), AskedOf::GpuLock) => "the meter saw no heavy job it ran through",
-        (Some((_, Ok(_))), AskedOf::Heavy) => "the meter saw no scope of it",
+        (Some((_, Ok(_))), AskedOf::Heavy | AskedOf::Host) => "the meter saw no scope of it",
         _ => "no start of it is recorded",
     };
     PastJob {

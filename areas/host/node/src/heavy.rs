@@ -85,6 +85,7 @@ impl Heavy {
             not_read.push(format!("groups.jsonl: {e}"));
         }
         kept.forget_before(from);
+        not_read.extend(unread_claims(kept.unread.len()));
         let boot = std::fs::read_to_string(self.proc.join("sys/kernel/random/boot_id"))
             .map(|b| b.trim().to_owned())
             .ok();
@@ -121,7 +122,7 @@ fn boot_time(stat: &str) -> Option<u64> {
 
 /// A process's start in clock ticks after boot: `/proc/<pid>/stat`'s 22nd
 /// field, counted after the name, which may hold spaces and parentheses.
-fn start_ticks(stat: &str) -> Option<u64> {
+pub(crate) fn start_ticks(stat: &str) -> Option<u64> {
     let after_name = &stat[stat.rfind(')')? + 1..];
     after_name.split_whitespace().nth(19)?.parse().ok()
 }
@@ -182,9 +183,9 @@ impl Tail {
                 break;
             }
             self.offset += n as u64;
-            if let Ok(text) = std::str::from_utf8(&line)
-                && keep(text.trim_end())
-            {
+            // A line cut within a character is still a line to count.
+            let text = String::from_utf8_lossy(&line);
+            if keep(text.trim_end()) {
                 kept.push(text.trim_end().to_owned());
             }
         }
@@ -240,7 +241,7 @@ fn start_at(f: &mut std::fs::File, len: u64, from: u64) -> std::io::Result<u64> 
 
 /// A record line's `at`, read without parsing it, as
 /// [`crate::events`]'s reader does: a key's quotes are never escaped.
-fn at_of(line: &str) -> Option<u64> {
+pub(crate) fn at_of(line: &str) -> Option<u64> {
     let rest = &line[line.find("\"at\":")? + 5..];
     let end = rest
         .find(|c: char| !c.is_ascii_digit())
@@ -253,6 +254,16 @@ pub(crate) fn text_of<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let pattern = format!("\"{key}\":\"");
     let rest = &line[line.find(&pattern)? + pattern.len()..];
     rest.split('"').next()
+}
+
+/// What a reader says of `lines` lines of `claims.jsonl` it could not
+/// read: cut short, or written by a tool newer than this node.
+pub(crate) fn unread_claims(lines: usize) -> Option<String> {
+    match lines {
+        0 => None,
+        1 => Some("claims.jsonl: 1 line could not be read".into()),
+        n => Some(format!("claims.jsonl: {n} lines could not be read")),
+    }
 }
 
 /// A claim asked and not answered yet.
@@ -278,23 +289,30 @@ struct Kept {
     gone: HashMap<String, u64>,
     /// When each job ended, and how.
     ended: Vec<(u64, HeavyEnd)>,
+    /// The claims' lines that could not be read, each by its time, or by
+    /// that of the line before it when it has none.
+    unread: Vec<u64>,
 }
 
 impl Kept {
     fn read_claims(&mut self, file: &Path, from: u64) -> std::io::Result<()> {
-        // Only heavy's asking, and the answers to it, are parsed.
+        // Waits and ends tell nothing here, so they are not parsed unless
+        // they are cut short.
         let (fresh, lines) = self.claims.read(file, from, |line| {
-            let asked = line.contains("\"event\":\"asked\"") && line.contains("\"by\":\"heavy\"");
-            let answer =
-                line.contains("\"event\":\"granted\"") || line.contains("\"event\":\"refused\"");
-            asked || answer
+            let is_passed_over =
+                line.contains("\"event\":\"waited\"") || line.contains("\"event\":\"released\"");
+            !line.is_empty() && !(is_passed_over && line.ends_with('}'))
         })?;
         if fresh {
             self.asking.clear();
             self.given.clear();
+            self.unread.clear();
         }
+        let mut last = from;
         for line in lines {
+            last = at_of(&line).unwrap_or(last);
             let Ok(claim) = serde_json::from_str::<ClaimLine>(&line) else {
+                self.unread.push(last);
                 continue;
             };
             match claim.event {
@@ -383,6 +401,7 @@ impl Kept {
     /// week's.
     fn forget_before(&mut self, from: u64) {
         self.asking.retain(|_, a| a.at >= from);
+        self.unread.retain(|at| *at >= from);
         self.gone.retain(|_, at| *at >= from);
         self.given.retain(|(at, _)| *at >= from);
         self.ended.retain(|(at, _)| *at >= from);

@@ -17,8 +17,8 @@
 //! | `machine/<day>.jsonl` | the machine each minute ([`MachineSample`]) |
 //! | `hours.jsonl` | one hour of the lines above, summed up as the hour ends ([`HourLoad`]) |
 //!
-//! `claims.jsonl` in the same folder is not the meter's: heavy and gpu-lock
-//! write there what they were asked and answered ([`crate::claims`]).
+//! `claims.jsonl` in the same folder is not the meter's: what heavy,
+//! gpu-lock and Host were asked and answered ([`crate::claims`]).
 //!
 //! `hours.jsonl` alone is not a measurement: it is worked out from the
 //! lines above, so a reader of the machine's load over days never reads the

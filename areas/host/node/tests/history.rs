@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 const HOUR: u64 = 3_600_000;
 const NOW: u64 = 1_800_000_000_000;
 const MIB: u64 = 1 << 20;
+const GIB: u64 = 1 << 30;
 
 struct Records {
     dir: PathBuf,
@@ -550,4 +551,75 @@ fn without_the_attribution_no_job_is_named() {
     assert!(job(&shown, "a").withheld);
     assert!(shown.not_read.iter().any(|why| why.contains("attribution")));
     assert!(shown.unnamed.is_some());
+}
+
+/// Host's claims stand beside the others: measured by the scope `granted`
+/// names, ended by their own line, and a line written twice counts once.
+#[test]
+fn a_host_job_is_listed_as_the_others_are() {
+    let r = Records::new("history-host");
+    let at = NOW - HOUR;
+    let asked = json!({"event": "asked", "by": "host", "how": "run", "pid": 7,
+        "program": "cargo", "user": {"uid": 1000, "name": null}, "project_folder": "/w/ahjo",
+        "session": {"not_measured": "none"}, "within": null, "priority": null, "class": "agent",
+        "declared": {"wsl_memory": null, "windows_memory": null, "gpu": null},
+        "applied": {"wsl_memory": GIB, "wsl_ceiling": 4 * GIB, "windows_memory": 0,
+                    "gpu": null, "all_cores": true},
+        "settings": {"host": {"pool": 1, "wsl_total": 1, "wsl_floor": 1, "windows_floor": 1,
+            "windows_ramp_ms": 1, "all_core_jobs": 2, "gpu_headroom": 1, "front_after_ms": 1,
+            "repeated_within_ms": 1}}});
+    let readings = json!({"host": {"pool_held": 0, "pool_other": 0, "wsl_available": 0,
+        "windows_available": 0, "gpu_total": 0, "gpu_free": 0, "granted": 1}});
+    let waited = |behind: bool| {
+        let mut event = json!({"event": "waited", "reason": "pool", "numbers": null,
+            "readings": readings});
+        if behind {
+            event["behind_another"] = true.into();
+        }
+        event
+    };
+    for _ in 0..2 {
+        r.claim("a", at, asked.clone());
+        r.claim("a", at + 1, waited(false));
+        r.claim("a", at + 2, waited(true));
+        r.claim(
+            "a",
+            at + 1000,
+            json!({"event": "granted", "unit": "host-a.scope", "readings": readings}),
+        );
+        r.claim(
+            "a",
+            at + 9000,
+            json!({"event": "released", "exit": 0, "ended_by": "self"}),
+        );
+    }
+    r.appeared("host-a.scope", at + 1100, "lead");
+    r.sample("host-a.scope", at + 2000, 300 * MIB, 400 * MIB);
+    let shown = r.show(HeavyList::default());
+    assert_eq!(shown.jobs.len(), 1);
+    assert!(shown.not_read.is_empty(), "{:?}", shown.not_read);
+    let a = job(&shown, "a");
+    assert_eq!((a.outcome, a.exit), (JobOutcome::Done, Some(0)));
+    assert_eq!(a.waited_for, [WaitReason::Pool]);
+    assert_eq!(a.waited_ms, Some(1000));
+    assert_eq!(a.reserved_memory, Some(GIB));
+    assert_eq!(a.held_at_least, Measured::Value(300 * MIB));
+}
+
+#[test]
+fn claims_that_cannot_be_read_are_counted() {
+    let r = Records::new("history-unread");
+    r.asked("a", NOW - HOUR, "heavy", json!("/w/ahjo"));
+    let claims = r.dir.join("claims.jsonl");
+    let mut bytes = std::fs::read(&claims).unwrap();
+    bytes.extend(b"\n{\"event\":\"asked\",\"program\":\"\xc3\n");
+    std::fs::write(&claims, bytes).unwrap();
+    r.claim("b", NOW - HOUR, json!({"event": "from a newer tool"}));
+    let shown = r.show(HeavyList::default());
+    assert_eq!(shown.jobs.len(), 1);
+    assert_eq!(
+        shown.not_read,
+        ["claims.jsonl: 2 lines could not be read"],
+        "an empty line is none"
+    );
 }

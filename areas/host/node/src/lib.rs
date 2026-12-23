@@ -24,6 +24,8 @@
 //!   job heavy admitted and what it reserved; not named, it tells none.
 //! - `gpu_claims`: gpu-lock's claims file, from which the meter tells a
 //!   group's GPU claim; not named, it tells none.
+#[cfg(target_os = "linux")]
+pub mod admission;
 mod commands;
 #[cfg(target_os = "linux")]
 mod events;
