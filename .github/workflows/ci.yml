@@ -98,6 +98,7 @@ jobs:
       # here. Its tests drive tmux and run on Linux.
       - run: cargo clippy -p ahjo -- -D warnings
       - run: cargo test -p ahjo-holder
-      # The Desk's Windows-only code (its speaker, through cpal) is compiled
-      # nowhere else.
-      - run: cargo clippy -p ahjo-app-desk --all-targets -- -D warnings
+      # The apps' Windows-only code (Swarm's report key and screenshots, Desk's
+      # speaker) is compiled nowhere else before a release; Brain's app has none.
+      # One command, so that what they share is compiled once.
+      - run: cargo clippy -p ahjo-app-swarm -p ahjo-app-desk --all-targets -- -D warnings
