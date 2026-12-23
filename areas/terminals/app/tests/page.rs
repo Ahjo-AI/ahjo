@@ -6454,6 +6454,39 @@ fn a_session_is_renamed_where_its_name_is_shown(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
+/// A narrow window's head keeps the session's whole name: Send, which its
+/// menu has too, gives way first.
+#[gpui::test]
+fn a_narrow_window_keeps_its_sessions_name(cx: &mut TestAppContext) {
+    let Some(running) = start("terminals-narrow-head") else {
+        return;
+    };
+    let (_shell, cx, settings) = open_with_alpha(&running, "narrow-head", cx);
+    let full = px(1440.);
+    cx.simulate_resize(gpui::size(full, px(900.)));
+    until(cx, "Send beside the name", |cx| {
+        cx.debug_bounds("window-send-0").is_some()
+    });
+    let whole = cx.debug_bounds("tag-0-alpha").unwrap().size.width;
+    let mut app = full;
+    for (width, send) in [(px(250.), true), (px(180.), false)] {
+        // What stands beside the window narrows with the app too.
+        for _ in 0..8 {
+            app = app - ahjo_testkit::app::held_still(cx, "window-0").size.width + width;
+            cx.simulate_resize(gpui::size(app, px(900.)));
+        }
+        until(cx, "the head at its new width", |cx| {
+            cx.debug_bounds("window-send-0").is_some() == send
+                && cx
+                    .debug_bounds("window-0")
+                    .is_some_and(|w| (w.size.width - width).abs() < px(2.))
+        });
+        let tag = cx.debug_bounds("tag-0-alpha").unwrap().size.width;
+        assert!(tag >= whole - px(1.), "{tag:?} of {whole:?} at {width:?}");
+    }
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
 /// Mouse-aware harnesses should get a click, but neither end of a text drag.
 fn harness_selection(cx: &mut TestAppContext, name: &str) {
     let Some(running) = start("terminals-harness-copy") else {

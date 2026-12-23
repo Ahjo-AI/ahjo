@@ -938,7 +938,7 @@ impl Terminals {
     /// A window's head: its device's passport, a tag for each session bound
     /// to it (and one for a new session being started), + to start one,
     /// then Send to session for the session on screen (Send in a narrow
-    /// window) and × to close the window. A
+    /// window, only in its menu in a very narrow one) and × to close it. A
     /// double click maximizes the window; a right click opens the menu of
     /// the session on screen, or the window's.
     fn tile_head(
@@ -981,10 +981,11 @@ impl Terminals {
             .items_center()
             .gap(px(2.))
             .pb(px(3.));
-        if let Some(b) = shown.as_ref().filter(|_| live) {
+        let width = self.geo.borrow()[i].body.map(|b| b.size.width);
+        let room = width.is_none_or(|w| w >= px(size::SEND_SHOWN));
+        if let Some(b) = shown.as_ref().filter(|_| live && room) {
             let send_key = b.key.clone();
-            let wide =
-                (self.geo.borrow()[i].body).is_none_or(|b| b.size.width >= px(size::SEND_WORDS));
+            let wide = width.is_none_or(|w| w >= px(size::SEND_WORDS));
             let label = if wide { "Send to session" } else { "Send" };
             ends = ends.child(
                 kit::button(t, ("send", i), label, Kind::Quiet)
@@ -1015,8 +1016,7 @@ impl Terminals {
             .children(self.passport_here(i, t))
             .child(tags)
             .child(div().flex_none().pb(px(3.)).child(add))
-            .child(div().flex_1())
-            .child(ends)
+            .child(ends.ml_auto())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, window, cx| {
@@ -1114,24 +1114,33 @@ impl Terminals {
             })
             // What a terminal does not show is said for the one on screen;
             // in a narrow window the badges give way, never the name or ×.
-            .children(session.iter().filter(|_| active).map(|s| {
-                div()
-                    .flex_shrink(1.)
-                    .min_w_0()
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .children(
-                        sessions::badges(s)
-                            .into_iter()
-                            .enumerate()
-                            .map(|(m, b)| kit::badge(t, ("badge", id * 10 + m), b.text, b.why)),
-                    )
-            }))
+            // None takes no room, not even the gap beside it.
+            .children(
+                session
+                    .iter()
+                    .filter(|s| active && !sessions::badges(s).is_empty())
+                    .map(|s| {
+                        div()
+                            .flex_shrink(1.)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .children(
+                                sessions::badges(s).into_iter().enumerate().map(|(m, b)| {
+                                    kit::badge(t, ("badge", id * 10 + m), b.text, b.why)
+                                }),
+                            )
+                    }),
+            )
+            // Its state gives way before its name too: the window says it.
             .children(word.or(seat).map(|w| {
                 div()
-                    .flex_none()
+                    .flex_shrink(1000.)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .text_size(px(size::TINY))
                     .text_color(t.dim)
                     .child(w)
