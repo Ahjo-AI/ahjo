@@ -101,7 +101,13 @@ function Shown-Page([string]$app) {
     }
     $page
 }
-$job = [IO.File]::ReadAllText((Join-Path $Run "job.txt"), (New-Object Text.UTF8Encoding $false))
+# Taken by one run only: a step whose start had to be asked for again is not
+# done twice.
+$taken = Join-Path $Run "job-$PID.txt"
+try { [IO.File]::Move((Join-Path $Run "job.txt"), $taken) }
+catch [IO.FileNotFoundException] { exit }
+$job = [IO.File]::ReadAllText($taken, (New-Object Text.UTF8Encoding $false))
+Remove-Item -LiteralPath $taken
 $words = $job -split "`t"
 try {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing

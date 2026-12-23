@@ -152,28 +152,48 @@ RUNW=$(wslpath -w "$RUN")
 TASK=ahjo-try-$$
 pids=()
 
+# schtasks.exe, asked again when WSL could not start it: about one start of a
+# Windows program in 25 ends so after 10 s under load (accept4 failed 110).
+# Asking twice does a step once: try-windows.ps1 takes job.txt as it starts.
+schtasks() {
+  local try said
+  for try in 1 2 3 4; do
+    said=$($W/schtasks.exe "$@" 2>&1 >/dev/null) && return 0
+    [[ $said == *UtilAcceptVsock* ]] || break
+    say "WSL did not start schtasks.exe $1 (try $try of 4)"
+  done
+  say "schtasks.exe $1: $said"
+  return 1
+}
+
 # One step of try-windows.ps1 in the user's desktop session: WSL runs in
 # session 0, where a window never shows, so the step goes through a one-off
 # scheduled task with /IT, run by a headless console (no window of its own).
 step() {
   rm -f "$RUN/done.txt" "$RUN/failed.txt" "$RUN/result.txt"
-  (IFS=$'\t'; printf '%s' "$*") > "$RUN/job.txt"
-  $W/schtasks.exe /Create /F /TN $TASK /SC ONCE /ST 23:59 /IT \
-    /TR "conhost.exe --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File $RUNW\\try-windows.ps1 -Run $RUNW" >/dev/null
-  $W/schtasks.exe /Run /TN $TASK >/dev/null
+  (IFS=$'\t'; printf '%s' "$*") > "$RUN/job.new"
+  mv "$RUN/job.new" "$RUN/job.txt"
+  # The task is the same for every step, which job.txt names.
+  if [ ! -e "$RUN/task-made" ]; then
+    schtasks /Create /F /TN $TASK /SC ONCE /ST 23:59 /IT \
+      /TR "conhost.exe --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File $RUNW\\try-windows.ps1 -Run $RUNW"
+    touch "$RUN/task-made"
+  fi
+  schtasks /Run /TN $TASK
   local i
   for i in $(seq 1 400); do
     [ -e "$RUN/done.txt" ] || [ -e "$RUN/failed.txt" ] && break
+    # Windows ignores a run asked for while the last step's console closes.
+    if [ $((i % 20)) = 0 ] && [ -e "$RUN/job.txt" ]; then schtasks /Run /TN $TASK; fi
     sleep 0.25
   done
-  $W/schtasks.exe /Delete /F /TN $TASK >/dev/null
   [ -e "$RUN/done.txt" ] || die "Windows step '$1': $(cat "$RUN/failed.txt" 2>/dev/null || echo 'no answer in 100 s')"
 }
 
 cleanup() {
   set +e
   if ls "$RUN"/*.pid >/dev/null 2>&1; then (step stop) || say "the apps may still run: see $RUNW"; fi
-  $W/schtasks.exe /Delete /F /TN $TASK >/dev/null 2>&1
+  [ -e "$RUN/task-made" ] && schtasks /Delete /F /TN $TASK
   for f in "$RUN"/appdata/Ahjo/*.log; do
     [ -e "$f" ] && cp "$f" "$out/"
   done
