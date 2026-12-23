@@ -61,8 +61,10 @@ pub struct Shell {
     /// under it: when that goes with the keyboard in it, the keyboard goes
     /// where it can be used.
     panel_was: (Vec<(PartId, String)>, Option<String>),
-    /// The panel drew its tabs when it last showed: they slide out with it.
-    pub(crate) panel_drew_tabs: bool,
+    /// The parts the panel drew when it last showed: they slide out with it.
+    pub(crate) panel_drew: Vec<PartId>,
+    /// The height its parts had to share then.
+    pub(crate) panel_room: f32,
     /// The tabs cover what is there for one act, for want of room.
     pub(crate) is_passing_covered: bool,
     /// The panel as last drawn holds only what is there for one act, the
@@ -239,7 +241,8 @@ impl Shell {
             app_wheel: Default::default(),
             panel_slide: Default::default(),
             panel_was: Default::default(),
-            panel_drew_tabs: false,
+            panel_drew: Vec::new(),
+            panel_room: 0.,
             is_passing_covered: false,
             is_passing_on_top: false,
             panel_parts: HashMap::new(),
@@ -309,31 +312,29 @@ impl Shell {
     /// its part of the panel, whose keys then work over it.
     pub(crate) fn focus_panel(&self, content: &Panel, window: &mut Window, cx: &mut Context<Self>) {
         let part = self.hub.read(cx).panel.holding(&content.name);
-        let area = match part.and_then(|id| self.panel_parts.get(&id)) {
-            _ if content.passing => &self.passing_focus,
-            Some(part) => &part.focus,
-            // Not drawn yet.
-            None => &self.panel_focus,
+        let area = match part.filter(|_| !content.passing) {
+            Some(part) => self.hub.update(cx, |h, cx| {
+                h.act_in_panel(Some(part));
+                h.part_focus(part, cx)
+            }),
+            None => self.passing_focus.clone(),
         };
-        let focus = content.focus(cx).unwrap_or(area.clone());
+        let focus = content.focus(cx).unwrap_or(area);
         window.focus(&focus, cx);
     }
 
-    /// The part of the panel the keyboard is in.
-    pub(crate) fn focused_part(&self, window: &Window, cx: &gpui::App) -> Option<PartId> {
-        let mut parts = self.panel_parts.iter();
-        parts
-            .find(|(_, part)| part.focus.contains_focused(window, cx))
-            .map(|(id, _)| *id)
-    }
-
-    /// Ctrl+W in the panel: closes the tab showing where the keyboard is.
+    /// Ctrl+W in the panel: closes the tab showing where the keyboard is, or
+    /// what is there for one act while that is all there is to see.
     pub(crate) fn close_shown_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.shown_page().unwrap_or_default();
-        let panel = &self.hub.read(cx).panel;
-        let held = self.focused_part(window, cx);
-        let held = held.and_then(|id| panel.part(id)?.shown_on(page));
-        if let Some(name) = held.or(panel.last_shown_on(page)).map(|p| p.name.clone()) {
+        let hub = self.hub.read(cx);
+        let held = hub.focused_part(window, cx);
+        let held = held.and_then(|id| hub.panel.part(id)?.shown_on(page));
+        let content = match self.is_passing_on_top {
+            true => hub.panel.passing_on(page),
+            false => held.or(hub.panel.last_shown_on(page)),
+        };
+        if let Some(name) = content.map(|p| p.name.clone()) {
             self.close_panel_tab(&name, window, cx);
         }
     }
@@ -550,17 +551,20 @@ impl Shell {
                 let (is_same, now) = if in_passing {
                     (was.1 == now.1, passing.or(tab))
                 } else {
-                    let held = self.focused_part(window, cx);
+                    let held = hub.focused_part(window, cx);
                     let of = |parts: &[(PartId, String)]| {
-                        let mut parts = parts.iter();
-                        parts
-                            .find(|(id, _)| Some(*id) == held)
-                            .map(|(_, name)| name.clone())
+                        let part = parts.iter().find(|(id, _)| Some(*id) == held);
+                        part.map(|(_, name)| name.clone())
                     };
                     let after = of(&now.0);
                     let there = after.as_deref().and_then(|name| hub.panel.get(name));
                     let there = there.cloned().or(tab).or(passing);
-                    (held.is_some() && of(&was.0) == after, there)
+                    // Put in another part, it still shows.
+                    let is_same = match of(&was.0) {
+                        Some(name) => now.0.iter().any(|(_, shown)| *shown == name),
+                        None => held.is_none() && was.0 == now.0,
+                    };
+                    (is_same, there)
                 };
                 if !is_same && self.panel_focus.contains_focused(window, cx) {
                     match now {
@@ -814,6 +818,11 @@ impl Shell {
     /// Every key passes here first, wherever focus is; `chords::route`
     /// decides what becomes of it.
     pub fn capture_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // What a key opens is opened from where the keyboard is.
+        self.hub.update(cx, |h, cx| {
+            let part = h.focused_part(window, cx);
+            h.act_in_panel(part);
+        });
         let frame = self.hub.read(cx).frame.clone();
         let key = KeyLike::of(e);
         let top = frame.read(cx).stack.top().cloned();

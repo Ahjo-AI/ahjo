@@ -32,12 +32,12 @@ const MORE_MARK: &str = " …";
 const ECHO: usize = 1000;
 
 /// Where a part of the panel is drawn.
-struct PartPlace {
+struct PartPlace<'a> {
     id: PartId,
     width: f32,
-    height: f32,
-    /// The part above it, and how high that is.
-    over: Option<(PartId, f32)>,
+    /// Its place among the parts drawn, from the top, with their heights.
+    at: usize,
+    drawn: &'a [(PartId, f32)],
 }
 
 /// Which pages' tabs stand on the bar and which wait under More.
@@ -504,10 +504,12 @@ impl Shell {
             .filter_map(|p| Some((p.id(), p.shown_on(page)?.clone(), p.share())))
             .filter(|(_, content, _)| is_on(&content))
             .collect();
-        let mut parts = match model.tabbed_on(page).next() {
-            Some(_) => kept.clone(),
-            None => Vec::new(),
+        let showing: Vec<PartId> = model.tabs_shown_on(page).map(|(id, _)| id).collect();
+        let of = |ids: &[PartId]| {
+            let parts = kept.iter().filter(|(id, ..)| ids.contains(id));
+            parts.cloned().collect::<Vec<_>>()
         };
+        let mut parts = of(&showing);
         let mut passing = model.all_passing_on(page).find(is_on).cloned();
         let tabs_last = hub.panel.tabs_last();
         let side = hub.side_room();
@@ -515,9 +517,9 @@ impl Shell {
         let open = !parts.is_empty() || passing.is_some();
         let share = self.panel_slide.share(open, window);
         if open {
-            self.panel_drew_tabs = !parts.is_empty();
-        } else if self.panel_drew_tabs {
-            parts = kept;
+            self.panel_drew = parts.iter().map(|(id, ..)| *id).collect();
+        } else {
+            parts = of(&self.panel_drew);
         }
         let share = share?;
         let shown = parts.iter().map(|(_, content, _)| content);
@@ -539,10 +541,11 @@ impl Shell {
             }
         }
         let room = height - passing.as_ref().map_or(0., |_| low);
-        let fit = (self.hub.read(cx).panel).fitting(page, room, size::PART_MIN, passing.is_some());
-        if parts.iter().any(|(id, ..)| fit.contains(id)) {
-            parts.retain(|(id, ..)| fit.contains(id));
-        }
+        self.panel_room = room;
+        let ids: Vec<PartId> = parts.iter().map(|(id, ..)| *id).collect();
+        let model = &self.hub.read(cx).panel;
+        let fit = model.fitting(&ids, room, size::PART_MIN, passing.is_some());
+        parts.retain(|(id, ..)| fit.contains(id));
         if parts.is_empty() && passing.is_none() {
             return None;
         }
@@ -562,18 +565,20 @@ impl Shell {
         });
         let shares: Vec<f32> = parts.iter().map(|(_, _, share)| *share).collect();
         let heights = panel::heights(&shares, room, size::PART_MIN);
-        let ids: Vec<PartId> = parts.iter().map(|(id, ..)| *id).collect();
+        let drawn: Vec<(PartId, f32)> = (parts.iter().zip(&heights))
+            .map(|((id, ..), height)| (*id, *height))
+            .collect();
         let mut body = Vec::new();
         for (i, (id, content, _)) in parts.iter().enumerate() {
             // The first takes what the others leave.
-            let drawn = PartPlace {
+            let place = PartPlace {
                 id: *id,
                 width,
-                height: heights[i],
-                over: (i > 0).then(|| (ids[i - 1], heights[i - 1])),
+                at: i,
+                drawn: &drawn,
             };
             let shut = (i == 0).then(|| close.clone());
-            let part = self.render_part(content, drawn, shut, t, window, cx);
+            let part = self.render_part(content, place, shut, t, window, cx);
             body.push((part, (i > 0).then_some(heights[i])));
         }
         if let Some(p) = &passing {
@@ -611,7 +616,7 @@ impl Shell {
     }
 
     /// One part of the panel: its tabs, the head of the one showing and its
-    /// content. Pressed or typed in, it is the part the user acts in.
+    /// content. Pressed, it is the part the user acts in.
     fn render_part(
         &mut self,
         content: &Panel,
@@ -637,28 +642,33 @@ impl Shell {
             close: close.map(|close| (close, "Esc")),
         };
         // The line above it shares the height with the part there.
-        let grip = place.over.map(|(upper, above)| {
+        let (at, height) = (place.at, place.drawn[place.at].1);
+        let grip = at.checked_sub(1).map(|above| {
             let hub = self.hub.clone();
-            let both = above + place.height;
+            let heights = place.drawn.to_vec();
+            let both = heights[above].1 + height;
             let least = size::PART_MIN.min(both / 2.);
             kit::grip(
                 t,
                 format!("panel-line-{id}"),
                 GripEdge::Top,
-                place.height,
+                height,
                 (least, both - least),
                 window,
                 cx,
                 move |height, phase, _, cx| {
-                    let share = match phase {
-                        Phase::Reset => 0.5,
-                        Phase::Moving | Phase::Kept => 1. - height / both,
+                    let height = match phase {
+                        Phase::Reset => both / 2.,
+                        Phase::Moving | Phase::Kept => height,
                     };
-                    hub.update(cx, |h, cx| h.share_panel(upper, id, share, cx));
+                    let mut heights = heights.clone();
+                    heights[above].1 = both - height;
+                    heights[at].1 = height;
+                    hub.update(cx, |h, cx| h.share_panel(&heights, cx));
                 },
             )
         });
-        let focus = self.panel_parts[&id].focus.clone();
+        let focus = self.hub.update(cx, |h, cx| h.part_focus(id, cx));
         div()
             .id(("panel-part", id))
             .debug_selector(move || format!("panel-part-{id}"))
@@ -668,11 +678,8 @@ impl Shell {
             .capture_any_mouse_down(cx.listener(move |s, _, _, cx| {
                 s.hub.update(cx, |h, _| h.act_in_panel(Some(id)));
             }))
-            .capture_key_down(cx.listener(move |s, _, _, cx| {
-                s.hub.update(cx, |h, _| h.act_in_panel(Some(id)));
-            }))
             .child(section.render(t))
-            .children(self.drop_places(id, place.height, t, cx))
+            .children(self.drop_places(id, height, t, cx))
             .children(grip)
             .into_any_element()
     }

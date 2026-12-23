@@ -302,7 +302,7 @@ impl Issue {
         let mut open = self.cards.iter().filter_map(|c| c.upgrade());
         if let Some(card) = open.find(|c| c.read(cx).holds(&at, reference.as_deref(), cx)) {
             let (name, focus) = (card.read(cx).name.clone(), card.read(cx).focus_of(cx));
-            host.select_panel(&name, cx);
+            host.bring_panel(&name, cx);
             if opening.keep {
                 host.keep_panel(&name, cx);
             }

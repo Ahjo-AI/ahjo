@@ -658,6 +658,14 @@ impl Host {
         self.update(cx, |h, cx| h.select_panel(&name, cx));
     }
 
+    /// [`Self::select_panel`] for what is opened anew, such as by a click on
+    /// its name: it shows in another part of the panel than the one it is
+    /// opened from, which stays in view.
+    pub fn bring_panel(&self, name: &str, cx: &mut App) {
+        let name = self.layer_name(name);
+        self.update(cx, |h, cx| h.bring_panel(&name, cx));
+    }
+
     /// Keeps the tab of this page's content `name`, as one written on is:
     /// the next one merely clicked opens beside it.
     pub fn keep_panel(&self, name: &str, cx: &mut App) {
@@ -710,9 +718,14 @@ impl Host {
     /// forward otherwise. A keyboard in what stands under the tabs (Send)
     /// is not in the tab.
     pub fn panel_has_keys(&self, name: &str, window: &gpui::Window, cx: &App) -> bool {
-        let has_keys = |h: &crate::hub::Hub| {
-            h.panel_focus.contains_focused(window, cx)
-                && !h.passing_focus.contains_focused(window, cx)
+        let tab = self.layer_name(name);
+        let has_keys = |h: &crate::hub::Hub| match h.focused_part(window, cx) {
+            Some(part) => h.panel.holding(&tab) == Some(part),
+            // On the panel itself, it is in the tab last used.
+            None => {
+                let last = h.panel.last_shown_on(h.shown().unwrap_or_default());
+                h.panel_focus.is_focused(window) && last.is_some_and(|p| p.name == tab)
+            }
         };
         self.panel_shows(name, cx) && self.read(cx, has_keys).unwrap_or(false)
     }

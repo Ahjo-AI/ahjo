@@ -8,6 +8,8 @@
 //! it open, unless its content is about one thing on the page and closes
 //! itself then ([`PanelView::clicked_outside`]). A tab closes with its ×, a
 //! middle click, its menu, or Ctrl+W, and the one shown before it shows.
+//! The panel splits into parts one above another ([`Parts`]), each with tabs
+//! of its own; what is opened from one part shows in another.
 //! Content there for one act ([`Panel::passing`]: Send, a relay's card) has
 //! no tab: it stands under the tabs, or alone while they are hidden, and
 //! goes when its act is done, with its × or with Escape.
@@ -541,14 +543,14 @@ pub enum Beside {
 }
 
 impl<T: Named> Part<T> {
-    fn with(content: T, id: PartId, share: f32) -> Self {
+    fn with(content: T, keep: bool, id: PartId, share: f32) -> Self {
         let mut part = Self {
             id,
             share,
             contents: Vec::new(),
             tabs: Tabs::default(),
         };
-        part.show(content);
+        part.put(content, keep);
         part
     }
 
@@ -588,10 +590,16 @@ impl<T: Named> Part<T> {
     /// Shows `content` in its own tab, or in a new one after the one shown;
     /// one merely clicked in the tab of the one clicked before it.
     fn show(&mut self, content: T) {
+        let keep = !content.is_preview();
+        self.put(content, keep);
+    }
+
+    /// [`Self::show`], its tab kept or not.
+    fn put(&mut self, content: T, keep: bool) {
         let name = content.name().to_owned();
         let after = self.tabs.recent().first().and_then(|k| self.tabs.at(k));
         self.contents.retain(|c| c.name() != name);
-        self.tabs.show(name, !content.is_preview(), after);
+        self.tabs.show(name, keep, after);
         self.contents.push(content);
         self.contents
             .retain(|c| self.tabs.open.iter().any(|t| t.key == c.name()));
@@ -618,6 +626,9 @@ pub struct Parts<T = Panel> {
     /// The part the user acts in now (pressed or typed in last), if any:
     /// what is opened from it shows in another, so it stays in view.
     acting: Option<PartId>,
+    /// The part that what is there for one act was opened from: it gives way
+    /// first where there is no room for all.
+    covered: Option<PartId>,
     /// The tabs show; what is there for one act shows without them too.
     open: bool,
     /// The tabs that opened a hidden panel for themselves alone. The tabs
@@ -639,6 +650,7 @@ impl<T> Default for Parts<T> {
             next: 0,
             used: Vec::new(),
             acting: None,
+            covered: None,
             open: false,
             alone: Vec::new(),
             passing: Vec::new(),
@@ -665,36 +677,34 @@ impl<T: Named> Parts<T> {
         self.part_of(name).map(|at| self.parts[at].id)
     }
 
-    /// The part the user acts in now, if any.
-    pub fn acting(&self) -> Option<PartId> {
-        self.acting
-    }
-
-    /// Of the parts standing on page `page`, those there is height for in
-    /// `room`, from the top. Without room for all, the one last used stands
-    /// alone; over what is there for one act (`over`), as many stay as fit,
-    /// and the one that was opened from gives way first.
-    pub fn fitting(&self, page: &str, room: f32, least: f32, over: bool) -> Vec<PartId> {
-        let mut ids: Vec<PartId> = self.standing_on(page).map(|p| p.id).collect();
-        let fits = |n: usize| n <= 1 || n as f32 * least <= room;
+    /// Of the parts `ids`, those there is height for in `room`, in their
+    /// order. Without room for all, the one last used stands alone; over
+    /// what is there for one act (`over`), as many stay as fit, and the one
+    /// that was opened from gives way first.
+    pub fn fitting(&self, ids: &[PartId], room: f32, least: f32, over: bool) -> Vec<PartId> {
+        let fits = |n: usize| n as f32 * least <= room;
         if fits(ids.len()) {
-            return ids;
+            return ids.to_vec();
         }
-        let used: Vec<PartId> = (self.used.iter().copied())
+        let mut used: Vec<PartId> = (self.used.iter().copied())
             .filter(|id| ids.contains(id))
             .collect();
-        let keep = match (over, self.tabs_last) {
-            (false, _) => &used[..1.min(used.len())],
-            (true, last) => {
-                let n = (1..used.len()).rev().find(|n| fits(*n)).unwrap_or(1);
-                match last {
-                    true => &used[..n],
-                    false => &used[used.len() - n..],
-                }
-            }
-        };
-        ids.retain(|id| keep.contains(id));
+        if over {
+            used.sort_by_key(|id| Some(*id) == self.covered);
+        }
+        let most = if over { used.len() } else { 1 };
+        used.truncate((1..=most).rev().find(|n| fits(*n)).unwrap_or(1));
+        let mut ids = ids.to_vec();
+        ids.retain(|id| used.contains(id));
         ids
+    }
+
+    /// How many parts stand on page `page` once the tab of `name` has one of
+    /// its own.
+    pub fn count_split(&self, name: &str, page: &str) -> usize {
+        let from = self.part_of(name).map(|at| &self.parts[at]);
+        let leaves_one = from.is_some_and(|p| p.tabs_on(page).any(|c| c.name() != name));
+        self.standing_on(page).count() + usize::from(leaves_one)
     }
 
     fn part_of(&self, name: &str) -> Option<usize> {
@@ -708,17 +718,15 @@ impl<T: Named> Parts<T> {
             .filter(move |p| p.shown_on(page).is_some())
     }
 
-    /// The part last used of those standing on page `page`: shown alone
-    /// where there is no room for all.
-    pub fn last_used_on(&self, page: &str) -> Option<&Part<T>> {
-        let used = self.used.iter().filter_map(|id| self.at(*id));
-        let mut used = used.map(|at| &self.parts[at]);
-        used.find(|p| p.shown_on(page).is_some())
-    }
-
     fn uses(&mut self, id: PartId) {
         self.used.retain(|u| *u != id);
         self.used.insert(0, id);
+    }
+
+    /// Part `id` was asked for: it gives way to nothing.
+    fn uncover(&mut self, id: PartId) {
+        self.uses(id);
+        self.covered = self.covered.filter(|covered| *covered != id);
     }
 
     /// The user pressed or typed in part `part`, or elsewhere (`None`).
@@ -729,14 +737,31 @@ impl<T: Named> Parts<T> {
         }
     }
 
-    /// Where a content without a tab opens: the part last used, but for the
-    /// one it is opened from.
-    fn opens_in(&self) -> Option<usize> {
-        let other = self.used.iter().find(|id| Some(**id) != self.acting);
-        other
-            .or(self.used.first())
-            .and_then(|id| self.at(*id))
-            .or((!self.parts.is_empty()).then_some(0))
+    /// Where a content without a tab opens beside page `page`: the part last
+    /// used of those standing there, but for the one it is opened from.
+    fn opens_in(&self, page: &str) -> Option<usize> {
+        let used = || self.used.iter().filter_map(|id| self.at(*id));
+        let stands = |at: &usize| self.parts[*at].shown_on(page).is_some();
+        let is_other = |at: &usize| Some(self.parts[*at].id) != self.acting;
+        let other = used().find(|at| stands(at) && is_other(at));
+        other.or_else(|| used().find(stands)).or(used().next())
+    }
+
+    /// Brings content `name` forward where it is opened anew: out of sight in
+    /// the part it is opened from, its tab goes to another part first.
+    pub fn bring(&mut self, name: &str, page: &str) {
+        let from = self.part_of(name).filter(|at| {
+            let part = &self.parts[*at];
+            let is_seen = part.shown_on(page).is_some_and(|c| c.name() == name);
+            Some(part.id) == self.acting && !is_seen
+        });
+        if let Some(from) = from
+            && let Some(to) = self.opens_in(page).filter(|to| *to != from)
+        {
+            let keep = !self.is_preview(name);
+            self.put_in(name, self.parts[to].id, keep);
+        }
+        self.select(name);
     }
 
     /// Whether the tab of `name` can be put above or below part `part`: it
@@ -747,7 +772,8 @@ impl<T: Named> Parts<T> {
     }
 
     /// Puts the tab of `name` in a part of its own above or below part
-    /// `part`, whose height the two share evenly.
+    /// `part`, whose height the two share evenly. A tab the user places is
+    /// kept.
     pub fn split(&mut self, name: &str, part: PartId, beside: Beside) {
         if !self.can_split(name, part) {
             return;
@@ -759,7 +785,7 @@ impl<T: Named> Parts<T> {
             return;
         };
         self.parts[at].share /= 2.;
-        let new = Part::with(content, self.next, self.parts[at].share);
+        let new = Part::with(content, true, self.next, self.parts[at].share);
         self.next += 1;
         self.uses(new.id);
         let at = match beside {
@@ -769,8 +795,12 @@ impl<T: Named> Parts<T> {
         self.parts.insert(at, new);
     }
 
-    /// Moves the tab of `name` to part `part`, showing there.
+    /// Moves the tab of `name` to part `part`, showing there, and keeps it.
     pub fn move_to(&mut self, name: &str, part: PartId) {
+        self.put_in(name, part, true);
+    }
+
+    fn put_in(&mut self, name: &str, part: PartId, keep: bool) {
         let from = self.part_of(name).map(|at| self.parts[at].id);
         if from == Some(part) || self.at(part).is_none() {
             return;
@@ -778,7 +808,7 @@ impl<T: Named> Parts<T> {
         if let Some(content) = self.take(name)
             && let Some(at) = self.at(part)
         {
-            self.parts[at].show(content);
+            self.parts[at].put(content, keep);
             self.uses(part);
         }
     }
@@ -802,12 +832,19 @@ impl<T: Named> Parts<T> {
         self.acting = self.acting.filter(|id| self.used.contains(id));
     }
 
-    /// Shares the height of two parts anew, `part` of it to the upper one.
-    pub fn share_out(&mut self, upper: PartId, lower: PartId, part: f32) {
-        if let (Some(a), Some(b)) = (self.at(upper), self.at(lower)) {
-            let both = self.parts[a].share + self.parts[b].share;
-            self.parts[a].share = both * part.clamp(0., 1.);
-            self.parts[b].share = both - self.parts[a].share;
+    /// Shares anew what the parts of `heights` have together, by the height
+    /// each is given.
+    pub fn share_out(&mut self, heights: &[(PartId, f32)]) {
+        let given: Vec<(usize, f32)> = (heights.iter())
+            .filter_map(|(id, height)| Some((self.at(*id)?, *height)))
+            .collect();
+        let all: f32 = given.iter().map(|(_, height)| height).sum();
+        if all <= 0. {
+            return;
+        }
+        let share: f32 = given.iter().map(|(at, _)| self.parts[*at].share).sum();
+        for (at, height) in given {
+            self.parts[at].share = share * height / all;
         }
     }
 
@@ -816,37 +853,26 @@ impl<T: Named> Parts<T> {
         self.parts.iter().any(|p| p.is_preview(name))
     }
 
-    /// Whether the tabs show beside page `page`. Those that opened a hidden
-    /// panel for themselves alone open nothing where none of them stands.
-    fn tabs_open(&self, page: &str) -> bool {
-        let mut alone = self.alone.iter().filter_map(|name| self.get(name));
-        self.open && (self.alone.is_empty() || alone.any(|c| c.stands_on(page)))
-    }
-
-    /// The content of the tab showing in each part beside page `page`.
-    pub fn tabbed_on(&self, page: &str) -> impl Iterator<Item = &T> {
-        self.kept_on(page).filter(|_| self.tabs_open(page))
-    }
-
-    /// [`Self::tabbed_on`], also while the tabs are hidden, as they are
-    /// drawn while the panel slides out.
-    pub fn kept_on(&self, page: &str) -> impl Iterator<Item = &T> {
-        self.parts.iter().filter_map(move |p| p.shown_on(page))
+    /// The parts whose tabs show beside page `page`. Tabs that opened a
+    /// hidden panel for themselves alone show only the parts they are in.
+    fn open_on(&self, page: &str) -> impl Iterator<Item = &Part<T>> {
+        self.standing_on(page).filter(move |part| {
+            let mut alone = self.alone.iter().filter_map(|name| part.content(name));
+            self.open && (self.alone.is_empty() || alone.any(|c| c.stands_on(page)))
+        })
     }
 
     /// The content of the tab showing in each part beside page `page`, with
     /// its part.
     pub fn tabs_shown_on(&self, page: &str) -> impl Iterator<Item = (PartId, &T)> {
-        self.parts
-            .iter()
+        self.open_on(page)
             .filter_map(move |p| p.shown_on(page).map(|c| (p.id, c)))
-            .filter(|_| self.tabs_open(page))
     }
 
     /// The content of the tab showing in the part last used.
     pub fn last_shown_on(&self, page: &str) -> Option<&T> {
-        let part = self.last_used_on(page).filter(|_| self.tabs_open(page))?;
-        part.shown_on(page)
+        let of = |id: &PartId| self.tabs_shown_on(page).find(|(part, _)| part == id);
+        self.used.iter().find_map(of).map(|(_, content)| content)
     }
 
     /// The content there for one act that shows beside page `page`.
@@ -864,7 +890,8 @@ impl<T: Named> Parts<T> {
     /// Everything that shows beside page `page`: the tabs' contents, then
     /// what is there for one act.
     pub fn shown_on(&self, page: &str) -> impl Iterator<Item = &T> {
-        self.tabbed_on(page).chain(self.passing_on(page))
+        let tabs = self.tabs_shown_on(page).map(|(_, content)| content);
+        tabs.chain(self.passing_on(page))
     }
 
     /// Where there is no room for the tabs and what is there for one act:
@@ -890,11 +917,14 @@ impl<T: Named> Parts<T> {
     /// Shows `content`: under the tabs when it is there for one act, else in
     /// a tab, its own where it has one, and the panel with it. A tab that
     /// comes `alone` (what a page shows of its own) leaves a hidden panel
-    /// hidden but for itself.
-    pub fn show(&mut self, content: T, alone: bool) {
+    /// hidden but for itself. `page` is the page shown.
+    pub fn show(&mut self, content: T, alone: bool, page: &str) {
         let name = content.name().to_owned();
         self.tabs_last = !content.is_passing();
         if content.is_passing() {
+            if !self.passing.iter().any(|c| c.name() == name) {
+                self.covered = self.acting;
+            }
             self.passing.retain(|c| c.name() != name);
             self.passing.push(content);
             return;
@@ -905,18 +935,21 @@ impl<T: Named> Parts<T> {
         } else if was_hidden && !self.alone.contains(&name) {
             self.alone.push(name.clone());
         }
-        let id = match self.part_of(&name).or_else(|| self.opens_in()) {
+        self.bring(&name, page);
+        let id = match self.part_of(&name).or_else(|| self.opens_in(page)) {
             Some(at) => {
                 self.parts[at].show(content);
                 self.parts[at].id
             }
             None => {
                 self.next += 1;
-                self.parts.push(Part::with(content, self.next - 1, 1.));
+                let keep = !content.is_preview();
+                self.parts
+                    .push(Part::with(content, keep, self.next - 1, 1.));
                 self.next - 1
             }
         };
-        self.uses(id);
+        self.uncover(id);
         // One it took the tab of is gone.
         let parts = &self.parts;
         self.alone
@@ -934,7 +967,7 @@ impl<T: Named> Parts<T> {
         }
         if let Some(at) = self.part_of(name) {
             self.parts[at].tabs.show(name.to_owned(), false, None);
-            self.uses(self.parts[at].id);
+            self.uncover(self.parts[at].id);
             self.open = true;
             self.tabs_last = true;
             if !self.alone.iter().any(|n| n == name) {
@@ -1024,18 +1057,18 @@ mod tests {
         let mut parts = Parts::default();
         parts.set_open(true);
         assert!(!parts.open, "nothing to show");
-        parts.show(FILES, false);
-        parts.show(ISSUES, false);
+        parts.show(FILES, false, "");
+        parts.show(ISSUES, false, "");
         assert_eq!(shown(&parts, ""), ["issue/list"]);
         assert!(parts.lends("issue", "") && !parts.lends("files", ""));
         // Shown again, a content comes forward where its tab stands.
-        parts.show(FILES, false);
+        parts.show(FILES, false, "");
         assert_eq!(tabs(&parts), ["files/files", "issue/list"]);
         parts.select("issue/list");
         parts.remove("issue/list");
         assert!(parts.shows("files/files", ""));
         // Hidden, it keeps its tabs, and shows as it was left.
-        parts.show(ISSUES, false);
+        parts.show(ISSUES, false, "");
         parts.set_open(false);
         assert!(!parts.shows("issue/list", "") && !parts.lends("issue", ""));
         parts.set_open(true);
@@ -1073,10 +1106,10 @@ mod tests {
         const ONE: Content = Content("files/one", None, false);
         const TWO: Content = Content("files/two", None, false);
         let mut parts = Parts::default();
-        parts.show(ISSUES, false);
+        parts.show(ISSUES, false, "");
         let top = parts.parts[0].id();
         assert!(!parts.can_split("issue/list", top), "it has the part alone");
-        parts.show(FILES, false);
+        parts.show(FILES, false, "");
         parts.split("files/files", top, Beside::Below);
         assert_eq!(columns(&parts), [["issue/list"], ["files/files"]]);
         assert_eq!(parts.parts[0].share(), parts.parts[1].share());
@@ -1084,36 +1117,49 @@ mod tests {
         // the next opens in the upper.
         let low = parts.parts[1].id();
         parts.act_in(Some(top));
-        parts.show(ONE, false);
+        parts.show(ONE, false, "");
         assert_eq!(shown(&parts, ""), ["issue/list", "files/one"]);
         parts.act_in(Some(low));
-        parts.show(TWO, false);
+        parts.show(TWO, false, "");
         assert_eq!(shown(&parts, ""), ["files/two", "files/one"]);
         // From the page beside, the one last used takes it.
         parts.act_in(Some(low));
         parts.act_in(None);
-        parts.show(Content("files/three", None, false), false);
+        parts.show(Content("files/three", None, false), false, "");
         assert_eq!(shown(&parts, ""), ["files/two", "files/three"]);
         // A third part above the lower one, and its height is dragged.
         parts.split("files/one", low, Beside::Above);
         let mid = parts.parts[1].id();
         assert_eq!(parts.parts.len(), 3);
-        parts.share_out(mid, low, 0.75);
-        assert_eq!(parts.parts[1].share(), parts.parts[2].share() * 3.);
+        let half = parts.parts[1].share() + parts.parts[2].share();
+        parts.share_out(&[(mid, 300.), (low, 100.)]);
+        assert_eq!(parts.parts[1].share(), half * 0.75);
         let whole: f32 = parts.parts.iter().map(Part::share).sum();
         assert_eq!(whole, 1.);
-        // Too low a window has the part last used alone; Send opened from
-        // it takes its place among the three.
-        assert_eq!(parts.fitting("", 600., 200., false).len(), 3);
-        assert_eq!(parts.fitting("", 599., 200., false), [mid]);
-        parts.show(SEND, false);
-        assert_eq!(parts.fitting("", 500., 200., true), [top, low]);
+        // Too low a window has the part last used alone. Send opened from a
+        // part takes that one's place, whichever is pressed after, until a
+        // tab in it is asked for.
+        let all = [top, mid, low];
+        assert_eq!(parts.fitting(&all, 600., 200., false), all);
+        assert_eq!(parts.fitting(&all, 599., 200., false), [mid]);
+        parts.act_in(Some(mid));
+        parts.show(SEND, false, "");
+        assert_eq!(parts.fitting(&all, 500., 200., true), [top, low]);
+        for pressed in [low, top] {
+            parts.act_in(Some(pressed));
+            assert_eq!(parts.fitting(&all, 500., 200., true), [top, low]);
+            assert_eq!(parts.fitting(&all, 300., 200., true), [pressed]);
+        }
+        parts.select("files/one");
+        assert!(parts.fitting(&all, 500., 200., true).contains(&mid));
         parts.remove("sessions/send");
+        parts.act_in(Some(mid));
+        parts.act_in(None);
         // Moved into another part it shows there, and its own part goes.
         parts.move_to("files/one", top);
         assert_eq!(parts.parts.len(), 2);
         assert_eq!(shown(&parts, "")[0], "files/one");
-        assert_eq!(parts.last_used_on("").map(Part::id), Some(top));
+        assert_eq!(parts.last_shown_on("").map(|c| c.0), Some("files/one"));
         // A part goes with its last tab.
         for name in ["files/three", "files/files"] {
             parts.remove(name);
@@ -1123,17 +1169,51 @@ mod tests {
     }
 
     #[test]
+    fn what_is_opened_again_leaves_what_it_is_opened_from_in_view() {
+        let mut parts = Parts::default();
+        parts.show(ISSUES, false, "");
+        parts.show(FILES, false, "");
+        parts.show(TEXT, false, "relays");
+        let top = parts.parts[0].id();
+        parts.split("relays/text", top, Beside::Below);
+        // On its page, the file behind the issue comes up in the other part.
+        parts.select("issue/list");
+        parts.act_in(Some(top));
+        parts.bring("files/files", "relays");
+        assert_eq!(shown(&parts, "relays"), ["issue/list", "files/files"]);
+        // Elsewhere a part with nothing to show there takes nothing.
+        parts.remove("files/files");
+        parts.act_in(Some(top));
+        parts.show(FILES, false, "sessions");
+        assert_eq!(shown(&parts, "sessions"), ["files/files"]);
+        assert_eq!(tabs(&parts), ["issue/list", "files/files"]);
+        // The user's own press on a tab leaves it where it is.
+        parts.act_in(Some(top));
+        parts.select("issue/list");
+        assert_eq!(shown(&parts, "relays"), ["issue/list", "relays/text"]);
+    }
+
+    #[test]
     fn a_page_showing_its_own_text_opens_a_hidden_panel_there_alone() {
         let mut parts = Parts::default();
-        parts.show(ISSUES, false);
+        parts.show(ISSUES, false, "");
         parts.set_open(false);
-        parts.show(TEXT, true);
+        parts.show(TEXT, true, "");
         assert_eq!(shown(&parts, "relays"), ["relays/text"]);
         assert!(shown(&parts, "sessions").is_empty());
         parts.remove("relays/text");
         assert!(shown(&parts, "relays").is_empty());
+        // Of two hidden parts, only the one it is in shows.
+        parts.show(FILES, false, "");
+        parts.split("files/files", parts.parts[0].id(), Beside::Below);
+        parts.set_open(false);
+        parts.show(TEXT, true, "relays");
+        assert_eq!(shown(&parts, "relays"), ["relays/text"]);
+        parts.remove("relays/text");
+        parts.remove("files/files");
+        parts.set_open(false);
         // The user takes up what was hidden: it is open everywhere.
-        parts.show(TEXT, true);
+        parts.show(TEXT, true, "");
         parts.select("issue/list");
         parts.remove("relays/text");
         assert_eq!(shown(&parts, "sessions"), ["issue/list"]);
@@ -1142,9 +1222,9 @@ mod tests {
     #[test]
     fn what_is_there_for_one_act_stands_under_the_tabs_and_leaves_them() {
         let mut parts = Parts::default();
-        parts.show(ISSUES, false);
-        parts.show(FILES, false);
-        parts.show(SEND, true);
+        parts.show(ISSUES, false, "");
+        parts.show(FILES, false, "");
+        parts.show(SEND, true, "");
         assert_eq!(shown(&parts, ""), ["files/files", "sessions/send"]);
         assert_eq!(tabs(&parts), ["issue/list", "files/files"]);
         assert!(!parts.tabs_last());
@@ -1156,7 +1236,7 @@ mod tests {
         assert_eq!(shown(&parts, ""), ["issue/list"]);
         // From a hidden panel it shows alone, and the tabs stay hidden.
         parts.set_open(false);
-        parts.show(SEND, true);
+        parts.show(SEND, true, "");
         assert_eq!(shown(&parts, ""), ["sessions/send"]);
         parts.remove("sessions/send");
         assert!(shown(&parts, "").is_empty());
@@ -1181,9 +1261,9 @@ mod tests {
             parts.parts[0].tabs_on("").map(|c| c.0).collect()
         };
         let mut parts = Parts::default();
-        parts.show(Clicked("list", false), false);
+        parts.show(Clicked("list", false), false, "");
         for name in ["one", "two", "three"] {
-            parts.show(Clicked(name, true), false);
+            parts.show(Clicked(name, true), false, "");
         }
         assert_eq!(open(&parts), ["list", "three"]);
         assert!(parts.get("one").is_none(), "what gave way is dropped");
@@ -1192,24 +1272,33 @@ mod tests {
         parts.select("three");
         assert!(parts.parts[0].is_preview("three"));
         assert!(parts.keep("three") && !parts.keep("three"));
-        parts.show(Clicked("four", true), false);
+        parts.show(Clicked("four", true), false, "");
         assert_eq!(open(&parts), ["list", "three", "four"]);
         // Opened on purpose where it was only clicked, it is kept.
-        parts.show(Clicked("four", false), false);
-        parts.show(Clicked("five", true), false);
+        parts.show(Clicked("four", false), false, "");
+        parts.show(Clicked("five", true), false, "");
         assert_eq!(open(&parts), ["list", "three", "four", "five"]);
+        // Kept, it stays so in the part it is moved to; one put there while
+        // merely clicked is kept by that.
+        let top = parts.parts[0].id();
+        parts.split("three", top, Beside::Below);
+        parts.split("five", top, Beside::Below);
+        parts.move_to("five", parts.parts[2].id());
+        for name in ["three", "five"] {
+            assert!(!parts.is_preview(name), "{name}");
+        }
     }
 
     #[test]
     fn a_card_is_there_after_send_and_after_the_panel_hid_beside_another_page() {
         let mut parts = Parts::default();
-        parts.show(CARD, true);
-        parts.show(SEND, true);
+        parts.show(CARD, true, "");
+        parts.show(SEND, true, "");
         assert_eq!(shown(&parts, "relays"), ["sessions/send"]);
         parts.remove("sessions/send");
         assert_eq!(shown(&parts, "relays"), ["relays/card"]);
         assert!(shown(&parts, "sessions").is_empty());
-        parts.show(ISSUES, false);
+        parts.show(ISSUES, false, "");
         parts.set_open(false);
         assert_eq!(shown(&parts, "relays"), ["relays/card"]);
     }

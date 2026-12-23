@@ -9,8 +9,8 @@ use ahjo_app_kit::popup::OpensPopup;
 use ahjo_app_kit::theme::{Theme, size, theme};
 use ahjo_app_kit::widgets::{kit, pane};
 use gpui::{
-    AnyElement, ClickEvent, Context, FocusHandle, MouseButton, ScrollHandle, SharedString, Window,
-    div, prelude::*, px,
+    AnyElement, ClickEvent, Context, MouseButton, ScrollHandle, SharedString, Window, div,
+    prelude::*, px,
 };
 
 /// A tab's words give way in the middle past this many letters.
@@ -23,9 +23,6 @@ pub(crate) struct PartDrawn {
     /// those that do not fit.
     scroll: ScrollHandle,
     tab_was: Option<(String, f32, bool)>,
-    /// The keyboard is in the part while it is within.
-    pub(crate) focus: FocusHandle,
-    height: f32,
 }
 
 /// Where a tab is put: in a part, or in one of its own beside a part.
@@ -79,8 +76,6 @@ impl Shell {
         let drawn = self.panel_parts.entry(part).or_insert_with(|| PartDrawn {
             scroll: Default::default(),
             tab_was: None,
-            focus: cx.focus_handle(),
-            height: 0.,
         });
         let scroll = drawn.scroll.clone();
         let at = open.iter().position(|p| p.name == shown.name);
@@ -354,11 +349,11 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Option<Place> {
         let panel = &self.hub.read(cx).panel;
-        if panel.can_split(name, part) {
-            let height = self.panel_parts.get(&part)?.height;
-            return has_room(height).then_some(Place::Beside(part, beside));
-        }
         let page = self.shown_page().unwrap_or_default();
+        if panel.can_split(name, part) {
+            let has_room = has_room(panel.count_split(name, page), self.panel_room);
+            return has_room.then_some(Place::Beside(part, beside));
+        }
         let ids: Vec<PartId> = panel.standing_on(page).map(|p| p.id()).collect();
         let at = ids.iter().position(|id| *id == part)?;
         let next = match beside {
@@ -381,19 +376,17 @@ impl Shell {
     /// place outlined under the pointer. Its tab row takes it in; its upper
     /// and lower half make a part of its own there.
     pub(crate) fn drop_places(
-        &mut self,
+        &self,
         part: PartId,
         height: f32,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        if let Some(drawn) = self.panel_parts.get_mut(&part) {
-            drawn.height = height;
-        }
         if !cx.has_active_drag() {
             return Vec::new();
         }
-        let rest = height - size::TAB_BAR;
+        let half = (height - size::TAB_BAR) / 2.;
+        let (page, room) = (self.shown_page().unwrap_or_default(), self.panel_room);
         let place = |to: Place, top: f32, height: f32, name: &'static str| {
             let hub = self.hub.downgrade();
             let takes = move |name: &str, cx: &gpui::App| {
@@ -401,7 +394,10 @@ impl Shell {
                     let panel = &hub.read(cx).panel;
                     match to {
                         Place::In(part) => panel.holding(name).is_some_and(|p| p != part),
-                        Place::Beside(part, _) => panel.can_split(name, part),
+                        Place::Beside(part, _) => {
+                            panel.can_split(name, part)
+                                && has_room(panel.count_split(name, page), room)
+                        }
                     }
                 })
             };
@@ -427,32 +423,28 @@ impl Shell {
                 }))
                 .into_any_element()
         };
-        let mut places = vec![place(Place::In(part), 0., size::TAB_BAR, "panel-drop-in")];
-        if has_room(height) {
-            let (above, below) = (Beside::Above, Beside::Below);
-            let half = rest / 2.;
-            places.extend([
-                place(
-                    Place::Beside(part, above),
-                    size::TAB_BAR,
-                    half,
-                    "panel-drop-above",
-                ),
-                place(
-                    Place::Beside(part, below),
-                    size::TAB_BAR + half,
-                    half,
-                    "panel-drop-below",
-                ),
-            ]);
-        }
-        places
+        let (above, below) = (Beside::Above, Beside::Below);
+        vec![
+            place(Place::In(part), 0., size::TAB_BAR, "panel-drop-in"),
+            place(
+                Place::Beside(part, above),
+                size::TAB_BAR,
+                half,
+                "panel-drop-above",
+            ),
+            place(
+                Place::Beside(part, below),
+                size::TAB_BAR + half,
+                half,
+                "panel-drop-below",
+            ),
+        ]
     }
 }
 
-/// Whether a part this high can be two.
-fn has_room(height: f32) -> bool {
-    height >= 2. * size::PART_MIN
+/// Whether `n` parts can stand in this much height.
+fn has_room(n: usize, room: f32) -> bool {
+    n as f32 * size::PART_MIN <= room
 }
 
 /// How many of the `n` tabs a row did not wholly show when it was last

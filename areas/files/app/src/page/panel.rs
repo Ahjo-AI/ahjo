@@ -92,7 +92,7 @@ impl FilesPage {
         let view = match open.find(has_it) {
             Some(view) => {
                 let name = view.read(cx).panel_name();
-                host.select_panel(&name, cx);
+                host.bring_panel(&name, cx);
                 if to.keep {
                     host.keep_panel(&name, cx);
                 }

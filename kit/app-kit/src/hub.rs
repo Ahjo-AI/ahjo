@@ -14,6 +14,7 @@ use crate::link::client::{LinkState, Notice};
 use crate::link::devices;
 use crate::link::fleet::Fleet;
 use crate::link::socket::{Event, Net};
+use crate::panel::PartId;
 use crate::settings::Settings;
 use crate::settings_file::{self, KeepsSettings, SettingsFile};
 use crate::theme::{Direction, Theme};
@@ -130,6 +131,8 @@ pub struct Hub {
     pub panel_focus: gpui::FocusHandle,
     /// The part of it that holds what is there for one act (Send).
     pub passing_focus: gpui::FocusHandle,
+    /// Each part of its tabs.
+    parts_focus: HashMap<PartId, gpui::FocusHandle>,
     /// The page the window shows, as the shell last drew it.
     shown: Option<&'static str>,
     /// The views that may hold unsaved work, each with the page it is from.
@@ -209,6 +212,7 @@ impl Hub {
             panel: Default::default(),
             panel_focus: cx.focus_handle(),
             passing_focus: cx.focus_handle(),
+            parts_focus: HashMap::new(),
             shown: None,
             guards: vec![],
             build: "",
@@ -612,7 +616,9 @@ impl Hub {
     pub fn show_panel(&mut self, panel: crate::panel::Panel, cx: &mut Context<Self>) {
         // What a page shows of its own opens nothing beside other pages.
         let alone = panel.on == SideOn::OwnPage;
-        self.change_panel(cx, |h| h.panel.show(panel, alone));
+        self.change_panel(cx, |h| {
+            h.panel.show(panel, alone, h.shown.unwrap_or_default())
+        });
     }
 
     /// Whether the panel shows anything beside the page shown.
@@ -626,8 +632,30 @@ impl Hub {
         self.change_panel(cx, |h| h.panel.select(name));
     }
 
+    /// Brings content `name` forward where it is opened anew, if it is open:
+    /// in another part than the one it is opened from.
+    pub fn bring_panel(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.change_panel(cx, |h| h.panel.bring(name, h.shown.unwrap_or_default()));
+    }
+
+    /// The keyboard's place in part `part` of the panel.
+    pub fn part_focus(&mut self, part: PartId, cx: &mut Context<Self>) -> gpui::FocusHandle {
+        let panel = &self.panel;
+        self.parts_focus.retain(|id, _| panel.part(*id).is_some());
+        let focus = self.parts_focus.entry(part);
+        focus.or_insert_with(|| cx.focus_handle()).clone()
+    }
+
+    /// The part of the panel the keyboard is in.
+    pub fn focused_part(&self, window: &gpui::Window, cx: &gpui::App) -> Option<PartId> {
+        let mut parts = self.parts_focus.iter();
+        parts
+            .find(|(_, focus)| focus.contains_focused(window, cx))
+            .map(|(id, _)| *id)
+    }
+
     /// The user pressed or typed in part `part` of the panel, or elsewhere.
-    pub fn act_in_panel(&mut self, part: Option<crate::panel::PartId>) {
+    pub fn act_in_panel(&mut self, part: Option<PartId>) {
         self.panel.act_in(part);
     }
 
@@ -635,7 +663,7 @@ impl Hub {
     pub fn split_panel(
         &mut self,
         name: &str,
-        part: crate::panel::PartId,
+        part: PartId,
         beside: crate::panel::Beside,
         cx: &mut Context<Self>,
     ) {
@@ -643,19 +671,13 @@ impl Hub {
     }
 
     /// Moves the tab of `name` to `part`.
-    pub fn move_panel(&mut self, name: &str, part: crate::panel::PartId, cx: &mut Context<Self>) {
+    pub fn move_panel(&mut self, name: &str, part: PartId, cx: &mut Context<Self>) {
         self.change_panel(cx, |h| h.panel.move_to(name, part));
     }
 
-    /// Shares the height of two parts anew, `share` of it to the upper one.
-    pub fn share_panel(
-        &mut self,
-        upper: crate::panel::PartId,
-        lower: crate::panel::PartId,
-        share: f32,
-        cx: &mut Context<Self>,
-    ) {
-        self.panel.share_out(upper, lower, share);
+    /// Shares the height of parts anew, by the height each is given.
+    pub fn share_panel(&mut self, heights: &[(PartId, f32)], cx: &mut Context<Self>) {
+        self.panel.share_out(heights);
         cx.notify();
     }
 

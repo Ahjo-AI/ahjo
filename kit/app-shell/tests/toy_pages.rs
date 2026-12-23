@@ -1475,6 +1475,30 @@ fn a_panel_in_two_parts_keeps_one_in_view_while_the_other_changes(cx: &mut TestA
     cx.run_until_parked();
     let taller = place(cx, "issue").size.height - even;
     assert!((f32::from(taller) - 120.).abs() < 2., "{taller}");
+    let on_line = ahjo_testkit::app::held_still(cx, &line).center();
+    for click_count in [1, 2] {
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: on_line,
+            button: left,
+            modifiers: none,
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: on_line,
+            button: left,
+            modifiers: none,
+            click_count,
+        });
+    }
+    cx.run_until_parked();
+    assert_eq!(place(cx, "issue").size.height, even);
+
+    // A content's own key asks whether the keyboard is in its part.
+    let has_keys = |cx: &mut VisualTestContext, name: &'static str| {
+        cx.update(|window, cx| host.panel_has_keys(name, window, cx))
+    };
+    assert!(has_keys(cx, "other") && !has_keys(cx, "issue"));
 
     // Too low for two, the part last used stands alone; both are back as
     // they were with the room.
@@ -1528,6 +1552,68 @@ fn a_panel_in_two_parts_keeps_one_in_view_while_the_other_changes(cx: &mut TestA
     assert!(!shell.read_with(cx, |s, cx| s.hub().read(cx).panel_is_open()));
     show(cx, &file);
     assert!(drawn(cx, "issue") && drawn(cx, "file"));
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
+/// With three parts and Send in a window 950 high, Send stands in the place
+/// of the part it was opened from, whichever other part is pressed, and that
+/// part is back when Send goes.
+#[gpui::test]
+fn send_covers_the_part_it_was_opened_from_until_it_closes(cx: &mut TestAppContext) {
+    use ahjo_app_kit::panel::Panel;
+    let node = fake_node(Arc::new(Mutex::new(vec![])));
+    let settings = settings_path("panel-send-parts");
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let path = settings.clone();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(PAGES, Some(node), Some(path), window, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.activate_window());
+    let host = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy-a", &[]));
+    cx.simulate_resize(gpui::size(px(1400.), px(950.)));
+    let [one, two, three, send] =
+        ["one", "two", "three", "send"].map(|name| cx.new(|cx| Note::new(name, cx)));
+    let show = |cx: &mut VisualTestContext, note: &Entity<Note>, passing: bool| {
+        cx.update(|window, cx| {
+            let panel = Panel::new(note.read(cx).name, note.clone());
+            host.show_panel(if passing { panel.passing() } else { panel }, cx);
+            let focus = note.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+    };
+    let drawn = |cx: &mut VisualTestContext| {
+        let mut names = vec!["one", "two", "three", "send"];
+        names.retain(|name| cx.debug_bounds(name).is_some());
+        names
+    };
+    let press = |cx: &mut VisualTestContext, name: &str| {
+        let at = ahjo_testkit::app::held_still(cx, name).center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    show(cx, &one, false);
+    for note in [&two, &three] {
+        show(cx, note, false);
+        let name = note.read_with(cx, |n, _| n.name);
+        ahjo_testkit::app::right_click(cx, &format!("panel-tab-toy-a/{name}"));
+        ahjo_testkit::app::click(cx, "menu-label-Put below");
+        cx.run_until_parked();
+    }
+    assert_eq!(drawn(cx), ["one", "two", "three"]);
+
+    press(cx, "two");
+    show(cx, &send, true);
+    assert_eq!(drawn(cx), ["one", "three", "send"]);
+    for name in ["three", "one"] {
+        press(cx, name);
+        assert_eq!(drawn(cx), ["one", "three", "send"], "{name} pressed");
+    }
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(drawn(cx), ["one", "two", "three"]);
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 
