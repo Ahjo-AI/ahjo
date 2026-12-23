@@ -7,7 +7,7 @@ use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::time::{Duration, Instant};
 
-use ahjo_admission::{Answer, CardNeed, Limit, Refused, Shortfall};
+use ahjo_admission::{Answer, CardNeed, Limit, Needs, Refused, Shortfall};
 use inotify::{Inotify, WatchMask};
 
 use super::{Admission, Answered, Ask, Change, Done, Error, Ledger, Readings, files, words};
@@ -147,14 +147,16 @@ impl Admission {
         stop: Option<BorrowedFd>,
     ) -> Result<Outcome, Error> {
         let mut changes = Changes::of(self)?;
-        let needs_card = change.card.is_some_and(|card| card > 0);
         let last = Instant::now() + self.look_every;
         let mut pause = Duration::ZERO;
         loop {
             let ledger = files::read(&self.folder)?;
-            let is_no_more = ledger
-                .grant(&change.claim)
-                .is_some_and(|grant| ledger.is_no_more(&change.claim, &change.needs(&grant.needs)));
+            let claim = change.claim.as_str();
+            let needs = ledger.grant(claim).map(|grant| change.needs(&grant.needs));
+            let is_no_more = |needs: &Needs| ledger.is_no_more(claim, needs);
+            let is_no_more = needs.as_ref().is_some_and(is_no_more);
+            // Less of the card needs no word from it.
+            let needs_card = needs.is_some_and(|needs| !ledger.is_no_more_card(claim, &needs));
             // What gives room back is not to wait for Windows or the card.
             let readings = match is_no_more {
                 true => Readings::default(),

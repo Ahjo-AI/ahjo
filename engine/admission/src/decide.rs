@@ -192,6 +192,13 @@ pub enum Refused {
     ///
     /// A change is told at once, since it keeps others from the room its job
     /// has, and of a reserved card too. Only for Windows' memory it waits.
+    ///
+    /// One that was let wait is refused later only for what no job of Host's
+    /// does: other programs took the memory it waits for, or an earlier change
+    /// is repeated again whose process was stopped. So too where the user's
+    /// programs take Windows' memory below its floor while a job that waits
+    /// for an earlier change was given some of it: with that job gone it would
+    /// fit, so it is [`Refused::WaitsForEachOther`].
     DoesNotFitAlone,
     /// A change that needs the room of a job which waits for a change itself.
     WaitsForEachOther,
@@ -256,13 +263,16 @@ pub fn decide(
         .waiting
         .iter()
         .filter(|other| other.id != request.id)
-        .filter(|other| now.saturating_sub(other.repeated_at) <= settings.repeated_within_ms)
+        .filter(|other| machine.is_repeated(other))
         .filter(|other| rank(other) < rank(request))
         .filter(|other| machine.above_machine(other).is_none())
         .collect();
     before.sort_by_key(|other| rank(other));
     let waits_for_a_change = |job: &Granted| {
-        let mut all = ledger.waiting.iter().chain([request]);
+        let others = ledger.waiting.iter();
+        let mut all = others
+            .filter(|other| machine.is_repeated(other))
+            .chain([request]);
         all.any(|other| other.is_change && other.id == job.id)
     };
     let mut kept: Vec<Needs> = Vec::new();
@@ -339,6 +349,11 @@ struct Machine<'a> {
 }
 
 impl Machine<'_> {
+    /// Whether the request's process still says that it waits.
+    fn is_repeated(&self, request: &Request) -> bool {
+        self.now.saturating_sub(request.repeated_at) <= self.settings.repeated_within_ms
+    }
+
     /// The job whose needs `request` is to change.
     fn had(&self, request: &Request) -> Option<&Granted> {
         let mut jobs = self.ledger.granted.iter();
@@ -388,24 +403,52 @@ impl Machine<'_> {
     /// Why a change that does not fit now, and adds `needs`, is not to wait.
     fn refuses_change(&self, request: &Request, needs: &Needs) -> Option<(Shortfall, Refused)> {
         let is_own = |job: &Granted| job.id == request.id;
-        let asked_before = |job: &Granted| {
-            self.ledger.waiting.iter().any(|other| {
-                other.is_change
-                    && other.id == job.id
-                    && (other.asked_at, &other.id) < (request.asked_at, &request.id)
-            })
-        };
-        let alone = self.shortfall_beside(is_own, needs);
-        if let Some(short) = alone
-            && short.available.is_some()
-            && short.limit != Limit::WindowsFloor
+        if let (Some(CardNeed::Whole), Some(CardNeed::Memory(asked))) =
+            (self.had(request)?.needs.card, needs.card)
         {
+            // It has all there is to share, and that is less.
+            let short = Shortfall {
+                limit: Limit::Card,
+                needed: asked,
+                available: Some(self.ledger.card_shared),
+            };
             return Some((short, Refused::DoesNotFitAlone));
         }
-        let short = self.shortfall_beside(|job| is_own(job) || asked_before(job), needs)?;
-        let is_for_windows_programs = short.limit == Limit::WindowsFloor && alone.is_some();
-        (short.available.is_some() && !is_for_windows_programs)
-            .then_some((short, Refused::WaitsForEachOther))
+        let stays = |job: &Granted| {
+            let mut waiting = self.ledger.waiting.iter();
+            is_own(job)
+                || waiting.any(|other| {
+                    other.is_change
+                        && other.id == job.id
+                        && self.is_repeated(other)
+                        && (other.asked_at, &other.id) < (request.asked_at, &request.id)
+                })
+        };
+        // Where Windows is short now, the limits after it are to be told of
+        // now too, and not once the change has waited for Windows.
+        let readings = Readings {
+            windows_available: Some(u64::MAX),
+            ..self.readings.clone()
+        };
+        let but_for_windows = Machine {
+            readings: &readings,
+            ..*self
+        };
+        let is_read = |short: &Shortfall| short.available.is_some();
+        let alone = but_for_windows.shortfall_beside(is_own, needs);
+        if let Some(short) = alone.filter(is_read) {
+            return Some((short, Refused::DoesNotFitAlone));
+        }
+        let beside = but_for_windows.shortfall_beside(stays, needs);
+        let for_windows = || {
+            let short = self.shortfall_beside(stays, needs)?;
+            let fits_alone = self.shortfall_beside(is_own, needs).is_none();
+            (short.limit == Limit::WindowsFloor && fits_alone).then_some(short)
+        };
+        let short = beside
+            .filter(is_read)
+            .or_else(|| for_windows().filter(is_read))?;
+        Some((short, Refused::WaitsForEachOther))
     }
 
     /// Why a new request that is old and does not fit now is not to wait on.

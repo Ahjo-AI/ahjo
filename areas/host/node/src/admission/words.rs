@@ -1,5 +1,6 @@
-//! What is told whoever asked for a job, or for other room for one: the program's name and
-//! never its arguments, and sizes in GiB, as they are asked for.
+//! What is told whoever asked for a job, or for other room for one: the
+//! program's name and never its arguments, and sizes in GiB, as they are asked
+//! for.
 
 use std::time::{Duration, Instant};
 
@@ -97,8 +98,18 @@ pub(super) fn not_yet(why: &str) -> String {
     )
 }
 
-/// Why a change is not made and does not wait.
-pub(super) fn no_change(short: &Shortfall, why: Refused) -> String {
+/// Why a change is not made and does not wait, of a job that `had` this.
+pub(super) fn no_change(had: &Needs, short: &Shortfall, why: Refused) -> String {
+    if (had.card, short.limit) == (Some(CardNeed::Whole), Limit::Card)
+        && why == Refused::DoesNotFitAlone
+    {
+        return format!(
+            "This job keeps the room it has: it has the whole graphics card, of which jobs may \
+             use {}, and {} is more. Ask for no more than that",
+            gib(short.available.unwrap_or(0)),
+            gib(short.needed)
+        );
+    }
     let more = match short.limit {
         Limit::Card => format!("{} more of the graphics card", gib(short.needed)),
         _ => "that much more memory".into(),

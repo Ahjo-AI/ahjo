@@ -15,7 +15,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ahjo_admission::{CardNeed, Class, Needs, Settings, Shortfall};
+use ahjo_admission::{CardNeed, Class, Needs, Refused, Settings, Shortfall};
 use ahjo_host::admission::{
     Admission, Ages, Ask, Asker, Card, Change, Error, Ledger, Outcome, Pool, Readings, Taken,
     Windows, clock_ms,
@@ -1309,7 +1309,7 @@ fn the_ledgers_words_are_those_of_its_version() {
     let machine = Machine::new("words", RULE);
     let starter = r#"{"boot_id":"b","pid":7,"started":9}"#;
     let text = format!(
-        r#"{{"version":5,"freed":3,"ended_at":6,"windows_ended_at":4,"card_ended_at":5,"granted":[{{"claim":"a","class":"user","granted_at":5,"needs":{{"hold":1,"ceiling":2,"windows":3,"card":{{"memory":4}},"all_cores":true}},"starter":{starter},"unit":"host-a.scope","group":{{"boot_id":"b","path":"jobs.slice/host-a.scope","inode":8}}}}],"waiting":[{{"claim":"c","class":"can_wait","asked_at":1,"repeated_at":2,"needs":{{"hold":1,"ceiling":1,"windows":0,"card":"whole","all_cores":false}},"is_change":false,"starter":{starter},"unit":null,"waited_for":[["gpu_busy",false]]}},{{"claim":"a","class":"user","asked_at":1,"repeated_at":2,"needs":{{"hold":2,"ceiling":2,"windows":3,"card":null,"all_cores":true}},"is_change":true,"starter":{starter},"unit":null,"waited_for":[]}}],"ended":[{{"claim":"e","starter":{starter}}}],"unseen_end_at":7,"card_reserved":"whole","card_shared":4,"unwritten":[{{"v":1,"boot_id":"b","claim":"e","at":1,"lost":0,"event":"released","exit":0,"ended_by":"self"}}]}}"#
+        r#"{{"version":5,"freed":3,"ended_at":6,"windows_ended_at":4,"card_ended_at":5,"memory_given_back_at":2,"card_given_back_at":3,"granted":[{{"claim":"a","class":"user","granted_at":5,"needs":{{"hold":1,"ceiling":2,"windows":3,"card":{{"memory":4}},"all_cores":true}},"starter":{starter},"unit":"host-a.scope","group":{{"boot_id":"b","path":"jobs.slice/host-a.scope","inode":8}}}}],"waiting":[{{"claim":"c","class":"can_wait","asked_at":1,"repeated_at":2,"needs":{{"hold":1,"ceiling":1,"windows":0,"card":"whole","all_cores":false}},"is_change":false,"starter":{starter},"unit":null,"waited_for":[["gpu_busy",false]]}},{{"claim":"a","class":"user","asked_at":1,"repeated_at":2,"needs":{{"hold":2,"ceiling":2,"windows":3,"card":null,"all_cores":true}},"is_change":true,"starter":{starter},"unit":null,"waited_for":[]}}],"ended":[{{"claim":"e","starter":{starter}}}],"unseen_end_at":7,"card_reserved":"whole","card_shared":4,"unwritten":[{{"v":1,"boot_id":"b","claim":"e","at":1,"lost":0,"event":"released","exit":0,"ended_by":"self"}}]}}"#
     );
     std::fs::write(machine.dir.join("state/ledger.json"), &text).unwrap();
     let read = serde_json::to_value(machine.ledger()).unwrap();
@@ -2074,6 +2074,117 @@ fn a_job_that_begins_to_wait_for_more_opens_the_room_kept_on_its_end() {
     let _waits = machine.waits_to_change("service", Some(12), None);
     assert_eq!(small.reply(), "granted");
     assert!(whole.has_no_reply());
+}
+
+/// Asks for `needs` by readings the test makes up, the first of them taken
+/// just before "service" makes the change `less`. It is not to wait.
+fn asks_as_room_is_given_back(
+    machine: &Machine,
+    less: (Option<u64>, Option<u64>),
+    needs: Needs,
+    mut readings: impl FnMut(&Ledger, bool) -> Readings,
+) -> Outcome {
+    let mut is_first = true;
+    let read = |ledger: &Ledger| {
+        let read = readings(ledger, is_first);
+        if std::mem::take(&mut is_first) {
+            assert_eq!(machine.changes("service", less.0, less.1), "granted");
+        }
+        read
+    };
+    let (stop, other) = std::os::unix::net::UnixStream::pair().unwrap();
+    drop(other);
+    let ask = ask("new", Class::Agent, needs);
+    machine.host.wait(ask, read, Some(stop.as_fd())).unwrap()
+}
+
+/// Of its 10 it holds 2 when that is read, and all 10 once it has said 2.
+#[test]
+fn memory_read_before_a_change_gave_some_back_is_not_given() {
+    let machine = Machine::new("change-stale", RULE);
+    runs(&machine, "service", room_to_grow(10));
+    let read = |ledger: &Ledger, is_first: bool| {
+        let (held, free) = if is_first { (2, 24) } else { (10, 16) };
+        with_wsl(readings(&machine.dir, ledger), "service", held, free)
+    };
+    let less = (Some(2), None);
+    let outcome = asks_as_room_is_given_back(&machine, less, memory(14), read);
+    assert_eq!(outcome, Outcome::Stopped);
+    // What it lets go of is given.
+    let read = |ledger: &Ledger| readings(&machine.dir, ledger);
+    let again = ask("again", Class::Agent, memory(14));
+    let outcome = machine.host.wait(again, read, None);
+    assert_eq!(outcome, Ok(Outcome::Granted));
+}
+
+/// Of 14 it has loaded nothing when that is read, and all its 10 once it has
+/// said 1.
+#[test]
+fn card_memory_read_before_a_change_gave_some_back_is_not_given() {
+    let machine = Machine::new("change-stale-card", RULE);
+    let card = |gib| on_card(1, CardNeed::Memory(gib * GIB));
+    runs(&machine, "service", card(10));
+    let read = |ledger: &Ledger, is_first: bool| {
+        let mut read = readings(&machine.dir, ledger);
+        if !is_first {
+            read.card.as_mut().unwrap().value.free = 4 * GIB;
+        }
+        read
+    };
+    let less = (None, Some(1));
+    let outcome = asks_as_room_is_given_back(&machine, less, card(12), read);
+    assert_eq!(outcome, Outcome::Stopped);
+    let read = |ledger: &Ledger| readings(&machine.dir, ledger);
+    let again = ask("again", Class::Agent, card(12));
+    let outcome = machine.host.wait(again, read, None);
+    assert_eq!(outcome, Ok(Outcome::Granted));
+}
+
+/// The clock is far behind the first's time, as within one millisecond it
+/// can be no later: the second is the later one all the same.
+#[test]
+fn of_two_changes_the_one_asked_last_is_the_later() {
+    let machine = Machine::new("change-same-time", RULE);
+    runs(&machine, "a", room_to_grow(8));
+    runs(&machine, "b", room_to_grow(8));
+    let first = machine.waits_to_change("b", Some(10), None);
+    let asked_at = clock_ms() + 60 * MINUTE;
+    machine.edit(|ledger| ledger.waiting[0].asked_at = asked_at);
+    let read = |ledger: &Ledger| readings(&machine.dir, ledger);
+    let second = change("a", Some(10), None);
+    let outcome = machine.host.change_room(second, true, read, None).unwrap();
+    assert!(
+        matches!(outcome, Outcome::Refused(_, Refused::WaitsForEachOther)),
+        "{outcome:?}"
+    );
+    assert!(first.has_no_reply());
+}
+
+/// More memory and less of the card needs no word from the card.
+#[test]
+fn a_card_that_fails_refuses_no_change_for_less_of_it() {
+    let machine = Machine::new("change-card-fails", RULE);
+    runs(&machine, "service", on_card(2, CardNeed::Memory(8 * GIB)));
+    machine.edit(|ledger| ledger.granted[0].needs.ceiling = 16 * GIB);
+    runs(&machine, "other", memory(14));
+    let mut looks = 0;
+    let read = |ledger: &Ledger| {
+        looks += 1;
+        if looks == 2 {
+            remove_group(&machine.dir, "other");
+        }
+        let mut read = readings(&machine.dir, ledger);
+        read.card = None;
+        read.card_fails = Some("NVML: lost".into());
+        read
+    };
+    // It looks again of itself.
+    let mut host = machine.host.clone();
+    host.look_every = Duration::from_millis(10);
+    let outcome = host.change_room(change("service", Some(6), Some(4)), true, read, None);
+    assert_eq!(outcome, Ok(Outcome::Granted));
+    let part = Some(CardNeed::Memory(4));
+    assert_eq!(machine.has("service"), (6, part));
 }
 
 #[test]

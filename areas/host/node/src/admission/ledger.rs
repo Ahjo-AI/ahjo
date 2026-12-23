@@ -30,13 +30,18 @@ pub struct Ledger {
     /// Raised by each change that may let a waiting request start: what the
     /// waiting processes watch, so that nobody wakes for a repeat.
     pub freed: u64,
-    /// When a grant last ended or gave some of its room back, one that was
-    /// given Windows memory, and one that used the graphics card. What was
-    /// read of the machine before then still counts that job's memory as
-    /// used, while nothing here says whose it is.
+    /// When a grant last ended, one that was given Windows memory, and one
+    /// that used the graphics card. What was read of the machine before then
+    /// still counts that job's memory as used, while nothing here says whose
+    /// it is.
     pub ended_at: u64,
     pub windows_ended_at: u64,
     pub card_ended_at: u64,
+    /// When a change last gave back memory, and some of the graphics card.
+    /// The job goes on and may use it still, taken since the last reading: so
+    /// what was read before then can also show too much to be free.
+    pub memory_given_back_at: u64,
+    pub card_given_back_at: u64,
     pub granted: Vec<Grant>,
     /// In the order they asked.
     pub waiting: Vec<Waiting>,
@@ -108,6 +113,8 @@ impl Ledger {
             ended_at: 0,
             windows_ended_at: 0,
             card_ended_at: 0,
+            memory_given_back_at: 0,
+            card_given_back_at: 0,
             granted: Vec::new(),
             waiting: Vec::new(),
             ended: Vec::new(),
@@ -142,19 +149,35 @@ impl Ledger {
         grant.is_some_and(|grant| self.for_decision().is_no_more(&grant.needs, needs))
     }
 
+    /// [`Ledger::is_no_more`] of the graphics card alone.
+    pub(super) fn is_no_more_card(&self, claim: &str, needs: &Needs) -> bool {
+        let needs = Needs {
+            hold: 0,
+            ..needs.clone()
+        };
+        self.is_no_more(claim, &needs)
+    }
+
     /// The claim's job has `needs` in place of what it had, from `now` on.
     /// What it had, where it had room.
     pub(super) fn has_changed(&mut self, claim: &str, needs: Needs, now: u64) -> Option<Needs> {
         let grant = self.granted.iter_mut().find(|grant| grant.claim == claim)?;
         let had = std::mem::replace(&mut grant.needs, needs);
         let has = &grant.needs;
-        let gives_card = had.card.is_some() && had.card != has.card;
-        if has.hold < had.hold || gives_card {
-            self.freed += 1;
-            self.ended_at = now;
+        let gives_memory = has.hold < had.hold;
+        let gives_card = match (had.card, has.card) {
+            (Some(_), None) | (Some(CardNeed::Whole), Some(CardNeed::Memory(_))) => true,
+            (Some(CardNeed::Memory(had)), Some(CardNeed::Memory(has))) => has < had,
+            _ => false,
+        };
+        if gives_memory {
+            self.memory_given_back_at = now;
         }
         if gives_card {
-            self.card_ended_at = now;
+            self.card_given_back_at = now;
+        }
+        if gives_memory || gives_card {
+            self.freed += 1;
         }
         Some(had)
     }

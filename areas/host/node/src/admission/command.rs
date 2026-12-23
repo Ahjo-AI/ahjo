@@ -1,6 +1,7 @@
-//! `ahjo host run`, `ahjo host change` and `ahjo host create`: the binary's own verbs, which ask
-//! no node. What they go by is in the state folder they are given; without
-//! one they refuse, since heavy and gpu-lock give out this machine's room.
+//! `ahjo host run`, `ahjo host change` and `ahjo host create`: the binary's
+//! own verbs, which ask no node. What they go by is in the state folder they
+//! are given; without one they refuse, since heavy and gpu-lock give out this
+//! machine's room.
 //!
 //! What is wrong with a command line is said with exit code 2, before
 //! anything else is looked at.
@@ -69,16 +70,23 @@ is not named stays.
   --card  GiB: what it needs of the graphics card; 0 gives it back
   --wait  wait until there is room for more; without it, no room now is 75
 
-Less is given back at once: let go of the memory first. More is asked for like
-a new request of the job's class, and the job keeps what it has until then. It
-is refused at once, with --wait too, where it would not fit with every other
-job ended, or where it would wait for a job that waits for more itself. One
-change is made at a time, and one whose ahjo host change has ended is dropped.
+Less is given back at once: let go of it first, of the graphics card's memory
+as of the rest, since others are given it from then on. More is asked for like
+a new request of the job's class, and the job keeps what it has until then.
+Less of one and more of the other is one change, and gives nothing back until
+the rest fits: to give back at once, ask in two.
+
+More is refused at once, with --wait too, where it would not fit with every
+other job ended, or where it would wait for a job that waits for more itself.
+One that waits can still be refused, when programs that are not Host's jobs
+take the memory it waits for. One change is made at a time, and one whose ahjo
+host change has ended is dropped.
 
 Start such a job with --hold: without it, what is reserved at the start is
 what such jobs held at their most. Exit codes: 0 the job has it; 75 there is
 no room for it, and the job keeps what it had; 69 this runs in no job of
-Host's, or the state cannot be read; 2 the command line was wrong.";
+Host's, or the state cannot be read; 125 it could not begin to ask, and
+nothing was changed; 2 the command line was wrong.";
 
 const CREATE_HELP: &str = "
 Make the ledger of a state folder in which no job has room yet. It is not
@@ -236,7 +244,9 @@ fn change(args: Vec<OsString>) -> i32 {
     match signals.stoppable(|| admission.change_room(change, wants.waits, reader, stop)) {
         Ok(Outcome::Granted) => ends(0, &words::has_now(&has)),
         Ok(Outcome::NotYet(why)) => ends(NO_ROOM, &words::not_yet(&why)),
-        Ok(Outcome::Refused(short, why)) => ends(NO_ROOM, &words::no_change(&short, why)),
+        Ok(Outcome::Refused(short, why)) => {
+            ends(NO_ROOM, &words::no_change(&grant.needs, &short, why))
+        }
         Ok(Outcome::CardFails(why)) => {
             let why =
                 format!("This job keeps the room it has: the graphics card does not answer: {why}");

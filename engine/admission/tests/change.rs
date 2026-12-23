@@ -234,9 +234,14 @@ fn a_job_with_the_whole_card_keeps_part_of_it() {
         &changes("a", 0, with_card(1, 13)),
     );
     let read = readings(&jobs, &[]);
+    let short = Shortfall {
+        limit: Limit::Card,
+        needed: 14 * GIB,
+        available: Some(13 * GIB),
+    };
     assert_eq!(
-        refuses(&now, &read, &changes("a", 0, with_card(1, 14))).0,
-        Limit::Card
+        answer(&now, &read, &changes("a", 0, with_card(1, 14))),
+        Answer::Refuse(short, Refused::DoesNotFitAlone)
     );
 }
 
@@ -262,6 +267,76 @@ fn windows_and_the_cores_are_as_they_were() {
     // What the user's own programs take of Windows is waited for.
     read.windows_available = Some(3 * GIB);
     assert_eq!(waits(&now, &read, &more), (Limit::WindowsFloor, 4, Some(3)));
+}
+
+/// Windows' memory is waited for, and what comes after it is told all the
+/// same.
+#[test]
+fn a_card_that_is_too_small_is_told_of_while_windows_is_short() {
+    let jobs = [runs("a", with_card(4, 2))];
+    let now = ledger(&jobs, &[]);
+    let mut read = readings(&jobs, &[]);
+    read.card_free = Some(3 * GIB);
+    let more = changes("a", 0, with_card(4, 15));
+    for windows in [Some(12 * GIB), Some(3 * GIB), None] {
+        read.windows_available = windows;
+        assert_eq!(
+            refuses(&now, &read, &more),
+            (Limit::Card, Refused::DoesNotFitAlone)
+        );
+    }
+}
+
+/// The exception [`Refused::DoesNotFitAlone`] tells of.
+#[test]
+fn a_change_is_refused_when_windows_is_short_beside_one_that_has_some() {
+    let has_windows = Needs {
+        windows: 6 * GIB,
+        ..holds(8)
+    };
+    let jobs = [runs("a", has_windows.clone()), runs("b", holds(6))];
+    let more = Needs {
+        hold: 12 * GIB,
+        ..has_windows
+    };
+    let now = ledger(&jobs, &[changes("a", 2, more)]);
+    let mut read = readings(&jobs, &[]);
+    let later = changes("b", 1, holds(8));
+    grants(&now, &read, &later);
+    read.windows_available = Some(3 * GIB);
+    assert_eq!(
+        refuses(&now, &read, &later),
+        (Limit::WindowsFloor, Refused::WaitsForEachOther)
+    );
+}
+
+/// Its process was stopped, and may never go on.
+#[test]
+fn a_change_nobody_repeats_stands_in_nobodys_way() {
+    let is_silent = |change: Request| Request {
+        repeated_at: NOW - MINUTE,
+        ..change
+    };
+    let jobs = [runs("a", holds(8)), runs("b", holds(8))];
+    let read = readings(&jobs, &[]);
+    let (first, second) = (changes("a", 2, holds(10)), changes("b", 1, holds(10)));
+    let both = ledger(&jobs, &[is_silent(first), second.clone()]);
+    waits(&both, &read, &second);
+
+    // Room is kept for an old request again.
+    let jobs = [runs("a", holds(4)), runs("b", holds(6))];
+    let read = readings(&jobs, &[]);
+    let change = is_silent(changes("a", 1, holds(12)));
+    let now = ledger(&jobs, &[asks("old", 60, holds(16)), change]);
+    let answer = answer(&now, &read, &asks("small", 0, holds(2)));
+    let is_behind = matches!(
+        answer,
+        Answer::Wait {
+            behind_another: true,
+            ..
+        }
+    );
+    assert!(is_behind, "{answer:?}");
 }
 
 #[test]
@@ -384,13 +459,15 @@ struct World {
     ledger: Ledger,
     /// What each job holds, and has taken of the card.
     taken: BTreeMap<String, (u64, u64)>,
-    /// WSL's free memory and the card's, beside no job.
+    /// WSL's free memory, Windows' and the card's, beside no job. Windows'
+    /// changes, as the user's own programs come and go.
     wsl: u64,
+    windows: u64,
     card: u64,
     asked: u64,
     /// How often a change was granted, one of them after a wait, and refused
-    /// for another that waits.
-    met: [u32; 3],
+    /// for another that waits, one of them after a wait for Windows.
+    met: [u32; 4],
 }
 
 impl World {
@@ -401,9 +478,10 @@ impl World {
             ledger: Ledger::default(),
             taken: BTreeMap::new(),
             wsl: 18 * GIB + random.halves(16),
+            windows: 12 * GIB,
             card: 8 * GIB + random.halves(16),
             asked: 0,
-            met: [0; 3],
+            met: [0; 4],
             random,
         }
     }
@@ -414,16 +492,24 @@ impl World {
             .taken
             .values()
             .fold((0, 0), |(held, card), job| (held + job.0, card + job.1));
+        let jobs = self.ledger.granted.iter();
+        let has_taken = jobs.filter(|job| !self.is_ramping(job));
+        let windows: u64 = has_taken.map(|job| job.needs.windows).sum();
         Readings {
             held: held.collect(),
             pool_other: Some(0),
             wsl_available: Some(self.wsl - held_by_all),
-            windows_available: Some(12 * GIB),
-            windows_total: Some(32 * GIB),
+            windows_available: Some(self.windows.saturating_sub(windows)),
+            windows_total: Some(256 * GIB),
             has_no_windows: false,
             card_total: Some(16 * GIB),
             card_free: Some(self.card - card_by_all),
         }
+    }
+
+    /// A job takes its Windows memory all at once, as late as it may.
+    fn is_ramping(&self, job: &Granted) -> bool {
+        self.now - job.granted_at < settings().windows_ramp_ms
     }
 
     fn needs(&mut self) -> Needs {
@@ -436,7 +522,10 @@ impl World {
         Needs {
             hold,
             ceiling: 16 * GIB,
-            windows: 0,
+            windows: match self.random.below(3) {
+                0 => self.random.halves(10),
+                _ => 0,
+            },
             card,
             all_cores: self.random.below(4) == 0,
         }
@@ -456,7 +545,7 @@ impl World {
 
     fn ask(&mut self, id: String, needs: Needs, is_change: bool) {
         // Two that ask in the same millisecond go by their names.
-        self.now += 1;
+        self.passes(1);
         let class = match self.random.below(3) {
             0 => Class::User,
             1 => Class::Agent,
@@ -481,12 +570,17 @@ impl World {
         self.taken.remove(id);
     }
 
+    /// All that wait say so again meanwhile.
+    fn passes(&mut self, ms: u64) {
+        self.now += ms;
+        for waiting in &mut self.ledger.waiting {
+            waiting.repeated_at = self.now;
+        }
+    }
+
     /// Asks for all that wait again, until none of them gets an answer.
     fn answer_all(&mut self) {
         loop {
-            for waiting in &mut self.ledger.waiting {
-                waiting.repeated_at = self.now;
-            }
             let waiting = self.ledger.waiting.clone();
             let answered = waiting.iter().filter(|request| self.answer(request, false));
             if answered.count() == 0 {
@@ -509,16 +603,22 @@ impl World {
         match answer {
             Answer::Wait { .. } => return false,
             Answer::Refuse(short, why) => {
+                let is_for_windows = short.limit == Limit::WindowsFloor;
                 assert!(
-                    is_new || !request.is_change,
+                    is_new || !request.is_change || is_for_windows,
                     "a change was let wait and then refused: {request:?} {short:?} {why:?}"
                 );
                 self.met[2] += u32::from(why == Refused::WaitsForEachOther);
+                self.met[3] += u32::from(!is_new && request.is_change);
                 self.ledger.waiting.retain(|other| !is_it(other));
             }
             Answer::Grant { card_shared } => {
                 self.ledger.waiting.retain(|other| !is_it(other));
                 self.ledger.card_shared = card_shared.unwrap_or(self.ledger.card_shared);
+                let mut jobs = self.ledger.granted.iter();
+                let had = jobs.find(|job| job.id == request.id);
+                let is_more =
+                    had.is_none_or(|had| !self.ledger.is_no_more(&had.needs, &request.needs));
                 if request.is_change {
                     self.met[usize::from(!is_new)] += 1;
                     let mut jobs = self.ledger.granted.iter_mut();
@@ -532,6 +632,9 @@ impl World {
                     });
                 }
                 self.takes(&request.id);
+                if is_more {
+                    self.leaves_windows_its_floor(request);
+                }
                 self.is_within_the_limits(request);
             }
         }
@@ -550,6 +653,20 @@ impl World {
         let mut part = |of: u64| of / 4 * self.random.below(5);
         let taken = (part(needs.hold), part(card));
         self.taken.insert(id.to_owned(), taken);
+    }
+
+    /// Should every job take what it was promised of Windows. Only the user's
+    /// programs take more, and then nobody is given anything.
+    fn leaves_windows_its_floor(&self, last: &Request) {
+        let jobs = self.ledger.granted.iter();
+        let ramping = jobs.filter(|job| self.is_ramping(job));
+        let promised: u64 = ramping.map(|job| job.needs.windows).sum();
+        let free = self.readings().windows_available.unwrap();
+        assert!(
+            promised + settings().windows_floor <= free,
+            "Windows' floor, after {last:?}: {:?}",
+            self.ledger.granted
+        );
     }
 
     /// Should every job take all it has, each limit still holds.
@@ -581,8 +698,10 @@ impl World {
     }
 
     fn step(&mut self) {
-        self.now += self.random.below(4) * MINUTE;
-        match self.random.below(6) {
+        let minutes = self.random.below(4);
+        self.passes(minutes * MINUTE);
+        match self.random.below(7) {
+            6 => self.windows = 2 * GIB + self.random.halves(48),
             0 | 1 => {
                 self.asked += 1;
                 let needs = self.needs();
@@ -620,18 +739,20 @@ impl World {
 }
 
 /// Whatever is asked, changed and ended in whatever order, no limit is
-/// passed; and once nobody asks for more, ending only jobs that wait for
-/// nothing brings everyone who waits to an answer.
+/// passed; and once nobody asks for more and the user's programs leave
+/// Windows its memory, ending only jobs that wait for nothing brings everyone
+/// who waits to an answer.
 #[test]
 fn changes_never_pass_a_limit_and_never_wait_for_each_other_for_ever() {
-    let mut met = [0; 3];
+    let mut met = [0; 4];
     for seed in 0..600 {
         let mut world = World::new(seed);
         for _ in 0..60 {
             world.step();
         }
+        world.windows = 250 * GIB;
         while !world.ledger.waiting.is_empty() {
-            world.now += 11 * MINUTE;
+            world.passes(11 * MINUTE);
             world.answer_all();
             match world.one_that_runs(World::waits_for_a_change) {
                 Some(job) => world.ends(&job.id),
@@ -644,6 +765,8 @@ fn changes_never_pass_a_limit_and_never_wait_for_each_other_for_ever() {
         }
         met = std::array::from_fn(|at| met[at] + world.met[at]);
     }
-    // Each of them was met, often.
-    assert!(met.iter().all(|times| *times > 100), "{met:?}");
+    // Each of them was met, and all but the last often.
+    let [often @ .., after_a_wait] = met;
+    assert!(often.iter().all(|times| *times > 100), "{met:?}");
+    assert!(after_a_wait > 10, "{met:?}");
 }

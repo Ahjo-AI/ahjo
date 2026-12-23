@@ -4,9 +4,9 @@
 //! ended, and decides for itself with [`ahjo_admission::decide`].
 //!
 //! `ahjo host run` and `ahjo host change` ([`command`]) ask it, in a state
-//! folder they are given: heavy
-//! and gpu-lock still admit this machine's jobs. Every path, limit and time
-//! is given by the caller, so nothing here knows the machine's own.
+//! folder they are given: heavy and gpu-lock still admit this machine's jobs.
+//! Every path, limit and time is given by the caller, so nothing here knows
+//! the machine's own.
 //!
 //! - **The file** is replaced whole, on the disk before anyone acts on it.
 //!   One that is missing, cut short, of another version or that cannot be
@@ -368,10 +368,14 @@ impl Admission {
                 return Err(Error::Claim(format!("The claim {claim} {why}")));
             }
             let class = grant.class;
+            // Which of two that wait came first tells who is refused, so no
+            // two have asked in the same millisecond.
+            let changes = ledger.waiting.iter().filter(|asked| asked.is_change);
+            let after_all = changes.map(|asked| asked.asked_at.saturating_add(1)).max();
             ledger.waiting.push(Waiting {
                 claim: claim.clone(),
                 class,
-                asked_at: here.now,
+                asked_at: after_all.map_or(here.now, |after| after.max(here.now)),
                 repeated_at: here.now,
                 needs,
                 is_change: true,
@@ -693,20 +697,18 @@ impl Admission {
         );
         // What it asks to be read for: a change, only what is more.
         let mut asks = request.needs.clone();
-        let is_no_more = |needs: &Needs| request.is_change && ledger.is_no_more(&request.id, needs);
-        if is_no_more(&Needs {
-            hold: 0,
-            ..asks.clone()
-        }) {
+        let is_no_more = request.is_change && ledger.is_no_more(&request.id, &request.needs);
+        if request.is_change && ledger.is_no_more_card(&request.id, &asks) {
             asks.card = None;
         }
         let is_to_look_again = match answer {
             // It takes nothing from anyone.
-            Answer::Grant { .. } if is_no_more(&request.needs) => false,
+            Answer::Grant { .. } if is_no_more => false,
             Answer::Grant { card_shared } => {
                 let mut cards = ledger.granted.iter().map(|grant| grant.needs.card);
                 let sets_shared = card_shared.is_some() && !cards.any(|card| card.is_some());
-                (sets_shared && !is_of_now.card)
+                !is_of_now.may_give(&asks)
+                    || (sets_shared && !is_of_now.card)
                     || self.passes_one_at_the_front(ledger, &request, is_of_now, now)
             }
             Answer::Refuse(_, Refused::AboveMachine) => false,

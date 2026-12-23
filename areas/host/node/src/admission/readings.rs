@@ -97,36 +97,59 @@ pub(super) struct IsOfNow {
     pub memory: bool,
     pub windows: bool,
     pub card: bool,
+    /// From after a change last gave back memory, or some of the card.
+    pub memory_given_back: bool,
+    pub card_given_back: bool,
 }
 
 impl IsOfNow {
     pub fn covers(self, needs: &Needs) -> bool {
         self.memory && self.windows && (self.card || needs.card.is_none())
     }
+
+    /// Whether what they show to be free may be given to who asks for `needs`.
+    pub fn may_give(self, needs: &Needs) -> bool {
+        self.memory_given_back && (self.card_given_back || needs.card.is_none())
+    }
 }
 
 impl Readings {
     /// Between the reading and the lock a grant can end, whose memory was
     /// read as used and is nobody's now; and one can be confirmed and filled,
-    /// whose group was not read. Then too little seems free. It never seems
-    /// too much, so room may be given by such readings; that a request would
-    /// not fit alone, and what the jobs to come may share of the card, may
-    /// not be told by them. What did not answer, or is too old, is not of an
-    /// earlier ledger: the decision knows it is missing.
+    /// whose group was not read. Then too little seems free, never too much,
+    /// so room may be given by such readings; that a request would not fit
+    /// alone, and what the jobs to come may share of the card, may not be told
+    /// by them.
+    ///
+    /// Too much can seem free where a job gave room back by a change: read
+    /// before it had filled what it was given, it counts at the little it held
+    /// then, and its larger hold no longer covers the rest. By readings from
+    /// before that nothing is given ([`IsOfNow::may_give`]).
+    ///
+    /// What did not answer, or is too old, is not of an earlier ledger: the
+    /// decision knows it is missing.
     pub(super) fn is_of_now(&self, ledger: &Ledger, ages: &Ages, now: u64) -> IsOfNow {
-        fn is_after<T>(taken: &Option<Taken<T>>, most: u64, ended_at: u64, now: u64) -> bool {
+        fn is_after<T>(taken: &Option<Taken<T>>, most: u64, then: u64, now: u64) -> bool {
             let read = taken.as_ref().filter(|_| fresh(taken, most, now).is_ok());
-            // An end later than now was before the machine last started.
-            read.is_none_or(|read| read.at > ended_at || ended_at > now)
+            // What is later than now was before the machine last started.
+            read.is_none_or(|read| read.at > then || then > now)
         }
         let is_held_read = fresh(&self.pool, ages.pool, now).map_or(true, |pool| {
             let mut confirmed = ledger.granted.iter().filter(|grant| grant.group.is_some());
             confirmed.all(|grant| pool.held.contains_key(&grant.claim))
         });
+        let given_back_at = ledger.memory_given_back_at;
+        let memory_given_back = is_after(&self.pool, ages.pool, given_back_at, now)
+            && is_after(&self.wsl_available, ages.wsl, given_back_at, now);
+        let card_given_back = is_after(&self.card, ages.card, ledger.card_given_back_at, now);
         IsOfNow {
-            memory: is_held_read && is_after(&self.wsl_available, ages.wsl, ledger.ended_at, now),
+            memory: is_held_read
+                && memory_given_back
+                && is_after(&self.wsl_available, ages.wsl, ledger.ended_at, now),
             windows: is_after(&self.windows, ages.windows, ledger.windows_ended_at, now),
-            card: is_after(&self.card, ages.card, ledger.card_ended_at, now),
+            card: card_given_back && is_after(&self.card, ages.card, ledger.card_ended_at, now),
+            memory_given_back,
+            card_given_back,
         }
     }
 
