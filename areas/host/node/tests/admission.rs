@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
+use std::ops::ControlFlow;
 use std::os::fd::AsFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
@@ -23,12 +24,14 @@ use ahjo_host_contract::record::{Measured, UserRef};
 use inotify::{Inotify, WatchMask};
 use serde::{Deserialize, Serialize};
 
+mod processes;
+use processes::{follow, until, write_whole};
+
 const GIB: u64 = 1 << 30;
 const MINUTE: u64 = 60_000;
 const SLICE: &str = "jobs.slice";
 const DIR: &str = "AHJO_ADMISSION_DIR";
 const RULES: &str = "AHJO_ADMISSION_RULES";
-const TRACED: &str = "AHJO_ADMISSION_TRACED";
 
 /// What a test sets of the limits and the clock. By default nobody looks
 /// again of themselves within a test's time: only the ledger wakes them.
@@ -192,12 +195,6 @@ enum Say {
     Run(String, Needs, Option<usize>),
 }
 
-fn write_whole(file: &Path, text: &str) {
-    let beside = file.with_extension("new");
-    std::fs::write(&beside, text).unwrap();
-    std::fs::rename(beside, file).unwrap();
-}
-
 fn group_path(claim: &str) -> PathBuf {
     Path::new(SLICE).join(format!("host-{claim}.scope"))
 }
@@ -256,11 +253,8 @@ fn child() {
         libc::sigemptyset(&mut stops);
         libc::sigaddset(&mut stops, libc::SIGTSTP);
         libc::pthread_sigmask(libc::SIG_UNBLOCK, &stops, std::ptr::null_mut());
-        if std::env::var_os(TRACED).is_some() {
-            libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0);
-            libc::raise(libc::SIGSTOP);
-        }
     }
+    processes::may_be_followed();
     let host = admission(&dir, &std::env::var(RULES).unwrap());
     let wait = |claim: &str, class, needs| {
         let stdin = std::io::stdin();
@@ -319,15 +313,6 @@ fn child() {
 fn told(short: &Shortfall) -> String {
     let available = short.available.map(|available| available / GIB);
     format!("{:?} {} of {available:?}", short.limit, short.needed / GIB)
-}
-
-#[track_caller]
-fn until(what: &str, mut is_so: impl FnMut() -> bool) {
-    let last = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(30));
-    while !is_so() {
-        assert!(Instant::now() < last, "waited too long for {what}");
-        std::thread::sleep(Duration::from_millis(3));
-    }
 }
 
 struct Machine {
@@ -1391,59 +1376,6 @@ fn a_claim_is_asked_for_once() {
 
 // A process followed system call by system call.
 
-/// Follows the [`child`] this thread has just started with [`TRACED`] set,
-/// calling `at` before each of its system calls from the first time it takes
-/// the ledger's lock, with the thread's id and the call's number. Ends when
-/// `at` says to let go, or the process is gone.
-fn follow(child: &Child, mut at: impl FnMut(i32, i64) -> Follow) {
-    let pid = child.id() as i32;
-    let mut has_begun = false;
-    loop {
-        let mut status = 0;
-        // The children of this thread alone: other tests have theirs.
-        // SAFETY: `status` is there for the call.
-        let thread = unsafe { libc::waitpid(-1, &mut status, libc::__WALL | libc::__WNOTHREAD) };
-        assert!(thread > 0, "{}", std::io::Error::last_os_error());
-        if !libc::WIFSTOPPED(status) {
-            if thread == pid {
-                return;
-            }
-            continue;
-        }
-        let signal = libc::WSTOPSIG(status);
-        let mut pass_on = 0;
-        // SAFETY: `thread` has stopped for this thread, which follows it.
-        unsafe {
-            if signal == libc::SIGSTOP {
-                let options = libc::PTRACE_O_TRACESYSGOOD | libc::PTRACE_O_EXITKILL;
-                libc::ptrace(libc::PTRACE_SETOPTIONS, thread, 0, options);
-            } else if signal == libc::SIGTRAP | 0x80 {
-                let mut info: libc::ptrace_syscall_info = std::mem::zeroed();
-                let size = std::mem::size_of_val(&info);
-                let read = libc::ptrace(libc::PTRACE_GET_SYSCALL_INFO, thread, size, &mut info);
-                assert!(read > 0, "{}", std::io::Error::last_os_error());
-                if info.op == libc::PTRACE_SYSCALL_INFO_ENTRY {
-                    let call = info.u.entry.nr as i64;
-                    has_begun |= call == libc::SYS_flock;
-                    if has_begun && let Follow::LetGo = at(thread, call) {
-                        libc::ptrace(libc::PTRACE_DETACH, thread, 0, 0);
-                        return;
-                    }
-                }
-            } else {
-                pass_on = signal;
-            }
-            // Fails when it was killed, which the next wait tells.
-            libc::ptrace(libc::PTRACE_SYSCALL, thread, 0, pass_on);
-        }
-    }
-}
-
-enum Follow {
-    On,
-    LetGo,
-}
-
 /// Runs a job from its asking to its release and kills the process before
 /// its `step`th system call. Whether it got that far, and whether the record
 /// had a line of it twice; what is left is checked.
@@ -1451,7 +1383,7 @@ fn killed_at(step: usize) -> Option<Left> {
     let machine = Machine::new("kill", RULE);
     let mut child = machine
         .command("rules.json")
-        .env(TRACED, "1")
+        .env(processes::TRACED, "1")
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
@@ -1469,7 +1401,7 @@ fn killed_at(step: usize) -> Option<Left> {
             call_killed_at = Some(call);
         }
         steps += 1;
-        Follow::On
+        ControlFlow::Continue(())
     });
     // `follow` has seen it end already.
     let _ = child.wait();
@@ -1562,7 +1494,7 @@ fn killed_at_any_step_a_job_leaves_a_whole_ledger_and_loses_no_line() {
 fn ctrl_z_waits_until_the_lock_is_let_go() {
     let machine = Machine::new("ctrl-z", RULE);
     let mut command = machine.command("rules.json");
-    command.env(TRACED, "1");
+    command.env(processes::TRACED, "1");
     let mut job = Job::of(command.spawn().unwrap());
     job.asks("job", Class::Agent, memory(4));
     let pid = job.pid();
@@ -1573,9 +1505,9 @@ fn ctrl_z_waits_until_the_lock_is_let_go() {
             // SAFETY: the pid is of a child that runs.
             unsafe { libc::kill(pid, libc::SIGTSTP) };
             was_sent = true;
-            Follow::LetGo
+            ControlFlow::Break(())
         }
-        false => Follow::On,
+        false => ControlFlow::Continue(()),
     });
     assert!(was_sent);
     job.until_stopped();

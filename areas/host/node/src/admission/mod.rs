@@ -26,12 +26,20 @@
 //!   give a wrong answer the request keeps its place and looks again at once
 //!   ([`Admission::wait`]).
 //!
+//! - **The starter** ([`Starter`]) does all of this for one job: it asks,
+//!   starts the job in a scope of its own once there is room, and stays
+//!   beside it until its whole group has ended.
+//!
 //! A process and those that judge it must share a pid namespace and `/proc`.
 
 mod files;
 mod identity;
 mod ledger;
 mod readings;
+mod sccache;
+mod scope;
+mod signals;
+mod starter;
 mod wait;
 
 use std::path::PathBuf;
@@ -52,6 +60,10 @@ use crate::host::units::{monotonic_us, now_ms};
 pub use identity::{Group, Process, Standing};
 pub use ledger::{Ended, Grant, LEDGER_VERSION, Ledger, Waiting};
 pub use readings::{Ages, Card, Pool, Readings, Taken};
+pub use sccache::Sccache;
+pub use scope::{Scope, Scopes, SystemdRun, gate};
+pub use signals::Signals;
+pub use starter::{CLAIM_VARIABLE, Exit, Job, JobEnd, Peak, Starter, own_group};
 pub use wait::Outcome;
 
 /// Milliseconds on the clock the ledger's times and the readings' are on:
@@ -302,13 +314,18 @@ impl Admission {
         })
     }
 
-    /// The claim's job is over, and `exit` is what its starter saw of it. An
-    /// error while a process of the job still runs: its room is taken.
+    /// The claim's job is over, and `exit` is what its starter saw of it, none
+    /// when it never let the job begin. An error while a process of the job
+    /// still runs: its room is taken.
     pub fn release(&self, claim: &str, exit: Option<i32>) -> Result<(), Error> {
         self.change(|ledger, here| {
             if let Some(at) = ledger.ended.iter().position(|ended| ended.claim == claim) {
                 ledger.ended.remove(at);
-                let line = here.released(claim, exit, EndedBy::Itself);
+                let ended_by = match exit {
+                    Some(_) => EndedBy::Itself,
+                    None => EndedBy::NotStarted,
+                };
+                let line = here.released(claim, exit, ended_by);
                 ledger.unwritten.push(line);
                 return Ok(());
             }
@@ -344,6 +361,20 @@ impl Admission {
                 false => Ok(()),
             }
         })
+    }
+
+    /// The grant of `claim`, when its job still runs and a process in the
+    /// group at `own` (below the cgroup root) is part of that job.
+    fn around(&self, claim: &str, own: &std::path::Path) -> Result<Option<Grant>, Error> {
+        let boot = self.boot()?;
+        let grants = files::read(&self.folder)?.granted.into_iter();
+        let mut around = grants.filter(|grant| {
+            let is_inside = |group: &Group| own.starts_with(&group.path);
+            grant.claim == claim
+                && grant.group.as_ref().is_some_and(is_inside)
+                && self.standing(grant, &boot) == Standing::Holds
+        });
+        Ok(around.next())
     }
 
     /// Keeps the card, or some of its memory, for the user; none gives it
