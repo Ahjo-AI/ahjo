@@ -80,7 +80,8 @@ pub fn connector_set() -> Option<String> {
 /// passed on for, to a product's server. The node that passes it on writes
 /// it, never the chat: a node reads none, as it knows its chats by their
 /// door. Naming one only takes away: such a call runs the commands that are
-/// [`Command::open_to_chats`] and no other.
+/// [`Command::open_to_chats`] and no other. A chat at a product's own door
+/// (`product/chats.rs`) names none here: its token says what it may use.
 ///
 /// Only a `tools/call` on `/mcp` carries it. `/api/call/<name>`, which
 /// [`crate::product::Instance::call`] uses, names no chat: a chat's call

@@ -542,9 +542,10 @@ impl Limits {
     }
 
     /// `tool` for one connector: within what all of them may have under way,
-    /// and recorded.
+    /// and recorded. It is open to the chat, whose token has decided which
+    /// tools it is offered.
     fn held(self: Arc<Self>, tool: &Command, status: Arc<Status>) -> Command {
-        let mut held = tool.clone();
+        let mut held = tool.clone().open_to_chats();
         let tool = tool.clone();
         held.call = Arc::new(move |args| {
             let (limits, status, tool) = (self.clone(), status.clone(), tool.clone());
