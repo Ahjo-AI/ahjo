@@ -71,7 +71,8 @@ fn a_connection_is_said_once_with_an_undo_and_switched_in_settings(cx: &mut Test
     let offer = json!({"product": "brain", "instance": "main"});
     let made = rt.block_on(node.call("connection_create", offer)).unwrap();
     assert_eq!(made["connected"], true, "{made}");
-    let is_on = || connection::read(node.dir(), BRAIN).unwrap().unwrap().on;
+    let on = |node: &Node| connection::read(node.dir(), BRAIN).unwrap().unwrap().on;
+    let is_on = || on(&node);
     cx.executor().allow_parking();
     {
         // Other words cover it, and it is said again when they go; closed
@@ -98,6 +99,38 @@ fn a_connection_is_said_once_with_an_undo_and_switched_in_settings(cx: &mut Test
         hub.update(cx, |hub, _| hub.save_now()).unwrap();
         is_quiet(&node, file, cx);
         assert!(is_on());
+    }
+    {
+        // The app goes to another node: the first one's notice goes with it,
+        // and its Undo, pressed as it went, does not turn off the other's.
+        let other = (rt.block_on(Node::start_at_home(home.clone(), &[], ""))).unwrap();
+        let offer = json!({"product": "brain", "instance": "main"});
+        rt.block_on(other.call("connection_create", offer)).unwrap();
+        let (shell, cx) = open(node.url(), home.join("moved.json"), cx);
+        let (hub, frame) = shell.read_with(cx, |s, cx| {
+            (s.hub().clone(), s.hub().read(cx).frame.clone())
+        });
+        let shown = |cx: &mut VisualTestContext| {
+            frame.read_with(cx, |f, _| {
+                f.status_shown().map(|s| (s.at, s.action.clone()))
+            })
+        };
+        until(cx, "the notice", |cx| shown(cx).is_some());
+        let (first, undo) = shown(cx).unwrap();
+        hub.update(cx, |hub, cx| {
+            hub.settings.node = other.url();
+            hub.connect(cx);
+        });
+        until(cx, "the other node's own notice", |cx| {
+            shown(cx).is_some_and(|(at, _)| at != first)
+        });
+        assert_eq!(status(&shell, cx).unwrap(), SAID);
+        cx.update(|window, cx| (undo.unwrap().1)(window, cx));
+        until(cx, "that it did not reach the first node", |cx| {
+            status(&shell, cx).is_some_and(|said| said.starts_with("Ahjo Brain was not turned off"))
+        });
+        assert!(on(&other) && is_on());
+        rt.block_on(other.stop());
     }
     {
         let (shell, cx) = open(node.url(), settings.clone(), cx);
