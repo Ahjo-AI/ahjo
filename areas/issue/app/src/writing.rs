@@ -4,7 +4,7 @@
 //! field for the next one at the foot. What is written lives in
 //! [`Drafts`](crate::drafts::Drafts); each place an item shows has fields
 //! of its own over it.
-use crate::drafts::{Fact, Field, State, Target, fact_of};
+use crate::drafts::{About, Fact, Field, State, Target, fact_of};
 use crate::store::issue::{RowKey, Status, Tracker, prose, when};
 use crate::text::{Comments, Text};
 use crate::tokens::*;
@@ -118,12 +118,6 @@ impl Issue {
         }
         self.want_text(row, cx);
         self.want_comments(row, cx);
-        if self.focus.contains_focused(window, cx)
-            && self.drafts.read(cx).has_reported(&target.reference)
-        {
-            let (drafts, reference) = (self.drafts.clone(), target.reference.clone());
-            cx.defer(move |cx| drafts.update(cx, |d, cx| d.seen(&reference, cx)));
-        }
         let mut written: HashMap<Field, String> = HashMap::new();
         let (mut joined, mut clashes) = (HashMap::new(), HashSet::new());
         for draft in self.drafts.read(cx).of(&target.reference) {
@@ -727,7 +721,28 @@ impl Issue {
     /// acts.
     fn said_of(&self, t: &Theme, reference: &str, field: Field, cx: &gpui::App) -> Option<Div> {
         let said = self.drafts.read(cx).get(reference, field)?.said.clone()?;
-        Some(comment::said(t, "issue-not-saved", said))
+        let about = match field {
+            Field::Finish => About::Fact(Fact::State),
+            field => About::Write(field),
+        };
+        let seen = self.said_in_view(reference, about);
+        Some(comment::said(t, "issue-not-saved", said, seen))
+    }
+
+    /// Why something failed is read where it was done, so the status line
+    /// need not say it too, over the buttons that try again.
+    fn said_in_view(
+        &self,
+        reference: &str,
+        about: About,
+    ) -> impl Fn(&mut Window, &mut gpui::App) + use<> {
+        let (drafts, reference) = (self.drafts.clone(), reference.to_owned());
+        move |_, cx| {
+            if drafts.read(cx).is_reported(&reference, about) {
+                let (drafts, reference) = (drafts.clone(), reference.clone());
+                cx.defer(move |cx| drafts.update(cx, |d, cx| d.withdraw(&reference, about, cx)));
+            }
+        }
     }
 
     /// Somebody else changed the text under the edit: both, as Files shows
@@ -1166,8 +1181,18 @@ impl Issue {
         if let Some(untold) = untold {
             let (again, leave) = (reference.clone(), reference.clone());
             foot = foot.child(
-                acts_line(t, untold.why.clone())
+                div()
                     .debug_selector(|| "issue-untold".into())
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(px(size::HEAD_GAP))
+                    .child(comment::said(
+                        t,
+                        "issue-untold-said",
+                        untold.why.clone(),
+                        self.said_in_view(&reference, About::Told),
+                    ))
                     .child(
                         kit::button(t, "issue-untold-leave", comment::DISCARD, Kind::Quiet)
                             .debug_selector(|| "issue-untold-leave".into())
@@ -1191,6 +1216,7 @@ impl Issue {
                 w.submit(&reference, Field::Comment, tell, cx)
             }
         };
+        let seen = self.said_in_view(&reference, About::Write(Field::Comment));
         let field = match draft {
             None => field,
             Some(draft) if draft.state == State::Saving => {
@@ -1198,11 +1224,11 @@ impl Issue {
                     .saving(true)
                     .add("issue-comment", "Add comment", |_, _, _| {})
             }
-            Some(draft) if draft.text.trim().is_empty() => field.said(draft.said),
+            Some(draft) if draft.text.trim().is_empty() => field.said(draft.said, seen),
             Some(draft) if draft.asks_discard => field,
             Some(draft) => {
                 let discard = reference.clone();
-                let field = field.said(draft.said).discard(
+                let field = field.said(draft.said, seen).discard(
                     "issue-comment-discard",
                     "",
                     cx.listener(move |w, _, window, cx| {
@@ -1224,23 +1250,6 @@ impl Issue {
         let field = self.over_field(Field::Comment, place, cx)?.child(field);
         Some(foot.child(field).children(asked))
     }
-}
-
-/// A line of words with acts after them.
-fn acts_line(t: &Theme, words: String) -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(size::HEAD_GAP))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(size::SMALL))
-                .text_color(t.error)
-                .child(words),
-        )
 }
 
 fn part_id(part: TextPart) -> &'static str {

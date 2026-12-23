@@ -127,15 +127,7 @@ pub fn parse(text: &str) -> Vec<Block> {
 /// [`parse`] for what is written in a comment field: a line broken there
 /// stays broken, where a document's lines run on as one paragraph.
 pub fn parse_comment(text: &str) -> Vec<Block> {
-    let lines: Vec<&str> = text.lines().collect();
-    let broken = |(block, at): (Block, Range<usize>)| match block {
-        Block::Paragraph(_) => {
-            let lines: Vec<&str> = lines[at].iter().map(|line| line.trim()).collect();
-            Block::Paragraph(lines.join("\n"))
-        }
-        block => block,
-    };
-    parse_lines(text).into_iter().map(broken).collect()
+    blocks(text, "\n").into_iter().map(|(b, _)| b).collect()
 }
 
 /// YAML front matter at the very start (`---` lines around `key: value`
@@ -185,13 +177,19 @@ fn unquote(v: &str) -> String {
 
 /// The blocks, each with the lines (0-based) of the text it came from.
 pub fn parse_lines(text: &str) -> Vec<(Block, Range<usize>)> {
+    blocks(text, " ")
+}
+
+/// [`parse_lines`], with `between` where a paragraph, a quote or a list's
+/// item goes on in the next line.
+fn blocks(text: &str, between: &str) -> Vec<(Block, Range<usize>)> {
     let mut out = vec![];
     let mut para: Vec<&str> = vec![];
     let mut para_at = 0;
     let lines: Vec<&str> = text.lines().collect();
     let flush = |para: &mut Vec<&str>, at: usize, out: &mut Vec<(Block, Range<usize>)>| {
         if !para.is_empty() {
-            out.push((Block::Paragraph(para.join(" ")), at..at + para.len()));
+            out.push((Block::Paragraph(para.join(between)), at..at + para.len()));
             para.clear();
         }
     };
@@ -239,7 +237,7 @@ pub fn parse_lines(text: &str) -> Vec<(Block, Range<usize>)> {
                 i += 1;
                 quote.push(lines[i].trim()[1..].trim());
             }
-            out.push((Block::Quote(quote.join(" ")), from..i + 1));
+            out.push((Block::Quote(quote.join(between)), from..i + 1));
         } else if let Some(item) = list_item(line) {
             flush(&mut para, para_at, &mut out);
             let mut items = vec![item];
@@ -251,7 +249,7 @@ pub fn parse_lines(text: &str) -> Vec<(Block, Range<usize>)> {
                     && next.starts_with(' ')
                     && let Some(last) = items.last_mut()
                 {
-                    last.text.push(' ');
+                    last.text.push_str(between);
                     last.text.push_str(next.trim());
                 } else {
                     break;
@@ -850,17 +848,23 @@ mod tests {
 
     #[test]
     fn a_line_broken_in_a_comment_stays_broken_and_a_documents_runs_on() {
-        let text = "The cable was fine.\n  It is the driver.\n\n- one\n- two";
-        let words = |blocks: Vec<Block>| match &blocks[0] {
-            Block::Paragraph(words) => words.clone(),
-            other => panic!("a paragraph: {other:?}"),
+        let text = "It is\n  the driver.\n\n> was\n> it\n\n- one\n  more\n- two";
+        let said = |blocks: Vec<Block>| -> Vec<String> {
+            let texts = blocks.into_iter().flat_map(|block| match block {
+                Block::Paragraph(words) | Block::Quote(words) => vec![words],
+                Block::List(items) => items.into_iter().map(|i| i.text).collect(),
+                other => panic!("{other:?}"),
+            });
+            texts.collect()
         };
         assert_eq!(
-            words(parse_comment(text)),
-            "The cable was fine.\nIt is the driver."
+            said(parse_comment(text)),
+            ["It is\nthe driver.", "was\nit", "one\nmore", "two"]
         );
-        assert_eq!(words(parse(text)), "The cable was fine. It is the driver.");
-        assert_eq!(parse_comment(text)[1..], parse(text)[1..]);
+        assert_eq!(
+            said(parse(text)),
+            ["It is the driver.", "was it", "one more", "two"]
+        );
     }
 
     #[test]

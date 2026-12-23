@@ -188,7 +188,7 @@ pub(crate) struct Untold {
 
 /// What a failure said on the status line was about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum About {
+pub(crate) enum About {
     Write(Field),
     Fact(Fact),
     Told,
@@ -843,26 +843,12 @@ impl Drafts {
         }
     }
 
-    /// The item is in view with the keyboard in it, where each text and
-    /// comment that failed says why in its own place: the status line need
-    /// not say it too, over the buttons that try again.
-    pub fn seen(&mut self, reference: &str, cx: &mut Context<Self>) {
-        let seen: Vec<About> = self
-            .reported
-            .keys()
-            .filter(|(r, about)| r == reference && !matches!(about, About::Fact(_)))
-            .map(|(_, about)| *about)
-            .collect();
-        for about in seen {
-            self.withdraw(reference, about, cx);
-        }
+    /// The status line says this failure.
+    pub fn is_reported(&self, reference: &str, about: About) -> bool {
+        self.reported.contains_key(&(reference.to_owned(), about))
     }
-    pub fn has_reported(&self, reference: &str) -> bool {
-        self.reported.keys().any(|(r, _)| r == reference)
-    }
-
     /// Takes back what was said of a failure that is no longer how it is.
-    fn withdraw(&mut self, reference: &str, about: About, cx: &mut Context<Self>) {
+    pub fn withdraw(&mut self, reference: &str, about: About, cx: &mut Context<Self>) {
         if let Some(at) = self.reported.remove(&(reference.to_owned(), about))
             && let Some(host) = &self.host
         {

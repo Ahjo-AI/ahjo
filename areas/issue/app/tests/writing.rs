@@ -438,6 +438,13 @@ fn comments_are_written_told_and_kept_until_they_arrive(cx: &mut TestAppContext)
         cx.simulate_input("L");
         cx.simulate_keystrokes("ctrl-end left left left");
         cx.simulate_input("t");
+        // With Shift they select on the way.
+        cx.simulate_keystrokes("ctrl-shift-home delete");
+        cx.simulate_input("Look at");
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("t");
+        cx.simulate_keystrokes("ctrl-shift-end");
+        cx.simulate_input("his");
         until(cx, "the session to tell", |cx| {
             shows(cx, "issue-comment-tell")
         });
@@ -473,18 +480,11 @@ fn comments_are_written_told_and_kept_until_they_arrive(cx: &mut TestAppContext)
         std::fs::write(&refuses, "").unwrap();
         cx.simulate_input("Kept");
         cx.simulate_keystrokes("enter");
-        // With the keyboard elsewhere, the status line says it.
-        cx.update(|window, _| window.blur());
         until(cx, "the next one kept", |cx| {
             cx.executor().advance_clock(Duration::from_millis(300));
             std::fs::read_to_string(&kept).is_ok_and(|s| s.contains("Kept"))
                 && shows(cx, "issue-comment-text-said")
         });
-        assert!(shows(cx, "status"));
-        // Back at the field, why it failed stands there alone.
-        click(cx, "issue-field-comment");
-        until(cx, "said in one place", |cx| !shows(cx, "status"));
-        assert!(shows(cx, "issue-comment-text-said"));
         std::fs::remove_file(&refuses).unwrap();
         cx.update(|window, _| window.remove_window());
     }
@@ -631,6 +631,7 @@ fn why_it_is_finished_is_kept_until_it_is_stored(cx: &mut TestAppContext) {
     });
     assert!(shows(cx, "issue-field-finish"));
     assert_eq!(running.stored("reason"), "It reads well");
+    until(cx, "said in one place", |cx| !shows(cx, "status"));
     // Given up, nothing says it was refused (ahjo-0q4o).
     click(cx, "issue-finish-discard");
     click(cx, "issue-confirm-discard");
@@ -665,11 +666,8 @@ fn a_comment_only_not_read_back_is_saved_and_told_once(cx: &mut TestAppContext) 
     std::fs::remove_dir_all(settings).unwrap();
 }
 
-#[gpui::test]
-fn the_item_written_on_stays_and_closing_keeps_the_last_words(cx: &mut TestAppContext) {
-    let Some(running) = start("issue-writing-close") else {
-        return;
-    };
+/// A second issue in the store, demo-2, less urgent than the first.
+fn second_issue(running: &Served<Fixture>) -> PathBuf {
     let other = running.dir.join(".beads/demo-2");
     std::fs::create_dir_all(&other).unwrap();
     for (field, text) in [
@@ -684,6 +682,54 @@ fn the_item_written_on_stays_and_closing_keeps_the_last_words(cx: &mut TestAppCo
     ] {
         std::fs::write(other.join(field), text).unwrap();
     }
+    other
+}
+
+#[gpui::test]
+fn why_a_save_failed_is_on_the_status_line_until_it_is_seen_in_place(cx: &mut TestAppContext) {
+    let Some(running) = start("issue-writing-seen") else {
+        return;
+    };
+    second_issue(&running);
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let settings = ahjo_testkit::fresh_dir("issue-writing-seen-settings");
+    let cx = open(cx, &running.url, &settings.join("app.json"));
+    let (held, refuses) = (
+        running.dir.join(".beads/held"),
+        running.dir.join(".beads/refuses"),
+    );
+    std::fs::write(&held, "").unwrap();
+    std::fs::write(&refuses, "").unwrap();
+    click(cx, "issue-card-title-Read the notes");
+    until(cx, "the title's field", |cx| shows(cx, "issue-field-title"));
+    write(cx, "Read them");
+    cx.simulate_keystrokes("enter");
+    // It fails while another issue is shown.
+    click(cx, "issue-row-demo-2");
+    until(cx, "the other issue", |cx| {
+        shows(cx, "issue-card-title-Later first")
+    });
+    std::fs::remove_file(&held).unwrap();
+    until(cx, "the failure on the status line", |cx| {
+        shows(cx, "status")
+    });
+    // The keyboard in the list, on the way back, does not take it as read.
+    assert!(!shows(cx, "issue-not-saved"));
+    click(cx, "issue-row-demo-1");
+    until(cx, "said in place, and only there", |cx| {
+        shows(cx, "issue-not-saved") && !shows(cx, "status")
+    });
+    assert_eq!(running.stored("title"), "Read the notes");
+    std::fs::remove_dir_all(settings).unwrap();
+}
+
+#[gpui::test]
+fn the_item_written_on_stays_and_closing_keeps_the_last_words(cx: &mut TestAppContext) {
+    let Some(running) = start("issue-writing-close") else {
+        return;
+    };
+    let other = second_issue(&running);
     cx.executor().allow_parking();
     cx.update(ahjo_app_shell::prepare);
     let settings = ahjo_testkit::fresh_dir("issue-writing-close-settings");

@@ -3,7 +3,7 @@
 
 use crate::theme::{Theme, art, size, ty};
 use gpui::{
-    AnimationExt, App, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, div, img,
+    AnimationExt, App, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Window, div, img,
     prelude::*, px,
 };
 
@@ -597,6 +597,30 @@ pub fn panel(t: &Theme) -> Div {
 /// A thin rule.
 pub fn rule(t: &Theme) -> Div {
     div().h(px(1.)).w_full().bg(t.divider)
+}
+
+/// Laid in an element, calls `on` each time it is painted with all of the
+/// element in view: neither scrolled nor cut off.
+pub fn when_seen(on: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            let view = window.content_mask().bounds;
+            // Layout rounds to whole pixels.
+            let slack = px(1.);
+            if bounds.top() + slack >= view.top()
+                && bounds.bottom() <= view.bottom() + slack
+                && bounds.left() + slack >= view.left()
+                && bounds.right() <= view.right() + slack
+            {
+                on(window, cx);
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+    .top_0()
+    .left_0()
 }
 
 /// A muted line of text.

@@ -46,17 +46,26 @@ pub const DISCARD: &str = "Discard";
 pub const SEND_AGAIN: &str = "Send again";
 
 /// Why what was written did not arrive: a line of its own between the text
-/// and its acts, as wide as they are.
-pub fn said(t: &Theme, selector: impl Into<String>, why: impl Into<SharedString>) -> gpui::Div {
+/// and its acts, as wide as they are. `seen` is called whenever it is drawn
+/// in view, so a page can take back a notice that says the same.
+pub fn said(
+    t: &Theme,
+    selector: impl Into<String>,
+    why: impl Into<SharedString>,
+    seen: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::Div {
     let (selector, why) = (selector.into(), why.into());
     div()
         .debug_selector(move || selector)
+        .relative()
         .w_full()
         .text_size(px(size::SMALL))
         .text_color(t.error)
         .child(why)
+        .child(kit::when_seen(seen))
 }
 
+type Seen = Box<dyn Fn(&mut Window, &mut App)>;
 type Press = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 struct Act {
@@ -76,7 +85,7 @@ pub struct Comment {
     keys: Keys,
     gap: f32,
     saving: bool,
-    said: Option<String>,
+    said: Option<(String, Seen)>,
     acts: Vec<Act>,
 }
 
@@ -104,9 +113,14 @@ impl Comment {
         self.saving = saving;
         self
     }
-    /// Why the last one did not arrive.
-    pub fn said(mut self, said: Option<String>) -> Self {
-        self.said = said;
+    /// Why the last one did not arrive, and what is called when that is
+    /// drawn in view ([`said`]).
+    pub fn said(
+        mut self,
+        said: Option<String>,
+        seen: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.said = said.map(|why| (why, Box::new(seen) as Seen));
         self
     }
     fn act(
@@ -189,7 +203,10 @@ impl RenderOnce for Comment {
             .flex_col()
             .gap(px(self.gap))
             .child(div().debug_selector(move || id.into()).child(self.field))
-            .children(self.said.map(|why| said(&t, format!("{id}-said"), why)))
+            .children(
+                self.said
+                    .map(|(why, seen)| said(&t, format!("{id}-said"), why, seen)),
+            )
             .when(acts, |d| d.child(line))
     }
 }
