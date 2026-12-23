@@ -245,21 +245,25 @@ fn tip_lines(r: &Row, now: i64) -> Vec<String> {
     let h = &r.quota;
     let mut lines = vec![];
     let ms = minute_ms;
-    let window = |label: &str, w: &Window| match w.resets_at {
-        Some(at) => format!(
-            "{label:<10}{:>4} left, full {}",
-            percent(w.left),
-            clock::ahead(ms(at), ms(now))
-        ),
-        None => format!("{label:<10}{:>4} left", percent(w.left)),
+    let ago = |at: i64| clock::ago(now.saturating_sub(at));
+    // An account says when it had that much left: "80% left 2 h ago".
+    let left = |label: &str, w: &Window, read: Option<i64>| {
+        let when = read.map(|at| format!(" {}", ago(at))).unwrap_or_default();
+        format!("{label:<10}{:>4} left{when}", percent(w.left))
+    };
+    let window = |label: &str, w: &Window, read: Option<i64>| {
+        let left = left(label, w, read);
+        match w.resets_at {
+            Some(at) => format!("{left}, full {}", clock::ahead(ms(at), ms(now))),
+            None => left,
+        }
     };
     // The source's own time where it gives one: Codex says what its last
     // run saw, however lately the app asked.
-    let read = |at: i64| format!(", read {}", clock::ago(now.saturating_sub(at)));
     let age = match h.read_at.or((r.at > 0).then_some(r.at)) {
         // Each account says its own.
         _ if h.accounts.iter().any(|a| a.read_at.is_some()) => String::new(),
-        Some(at) => read(at),
+        Some(at) => format!(", read {}", ago(at)),
         None => ", not read yet".into(),
     };
     lines.push(format!("{}{age}", provider(h)));
@@ -275,21 +279,20 @@ fn tip_lines(r: &Row, now: i64) -> Vec<String> {
                 "week, all"
             },
             w,
+            None,
         ));
     }
     if let Some(w) = &h.five_hours {
-        lines.push(window("5 hours", w));
+        lines.push(window("5 hours", w, None));
     }
     for a in &h.accounts {
         // An account kept for one use says so instead of its reset: it is
         // not counted, and the line stays within the tip.
-        let age = a.read_at.map(read).unwrap_or_default();
         lines.push(match (&a.week, &a.error, &a.kept_for) {
             (Some(w), _, Some(use_)) => {
-                let left = percent(w.left);
-                format!("{:<10}{left:>4} left, kept for {use_}{age}", a.name)
+                format!("{}, kept for {use_}", left(&a.name, w, a.read_at))
             }
-            (Some(w), _, None) => window(&a.name, w) + &age,
+            (Some(w), _, None) => window(&a.name, w, a.read_at),
             (None, Some(e), _) => format!("{:<10}{e}", a.name),
             (None, None, _) => format!("{:<10}not read", a.name),
         });
@@ -492,7 +495,7 @@ mod tests {
                 "agy",
                 "Failed just now: offline",
                 "week, all  50% left",
-                "tavern     50% left, kept for tavern, read 2 h ago",
+                "tavern     50% left 2 h ago, kept for tavern",
                 "two       timed out",
             ]
         );
