@@ -777,52 +777,117 @@ desk_kept() {
 	fi
 }
 
-# As on the old machine: the user's own settings are in the desk's file, and
-# the desk is backed up. Then nothing of Ahjo is left here, as on a new one.
+# The asks as the page lists them, without the count of changes since the
+# server started.
+desk_listed() {
+	curl -fsS -m 20 -H 'Content-Type: application/json' -d '{"desk":"desk"}' \
+		"$desk_at/api/call/ask_list" | sed 's/,"change":[0-9]*}$//'
+}
+
+# As on the old machine: a setting of the user's own, and a backup. Then
+# nothing of Ahjo is left here, as on a new machine.
 desk_backup() {
-	local id backup=$HOME/desk-backup
+	local id left backup=$HOME/desk-backup
 	id=$(cat "$answers/desk-id.txt")
 	printf '\n[desk]\nuser = "Robin"\n' >>"$HOME/.config/ahjo/desk/main.toml"
+	systemctl --user restart "$desk_unit"
+	curl -fsS -m 5 --retry 20 --retry-delay 1 --retry-all-errors "$desk_at/api/health" >/dev/null
 	desk show "$id" --json >"$answers/desk-before-move.json"
-	if desk backup "$backup" >"$answers/desk-backup.txt" 2>&1 && [[ -s $answers/desk-before-move.json ]]; then
+	desk_listed >"$answers/desk-list-before-move.json"
+	if desk backup "$backup" >"$answers/desk-backup.txt" 2>&1; then
 		pass desk-backup "$(head -1 "$answers/desk-backup.txt")"
 	else
 		fail desk-backup "$(head -c 300 "$answers/desk-backup.txt")"
 	fi
-	ahjo uninstall desk >/dev/null 2>&1
-	rm -rf "$HOME/.config/ahjo" "$HOME/.local/share/ahjo"
-	if [[ -e $HOME/.local/bin/desk || -e $HOME/.local/bin/ahjo ]]; then
-		fail machine-new "programs are left in ~/.local/bin"
+	if grep -q "Which wood" "$answers/desk-list-before-move.json" &&
+		grep -q "What colour" "$answers/desk-list-before-move.json" &&
+		[[ -s $answers/desk-before-move.json ]]; then
+		pass desk-before-move "two asks are listed, and $id is read"
 	else
-		pass machine-new "no program, settings or desk of Ahjo is here, only the backup"
+		fail desk-before-move "listed: $(head -c 300 "$answers/desk-list-before-move.json")"
+	fi
+	ahjo uninstall desk || fail move-uninstall "ahjo uninstall desk failed"
+	rm -rf "$HOME/.config/ahjo" "$HOME/.local/share/ahjo"
+	left=$(desk_left)
+	if [[ -z $left ]]; then
+		pass machine-new "no program, unit, settings or data of Ahjo's is here, only the backup"
+	else
+		fail machine-new "left: $left"
+	fi
+}
+
+# What of Desk is on this machine: programs, units, its file and its data.
+desk_left() {
+	local path
+	for path in "$HOME"/.local/bin/{ahjo,desk,ahjo-desk} "$HOME"/.config/systemd/user/ahjo-* \
+		"$HOME"/.config/ahjo/desk/* "$HOME"/.local/share/ahjo/desk/*; do
+		[[ ! -e $path ]] || echo "$path"
+	done
+}
+
+# A copy of the backup with one desk's file cut short.
+desk_damage() {
+	local file
+	cp -r "$HOME/desk-backup" "$HOME/desk-backup-damaged"
+	file=$(find "$HOME/desk-backup-damaged" -type f ! -name backup.json -size +0 | sort | head -1)
+	: >"$file"
+	echo "emptied $file"
+}
+
+# After an install from the damaged copy.
+desk_nothing() {
+	local left
+	left=$(desk_left)
+	if [[ -z $left ]]; then
+		pass damaged-leaves-nothing "no program, unit, file or data"
+	else
+		fail damaged-leaves-nothing "left: $left"
 	fi
 }
 
 desk_moved() {
 	local id
 	id=$(cat "$answers/desk-id.txt")
-	if desk show "$id" --json >"$answers/desk-after-move.json" 2>&1 &&
-		cmp -s "$answers/desk-before-move.json" "$answers/desk-after-move.json"; then
-		pass moved-asks "$id and its answer read as on the old machine"
+	desk_listed >"$answers/desk-list-after-move.json"
+	if cmp "$answers/desk-list-before-move.json" "$answers/desk-list-after-move.json"; then
+		pass moved-lists "the same asks are listed as on the old machine"
 	else
-		fail moved-asks "$(diff "$answers/desk-before-move.json" "$answers/desk-after-move.json" | head -c 300)"
+		fail moved-lists "listed: $(head -c 300 "$answers/desk-list-after-move.json")"
 	fi
-	if grep -q '^user = "Robin"$' "$HOME/.config/ahjo/desk/main.toml"; then
-		pass moved-settings "the desk's own settings came along"
+	if desk show "$id" --json >"$answers/desk-after-move.json" 2>&1 &&
+		cmp "$answers/desk-before-move.json" "$answers/desk-after-move.json"; then
+		pass moved-shows "$id and its answer read as on the old machine"
+	else
+		fail moved-shows "$(diff "$answers/desk-before-move.json" "$answers/desk-after-move.json" | head -c 300)"
+	fi
+	if curl -fsS -m 20 "$desk_at/desk" | grep -q 'data-user="Robin"'; then
+		pass moved-settings "the page names the user as the old desk's settings do"
 	else
 		fail moved-settings "main.toml: $(head -c 300 "$HOME/.config/ahjo/desk/main.toml" 2>&1)"
 	fi
 }
 
+# The ask that was open on the old machine is answered on the new one.
+desk_moved_answers() {
+	local second
+	second=$(head -1 "$answers/desk-ask-2.txt" | cut -d' ' -f1)
+	if desk answer "$second" --pick Green --comment "Green, please." >"$answers/desk-answer-2.txt" 2>&1 &&
+		desk show "$second" | grep -q "Green, please."; then
+		pass moved-answers "$second, open when it was backed up, is answered here"
+	else
+		fail moved-answers "$(head -c 300 "$answers/desk-answer-2.txt")"
+	fi
+}
+
 case ${1-} in
 before | install | checks | app | uninstall | listen | deploy | follow | followed) "$@" ;;
-follow-before | follow-checks | follow-refuses | desk-before | desk-checks | desk-ask | desk-unit | desk-app | desk-uninstall | desk-kept | desk-backup | desk-moved)
+follow-before | follow-checks | follow-refuses | desk-before | desk-checks | desk-ask | desk-unit | desk-app | desk-uninstall | desk-kept | desk-backup | desk-damage | desk-nothing | desk-moved | desk-moved-answers)
 	command=${1//-/_}
 	shift
 	"$command" "$@"
 	;;
 *)
-	echo "usage: fresh-machine-guest before|install [args]|checks|app [display]|uninstall|listen ADDR|deploy NAME URL|follow-before|follow URL|follow-checks URL|followed SHA|follow-refuses|desk-before|desk-checks|desk-ask|desk-unit|desk-app|desk-uninstall|desk-kept|desk-backup|desk-moved" >&2
+	echo "usage: fresh-machine-guest before|install [args]|checks|app [display]|uninstall|listen ADDR|deploy NAME URL|follow-before|follow URL|follow-checks URL|followed SHA|follow-refuses|desk-before|desk-checks|desk-ask|desk-unit|desk-app|desk-uninstall|desk-kept|desk-backup|desk-damage|desk-nothing|desk-moved|desk-moved-answers" >&2
 	exit 2
 	;;
 esac

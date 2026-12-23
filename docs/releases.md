@@ -46,9 +46,9 @@ follower takes by itself. Tailscale is a stand-in there; its `--help` says
 what that leaves unproven.
 `scripts/fresh-desk-check`, run with `--memory 9`, does it for Ahjo Desk
 alone, on a VM without tmux, git and bd: `install.sh desk`, an ask whose
-answer reaches the agent waiting for it, the app finding its server, and an
+answer reaches the agent waiting for it, the app finding its server, an
 uninstall that keeps the asks, and the desk set up again from a backup (about
-10 minutes).
+12 minutes).
 
 Bump `[workspace.package] version` in `Cargo.toml` on main, then tag that
 commit with the release notes as the tag's message and push the tag:

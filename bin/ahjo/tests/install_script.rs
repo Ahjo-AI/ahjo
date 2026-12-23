@@ -595,16 +595,21 @@ fn a_desk_is_installed_from_the_backup_named() {
         .run(&[&format!("--backup={folder}"), "desk"])
         .exits(0)
         .says("done: Ahjo Desk 0.2.0 is installed");
+    trial.run(&["desk", "grove", "--backup", folder]).exits(0);
     let runs = trial.ahjo_runs();
-    assert_eq!(runs.lines().count(), 2, "{runs}");
+    assert_eq!(runs.lines().count(), 3, "{runs}");
     for run in runs.lines() {
         assert!(run.ends_with(&format!(" --backup {folder}")), "{runs}");
     }
+    let named = runs.lines().last().unwrap();
+    assert!(named.starts_with("install desk grove --app "), "{runs}");
 
     let trial = Trial::new().with_releases();
     for (args, why) in [
         (&["desk", "--backup"][..], "--backup needs the folder"),
         (&["desk", "--backup", ""], "--backup needs the folder"),
+        (&["desk", "--backup="], "--backup needs the folder"),
+        (&["desk", "grove", "oak"], "unknown argument: oak"),
         (&["desk", "--backup", "/no/such"], "is not a folder here"),
         (&["--backup", folder], "--backup goes with desk"),
     ] {
@@ -614,12 +619,12 @@ fn a_desk_is_installed_from_the_backup_named() {
     }
     assert_eq!(trial.ahjo_runs(), "");
 
-    // Its own message says what to do about a desk that is there: an
-    // upgrade would not help.
+    // A desk that is there stays; an upgrade would not help.
     trial.set("ahjo-fails", "");
     let ran = trial.run(&["desk", "--backup", folder]);
-    ran.exits(8);
-    assert!(!ran.said().contains("ahjo upgrade"), "{}", ran.said());
+    ran.exits(8)
+        .says("give the new one another: install.sh desk NAME --backup");
+    assert!(!ran.said().contains("replaces it"), "{}", ran.said());
 }
 
 #[test]

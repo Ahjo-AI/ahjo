@@ -113,8 +113,11 @@ are not needed.
 
    If the user has a desk on another machine and wants it here, run `desk
    backup FOLDER` there, copy the folder to this machine and run `sh
-   install.sh desk --backup FOLDER` instead: the new desk has its questions,
-   answers and settings.
+   install.sh desk --backup FOLDER` instead. The new desk server has the old
+   one's name, questions, answers and settings, but only this machine reaches
+   it, and it has no connection to a brain. The two do not follow each other,
+   so tell the user to answer only on the new one, and to run `ahjo uninstall
+   desk` on the old one when the new one works.
 3. **Check it.** `ahjo installed` lists the desk with its address and
    health. Then the user opens the app with `ahjo-desk`. `desk --help` says
    how an agent asks a question and reads the answer.

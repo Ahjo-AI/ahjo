@@ -19,8 +19,9 @@
 #   - ahjo uninstall desk removes the unit, desk, ahjo-desk and ahjo, keeps
 #     the asks, and install.sh desk brings them back;
 #   - on a machine with nothing but a backup of a desk, install.sh desk
-#     --backup gives the same asks, answers and settings, and never writes
-#     over a desk that is there (ahjo-ssz1.2.9).
+#     --backup lists and shows the same asks, takes an answer and has the
+#     same settings; a damaged backup leaves nothing, and a desk that is
+#     there is never written over (ahjo-ssz1.2.9).
 #
 # Run it from the repository's root, through heavy (the build wants 9 GiB,
 # the VM about 5):
@@ -159,6 +160,12 @@ run desk-kept
 
 step "a backup, and nothing else of Ahjo left"
 run desk-backup
+step "install.sh desk --backup, the backup damaged (expect exit 8)"
+guest desk-damage
+out=$(guest install desk --backup desk-backup-damaged)
+echo "$out"
+expect damaged-refused 8 "ahjo install desk failed" "exit 8"
+run desk-nothing
 step "install.sh desk --backup: the desk on a new machine"
 out=$(guest install desk --backup desk-backup)
 echo "$out"
@@ -169,6 +176,11 @@ out=$(guest install desk --backup desk-backup)
 echo "$out"
 expect backup-writes-over-nothing 8 "nothing is written over it" "exit 8, the desk is there"
 run desk-moved
+run desk-moved-answers
+step "install.sh desk grove --backup: beside it, as the refusal says"
+out=$(guest install desk grove --backup desk-backup)
+echo "$out"
+expect install-beside 0 'Ahjo Desk .* "grove" serves on' "exit 0, a second desk server"
 
 step "answers: copied to $dir/answers"
 vm_get desk stranger answers "$dir/answers"

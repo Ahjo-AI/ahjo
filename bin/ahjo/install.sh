@@ -28,7 +28,7 @@ repo=Ahjo-AI/ahjo
 
 usage() {
 	cat <<'EOF'
-usage: install.sh [desk [--backup FOLDER]] [--version X.Y.Z]
+usage: install.sh [desk [NAME] [--backup FOLDER]] [--version X.Y.Z]
 Install Ahjo Swarm (ahjo and the ahjo-swarm app) into ~/.local/bin from a
 release, and start this machine's node as a systemd user unit (ahjo install).
 Linux on x86_64, WSL included. Needs tmux, git, bd (Beads), curl or wget, tar
@@ -38,9 +38,11 @@ and sha256sum; gh, claude and codex are used when present.
               and a desk server as a systemd user unit (ahjo install desk),
               with ahjo to upgrade and remove them. It needs no Swarm, tmux,
               git or bd; it goes beside Swarm where that is installed.
-  --backup    FOLDER: with desk, one that desk backup made. The new desk gets
-              its name, questions, answers and settings; one that is already
-              here is never written over
+              NAME: the desk server's, such as grove (default main)
+  --backup    FOLDER: with desk, one that desk backup made. The new desk server
+              gets its name (unless NAME is given), questions, answers and
+              settings, but not its address or its connection to a brain; one
+              that is already here is never written over
 
 The archive is checked against the SHA256SUMS of the same release, both
 fetched over HTTPS from GitHub, so this first install trusts HTTPS and GitHub.
@@ -265,11 +267,11 @@ install_product() {
 	export PATH
 	if [ "$product" = desk ]; then
 		say "installing: ahjo install desk, into $HOME/.local/bin as a systemd user unit"
-		set -- install desk --app "$app"
+		set -- install desk ${name:+"$name"} --app "$app"
 		fix="if another build of Ahjo Desk already runs here, ahjo upgrade --release $version replaces it"
 		[ -z "$backup" ] || {
 			set -- "$@" --backup "$backup"
-			fix=
+			fix="if a desk of that name is here already, give the new one another: install.sh desk NAME --backup $backup"
 		}
 		"$dir/ahjo" "$@" </dev/null || die 8 "ahjo install desk failed (above)" "$fix"
 		say "done: Ahjo Desk $version is installed; open the app with ahjo-desk, and an agent asks with desk ask (desk --help)"
@@ -299,7 +301,7 @@ install_swarm() {
 }
 
 main() {
-	wanted='' backup=''
+	wanted='' backup='' name=''
 	product=swarm title="Ahjo Swarm"
 	while [ $# -gt 0 ]; do
 		case $1 in
@@ -311,10 +313,17 @@ main() {
 		--backup) [ $# -ge 2 ] && [ -n "$2" ] || die 2 "--backup needs the folder desk backup made"
 			backup=$2
 			shift 2 ;;
-		--backup=?*) backup=${1#--backup=}
+		--backup=*) [ -n "${1#--backup=}" ] || die 2 "--backup needs the folder desk backup made"
+			backup=${1#--backup=}
 			shift ;;
 		desk) product=desk title="Ahjo Desk"
-			shift ;;
+			shift
+			# Its name may follow; ahjo says what one may be.
+			case ${1-} in
+			'' | -*) ;;
+			*) name=$1
+				shift ;;
+			esac ;;
 		-h | --help) usage
 			exit 0 ;;
 		*) usage >&2
