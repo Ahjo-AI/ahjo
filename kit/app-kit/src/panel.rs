@@ -626,9 +626,6 @@ pub struct Parts<T = Panel> {
     /// The part the user acts in now (pressed or typed in last), if any:
     /// what is opened from it shows in another, so it stays in view.
     acting: Option<PartId>,
-    /// The part that what is there for one act was opened from: it gives way
-    /// first where there is no room for all.
-    covered: Option<PartId>,
     /// The parts there was no height for when the panel was last drawn.
     gave_way: Vec<PartId>,
     /// The tabs show; what is there for one act shows without them too.
@@ -652,7 +649,6 @@ impl<T> Default for Parts<T> {
             next: 0,
             used: Vec::new(),
             acting: None,
-            covered: None,
             gave_way: Vec::new(),
             open: false,
             alone: Vec::new(),
@@ -682,8 +678,8 @@ impl<T: Named> Parts<T> {
 
     /// Of the parts `ids`, those there is height for in `room`, in their
     /// order. Without room for all, the one last used stands alone; over
-    /// what is there for one act (`over`), as many stay as fit, and the one
-    /// that was opened from gives way first.
+    /// what is there for one act (`over`), as many stay as fit: the one it
+    /// was opened from, last used, and those used before it.
     pub fn fitting(&self, ids: &[PartId], room: f32, least: f32, over: bool) -> Vec<PartId> {
         let fits = |n: usize| n as f32 * least <= room;
         if fits(ids.len()) {
@@ -692,9 +688,6 @@ impl<T: Named> Parts<T> {
         let mut used: Vec<PartId> = (self.used.iter().copied())
             .filter(|id| ids.contains(id))
             .collect();
-        if over {
-            used.sort_by_key(|id| Some(*id) == self.covered);
-        }
         let most = if over { used.len() } else { 1 };
         used.truncate((1..=most).rev().find(|n| fits(*n)).unwrap_or(1));
         let mut ids = ids.to_vec();
@@ -729,12 +722,6 @@ impl<T: Named> Parts<T> {
     fn uses(&mut self, id: PartId) {
         self.used.retain(|u| *u != id);
         self.used.insert(0, id);
-    }
-
-    /// Part `id` was asked for: it gives way to nothing.
-    fn uncover(&mut self, id: PartId) {
-        self.uses(id);
-        self.covered = self.covered.filter(|covered| *covered != id);
     }
 
     /// The user pressed or typed in part `part`, or elsewhere (`None`).
@@ -939,9 +926,6 @@ impl<T: Named> Parts<T> {
         let name = content.name().to_owned();
         self.tabs_last = !content.is_passing();
         if content.is_passing() {
-            if !self.passing.iter().any(|c| c.name() == name) {
-                self.covered = self.acting;
-            }
             self.passing.retain(|c| c.name() != name);
             self.passing.push(content);
             return;
@@ -967,7 +951,7 @@ impl<T: Named> Parts<T> {
                 self.next - 1
             }
         };
-        self.uncover(id);
+        self.uses(id);
         // One it took the tab of is gone.
         let parts = &self.parts;
         self.alone
@@ -985,7 +969,7 @@ impl<T: Named> Parts<T> {
         }
         if let Some(at) = self.part_of(name) {
             self.parts[at].tabs.show(name.to_owned(), false, None);
-            self.uncover(self.parts[at].id);
+            self.uses(self.parts[at].id);
             self.open = true;
             self.tabs_last = true;
             if !self.alone.iter().any(|n| n == name) {
@@ -1157,38 +1141,29 @@ mod tests {
         assert_eq!(parts.parts[1].share(), half * 0.75);
         let whole: f32 = parts.parts.iter().map(Part::share).sum();
         assert_eq!(whole, 1.);
-        // Too low a window has the part last used alone. Send opened from a
-        // part takes that one's place, whichever is pressed after, until a
-        // tab in it is asked for.
+        // Too low a window has the part last used alone. Over Send as many
+        // stay as fit: the one it was opened from, and the one used before.
         let all = [top, mid, low];
         assert_eq!(parts.fitting(&all, 600., 200., false), all);
         assert_eq!(parts.fitting(&all, 599., 200., false), [mid]);
-        parts.act_in(Some(mid));
-        parts.show(SEND, false, "");
-        assert_eq!(parts.fitting(&all, 500., 200., true), [top, low]);
-        for pressed in [low, top] {
-            parts.act_in(Some(pressed));
-            assert_eq!(parts.fitting(&all, 500., 200., true), [top, low]);
-            assert_eq!(parts.fitting(&all, 300., 200., true), [pressed]);
+        for part in [top, low, mid] {
+            parts.act_in(Some(part));
         }
-        // What is opened meanwhile leaves it covered and goes where it is
-        // seen, though that part was used longer ago.
-        parts.act_in(Some(mid));
+        parts.show(SEND, false, "");
+        assert_eq!(parts.fitting(&all, 500., 200., true), [mid, low]);
+        assert_eq!(parts.fitting(&all, 300., 200., true), [mid]);
+        // What is opened meanwhile goes where it is seen, though that part
+        // was used longer ago.
+        parts.act_in(Some(top));
         parts.act_in(Some(low));
-        parts.set_gave_way(vec![mid]);
-        parts.show(Content("files/four", None, false), false, "");
-        assert_eq!(shown(&parts, "")[0], "files/four");
-        assert_eq!(parts.fitting(&all, 500., 200., true), [top, low]);
-        parts.remove("files/four");
-        // With height for it too, it is one like the others.
-        parts.set_gave_way(Vec::new());
-        parts.act_in(Some(mid));
-        parts.act_in(Some(low));
+        parts.set_gave_way(vec![top]);
         parts.show(Content("files/four", None, false), false, "");
         assert_eq!(shown(&parts, "")[1], "files/four");
         parts.remove("files/four");
-        parts.select("files/one");
-        assert!(parts.fitting(&all, 500., 200., true).contains(&mid));
+        // A tab asked for brings its part back.
+        parts.set_gave_way(Vec::new());
+        parts.select("issue/list");
+        assert!(parts.fitting(&all, 500., 200., true).contains(&top));
         parts.remove("sessions/send");
         parts.act_in(Some(mid));
         parts.act_in(None);

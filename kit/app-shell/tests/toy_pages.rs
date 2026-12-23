@@ -1607,11 +1607,11 @@ fn a_panel_in_two_parts_keeps_one_in_view_while_the_other_changes(cx: &mut TestA
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 
-/// With three parts and Send in a window 950 high, Send stands in the place
-/// of the part it was opened from, whichever other part is pressed, and that
-/// part is back when Send goes.
+/// With three parts and Send in a window 950 high, the part Send was opened
+/// from stays in view, the one used longest ago gives way whichever other is
+/// pressed, and it is back when Send goes.
 #[gpui::test]
-fn send_covers_the_part_it_was_opened_from_until_it_closes(cx: &mut TestAppContext) {
+fn send_leaves_the_part_it_was_opened_from_in_view(cx: &mut TestAppContext) {
     use ahjo_app_kit::panel::Panel;
     let node = fake_node(Arc::new(Mutex::new(vec![])));
     let settings = settings_path("panel-send-parts");
@@ -1681,12 +1681,14 @@ fn send_covers_the_part_it_was_opened_from_until_it_closes(cx: &mut TestAppConte
     assert!((height(cx, "one") - one_was - 30.).abs() < 2.);
     assert!((height(cx, "two") - least).abs() < 2.);
 
-    press(cx, "two");
-    show(cx, &send, true);
-    assert_eq!(drawn(cx), ["one", "three", "send"]);
-    for name in ["three", "one"] {
+    for name in ["one", "three", "two"] {
         press(cx, name);
-        assert_eq!(drawn(cx), ["one", "three", "send"], "{name} pressed");
+    }
+    show(cx, &send, true);
+    assert_eq!(drawn(cx), ["two", "three", "send"]);
+    for name in ["three", "two"] {
+        press(cx, name);
+        assert_eq!(drawn(cx), ["two", "three", "send"], "{name} pressed");
     }
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
