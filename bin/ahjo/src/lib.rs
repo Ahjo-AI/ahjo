@@ -243,7 +243,9 @@ macro_rules! assistant {
                 issues, relays, scheduled prompts, services and the company brain. Start with \
                 attention_show for what needs attention; each item names what to act on. To \
                 hand work to an agent: project_search, then session_launch with a brief that \
-                stands on its own; follow with session_show (wait long-polls). swarm_search \
+                stands on its own; follow with session_show (wait long-polls). Before you \
+                send an agent anything more, check with session_show that it has taken the \
+                brief; then put everything in one message and wait for its answer. swarm_search \
                 finds any other command from your own words.\n\n"
                     .to_owned()
                     + &connector_rules(node)
