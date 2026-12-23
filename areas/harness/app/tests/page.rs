@@ -287,3 +287,90 @@ fn the_reader_follows_a_switch_of_harness(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds(project).is_some());
     std::fs::remove_dir_all(settings).unwrap();
 }
+
+/// Antigravity is only shown: the hook, the setting and the file of its
+/// made-up home open to be read, and nothing on the page changes them.
+#[gpui::test]
+fn a_harness_that_is_only_shown_offers_no_way_to_change_it(cx: &mut TestAppContext) {
+    let running = start();
+    let gemini = running.home.join(".gemini");
+    std::fs::create_dir_all(gemini.join("config")).unwrap();
+    std::fs::create_dir_all(gemini.join("antigravity-cli")).unwrap();
+    let mine = gemini.join("GEMINI.md");
+    std::fs::write(&mine, "# Mine\n").unwrap();
+    let hooks = r#"{"a": {"Stop": [{"type": "command", "command": "echo x"}]}}"#;
+    std::fs::write(gemini.join("config/hooks.json"), hooks).unwrap();
+    let model = r#"{"model": "One (High)"}"#;
+    std::fs::write(gemini.join("antigravity-cli/settings.json"), model).unwrap();
+    let written = || std::fs::metadata(&mine).unwrap().modified().unwrap();
+    let before = written();
+
+    let settings = fresh_dir("ahjo-harness-page-shown");
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let path = settings.join("app.json");
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(
+            &[ahjo_harness_app::build],
+            Some(url),
+            Some(path),
+            window,
+            cx,
+        )
+    });
+    until(cx, "the node connection", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.hub().read(cx).fleet.here().state == LinkState::Open
+        })
+    });
+    click(cx, "shape-folder");
+    cx.simulate_input(&running.home.join("proj").to_string_lossy());
+    cx.simulate_keystrokes("enter");
+    // Claude Code's page has what the other's must not.
+    until(cx, "Claude Code's page", |cx| {
+        cx.debug_bounds("shape-hook-add").is_some()
+    });
+    assert!(cx.debug_bounds("shape-setting-add").is_some());
+    click(cx, "shape-harness-agy");
+    let changes = [
+        "shape-hook-add",
+        "shape-hook-Stop-0-0-switch",
+        "shape-setting-add",
+        "shape-edit",
+        "shape-save",
+        "shape-hook-save",
+        "shape-hook-remove",
+        "shape-setting-save",
+        "shape-setting-unset",
+    ];
+    let none = |cx: &mut VisualTestContext, open: &str| {
+        for change in changes {
+            assert!(cx.debug_bounds(change).is_none(), "{change} with {open}");
+        }
+    };
+    until(cx, "Antigravity's hook", |cx| {
+        cx.debug_bounds("shape-hook-Stop-0-0").is_some()
+    });
+    none(cx, "nothing open");
+    let opened: &'static str =
+        Box::leak(format!("shape-open-{}", mine.to_string_lossy()).into_boxed_str());
+    click(cx, "shape-instruction-0");
+    until(cx, "the user's GEMINI.md", |cx| {
+        cx.debug_bounds(opened).is_some()
+    });
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    none(cx, "a file open");
+    for part in ["shape-hook-Stop-0-0", "shape-setting-0"] {
+        click(cx, part);
+        until(cx, "the file closed", |cx| {
+            cx.debug_bounds(opened).is_none()
+        });
+        cx.run_until_parked();
+        none(cx, part);
+    }
+    assert_eq!(written(), before);
+    std::fs::remove_dir_all(settings).unwrap();
+}

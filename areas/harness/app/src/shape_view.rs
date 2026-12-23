@@ -1318,6 +1318,7 @@ impl HarnessPage {
                     Pick::Setting(s.key.clone(), s.file.clone()),
                     cx,
                 )
+                .debug_selector(move || format!("shape-setting-{n}"))
                 .when(s.overridden, |d| d.opacity(tokens::DIMMED))
                 .child(
                     div()
