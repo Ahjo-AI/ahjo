@@ -36,6 +36,11 @@
 //! has exited leaves its shell reading a prompt, which would run the brief.
 //! A brief therefore names the pane's first process, and goes in only while
 //! that shell does not have the terminal; its waiter hears [`HarnessGone`].
+//! So does any text that waits for a pane launched with a harness, such as
+//! the words typed while it started.
+//!
+//! Ctrl+C typed into a pane that a delivery still waits on gives that
+//! delivery up, so the user is never locked out of a pane by a wait.
 //!
 //! A program may also put a question up after it looked ready, as Codex
 //! draws its composer first and its update menu over it later. So a delivery
@@ -65,7 +70,9 @@ pub(super) const SUBMIT_SETTLE: Duration = Duration::from_millis(1200);
 pub(super) const READY_QUIET: Duration = Duration::from_millis(800);
 
 /// How long a brief's harness may take to show itself before the shell's
-/// prompt means that it has gone. One already seen is not waited for.
+/// prompt means that it has gone. One already seen is not waited for. A
+/// harness that is a shell function works in the shell itself at first, and
+/// counts as gone if that is quiet for longer.
 pub(super) const HARNESS_STARTS: Duration = Duration::from_secs(5);
 
 /// How a delivery paces itself: an agent's TUI needs its screen quiet
@@ -228,7 +235,7 @@ pub(super) enum Readiness {
     Ready,
     /// The screen asks the user something; a paste would answer it.
     Asking,
-    /// Ready, but it is the shell that reads, where a harness should.
+    /// It is the shell that reads, where a harness should.
     Shell,
     /// Not seeded yet, or bracketed paste is off.
     NotYet,
@@ -244,7 +251,7 @@ pub(super) struct Delivery {
     pub enter: bool,
     /// Wait up to this long for the pane to get ready for a paste.
     pub ready: Option<Duration>,
-    /// For a brief, the pane's first process: the shell its harness runs in.
+    /// For a harness's text, the pane's first process: the shell it runs in.
     pub shell: Option<String>,
     pub pace: Pace,
     pub done: oneshot::Sender<Heard>,
@@ -274,14 +281,15 @@ impl Delivery {
         Delivery::paced(pane, text, true, Some(wait), Pace::FreshShell)
     }
 
-    /// A brief for the harness started in the shell `shell` (its pid).
-    pub fn brief(
+    /// A text for the harness started in the shell `shell` (its pid).
+    pub fn for_harness(
         pane: PaneId,
         text: String,
+        enter: bool,
         wait: Duration,
         shell: String,
     ) -> (Delivery, Delivering) {
-        let (mut delivery, delivering) = Delivery::new(pane, text, true, Some(wait));
+        let (mut delivery, delivering) = Delivery::new(pane, text, enter, Some(wait));
         delivery.shell = Some(shell);
         (delivery, delivering)
     }
@@ -519,9 +527,11 @@ impl Deliveries {
     }
 
     /// Keys typed into `pane`: sent now when no delivery is in flight or
-    /// waiting, else after them, in the order they came.
+    /// waiting, else after them, in the order they came. Ctrl+C gives up a
+    /// delivery that waits for `pane` to get ready.
     pub fn input(
         &mut self,
+        session: &str,
         pane: PaneId,
         data: Vec<u8>,
         out: &mut String,
@@ -535,7 +545,17 @@ impl Deliveries {
                 Pending::Input,
             );
         } else {
+            // A launch's own command line is not given up: its caller would
+            // blame the shell.
+            let stops = data == [0x03]
+                && self.readying().is_some_and(|(at, _)| at == pane)
+                && self.current.as_ref().is_some_and(|c| c.pace == Pace::Agent);
             self.queue.push_back(Queued::Input(pane, data));
+            if stops {
+                let current = self.current.take().expect("a delivery in flight");
+                let _ = current.done.send(Heard::NotReady);
+                self.start_next(session, out, pending);
+            }
         }
     }
 
@@ -972,6 +992,26 @@ mod tests {
         assert!(third_heard.started());
     }
 
+    /// ahjo-6h05: a pane whose program never gets ready does not lock its
+    /// user out; only Ctrl+C there gives the waiting text up.
+    #[test]
+    fn ctrl_c_gives_up_a_delivery_that_waits_for_its_pane() {
+        let mut deliveries = Deliveries::default();
+        let mut out = String::new();
+        let mut pending = VecDeque::new();
+        let wait = Some(Duration::from_secs(30));
+        let (delivery, mut heard) = Delivery::new(4, "hello".into(), true, wait);
+        deliveries.push("$1", delivery, &mut out, &mut pending);
+        deliveries.input("$1", 4, b"x".to_vec(), &mut out, &mut pending);
+        deliveries.input("$1", 5, vec![0x03], &mut out, &mut pending);
+        assert!(out.is_empty(), "still waiting: {out}");
+        assert!(heard.heard.try_recv().is_err());
+        deliveries.input("$1", 4, vec![0x03], &mut out, &mut pending);
+        assert!(futures_block(heard).unwrap_err().is::<NotReady>());
+        assert!(!out.contains("paste-buffer"), "never pasted: {out}");
+        assert!(out.contains("send-keys -t %4 -H 03"), "it goes on: {out}");
+    }
+
     /// Review: keys typed while a paste settled reached the pane before its
     /// Enter and were submitted with the text. They wait their turn now,
     /// and keys typed before the next delivery go before it.
@@ -980,7 +1020,7 @@ mod tests {
         let mut deliveries = Deliveries::default();
         let mut out = String::new();
         let mut pending = VecDeque::new();
-        deliveries.input(4, b"a".to_vec(), &mut out, &mut pending);
+        deliveries.input("$1", 4, b"a".to_vec(), &mut out, &mut pending);
         assert!(out.contains("send-keys -t %4 -H 61"), "at once: {out}");
         let (first, first_heard) = Delivery::new(4, "first".into(), true, None);
         let (second, _second_heard) = Delivery::new(4, "second".into(), false, None);
@@ -991,9 +1031,9 @@ mod tests {
         }
         assert!(deliveries.due().is_some(), "settling");
         out.clear();
-        deliveries.input(4, b"x".to_vec(), &mut out, &mut pending);
+        deliveries.input("$1", 4, b"x".to_vec(), &mut out, &mut pending);
         deliveries.push("$1", second, &mut out, &mut pending);
-        deliveries.input(4, b"y".to_vec(), &mut out, &mut pending);
+        deliveries.input("$1", 4, b"y".to_vec(), &mut out, &mut pending);
         assert!(out.is_empty(), "held while the paste settles: {out}");
         deliveries.settled("$1", None, &mut out, &mut pending);
         deliveries.replied("$1", Step::Guard, true, &[], &mut out, &mut pending);
@@ -1153,7 +1193,8 @@ mod tests {
             let mut deliveries = Deliveries::default();
             let (mut out, mut pending) = (String::new(), VecDeque::new());
             let text = "1. Normalise names, then\n2. Update now".to_string();
-            let (brief, heard) = Delivery::brief(4, text, Duration::from_secs(30), "7".into());
+            let (brief, heard) =
+                Delivery::for_harness(4, text, true, Duration::from_secs(30), "7".into());
             deliveries.push("$1", brief, &mut out, &mut pending);
             pasted(&mut deliveries, &mut out, &mut pending);
             assert_eq!(deliveries.submitting(), Some((4, Some("7"))));
@@ -1189,7 +1230,7 @@ mod tests {
             let mut deliveries = Deliveries::default();
             let (mut out, mut pending) = (String::new(), VecDeque::new());
             let wait = Duration::from_secs(30);
-            let (brief, heard) = Delivery::brief(4, "rm it".into(), wait, "7".into());
+            let (brief, heard) = Delivery::for_harness(4, "rm it".into(), true, wait, "7".into());
             let start = Instant::now();
             deliveries.push("$1", brief, &mut out, &mut pending);
             if seen {

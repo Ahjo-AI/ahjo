@@ -635,6 +635,77 @@ async fn an_unrecognised_harness_question_receives_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// ahjo-6h05: a text that waits for a launched harness is never for the
+/// shell a harness that quit leaves; a launched shell still takes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_for_a_harness_that_quit_is_not_run_by_its_shell() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let engine = Engine::start(server.socket());
+    let shell = launched_shell(&server, &engine, "PS1='$ '\n").await;
+    let config = crate::launch::Config::parse("harness quits false").unwrap();
+    let request = crate::launch::Launch {
+        harness: "quits".into(),
+        folder: server.dir().to_string_lossy().into_owned(),
+        name: "agent".into(),
+        flags: String::new(),
+        user: String::new(),
+        install_completion_hooks: false,
+        size: None,
+        issue: None,
+    };
+    let result = crate::launch::launch(&engine, &config, &request, Err("none"), None)
+        .await
+        .unwrap();
+    let sessions = engine.snapshot().sessions;
+    let left = sessions.iter().find(|s| s.id == result.id).unwrap().panes[0].id;
+    let send = async |pane, name: &str| {
+        let marker = server.dir().join(name);
+        let line = format!("touch '{}'", marker.display());
+        let wait = Duration::from_secs(20);
+        let sent = engine.deliver_when_ready(pane, line, true, wait).await;
+        (sent.unwrap().await, marker)
+    };
+    let (sent, ran) = send(left, "ran-in-the-left-shell").await;
+    let error = sent.unwrap_err();
+    assert!(error.is::<ahjo_term::engine::HarnessGone>(), "{error:#}");
+    let (sent, runs) = send(shell, "ran-in-the-asked-shell").await;
+    sent.unwrap();
+    eventually("the launched shell to run it", || {
+        runs.exists().then_some(())
+    })
+    .await;
+    assert!(!ran.exists());
+    engine.stop().await;
+}
+
+/// ahjo-6h05: a harness that never started leaves a shell that may read
+/// with bracketed paste off. It is told from a harness still to come.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shell_without_bracketed_paste_counts_as_the_harness_gone() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let engine = Engine::start(server.socket());
+    let rc = "PS1='$ '\nbind 'set enable-bracketed-paste off'\n";
+    let pane = launched_shell(&server, &engine, rc).await;
+    let sessions = engine.snapshot().sessions;
+    let session = sessions.iter().find(|s| s.name == "fresh").unwrap();
+    engine.runs_harness(&session.id);
+    let marker = server.dir().join("ran");
+    let line = format!("touch '{}'", marker.display());
+    let error = engine
+        .deliver_when_ready(pane, line, true, Duration::from_secs(20))
+        .await
+        .unwrap()
+        .await
+        .unwrap_err();
+    assert!(error.is::<ahjo_term::engine::HarnessGone>(), "{error:#}");
+    assert!(!marker.exists());
+    engine.stop().await;
+}
+
 /// A harness the user has signed in, and how to get past its first screen.
 struct Harness {
     name: &'static str,

@@ -4,8 +4,8 @@
 //! Notify adds, which its own switch stands for.
 
 use ahjo_app_kit::text::fuzzy;
-use ahjo_terminals_contract::Session;
 use ahjo_terminals_contract::commands::ProjectSummary;
+use ahjo_terminals_contract::{Outcome, Session};
 
 /// What a launch types into the new session's shell. Empty for the shell.
 pub fn command_line(command: &str, flags: &str) -> String {
@@ -14,6 +14,107 @@ pub fn command_line(command: &str, flags: &str) -> String {
         (true, _) => String::new(),
         (false, true) => c.into(),
         (false, false) => format!("{c} {f}"),
+    }
+}
+
+/// Keys typed for a session a launch has asked for, before it takes them.
+pub struct HeldKeys {
+    /// A shell was launched, not an agent: it takes the keys themselves.
+    pub shell: bool,
+    /// The words for the agent, until they are sent: `\r` is an Enter, `\n`
+    /// a line break that sends nothing (Alt+Enter, Ctrl+J, or pasted).
+    text: String,
+    /// A shell's keys; for an agent, those typed after the words that were
+    /// sent, which follow them or go nowhere with them.
+    pub rest: Vec<u8>,
+}
+
+impl HeldKeys {
+    pub fn new(shell: bool) -> HeldKeys {
+        HeldKeys {
+            shell,
+            text: String::new(),
+            rest: vec![],
+        }
+    }
+
+    /// Holds one key, or a pasted line. True for a Ctrl+C typed once the
+    /// words are `sent`: the node must hear it, to give them up.
+    pub fn hold(&mut self, bytes: &[u8], sent: bool) -> bool {
+        let stops = sent && bytes == b"\x03";
+        if stops {
+            self.rest.clear();
+        } else if self.shell {
+            // Enter first of all is the launch pressed twice.
+            if !(self.rest.is_empty() && bytes == b"\r") {
+                self.rest.extend_from_slice(bytes);
+            }
+        } else if sent {
+            self.rest.extend_from_slice(bytes);
+        } else {
+            type_into(&mut self.text, bytes);
+        }
+        stops
+    }
+
+    /// The words to send now and whether Enter follows, `None` for none.
+    /// What was typed after the last Enter is a line still being written:
+    /// it follows as keys.
+    pub fn send(&mut self) -> Option<(String, bool)> {
+        let text = std::mem::take(&mut self.text);
+        let (words, enter) = match text.rsplit_once('\r') {
+            Some((lines, rest)) => {
+                self.rest = rest.into();
+                let lines = lines.trim_end_matches(['\r', '\n']);
+                (lines.replace('\r', "\n"), true)
+            }
+            None => (text, false),
+        };
+        (!words.is_empty()).then_some((words, enter))
+    }
+}
+
+/// Edits `text`, the words held for a session that is still starting, as a
+/// line editor would: one key's bytes, or pasted text. Enter counts, but not
+/// first of all: that is the launch pressed twice. A key with
+/// nothing to do on a line being written (an arrow, Escape) is left out.
+fn type_into(text: &mut String, bytes: &[u8]) {
+    match bytes {
+        b"\r" | b"\n" | b"\x1b\r" if text.is_empty() => {}
+        b"\r" => text.push('\r'),
+        b"\n" | b"\x1b\r" => text.push('\n'),
+        b"\x7f" => {
+            text.pop();
+        }
+        // Ctrl+W, Ctrl+Backspace and Alt+Backspace take a word.
+        b"\x17" | b"\x08" | b"\x1b\x7f" => {
+            let kept = text.trim_end();
+            let word = kept.trim_end_matches(|c: char| !c.is_whitespace()).len();
+            text.truncate(word);
+        }
+        // Ctrl+C and Ctrl+U take it all.
+        b"\x03" | b"\x15" => text.clear(),
+        [0x1b, ..] | [0..0x20] => {}
+        _ => {
+            let pasted = String::from_utf8_lossy(bytes);
+            text.push_str(&pasted.replace("\r\n", "\n").replace('\r', "\n"));
+        }
+    }
+}
+
+/// What the user is told when the words they typed while `name` started did
+/// not simply arrive, `None` when they did.
+pub fn untaken(outcome: Outcome, name: &str) -> Option<String> {
+    match outcome {
+        Outcome::Delivered => None,
+        Outcome::Failed => Some(format!(
+            "{name} did not get what you typed while it started: its agent quit \
+             or never started, or tmux refused it."
+        )),
+        Outcome::Unknown => Some(format!(
+            "{name} may not have taken what you typed while it started. Look at it before you \
+             type that again."
+        )),
     }
 }
 
@@ -770,6 +871,52 @@ mod tests {
             leads_to("C:\\", "Srv", &folders).as_deref(),
             Some("C:\\srv\\")
         );
+    }
+
+    /// ahjo-6h05: only whole words and their Enter reach the agent.
+    #[test]
+    fn words_held_for_a_launch_are_edited_as_on_a_line() {
+        let typed = |keys: &[&[u8]]| {
+            let mut text = String::new();
+            keys.iter().for_each(|k| type_into(&mut text, k));
+            text
+        };
+        assert_eq!(typed(&[b"\r", b"h", b"o", b"\x7f", b"i", b"\r"]), "hi\r");
+        assert_eq!(typed(&[b"a", b"\x1b\r", b"b", b"\n"]), "a\nb\n");
+        assert_eq!(typed(&[b"1\r\n2\r3\n"]), "1\n2\n3\n");
+        assert_eq!(typed(&[b"a", b"\x1b[D", b"\x1b", b"b"]), "ab");
+        assert_eq!(typed(&["yö two ".as_bytes(), b"\x17"]), "yö ");
+        assert_eq!(typed(&["a\u{3000}b".as_bytes(), b"\x17"]), "a\u{3000}");
+        assert_eq!(typed(&[b"\t", b"\tpasted"]), "\tpasted");
+        assert_eq!(typed(&[b"one", b"\x08", b"\r"]), "");
+        assert_eq!(typed(&[b"one", b"\r", b"two", b"\x03", b"x"]), "x");
+    }
+
+    /// ahjo-6h05: what goes to the agent, and what follows it as keys.
+    #[test]
+    fn held_keys_are_sent_as_words_and_the_line_after_them() {
+        let held = |shell: bool, keys: &[&[u8]]| {
+            let mut held = HeldKeys::new(shell);
+            keys.iter().for_each(|k| assert!(!held.hold(k, false)));
+            held
+        };
+        assert_eq!(held(false, &[b"\r"]).send(), None);
+        assert_eq!(held(false, &[b"a"]).send(), Some(("a".into(), false)));
+        let mut agent = held(false, &[b"a", b"\r", b"b", b"\r", b"c"]);
+        assert_eq!(agent.send(), Some(("a\nb".into(), true)));
+        assert_eq!(agent.rest, b"c");
+        // A line break that is no Enter sends nothing by itself.
+        let mut half = held(false, &[b"a", b"\x1b\r", b"b"]);
+        assert_eq!(half.send(), Some(("a\nb".into(), false)));
+        let mut two = held(false, &[b"a", b"\n", b"b", b"\r", b"c", b"\n", b"d"]);
+        assert_eq!(two.send(), Some(("a\nb".into(), true)));
+        assert_eq!(two.rest, b"c\nd");
+        assert!(!agent.hold(b"\t", true));
+        assert_eq!(agent.rest, b"c\t");
+        assert!(agent.hold(b"\x03", true), "the node hears it");
+        assert!(agent.rest.is_empty(), "the line it takes back is not typed");
+        let shell = held(true, &[b"\r", b"a", b"\t", b"\x1b[D", b"\r"]);
+        assert_eq!(shell.rest, b"a\t\x1b[D\r");
     }
 
     #[test]

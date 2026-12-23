@@ -7,6 +7,7 @@ use super::launcher::Launcher;
 use super::surface::{self, Naming, Surface};
 use crate::remote::Notice;
 use crate::remotes::{PaneAt, Remotes};
+use crate::store::launch;
 use crate::store::layout::Side;
 use crate::store::sessions::{self, Key};
 use crate::store::settings::{Kept, Settings, launched_in};
@@ -24,7 +25,7 @@ use ahjo_app_kit::widgets::inline_edit::{InlineEdit, InlineEditEvent};
 use ahjo_app_kit::{Answers, Ask, Page, Setting};
 use ahjo_core::NodeId;
 use ahjo_core::frame::Kinds;
-use ahjo_terminals_contract::{Launch, SessionList, decode_down};
+use ahjo_terminals_contract::{Launch, Outcome, SessionList, decode_down};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable,
     IntoElement, MouseDownEvent, Pixels, Point, Render, ScrollHandle, Task, WeakEntity, Window,
@@ -214,7 +215,9 @@ pub struct TypedAhead {
     session: Key,
     /// The launch, until the node has answered it.
     launch: Option<(String, u32)>,
-    bytes: Vec<u8>,
+    keys: launch::HeldKeys,
+    /// The send that carries them to the agent, until it is answered.
+    sent: Option<u32>,
     /// Where the keyboard was, for a launch that is refused.
     from: Option<FocusHandle>,
 }
@@ -992,7 +995,11 @@ impl Terminals {
                     );
                 }
             }
-            Notice::Delivered { id, outcome } => self.send_delivered(id, outcome, cx),
+            Notice::Delivered { id, outcome } => {
+                if !self.held_delivered(node, id, outcome, cx) {
+                    self.send_delivered(id, outcome, cx);
+                }
+            }
             Notice::History { id, pane, text } => {
                 let at = PaneAt {
                     node: node.to_string(),
@@ -1120,6 +1127,10 @@ impl Terminals {
         else {
             return;
         };
+        let launcher = self.fleet.get(node).and_then(|n| n.launcher.as_ref());
+        let shell = launcher.is_some_and(|l| {
+            (l.harnesses.iter()).any(|h| h.id == asked.harness && h.command.is_empty())
+        });
         self.typed_ahead.push(TypedAhead {
             at: (*tab, *w),
             session: Key {
@@ -1128,7 +1139,8 @@ impl Terminals {
                 name: asked.name.clone(),
             },
             launch: Some(launch),
-            bytes: vec![],
+            keys: launch::HeldKeys::new(shell),
+            sent: None,
             from: window.focused(cx),
         });
         window.focus(&self.term_focus, cx);
@@ -1148,18 +1160,21 @@ impl Terminals {
     }
 
     /// Whether what is typed now is held for a session on its way.
-    pub(super) fn holds_typing(&self, cx: &App) -> bool {
+    pub fn holds_typing(&self, cx: &App) -> bool {
         self.held_here(cx).is_some()
     }
 
     /// Holds `bytes` for the session on its way to the focused window.
-    pub(super) fn hold(&mut self, bytes: &[u8], cx: &App) {
+    pub(super) fn hold(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         if let Some(i) = self.held_here(cx) {
-            let held = &mut self.typed_ahead[i].bytes;
-            // Enter first of all is the launch pressed twice: it must not
-            // answer what the program asks as it starts.
-            if !(held.is_empty() && bytes == b"\r") {
-                held.extend_from_slice(bytes);
+            let held = &mut self.typed_ahead[i];
+            let node = held.session.node.clone();
+            // The node gives up the waiting text for a Ctrl+C.
+            if held.keys.hold(bytes, held.sent.is_some())
+                && let Some(pane) = self.pane_of_held(i)
+            {
+                self.fleet.input(&node, pane, bytes);
+                self.flush(cx);
             }
         }
     }
@@ -1195,26 +1210,80 @@ impl Terminals {
         }
     }
 
-    /// Types what was held into each session that is there now.
+    /// The pane of the session held entry `i` is for, once it is there.
+    fn pane_of_held(&self, i: usize) -> Option<u32> {
+        let session = self.fleet.session(&self.typed_ahead[i].session)?;
+        session.panes.first().map(|p| p.id)
+    }
+
+    /// Sends what was held to each session that is there now. An agent's
+    /// goes as a text the node holds until the agent is ready, and never
+    /// types into the shell an agent left (ahjo-6h05).
     pub(super) fn type_held(&mut self, cx: &mut Context<Self>) {
-        let mut typed = false;
-        for held in std::mem::take(&mut self.typed_ahead) {
-            let pane = (self.fleet.session(&held.session))
-                .filter(|_| held.launch.is_none())
-                .and_then(|s| s.panes.first())
-                .map(|p| p.id);
-            match pane {
-                Some(pane) if !held.bytes.is_empty() => {
-                    (self.fleet).input(&held.session.node, pane, &held.bytes);
-                    typed = true;
+        let mut i = 0;
+        while i < self.typed_ahead.len() {
+            let held = &self.typed_ahead[i];
+            let waits = held.launch.is_some() || held.sent.is_some();
+            let Some(pane) = self.pane_of_held(i).filter(|_| !waits) else {
+                i += 1;
+                continue;
+            };
+            let (node, name) = (held.session.node.clone(), held.session.name.clone());
+            if held.keys.shell {
+                let keys = self.typed_ahead.remove(i).keys.rest;
+                if !keys.is_empty() {
+                    self.fleet.input(&node, pane, &keys);
                 }
-                Some(_) => {}
-                None => self.typed_ahead.push(held),
+            } else {
+                let Some((text, enter)) = self.typed_ahead[i].keys.send() else {
+                    self.typed_ahead.remove(i);
+                    continue;
+                };
+                let above = self.settings.send_file_above();
+                match self.fleet.paste_to(&node, pane, &text, enter, true, above) {
+                    Ok(id) => {
+                        self.typed_ahead[i].sent = Some(id);
+                        i += 1;
+                    }
+                    Err(why) => {
+                        self.typed_ahead.remove(i);
+                        let why = format!("{name} did not get what you typed: {why}");
+                        self.report(&why, true, None);
+                    }
+                }
             }
-        }
-        if typed {
             self.flush(cx);
         }
+    }
+
+    /// The node answered send `id`: true if it carried held words. Keys
+    /// typed since follow words that went in; otherwise they are dropped
+    /// with them, as the rest of the same line.
+    fn held_delivered(
+        &mut self,
+        node: &str,
+        id: u32,
+        outcome: Outcome,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(i) =
+            (self.typed_ahead.iter()).position(|t| t.sent == Some(id) && t.session.node == node)
+        else {
+            return false;
+        };
+        let pane = self.pane_of_held(i);
+        let held = self.typed_ahead.remove(i);
+        match launch::untaken(outcome, &held.session.name) {
+            Some(why) => self.report(&why, true, None),
+            None => {
+                if let Some(pane) = pane.filter(|_| !held.keys.rest.is_empty()) {
+                    self.fleet.input(node, pane, &held.keys.rest);
+                }
+            }
+        }
+        self.flush(cx);
+        cx.notify();
+        true
     }
 
     /// Puts a session that just started where `lands` says, the keyboard

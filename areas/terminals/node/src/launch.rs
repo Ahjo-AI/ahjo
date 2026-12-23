@@ -471,6 +471,9 @@ pub async fn launch(
     }
     let line = command_line(&harness.command, &flags);
     if !line.is_empty() {
+        // Said even when the line cannot be typed: the shell is then not
+        // what the user launched.
+        engine.runs_harness(&id);
         let typed = async {
             if gate.is_some() && pane.is_none() {
                 bail!("the terminal engine did not attach before shell startup");

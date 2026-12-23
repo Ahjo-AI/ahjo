@@ -125,7 +125,8 @@ pub fn said(outcome: Outcome, name: &str) -> Option<String> {
     match outcome {
         Outcome::Delivered => None,
         Outcome::Failed => Some(format!(
-            "Not delivered: the pane is gone or tmux refused it. {name} is unchanged."
+            "Not delivered: the pane is gone, its agent has quit or tmux refused it. {name} is \
+             unchanged."
         )),
         Outcome::Unknown => Some(format!(
             "Outcome unknown: the text may be in {name} without its Enter, a new \

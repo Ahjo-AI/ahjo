@@ -196,7 +196,7 @@ fn start_config(
             if harness {
                 ahjo_testkit::tmux::write_script(
                     &binary,
-                    format!("#!/bin/sh\nif [ \"$1\" = --help ]; then printf 'Options:\\n  -v, --verbose  Verbose output\\n'; exit; fi\nprintf '%s|%s\\n' \"$PWD\" \"$*\" >> '{}'\nwhile :; do sleep 1; done\n", dir.join("runs").display()),
+                    format!("#!/bin/sh\nif [ \"$1\" = --help ]; then printf 'Options:\\n  -v, --verbose  Verbose output\\n'; exit; fi\nprintf '%s|%s\\n' \"$PWD\" \"$*\" >> '{}'\nprintf '\\033[?2004h'\nwhile :; do sleep 1; done\n", dir.join("runs").display()),
                 );
                 let config = if restart {
                     format!("harness fake {} --marker\nfolder {}\n", binary.display(), dir.display())
@@ -4407,7 +4407,92 @@ fn keys_typed_while_a_launch_is_pending_reach_its_session(cx: &mut TestAppContex
     // What is typed now goes straight on.
     cx.simulate_input("-late");
     until(cx, "later keys follow", |_| {
-        tmux(&running, &["capture-pane", "-p", "-t", "typed"]).contains("early word-late")
+        let text = tmux(&running, &["capture-pane", "-p", "-t", "typed"]);
+        text.find("early word") < text.find("-late")
+    });
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// Words typed while an agent starts that quits at once are not run by the
+/// shell it leaves, nor is what is typed before the node says so, and the
+/// user is told (ahjo-6h05).
+#[gpui::test]
+fn keys_typed_for_an_agent_that_quits_are_not_run(cx: &mut TestAppContext) {
+    let Some(running) = start_with_restart_harness("terminals-launch-quits", true, true) else {
+        return;
+    };
+    let fake = running.fixture.join("fake");
+    ahjo_testkit::tmux::write_script(&fake, "#!/bin/sh\nexit 1\n");
+    let folder = running.fixture.join("quits");
+    std::fs::create_dir(&folder).unwrap();
+    let settings = ahjo_testkit::fresh_dir("launch-quits-settings").join("app.json");
+    let cx = launcher_in(cx, &running, &settings, &folder);
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    let gate = gate_new_shells(&running);
+    cx.simulate_keystrokes("enter");
+    until(cx, "the session listed, its launch unanswered", |cx| {
+        gate.exists()
+            && page.read_with(cx, |p, _| {
+                p.launches.len() == 1 && p.fleet.all.iter().any(|s| s.name == "quits")
+            })
+    });
+    cx.simulate_input("touch held");
+    cx.simulate_keystrokes("enter");
+    tmux(&running, &["wait-for", "-S", "launch-status-release"]);
+    until(cx, "the words on their way", |cx| {
+        page.read_with(cx, |p, cx| p.launches.is_empty() && p.holds_typing(cx))
+    });
+    cx.simulate_input("touch rest");
+    cx.simulate_keystrokes("enter");
+    until(cx, "told", |cx| {
+        cx.update(|window, cx| {
+            let shell = window.root::<ahjo_app_shell::Shell>().flatten().unwrap();
+            let status = shell.read(cx).hub().read(cx).frame.read(cx).status.clone();
+            status.is_some_and(|s| s.failure && s.text.contains("did not get what you typed"))
+        })
+    });
+    // The shell itself still takes what is typed now, after all of it.
+    cx.simulate_input("touch after");
+    cx.simulate_keystrokes("enter");
+    until(cx, "the shell runs what is typed to it", |_| {
+        folder.join("after").exists()
+    });
+    assert!(!folder.join("held").exists());
+    assert!(!folder.join("rest").exists());
+    let _ = std::fs::remove_dir_all(settings.parent().unwrap());
+}
+
+/// A shell launched as one gets every key typed while it started, the ones
+/// that only edit its line too (ahjo-6h05).
+#[gpui::test]
+fn a_launched_shell_gets_the_keys_themselves(cx: &mut TestAppContext) {
+    let Some(running) = start_with_restart_harness("terminals-launch-shell", true, true) else {
+        return;
+    };
+    let folder = running.fixture.join("plain");
+    std::fs::create_dir(&folder).unwrap();
+    let settings = ahjo_testkit::fresh_dir("launch-shell-settings").join("app.json");
+    let cx = launcher_in(cx, &running, &settings, &folder);
+    click(cx, "harness-0-shell".into());
+    let page = PAGE.with(|p| p.borrow().clone()).unwrap();
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            p.launchers[0].update(cx, |l, cx| l.focus_first(window, cx))
+        })
+    });
+    until(cx, "a frame", |_| true);
+    // Not parked in between, so the answer cannot have come yet.
+    cx.update(|window, cx| window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx));
+    cx.update(|_, cx| {
+        page.update(cx, |p, cx| {
+            for keys in ["touch ab", "\x1b[D", "x", "\r"] {
+                p.send_input(keys.as_bytes(), cx);
+            }
+        });
+        assert!(page.read(cx).holds_typing(cx), "held for the shell");
+    });
+    until(cx, "the shell runs the edited line", |_| {
+        folder.join("axb").exists()
     });
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }

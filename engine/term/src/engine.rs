@@ -202,6 +202,9 @@ struct Session {
     /// a waiting prompt at, whether that read came after the output's
     /// second had passed, and when it was made.
     read: Option<(Option<SystemTime>, bool, tokio::time::Instant)>,
+    /// It was launched to run a harness, not as a shell
+    /// ([`Engine::runs_harness`]).
+    harness: bool,
 }
 
 impl Session {
@@ -807,7 +810,8 @@ impl Engine {
     /// paste waits, up to `wait`, until the pane's program has asked for
     /// bracketed paste, its screen is quiet and asks nothing (#242). A pane
     /// that does not get there gets nothing, and the delivery resolves to
-    /// [`NotReady`].
+    /// [`NotReady`]. In a session launched to run a harness the text is for
+    /// that harness, as a brief is ([`Engine::deliver_brief`]).
     pub async fn deliver_when_ready(
         &self,
         pane: PaneId,
@@ -815,8 +819,25 @@ impl Engine {
         enter: bool,
         wait: Duration,
     ) -> Result<Delivering> {
+        let harness = {
+            let state = self.shared.state.lock().unwrap();
+            (state.panes.get(&pane))
+                .and_then(|pane| state.sessions.get(&pane.owner))
+                .is_some_and(|session| session.harness)
+        };
+        if harness {
+            return self.deliver_to_harness(pane, text, enter, wait).await;
+        }
         self.queue(Delivery::new(pane, text, enter, Some(wait)))
             .await
+    }
+
+    /// Session `id` is being launched to run a harness: a text that waits
+    /// for it is never for the shell the harness is started in.
+    pub fn runs_harness(&self, id: &str) {
+        if let Some(session) = self.shared.state.lock().unwrap().sessions.get_mut(id) {
+            session.harness = true;
+        }
     }
 
     /// As [`Engine::deliver_when_ready`], a brief and its Enter for the
@@ -830,13 +851,24 @@ impl Engine {
         text: String,
         wait: Duration,
     ) -> Result<Delivering> {
+        self.deliver_to_harness(pane, text, true, wait).await
+    }
+
+    async fn deliver_to_harness(
+        &self,
+        pane: PaneId,
+        text: String,
+        enter: bool,
+        wait: Duration,
+    ) -> Result<Delivering> {
         let target = format!("%{pane}");
         let shell = self
             .shared
             .backend
             .command(&["display-message", "-p", "-t", &target, "#{pane_pid}"])
             .await?;
-        self.queue(Delivery::brief(pane, text, wait, shell.trim().to_owned()))
+        let shell = shell.trim().to_owned();
+        self.queue(Delivery::for_harness(pane, text, enter, wait, shell))
             .await
     }
 
@@ -1120,6 +1152,7 @@ async fn supervise(shared: Arc<Shared>, mut stopped: oneshot::Receiver<()>) {
                             follow: follow.clone(),
                             following: !shared.lazy,
                             read: None,
+                            harness: false,
                         },
                     );
                     shared.bump();
@@ -1623,7 +1656,9 @@ fn groups(pid: &str) -> Option<(u32, u32)> {
 fn shell_reads(pid: &str) -> bool {
     #[cfg(target_os = "linux")]
     {
-        const SHELLS: [&str; 6] = ["sh", "bash", "dash", "fish", "ksh", "zsh"];
+        const SHELLS: [&str; 9] = [
+            "sh", "bash", "csh", "dash", "fish", "ksh", "nu", "tcsh", "zsh",
+        ];
         let name = std::fs::read_to_string(format!("/proc/{pid}/comm"));
         groups(pid).is_some_and(|(own, front)| own == front)
             && name.is_ok_and(|name| SHELLS.contains(&name.trim()))
@@ -2076,7 +2111,10 @@ async fn follow_inner(
                 ready_at = None;
                 if let Some((pane, _)) = deliveries.readying() {
                     let mut readiness = readiness(shared, pane);
-                    if readiness == Readiness::Ready && deliveries.shell().is_some_and(shell_reads) {
+                    // An old shell reads with bracketed paste off.
+                    if matches!(readiness, Readiness::Ready | Readiness::NotYet)
+                        && deliveries.shell().is_some_and(shell_reads)
+                    {
                         readiness = Readiness::Shell;
                     }
                     deliveries.looked(session, readiness, tokio::time::Instant::now(), &mut out, &mut pending);
@@ -2087,7 +2125,7 @@ async fn follow_inner(
                     // What answers typing is news, however soon it comes.
                     layout_changed = None;
                     input_at(shared, pane);
-                    deliveries.input(pane, data, &mut out, &mut pending);
+                    deliveries.input(session, pane, data, &mut out, &mut pending);
                 }
                 Some(Request::Claim { cols, rows }) => {
                     seat.claim(session, cols, rows, &mut out, &mut pending);
