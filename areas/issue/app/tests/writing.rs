@@ -349,8 +349,12 @@ fn state_type_and_priority_change_from_their_words(cx: &mut TestAppContext) {
     click(cx, "menu-label-Finish…");
     until(cx, "why", |cx| shows(cx, "issue-field-finish"));
     cx.simulate_input("It reads well");
-    cx.simulate_keystrokes("enter");
+    // Stored is not yet answered: until the state put back is, the app says
+    // to try again and keeps the words.
     until(cx, "finished", |cx| {
+        if shows(cx, "issue-field-finish") {
+            cx.simulate_keystrokes("enter");
+        }
         running.stored("status") == "closed" && !shows(cx, "issue-field-finish")
     });
     assert_eq!(running.stored("reason"), "It reads well");

@@ -26,13 +26,11 @@ use gpui::{
 };
 use std::rc::Rc;
 
-/// Where an item view stands: on the page, beside the page that named it,
-/// or in the Issue panel over the terminals.
+/// Where an item view stands: on the page, or in a tab of the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Place {
     Page,
     Beside,
-    Panel,
 }
 
 impl Issue {
@@ -709,7 +707,7 @@ impl Issue {
     ) -> Div {
         let mut head = match place {
             Place::Page => pane::head(t),
-            Place::Beside | Place::Panel => div()
+            Place::Beside => div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
@@ -781,7 +779,6 @@ impl Issue {
             ),
             // Beside the page its head stands in the panel's header.
             Place::Beside => pane::panel_detail(t, "issue-beside-detail", held, body),
-            Place::Panel => pane::panel_detail(t, "issue-panel-detail", held, body),
         };
         detail.children(self.comment_foot(t, row, place, cx))
     }
@@ -812,7 +809,7 @@ impl Issue {
             facts.push(format!("updated {} ago", when::age(u, now_ms())));
         }
         // Who leads open work and which asks it waits on stand below.
-        let on_it = self.on_it(t, row, place, cx);
+        let on_it = self.on_it(t, row, cx);
         let below = p.tracker == Tracker::Beads && r.status != Status::Closed;
         if !r.assignees.is_empty() && !below {
             facts.push(format!("for {}", r.assignees.join(", ")));
@@ -886,7 +883,7 @@ impl Issue {
             body = body.child(pane::section(t, "Branch").child(line));
         }
         let fam = &r.family;
-        let mut relations = self.relations(t, row, place, cx);
+        let mut relations = self.relations(t, row, cx);
         let on_page = place == Place::Page;
         if !on_page {
             body = body.children(relations.take());
@@ -910,7 +907,7 @@ impl Issue {
         let on_link: markdown::OnLink = Rc::new(move |link: &str, _, cx| {
             followed.set(true);
             let link = link.to_string();
-            let _ = me.update(cx, |w, cx| w.follow_link_in(&link, project, place, cx));
+            let _ = me.update(cx, |w, cx| w.follow_link(&link, project, cx));
         });
         let look = markdown::Look {
             t,
@@ -1056,7 +1053,7 @@ impl Issue {
                         .child(title.when(r.status == Status::Closed, |d| d.text_color(t.dim)))
                         .children(status.map(|(s, c)| pane::meta(t, s, Some(c))))
                         .child(pane::meta(t, r.written_id(&self.board), None))
-                        .on_click(cx.listener(move |w, _, _, cx| w.go(i, place, cx)))
+                        .on_click(cx.listener(move |w, _, _, cx| w.follow_row(i, cx)))
                 }
                 None => {
                     let selector = format!("issue-family-{label}-{reference}");
@@ -1086,34 +1083,6 @@ impl Issue {
         }
         Some(section.child(list))
     }
-
-    /// Shows a row reached from the item in `place`: in the panel it
-    /// replaces the panel's item, elsewhere it joins the trail.
-    pub(crate) fn go(&mut self, row: usize, place: Place, cx: &mut Context<Self>) {
-        if place == Place::Panel {
-            self.panel_item = self
-                .board
-                .rows
-                .get(row)
-                .map(crate::store::issue::RowKey::of);
-            cx.notify();
-        } else {
-            self.follow_row(row, cx);
-        }
-    }
-
-    fn follow_link_in(&mut self, link: &str, project: usize, place: Place, cx: &mut Context<Self>) {
-        if place != Place::Panel {
-            return self.follow_link(link, project, cx);
-        }
-        if let Some(id) = link.strip_prefix(prose::BEAD_LINK) {
-            if let Some(row) = self.board.find_from(id, project) {
-                self.go(row, place, cx);
-            }
-        } else {
-            self.follow_link(link, project, cx);
-        }
-    }
 }
 
 const PART_OF: &str = "Part of";
@@ -1126,13 +1095,7 @@ impl Issue {
     /// what waits on it, each a card that shows it. Finished blockers fold
     /// into one card until asked for; a reference no store read stays as
     /// written.
-    fn relations(
-        &self,
-        t: &Theme,
-        row: usize,
-        place: Place,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    fn relations(&self, t: &Theme, row: usize, cx: &mut Context<Self>) -> Option<Div> {
         let r = &self.board.rows[row];
         let fam = &r.family;
         let blocking: &[String] = if r.pull.is_some() { &[] } else { &fam.blocking };
@@ -1161,7 +1124,7 @@ impl Issue {
                 if fold && closed(f) {
                     continue;
                 }
-                cards.push(self.card(t, label, k, reference, f, place, cx));
+                cards.push(self.card(t, label, k, reference, f, cx));
             }
             if fold {
                 let selector = format!("issue-family-{label}-finished");
@@ -1205,7 +1168,6 @@ impl Issue {
         k: usize,
         reference: &str,
         found: Option<usize>,
-        place: Place,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let frame = card_frame(t, SharedString::from(format!("card-{label}-{k}")));
@@ -1257,7 +1219,7 @@ impl Issue {
                     .child(div().flex_1())
                     .children(age),
             )
-            .on_click(cx.listener(move |w, _, _, cx| w.go(i, place, cx)))
+            .on_click(cx.listener(move |w, _, _, cx| w.follow_row(i, cx)))
             .into_any_element()
     }
 }

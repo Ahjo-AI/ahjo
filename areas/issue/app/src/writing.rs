@@ -20,9 +20,8 @@ use ahjo_app_kit::widgets::{markdown, pane};
 use ahjo_issue_contract::commands::{EditIssue, IssueComment, WrittenPart};
 use ahjo_issue_contract::{TextPart, Worker};
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight,
-    KeyDownEvent, MouseButton, ScrollHandle, SharedString, Stateful, Window, canvas, div,
-    prelude::*, px,
+    AnyElement, AppContext, ClickEvent, Context, Div, Entity, FontWeight, KeyDownEvent,
+    MouseButton, ScrollHandle, SharedString, Stateful, Window, canvas, div, prelude::*, px,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -76,13 +75,6 @@ impl Issue {
     }
     pub(crate) fn scroll_in(&self, place: Place) -> Option<&ScrollHandle> {
         self.in_hand.get(&place).map(|h| &h.scroll)
-    }
-    /// What holds the keyboard in `place` when no field does.
-    fn keys_of(&self, place: Place) -> FocusHandle {
-        match place {
-            Place::Page | Place::Beside => self.focus.clone(),
-            Place::Panel => self.panel_focus.clone(),
-        }
     }
 
     /// Makes ready what `place` draws of `row`: its text and comments read,
@@ -286,16 +278,10 @@ impl Issue {
 
     /// Escape in a field: the keyboard goes back to the item. What is
     /// written stays; an edit that changed nothing closes.
-    fn leave_field(
-        &mut self,
-        reference: &str,
-        place: Place,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn leave_field(&mut self, reference: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.drafts
             .update(cx, |d, cx| d.close_unchanged(reference, cx));
-        window.focus(&self.keys_of(place), cx);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -330,7 +316,7 @@ impl Issue {
                 .on_key_down(cx.listener(move |w, e: &KeyDownEvent, window, cx| {
                     if e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() {
                         cx.stop_propagation();
-                        w.leave_field(&reference, place, window, cx);
+                        w.leave_field(&reference, window, cx);
                     }
                 }))
                 .child(field),

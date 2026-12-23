@@ -1,24 +1,55 @@
-//! An item in the window's panel, beside the page that named it (a
-//! terminal's Bead id): from the board the page holds when it holds the
-//! item, at once; else read from its node with its family's titles.
+//! Items in the window's panel, beside any page, each in a tab of its own:
+//! one a terminal, the panel's list or another item names opens from the
+//! board the page holds when it holds the item, at once; else it is read
+//! from its node with its family's titles. One merely clicked gives its tab
+//! to the next, until it is written on or kept.
 use crate::Issue;
 use crate::drafts::Said;
-use crate::store::issue::Board;
+use crate::store::issue::{Board, Row};
 use crate::view::Place;
+use ahjo_app_kit::Host;
 use ahjo_app_kit::theme::{FAMILY, theme};
 use ahjo_app_kit::widgets::pane;
 use ahjo_core::NodeId;
 use ahjo_issue_contract::{Item, ProjectView, Snapshot, StoreView, commands::ShowIssue};
-use gpui::{AppContext, Context, Entity, IntoElement, Render, Window, div, prelude::*};
+use gpui::{
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, IntoElement, Render, WeakEntity,
+    Window, div, prelude::*,
+};
 use std::rc::Rc;
 
-/// The item's content in the window's panel.
-pub(crate) const CARD: &str = "item";
+/// An item by its reference, or the id it was named by, and its node.
+type At = (String, NodeId);
 
-struct Card {
+/// How an item opens in the panel; merely clicked, unless said otherwise.
+#[derive(Default)]
+pub(crate) struct Opening {
+    /// Its tab is kept: the next one clicked does not take it.
+    pub keep: bool,
+    /// The keyboard goes to it.
+    pub focus: bool,
+    /// The items it was reached through, for Back.
+    pub trail: Vec<At>,
+}
+
+/// Another item, by its reference, was reached from the one in a tab.
+pub(crate) struct Reached(pub String);
+impl EventEmitter<Reached> for Issue {}
+
+pub(crate) struct Card {
+    /// The page that opened it, which opens what is reached from it.
+    page: WeakEntity<Issue>,
+    /// Its content's name in the panel.
+    name: String,
+    at: At,
+    trail: Vec<At>,
     work: Entity<Issue>,
     error: Option<(String, bool)>,
     loading: bool,
+    /// Read alone, with what the page knew of the node's projects; it is
+    /// read again when a change is made to it here.
+    alone: Option<Vec<ProjectView>>,
+    is_stale: bool,
 }
 
 impl Card {
@@ -31,14 +62,62 @@ impl Card {
             None => None,
         }
     }
+
+    fn row<'a>(&self, cx: &'a App) -> Option<&'a Row> {
+        let work = self.work.read(cx);
+        work.shown_row().map(|row| &work.board.rows[row])
+    }
+
+    /// Whether it holds the item at `at`, whose reference is `reference`
+    /// where the page knows it.
+    fn holds(&self, at: &At, reference: Option<&str>, cx: &App) -> bool {
+        self.at.1 == at.1
+            && (self.at.0 == at.0
+                || self.row(cx).is_some_and(|r| {
+                    r.reference == at.0
+                        || Some(r.reference.as_str()) == reference
+                        // A Bead's id names one on its node.
+                        || (r.id == at.0 && r.reference.starts_with("bead:"))
+                }))
+    }
+
+    fn focus_of(&self, cx: &App) -> FocusHandle {
+        self.work.read(cx).focus.clone()
+    }
+
+    /// One written on is kept, whether or not that is saved yet.
+    fn keep_if_written(&self, cx: &mut Context<Self>) {
+        let Some(reference) = self.row(cx).map(|r| r.reference.clone()) else {
+            return;
+        };
+        let work = self.work.read(cx);
+        if work.drafts.read(cx).is_unsaved(&reference) {
+            work.host.clone().keep_panel(&self.name, cx);
+        }
+    }
+
+    /// Opens the item at `at` as one reached from this one, or back from it.
+    fn open(&self, at: At, trail: Vec<At>, window: &mut Window, cx: &mut Context<Self>) {
+        let opening = Opening {
+            focus: true,
+            trail,
+            ..Opening::default()
+        };
+        let page = self.page.clone();
+        // The page looks through the open ones, this one too.
+        window.defer(cx, move |window, cx| {
+            let _ = page.update(cx, |page, cx| {
+                page.open_beside(at.0, Some(at.1), opening, window, cx)
+            });
+        });
+    }
 }
 
 impl ahjo_app_kit::panel::PanelView for Card {
-    fn label(&self, cx: &gpui::App) -> gpui::SharedString {
-        let work = self.work.read(cx);
-        match work.shown_row() {
-            Some(row) => work.board.rows[row].title.clone().into(),
-            None => "Issue".into(),
+    fn label(&self, cx: &App) -> gpui::SharedString {
+        match self.row(cx) {
+            Some(row) => row.title.clone().into(),
+            None => self.at.0.clone().into(),
         }
     }
     fn head(&mut self, _: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -56,16 +135,26 @@ impl ahjo_app_kit::panel::PanelView for Card {
             }
         })
     }
-    fn can_go_back(&self, cx: &gpui::App) -> bool {
-        !self.work.read(cx).trail.is_empty()
+    fn can_go_back(&self, _: &App) -> bool {
+        !self.trail.is_empty()
     }
-    fn go_back(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.work.update(cx, |work, cx| work.back(cx));
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut trail = self.trail.clone();
+        if let Some(at) = trail.pop() {
+            self.open(at, trail, window, cx);
+        }
+    }
+    fn focus(&self, cx: &App) -> Option<FocusHandle> {
+        Some(self.focus_of(cx))
     }
 }
 
 impl Render for Card {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Read again once it is seen: tabs behind it read nothing.
+        if std::mem::take(&mut self.is_stale) {
+            self.read_alone(cx);
+        }
         let t = theme(cx).clone();
         let detail = self.work.update(cx, |work, cx| {
             work.shown_row().map(|row| {
@@ -77,6 +166,7 @@ impl Render for Card {
         div()
             .id("issue-beside")
             .debug_selector(|| "issue-beside".into())
+            .track_focus(&self.focus_of(cx))
             // The page that shows it beside decides the width.
             .size_full()
             .overflow_hidden()
@@ -100,12 +190,33 @@ impl Render for Card {
 }
 
 impl Issue {
+    /// Opens the item at `row` in the panel, the keyboard in it.
+    pub(crate) fn open_row_beside(
+        &mut self,
+        row: usize,
+        keep: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(r) = self.board.rows.get(row) else {
+            return;
+        };
+        let (reference, node) = (r.reference.clone(), self.node_for_project(r.project));
+        let opening = Opening {
+            keep,
+            focus: true,
+            ..Opening::default()
+        };
+        self.open_beside(reference, node.map(NodeId), opening, window, cx);
+    }
+
     /// Shows item `id` in the window's panel, beside the page that named
-    /// it.
+    /// it: in the tab it has, or in one of its own.
     pub(crate) fn open_beside(
         &mut self,
         id: String,
         node: Option<NodeId>,
+        opening: Opening,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -113,13 +224,86 @@ impl Issue {
             .or_else(|| self.host.nodes(cx).first().map(|n| n.id.clone()))
             .unwrap_or_else(|| NodeId(String::new()));
         let host = self.host.clone();
-        let card_work = cx.new(|cx| Issue::new(host.clone(), window, cx));
+        let at = (id, node);
+        let row = self.find_on(&at.0, Some(at.1.as_str()));
+        let reference = row.map(|row| self.board.rows[row].reference.clone());
+        self.cards.retain(|c| c.upgrade().is_some());
+        let mut open = self.cards.iter().filter_map(|c| c.upgrade());
+        if let Some(card) = open.find(|c| c.read(cx).holds(&at, reference.as_deref(), cx)) {
+            let (name, focus) = (card.read(cx).name.clone(), card.read(cx).focus_of(cx));
+            host.select_panel(&name, cx);
+            if opening.keep {
+                host.keep_panel(&name, cx);
+            }
+            if opening.focus {
+                window.focus(&focus, cx);
+            }
+            card.update(cx, |card, cx| {
+                if card.error.is_some() {
+                    card.read_alone(cx);
+                }
+            });
+            return;
+        }
+        let page = cx.entity();
+        // Whatever the page knows of the node's projects names a GitHub
+        // item's checkout.
+        let projects = || {
+            let known = self.snapshots.get(at.1.as_str());
+            known.map(|s| s.projects.clone()).unwrap_or_default()
+        };
+        let alone = row.is_none().then(projects);
+        let work = cx.new(|cx| {
+            let mut work = Issue::new(host.clone(), window, cx);
+            work.is_in_tab = true;
+            work
+        });
+        let name = format!("item/{}/{}", at.1, reference.as_ref().unwrap_or(&at.0));
+        let card = cx.new(|cx| {
+            cx.observe(&work, |_, _, cx| cx.notify()).detach();
+            cx.subscribe_in(
+                &work,
+                window,
+                |card: &mut Card, _, to: &Reached, window, cx| {
+                    let mut trail = card.trail.clone();
+                    let from = card.row(cx).map(|r| r.reference.clone());
+                    trail.push((from.unwrap_or(card.at.0.clone()), card.at.1.clone()));
+                    card.open((to.0.clone(), card.at.1.clone()), trail, window, cx);
+                },
+            )
+            .detach();
+            let drafts = work.read(cx).drafts.clone();
+            cx.observe(&drafts, |card: &mut Card, _, cx| card.keep_if_written(cx))
+                .detach();
+            cx.subscribe(&drafts, |card: &mut Card, _, said, cx| {
+                let (Said::Changed { reference, .. } | Said::Commented { reference, .. }) = said;
+                if card.row(cx).is_some_and(|r| r.reference == *reference) {
+                    let host = card.work.read(cx).host.clone();
+                    host.keep_panel(&card.name, cx);
+                    // No page reads this item again.
+                    card.is_stale = card.alone.is_some();
+                    cx.notify();
+                }
+            })
+            .detach();
+            Card {
+                page: page.downgrade(),
+                name: name.clone(),
+                at,
+                trail: opening.trail,
+                work: work.clone(),
+                error: None,
+                loading: false,
+                alone,
+                is_stale: false,
+            }
+        });
+        self.cards.push(card.downgrade());
         // The page's board holds the item: it shows now, family and all.
-        if let Some(row) = self.find_on(&id, Some(node.as_str())) {
-            let page = cx.entity();
+        if let Some(row) = row {
             let (board, snapshots) = (self.board.clone(), self.snapshots.clone());
             let (stands, live) = (self.stands.clone(), self.live.clone());
-            card_work.update(cx, |w, cx| {
+            work.update(cx, |w, cx| {
                 w.board = board;
                 w.snapshots = snapshots;
                 w.stands = stands;
@@ -127,8 +311,7 @@ impl Issue {
                 w.read_live(cx);
                 w.select(row, cx);
             });
-            let card = cx.new(|cx| {
-                cx.observe(&card_work, |_, _, cx| cx.notify()).detach();
+            card.update(cx, |_, cx| {
                 // What the page reads later shows here too.
                 cx.observe(&page, |card: &mut Card, page, cx| {
                     let page = page.read(cx);
@@ -147,43 +330,19 @@ impl Issue {
                     });
                 })
                 .detach();
-                Card {
-                    work: card_work.clone(),
-                    error: None,
-                    loading: false,
-                }
             });
-            host.show_panel(ahjo_app_kit::panel::Panel::new(CARD, card), cx);
-            return;
         }
-        let card = cx.new(|cx| {
-            cx.observe(&card_work, |_, _, cx| cx.notify()).detach();
-            Card {
-                work: card_work.clone(),
-                error: None,
-                loading: true,
-            }
-        });
-        host.show_panel(ahjo_app_kit::panel::Panel::new(CARD, card.clone()), cx);
-        // Whatever the page knows of the node's projects names a GitHub
-        // item's checkout.
-        let projects: Vec<ProjectView> = self
-            .snapshots
-            .get(node.as_str())
-            .map(|s| s.projects.clone())
-            .unwrap_or_default();
+        let content = ahjo_app_kit::panel::Panel::new(&name, card.clone()).preview(!opening.keep);
+        host.show_panel(content, cx);
+        if opening.focus {
+            let focus = card.read(cx).focus_of(cx);
+            window.focus(&focus, cx);
+        }
         card.update(cx, |card, cx| {
-            // No page reads this item again: a change made here does.
-            let drafts = card.work.read(cx).drafts.clone();
-            let (at, from) = (node.clone(), projects.clone());
-            cx.subscribe(&drafts, move |card: &mut Card, _, said, cx| {
-                let (Said::Changed { reference, .. } | Said::Commented { reference, .. }) = said;
-                if card.work.read(cx).is_in_hand(reference) {
-                    card.read_alone(at.clone(), reference.clone(), from.clone(), cx);
-                }
-            })
-            .detach();
-            card.read_alone(node, id, projects, cx);
+            card.keep_if_written(cx);
+            if card.alone.is_some() {
+                card.read_alone(cx);
+            }
         });
     }
 }
@@ -191,14 +350,14 @@ impl Issue {
 impl Card {
     /// Reads the item from its node, with what the page knows of the
     /// node's projects; one shown already stays while it is read again.
-    fn read_alone(
-        &mut self,
-        node: NodeId,
-        reference: String,
-        mut projects: Vec<ProjectView>,
-        cx: &mut Context<Self>,
-    ) {
-        let host = self.work.read(cx).host.clone();
+    fn read_alone(&mut self, cx: &mut Context<Self>) {
+        let mut projects = self.alone.clone().unwrap_or_default();
+        let node = self.at.1.clone();
+        let shown = self.row(cx).map(|r| r.reference.clone());
+        let reference = shown.unwrap_or_else(|| self.at.0.clone());
+        self.error = None;
+        self.loading = true;
+        let host: Host = self.work.read(cx).host.clone();
         let task = host.call(node.clone(), ShowIssue { reference }, cx);
         cx.spawn(async move |this, cx| {
             let result = task
@@ -246,6 +405,7 @@ impl Card {
                             w.read_live(cx);
                             w.select(0, cx);
                         });
+                        card.keep_if_written(cx);
                     }
                 }
                 cx.notify();

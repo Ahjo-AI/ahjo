@@ -16,8 +16,9 @@ column for it, the panel, which the shell owns (`Host::show_panel`,
   side by side. To see two things together, you put them in the same panel."
 - All panels share one width, so changing between them resizes no terminal.
   A step opened from a run keeps its own wider width.
-- A file that was only clicked is replaced by the next one clicked, until it
-  is kept.
+- An issue or a file that was only clicked has its name in italics and is
+  replaced by the next one clicked, until it is kept: by a double click on
+  its tab, "Keep open" in the tab's menu, or being written on.
 - Send, and a relay's card, stand in a part of their own without tabs, under
   what they were started from, and go when they are done. In a window too low
   for both, the one asked for last shows.
@@ -29,9 +30,10 @@ themselves had each grown their own look, keys, layout and dismissal, and
 duplicated features such as Files beside the Files page.
 
 Tabs came first (ahjo-blmw.1), then Send and a relay's card under them
-(ahjo-blmw.5). Parts, named panels and coming back after a
-restart are built by the other Beads under ahjo-blmw; until each is closed,
-the panel has one part and no name.
+(ahjo-blmw.5) and a tab for each issue (ahjo-blmw.2). A tab for each file,
+parts, named panels and coming back after a restart are built by the other
+Beads under ahjo-blmw; until each is closed, Files has one tab for all it
+opens, and the panel has one part and no name.
 
 ## Considered options
 

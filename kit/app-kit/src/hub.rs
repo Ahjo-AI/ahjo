@@ -626,6 +626,13 @@ impl Hub {
         self.change_panel(cx, |h| h.panel.select(name));
     }
 
+    /// Keeps the tab of content `name`, merely clicked until now.
+    pub fn keep_panel(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.panel.keep(name) {
+            cx.notify();
+        }
+    }
+
     /// Closes content `name`: of tabs, the one shown before it shows, or
     /// the panel hides when none is left.
     pub fn remove_panel(&mut self, name: &str, cx: &mut Context<Self>) {

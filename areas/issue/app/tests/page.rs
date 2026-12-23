@@ -4,6 +4,7 @@
 use ahjo_app_kit::ask::Ask;
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::{Host, Mounted, Page, mount};
+use ahjo_app_shell::Shell;
 use ahjo_node_kit::{Built, Listing, Setup};
 use ahjo_terminals_app::Terminals;
 use ahjo_testkit::app::{Served, Started, click, serve, until};
@@ -116,6 +117,26 @@ fn shown(cx: &mut VisualTestContext) -> String {
         .read_with(cx, |p, _| p.window_text(0))
         .unwrap_or_default()
 }
+/// The items open in tabs of the panel, by their names in it and titles.
+fn item_tabs(cx: &mut VisualTestContext, shell: &Entity<Shell>) -> Vec<(String, String)> {
+    cx.update(|_, cx| {
+        let hub = shell.read(cx).hub();
+        let parts = hub.read(cx).panel.parts();
+        let tabs = parts.iter().flat_map(|p| p.tabs_on("sessions"));
+        tabs.filter(|p| p.name.starts_with("issue/item/"))
+            .map(|p| (p.name.clone(), p.label(cx).to_string()))
+            .collect()
+    })
+}
+fn titles(cx: &mut VisualTestContext, shell: &Entity<Shell>) -> Vec<String> {
+    let tabs = item_tabs(cx, shell).into_iter();
+    tabs.map(|(_, title)| title).collect()
+}
+fn close_items(cx: &mut VisualTestContext, shell: &Entity<Shell>) {
+    for (name, _) in item_tabs(cx, shell) {
+        click(cx, &format!("panel-tab-close-{name}"));
+    }
+}
 #[gpui::test]
 fn work_column_and_terminal_links_open_cards_and_send(cx: &mut TestAppContext) {
     let Some(running) = start() else {
@@ -194,7 +215,7 @@ fn work_column_and_terminal_links_open_cards_and_send(cx: &mut TestAppContext) {
     assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("toy"));
     assert!(cx.debug_bounds("issue-send").is_some());
     assert!(cx.debug_bounds("issue-more").is_some());
-    click(cx, "panel-tab-close-issue/item");
+    close_items(cx, &shell);
     until(cx, "beside closed", |cx| {
         cx.debug_bounds("issue-beside").is_none()
     });
@@ -211,7 +232,7 @@ fn work_column_and_terminal_links_open_cards_and_send(cx: &mut TestAppContext) {
         .is_some()
     });
     assert!(cx.debug_bounds("issue-beside-not-found").is_some());
-    click(cx, "panel-tab-close-issue/item");
+    close_items(cx, &shell);
     let failure = std::path::Path::new(&running.store).join("fail");
     std::fs::write(&failure, "").unwrap();
     // An item the page's board does not hold is asked of the node, whose
@@ -225,7 +246,7 @@ fn work_column_and_terminal_links_open_cards_and_send(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("issue-beside-failed").is_some());
     assert!(cx.debug_bounds("issue-beside-not-found").is_none());
     std::fs::remove_file(failure).unwrap();
-    click(cx, "panel-tab-close-issue/item");
+    close_items(cx, &shell);
     // The project is chosen by name on the page, and its tree lists.
     click(cx, "tab-issue");
     until(cx, "Issue page", |cx| {
@@ -337,13 +358,13 @@ fn work_column_and_terminal_links_open_cards_and_send(cx: &mut TestAppContext) {
                 .is_some()
         });
         assert_eq!(shell.read_with(cx, |s, _| s.shown_page()), Some("sessions"));
-        click(cx, "panel-tab-close-issue/item");
+        close_items(cx, &shell);
         until(cx, "linked card closed", |cx| {
             cx.debug_bounds("issue-beside").is_none()
         });
     }
     // Ctrl+Shift+J opens the Issue panel over the terminals; it alone keeps the
-    // Issue channel on, and a row opens its item in the panel.
+    // Issue channel on, and a row opens its item in a tab of its own.
     cx.simulate_keystrokes("ctrl-shift-j");
     until(cx, "fixture in the panel", |cx| {
         cx.debug_bounds("issue-panel-row-fixture-1").is_some()
@@ -391,7 +412,75 @@ fn work_column_and_terminal_links_open_cards_and_send(cx: &mut TestAppContext) {
     until(cx, "send drawer closed", |cx| {
         cx.debug_bounds("send-go").is_none()
     });
-    cx.simulate_keystrokes("ctrl-shift-j");
+    // The next one clicked in the list takes its tab.
+    let open = |cx: &mut VisualTestContext, id: &str, title: &str| {
+        cx.simulate_keystrokes("ctrl-shift-j");
+        click(cx, &format!("issue-panel-row-{id}"));
+        let glance = format!("issue-glance-title-{title}");
+        let glance: &'static str = glance.leak();
+        until(cx, "its details", |cx| cx.debug_bounds(glance).is_some());
+        cx.simulate_keystrokes("o");
+        let card: &'static str = format!("issue-card-title-{title}").leak();
+        until(cx, "it in a tab", |cx| cx.debug_bounds(card).is_some());
+    };
+    let is_italic = |cx: &mut VisualTestContext| cx.debug_bounds("panel-tab-italic").is_some();
+    assert_eq!(titles(cx, &shell), ["Read the fixture"]);
+    open(cx, "fixture-2", "Child title");
+    assert_eq!(titles(cx, &shell), ["Child title"]);
+    assert!(is_italic(cx));
+    // Written on, it is kept, and the next opens beside it.
+    click(cx, "issue-field-comment");
+    cx.simulate_input("Half a thought");
+    until(cx, "its tab kept", |cx| !is_italic(cx));
+    open(cx, "fixture-1", "Read the fixture");
+    assert_eq!(titles(cx, &shell), ["Read the fixture", "Child title"]);
+    // What it is part of takes the clicked one's tab, and Back returns.
+    click(cx, "issue-family-Part of-fixture-0");
+    until(cx, "the parent", |cx| {
+        cx.debug_bounds("issue-card-title-Parent title").is_some()
+    });
+    assert_eq!(titles(cx, &shell), ["Parent title", "Child title"]);
+    click(cx, "panel-back");
+    until(cx, "back to the item", |cx| {
+        cx.debug_bounds("issue-card-title-Read the fixture")
+            .is_some()
+    });
+    // One open already shows where it stands, its words with it.
+    click(cx, "issue-family-Children-fixture-2");
+    until(cx, "the child's own tab", |cx| {
+        cx.debug_bounds("issue-card-title-Child title").is_some()
+    });
+    assert_eq!(titles(cx, &shell), ["Read the fixture", "Child title"]);
+    // A double click on its tab keeps the other.
+    let (name, _) = item_tabs(cx, &shell).swap_remove(0);
+    let tab = format!("panel-tab-{name}");
+    click(cx, &tab);
+    until(cx, "its italic tab", is_italic);
+    let at = cx.debug_bounds(tab.leak()).unwrap().center();
+    cx.simulate_event(gpui::MouseDownEvent {
+        position: at,
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        position: at,
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    until(cx, "it kept", |cx| !is_italic(cx));
+    open(cx, "fixture-0", "Parent title");
+    assert_eq!(titles(cx, &shell).len(), 3);
+    close_items(cx, &shell);
+    // The list shows again; its key hides the panel once it has the
+    // keyboard.
+    let hub = shell.read_with(cx, |shell, _| shell.hub().clone());
+    for _ in 0..2 {
+        if hub.read_with(cx, |hub, _| hub.panel.shows("issue/issues", "sessions")) {
+            cx.simulate_keystrokes("ctrl-shift-j");
+        }
+    }
     until(cx, "panel closed", |cx| {
         cx.debug_bounds("issue-panel").is_none()
     });

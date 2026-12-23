@@ -1,7 +1,7 @@
 //! An item in the Issue panel's tree opens its details in a card beside
 //! its row (AH84 Q6 B): what it is, how it stands, who has it and what it
 //! is part of, with what can be done to it. Its text, family and children
-//! are read in the panel, through Open.
+//! are read in a tab of the panel, through Open.
 
 use crate::Issue;
 use crate::store::issue::RowKey;
@@ -173,9 +173,9 @@ impl Issue {
             CardAct::new("issue-glance-open", "Open", move |window, cx| {
                 let _ = me.update(cx, |w, cx| {
                     w.close_glance(cx);
-                    w.panel_item = Some(open.clone());
-                    window.focus(&w.panel_focus, cx);
-                    cx.notify();
+                    if let Some(row) = w.board.position(&open) {
+                        w.open_row_beside(row, false, window, cx);
+                    }
                 });
             })
             .key('o')

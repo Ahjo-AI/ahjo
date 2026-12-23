@@ -8,7 +8,9 @@ use ahjo_app_kit::panel::Panel;
 use ahjo_app_kit::popup::OpensPopup;
 use ahjo_app_kit::theme::{Theme, size};
 use ahjo_app_kit::widgets::{kit, pane};
-use gpui::{AnyElement, Context, MouseButton, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, ClickEvent, Context, MouseButton, SharedString, Window, div, prelude::*, px,
+};
 
 /// A tab's words give way in the middle past this many letters.
 const LABEL: usize = 24;
@@ -34,9 +36,10 @@ impl Shell {
     ) -> AnyElement {
         let open = self.panel_contents(cx);
         let at = open.iter().position(|p| p.name == shown.name);
-        // The tab shown is brought into sight when it or the panel's width
+        let past = self.tabs_out_of_sight(open.len());
+        // The tab shown is brought into sight when it or the row's width
         // changes, not held there: the row can be scrolled.
-        let now = Some((shown.name.clone(), width));
+        let now = Some((shown.name.clone(), width, past > 0));
         if self.panel_tab_was != now {
             self.panel_tab_was = now;
             if let Some(at) = at {
@@ -61,7 +64,6 @@ impl Shell {
             row = row.child(self.panel_tab(panel, panel.name == shown.name, t, cx));
         }
         let me = cx.weak_entity();
-        let past = self.tabs_out_of_sight(open.len());
         let acts = div()
             .flex_none()
             .flex()
@@ -119,6 +121,7 @@ impl Shell {
     ) -> AnyElement {
         let name = panel.name.clone();
         let label = panel.label(cx);
+        let preview = self.hub.read(cx).panel.is_preview(&name);
         let group = SharedString::from(format!("panel-tab-{name}"));
         let selector = group.to_string();
         let (show, close, middle, menu) = (name.clone(), name.clone(), name.clone(), name.clone());
@@ -127,7 +130,13 @@ impl Shell {
             .debug_selector(move || selector.clone())
             .when(active, |d| d.bg(t.surface))
             .tooltip(kit::tip(label.clone()))
-            .child(pane::middle(&label, LABEL))
+            .child(
+                div()
+                    .when(preview, |d| {
+                        d.italic().debug_selector(|| "panel-tab-italic".into())
+                    })
+                    .child(pane::middle(&label, LABEL)),
+            )
             .child(
                 kit::cross(t, format!("panel-tab-close-{name}"))
                     .size(px(size::COUNT))
@@ -152,7 +161,12 @@ impl Shell {
                     s.panel_tab_menu(&menu, cx)
                 }),
             )
-            .on_click(cx.listener(move |s, _, window, cx| s.show_panel_tab(&show, window, cx)))
+            .on_click(cx.listener(move |s, e: &ClickEvent, window, cx| {
+                if e.click_count() > 1 {
+                    s.hub.update(cx, |h, cx| h.keep_panel(&show, cx));
+                }
+                s.show_panel_tab(&show, window, cx);
+            }))
             .into_any_element()
     }
 
@@ -206,6 +220,14 @@ impl Shell {
         let page = self.shown_page().unwrap_or_default();
         if self.hub.read(cx).panel.shows(name, page) {
             rows[0] = rows[0].clone().chord("Ctrl+W");
+        }
+        if self.hub.read(cx).panel.is_preview(name) {
+            let (me, name) = (me.clone(), name.to_owned());
+            rows.push(MenuRow::new("Keep open", move |_, cx| {
+                let _ = me.update(cx, |s, cx| {
+                    s.hub.update(cx, |h, cx| h.keep_panel(&name, cx));
+                });
+            }));
         }
         if !others.is_empty() {
             rows.push(MenuRow::new("Close others", move |window, cx| {

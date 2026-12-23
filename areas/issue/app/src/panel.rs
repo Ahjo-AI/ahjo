@@ -1,10 +1,9 @@
 //! Issues in the window's panel (Ctrl+Shift+J), beside any page: the focused
-//! session's project's open work as the page's tree, or an item from it
-//! read in place, Back going back to the tree.
+//! session's project's open work as the page's tree. An item opened from it
+//! has a tab of its own ([`crate::beside`]).
 use crate::Issue;
 use crate::store::issue::outline::{self, Line};
 use crate::tokens::*;
-use crate::view::Place;
 use ahjo_app_kit::popup::{self, OpensPopupOnClick};
 use ahjo_app_kit::theme::{FAMILY, Theme, size, theme};
 use ahjo_app_kit::widgets::field::{self, FieldEvent};
@@ -27,9 +26,8 @@ impl Panel {
     }
 }
 impl Render for Panel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.work
-            .update(cx, |work, cx| work.render_panel(window, cx))
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.work.update(cx, |work, cx| work.render_panel(cx))
     }
 }
 impl ahjo_app_kit::panel::PanelView for Panel {
@@ -40,25 +38,16 @@ impl ahjo_app_kit::panel::PanelView for Panel {
         self.work.update(cx, |work, cx| work.panel_head(cx))
     }
     fn can_go_back(&self, cx: &gpui::App) -> bool {
-        let work = self.work.read(cx);
-        work.panel_item.is_some() || work.panel_picking
+        self.work.read(cx).panel_picking
     }
     fn go_back(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.work.update(cx, |work, cx| {
-            if work.panel_picking {
-                work.panel_picking = false;
-            } else {
-                work.panel_item = None;
-            }
+            work.panel_picking = false;
             cx.notify();
         });
     }
     fn focus(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
-        let work = self.work.read(cx);
-        Some(match work.panel_item {
-            Some(_) => work.panel_focus.clone(),
-            None => work.panel_search.focus_handle(cx),
-        })
+        Some(self.work.read(cx).panel_search.focus_handle(cx))
     }
 }
 
@@ -80,15 +69,11 @@ impl Issue {
         self.read_live(cx);
         self.host
             .show_panel(ahjo_app_kit::panel::Panel::new(PANEL, panel), cx);
-        if self.panel_item.is_some() {
-            window.focus(&self.panel_focus, cx);
-        } else {
-            field::focus(&self.panel_search, window, cx);
-        }
+        field::focus(&self.panel_search, window, cx);
     }
 
     /// Typing in the panel's find narrows the tree to the matches; Enter
-    /// reads the first.
+    /// opens the first in a tab that is kept.
     pub(crate) fn panel_search_event(
         &mut self,
         ev: FieldEvent,
@@ -102,12 +87,7 @@ impl Issue {
         if ev == FieldEvent::Submit
             && let Some(&row) = self.panel_rows(cx).first()
         {
-            self.panel_item = self
-                .board
-                .rows
-                .get(row)
-                .map(crate::store::issue::RowKey::of);
-            window.focus(&self.panel_focus, cx);
+            self.open_row_beside(row, true, window, cx);
         }
         cx.notify();
     }
@@ -138,19 +118,9 @@ impl Issue {
         }
     }
 
-    /// The panel's header: the item's head, else what the panel lists
-    /// (the project, chosen there).
+    /// The panel's header: the project it lists, chosen there.
     fn panel_head(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
-        if let Some(row) = self
-            .panel_item
-            .as_ref()
-            .and_then(|key| self.board.position(key))
-        {
-            return self
-                .detail_head(&t, row, Place::Panel, cx)
-                .into_any_element();
-        }
         if self.panel_picking {
             return pane::title(&t, "Project").into_any_element();
         }
@@ -179,19 +149,12 @@ impl Issue {
             .into_any_element()
     }
 
-    fn render_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
-        let item = self
-            .panel_item
-            .as_ref()
-            .and_then(|key| self.board.position(key));
-        let inner = match item {
-            Some(row) => {
-                self.take_in_hand(row, Place::Panel, window, cx);
-                self.detail(&t, row, Place::Panel, cx)
-            }
-            None if self.panel_picking => self.panel_projects(&t, cx),
-            None => {
+        let inner = if self.panel_picking {
+            self.panel_projects(&t, cx)
+        } else {
+            {
                 let project = self.panel_project(cx);
                 let finding = !self.panel_search.read(cx).text.trim().is_empty();
                 let lines = if finding {
@@ -231,7 +194,7 @@ impl Issue {
                                     .map(|(s, c)| pane::meta(&t, s, Some(c))),
                             )
                             // A row opens its details beside it; Open
-                            // there reads the item in the panel.
+                            // there opens the item in a tab.
                             .on_popup_click(popup::to_page(
                                 cx.entity().downgrade(),
                                 move |w, spot, window, cx| {
@@ -249,14 +212,13 @@ impl Issue {
                             .into_any_element(),
                     ),
                 );
-                panel_frame(find, rows)
+                panel_frame(find, rows, &self.panel_scroll)
             }
         };
         // The terminals decide its width.
         div()
             .id("issue-panel")
             .debug_selector(|| "issue-panel".into())
-            .track_focus(&self.panel_focus)
             .on_key_down(cx.listener(Self::panel_key))
             .size_full()
             .flex()
@@ -290,16 +252,16 @@ impl Issue {
                     })),
             );
         }
-        panel_frame(div(), rows)
+        panel_frame(div(), rows, &self.panel_projects_scroll)
     }
 }
 
 /// The panel's find (or nothing) over its rows, which scroll.
-fn panel_frame(head: Div, rows: Div) -> Div {
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .child(head)
-        .child(pane::scroll("issue-panel-rows").flex_1().child(rows))
+fn panel_frame(head: Div, rows: Div, held: &gpui::ScrollHandle) -> Div {
+    div().size_full().flex().flex_col().child(head).child(
+        pane::scroll("issue-panel-rows")
+            .track_scroll(held)
+            .flex_1()
+            .child(rows),
+    )
 }

@@ -163,7 +163,7 @@ at that thing. The user's eyes and hand stay where they were.
     card's Open.
   - A card on a relay's own board opens its editor in the panel.
   - A row of the Issue panel's tree opens its item's card, and the card's
-    Open reads the item in the panel. A Bead id pressed in a terminal opens
+    Open reads the item in a tab of the panel. A Bead id pressed in a terminal opens
     straight in the panel, since that is reading.
   - Operations shows its prompts and timers in cards, and opens the editor
     where the card stood; nothing of it opens in the panel.

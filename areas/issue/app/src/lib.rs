@@ -191,18 +191,21 @@ pub struct Issue {
     reveal: bool,
     /// The item's finished family shows, not one line saying how many.
     show_finished: bool,
-    /// The panel over the terminals, made the first time it opens, and the
-    /// item it shows instead of its tree.
+    /// The panel over the terminals, made the first time it opens, and
+    /// where its tree and its projects are scrolled to.
     panel: Option<Entity<panel::Panel>>,
-    pub(crate) panel_item: Option<RowKey>,
+    panel_scroll: gpui::ScrollHandle,
+    panel_projects_scroll: gpui::ScrollHandle,
+    /// The items this page opened in tabs of the panel.
+    cards: Vec<gpui::WeakEntity<beside::Card>>,
+    /// Draws an item in a tab: another reached from it opens in its own.
+    is_in_tab: bool,
     /// The panel lists the projects to choose from, and the one chosen in
     /// it since it opened.
     pub(crate) panel_picking: bool,
     panel_project: Option<String>,
-    /// The panel's find, which has the keyboard when Ctrl+Shift+J opens it, and
-    /// what holds the keyboard in the panel once the find is left.
+    /// The panel's find, which has the keyboard when Ctrl+Shift+J opens it.
     panel_search: Entity<TextField>,
-    pub(crate) panel_focus: FocusHandle,
     /// The details card open beside a row of the panel's tree.
     glance: Option<glance::Glance>,
     glances: u64,
@@ -340,7 +343,7 @@ impl Page for Issue {
             ..
         } = ask
         {
-            self.open_beside(id, node, window, cx);
+            self.open_beside(id, node, beside::Opening::default(), window, cx);
         } else if let Ask::Reveal { id, node, .. } = ask {
             self.wanted = Some((id, node.map(|n| n.to_string())));
             self.open_wanted(cx);
@@ -473,11 +476,13 @@ impl Issue {
             wanted: None,
             sessions,
             panel: None,
-            panel_item: None,
+            panel_scroll: gpui::ScrollHandle::new(),
+            panel_projects_scroll: gpui::ScrollHandle::new(),
+            cards: Vec::new(),
+            is_in_tab: false,
             panel_picking: false,
             panel_project: None,
             panel_search,
-            panel_focus: cx.focus_handle(),
             glance: None,
             glances: 0,
             glance_focus: cx.focus_handle(),
@@ -1347,8 +1352,15 @@ impl Issue {
         true
     }
 
-    /// Shows a row reached from the item in hand, which joins the trail.
+    /// Shows a row reached from the item in hand, which joins the trail; in
+    /// a tab, the row opens in its own.
     pub fn follow_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        if self.is_in_tab {
+            if let Some(r) = self.board.rows.get(row) {
+                cx.emit(beside::Reached(r.reference.clone()));
+            }
+            return;
+        }
         let from = self
             .shown_row()
             .map(|r| (self.selected_node.clone(), RowKey::of(&self.board.rows[r])));

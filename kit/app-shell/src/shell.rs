@@ -68,9 +68,10 @@ pub struct Shell {
     /// tabs hidden or covered: a keyboard anywhere in it is in that.
     pub(crate) is_passing_on_top: bool,
     /// The row of the panel's tabs, and the tab it was last brought to
-    /// with the panel's width then.
+    /// with the panel's width then, and whether the row gave way to the
+    /// list of those that do not fit.
     pub(crate) panel_scroll: gpui::ScrollHandle,
-    pub(crate) panel_tab_was: Option<(String, f32)>,
+    pub(crate) panel_tab_was: Option<(String, f32, bool)>,
     /// The panel's area: the keyboard is in the panel while it is within.
     pub(crate) panel_focus: FocusHandle,
     /// The part of it that holds what is there for one act.

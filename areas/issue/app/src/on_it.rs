@@ -13,7 +13,7 @@ use crate::Issue;
 use crate::live::NodeLive;
 use crate::store::issue::{Row, RowKey, Status, Tracker, when};
 use crate::tokens::ON_IT_W;
-use crate::view::{Place, mark};
+use crate::view::mark;
 
 /// A row's label, what it names and what is said of it.
 struct Line {
@@ -153,13 +153,7 @@ impl Issue {
 
     /// The part above an open Bead's text; none when there is nothing to
     /// say and nobody to start.
-    pub(crate) fn on_it(
-        &self,
-        t: &Theme,
-        row: usize,
-        place: Place,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    pub(crate) fn on_it(&self, t: &Theme, row: usize, cx: &mut Context<Self>) -> Option<Div> {
         let r = &self.board.rows[row];
         let project = &self.board.projects[r.project];
         if r.status == Status::Closed || project.tracker != Tracker::Beads {
@@ -189,7 +183,7 @@ impl Issue {
             // Said once for the lines under it.
             let label = if line.label == before { "" } else { line.label };
             before = line.label;
-            part = part.child(self.on_it_row(t, label, line, node.clone(), place, cx));
+            part = part.child(self.on_it_row(t, label, line, node.clone(), cx));
         }
         if startable {
             let key = RowKey::of(r);
@@ -214,7 +208,6 @@ impl Issue {
         label: &'static str,
         line: Line,
         node: Option<String>,
-        place: Place,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selector = format!("issue-on-it-{}", line.id);
@@ -255,7 +248,7 @@ impl Issue {
         row.on_click(
             cx.listener(move |w, _: &ClickEvent, _: &mut Window, cx| match &opens {
                 Opens::Address(url) => cx.open_url(url),
-                Opens::Row(i) => w.go(*i, place, cx),
+                Opens::Row(i) => w.follow_row(*i, cx),
                 // A session shows in Peek over this page (desk AH138).
                 Opens::Session(id) => w.reveal_live("session", id, node.clone(), true, cx),
                 Opens::Run(id) => w.reveal_live("run", id, node.clone(), false, cx),

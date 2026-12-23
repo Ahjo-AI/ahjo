@@ -88,6 +88,9 @@ pub struct Panel {
     /// relay's card): it stands under the tabs, and hiding the panel closes
     /// it.
     pub passing: bool,
+    /// Merely clicked: the next one clicked takes its tab, until it is kept
+    /// ([`crate::Host::keep_panel`]).
+    pub preview: bool,
     pub(crate) label: Rc<dyn Fn(&App) -> SharedString>,
     pub(crate) head: Head,
     pub(crate) can_go_back: Rc<dyn Fn(&App) -> bool>,
@@ -117,6 +120,7 @@ impl Panel {
             on: SideOn::EveryPage,
             wide: false,
             passing: false,
+            preview: false,
             label: Rc::new(move |cx| {
                 label
                     .upgrade()
@@ -155,6 +159,13 @@ impl Panel {
     /// There for one act: it closes when that is done or the panel hides.
     pub fn passing(mut self) -> Self {
         self.passing = true;
+        self
+    }
+
+    /// Merely clicked: its tab is in italics, and the next one clicked in
+    /// that part takes its place, unless it is kept first.
+    pub fn preview(mut self, preview: bool) -> Self {
+        self.preview = preview;
         self
     }
 
@@ -436,6 +447,10 @@ pub trait Named {
     fn is_passing(&self) -> bool {
         false
     }
+    /// Whether it was merely clicked, so the next one takes its tab.
+    fn is_preview(&self) -> bool {
+        false
+    }
 }
 
 impl Named for Panel {
@@ -450,6 +465,9 @@ impl Named for Panel {
     }
     fn is_passing(&self) -> bool {
         self.passing
+    }
+    fn is_preview(&self) -> bool {
+        self.preview
     }
 }
 
@@ -490,13 +508,21 @@ impl<T: Named> Part<T> {
             .filter(move |c| c.stands_on(page))
     }
 
-    /// Shows `content` in its own tab, or in a new one after the one shown.
+    /// Whether content `name` is in the tab the next one clicked takes.
+    pub fn is_preview(&self, name: &str) -> bool {
+        self.tabs.is_preview(&name.to_owned())
+    }
+
+    /// Shows `content` in its own tab, or in a new one after the one shown;
+    /// one merely clicked in the tab of the one clicked before it.
     fn show(&mut self, content: T) {
         let name = content.name().to_owned();
         let after = self.tabs.recent().first().and_then(|k| self.tabs.at(k));
         self.contents.retain(|c| c.name() != name);
+        self.tabs.show(name, !content.is_preview(), after);
         self.contents.push(content);
-        self.tabs.show(name, true, after);
+        self.contents
+            .retain(|c| self.tabs.open.iter().any(|t| t.key == c.name()));
     }
 
     fn close(&mut self, name: &str) {
@@ -541,6 +567,11 @@ impl<T> Default for Parts<T> {
 impl<T: Named> Parts<T> {
     pub fn parts(&self) -> &[Part<T>] {
         &self.parts
+    }
+
+    /// Whether content `name` is in a tab the next one clicked takes.
+    pub fn is_preview(&self, name: &str) -> bool {
+        self.parts.iter().any(|p| p.is_preview(name))
     }
 
     /// Whether the tabs show beside page `page`. Those that opened a hidden
@@ -626,11 +657,15 @@ impl<T: Named> Parts<T> {
             Some(part) => part.show(content),
             None => self.parts.push(Part::with(content)),
         }
+        // One it took the tab of is gone.
+        let parts = &self.parts;
+        self.alone
+            .retain(|n| parts.iter().any(|p| p.content(n).is_some()));
         self.open = true;
     }
 
-    /// Brings content `name` forward, if it is open: its tab, or over what
-    /// else is there for one act.
+    /// Brings content `name` forward, if it is open: its tab, with the tabs
+    /// showing, or over what else is there for one act.
     pub fn select(&mut self, name: &str) {
         if let Some(at) = self.passing.iter().position(|c| c.name() == name) {
             let content = self.passing.remove(at);
@@ -639,13 +674,21 @@ impl<T: Named> Parts<T> {
         }
         for part in &mut self.parts {
             if part.content(name).is_some() {
-                part.tabs.show(name.to_owned(), true, None);
+                part.tabs.show(name.to_owned(), false, None);
+                self.open = true;
                 self.tabs_last = true;
                 if !self.alone.iter().any(|n| n == name) {
                     self.alone.clear();
                 }
             }
         }
+    }
+
+    /// Keeps the tab of content `name`: the next one clicked opens beside
+    /// it. Whether that changed it.
+    pub fn keep(&mut self, name: &str) -> bool {
+        let part = self.parts.iter_mut().find(|p| p.is_preview(name));
+        part.map(|p| p.tabs.keep(&name.to_owned())).is_some()
     }
 
     /// Shows or hides the tabs; without any they stay hidden. What is there
@@ -783,6 +826,43 @@ mod tests {
         parts.remove("sessions/send");
         assert!(shown(&parts, "").is_empty());
         assert_eq!(tabs(&parts), ["issue/list", "files/files"]);
+    }
+
+    #[test]
+    fn the_next_one_clicked_takes_the_tab_until_it_is_kept() {
+        struct Clicked(&'static str, bool);
+        impl Named for Clicked {
+            fn name(&self) -> &str {
+                self.0
+            }
+            fn page(&self) -> &str {
+                "issue"
+            }
+            fn is_preview(&self) -> bool {
+                self.1
+            }
+        }
+        let open = |parts: &Parts<Clicked>| -> Vec<&str> {
+            parts.parts[0].tabs_on("").map(|c| c.0).collect()
+        };
+        let mut parts = Parts::default();
+        parts.show(Clicked("list", false), false);
+        for name in ["one", "two", "three"] {
+            parts.show(Clicked(name, true), false);
+        }
+        assert_eq!(open(&parts), ["list", "three"]);
+        assert!(parts.get("one").is_none(), "what gave way is dropped");
+        // Coming back to its tab does not keep it; asking to does.
+        parts.select("list");
+        parts.select("three");
+        assert!(parts.parts[0].is_preview("three"));
+        assert!(parts.keep("three") && !parts.keep("three"));
+        parts.show(Clicked("four", true), false);
+        assert_eq!(open(&parts), ["list", "three", "four"]);
+        // Opened on purpose where it was only clicked, it is kept.
+        parts.show(Clicked("four", false), false);
+        parts.show(Clicked("five", true), false);
+        assert_eq!(open(&parts), ["list", "three", "four", "five"]);
     }
 
     #[test]

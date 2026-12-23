@@ -651,6 +651,20 @@ impl Host {
         self.update(cx, |h, cx| h.show_panel(panel, cx));
     }
 
+    /// Brings the tab of this page's content `name` forward, and the panel
+    /// with it, if it is open.
+    pub fn select_panel(&self, name: &str, cx: &mut App) {
+        let name = self.layer_name(name);
+        self.update(cx, |h, cx| h.select_panel(&name, cx));
+    }
+
+    /// Keeps the tab of this page's content `name`, as one written on is:
+    /// the next one merely clicked opens beside it.
+    pub fn keep_panel(&self, name: &str, cx: &mut App) {
+        let name = self.layer_name(name);
+        self.update(cx, |h, cx| h.keep_panel(&name, cx));
+    }
+
     /// Closes the tab of this page's content `name`: the one shown before
     /// it shows, or the panel hides when none is left.
     pub fn close_panel(&self, name: &str, cx: &mut App) {
