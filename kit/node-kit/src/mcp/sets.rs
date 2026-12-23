@@ -487,6 +487,8 @@ impl Relays {
         };
         let mut args = args.clone();
         super::once::hoist(&mut args);
+        // A retry by the tool's other name is the same call to its key.
+        args["command"] = given.command.clone().into();
         // A refusal goes back as the server gave it, past the key's keeper,
         // which knows only what went well and what did not.
         let refusal = Arc::new(Mutex::new(None));

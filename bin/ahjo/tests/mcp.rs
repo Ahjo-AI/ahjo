@@ -553,7 +553,7 @@ async fn fake_bridge() -> (
                         // Like Ahjo Brain's server, it says its old names when asked.
                         let mut listed = json!({ "tools": bridge_tools() });
                         if params["_meta"]["ahjo/renamed"] == true {
-                            listed["_meta"] = json!({ "ahjo/renamed": { "find": "search" } });
+                            listed["_meta"] = json!({ "ahjo/renamed": { "find": "search", "write": "brain_write" } });
                         }
                         json!({ "result": listed })
                     }
@@ -562,6 +562,13 @@ async fn fake_bridge() -> (
                         json!({ "result": {
                             "content": [{ "type": "text", "text": found.to_string() }],
                             "structuredContent": found,
+                        } })
+                    }
+                    ("tools/call", Some("brain_write")) => {
+                        let wrote = json!({ "wrote": params["arguments"]["slug"] });
+                        json!({ "result": {
+                            "content": [{ "type": "text", "text": wrote.to_string() }],
+                            "structuredContent": wrote,
                         } })
                     }
                     // A tool's error that says so in both copies.
@@ -647,6 +654,13 @@ fn bridge_tools() -> Value {
             "inputSchema": { "type": "object" },
             "outputSchema": { "type": "object" },
         },
+        // Swarm's own brain area has a command of this name.
+        {
+            "name": "brain_write",
+            "description": "Write a brain page.",
+            "inputSchema": { "type": "object", "properties": { "slug": { "type": "string" } } },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false },
+        },
     ])
 }
 
@@ -684,7 +698,8 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
     for set in ["/mcp/assistant", "/mcp/muse"] {
         for tool in list(address, set).await {
             let name = tool["name"].as_str().unwrap();
-            assert!(!name.starts_with("brain_"), "{set} lists {name}");
+            let is_swarms = name.starts_with("brain_") && name != "brain_write";
+            assert!(!is_swarms, "{set} lists {name}");
         }
     }
 
@@ -798,6 +813,34 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
     assert_eq!(not_change["code"], "read_only", "{not_change}");
     let through = run("command_change", "edit_page", edit).await;
     assert_eq!(through["error"], refused["error"], "{through}");
+    // The bridge's tool, not Swarm's command of that name; and one retried
+    // by its other name is done once.
+    let write = found("brain_write").await;
+    assert_eq!(write["name"], "brain_write", "{write}");
+    assert!(
+        write["input_schema"]["properties"]["slug"].is_object(),
+        "{write}"
+    );
+    while taken.try_recv().is_ok() {}
+    let mut answers = Vec::new();
+    for name in ["write", "brain_write"] {
+        let write = json!({ "command": name, "arguments": { "slug": "ice" },
+            "idempotency_key": "once" });
+        answers.push(call(door, "/mcp/assistant", "command_change", write).await);
+    }
+    assert_eq!(answers[0]["structuredContent"]["wrote"], "ice");
+    assert_eq!(
+        answers[1]["structuredContent"], answers[0]["structuredContent"],
+        "{answers:?}"
+    );
+    let mut calls = 0;
+    while let Ok(message) = taken.try_recv() {
+        if message["method"] == "tools/call" {
+            assert_eq!(message["params"]["name"], "brain_write");
+            calls += 1;
+        }
+    }
+    assert_eq!(calls, 1);
     let stray = json!({ "command": "search", "query": "x" });
     let stray = error_of(&call(door, "/mcp/assistant", "command_read", stray).await);
     assert_eq!(stray["code"], "invalid_argument", "{stray}");
@@ -815,6 +858,9 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
             "command_search",
             "swarm_read",
             "command_read",
+            "command_change",
+            "command_change",
+            "command_search",
             "command_change",
             "command_change",
             "command_read",
@@ -854,7 +900,7 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
         assert!(
             !names
                 .iter()
-                .any(|n| n.as_str().unwrap().starts_with("brain_")),
+                .any(|n| n.as_str().unwrap().starts_with("brain_") && *n != "brain_write"),
             "{set}: {names:?}"
         );
         let read = json!({ "command": "brain_search", "arguments": { "query": "lake" } });
