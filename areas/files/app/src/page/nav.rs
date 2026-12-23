@@ -815,7 +815,10 @@ impl FilesPage {
             return;
         }
         if self.sees_theirs() && self.place.is_none() {
+            self.palette = false;
+            self.clear_find(cx);
             self.show_mine(n, cx);
+            window.focus(&self.theirs_focus, cx);
             return;
         }
         if self.place.is_none() {

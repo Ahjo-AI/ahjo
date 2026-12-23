@@ -1340,7 +1340,7 @@ impl FilesPage {
             let ready = seeing.is_some_and(|s| s.merge.is_settled());
             let words = seeing.map_or_else(
                 || "It changed on disk since you began. Your edit is kept.".into(),
-                |s| s.merge.says(),
+                |s| s.says.clone(),
             );
             return Some(
                 line(words)

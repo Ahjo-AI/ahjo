@@ -5621,6 +5621,12 @@ fn undo_over_save_both_never_takes_theirs_out_unasked(cx: &mut TestAppContext) {
     page.update_in(cx, |p, w, cx| p.save_both(w, cx));
     press(cx, "ctrl-z");
     assert_eq!(text_of(cx, &page), format!("my {NOTE}"));
+    // At once, so it holds whatever becomes of the file shown.
+    page.read_with(cx, |p, _| {
+        assert!(p.opened.as_ref().unwrap().saving.is_some());
+        let draft = p.drafts.values().next().unwrap();
+        assert_eq!(draft.base, ahjo_files_app::open::version(NOTE.as_bytes()));
+    });
     until(cx, "the save refused", |cx| {
         page.read_with(cx, |p, _| p.opened.as_ref().unwrap().saving.is_none())
     });
@@ -5663,6 +5669,38 @@ fn undo_over_save_both_never_takes_theirs_out_unasked(cx: &mut TestAppContext) {
     assert_eq!(text_of(cx, &page), twice);
     assert!(base_is(cx, twice));
     assert!(page.read_with(cx, |p, _| p.drafts.is_empty()));
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Undone and then left before the save was answered: the edit is kept
+/// apart from what was saved, and saving it asks.
+#[gpui::test]
+fn undone_and_left_while_save_both_is_on_its_way_still_asks(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-both-undone-left");
+    std::fs::write(root.join("note.txt"), NOTE).unwrap();
+    let running = start(root.clone());
+    let (page, cx) = with_mine(cx, &running);
+    std::fs::write(root.join("note.txt"), "one\ntwo\nfirst\n").unwrap();
+    cx.simulate_keystrokes("ctrl-s");
+    shows(cx, "conflict-both");
+    page.update_in(cx, |p, w, cx| p.save_both(w, cx));
+    press(cx, "ctrl-z");
+    page.update(cx, |p, cx| {
+        assert!(p.opened.as_ref().unwrap().saving.is_some());
+        p.back_to_list(cx);
+    });
+    let both = "my one\ntwo\nfirst\n";
+    until(cx, "saved", |_| on_disk(&root) == both);
+    cx.run_until_parked();
+    let note = root.join("note.txt").to_string_lossy().into_owned();
+    page.update_in(cx, |p, w, cx| p.open(note, w, cx));
+    until(cx, "the edit", |cx| {
+        text_of(cx, &page) == format!("my {NOTE}")
+    });
+    page.update(cx, |p, cx| p.save(cx));
+    shows(cx, "conflict-both");
+    assert_eq!(on_disk(&root), both);
     drop(running);
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -147,10 +147,8 @@ pub struct Opened {
     pub see_due: Option<String>,
     /// Each Save both since it was opened, for undo and redo to follow.
     pub joins: Vec<Joined>,
-    /// How many of them the text holds, and how many what it begins from
-    /// does: they differ while a save is on its way.
+    /// How many of them the text holds.
     joined: usize,
-    based: usize,
     /// This open of a web page was dealt with outside the app (ADR 0006):
     /// run in the system's browser, or the user told why it could not.
     pub outside_done: bool,
@@ -254,7 +252,6 @@ impl Opened {
             see_due: None,
             joins: vec![],
             joined: 0,
-            based: 0,
             outside_done: false,
             cannot_show: None,
             open_id: {
@@ -269,8 +266,9 @@ impl Opened {
     }
 
     /// After `sent` was written to `target` (this file, or a copy beside
-    /// it): the file as the device now has it.
-    pub fn wrote(&mut self, target: &str, sent: &str) {
+    /// it), an edit that began from version `over`: the file as the device
+    /// now has it.
+    pub fn wrote(&mut self, target: &str, sent: &str, over: &str) {
         self.saving = None;
         self.same_on_disk();
         if target != self.path {
@@ -278,10 +276,17 @@ impl Opened {
             self.name = super::store::paths::base_name(target).to_owned();
         }
         let base = version(sent.as_bytes());
-        if let Some(j) = self.based.checked_sub(1) {
-            self.joins[j].after = (sent.to_owned(), base.clone());
+        if let Some(j) = self.joins.iter_mut().rfind(|j| j.after.1 == over) {
+            j.after = (sent.to_owned(), base.clone());
         }
         self.begins_from(sent, base);
+    }
+
+    /// What was just written is not what `edit` begins from: a Save both
+    /// was undone, or redone, while it was on its way.
+    pub fn unjoined(&mut self, edit: &Draft) {
+        self.begins_from(&edit.from, edit.base.clone());
+        self.on_disk = OnDisk::Changed;
     }
 
     /// The edit begins from `text`, which is version `base` on the device:
@@ -332,36 +337,27 @@ impl Opened {
             after: (theirs.to_owned(), version.clone()),
         });
         self.joined += 1;
-        self.based = self.joined;
         self.begins_from(theirs, version);
     }
 
     /// Follows undo and redo over each Save both: with theirs taken out
     /// again the edit begins from what it began from before, so saving it
     /// asks, and does not take their lines out unasked. Whether what it
-    /// begins from changed; not before the save on its way is answered.
+    /// begins from changed.
     pub fn follow(&mut self, text: &str) -> bool {
+        let (from, base);
         if self.joined > 0 && self.joins[self.joined - 1].mine == text {
             self.joined -= 1;
+            (from, base) = self.joins[self.joined].before.clone();
+            self.on_disk = OnDisk::Changed;
         } else if self.joins.get(self.joined).is_some_and(|j| j.both == text) {
+            (from, base) = self.joins[self.joined].after.clone();
             self.joined += 1;
-        }
-        if self.saving.is_some() || self.joined == self.based {
+            self.on_disk = OnDisk::Same;
+        } else {
             return false;
         }
-        let redone = self.joined > self.based;
-        self.based = self.joined;
-        let (from, base) = if redone {
-            self.joins[self.joined - 1].after.clone()
-        } else {
-            self.joins[self.joined].before.clone()
-        };
         self.begins_from(&from, base);
-        self.on_disk = if redone {
-            OnDisk::Same
-        } else {
-            OnDisk::Changed
-        };
         true
     }
 
@@ -415,6 +411,8 @@ pub struct Seeing {
     pub rows: Vec<merge::Row>,
     /// The rows a change to look at starts on.
     pub stops: Vec<usize>,
+    /// What changed, in words.
+    pub says: String,
     pub lang: Option<&'static syntax::Lang>,
     /// What each row starts inside, to colour it as code.
     pub carries: Vec<syntax::Carry>,
@@ -441,6 +439,7 @@ impl Seeing {
             }
         }
         Seeing {
+            says: merge.says(),
             merge,
             version,
             rows,

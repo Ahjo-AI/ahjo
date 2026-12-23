@@ -4,16 +4,6 @@
 use super::*;
 use crate::open::{After, Question};
 
-/// A save was answered: an edit whose Save both was undone or redone
-/// meanwhile begins from what it now holds.
-fn follow(o: &mut open::Opened, drafts: &mut HashMap<store::tabs::Key, Draft>) {
-    if let Some(d) = drafts.get_mut(&o.key())
-        && o.follow(&d.text)
-    {
-        (d.base, d.from) = (o.base.clone(), o.saved.clone());
-    }
-}
-
 impl FilesPage {
     /// Esc and Ctrl+Shift+I in the panel: put away, its unsaved edits asked
     /// about first.
@@ -263,8 +253,6 @@ impl FilesPage {
                     } else {
                         let o = p.opened.as_mut().unwrap();
                         let after = o.saving.take();
-                        follow(o, &mut p.drafts);
-                        let o = p.opened.as_ref().unwrap();
                         // Back at the text the file still has.
                         if o.whole() && p.drafts.get(&key).is_some_and(|d| d.text == o.saved) {
                             p.drafts.remove(&key);
@@ -303,14 +291,21 @@ impl FilesPage {
                 let mut after = After::Nothing;
                 // What was typed since is in the draft, whatever is shown.
                 let typed = p.drafts.remove(&key);
-                if let Some(d) = typed.and_then(|d| open::acknowledged(&d.text, &sent)) {
+                // A Save both undone or redone since begins from something
+                // else than what was saved over: it stays so, and asks.
+                let undone = typed.clone().filter(|d| d.base != base);
+                if let Some(d) = &undone {
+                    p.drafts.insert(new_key.clone(), d.clone());
+                } else if let Some(d) = typed.and_then(|d| open::acknowledged(&d.text, &sent)) {
                     p.drafts.insert(new_key.clone(), d);
                 }
                 if here {
                     let o = p.opened.as_mut().unwrap();
                     after = o.saving.unwrap_or(after);
-                    o.wrote(&target, &sent);
-                    follow(o, &mut p.drafts);
+                    o.wrote(&target, &sent, &base);
+                    if let Some(d) = &undone {
+                        o.unjoined(d);
+                    }
                     let (pretty, whole, editing) = (o.pretty.clone(), o.whole(), o.editing);
                     let saved = o.saved.clone();
                     p.pretty_code.update(cx, |code, cx| {
@@ -340,8 +335,10 @@ impl FilesPage {
                     // write when it comes back.
                     if let Some(mut kept) = p.tab_kept.remove(&key) {
                         after = kept.opened_mut().saving.unwrap_or(after);
-                        kept.opened_mut().wrote(&target, &sent);
-                        follow(kept.opened_mut(), &mut p.drafts);
+                        kept.opened_mut().wrote(&target, &sent, &base);
+                        if let Some(d) = &undone {
+                            kept.opened_mut().unjoined(d);
+                        }
                         p.tab_kept.insert(new_key.clone(), kept);
                     }
                 }
@@ -421,7 +418,6 @@ impl FilesPage {
         if let Some(kept) = self.tab_kept.get_mut(key) {
             let o = kept.opened_mut();
             o.saving = None;
-            follow(o, &mut self.drafts);
             // Back at the text the file still has.
             if self.drafts.get(key).is_some_and(|d| d.text == o.saved) {
                 self.drafts.remove(key);

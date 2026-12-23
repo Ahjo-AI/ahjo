@@ -305,18 +305,17 @@ impl Merge {
     pub fn says(&self) -> String {
         let (mut all, mut both) = (0, 0);
         for p in &self.pieces {
+            if !matches!(p.kind, Kind::Theirs | Kind::Both) {
+                continue;
+            }
             // A place picked as one may hold lines that did not change.
             let n: usize = changes(&self.was[p.was.clone()], &self.theirs[p.theirs.clone()])
                 .iter()
                 .map(|(was, theirs)| was.len().max(theirs.len()))
                 .sum();
-            match p.kind {
-                Kind::Theirs => all += n,
-                Kind::Both => {
-                    all += n;
-                    both += n;
-                }
-                _ => {}
+            all += n;
+            if p.kind == Kind::Both {
+                both += n;
             }
         }
         let count = |n: usize| if n == 1 { "line" } else { "lines" };
