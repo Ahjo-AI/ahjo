@@ -1014,6 +1014,9 @@ impl RelaysPage {
     }
     /// Opens card `id` with what the relay says of it.
     fn load_card(&mut self, id: &str, cx: &mut Context<Self>) {
+        // A port or limit chosen on the card before is not this card's.
+        self.leave_port(cx);
+        self.leave_limit(cx);
         let Some(m) = &self.state.relay else {
             return;
         };
@@ -1149,21 +1152,6 @@ impl RelaysPage {
                     .collect()
             })
             .unwrap_or_default();
-        // A port or limit chosen on the card before is not this card's.
-        self.port = None;
-        self.limit = None;
-        for field in [
-            &self.port_label,
-            &self.port_kind,
-            &self.limit_title,
-            &self.limit_attempts,
-            &self.limit_seconds,
-            &self.limit_warn,
-            &self.limit_tokens,
-            &self.limit_spent,
-        ] {
-            field.update(cx, |field, cx| field.set("", false, cx));
-        }
         self.editor = Some(Editor {
             kind,
             id: id.to_owned(),
@@ -1496,6 +1484,48 @@ impl RelaysPage {
             && let Some(base) = &mut ed.baseline
         {
             base.accept_fields(&current, range);
+        }
+    }
+    /// No port is chosen, and its fields hold nothing unsaved.
+    fn leave_port(&mut self, cx: &mut Context<Self>) {
+        self.port = None;
+        for field in [&self.port_label, &self.port_kind] {
+            field.update(cx, |field, cx| field.set("", false, cx));
+        }
+        self.accept_group(14..16, cx);
+    }
+    /// No limit is chosen, and its fields hold nothing unsaved.
+    fn leave_limit(&mut self, cx: &mut Context<Self>) {
+        self.limit = None;
+        for field in [
+            &self.limit_title,
+            &self.limit_attempts,
+            &self.limit_seconds,
+            &self.limit_warn,
+            &self.limit_tokens,
+            &self.limit_spent,
+        ] {
+            field.update(cx, |field, cx| field.set("", false, cx));
+        }
+        self.accept_group(16..22, cx);
+    }
+    /// Leaves the chosen port and limit where the relay no longer has them.
+    fn leave_what_is_gone(&mut self, cx: &mut Context<Self>) {
+        let Some(m) = &self.state.relay else {
+            return;
+        };
+        let ports = |id: &String| {
+            let mut all = (m.steps.iter()).flat_map(|s| s.inputs.iter().chain(&s.outputs));
+            all.any(|p| p.id == *id)
+        };
+        let port_gone = self.port.as_ref().is_some_and(|id| !ports(id));
+        let limit_gone =
+            (self.limit.as_ref()).is_some_and(|id| !m.limits.iter().any(|l| l.id == *id));
+        if port_gone {
+            self.leave_port(cx);
+        }
+        if limit_gone {
+            self.leave_limit(cx);
         }
     }
     fn select_port(&mut self, id: &str, label: &str, kind: &str, cx: &mut Context<Self>) {
@@ -2254,7 +2284,11 @@ impl RelaysPage {
                     ));
                     d.when(self.limit.is_some(), |d| {
                         d.child(div().child(self.limit_title.clone()))
-                            .child(div().child(self.limit_attempts.clone()))
+                            .child(
+                                div()
+                                    .debug_selector(|| "limit-attempts".into())
+                                    .child(self.limit_attempts.clone()),
+                            )
                             .child(div().child(self.limit_seconds.clone()))
                             .child(div().child(self.limit_warn.clone()))
                             .child(div().child(self.limit_tokens.clone()))

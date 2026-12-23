@@ -314,6 +314,10 @@ impl RelaysPage {
         if mode != Mode::Edit && open.is_some_and(|id| !self.on_board(&id)) {
             self.editor = None;
         }
+        // Or the port or limit chosen on it.
+        if mode != Mode::Edit && self.editor.is_some() {
+            self.leave_what_is_gone(cx);
+        }
         // An edit's error is told once, beside the edit that caused it.
         self.state.error = error.filter(|_| !(mode == Mode::Edit && self.editor.is_some()));
         if refresh {

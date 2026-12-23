@@ -2544,7 +2544,12 @@ impl RelaysPage {
         self.canvas.show((spot.0, spot.1, size.0, size.1));
         let (x, y) = (spot.0 as i64, spot.1 as i64);
         let patch = place_patch(kind, after, x, y);
-        if !self.writing && matches!(kind, board::Kind::Step | board::Kind::End) {
+        if !self.writing
+            && matches!(
+                kind,
+                board::Kind::Step | board::Kind::End | board::Kind::Limit
+            )
+        {
             self.new_step = Some((kind, beside.and_then(|c| leaving_port(&relay, &c.id))));
         }
         self.write_board(patch, WriteMode::Edit, cx);
@@ -2554,7 +2559,8 @@ impl RelaysPage {
     }
 
     /// After a write: a step or End that was being added now exists, so
-    /// wire it from the card it follows; a step opens for editing.
+    /// wire it from the card it follows; a step opens for editing. A limit
+    /// has no card on the board, so the step it caps opens on it.
     pub(super) fn created_step(&mut self, before: &Relay, cx: &mut Context<Self>) {
         let Some((kind, from)) = self.new_step.take() else {
             return;
@@ -2569,6 +2575,20 @@ impl RelaysPage {
             if let (Some(from), Some(end)) = (from, end) {
                 self.canvas_wire(from, None, Some(format!("{end}:in")), cx);
                 self.wires_new = self.writing;
+            }
+            return;
+        }
+        if kind == board::Kind::Limit {
+            let limit = self.state.relay.as_ref().and_then(|m| {
+                m.limits
+                    .iter()
+                    .find(|l| !before.limits.iter().any(|b| b.id == l.id))
+                    .map(|l| (l.id.clone(), l.scope.clone()))
+            });
+            if let Some((limit, step)) = limit {
+                self.edit_step(&step, cx);
+                self.editor_more = true;
+                self.select_limit(&limit, cx);
             }
             return;
         }

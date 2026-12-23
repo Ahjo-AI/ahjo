@@ -331,6 +331,44 @@ fn designs_a_multi_gate_relay_and_shows_findings_on_the_canvas(cx: &mut TestAppC
     click(cx, "redo");
     cards(cx, 1, 1);
     until(cx, "undo ready again", |cx| has(cx, "undo"));
+    // Pressing a card takes the keyboard from the filter. Undo with the
+    // step open closes what it takes away.
+    let step = read()["step"][0]["id"].as_str().unwrap().to_owned();
+    click(cx, "relay-filter");
+    click(cx, &format!("relay-card-{step}"));
+    until(cx, "the step open again", |cx| has(cx, "step-title"));
+    cx.simulate_input("zzz");
+    cx.run_until_parked();
+    assert!(has(cx, &relay), "typed into the filter");
+    click(cx, "undo");
+    cards(cx, 0, 0);
+    until(cx, "no panel on a step that is gone", |cx| {
+        !has(cx, "step-title") && has(cx, "redo")
+    });
+    click(cx, "redo");
+    cards(cx, 1, 1);
+    until(cx, "undo ready once more", |cx| has(cx, "undo"));
+    // A limit has no card, so the step it caps opens on it.
+    click(cx, "relay-more");
+    until(cx, "Add limit", |cx| has(cx, "menu-label-Add limit"));
+    click(cx, "menu-label-Add limit");
+    until(cx, "the new limit shown on its step", |cx| {
+        has(cx, "step-title") && has(cx, "limit-attempts")
+    });
+    assert_eq!(read()["limit"][0]["scope"], step.as_str());
+    // Undo takes the limit, so its fields go too; the step stays open.
+    until(cx, "the limit can be undone", |cx| has(cx, "undo"));
+    click(cx, "undo");
+    until(cx, "no fields for a limit that is gone", |cx| {
+        !has(cx, "limit-attempts") && has(cx, "step-title") && has(cx, "redo")
+    });
+    click(cx, "redo");
+    until(cx, "the limit back", |_| {
+        read()["limit"][0]["scope"] == step.as_str()
+    });
+    until(cx, "undo ready after the limit", |cx| has(cx, "undo"));
+    click(cx, "step-save");
+    until(cx, "the step closed", |cx| !has(cx, "step-title"));
     // Once something follows the Input, its + is gone: no wire runs past it.
     until(cx, "+ gone once wired", |cx| !has(cx, &next));
     for (button, field, count) in [("new-step", "step", 2), ("menu-label-Add gate", "gate", 1)] {
