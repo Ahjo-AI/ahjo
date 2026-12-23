@@ -283,18 +283,19 @@ fn file_report(
     input_cx: &mut gpui::VisualTestContext,
     shell: &gpui::Entity<ahjo_app_shell::Shell>,
     input: &str,
-) {
+) -> usize {
     input_cx.simulate_input(input);
     input_cx.simulate_keystrokes("ctrl-enter");
-    said(cx, shell, "Filed evidence-");
+    said(cx, shell, "Filed evidence-")
 }
 
-/// Waits for the status line to say what starts with `words`, and clears it.
+/// Waits for the status line to say what starts with `words`, and clears it:
+/// how many pictures it showed.
 fn said(
     cx: &mut gpui::VisualTestContext,
     shell: &gpui::Entity<ahjo_app_shell::Shell>,
     words: &str,
-) {
+) -> usize {
     until(cx, words, |cx| {
         shell.read_with(cx, |s, cx| {
             s.hub()
@@ -309,11 +310,11 @@ fn said(
     shell.update(cx, |s, cx| {
         s.hub().update(cx, |h, cx| {
             h.frame.update(cx, |f, cx| {
-                f.status = None;
                 cx.notify();
+                f.status.take().map_or(0, |s| s.pictures.len())
             })
         })
-    });
+    })
 }
 
 #[gpui::test]
@@ -536,7 +537,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     // Text only: no pin, window metadata, screenshot or terminal history.
     cx.simulate_keystrokes("ctrl-shift-f12");
     let mut plain = layer(cx);
-    let button = plain.debug_bounds("without-screenshot").unwrap().center();
+    let button = plain.debug_bounds("send-note").unwrap().center();
     plain.simulate_click(button, gpui::Modifiers::none());
     until(&mut plain, "text report", |cx| {
         cx.debug_bounds("report-goes").is_some()
@@ -665,7 +666,8 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     mark_area(&mut frozen);
     assert!(frozen.debug_bounds("report-sends-areas").is_some());
     to_project(&mut frozen);
-    file_report(cx, &mut frozen, &shell, "Only this part");
+    let shown = file_report(cx, &mut frozen, &shell, "Only this part");
+    assert_eq!(shown, 1, "what was sent is shown");
     gone(cx);
     assert_eq!(sent_since(&before), [marked], "only the area is sent");
     let report = kept_report(&running.store, 11);
@@ -678,15 +680,15 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     assert!(!text.contains("Korpi"), "no window is named:\n{text}");
     assert!(!report.evidence.contains("Sessions"), "{}", report.evidence);
 
-    // A spot beside it sends its line, and each line says whose the
-    // picture is.
+    // An area takes the place of a spot: what the button says goes is all
+    // that goes.
     let before = dropped();
     cx.simulate_keystrokes("ctrl-shift-f12");
     let mut frozen = layer(cx);
     pin(&mut frozen);
     assert!(frozen.debug_bounds("report-sends-whole").is_some());
     mark_area(&mut frozen);
-    until(&mut frozen, "the box says only the area goes", |cx| {
+    until(&mut frozen, "the button says only the area goes", |cx| {
         cx.debug_bounds("report-sends-areas").is_some()
     });
     to_project(&mut frozen);
@@ -697,10 +699,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     assert_eq!(report.files, ["pin-1.png"]);
     assert_eq!(
         report.pins,
-        [
-            "Pin 1: the spot at 240,400, no picture",
-            "Pin 2: the area 300×200 at 1200,900, picture 1 (pin-1.png)"
-        ]
+        ["Pin 1: the area 300×200 at 1200,900, picture 1 (pin-1.png)"]
     );
     let text = filed(&running.store, 12);
     assert!(text.contains("\nPicture 1: "), "{text}");
@@ -727,13 +726,13 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     let before = dropped();
     cx.simulate_keystrokes("ctrl-shift-f12");
     let mut plain = layer(cx);
-    let button = plain.debug_bounds("without-screenshot").unwrap().center();
+    let button = plain.debug_bounds("send-note").unwrap().center();
     plain.simulate_click(button, gpui::Modifiers::none());
-    until(&mut plain, "the box says no picture goes", |cx| {
-        cx.debug_bounds("report-sends-none").is_some()
+    until(&mut plain, "the button says only the note goes", |cx| {
+        cx.debug_bounds("report-sends-note").is_some()
     });
     to_project(&mut plain);
-    file_report(cx, &mut plain, &shell, "Words alone");
+    assert_eq!(file_report(cx, &mut plain, &shell, "Words alone"), 0);
     gone(cx);
     assert!(sent_since(&before).is_empty());
     let report = kept_report(&running.store, 14);
@@ -766,7 +765,8 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     std::fs::remove_file(&drops).unwrap();
     std::fs::rename(&away, &drops).unwrap();
 
-    // An area, a spot and a flat drag along a line of text, refused. An
+    // An area and a flat drag along a line of text, refused; the click
+    // between them, in the dark, adds nothing. An
     // area marked after goes with the rest when it is sent again, each
     // picture numbered by its own pin's line.
     std::fs::write(&refuses, "").unwrap();
@@ -794,11 +794,50 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
         report.pins,
         [
             "Pin 1: the area 300×200 at 1200,900, picture 1 (pin-1.png)",
-            "Pin 2: the spot at 240,400, no picture",
-            "Pin 3: the area 600×40 at 200,44, picture 2 (pin-2.png)",
-            "Pin 4: the area 40×400 at 1544,200, picture 3 (pin-3.png)",
+            "Pin 2: the area 600×40 at 200,44, picture 2 (pin-2.png)",
+            "Pin 3: the area 40×400 at 1544,200, picture 3 (pin-3.png)",
         ]
     );
+
+    // Nothing goes until the user chooses, and taking the last area away
+    // chooses nothing: the box goes, and Enter files nothing. A click in
+    // the dark of a note does not light the screen. The whole screen then
+    // goes by its button.
+    let before = dropped();
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    let mut frozen = layer(cx);
+    assert!(frozen.debug_bounds("pin-report").is_none());
+    mark_area(&mut frozen);
+    to_project(&mut frozen);
+    let middle = frozen.debug_bounds("pin-0").unwrap().center();
+    let (right, none) = (gpui::MouseButton::Right, gpui::Modifiers::none());
+    frozen.simulate_mouse_down(middle, right, none);
+    frozen.simulate_mouse_up(middle, right, none);
+    until(&mut frozen, "nothing chosen", |cx| {
+        cx.debug_bounds("pin-report").is_none() && cx.debug_bounds("pin-hint").is_some()
+    });
+    frozen.simulate_keystrokes("enter");
+    let button = frozen.debug_bounds("send-note").unwrap().center();
+    frozen.simulate_click(button, none);
+    until(&mut frozen, "only the note", |cx| {
+        cx.debug_bounds("report-sends-note").is_some()
+    });
+    pin_at(&mut frozen, (40., 560.));
+    assert!(frozen.debug_bounds("pin-0").is_none());
+    assert!(frozen.debug_bounds("report-sends-note").is_some());
+    let button = frozen.debug_bounds("send-whole").unwrap().center();
+    frozen.simulate_click(button, none);
+    until(&mut frozen, "the whole screen", |cx| {
+        cx.debug_bounds("report-sends-whole").is_some()
+    });
+    assert!(sent_since(&before).is_empty(), "nothing went meanwhile");
+    frozen.simulate_input("All of it");
+    let button = frozen.debug_bounds("report-sends-whole").unwrap().center();
+    frozen.simulate_click(button, none);
+    said(cx, &shell, "Filed evidence-17");
+    gone(cx);
+    assert_eq!(sent_since(&before), [((0, 0), (1600, 1200))]);
+    assert!(kept_report(&running.store, 17).pins.is_empty());
 
     // The system gave the layer another size than the screen's: what is cut
     // is what the user saw under the mark.

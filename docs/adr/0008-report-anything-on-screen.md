@@ -13,8 +13,9 @@ once as an issue in a project's store, where that project's lead reads it.
 The project is the one named in the pinned window's title when exactly one
 is, or the one the user picks; with neither, filing lists the projects first
 (`areas/issue/app/src/report.rs`). A project the asking page names
-(`Ask::Report`, by name and node) comes before the pinned window's; the report
-still says where its guess came from, and the user can still change it. The
+(`Ask::Report`, by name and node) comes before the pinned window's; the
+report's tip still says where its guess came from, and the user can still
+change it. The
 node refuses a report with no project, so an older app or another caller fails
 loud instead of leaving it unread.
 
@@ -29,14 +30,21 @@ project. Nobody did: six waited for up to five days, unread, until the user
 asked whether they had landed (ahjo-ldxz). Choosing a project costs a
 second, and only when the window did not name one.
 
-The user chooses what goes, and the report box says it in a line (ahjo-qcuw).
-An area he marks goes alone, cut to the edges he sees: nothing else of the
-screen leaves the app, and no session or window title is named, since those
-stand outside the area. The title may still suggest the project, inside the
-app. Any drag marks an area, one along a line of text too: only a click marks
-a spot. A spot marked beside an area sends its place in words. With only
-spots, or no mark, the whole picture goes, and each pin names the window under
-it. "File without screenshot" sends his words alone. When an area's picture
+The user chooses what goes, and the screen itself shows it: what is lit goes,
+what is dark does not (ahjo-qcuw, ahjo-xfgl). A drag lights an area and
+darkens the rest. An area goes alone, cut to the edges he sees: nothing else
+of the screen leaves the app, and no session or window title is named, since
+those stand outside the area. The title may still suggest the project, inside
+the app. Any drag marks an area, one along a line of text too: only a click
+marks a spot. A spot stands on a screen that goes whole and bright, and each
+pin names the window under it. "Whole screen" sends it with no spot, and "Only
+a note" darkens all of it and sends his words alone. Areas and spots never
+mix: an area takes the place of spots, and a click in the dark does nothing,
+so only a drag or a button ever sends more. Taking the last mark away chooses
+nothing. The button that files names what goes ("Send this area"), the raven
+flies off with that picture itself, and the status line shows a small copy of
+what was sent. Perttu picked this on 2026-12-23 (AH225) over a letter the
+pieces are put into and a bar of three choices. When an area's picture
 cannot be kept, the report and the status line say so and the whole screen
 does not go in its place. Perttu, on 2026-12-23: "In the raven filing system I choose the area of
 the screen I send or whether I send the full screen or only a note. Yes? So

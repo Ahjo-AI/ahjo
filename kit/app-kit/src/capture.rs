@@ -27,6 +27,47 @@ pub struct Picture {
 }
 
 impl Picture {
+    /// The same picture small enough for `most` across and down, never
+    /// larger than it was: for showing which picture it is.
+    pub fn small(&self, most: (u32, u32)) -> Picture {
+        /// The most of the picture's pixels that one of the small one's is
+        /// the mean of, each way: enough to read, whatever the screen.
+        const OF: u32 = 4;
+        let by = (self.width as f32 / most.0.max(1) as f32)
+            .max(self.height as f32 / most.1.max(1) as f32)
+            .max(1.);
+        let long = |v: u32| ((v as f32 / by).round() as u32).clamp(v.min(1), v);
+        let (width, height) = (long(self.width), long(self.height));
+        // The pixels that small pixel `i` stands for, a few across them.
+        let from = |i: u32, small: u32, whole: u32| {
+            let at = |i: u32| (u64::from(i) * u64::from(whole) / u64::from(small)) as u32;
+            let (start, end) = (at(i), at(i + 1).max(at(i) + 1));
+            let each = ((end - start) / OF).max(1);
+            (start..end).step_by(each as usize)
+        };
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let (mut sum, mut count) = ([0u32; 4], 0);
+                for row in from(y, height, self.height) {
+                    for column in from(x, width, self.width) {
+                        let at = (row as usize * self.width as usize + column as usize) * 4;
+                        for (sum, value) in sum.iter_mut().zip(&self.rgba[at..at + 4]) {
+                            *sum += u32::from(*value);
+                        }
+                        count += 1;
+                    }
+                }
+                rgba.extend(sum.map(|sum| (sum / count) as u8));
+            }
+        }
+        Picture {
+            rgba,
+            width,
+            height,
+        }
+    }
+
     /// The picture as a PNG file's bytes.
     pub fn png(&self) -> Result<Vec<u8>, Error> {
         let failed = |e: png::EncodingError| Error::new("capture_failed", e.to_string());
@@ -82,6 +123,37 @@ pub fn none(_: &Window) -> Result<Picture, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_picture_keeps_its_shape_and_what_is_where() {
+        // Left half red, right half blue.
+        let rgba = (0..100 * 400)
+            .flat_map(|i| match i % 400 < 200 {
+                true => [255, 0, 0, 255],
+                false => [0, 0, 255, 255],
+            })
+            .collect();
+        let whole = Picture {
+            rgba,
+            width: 400,
+            height: 100,
+        };
+        let small = whole.small((40, 40));
+        assert_eq!((small.width, small.height), (40, 10));
+        assert_eq!(small.rgba.len(), 40 * 10 * 4);
+        assert_eq!(small.rgba[..4], [255, 0, 0, 255]);
+        assert_eq!(small.rgba[39 * 4..40 * 4], [0, 0, 255, 255]);
+        // One that fits stays as it is, and a line keeps a pixel.
+        let same = whole.small((500, 500));
+        assert!(same.rgba == whole.rgba);
+        let line = Picture {
+            rgba: vec![9; 1000 * 4],
+            width: 1000,
+            height: 1,
+        };
+        let line = line.small((50, 50));
+        assert_eq!((line.width, line.height), (50, 1));
+    }
 
     #[test]
     fn a_picture_is_written_as_a_png_of_its_size() {

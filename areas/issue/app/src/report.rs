@@ -4,8 +4,8 @@
 //! and open surfaces, and the sessions whose words the window drew, so
 //! whoever takes the issue up needs to ask nothing. No conversation's text
 //! is ever read for it. The user decides what goes: only the areas he
-//! marks when he marks any, else the whole picture, or his words alone
-//! ([`sends`]); the box says which (ADR 0008).
+//! marks, the whole picture, or his words alone; the screen lights it and
+//! the button that sends it names it ([`Sends`], ADR 0008).
 //! The user chooses the type of issue it becomes, a task unless changed.
 //! The node keeps the report whole in a folder of its own
 //! (`report_create`) and files it in a project at once, so its lead reads
@@ -17,9 +17,9 @@ use crate::{Issue, tokens::*};
 use ahjo_app_kit::Host;
 use ahjo_app_kit::ask::Ask;
 use ahjo_app_kit::capture::Picture;
-use ahjo_app_kit::frame::{Layer, Status};
+use ahjo_app_kit::frame::{self, Layer, Status};
 use ahjo_app_kit::host::{Request, WindowState};
-use ahjo_app_kit::pin_layer::{self, Mark, PinLayer, PinLayerEvent};
+use ahjo_app_kit::pin_layer::{self, Mark, PinLayer, PinLayerEvent, Sends};
 use ahjo_app_kit::theme::Theme;
 use ahjo_app_kit::theme::{FAMILY, theme};
 use ahjo_app_kit::widgets::cursor::Step;
@@ -31,8 +31,8 @@ use ahjo_core::NodeId;
 use ahjo_issue_contract::commands::{EditIssue, FileReport, IssueKind, ListIssues, Report as Kept};
 use ahjo_terminals_contract::drawn::{Drawn, SeatsDrawn, SessionsDrawn, Showing};
 use gpui::{
-    App, AppContext, ClipboardItem, Context, Div, Entity, Focusable, FontWeight, Render,
-    SharedString, Window, div, prelude::*, px,
+    App, AppContext, ClipboardItem, Context, Div, Entity, Focusable, FontWeight, Image,
+    ImageFormat, Render, SharedString, Stateful, Window, div, prelude::*, px,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,6 +49,8 @@ const KINDS: [IssueKind; 4] = [
 const DROP_WITHIN: Duration = Duration::from_secs(60);
 /// What a spot's close picture shows, in the screenshot's pixels.
 const CLOSE: (u32, u32) = (640, 480);
+/// How many small pictures of what was sent the status line shows.
+const SHOWN: usize = 3;
 
 /// What a report attaches, gathered silently as it opened.
 #[derive(Clone)]
@@ -56,8 +58,8 @@ struct Evidence {
     state: WindowState,
     /// The window before the report drew, or why there is none.
     picture: Result<Arc<Picture>, String>,
-    /// What the whole picture is of, as the box says it.
-    picture_of: &'static str,
+    /// What the picture is of, as the buttons name it: "screen".
+    whole: &'static str,
     /// The sessions whose words the window drew.
     sessions: Vec<Drawn>,
 }
@@ -112,7 +114,7 @@ pub(crate) struct Report {
     /// The title of the window the project was guessed from.
     guessed_from: Option<String>,
     pending_projects: usize,
-    /// What goes with the report; `None` once the user removed it.
+    /// What can go with the report, of which [`Report::sends`] goes.
     evidence: Option<Evidence>,
     /// The frozen screen the report stands on, while it is open there.
     layer: Option<Entity<PinLayer>>,
@@ -186,7 +188,7 @@ impl Report {
     fn open(
         &mut self,
         picture: Result<Picture, String>,
-        picture_of: &'static str,
+        whole: &'static str,
         state: WindowState,
         cx: &mut Context<Self>,
     ) {
@@ -216,7 +218,7 @@ impl Report {
         self.evidence = Some(Evidence {
             state,
             picture: picture.map(Arc::new),
-            picture_of,
+            whole,
             sessions,
         });
         self.error = None;
@@ -366,6 +368,15 @@ impl Report {
         cx.notify();
     }
 
+    /// What goes as it stands; `None` while the user has not chosen. Over
+    /// the page there is nothing to mark, and all of it goes.
+    fn sends(&self, cx: &App) -> Option<Sends> {
+        match &self.layer {
+            Some(layer) => layer.read(cx).sends(),
+            None => Some(Sends::Whole),
+        }
+    }
+
     /// What each pin on the frozen screen marks, in the screenshot's
     /// pixels, and the window it stands on: none while the report is not
     /// on one. When only areas go no window is named, as its title stands
@@ -375,7 +386,7 @@ impl Report {
             return Vec::new();
         };
         let layer = layer.read(cx);
-        let whole = sends(layer.marks()) == Sends::Whole;
+        let whole = layer.sends() == Some(Sends::Whole);
         layer
             .marks()
             .iter()
@@ -457,9 +468,9 @@ impl Report {
     }
 
     fn file(&mut self, cx: &mut Context<Self>) {
-        if self.filing {
+        let Some(sends) = self.sends(cx).filter(|_| !self.filing) else {
             return;
-        }
+        };
         // A report goes to a project, whose lead reads it: with none
         // chosen, the user chooses first (ADR 0008).
         let Some(project) = self.selected.clone() else {
@@ -469,7 +480,7 @@ impl Report {
         };
         let node = project.node.clone();
         let text = self.words(cx);
-        let evidence = self.evidence.clone();
+        let evidence = self.evidence.clone().filter(|_| sends != Sends::Note);
         let mut pins = self.pins(cx);
         let kind = self.kind;
         let (marks, scale) = (self.layer.as_ref()).map_or((Vec::new(), gpui::point(1., 1.)), |l| {
@@ -487,13 +498,16 @@ impl Report {
             let (mut picture, mut attached, mut crops) = (None, String::new(), Vec::new());
             // The pictures he chose to send that did not reach the node.
             let mut lost = Vec::new();
+            // Small ones of those that did.
+            let mut sent = Vec::new();
             if let Some(evidence) = evidence {
-                let areas_only = matches!(sends(&marks), Sends::Areas(_));
+                let areas_only = matches!(sends, Sends::Areas(_));
                 let kept = match &evidence.picture {
                     Err(why) => Err(format!("not taken: {why}")),
                     Ok(_) if areas_only => Err("not sent, only what was marked on it".into()),
                     Ok(whole) => {
                         let kept = keep_picture(&this, &node, whole, cx).await;
+                        sent.extend(kept.is_ok().then(|| small(whole)).flatten());
                         lost.extend(
                             kept.as_ref()
                                 .err()
@@ -511,7 +525,12 @@ impl Report {
                     for close in close_pictures(whole, &marks, scale) {
                         kept.push(match close {
                             Some(close) => {
-                                Some(keep_picture(&this, &node, &Arc::new(close), cx).await)
+                                let close = Arc::new(close);
+                                let one = keep_picture(&this, &node, &close, cx).await;
+                                if areas_only && one.is_ok() && sent.len() < SHOWN {
+                                    sent.extend(small(&close));
+                                }
+                                Some(one)
                             }
                             None => None,
                         });
@@ -582,7 +601,7 @@ impl Report {
                             }
                             None => Status::new(and("Report kept, not filed".into())),
                         };
-                        report.host.report(status, cx);
+                        report.host.report(status.pictures(sent), cx);
                     }
                     Err(error) if is_this && !report.away => {
                         report.error = Some(error.message);
@@ -698,37 +717,29 @@ fn named(projects: &[Project], name: &str, node: Option<&NodeId>) -> Option<Proj
     }
 }
 
-/// Which of the picture goes with a report.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Sends {
-    /// Only this many marked areas, each cut to its edges.
-    Areas(usize),
-    /// All of it, with a close picture of each spot.
-    Whole,
-}
-
-/// What `marks` choose: the areas alone once there is one, so nothing
-/// outside them leaves the app; else the whole picture.
-fn sends(marks: &[Mark]) -> Sends {
-    match marks.iter().filter(|m| matches!(m, Mark::Area(_))).count() {
-        0 => Sends::Whole,
-        areas => Sends::Areas(areas),
+/// A small picture of `sent`, as the status line shows it.
+fn small(sent: &Picture) -> Option<Arc<Image>> {
+    let png = sent.small(frame::PICTURE_PIXELS).png();
+    match png {
+        Ok(png) => Some(Arc::new(Image::from_bytes(ImageFormat::Png, png))),
+        Err(e) => {
+            log::warn!("no small picture of what was sent: {}", e.message);
+            None
+        }
     }
 }
 
 /// The picture that goes for each of `marks`, if one does: an area's own,
-/// and a spot's surroundings when the whole picture goes too.
+/// and a spot's surroundings beside the whole picture.
 fn close_pictures(
     whole: &Picture,
     marks: &[Mark],
     scale: gpui::Point<f32>,
 ) -> Vec<Option<Picture>> {
-    let sends = sends(marks);
     (marks.iter())
-        .map(|mark| match (mark, mark.in_picture(scale), sends) {
-            (Mark::Area(_), area, _) => part(whole, area),
-            (Mark::Spot(_), (x, y, _, _), Sends::Whole) => close_up(whole, x, y),
-            (Mark::Spot(_), _, Sends::Areas(_)) => None,
+        .map(|mark| match (mark, mark.in_picture(scale)) {
+            (Mark::Area(_), area) => part(whole, area),
+            (Mark::Spot(_), (x, y, _, _)) => close_up(whole, x, y),
         })
         .collect()
 }
@@ -759,17 +770,15 @@ fn name_pictures(
     (paths, lost)
 }
 
-/// The report box's line on which picture goes, and its name for tests:
-/// `picture_of` is what the whole picture is of, when there is one.
-fn sends_line(picture_of: Option<&str>, sends: Sends) -> (&'static str, String) {
-    match (picture_of, sends) {
-        (None, _) => ("report-sends-none", "Sends no picture".into()),
-        (_, Sends::Areas(1)) => ("report-sends-areas", "Sends only the marked area".into()),
-        (_, Sends::Areas(n)) => (
-            "report-sends-areas",
-            format!("Sends only the {n} marked areas"),
-        ),
-        (Some(of), Sends::Whole) => ("report-sends-whole", format!("Sends {of}")),
+/// The words of the button that sends the report, which say what goes, and
+/// its name for tests. `whole` is what the picture is of, when there is one.
+fn send_words(whole: Option<&str>, sends: Sends) -> (&'static str, String) {
+    match (whole, sends) {
+        (_, Sends::Note) => ("report-sends-note", "Send only the note".into()),
+        (None, _) => ("report-sends-none", "Send without a picture".into()),
+        (_, Sends::Areas(1)) => ("report-sends-areas", "Send this area".into()),
+        (_, Sends::Areas(n)) => ("report-sends-areas", format!("Send these {n} areas")),
+        (Some(whole), Sends::Whole) => ("report-sends-whole", format!("Send the whole {whole}")),
     }
 }
 
@@ -909,17 +918,11 @@ impl Render for Report {
         }
         let t = theme(cx).clone();
         // Where it goes, in one quiet line: a click lists the projects.
-        let goes = match (&self.selected, self.filing) {
-            (_, true) => "Filing…".to_string(),
-            (Some(project), _) => match &self.guessed_from {
-                Some(title) => {
-                    let title: String = title.chars().take(40).collect();
-                    format!("To {}, from {title}", self.shown(project))
-                }
-                None => format!("To {}", self.shown(project)),
-            },
-            (None, _) => "Choose where it goes".to_string(),
+        let goes = match &self.selected {
+            Some(project) => format!("To {}", self.shown(project)),
+            None => "Choose where it goes".to_string(),
         };
+        let from = self.selected.as_ref().and(self.guessed_from.clone());
         let projects = self.choosing.then(|| self.project_list(&t, cx));
         // In the shell's card, which draws its frame and close control.
         div().child(
@@ -975,6 +978,9 @@ impl Render for Report {
                         .child(
                             kit::button(&t, "report-goes", goes, Kind::Quiet)
                                 .debug_selector(|| "report-goes".into())
+                                .when_some(from, |d, title| {
+                                    d.tooltip(kit::tip(format!("Taken from {title}")))
+                                })
                                 .on_click(cx.listener(|r, _, window, cx| {
                                     if r.choosing {
                                         r.stop_choosing(window, cx);
@@ -983,9 +989,8 @@ impl Render for Report {
                                     }
                                 })),
                         )
-                        .child(kit::note(&t, "Enter files", None)),
+                        .child(self.send_button(&t, cx)),
                 )
-                .child(self.what_goes(&t, cx))
                 .children(projects)
                 .when_some(self.error.clone(), |d, error| {
                     d.child(kit::note(&t, error, Some(t.error)))
@@ -995,15 +1000,19 @@ impl Render for Report {
 }
 
 impl Report {
-    /// The line saying which picture goes, as the marks stand.
-    fn what_goes(&self, t: &Theme, cx: &App) -> Div {
-        let picture = self.evidence.as_ref().filter(|e| e.picture.is_ok());
-        let marks = self.layer.as_ref().map(|l| l.read(cx).marks());
-        let (selector, line) = sends_line(
-            picture.map(|e| e.picture_of),
-            sends(marks.unwrap_or_default()),
-        );
-        kit::note(t, line, None).debug_selector(move || selector.into())
+    /// The button that sends it, which names what goes.
+    fn send_button(&self, t: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let evidence = self.evidence.as_ref().filter(|e| e.picture.is_ok());
+        let sends = self.sends(cx).unwrap_or(Sends::Note);
+        let (selector, words) = send_words(evidence.map(|e| e.whole), sends);
+        let words = match self.filing {
+            true => "Sending…".into(),
+            false => words,
+        };
+        kit::button(t, "report-send", words, Kind::Primary)
+            .debug_selector(move || selector.into())
+            .tooltip(kit::tip("Enter"))
+            .on_click(cx.listener(|r, _, _, cx| r.file(cx)))
     }
 
     /// The types of issue as a choice, the one it becomes filled. The
@@ -1106,10 +1115,10 @@ impl Issue {
             .clone();
         // Before the report draws: the monitor as he saw it where the app
         // can read the screen, else its own window.
-        let (picture, picture_of, bounds, display, windows) = match self.host.capture_screen(cx) {
+        let (picture, whole, bounds, display, windows) = match self.host.capture_screen(cx) {
             Ok(screen) => (
                 Ok(screen.picture),
-                "the whole screen",
+                "screen",
                 screen.bounds,
                 screen.display,
                 screen.windows,
@@ -1120,7 +1129,7 @@ impl Issue {
                 }
                 (
                     self.host.capture(window, cx).map_err(|e| e.message),
-                    "all of Swarm's window",
+                    "window",
                     window.bounds(),
                     window.display(cx).map(|d| d.id()),
                     Vec::new(),
@@ -1130,13 +1139,13 @@ impl Issue {
         let state = self.host.window_state(window, cx);
         report.update(cx, |report, cx| {
             report.about = about;
-            report.open(picture, picture_of, state, cx)
+            report.open(picture, whole, state, cx)
         });
         let focus = report.read(cx).field.read(cx).focus_handle(cx);
         // On the frozen window, where the user points at what it is about
         // (ADR 0008); without a picture, over the page as before.
         if let Some(Ok(picture)) = report.read(cx).evidence.as_ref().map(|e| e.picture.clone()) {
-            match pin_layer::open(bounds, display, &picture, windows, cx) {
+            match pin_layer::open(bounds, display, &picture, whole, windows, cx) {
                 Ok(layer) => {
                     let view = report.clone().into();
                     layer.update(cx, |l, cx| l.set_report(view, focus.clone(), cx));
@@ -1155,10 +1164,6 @@ impl Issue {
                                     report.away = true;
                                 }
                                 PinLayerEvent::Marked => report.guess(cx),
-                                PinLayerEvent::WithoutScreenshot => {
-                                    report.evidence = None;
-                                    report.guess(cx);
-                                }
                             }
                             cx.notify();
                         });
@@ -1255,18 +1260,11 @@ mod tests {
     }
 
     #[test]
-    fn a_marked_area_goes_alone_and_nothing_else_of_the_screen() {
+    fn a_marked_area_is_cut_to_its_edges() {
         let whole = numbered(200, 100);
         let spot = Mark::Spot(gpui::point(px(5.), px(5.)));
-        let marked = area(10., 20., 30., 40.);
-        assert_eq!(sends(&[marked]), Sends::Areas(1));
-        assert_eq!(sends(&[spot, marked, marked]), Sends::Areas(2));
-        assert_eq!(sends(&[spot]), Sends::Whole);
-        assert_eq!(sends(&[]), Sends::Whole);
-
-        let close = close_pictures(&whole, &[spot, marked], even(1.));
-        assert!(close[0].is_none(), "a spot beside an area sends none");
-        let cut = close[1].as_ref().unwrap();
+        let close = close_pictures(&whole, &[area(10., 20., 30., 40.)], even(1.));
+        let cut = close[0].as_ref().unwrap();
         assert_eq!((cut.width, cut.height), (30, 40));
         assert_eq!(corners(cut), [(10, 20), (39, 59)]);
         assert!(close_pictures(&whole, &[spot], even(1.))[0].is_some());
@@ -1316,16 +1314,15 @@ mod tests {
     }
 
     #[test]
-    fn the_box_says_which_picture_goes() {
-        let line = |of, sends| sends_line(of, sends).1;
-        let screen = Some("the whole screen");
-        assert_eq!(line(screen, Sends::Whole), "Sends the whole screen");
-        assert_eq!(line(screen, Sends::Areas(1)), "Sends only the marked area");
-        assert_eq!(
-            line(screen, Sends::Areas(2)),
-            "Sends only the 2 marked areas"
-        );
-        assert_eq!(line(None, Sends::Whole), "Sends no picture");
+    fn the_button_says_what_goes() {
+        let words = |of, sends| send_words(of, sends).1;
+        let screen = Some("screen");
+        assert_eq!(words(screen, Sends::Whole), "Send the whole screen");
+        assert_eq!(words(screen, Sends::Areas(1)), "Send this area");
+        assert_eq!(words(screen, Sends::Areas(2)), "Send these 2 areas");
+        assert_eq!(words(screen, Sends::Note), "Send only the note");
+        assert_eq!(words(None, Sends::Note), "Send only the note");
+        assert_eq!(words(None, Sends::Whole), "Send without a picture");
     }
 
     #[test]

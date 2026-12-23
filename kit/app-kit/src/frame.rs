@@ -16,16 +16,21 @@ use crate::widgets::kit;
 use crate::widgets::select::{self, Selectable};
 use gpui::{
     Animation, AnimationExt, AnyElement, AnyView, App, Bounds, Context, Div, ElementId, Entity,
-    EventEmitter, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
-    Task, Window, anchored, canvas, deferred, div, ease_out_quint, prelude::*, px,
+    EventEmitter, ExternalPaths, FocusHandle, Image, KeyDownEvent, MouseButton, MouseDownEvent,
+    Pixels, Task, Window, anchored, canvas, deferred, div, ease_out_quint, img, prelude::*, px,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 /// How long words that are not a failure stay on the status line.
 pub const NOTICE_SHOWN: Duration = Duration::from_secs(8);
+/// The most a small picture on the status line is across and down, and the
+/// pixels it has for that: enough for a screen at twice the size.
+const PICTURE: (f32, f32) = (92., 56.);
+pub const PICTURE_PIXELS: (u32, u32) = (184, 112);
 /// The order of what draws over the page: the notices, then everything on
 /// the stack (each over what opened before it). An app's own overlays that
 /// must stand over both take a priority above `STACK` plus the stack's
@@ -48,6 +53,8 @@ pub struct Status {
     /// It says what is under way: whoever said it withdraws it.
     pub lasts: bool,
     pub action: Option<(String, Run)>,
+    /// Small pictures of what it is about, at most [`PICTURE_PIXELS`].
+    pub pictures: Vec<Arc<Image>>,
 }
 
 impl Status {
@@ -58,6 +65,7 @@ impl Status {
             failure: false,
             lasts: false,
             action: None,
+            pictures: Vec::new(),
         }
     }
 
@@ -82,6 +90,12 @@ impl Status {
         run: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         self.action = Some((label.into(), Rc::new(run)));
+        self
+    }
+
+    /// Shows `pictures` beside the words.
+    pub fn pictures(mut self, pictures: Vec<Arc<Image>>) -> Self {
+        self.pictures = pictures;
         self
     }
 }
@@ -896,6 +910,7 @@ fn notice_column(
         text,
         failure,
         action,
+        pictures,
         ..
     }) = status
     {
@@ -937,6 +952,22 @@ fn notice_column(
                         let run = run.clone();
                         window.defer(cx, move |window, cx| run(window, cx));
                     }),
+            );
+        }
+        if !pictures.is_empty() {
+            let framed = pictures.into_iter().map(|picture| {
+                div()
+                    .border_1()
+                    .border_color(t.divider)
+                    .child(img(picture).max_w(px(PICTURE.0)).max_h(px(PICTURE.1)))
+            });
+            notice = notice.child(
+                div()
+                    .debug_selector(|| "status-pictures".into())
+                    .flex()
+                    .flex_none()
+                    .gap(px(size::HEAD_GAP))
+                    .children(framed),
             );
         }
         notice = notice.child(said);

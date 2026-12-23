@@ -1,15 +1,18 @@
 //! The pin layer (ADR 0008): a frozen picture of the screen in a window
-//! of its own laid over it, where the user points at what a report is
-//! about. A click drops a pin on a spot, a drag marks an area, a pin drags
-//! to move and a right click takes it away. Nothing else follows the pointer
-//! or lies over the picture but one line of help at the top until the first
-//! pin. The owner's report box stands beside the first pin, on the side
-//! where it covers no pin, and keeps the keyboard. Escape leaves.
+//! of its own laid over it, where the user chooses what a report sends.
+//! What goes is lit and the rest is dark ([`Sends`]): a drag lights an area
+//! and darkens everything else, a click pins a spot on the whole screen,
+//! which stays bright, and a note alone leaves all of it dark. A mark drags
+//! to move and a right click takes it away; taking the last one away chooses
+//! nothing, never the whole screen. Until something is marked, one line at
+//! the top says so and offers the ways that need no mark. The owner's report
+//! box stands beside the first mark, on the side where it covers none, and
+//! keeps the keyboard. Escape leaves.
 //!
 //! The owner opens it with the picture taken before anything drew
 //! ([`open`]), gives it the report box ([`PinLayer::set_report`]), reads
-//! the marks as they change ([`PinLayerEvent::Marked`], [`PinLayer::marks`])
-//! and closes it once the report is filed ([`close`]).
+//! what goes as it changes ([`PinLayerEvent::Marked`], [`PinLayer::sends`],
+//! [`PinLayer::marks`]) and closes it once the report is filed ([`close`]).
 
 use crate::capture::Picture;
 use crate::theme::{Theme, size, theme};
@@ -43,10 +46,20 @@ const FLIGHT: (f32, f32) = (150., 110.);
 /// whole, the flying one goes: he is never less than one solid bird.
 const PERCHES: (f32, f32) = (250., 310.);
 const FOLDS: (f32, f32) = (310., 390.);
-/// Carrying the report: how long he takes to reach the pin's number and
-/// then to climb off the screen with it, in milliseconds.
-const GRAB: f32 = 140.;
-const AWAY: f32 = 460.;
+/// Carrying the report: how long what goes takes to shrink into his beak,
+/// as he reaches it, and he then to climb off the screen, in milliseconds.
+const GRAB: f32 = 300.;
+const AWAY: f32 = 520.;
+/// The most a picture he carries is across and down, and how far each
+/// further one shows from behind the one before.
+const LOAD: (f32, f32) = (170., 110.);
+const LOAD_STEP: f32 = 12.;
+/// A note he carries: a sheet of paper.
+const PAPER: (f32, f32) = (52., 66.);
+/// How much larger than landing he flies with it.
+const GROWN: f32 = 1.5;
+/// Where he comes from when he had not landed, across and up from there.
+const COMES: (f32, f32) = (330., 190.);
 /// As he sets off, when the flying picture comes in and the perched one goes.
 const OPENS: (f32, f32) = (0., 30.);
 const LIFTS: (f32, f32) = (20., 50.);
@@ -105,12 +118,13 @@ fn ramp(at: f32, (from, to): (f32, f32)) -> f32 {
     ((at - from) / (to - from)).clamp(0., 1.)
 }
 
-/// Where the raven is `at` milliseconds after he set off with the number:
-/// his picture's middle, how many turns up he has made, and how far the
-/// ring has closed on the number. `perch` is his middle perched and
-/// `number` the number's. None once he is off the screen.
-fn carried(at: f32, perch: Point<Pixels>, number: Point<Pixels>) -> Option<Carried> {
-    let grab = number - point(px(BEAK.0), px(BEAK.1));
+/// Where the raven is `at` milliseconds after he set off with the report:
+/// his picture's middle, how many turns up he has made, how far what goes
+/// has shrunk into his beak, and where that is. `perch` is where he starts
+/// and `grip` where he takes it. None once he is off the screen.
+fn carried(at: f32, perch: Point<Pixels>, grip: Point<Pixels>) -> Option<Carried> {
+    let beak = point(px(BEAK.0 * GROWN), px(BEAK.1 * GROWN));
+    let grab = grip - beak;
     if at < GRAB {
         let k = ease_in_out(at / GRAB);
         return Some(Carried {
@@ -118,9 +132,10 @@ fn carried(at: f32, perch: Point<Pixels>, number: Point<Pixels>) -> Option<Carri
                 perch.x + (grab.x - perch.x) * k,
                 perch.y + (grab.y - perch.y) * k,
             ),
+            grown: 1. + (GROWN - 1.) * k,
             turns: 0,
-            closed: ease_in_out(ramp(at, (50., GRAB))),
-            number,
+            closed: k,
+            grip,
         });
     }
     let k = (at - GRAB) / AWAY;
@@ -128,29 +143,44 @@ fn carried(at: f32, perch: Point<Pixels>, number: Point<Pixels>) -> Option<Carri
         return None;
     }
     let turns = (ease_in_out(ramp(at - GRAB, (0., TURN))) * 4.).round();
-    let up = (grab.y + px(CLIMBING)).max(px(0.)) * k.powf(1.7);
+    let off = CLIMBING * GROWN / 2. + LOAD.1 + LOAD_STEP * MOST_SHOWN as f32;
+    let up = (grab.y + px(off)).max(px(0.)) * k.powf(1.7);
     let middle = point(grab.x + up * SLANT, grab.y - up);
     let (sin, cos) = (-turns * TURNED).to_radians().sin_cos();
     Some(Carried {
         middle,
+        grown: GROWN,
         turns: turns as usize,
         closed: 1.,
-        number: middle
-            + point(
-                px(BEAK.0 * cos - BEAK.1 * sin),
-                px(BEAK.0 * sin + BEAK.1 * cos),
-            ),
+        grip: middle + point(beak.x * cos - beak.y * sin, beak.x * sin + beak.y * cos),
     })
 }
 
-/// A moment of his flight with the number; see [`carried`].
+/// A moment of his flight with the report; see [`carried`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Carried {
     middle: Point<Pixels>,
+    /// His size against landing's.
+    grown: f32,
     turns: usize,
     closed: f32,
-    /// The number's middle: on the pin until he has it, then in his beak.
-    number: Point<Pixels>,
+    /// What he carries hangs from here: where it gathers until he has it,
+    /// then the tip of his beak.
+    grip: Point<Pixels>,
+}
+
+/// What stood at `from`, of what he carries the `index`th, as it is `now`:
+/// on its way from there to hang from his beak.
+fn load(from: Bounds<Pixels>, index: usize, now: &Carried) -> Bounds<Pixels> {
+    let (w, h) = (from.size.width, from.size.height);
+    let small = (px(LOAD.0) / w).min(px(LOAD.1) / h).min(1.);
+    let k = 1. + (small - 1.) * now.closed;
+    let step = px(LOAD_STEP * index.min(MOST_SHOWN) as f32);
+    let hung = now.grip + point(step - w * small / 2., step);
+    Bounds::new(
+        from.origin + (hung - from.origin) * now.closed,
+        sz(w * k, h * k),
+    )
 }
 /// The report box's room from its pin, and from an area.
 const BOX_GAP_SPOT: f32 = 56.;
@@ -162,11 +192,16 @@ const AREA_LEAST: f32 = 14.;
 /// The least an area is across or down: a drag along a line of text marks
 /// the line, and its box can be seen.
 const AREA_THIN: f32 = 20.;
-/// The held screen goes this much towards the ground.
-const VEIL: f32 = 0.3;
-/// The light at the screen's edge: its line and its glow.
-const EDGE_LINE: f32 = 2.;
-const EDGE_GLOW: f32 = 160.;
+/// What does not go is this dark in every theme: plainly out, and still
+/// clear enough to aim another area on.
+const VEIL: f32 = 0.77;
+/// How long the screen takes to go dark or light, in milliseconds.
+const DIMS: u64 = 280;
+/// The light at the edge of a screen that goes whole: its line and its glow.
+const EDGE_LINE: f32 = 4.;
+const EDGE_GLOW: f32 = 90.;
+/// How many pictures he shows one behind another.
+const MOST_SHOWN: usize = 4;
 /// The report box's height before it has been measured.
 const BOX_TALL_GUESS: f32 = 300.;
 
@@ -257,13 +292,23 @@ fn dragged(from: Point<Pixels>, at: Point<Pixels>, screen: Size<Pixels>) -> Opti
     Some(Bounds::new(point(x, y), sz(width, height)))
 }
 
+/// What goes with the report, as the user chose it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sends {
+    /// Only this many marked areas, each cut to its edges.
+    Areas(usize),
+    /// All of the picture.
+    Whole,
+    /// The user's words, and nothing of the screen.
+    Note,
+}
+
 /// What the layer tells its owner.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PinLayerEvent {
-    /// A pin was dropped, moved or taken away.
+    /// What goes changed: a mark was made, moved or taken away, or the
+    /// whole screen or a note was chosen.
     Marked,
-    /// The user chose a text-only report instead of marking the picture.
-    WithoutScreenshot,
     /// The user left with Escape; the layer has closed.
     Left,
 }
@@ -283,14 +328,21 @@ enum Press {
 }
 
 pub struct PinLayer {
-    picture: Option<Arc<Image>>,
+    picture: Arc<Image>,
+    /// What the picture is of, as its button names it: "screen".
+    whole: &'static str,
     /// The picture's width and height, in its own pixels.
     picture_size: (u32, u32),
     /// The layer's size as last drawn, which the picture fills: a system may
     /// give its window another size than asked for.
     screen: Size<Pixels>,
     windows: Vec<Shown>,
+    /// All spots or all areas, never both.
     marks: Vec<Mark>,
+    /// The whole screen or a note, chosen without a mark.
+    chosen: Option<Sends>,
+    /// The screen has been dark since the layer opened, so it fades back.
+    was_dark: bool,
     pointer: Option<Point<Pixels>>,
     press: Option<Press>,
     report: Option<AnyView>,
@@ -317,11 +369,13 @@ impl Focusable for PinLayer {
 /// Opens the layer over `bounds` (the screen's, or a window's) on
 /// `display`, which Windows takes for the main one when unsaid, showing
 /// `picture`, which was taken of what is there before anything drew.
-/// `windows` are the windows on it, the front one first.
+/// `whole` names what the picture is of ("screen"), and `windows` are the
+/// windows on it, the front one first.
 pub fn open(
     bounds: Bounds<Pixels>,
     display: Option<DisplayId>,
     picture: &Picture,
+    whole: &'static str,
     windows: Vec<Shown>,
     cx: &mut App,
 ) -> Result<Entity<PinLayer>, Error> {
@@ -346,11 +400,14 @@ pub fn open(
         move |window, cx| {
             crate::own_window::hold_size(window, bounds.size);
             let layer = cx.new(|cx| PinLayer {
-                picture: Some(Arc::new(Image::from_bytes(ImageFormat::Png, png))),
+                picture: Arc::new(Image::from_bytes(ImageFormat::Png, png)),
+                whole,
                 picture_size,
                 screen: bounds.size,
                 windows,
                 marks: Vec::new(),
+                chosen: None,
+                was_dark: false,
                 pointer: None,
                 press: None,
                 report: None,
@@ -412,16 +469,31 @@ impl PinLayer {
         cx.notify();
     }
 
-    /// Whether the report is being filed. The raven takes the first pin's
-    /// number and flies off with it while it is; when it stops with the
-    /// layer still open, filing failed: the pin is whole and he lands again.
+    /// Whether the report is being filed. The raven flies off
+    /// with what goes while it is; when it stops with the layer still open,
+    /// filing failed: the marks are back and he lands again.
     pub fn set_carrying(&mut self, carrying: bool, cx: &mut Context<Self>) {
         self.carrying = carrying;
         self.press = None;
         cx.notify();
     }
 
-    /// The pins, in the order they were dropped.
+    /// What goes as it stands; `None` until the user has chosen.
+    pub fn sends(&self) -> Option<Sends> {
+        match self.marks.first() {
+            Some(Mark::Area(_)) => Some(Sends::Areas(self.marks.len())),
+            Some(Mark::Spot(_)) => Some(Sends::Whole),
+            None => self.chosen,
+        }
+    }
+
+    /// The whole screen or a note, chosen with its button.
+    fn choose(&mut self, sends: Sends, window: &mut Window, cx: &mut Context<Self>) {
+        self.chosen = Some(sends);
+        self.marked(window, cx);
+    }
+
+    /// The marks, in the order they were made.
     pub fn marks(&self) -> &[Mark] {
         &self.marks
     }
@@ -454,8 +526,19 @@ impl PinLayer {
         self.windows.iter().find(|w| w.bounds.contains(&at))
     }
 
+    /// An area takes the place of spots, as they stood on a screen that no
+    /// longer goes. A click lights nothing once the screen is dark: only a
+    /// drag or a button sends more of it.
     fn mark(&mut self, mark: Mark, window: &mut Window, cx: &mut Context<Self>) {
-        self.marks.push(mark);
+        match (mark, self.sends()) {
+            (Mark::Spot(_), Some(Sends::Areas(_) | Sends::Note)) => {}
+            (Mark::Spot(_), _) => self.marks.push(mark),
+            (Mark::Area(_), _) => {
+                self.marks.retain(|m| matches!(m, Mark::Area(_)));
+                self.marks.push(mark);
+                self.chosen = None;
+            }
+        }
         self.marked(window, cx);
     }
 
@@ -512,15 +595,26 @@ impl PinLayer {
     fn take_away(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index < self.marks.len() && !self.carrying {
             self.marks.remove(index);
+            self.marked(window, cx);
             if self.marks.is_empty() {
+                // Nothing goes until the user chooses again, not even what
+                // was chosen before the marks.
+                self.chosen = None;
                 window.focus(&self.focus, cx);
             }
-            self.marked(window, cx);
         }
     }
 
-    /// Where the report box stands: beside the first pin, on the side
-    /// where it covers the fewest pins and stays on the screen.
+    /// The area a held drag would mark, once it is long enough for one.
+    fn dragging(&self, screen: Size<Pixels>) -> Option<Bounds<Pixels>> {
+        match (self.press, self.pointer) {
+            (Some(Press::Pointing(from)), Some(at)) => dragged(from, at, screen),
+            _ => None,
+        }
+    }
+
+    /// Where the report box stands: beside the first mark, on the side
+    /// where it covers the fewest marks and stays on the screen.
     fn report_at(&self, screen: Size<Pixels>) -> Option<Point<Pixels>> {
         let size = self
             .report_size
@@ -581,6 +675,12 @@ fn perch(mark: Mark) -> Point<Pixels> {
     let b = mark.bounds();
     let (x, y) = if b.top() < px(RAVEN + EDGE) {
         (b.left(), b.bottom() + px(EDGE))
+    } else if let Mark::Area(_) = mark {
+        // On its top edge, at its right end.
+        (
+            (b.right() - px(RAVEN)).max(px(0.)),
+            b.top() - px(RAVEN) + px(size::RADIUS),
+        )
     } else if b.left() < px(RAVEN + EDGE) {
         (b.right(), b.top() - px(RAVEN))
     } else {
@@ -659,11 +759,109 @@ fn landing(raven: &Raven, mark: Mark) -> impl IntoElement + use<> {
     )
 }
 
-/// The raven taking the first pin's number and flying off the top of the
-/// screen with it, while its ring closes on the number.
-fn carrying(t: &Theme, raven: &Raven, mark: Mark) -> impl IntoElement + use<> {
+/// The part of the picture that stands at `area` of a layer of size
+/// `screen`, drawn at `shown`, lit and framed.
+fn lit(
+    t: &Theme,
+    picture: &Arc<Image>,
+    screen: Size<Pixels>,
+    area: Bounds<Pixels>,
+    shown: Bounds<Pixels>,
+) -> gpui::Div {
+    let k = shown.size.width / area.size.width;
+    // A line that lies outside the picture covers none of what goes.
+    let frame = shown.dilate(px(2.));
+    let at = |b: Bounds<Pixels>| {
+        div()
+            .absolute()
+            .left(b.origin.x)
+            .top(b.origin.y)
+            .w(b.size.width)
+            .h(b.size.height)
+    };
+    div()
+        .child(at(frame).rounded(px(size::RADIUS)).shadow(ring_light(t)))
+        .child(
+            at(shown).overflow_hidden().child(
+                img(picture.clone())
+                    .absolute()
+                    .left(-area.origin.x * k)
+                    .top(-area.origin.y * k)
+                    .w(screen.width * k)
+                    .h(screen.height * k)
+                    .object_fit(ObjectFit::Fill),
+            ),
+        )
+        .child(
+            at(frame)
+                .rounded(px(size::RADIUS))
+                .border_2()
+                .border_color(t.accent),
+        )
+}
+
+/// A sheet with lines of writing on it: a note that goes alone.
+fn paper(t: &Theme, at: Bounds<Pixels>) -> gpui::Div {
+    let line = |share: f32| {
+        div()
+            .h(px(3.))
+            .w(gpui::relative(share))
+            .rounded_full()
+            .bg(t.text2)
+    };
+    div()
+        .absolute()
+        .left(at.origin.x)
+        .top(at.origin.y)
+        .w(at.size.width)
+        .h(at.size.height)
+        .px(px(9.))
+        .py(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .bg(t.surface)
+        .border_1()
+        .border_color(t.accent)
+        .shadow(ring_light(t))
+        .children([1., 1., 1., 0.6].map(line))
+}
+
+/// What the raven flies off with.
+struct Load {
+    picture: Arc<Image>,
+    screen: Size<Pixels>,
+    /// The parts of the picture that go, where they stood; none for a note.
+    parts: Vec<Bounds<Pixels>>,
+    /// Where he had landed, if he had.
+    perch: Option<Point<Pixels>>,
+}
+
+impl Load {
+    /// Where what goes gathers for him to take it: about its first part,
+    /// with room round it for him.
+    fn grip(&self) -> Point<Pixels> {
+        let about = match self.parts.first() {
+            Some(part) => part.center(),
+            None => point(self.screen.width / 2., self.screen.height / 3.),
+        };
+        let within =
+            |v: Pixels, room: f32, long: Pixels| v.clamp(px(room), (long - px(room)).max(px(room)));
+        point(
+            within(about.x, LOAD.0, self.screen.width),
+            within(about.y - px(LOAD.1 / 2.), LOAD.1, self.screen.height),
+        )
+    }
+}
+
+/// The raven flying off the top of the screen with what goes: the pictures
+/// themselves, shrinking into his beak from where they stood, or a sheet
+/// of paper for a note.
+fn carrying(t: &Theme, raven: &Raven, what: Load) -> impl IntoElement + use<> {
     let (t, raven) = (t.clone(), raven.clone());
-    let (perch, badge, b) = (perch(mark), number_at(mark), mark.bounds());
+    let grip = what.grip();
+    let perch = what.perch;
+    let from = perch.unwrap_or(grip - point(px(COMES.0), px(COMES.1)));
     div()
         .debug_selector(|| "pin-raven-carrying".into())
         .with_animation(
@@ -671,99 +869,142 @@ fn carrying(t: &Theme, raven: &Raven, mark: Mark) -> impl IntoElement + use<> {
             Animation::new(Duration::from_millis((GRAB + AWAY) as u64)),
             move |d, k| {
                 let at = k * (GRAB + AWAY);
-                let Some(now) = carried(at, perch, badge) else {
+                let Some(now) = carried(at, from, grip) else {
                     return d;
                 };
-                let left = 1. - now.closed;
-                let ring = Bounds::new(
-                    badge + (b.origin - badge) * left,
-                    sz(b.size.width * left, b.size.height * left),
-                );
                 let (image, size) = match now.turns {
                     0 => (&raven.flying, FLYING),
                     n => (&raven.climbing[n - 1], CLIMBING),
                 };
-                d.when(left > 0., |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .left(ring.origin.x)
-                            .top(ring.origin.y)
-                            .w(ring.size.width)
-                            .h(ring.size.height)
-                            .border_2()
-                            .border_color(t.accent)
-                            .shadow(ring_light(&t))
-                            .map(|d| match mark {
-                                Mark::Spot(_) => d.rounded_full(),
-                                Mark::Area(_) => d.rounded(px(size::RADIUS)),
-                            }),
-                    )
+                let sheet = sz(px(PAPER.0), px(PAPER.1));
+                let note = Bounds::new(grip - point(sheet.width / 2., px(0.)), sheet);
+                // The first in front.
+                let parts = what.parts.iter().enumerate().rev();
+                d.children(parts.map(|(i, part)| {
+                    lit(&t, &what.picture, what.screen, *part, load(*part, i, &now))
+                }))
+                .when(what.parts.is_empty(), |d| {
+                    d.child(paper(&t, load(note, 0, &now)).opacity(now.closed))
                 })
                 // He was perched, and the heat comes back as he sets off.
-                .when(at < LIFTS.1, |d| {
+                .when_some(perch.filter(|_| at < LIFTS.1), |d, perch| {
                     d.child(bird(&raven.hot, RAVEN, perch, 1. - ramp(at, LIFTS)))
                 })
-                .child(number(&t, 0, now.number))
-                .child(bird(image, size, now.middle, ramp(at, OPENS)))
+                .child(bird(
+                    image,
+                    size * now.grown,
+                    now.middle,
+                    ramp(at, OPENS),
+                ))
             },
         )
 }
 
-/// The ring and number of pin `index`, and the raven where he is given.
-fn pin(
-    t: &Theme,
-    index: usize,
-    mark: Mark,
-    raven: Option<&Raven>,
-    cx: &mut Context<PinLayer>,
-) -> gpui::AnyElement {
-    let b = mark.bounds();
-    let ring = div()
-        .id(("pin", index))
-        .debug_selector(move || format!("pin-{index}"))
-        .absolute()
-        .left(b.origin.x)
-        .top(b.origin.y)
-        .w(b.size.width)
-        .h(b.size.height)
-        .border_2()
-        .border_color(t.accent)
-        .shadow(ring_light(t))
-        .cursor_grab()
-        .occlude()
-        .map(|d| match mark {
-            Mark::Spot(_) => d.rounded_full(),
-            Mark::Area(_) => d.rounded(px(size::RADIUS)),
-        })
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |layer, e: &MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                if layer.carrying {
-                    return;
-                }
-                if let Some(was) = layer.marks.get(index).copied() {
-                    layer.press = Some(Press::Moving {
-                        index,
-                        from: e.position,
-                        was,
-                    });
-                }
-            }),
-        )
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |layer, _: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                layer.take_away(index, window, cx);
-            }),
-        );
-    div()
-        .child(ring)
-        .child(number(t, index, number_at(mark)))
-        .children(raven.map(|raven| landing(raven, mark)))
-        .into_any_element()
+impl PinLayer {
+    /// Mark `index` with its number, where there are several, and the raven
+    /// beside the first: a spot's ring, or an area lit in the dark.
+    fn pin(
+        &self,
+        t: &Theme,
+        index: usize,
+        mark: Mark,
+        screen: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let b = mark.bounds();
+        let held = div()
+            .id(("pin", index))
+            .debug_selector(move || format!("pin-{index}"))
+            .absolute()
+            .left(b.origin.x)
+            .top(b.origin.y)
+            .w(b.size.width)
+            .h(b.size.height)
+            .cursor_grab()
+            .occlude()
+            .when(matches!(mark, Mark::Spot(_)), |d| {
+                d.border_2()
+                    .border_color(t.accent)
+                    .shadow(ring_light(t))
+                    .rounded_full()
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |layer, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if layer.carrying {
+                        return;
+                    }
+                    if let Some(was) = layer.marks.get(index).copied() {
+                        layer.press = Some(Press::Moving {
+                            index,
+                            from: e.position,
+                            was,
+                        });
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |layer, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    layer.take_away(index, window, cx);
+                }),
+            );
+        let area = matches!(mark, Mark::Area(_));
+        div()
+            .when(area, |d| d.child(lit(t, &self.picture, screen, b, b)))
+            .child(held)
+            .when(self.marks.len() > 1, |d| {
+                d.child(number(t, index, number_at(mark)))
+            })
+            .when(index == 0, |d| d.child(landing(&self.raven, mark)))
+            .into_any_element()
+    }
+
+    /// The line at the top until something is marked: what to do, and the
+    /// ways that need no mark but the one that is chosen. It is gone while a
+    /// press is held, so nothing lies over what the user points at
+    /// (ahjo-upe9).
+    fn hint(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        use crate::widgets::kit;
+        let way = |id: &'static str, words: String, sends: Sends| {
+            (self.chosen != Some(sends)).then(|| {
+                kit::button(t, id, words, kit::Kind::Plain)
+                    .debug_selector(move || id.into())
+                    .rounded_full()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |layer, _, window, cx| {
+                        layer.choose(sends, window, cx);
+                    }))
+            })
+        };
+        div()
+            .debug_selector(|| "pin-hint".into())
+            .absolute()
+            .top(px(22.))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                kit::panel(t)
+                    .rounded_full()
+                    .pl(px(18.))
+                    .pr(px(8.))
+                    .py(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(size::HEAD_GAP))
+                    .child("Drag over what to send")
+                    .children(way(
+                        "send-whole",
+                        format!("Whole {}", self.whole),
+                        Sends::Whole,
+                    ))
+                    .children(way("send-note", "Only a note".into(), Sends::Note)),
+            )
+    }
 }
 
 impl Render for PinLayer {
@@ -773,115 +1014,82 @@ impl Render for PinLayer {
         self.screen = screen;
         let me = cx.entity();
         self.raven.make_ready(window, cx);
-        // Still, he stays on his perch and the pin where it is.
-        let carried = self.marks.first().copied();
-        let carried = carried.filter(|_| self.carrying && !cx.reduce_motion());
-        let edge_light = vec![
-            BoxShadow {
-                color: t.accent.opacity(0.55),
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(EDGE_LINE),
-                inset: true,
-            },
-            BoxShadow {
-                color: t.accent.opacity(0.16),
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(EDGE_GLOW),
-                spread_radius: px(0.),
-                inset: true,
-            },
-        ];
-        let unmarked = self.picture.is_some() && self.marks.is_empty() && !self.carrying;
-        // One slim line at the top, gone while a press is held, so nothing
-        // lies over what the user points at (ahjo-upe9).
-        let hint = (unmarked && self.press.is_none()).then(|| {
-            use crate::widgets::pane;
-            div()
-                .debug_selector(|| "pin-hint".into())
-                .absolute()
-                .top(px(18.))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .px(px(14.))
-                        .py(px(3.))
-                        .flex()
-                        .items_center()
-                        .gap(px(size::HEAD_GAP))
-                        .rounded_full()
-                        .bg(t.surface.opacity(0.92))
-                        .border_1()
-                        .border_color(t.divider)
-                        .text_color(t.text2)
-                        .text_size(px(size::NOTE))
-                        .child("click the spot · drag an area · Esc back to work")
-                        .child(
-                            pane::act(&t, "without-screenshot", "File without screenshot")
-                                .debug_selector(|| "without-screenshot".into())
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(|layer, _, window, cx| {
-                                    layer.picture = None;
-                                    layer.windows.clear();
-                                    if let Some(focus) = &layer.report_focus {
-                                        window.focus(focus, cx);
-                                    }
-                                    cx.emit(PinLayerEvent::WithoutScreenshot);
-                                    cx.notify();
-                                })),
-                        ),
-                )
-        });
-        let area = match (self.press, self.pointer) {
-            (Some(Press::Pointing(from)), Some(at)) => {
-                // As it will be marked, once it is an area.
-                let b = dragged(from, at, screen).unwrap_or_else(|| {
-                    Bounds::from_corners(
-                        point(from.x.min(at.x), from.y.min(at.y)),
-                        point(from.x.max(at.x), from.y.max(at.y)),
-                    )
-                });
-                Some(
-                    div()
-                        .absolute()
-                        .left(b.origin.x)
-                        .top(b.origin.y)
-                        .w(b.size.width)
-                        .h(b.size.height)
-                        .border_2()
-                        .border_color(t.accent)
-                        .bg(t.accent.opacity(0.1))
-                        .rounded(px(size::RADIUS)),
-                )
-            }
-            _ => None,
+        let sends = self.sends();
+        let dragging = self.dragging(screen);
+        // Still, he stays on his perch and what goes where it is.
+        let flies = self.carrying && !cx.reduce_motion();
+        let dark =
+            flies || dragging.is_some() || matches!(sends, Some(Sends::Areas(_) | Sends::Note));
+        self.was_dark |= dark;
+        let light = |color, blur: f32, spread: f32| BoxShadow {
+            color,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(blur),
+            spread_radius: px(spread),
+            inset: true,
         };
-        let pins: Vec<_> = self
-            .marks
-            .clone()
-            .into_iter()
-            .enumerate()
-            .skip(usize::from(carried.is_some()))
-            .map(|(i, m)| pin(&t, i, m, (i == 0).then_some(&self.raven), cx))
+        let edge = div().absolute().inset_0().shadow(vec![
+            light(t.accent, 0., EDGE_LINE),
+            light(t.accent.opacity(0.35), EDGE_GLOW, 0.),
+        ]);
+        let veil = div().absolute().inset_0().bg(gpui::black());
+        // A whole screen he takes is gone from under him at once.
+        let fades = Duration::from_millis(if flies { 1 } else { DIMS });
+        let shade = match self.was_dark {
+            false => div().child(edge).into_any_element(),
+            true => div()
+                .child(veil.with_animation(
+                    ("pin-veil", usize::from(dark)),
+                    Animation::new(fades),
+                    move |d, k| d.opacity(VEIL * if dark { k } else { 1. - k }),
+                ))
+                .child(edge.with_animation(
+                    ("pin-edge", usize::from(dark)),
+                    Animation::new(fades),
+                    move |d, k| d.opacity(if dark { 1. - k } else { k }),
+                ))
+                .into_any_element(),
+        };
+        let hint = (self.marks.is_empty() && !self.carrying && self.press.is_none())
+            .then(|| self.hint(&t, cx));
+        let area = dragging.map(|b| lit(&t, &self.picture, screen, b, b));
+        // Spots go with the screen they stood on once an area is dragged.
+        let marks = match (flies, dragging) {
+            (true, _) => Vec::new(),
+            (_, Some(_)) if sends == Some(Sends::Whole) => Vec::new(),
+            _ => self.marks.clone(),
+        };
+        let pins: Vec<_> = (marks.into_iter().enumerate())
+            .map(|(i, m)| self.pin(&t, i, m, screen, cx))
             .collect();
-        let carried = carried.map(|mark| carrying(&t, &self.raven, mark));
-        let report = self.report.clone().and_then(|view| {
-            let layout = if self.picture.is_none() {
-                div()
+        let carried = flies.then(|| {
+            let parts = match sends {
+                Some(Sends::Areas(_)) => self.marks.iter().map(Mark::bounds).collect(),
+                Some(Sends::Whole) => vec![Bounds::new(point(px(0.), px(0.)), screen)],
+                Some(Sends::Note) | None => Vec::new(),
+            };
+            let what = Load {
+                picture: self.picture.clone(),
+                screen,
+                parts,
+                perch: self.marks.first().map(|m| perch(*m)),
+            };
+            carrying(&t, &self.raven, what)
+        });
+        // The box comes once something is chosen, and stands clear of a drag.
+        let shown = sends.is_some() && dragging.is_none();
+        let report = self.report.clone().filter(|_| shown).map(|view| {
+            let layout = match self.report_at(screen) {
+                Some(at) => div().absolute().left(at.x).top(at.y),
+                None => div()
                     .absolute()
                     .inset_0()
                     .flex()
                     .items_center()
-                    .justify_center()
-            } else {
-                let at = self.report_at(screen)?;
-                div().absolute().left(at.x).top(at.y)
+                    .justify_center(),
             };
             let measured = self.report_size.clone();
-            Some(
+            {
                 layout.child(
                     crate::widgets::kit::panel(&t)
                         .debug_selector(|| "pin-report".into())
@@ -910,8 +1118,8 @@ impl Render for PinLayer {
                             .absolute()
                             .inset_0(),
                         ),
-                ),
-            )
+                )
+            }
         });
         div()
             .id("pin-layer")
@@ -921,10 +1129,8 @@ impl Render for PinLayer {
             .size_full()
             .relative()
             .bg(t.bg)
-            .when(self.picture.is_some(), |d| {
-                d.cursor_crosshair()
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
-            })
+            .cursor_crosshair()
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
             .font_family(crate::theme::FAMILY)
             .on_key_down(cx.listener(|layer, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" {
@@ -932,20 +1138,14 @@ impl Render for PinLayer {
                     layer.leave(window, cx);
                 }
             }))
-            .children(self.picture.clone().map(|picture| {
-                img(picture)
+            .child(
+                img(self.picture.clone())
                     .absolute()
                     .inset_0()
                     .size_full()
-                    .object_fit(ObjectFit::Fill)
-            }))
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(t.bg.opacity(VEIL))
-                    .shadow(edge_light),
+                    .object_fit(ObjectFit::Fill),
             )
+            .child(shade)
             .children(hint)
             .children(area)
             .children(pins)
@@ -1026,35 +1226,47 @@ mod tests {
         assert_eq!(marked(at(100., 100.), at(114., 90.)), None);
     }
 
-    /// The number is in his beak from the moment he has it, he only ever
-    /// climbs, and he and the number are off the screen when he is done.
+    /// What goes hangs from his beak from the moment he has it, he only ever
+    /// climbs, and all of it is off the screen when he is done.
     #[test]
-    fn he_takes_the_number_off_the_top_of_the_screen() {
-        let at_top = Mark::Spot(point(px(300.), px(5.)));
-        let area = Mark::Area(Bounds::new(
-            point(px(500.), px(600.)),
-            sz(px(300.), px(90.)),
-        ));
-        for mark in [Mark::Spot(point(px(620.), px(498.))), at_top, area] {
-            let (perch, number) = (perch(mark), number_at(mark));
+    fn he_takes_what_goes_off_the_top_of_the_screen() {
+        let screen = sz(px(1600.), px(1000.));
+        let whole = Bounds::new(point(px(0.), px(0.)), screen);
+        let low = Bounds::new(point(px(500.), px(900.)), sz(px(300.), px(90.)));
+        let high = Bounds::new(point(px(0.), px(0.)), sz(px(40.), px(20.)));
+        for parts in [vec![whole], vec![low, high, low, low, low, low], vec![]] {
+            let what = Load {
+                picture: Arc::new(Image::from_bytes(ImageFormat::Png, Vec::new())),
+                screen,
+                parts,
+                perch: None,
+            };
+            let grip = what.grip();
+            let from = point(px(300.), px(300.));
             let moments: Vec<Carried> = (0..(GRAB + AWAY) as u32)
-                .map(|at| carried(at as f32, perch, number).expect("still flying"))
+                .map(|at| carried(at as f32, from, grip).expect("still flying"))
                 .collect();
-            assert_eq!(moments[0].middle, perch);
+            assert_eq!(moments[0].middle, from);
             for pair in moments[GRAB as usize..].windows(2) {
                 assert!(pair[1].middle.y <= pair[0].middle.y);
             }
             let reach = |c: &Carried| {
-                let by = c.number - c.middle;
+                let by = c.grip - c.middle;
                 f32::from(by.x).hypot(f32::from(by.y))
             };
             for held in &moments[GRAB as usize..] {
-                assert!((reach(held) - BEAK.0.hypot(BEAK.1)).abs() < 0.1);
+                assert!((reach(held) - GROWN * BEAK.0.hypot(BEAK.1)).abs() < 0.1);
             }
             let last = moments.last().unwrap();
-            assert!(last.middle.y < px(-CLIMBING / 2.), "{last:?}");
-            assert!(last.number.y < px(-NUMBER / 2.), "{last:?}");
-            assert_eq!(carried(GRAB + AWAY, perch, number), None);
+            assert!(last.middle.y < px(-CLIMBING * GROWN / 2.), "{last:?}");
+            for (i, part) in what.parts.iter().enumerate() {
+                assert_eq!(load(*part, i, &moments[0]), *part, "from where it stood");
+                let held = load(*part, i, last);
+                assert!(held.size.width <= px(LOAD.0 + 0.1), "{held:?}");
+                assert!(held.size.height <= px(LOAD.1 + 0.1), "{held:?}");
+                assert!(held.bottom() < px(0.), "{held:?}");
+            }
+            assert_eq!(carried(GRAB + AWAY, from, grip), None);
         }
     }
 
