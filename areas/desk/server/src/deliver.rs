@@ -301,7 +301,7 @@ impl Deliveries {
         let brain = brain.map_err(|error| error.message)?;
         let brain = brain.ok_or("no Ahjo Brain is connected to this desk, or it is turned off")?;
         let mut write = Command::new("brain");
-        write.args(["write", path, "-m", message, "--replace"]);
+        write.args(["write", path, "-m", message, "--new", "--replace"]);
         write
             .env("AHJO_BRAIN", &brain.name)
             .env_remove("BRAIN_ROOT");

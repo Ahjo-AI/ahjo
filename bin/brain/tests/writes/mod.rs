@@ -62,6 +62,19 @@ fn refused(home: &Home, args: &[&str], input: &str, code: i32, says: &[&str]) {
     assert_eq!(before, after, "{args:?}");
 }
 
+/// As Ahjo Desk writes an answer's page, the first time and after.
+#[test]
+fn a_page_is_written_whether_it_is_there_or_not() {
+    let (home, _serving) = started();
+    for words in ["Oak.\n", "Ash.\n"] {
+        let page = format!("{NOTE}\n{words}");
+        let args = ["write", CARE, "-m", "x", "--new", "--replace"];
+        let (_, err, code) = given(&home, &args, &page);
+        assert_eq!((err.as_str(), code), ("", 0));
+        assert_eq!(text(&home, CARE), page);
+    }
+}
+
 #[test]
 fn a_page_is_written_from_the_version_its_writer_read() {
     let (home, _serving) = started();

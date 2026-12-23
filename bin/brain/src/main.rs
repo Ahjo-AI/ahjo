@@ -45,7 +45,8 @@ usage:
   brain write PATH -m MESSAGE --new|--base VERSION|--replace [--file FILE]
                                           write a whole page, from FILE or from input, and commit it:
                                           a new one, one made from the VERSION that brain show
-                                          gave, or over whatever is there
+                                          gave, or over whatever is there;
+                                          --new --replace: over whatever is there, or as a new one
   brain edit PAGE -m MESSAGE --old TEXT --new TEXT ...
                                           replace TEXT, which the page has exactly once, and commit it
   brain move PAGE PATH -m MESSAGE --base VERSION

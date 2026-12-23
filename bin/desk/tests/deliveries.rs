@@ -192,11 +192,13 @@ fn an_answer_is_stored_whatever_bd_does_and_what_is_parked_is_said_and_tried_on_
     drop(server);
 }
 
-/// A `brain` that keeps what it is given, and how it was run.
+/// A `brain` that keeps what it is given, and how it was run. It refuses a
+/// first page as Ahjo Brain does (`bin/brain/tests/writes`).
 fn brain(home: &Home) {
     home.program(
         "brain",
         r#"if [ -e "$HOME/brain-fails" ]; then cat "$HOME/brain-fails" >&2; exit 1; fi
+case "$*" in write*--new*) ;; write*) [ -e "$HOME/page" ] || { echo "no page" >&2; exit 1; } ;; esac
 echo "$AHJO_BRAIN|$BRAIN_ROOT|$*" >> "$HOME/brain-runs"
 if [ "$1" = write ]; then cat > "$HOME/page"; fi"#,
     );
@@ -242,7 +244,7 @@ fn an_answered_ask_is_a_page_of_the_brain_the_desk_is_connected_to() {
     );
     assert_eq!(
         read(&home, "brain-runs"),
-        "main||write evidence/lamps/desk-lamps-l1.md -m desk: Robin's answers, L1 round 1 --replace\n"
+        "main||write evidence/lamps/desk-lamps-l1.md -m desk: Robin's answers, L1 round 1 --new --replace\n"
     );
     let page = read(&home, "page");
     for part in [

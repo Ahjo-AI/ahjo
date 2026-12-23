@@ -441,12 +441,18 @@ pub fn tools(server: &Server) -> AgentTools {
                     .base
                     .as_deref()
                     .is_some_and(|base| base.trim().is_empty());
+                let new = asked.new == Some(true) || is_first;
+                // Together they write over a page an agent took to be new.
+                if new && asked.replace == Some(true) {
+                    let message = "pass exactly one of new, base and replace";
+                    return Err(Error::new("bad_request", message));
+                }
                 let request = PageWrite {
                     path: asked.path,
                     text: asked.content,
                     message: signed(&asked.message, mcp::connector_set().as_deref()),
                     base: asked.base.filter(|_| !is_first),
-                    new: asked.new == Some(true) || is_first,
+                    new,
                     replace: asked.replace == Some(true),
                     local: false,
                 };

@@ -432,9 +432,10 @@ fn write(brain: &Brain, asked: PageWrite) -> Result<PageWritten, Error> {
         (true, None, false) => From::Nothing,
         (false, Some(base), false) => From::Version(base),
         (false, None, true) => From::Anything,
+        (true, None, true) => From::AnythingOrNothing,
         (false, None, false) => From::Unsaid,
         _ => {
-            let message = "say one of new, base and replace";
+            let message = "say one of new, base and replace, or new with replace";
             return Err(Error::new("bad_request", message));
         }
     };

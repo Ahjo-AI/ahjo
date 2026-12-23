@@ -160,13 +160,14 @@ pub struct PageWrite {
     /// What the change is.
     pub message: String,
     /// The version the text was made from, as showing the page gives it. Say
-    /// this, new or replace.
+    /// this, new or replace, or new and replace together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
     /// It is a new page.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub new: bool,
-    /// Write over whatever the page is now.
+    /// Write over whatever the page is now; with new, also where there is
+    /// none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replace: bool,
     /// Do not push it for its own sake: it goes with the next commit that is.

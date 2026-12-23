@@ -96,7 +96,8 @@ pub async fn commit(words: &[String]) -> Result<ExitCode, Failed> {
 }
 
 pub async fn page(words: &[String]) -> Result<ExitCode, Failed> {
-    const USAGE: &str = "brain write <path> -m <message> --new|--base <version>|--replace";
+    const USAGE: &str =
+        "brain write <path> -m <message> --new|--base <version>|--replace|--new --replace";
     let flags = &["--message=", "--base=", "--new", "--replace", "--file="];
     let args = read(words, flags, 1..=1, USAGE)?;
     let message = message(&args, USAGE)?;

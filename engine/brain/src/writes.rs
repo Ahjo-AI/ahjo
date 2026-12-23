@@ -39,6 +39,8 @@ pub enum From<'a> {
     Version(&'a str),
     /// Whatever it is now.
     Anything,
+    /// Whatever it is now, or no such page yet.
+    AnythingOrNothing,
     /// The writer did not say.
     Unsaid,
 }
@@ -146,12 +148,12 @@ impl Brain {
             let path = self.place(now, path)?;
             let old = self.bytes(&path)?;
             let refused = match (&old, from) {
-                (None, From::Nothing) => None,
+                (None, From::Nothing | From::AnythingOrNothing) => None,
                 (None, _) => Some(Error::new(
                     "unknown_page",
                     format!("no page {path}; to make it, write it as new (--new)"),
                 )),
-                (Some(_), From::Anything) => None,
+                (Some(_), From::Anything | From::AnythingOrNothing) => None,
                 (Some(old), From::Nothing) => Some(Error::new(
                     "page_exists",
                     format!(

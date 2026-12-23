@@ -285,6 +285,13 @@ fn an_agent_searches_reads_and_writes() {
     }
     let (code, _) = agent.refused("write_page", write(json!({}), &more));
     assert_eq!(code, "base_required");
+    for both in [
+        json!({"new": true, "replace": true}),
+        json!({"base": "", "replace": true}),
+    ] {
+        let (code, _) = agent.refused("write_page", write(both, &more));
+        assert_eq!(code, "bad_request");
+    }
     let broken = format!("{more}[[nowhere-at-all]]\n");
     let (code, said) = agent.refused("write_page", write(json!({"replace": true}), &broken));
     assert_eq!(code, "check_refused");
