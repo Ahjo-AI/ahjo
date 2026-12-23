@@ -2,7 +2,7 @@
 # try-windows: shows how a commit looks in the real Windows apps on this
 # machine, before it is deployed. Builds the commit's Windows apps and node
 # in try checkouts of their own, starts a scratch node in WSL with scratch
-# tmux sessions, files and brain, a fake desk, and the Windows apps on the
+# tmux sessions and files, a Brain server, a fake desk, and the Windows apps on the
 # user's desktop with scratch settings, opens the asked pages, captures
 # each window, and stops everything it started.
 set -euo pipefail
@@ -221,10 +221,16 @@ else
 fi
 
 say "building $short: node in $LINUX, apps in $WIN"
-win_crates=()
+linux_crates=(-p ahjo) win_crates=()
+# Before e220edc0 the Brain app read through a Swarm node alone.
+has_server=
+if wants brain && git -C $REPO merge-base --is-ancestor e220edc0 "$sha"; then
+  has_server=1
+  linux_crates+=(-p brain)
+fi
 for a in "${apps[@]}"; do win_crates+=(-p "ahjo-app-$a"); done
 (cd "$LINUX" && heavy run --memory 4 --note "try-windows node $short" -- \
-  env PKG_CONFIG=/usr/bin/pkg-config cargo build --release -p ahjo) > "$out/build-node.log" 2>&1 &
+  env PKG_CONFIG=/usr/bin/pkg-config cargo build --release "${linux_crates[@]}") > "$out/build-node.log" 2>&1 &
 node_build=$!
 (cd "$WIN" && heavy run --memory 9 --note "try-windows apps $short" -- \
   "$CARGO_EXE" build --release "${win_crates[@]}") > "$out/build-apps.log" 2>&1 &
@@ -344,8 +350,10 @@ mkdir -p "$S/files/media"
 cp "$MEDIA"/big.mp4 "$MEDIA"/clip.webm "$MEDIA"/voice.mp3 "$MEDIA"/odd.avi "$MEDIA"/paper.pdf \
   "$MEDIA"/letter.docx "$MEDIA"/bundle.zip "$S/files/media/"
 cp -r "$LINUX/areas/files/app/tests/models" "$S/files/models"
-git -C "$S/brain" init -q && git -C "$S/brain" add -A &&
-  git -C "$S/brain" -c user.name=try -c user.email=try@localhost commit -qm "scratch brain"
+# With an author, so that a page can be saved: HOME there has none.
+git -C "$S/brain" init -q && git -C "$S/brain" config user.name try &&
+  git -C "$S/brain" config user.email try@localhost && git -C "$S/brain" add -A &&
+  git -C "$S/brain" commit -qm "scratch brain"
 cat > "$S/xdg/ahjo/config.toml" <<EOF
 [node]
 listen = "127.0.0.1:$port"
@@ -393,6 +401,28 @@ pids+=($!)
 for i in $(seq 1 100); do "$AHJO" version --node $node >/dev/null 2>&1 && break; sleep 0.2; done
 "$AHJO" version --node $node >/dev/null 2>&1 || die "the scratch node did not answer: $out/node.log"
 say "scratch node on $node"
+
+# --- The Brain server, on the pages the node has too -----------------------
+brain=$node
+if [ -n "$has_server" ]; then
+  bport=$(free_port $((port + 20)))
+  brain=http://127.0.0.1:$bport
+  mkdir -p "$S/xdg/ahjo/brain"
+  cat > "$S/xdg/ahjo/brain/main.toml" <<EOF
+[server]
+data = "$S/brain-server"
+listen = "127.0.0.1:$bport"
+[brain]
+pages = "$S/brain"
+EOF
+  # Named, and without what the shell may say of another brain.
+  env -u AHJO_BRAIN -u BRAIN_ROOT HOME=$S XDG_CONFIG_HOME=$S/xdg \
+    "$LINUX/target/release/brain" serve "$S/xdg/ahjo/brain/main.toml" > "$out/brain-server.log" 2>&1 &
+  pids+=($!)
+  for i in $(seq 1 100); do curl -sf "$brain/api/health" >/dev/null && break; sleep 0.2; done
+  curl -sf "$brain/api/health" >/dev/null || die "the Brain server did not answer: $out/brain-server.log"
+  say "Brain server on $brain"
+fi
 
 # --- A fake desk for the Desk ----------------------------------------------
 if wants desk; then
@@ -561,7 +591,7 @@ if wants desk; then
   say "desk: $(cat "$RUN/desk.start.txt")"
 fi
 if wants brain; then
-  step start brain "$(exe brain)" --from "$node"
+  step start brain "$(exe brain)" --from "$brain"
   say "brain: $(cat "$RUN/brain.start.txt")"
 fi
 
