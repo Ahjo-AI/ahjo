@@ -21,6 +21,8 @@ use gpui::{Hsla, Rgba};
 enum Value {
     /// A word of the theme's: its name.
     Word(&'static str),
+    /// A word a style sheet takes as it stands: a property's value.
+    Keyword(&'static str),
     Flag(bool),
     Colour(Hsla),
     /// A type face, by its family's name.
@@ -35,7 +37,7 @@ impl Value {
     /// In `window.ahjo.theme`: a colour is `"#rrggbb"`, a size its number.
     fn script(&self) -> String {
         match self {
-            Value::Word(word) | Value::Face(word) => quoted(word),
+            Value::Word(word) | Value::Keyword(word) | Value::Face(word) => quoted(word),
             Value::Flag(flag) => flag.to_string(),
             Value::Colour(colour) => quoted(&hex(*colour)),
             Value::Px(n) | Value::Number(n) => n.to_string(),
@@ -47,6 +49,7 @@ impl Value {
     fn style(&self) -> Option<String> {
         match self {
             Value::Word(_) | Value::Flag(_) => None,
+            Value::Keyword(word) => Some((*word).into()),
             Value::Colour(colour) => Some(hex(*colour)),
             Value::Face(face) => Some(quoted(face)),
             Value::Px(n) => Some(format!("{n}px")),
@@ -69,7 +72,7 @@ fn hex(colour: Hsla) -> String {
 /// What a page is handed of `t`, each under its key in `window.ahjo.theme`.
 /// The same key with `-` for `_` after `--ahjo-` is its variable.
 fn values(t: &Theme) -> Vec<(&'static str, Value)> {
-    use Value::{Colour, Face, Flag, Number, Px, Word};
+    use Value::{Colour, Face, Flag, Keyword, Number, Px, Word};
     vec![
         // Which theme, as the `theme` setting names it, and whether it is
         // dark ink on a light ground.
@@ -87,6 +90,8 @@ fn values(t: &Theme) -> Vec<(&'static str, Value)> {
         // The five meanings: action and focus, done, failed, needs the
         // user, running.
         ("accent", Colour(t.accent)),
+        // Text on a fill of the accent.
+        ("on_accent", Colour(t.on_accent())),
         ("done", Colour(t.done)),
         ("error", Colour(t.error)),
         ("needs", Colour(t.needs)),
@@ -96,6 +101,17 @@ fn values(t: &Theme) -> Vec<(&'static str, Value)> {
         ("display", Face(t.ty.display)),
         ("display_weight", Number(t.ty.display_weight.0)),
         ("reading", Face(t.ty.reading)),
+        // A group's or a section's label: its case, as `text-transform`
+        // takes it, and the room between its letters.
+        (
+            "label_case",
+            Keyword(if t.ty.labels_upper {
+                "uppercase"
+            } else {
+                "none"
+            }),
+        ),
+        ("tracking", Px(t.ty.tracking)),
         // The type scale.
         ("size_text", Px(size::TEXT)),
         ("size_note", Px(size::NOTE)),
@@ -151,14 +167,16 @@ mod tests {
             r##""name": "night", "light": false, "bg": "#0a0f18", "surface": "#0f1622""##,
             r##""raised": "#172133", "divider": "#243149""##,
             r##""text": "#e4ebf5", "text2": "#a3b1c6", "dim": "#7b889f""##,
-            r##""accent": "#6cb6ff", "done": "#5fd3a0", "error": "#ff6b7a", "needs": "#ffbf5a", "running": "#a98bff""##,
-            r##""family": "JetBrains Mono", "display": "JetBrains Mono", "display_weight": 700, "reading": "JetBrains Mono""##,
+            r##""accent": "#6cb6ff", "on_accent": "#0a0f18", "done": "#5fd3a0", "error": "#ff6b7a", "needs": "#ffbf5a", "running": "#a98bff""##,
+            r##""family": "JetBrains Mono", "display": "JetBrains Mono", "display_weight": 700, "reading": "JetBrains Mono", "label_case": "uppercase", "tracking": 0"##,
             r##""size_text": 13, "size_note": 12, "size_small": 11, "size_tiny": 10"##,
             r##""size_page": 22, "size_title": 15, "size_glance": 30, "size_empty": 16, "size_group": 11, "size_read": 14, "read_leading": 1.55"##,
             r##"["--ahjo-bg", "#0a0f18"]"##,
             r##"["--ahjo-running", "#a98bff"]"##,
             r##"["--ahjo-display", "\"JetBrains Mono\""], ["--ahjo-display-weight", "700"]"##,
             r##"["--ahjo-size-text", "13px"]"##,
+            r##"["--ahjo-on-accent", "#0a0f18"]"##,
+            r##"["--ahjo-label-case", "uppercase"], ["--ahjo-tracking", "0px"]"##,
             r##"["--ahjo-read-leading", "1.55"]"##,
             "window.ahjo.theme = theme",
             "document.documentElement.style.setProperty(name, value)",
@@ -177,6 +195,10 @@ mod tests {
         assert!(saga.contains(r#""display": "Cinzel""#), "{saga}");
         assert!(saga.contains(r#"["--ahjo-reading", "\"EB Garamond\""]"#));
         assert!(saga.contains(r#"["--ahjo-size-read", "17px"]"#), "{saga}");
+        assert!(
+            saga.contains(r#"["--ahjo-label-case", "none"], ["--ahjo-tracking", "0.6px"]"#),
+            "{saga}"
+        );
         let light = told(&Theme::new(Direction::GithubLight));
         assert!(light.contains(r#""light": true"#), "{light}");
         // No two themes say the same, and each says every value.
