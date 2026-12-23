@@ -94,9 +94,10 @@ impl Scope {
 /// too ([`Journal`]).
 #[derive(Serialize, Deserialize)]
 pub(super) struct Swap {
-    /// What the machines that follow this one ask for it by; none for one
-    /// they are not handed.
-    name: Option<String>,
+    /// What the machines that follow this one ask for it by; empty for one
+    /// they are not handed. Always a string, as an `ahjo` from before there
+    /// were such files reads the journal too.
+    name: String,
     /// Where it is recorded as install's own, once the upgrade held.
     pub record: Option<Record>,
     /// That record as it was before the upgrade.
@@ -118,7 +119,7 @@ pub(super) struct Swap {
 impl Swap {
     fn new(name: Option<&str>, from: PathBuf, to: PathBuf, record: Option<Record>) -> Swap {
         Swap {
-            name: name.map(str::to_owned),
+            name: name.unwrap_or_default().to_owned(),
             record_before: record.as_ref().and_then(Record::text),
             record,
             from,
@@ -538,15 +539,12 @@ pub(super) async fn upgrade(
         Some(dir) if follow::load().is_ok_and(|follows| follows.is_none()) => {
             let mut programs = Vec::new();
             for part in &parts {
-                for swap in &part.swaps {
-                    programs.extend(swap.name.clone().map(|name| (name, swap.to.clone())));
+                for swap in part.swaps.iter().filter(|swap| !swap.name.is_empty()) {
+                    programs.push((swap.name.clone(), swap.to.clone()));
                 }
                 // An app the upgrade leaves as it is, too.
                 if let Some(product) = PRODUCTS.iter().find(|product| product.name == part.name)
-                    && !part
-                        .swaps
-                        .iter()
-                        .any(|swap| swap.name.as_deref() == Some(product.app))
+                    && !part.swaps.iter().any(|swap| swap.name == product.app)
                 {
                     let app = in_place(*product);
                     programs.extend(app.into_iter().filter(|(name, _)| name == product.app));
@@ -995,7 +993,10 @@ async fn run(journal: &mut Journal, flags: &Flags, stops: &mut Stops) -> Option<
             swap.placed = true;
             part.touched = true;
             let file = swap.to.file_name().unwrap_or_default().to_string_lossy();
-            step(&format!("placed {}", swap.name.as_deref().unwrap_or(&file)));
+            match swap.name.as_str() {
+                "" => step(&format!("placed {file}")),
+                name => step(&format!("placed {name}")),
+            }
             if let Some(signal) = stops.heard() {
                 return Some(stopped(signal).message);
             }

@@ -2468,6 +2468,15 @@ async fn a_model_half_upgraded_is_put_back_whole() {
     upgrade.env("AHJO_UPGRADE_STOPS", "placed tokenizer.json=KILL");
     let out = upgrade.output().unwrap();
     assert_eq!(out.status.code(), None, "{out:?}");
+    // An ahjo from before Brain had a model reads it: each name is a string.
+    let journal = std::fs::read(machine.dir.join("xdg/ahjo/upgrade.json")).unwrap();
+    let journal: Value = serde_json::from_slice(&journal).unwrap();
+    let swaps = journal["parts"][0]["swaps"].as_array().unwrap();
+    assert!(swaps.len() > MODEL.len(), "{journal}");
+    assert!(
+        swaps.iter().all(|swap| swap["name"].is_string()),
+        "{journal}"
+    );
     let halfway = machine.model_says();
     assert!(halfway.iter().any(|(_, says)| says == "second"));
     assert!(halfway.iter().any(|(_, says)| says == "first"));
