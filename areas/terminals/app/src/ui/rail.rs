@@ -658,7 +658,8 @@ impl Terminals {
         items.extend([
             acts.row(sees, Act::Sees(key.clone())),
             acts.row("Send to session…", Act::Send(key.clone())),
-            acts.row("Schedule a prompt…", Act::Schedule(key.clone())),
+            acts.row("Schedule a prompt…", Act::Schedule(key.clone()))
+                .key("d"),
             acts.row("Rename…", Act::Rename(key.clone(), NameAt::Rail)),
             self.copy_row(key),
             acts.row("Copy folder path", Act::CopyPath(key.clone())),
