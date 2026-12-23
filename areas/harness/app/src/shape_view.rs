@@ -7,6 +7,8 @@
 use crate::shape_state::{self as sh, Load, Pick, Shape};
 use crate::{HarnessPage, tokens};
 use ahjo_app_kit::frame::Status;
+use ahjo_app_kit::menu::MenuRow;
+use ahjo_app_kit::popup::OpensPopup;
 use ahjo_app_kit::theme::{Theme, size, theme};
 use ahjo_app_kit::widgets::code::{Code, CodeEvent};
 use ahjo_app_kit::widgets::field::{FieldEvent, TextField};
@@ -17,8 +19,8 @@ use ahjo_harness_contract::commands::{
     SwitchHook,
 };
 use gpui::{
-    AnyElement, AppContext, Context, Div, Entity, Hsla, SharedString, Stateful, Window, div,
-    prelude::*, px, relative,
+    AnyElement, AppContext, Context, Div, Entity, Hsla, MouseButton, SharedString, Stateful,
+    Window, div, prelude::*, px, relative,
 };
 use serde_json::Value;
 
@@ -123,6 +125,22 @@ fn form_keys(
             ahjo_app_kit::widgets::field::focus(to, window, cx);
         })
         .detach();
+    }
+}
+
+/// What the head offers beside the folder's name.
+#[derive(Clone, Copy)]
+pub(crate) enum HeadAct {
+    Harness(&'static str),
+    Refresh,
+}
+
+impl HeadAct {
+    fn words(self) -> &'static str {
+        match self {
+            HeadAct::Harness(id) => sh::harness(id).map_or(id, |h| h.name),
+            HeadAct::Refresh => "Refresh",
+        }
     }
 }
 
@@ -797,6 +815,79 @@ impl HarnessPage {
             .into_any_element()
     }
 
+    /// The head's harnesses, then Refresh once there is a folder to read.
+    fn head_choices(&self) -> Vec<HeadAct> {
+        let harnesses = sh::HARNESSES.iter().filter(|h| h.reads);
+        harnesses
+            .map(|h| HeadAct::Harness(h.id))
+            .chain((!self.shape.dir.is_empty()).then_some(HeadAct::Refresh))
+            .collect()
+    }
+
+    fn head_run(&mut self, act: HeadAct, cx: &mut Context<Self>) {
+        match act {
+            HeadAct::Harness(id) if self.shape.dir.is_empty() => {
+                self.shape.harness = id.to_owned();
+                cx.notify();
+            }
+            HeadAct::Harness(id) => {
+                self.shape_open(None, self.shape.dir.clone(), Some(id.to_owned()), cx)
+            }
+            HeadAct::Refresh => self.shape_load(cx),
+        }
+    }
+
+    fn head_acts(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
+        let acts = self.head_choices().into_iter().map(|act| {
+            let button = match act {
+                HeadAct::Harness(id) => {
+                    let selector = format!("shape-harness-{id}");
+                    let name = SharedString::from(selector.clone());
+                    kit::button(t, name, act.words(), Kind::Quiet)
+                        .debug_selector(move || selector)
+                        .when(self.shape.harness_id() == id, |b| {
+                            b.text_color(t.accent).border_color(t.divider)
+                        })
+                }
+                HeadAct::Refresh => pane::act(t, "shape-refresh", act.words())
+                    .debug_selector(|| "shape-refresh".into())
+                    .tooltip(kit::tip("Read the folder again")),
+            };
+            let run = cx.listener(move |s, _, _, cx| s.head_run(act, cx));
+            (act, button.on_click(run))
+        });
+        pane::folding(&self.head_fold, acts.collect())
+    }
+
+    /// "…": what had no room in the head, or all of it when all has room.
+    fn head_more(&self, t: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let fold = self.head_fold.clone();
+        pane::act(t, "shape-more", "…")
+            .debug_selector(|| "shape-more".into())
+            .tooltip(kit::tip("The other harnesses"))
+            .on_popup(
+                MouseButton::Left,
+                self.host
+                    .menu_from(cx.entity().downgrade(), move |page, _, cx| {
+                        let chosen = page.shape.harness_id().to_owned();
+                        let me = cx.entity().downgrade();
+                        let row = |act: HeadAct| {
+                            let me = me.clone();
+                            MenuRow::new(act.words(), move |_, cx| {
+                                let _ = me.update(cx, |page, cx| page.head_run(act, cx));
+                            })
+                            .checked(matches!(act, HeadAct::Harness(id) if id == chosen))
+                        };
+                        let folded = fold.menu(row, vec![]);
+                        if folded.is_empty() {
+                            page.head_choices().into_iter().map(row).collect()
+                        } else {
+                            folded
+                        }
+                    }),
+            )
+    }
+
     fn shape_detail(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let v = &self.shape;
         let mut head = pane::head(t).px(px(size::PAD));
@@ -805,34 +896,10 @@ impl HarnessPage {
             None if !v.dir.is_empty() => v.dir.clone(),
             None => "What an agent gets".into(),
         };
-        head = head.child(pane::title(t, title));
-        for h in sh::HARNESSES.iter().filter(|h| h.reads) {
-            let on = v.harness == h.id || v.harness.is_empty() && h.id == "claude";
-            let harness = h.id.to_owned();
-            let selector = format!("shape-harness-{}", h.id);
-            head = head.child(
-                kit::button(t, SharedString::from(selector.clone()), h.name, Kind::Quiet)
-                    .debug_selector(move || selector)
-                    .when(on, |b| b.text_color(t.accent).border_color(t.divider))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        let dir = s.shape.dir.clone();
-                        if dir.is_empty() {
-                            s.shape.harness = harness.clone();
-                            cx.notify();
-                        } else {
-                            s.shape_open(None, dir, Some(harness.clone()), cx);
-                        }
-                    })),
-            );
-        }
-        if !v.dir.is_empty() {
-            head = head.child(
-                pane::act(t, "shape-refresh", "Refresh")
-                    .debug_selector(|| "shape-refresh".into())
-                    .tooltip(kit::tip("Read the folder again"))
-                    .on_click(cx.listener(|s, _, _, cx| s.shape_load(cx))),
-            );
-        }
+        head = head.child(pane::title(t, title).flex_basis(px(tokens::FOLDER_LEAST)));
+        head = head
+            .child(self.head_acts(t, cx))
+            .child(self.head_more(t, cx));
         let Some(shape) = v.shape.clone() else {
             let words = if let Some(e) = &v.error {
                 e.clone()

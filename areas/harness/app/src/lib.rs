@@ -9,6 +9,8 @@ pub mod state;
 mod view;
 pub use agents_page::build as build_agents;
 mod tokens {
+    /// The least of the folder's name a narrow head keeps.
+    pub const FOLDER_LEAST: f32 = 120.;
     /// The most an off line's fix takes; its words wrap within it.
     pub const FIX_W: f32 = 220.;
     /// Above and below an off line, which may wrap.
@@ -58,6 +60,7 @@ pub struct HarnessPage {
     shape: shape_state::ShapeView,
     kept: shape_state::Kept,
     inputs: shape_view::Inputs,
+    head_fold: ahjo_app_kit::widgets::pane::Fold<shape_view::HeadAct>,
     sessions: Option<Entity<SessionList>>,
     catalog: skills_view::Catalog,
     /// The recent folder is opened once a node answers.
@@ -80,6 +83,7 @@ impl HarnessPage {
         };
         Self {
             inputs: shape_view::Inputs::new(window, cx),
+            head_fold: Default::default(),
             host,
             sub: Sub::Agent,
             state: HarnessState::default(),

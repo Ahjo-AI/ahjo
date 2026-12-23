@@ -579,3 +579,28 @@ fn a_switched_hook_leaves_the_open_edit_and_forms_take_the_keyboard(cx: &mut Tes
     });
     std::fs::remove_dir_all(settings).unwrap();
 }
+
+/// In a narrow window every harness, and Refresh, is still within reach.
+#[gpui::test]
+fn a_narrow_head_keeps_every_harness_in_reach(cx: &mut TestAppContext) {
+    let running = start();
+    let settings = fresh_dir("ahjo-harness-page-narrow");
+    let cx = on_the_project(&running, &settings, cx);
+    until(cx, "the folder read", |cx| {
+        cx.debug_bounds("shape-refresh").is_some()
+    });
+    cx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(900.)));
+    cx.run_until_parked();
+    let more = cx.debug_bounds("shape-more").expect("the menu");
+    assert!(more.right() <= gpui::px(640.), "{more:?}");
+    click(cx, "shape-more");
+    until(cx, "what had no room", |cx| {
+        cx.debug_bounds("menu-label-Refresh").is_some()
+    });
+    click(cx, "menu-label-Antigravity");
+    // Antigravity is only shown, so its page offers no hook to add.
+    until(cx, "Antigravity's page", |cx| {
+        cx.debug_bounds("shape-fact-0").is_some()
+    });
+    std::fs::remove_dir_all(settings).unwrap();
+}

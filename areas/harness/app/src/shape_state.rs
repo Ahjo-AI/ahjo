@@ -58,6 +58,14 @@ pub struct ShapeView {
 }
 
 impl ShapeView {
+    /// The harness shown: Claude Code until another is chosen.
+    pub fn harness_id(&self) -> &str {
+        match self.harness.as_str() {
+            "" => "claude",
+            id => id,
+        }
+    }
+
     pub fn harness_name(&self) -> &'static str {
         harness(&self.harness).map_or("Claude Code", |h| h.name)
     }
