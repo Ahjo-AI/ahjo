@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ShowQuota {
-    /// Read only this configured provider. agy is measured anew, past the
-    /// fifteen minutes its last reading is kept; the others always are.
+    /// Read only this configured provider. The others are measured anew;
+    /// agy-account asks at most one agy account an hour, and says how old
+    /// each reading is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh: Option<String>,
 }
@@ -25,7 +26,7 @@ pub struct Quotas {
 /// One harness's quota.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, JsonSchema)]
 pub struct Quota {
-    /// The harness id: claude, openai, codex or agy.
+    /// The harness id: claude, openai, codex, agy or grok.
     pub harness: String,
     /// The weekly window. For agy, every account it counts taken together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -60,6 +61,9 @@ pub struct Account {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub week: Option<Window>,
+    /// When the account was last measured, Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<i64>,
     /// The one use the account is kept for; such an account is not counted
     /// in the harness's week.
     #[serde(default, skip_serializing_if = "Option::is_none")]

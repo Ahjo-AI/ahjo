@@ -20,8 +20,10 @@ use std::time::{Duration, SystemTime};
 /// Under this percent left, the quota draws in the colour of what needs
 /// the user.
 const LOW: f64 = 10.0;
-/// A reading older than this, in seconds, says its age on its row.
+/// A reading older than this, in seconds, says its age on its row. An agy
+/// account rests three hours between its readings (`agy-account`).
 const OLD: i64 = 60 * 60;
+const OLD_AGY: i64 = 4 * 60 * 60;
 /// How long the pointer rests on a row before its tip shows.
 const TIP_AFTER: Duration = Duration::from_millis(400);
 
@@ -253,8 +255,11 @@ fn tip_lines(r: &Row, now: i64) -> Vec<String> {
     };
     // The source's own time where it gives one: Codex says what its last
     // run saw, however lately the app asked.
+    let read = |at: i64| format!(", read {}", clock::ago(now.saturating_sub(at)));
     let age = match h.read_at.or((r.at > 0).then_some(r.at)) {
-        Some(at) => format!(", read {}", clock::ago(now.saturating_sub(at))),
+        // Each account says its own.
+        _ if h.accounts.iter().any(|a| a.read_at.is_some()) => String::new(),
+        Some(at) => read(at),
         None => ", not read yet".into(),
     };
     lines.push(format!("{}{age}", provider(h)));
@@ -278,11 +283,13 @@ fn tip_lines(r: &Row, now: i64) -> Vec<String> {
     for a in &h.accounts {
         // An account kept for one use says so instead of its reset: it is
         // not counted, and the line stays within the tip.
+        let age = a.read_at.map(read).unwrap_or_default();
         lines.push(match (&a.week, &a.error, &a.kept_for) {
             (Some(w), _, Some(use_)) => {
-                format!("{:<10}{:>4} left, kept for {use_}", a.name, percent(w.left))
+                let left = percent(w.left);
+                format!("{:<10}{left:>4} left, kept for {use_}{age}", a.name)
             }
-            (Some(w), _, None) => window(&a.name, w),
+            (Some(w), _, None) => window(&a.name, w) + &age,
             (None, Some(e), _) => format!("{:<10}{e}", a.name),
             (None, None, _) => format!("{:<10}not read", a.name),
         });
@@ -298,8 +305,13 @@ fn provider(h: &Quota) -> &str {
         "claude" => "Claude",
         "openai" => "OpenAI",
         "codex" => "Codex",
+        "grok" => "Grok",
         other => other,
     }
+}
+
+fn old_after(h: &Quota) -> i64 {
+    if h.harness == "agy" { OLD_AGY } else { OLD }
 }
 
 fn row(t: &Theme, r: &Row, now: i64) -> gpui::Div {
@@ -326,7 +338,10 @@ fn row(t: &Theme, r: &Row, now: i64) -> gpui::Div {
     // The source's own time where it gives one: Codex says what its last run
     // saw. A window that has filled since says nothing of now either.
     let age = now.saturating_sub(h.read_at.unwrap_or(r.at));
-    let old = age >= OLD || w.resets_at.is_some_and(|at| at <= now);
+    let filled = w.resets_at.is_some_and(|at| at <= now);
+    // A spent window stays spent until it fills, however long ago it was read.
+    let spent = w.left <= 0. && w.resets_at.is_some() && !filled;
+    let old = filled || (age >= old_after(h) && !spent);
     if five && w.left <= 0. && !failed && !old {
         let back = w
             .resets_at
@@ -452,6 +467,7 @@ mod tests {
                     Account {
                         name: "tavern".into(),
                         week,
+                        read_at: Some(1_000 - 7_200),
                         kept_for: Some("tavern".into()),
                         error: None,
                     },
@@ -473,10 +489,10 @@ mod tests {
         assert_eq!(
             tip_lines(&row, 1_000),
             [
-                "agy, read just now",
+                "agy",
                 "Failed just now: offline",
                 "week, all  50% left",
-                "tavern     50% left, kept for tavern",
+                "tavern     50% left, kept for tavern, read 2 h ago",
                 "two       timed out",
             ]
         );

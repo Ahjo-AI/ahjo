@@ -1,7 +1,8 @@
 //! Reads each harness's quota from the harness's own sources, only when
 //! asked: Claude and OpenAI from their accounts’ usage, Codex from the newest
 //! `rate_limits` its sessions wrote, agy from `agy-account list --json`,
-//! which keeps its own fifteen-minute cache. Nothing here runs on a timer.
+//! which itself decides when an account is asked again, and Grok from
+//! `grok usage --json`. Nothing here runs on a timer.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -19,14 +20,17 @@ use crate::home::Home;
 use crate::run;
 
 /// Supported plan sources, including opt-in live OpenAI usage.
-pub const SOURCES: [&str; 4] = ["claude", "openai", "agy", "codex"];
-pub const DEFAULT: [&str; 3] = ["claude", "codex", "agy"];
+pub const SOURCES: [&str; 5] = ["claude", "openai", "agy", "codex", "grok"];
+pub const DEFAULT: [&str; 4] = ["claude", "codex", "agy", "grok"];
 
 /// Claude's account usage, as Claude Code's `/usage` reads it.
 const CLAUDE_USAGE: &str = "https://api.anthropic.com/api/oauth/usage";
 const USAGE_TIMEOUT: Duration = Duration::from_secs(20);
-/// A fresh agy reading starts agy once per account, half a minute each.
-const AGY_TIMEOUT: Duration = Duration::from_secs(240);
+/// agy-account asks at most one account a call, for up to a minute, and may
+/// first wait for another caller's check.
+const AGY_TIMEOUT: Duration = Duration::from_secs(150);
+/// Grok answers in about four seconds.
+const GROK_TIMEOUT: Duration = Duration::from_secs(30);
 /// How much of a Codex session's end is searched for its last reading.
 const CODEX_TAIL: u64 = 1 << 20;
 
@@ -44,13 +48,14 @@ pub fn installed(home: &Home) -> Vec<String> {
 }
 
 pub async fn read(home: &Home, harnesses: &[String], fresh: bool) -> Quotas {
-    // At the same time: agy can take minutes, and the others answer at once.
+    // At the same time: agy can take a minute, and the others seconds.
     let reads = harnesses.iter().map(|harness| async move {
         let quota = match harness.as_str() {
             "claude" => claude(home).await,
             "codex" => codex(home, now()).await,
             "openai" => openai(home).await,
             "agy" => agy(home, fresh).await,
+            "grok" => grok(home).await,
             other => Err(format!("no quota source for {other}")),
         };
         let mut quota = quota.unwrap_or_else(|error| Quota {
@@ -398,7 +403,7 @@ async fn agy(home: &Home, fresh: bool) -> Result<Quota, String> {
     }
     let output = tokio::time::timeout(AGY_TIMEOUT, command.output())
         .await
-        .map_err(|_| "agy-account did not answer in 4 min".to_string())?
+        .map_err(|_| format!("agy-account did not answer in {} s", AGY_TIMEOUT.as_secs()))?
         .map_err(|e| format!("agy-account: {e}"))?;
     if !output.status.success() {
         return Err(format!(
@@ -447,6 +452,7 @@ fn agy_accounts(json: &str) -> Result<Quota, String> {
         quota.accounts.push(Account {
             name: listed.name,
             week,
+            read_at: listed.at.map(|at| at as i64),
             kept_for: listed.kept_for,
             error: listed.error,
         });
@@ -460,6 +466,56 @@ fn agy_accounts(json: &str) -> Result<Quota, String> {
     });
     quota.read_at = oldest;
     Ok(quota)
+}
+
+async fn grok(home: &Home) -> Result<Quota, String> {
+    let program = home
+        .which("grok")
+        .ok_or_else(|| "grok is not installed".to_string())?;
+    let mut command = run::command(home, &program);
+    command.args(["usage", "--json"]).current_dir(&home.dir);
+    let output = tokio::time::timeout(GROK_TIMEOUT, command.output())
+        .await
+        .map_err(|_| format!("grok did not answer in {} s", GROK_TIMEOUT.as_secs()))?
+        .map_err(|e| format!("grok: {e}"))?;
+    if !output.status.success() {
+        let why = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("grok: {}", why.trim()));
+    }
+    grok_usage(&String::from_utf8_lossy(&output.stdout), now())
+}
+
+/// The plan's week from what `grok usage --json` prints. An answer in parts,
+/// or of another period, is no reading of the week.
+fn grok_usage(answer: &str, at: i64) -> Result<Quota, String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Usage {
+        status: String,
+        period: Option<String>,
+        used_percent: Option<f64>,
+        resets_at: Option<String>,
+        partial_failure: Option<Value>,
+    }
+    let usage: Usage =
+        serde_json::from_str(answer).map_err(|e| format!("grok's usage did not read: {e}"))?;
+    if usage.status != "ok" {
+        return Err(format!("grok gave no usage: {}", usage.status));
+    }
+    if let Some(part) = usage.partial_failure {
+        return Err(format!("grok gave only part of its usage: {part}"));
+    }
+    match (usage.period.as_deref(), usage.used_percent) {
+        (Some("weekly"), Some(percent)) => Ok(Quota {
+            week: Some(used(percent, usage.resets_at.as_deref().and_then(rfc3339))),
+            read_at: Some(at),
+            ..Quota::default()
+        }),
+        (period, _) => Err(format!(
+            "grok gave no weekly usage (period: {})",
+            period.unwrap_or("none")
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -552,6 +608,35 @@ mod tests {
         assert_eq!(quota.read_at, Some(100));
         assert_eq!(quota.accounts.len(), 4);
         assert_eq!(quota.accounts[1].kept_for.as_deref(), Some("tavern"));
+        assert_eq!(quota.accounts[2].read_at, Some(120));
         assert_eq!(quota.accounts[3].error.as_deref(), Some("timed out"));
+    }
+
+    #[test]
+    fn grok_gives_its_week_and_nothing_else_is_taken_for_it() {
+        let answer = |status: &str, period: &str, used: &str, part: &str| {
+            format!(
+                r#"{{"status":"{status}","plan":"Premium","period":"{period}","usedPercent":{used},
+                   "resetsAt":"2026-12-28T18:04:33Z","payAsYouGo":{{"mode":"limited"}},"partialFailure":{part}}}"#
+            )
+        };
+        let quota = grok_usage(&answer("ok", "weekly", "6.5", "null"), 7).unwrap();
+        let week = quota.week.unwrap();
+        assert_eq!(week.left, 93.5);
+        assert_eq!(week.resets_at, rfc3339("2026-12-28T18:04:33Z"));
+        assert_eq!(quota.read_at, Some(7));
+        for (answer, why) in [
+            (answer("error", "weekly", "6.5", "null"), "no usage: error"),
+            (answer("ok", "monthly", "6.5", "null"), "period: monthly"),
+            (answer("ok", "weekly", "null", "null"), "no weekly usage"),
+            (answer("ok", "weekly", "6.5", r#""plan""#), "only part"),
+            (
+                "Usage limits are managed by your team.".into(),
+                "did not read",
+            ),
+        ] {
+            let error = grok_usage(&answer, 7).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        }
     }
 }

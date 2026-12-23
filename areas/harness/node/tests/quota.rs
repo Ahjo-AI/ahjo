@@ -1,5 +1,5 @@
 //! `harness_show_quota` on an isolated node whose home holds a Claude sign-in,
-//! a Codex session and fake `curl` and `agy-account`.
+//! a Codex session and fake `curl`, `agy-account` and `grok`.
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -46,6 +46,14 @@ async fn each_harness_says_what_is_left_and_one_that_cannot_says_why() {
             r#"{"accounts":[{"name":"main","left":60,"reset":"2099-01-08T11:00:00Z","at":100},{"name":"kept","left":0,"reset":"2099-01-08T11:00:00Z","at":100,"for":"tavern"},{"name":"two","left":20,"reset":"2099-01-07T11:00:00Z","at":90}]}"#
         ),
     );
+    program(
+        &bin,
+        "grok",
+        &format!(
+            "[ \"$*\" = 'usage --json' ] || exit 4\n[ ! -e out ] || {{ echo 'not signed in' >&2; exit 1; }}\necho '{}'",
+            r#"{"status":"ok","period":"weekly","usedPercent":25,"resetsAt":"2099-01-08T11:00:00Z","partialFailure":null}"#
+        ),
+    );
     let day = home.join(".codex/sessions/2099/01/01");
     std::fs::create_dir_all(&day).unwrap();
     let reading = |used: f64| {
@@ -65,7 +73,7 @@ async fn each_harness_says_what_is_left_and_one_that_cannot_says_why() {
     .unwrap();
 
     let config = format!(
-        "[harness]\nhome = {home:?}\npath = [{bin:?}]\nquota = [\"claude\", \"codex\", \"agy\"]\n"
+        "[harness]\nhome = {home:?}\npath = [{bin:?}]\nquota = [\"claude\", \"codex\", \"agy\", \"grok\"]\n"
     );
     let node = Node::start(&[sessions::LISTING, ahjo_harness::LISTING], &config)
         .await
@@ -83,11 +91,15 @@ async fn each_harness_says_what_is_left_and_one_that_cannot_says_why() {
     assert_eq!(h[2]["week"]["left"], 40.0, "{quotas}");
     assert_eq!(h[2]["accounts"][1]["kept_for"], "tavern");
     assert_eq!(h[2]["read_at"], 90);
+    assert_eq!(h[3]["harness"], "grok");
+    assert_eq!(h[3]["week"]["left"], 75.0, "{quotas}");
 
     std::fs::remove_file(home.join(".claude/.credentials.json")).unwrap();
+    std::fs::write(home.join("out"), "").unwrap();
     let quotas = node.call("harness_show_quota", json!({})).await.unwrap();
     let error = quotas["harnesses"][0]["error"].as_str().unwrap();
     assert!(error.contains("no Claude sign-in"), "{error}");
+    assert_eq!(quotas["harnesses"][3]["error"], "grok: not signed in");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -100,13 +112,13 @@ async fn the_node_reads_only_the_harnesses_its_config_names() {
     let quotas = node.call("harness_show_quota", json!({})).await.unwrap();
     assert_eq!(quotas, json!({"harnesses": []}));
 
-    let config = format!("[harness]\nhome = {home:?}\nquota = [\"grok\"]\n");
+    let config = format!("[harness]\nhome = {home:?}\nquota = [\"pi\"]\n");
     let refused = Node::start(&[sessions::LISTING, ahjo_harness::LISTING], &config).await;
     let error = format!(
         "{:#}",
         refused.err().expect("an unknown harness is refused")
     );
-    assert!(error.contains("quota names grok"), "{error}");
+    assert!(error.contains("quota names pi"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

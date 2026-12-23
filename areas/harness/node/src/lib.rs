@@ -121,7 +121,7 @@ impl SyncState {
 
 /// `[harness]`: overrides the probed home and executable path for a node
 /// environment; `quota` names the harnesses whose quota the node reads
-/// (`claude`, `openai`, `codex`, `agy`; when left out, all except `openai`
+/// (`claude`, `openai`, `codex`, `agy`, `grok`; when left out, all except `openai`
 /// whose program is installed), so a harness the user has no plan for stays
 /// off the Sessions rail.
 #[derive(Default, Deserialize)]
