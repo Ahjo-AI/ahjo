@@ -178,7 +178,8 @@ pub fn joined(t: &Theme) -> Div {
         .border_color(t.divider)
 }
 
-/// One of them: the `chosen` one filled, its words in weight.
+/// One of them: the `chosen` one filled, its words in weight. A press on it
+/// leaves the keyboard where it is.
 pub fn joined_part(
     t: &Theme,
     id: impl Into<ElementId>,
@@ -200,6 +201,9 @@ pub fn joined_part(
         .when(chosen, |d| d.bg(t.raised).font_weight(FontWeight::SEMIBOLD))
         .hover(move |d| d.text_color(lit))
         .cursor_pointer()
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+            window.prevent_default()
+        })
         .child(text.into())
         .child(crate::pointer::watch())
 }

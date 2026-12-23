@@ -166,6 +166,8 @@ impl Shell {
     /// Shows panel `id`, or hides it where it shows. What is there for one
     /// act goes as when the panel hides; one that refuses keeps its place.
     pub(crate) fn press_panel(&mut self, id: PanelId, window: &mut Window, cx: &mut Context<Self>) {
+        // A name being typed is kept: the press leaves the keyboard in it.
+        self.name_edit.update(cx, |e, cx| e.commit(cx));
         let page = self.shown_page().unwrap_or_default();
         let hub = self.hub.read(cx);
         let is_current = hub.panels.current().id() == id;

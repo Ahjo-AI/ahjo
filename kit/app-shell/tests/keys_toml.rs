@@ -358,7 +358,7 @@ fn a_groups_change_keeps_an_unheard_edit_and_every_own_key(cx: &mut TestAppConte
 /// nothing, and can be put back where the file has it so.
 #[gpui::test]
 fn a_group_nobody_can_follow_is_refused_and_can_be_put_back(cx: &mut TestAppContext) {
-    let own = "[actions]\n\"plugins.panel\" = \"alt+b\"\n";
+    let own = "[actions]\n\"app.panel\" = \"alt+h\"\n\"plugins.panel\" = \"alt+b\"\n";
     let (_shell, file, _dir, cx) = start(own, cx);
     shortcuts(cx);
     press("shortcuts-panels-alt", cx);

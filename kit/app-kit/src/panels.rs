@@ -201,8 +201,11 @@ impl<T: Named + Clone> Panels<T> {
     /// Keeps the tab of content `name`, wherever it has one: it was written
     /// on. Whether that changed any.
     pub fn keep(&mut self, name: &str) -> bool {
-        let panels = self.all.iter_mut();
-        panels.fold(false, |did, p| p.parts.keep(name) || did)
+        let mut did = false;
+        for panel in &mut self.all {
+            did |= panel.parts.keep(name);
+        }
+        did
     }
 
     /// Changes content `name` wherever it stands.
