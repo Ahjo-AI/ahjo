@@ -1175,14 +1175,14 @@ impl Issue {
                 acts_line(t, untold.why.clone())
                     .debug_selector(|| "issue-untold".into())
                     .child(
-                        kit::button(t, "issue-untold-leave", "Discard", Kind::Quiet)
+                        kit::button(t, "issue-untold-leave", comment::DISCARD, Kind::Quiet)
                             .debug_selector(|| "issue-untold-leave".into())
                             .on_click(cx.listener(move |w, _, _, cx| {
                                 w.drafts.update(cx, |d, cx| d.leave_untold(&leave, cx))
                             })),
                     )
                     .child(
-                        kit::button(t, "issue-tell-again", "Send again", Kind::Plain)
+                        kit::button(t, "issue-tell-again", comment::SEND_AGAIN, Kind::Plain)
                             .debug_selector(|| "issue-tell-again".into())
                             .tooltip(kit::tip(format!("To {}", untold.session)))
                             .on_click(cx.listener(move |w, _, _, cx| {
@@ -1205,6 +1205,7 @@ impl Issue {
                     .add("issue-comment", "Add comment", |_, _, _| {})
             }
             Some(draft) if draft.text.trim().is_empty() => field.said(draft.said),
+            Some(draft) if draft.asks_discard => field,
             Some(draft) => {
                 let discard = reference.clone();
                 let field = field.said(draft.said).discard(
@@ -1212,7 +1213,7 @@ impl Issue {
                     "",
                     cx.listener(move |w, _, window, cx| {
                         w.drafts
-                            .update(cx, |d, cx| d.discard(&discard, Field::Comment, cx));
+                            .update(cx, |d, cx| d.ask_discard(&discard, Field::Comment, cx));
                         w.focus_field(Field::Comment, place, window, cx);
                     }),
                 );
@@ -1225,7 +1226,9 @@ impl Issue {
                 field.add("issue-comment", "Add comment", cx.listener(add(false)))
             }
         };
-        Some(foot.child(self.over_field(Field::Comment, place, cx)?.child(field)))
+        let asked = self.discard_asked(t, &reference, Field::Comment, place, cx);
+        let field = self.over_field(Field::Comment, place, cx)?.child(field);
+        Some(foot.child(field).children(asked))
     }
 }
 

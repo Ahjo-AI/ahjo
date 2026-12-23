@@ -423,18 +423,24 @@ fn comments_are_written_told_and_kept_until_they_arrive(cx: &mut TestAppContext)
         cx.simulate_keystrokes("escape");
         assert!(shows(cx, "issue-comment"));
         click(cx, "issue-comment-discard");
+        cx.simulate_keystrokes("escape");
+        assert!(shows(cx, "issue-comment"), "Escape keeps them");
+        click(cx, "issue-comment-discard");
+        click(cx, "issue-confirm-discard");
         assert!(!shows(cx, "issue-comment"));
-        cx.simulate_input("Look at this");
+        click(cx, "issue-field-comment");
+        cx.simulate_input("Look at");
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("this");
         until(cx, "the session to tell", |cx| {
             shows(cx, "issue-comment-tell")
         });
         click(cx, "issue-comment-tell");
         until(cx, "the comment in the session", |_| {
             let text = running.in_session();
-            text.contains("My comment on bead demo-1: Read the notes")
-                && text.contains("Look at this")
+            text.contains("My comment on bead demo-1: Read the notes") && text.contains("Look at")
         });
-        assert_eq!(running.stored("comments/2/text"), "Look at this");
+        assert_eq!(running.stored("comments/2/text"), "Look at\nthis");
 
         // One that did not arrive is back in its field, saying so.
         let refuses = running.dir.join(".beads/refuses");
@@ -446,9 +452,26 @@ fn comments_are_written_told_and_kept_until_they_arrive(cx: &mut TestAppContext)
             // The settings are written once changes settle.
             cx.executor().advance_clock(Duration::from_millis(300));
             std::fs::read_to_string(&kept).is_ok_and(|s| s.contains("Not lost"))
-                && shows(cx, "issue-comment")
+                && shows(cx, "issue-comment-text-said")
         });
-        assert!(shows(cx, "issue-comment-text-said"));
+        assert!(shows(cx, "status"));
+        // Tried again it arrives, and nothing says it did not (ahjo-0q4o).
+        std::fs::remove_file(&refuses).unwrap();
+        cx.simulate_keystrokes("enter");
+        until(cx, "the comment saved after all", |cx| {
+            shows(cx, "issue-comment-2") && !shows(cx, "issue-comment")
+        });
+        assert_eq!(running.stored("comments/3/text"), "Not lost");
+        assert!(!shows(cx, "status"));
+
+        std::fs::write(&refuses, "").unwrap();
+        cx.simulate_input("Kept");
+        cx.simulate_keystrokes("enter");
+        until(cx, "the next one kept", |cx| {
+            cx.executor().advance_clock(Duration::from_millis(300));
+            std::fs::read_to_string(&kept).is_ok_and(|s| s.contains("Kept"))
+                && shows(cx, "issue-comment-text-said")
+        });
         std::fs::remove_file(&refuses).unwrap();
         cx.update(|window, _| window.remove_window());
     }
@@ -463,7 +486,7 @@ fn comments_are_written_told_and_kept_until_they_arrive(cx: &mut TestAppContext)
     });
     click(cx, "issue-comment");
     until(cx, "the comment saved", |_| {
-        running.stored("comments/3/text") == "Not lost"
+        running.stored("comments/4/text") == "Kept"
     });
     std::fs::remove_dir_all(settings).unwrap();
 }
@@ -595,6 +618,12 @@ fn why_it_is_finished_is_kept_until_it_is_stored(cx: &mut TestAppContext) {
     });
     assert!(shows(cx, "issue-field-finish"));
     assert_eq!(running.stored("reason"), "It reads well");
+    // Given up, nothing says it was refused (ahjo-0q4o).
+    assert!(shows(cx, "status"));
+    click(cx, "issue-finish-discard");
+    click(cx, "issue-confirm-discard");
+    assert!(!shows(cx, "issue-field-finish"));
+    assert!(!shows(cx, "status"));
     std::fs::remove_dir_all(settings).unwrap();
 }
 

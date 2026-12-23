@@ -38,6 +38,11 @@ pub fn text(keys: Keys, cx: &mut Context<TextField>) -> TextField {
     }
 }
 
+/// Takes back what was written, or gives up what could not be sent.
+pub const DISCARD: &str = "Discard";
+/// Sends a saved comment that did not reach its session once more.
+pub const SEND_AGAIN: &str = "Send again";
+
 type Press = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 struct Act {
@@ -113,7 +118,7 @@ impl Comment {
         tip: &'static str,
         press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.act(id, "Discard", tip, Kind::Quiet, press)
+        self.act(id, DISCARD, tip, Kind::Quiet, press)
     }
     /// Adds the comment and also sends it to `session`, on Ctrl+Enter.
     pub fn add_and_send(
@@ -153,6 +158,7 @@ impl RenderOnce for Comment {
                 div()
                     .debug_selector(move || format!("{id}-said"))
                     .flex_1()
+                    .min_w_0()
                     .text_size(px(size::SMALL))
                     .text_color(t.error)
                     .child(said)

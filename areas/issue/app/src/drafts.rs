@@ -311,11 +311,13 @@ impl Drafts {
 
     /// Closes the item's edits that changed nothing.
     pub fn close_unchanged(&mut self, reference: &str, cx: &mut Context<Self>) {
-        let before = self.drafts.len();
-        self.drafts
-            .retain(|d| d.target.reference != reference || d.is_changed());
-        if self.drafts.len() != before {
-            self.changed(cx);
+        let unchanged: Vec<Field> = self
+            .of(reference)
+            .filter(|d| !d.is_changed())
+            .map(|d| d.field)
+            .collect();
+        for field in unchanged {
+            self.discard(reference, field, cx);
         }
     }
 
@@ -336,6 +338,10 @@ impl Drafts {
 
     pub fn discard(&mut self, reference: &str, field: Field, cx: &mut Context<Self>) {
         self.withdraw(reference, About::Write(field), cx);
+        // A refused finish is told as the state that did not change.
+        if field == Field::Finish {
+            self.withdraw(reference, About::Fact(Fact::State), cx);
+        }
         self.drafts
             .retain(|d| d.target.reference != reference || d.field != field);
         self.changed(cx);
@@ -662,7 +668,7 @@ impl Drafts {
                 Ok(_) => format!("The comment is saved, but {session} did not take it"),
                 Err(error) if is_unanswered(&error) => format!(
                     "The comment is saved. {session} may have got it, but no answer came: look \
-                     there before telling it again"
+                     there before sending it again"
                 ),
                 Err(error) => format!(
                     "The comment is saved, but {session} did not get it: {}",

@@ -203,7 +203,7 @@ impl RelaysPage {
             list = list.child(row);
         }
         if open {
-            list = list.child(self.comment_draft_field(t, target, replies.is_empty(), cx));
+            list = list.child(self.comment_draft_field(target, replies.is_empty(), cx));
         }
         Some(list.into_any_element())
     }
