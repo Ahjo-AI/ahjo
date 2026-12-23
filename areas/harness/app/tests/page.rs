@@ -527,6 +527,27 @@ fn a_switched_hook_leaves_the_open_edit_and_forms_take_the_keyboard(cx: &mut Tes
         cx.debug_bounds("shape-edit").is_some()
     });
 
+    // Changed on disk while it is edited, the file is not written over;
+    // discarding shows it as it is now, and it can be edited from there.
+    click(cx, "shape-edit");
+    cx.simulate_input("Lost. ");
+    std::fs::write(&mine, "Theirs.\n").unwrap();
+    click(cx, "shape-save");
+    until(cx, "the save refused", |cx| {
+        cx.debug_bounds("shape-save").is_some()
+    });
+    click(cx, "shape-discard");
+    click(cx, "shape-edit");
+    cx.simulate_keystrokes("ctrl-end");
+    cx.simulate_input("Ours.");
+    click(cx, "shape-save");
+    until(cx, "both on disk", |_| {
+        std::fs::read_to_string(&mine).is_ok_and(|s| s.starts_with("Theirs.\nOurs."))
+    });
+    until(cx, "the editor closed again", |cx| {
+        cx.debug_bounds("shape-edit").is_some()
+    });
+
     // The keyboard starts on Run.
     click(cx, "shape-hook-add");
     cx.run_until_parked();

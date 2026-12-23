@@ -451,14 +451,19 @@ impl HarnessPage {
     }
 
     pub(crate) fn file_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(file) = &self.shape.file {
-            let text = file.text.clone();
-            self.inputs.reader.update(cx, |c, cx| {
-                c.set(&text, cx);
-                c.edit(false, window, cx);
-            });
+        // A save under way answers first: it would end an edit begun since.
+        if self.shape.saving {
+            return;
         }
+        self.inputs
+            .reader
+            .update(cx, |c, cx| c.edit(false, window, cx));
         self.shape.editing = false;
+        // Read again, not put back: a save refused because the file changed
+        // on disk would be refused again over the old text.
+        if let Some(file) = &self.shape.file {
+            self.file_read(file.path.clone(), cx);
+        }
         cx.notify();
     }
 
@@ -1513,6 +1518,11 @@ impl HarnessPage {
                 };
                 let target = file.target.clone().filter(|x| x != &file.path);
                 if v.editing {
+                    let save = if v.saving {
+                        "shape-saving"
+                    } else {
+                        "shape-save"
+                    };
                     head = head
                         .child(
                             kit::button(
@@ -1521,13 +1531,15 @@ impl HarnessPage {
                                 if v.saving { "Saving…" } else { "Save" },
                                 Kind::Primary,
                             )
-                            .debug_selector(|| "shape-save".into())
+                            .debug_selector(move || save.into())
                             .on_click(cx.listener(|s, _, _, cx| s.file_save(cx))),
                         )
                         .child(
-                            pane::act(t, "shape-discard", "Discard").on_click(
-                                cx.listener(|s, _, window, cx| s.file_discard(window, cx)),
-                            ),
+                            pane::act(t, "shape-discard", "Discard")
+                                .debug_selector(|| "shape-discard".into())
+                                .on_click(
+                                    cx.listener(|s, _, window, cx| s.file_discard(window, cx)),
+                                ),
                         );
                 } else if sh::edits(&shape.harness) {
                     head = head.child(
