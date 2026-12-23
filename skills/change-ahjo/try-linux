@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Starts a scratch node, a private display and Swarm on it, none of which
+# another agent's can be mistaken for: the node takes a free port as it
+# binds, and Xvfb a free display as it starts, so neither is picked first
+# and lost to someone else.
+set -euo pipefail
+usage() {
+  cat <<'USAGE'
+usage: try-linux [--bin <dir>] [--size <w>x<h>] [--config <toml>]...
+       try-linux stop <folder>
+
+Starts a node, a display and Swarm from built binaries, and prints, for eval:
+  S     the scratch folder: config, logs, terminals (tmux.sock)
+  NODE  the node's address, for `ahjo ... --node $NODE`
+  D     the display, for `DISPLAY=$D xdotool ...` and `ffmpeg -f x11grab -i $D`
+They run on until `try-linux stop $S`, which leaves the folder's files.
+
+  --bin     holds `ahjo` and `ahjo-swarm` (default ${CARGO_TARGET_DIR:-./target}/debug)
+  --size    of the display (default 1600x1000)
+  --config  a table added to the scratch node's config.toml
+USAGE
+}
+TMUX_BIN=${AHJO_TMUX:-/home/linuxbrew/.linuxbrew/bin/tmux}
+
+# Ends what runs in folder $1, and nothing else.
+stop() {
+  local display
+  display=$(cat "$1/display.pid" 2>/dev/null || true)
+  "$TMUX_BIN" -S "$1/run.sock" kill-server 2>/dev/null || true
+  # Xvfb outlives its tmux server; the id may since be another program's,
+  # another agent's Xvfb too, but only this one writes this folder's log.
+  if [ -n "$display" ] && [ "$(readlink "/proc/$display/fd/2" 2>/dev/null)" = "$1/display.log" ]; then
+    kill "$display" 2>/dev/null || true
+  fi
+  "$TMUX_BIN" -S "$1/tmux.sock" kill-server 2>/dev/null || true
+}
+
+if [ "${1:-}" = stop ]; then
+  [ $# = 2 ] && [ -e "$2/try-linux" ] || { echo "error: not a try-linux folder: ${2:-none given}" >&2; exit 2; }
+  stop "$(realpath "$2")"
+  exit
+fi
+
+bin=${CARGO_TARGET_DIR:-$PWD/target}/debug
+size=1600x1000
+extra=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --bin) bin=$(cd "$2" && pwd); shift 2 ;;
+    --size) size=$2; shift 2 ;;
+    --config) extra+=("$2"); shift 2 ;;
+    -h | --help) usage; exit ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+for program in "$bin/ahjo" "$bin/ahjo-swarm" "$TMUX_BIN"; do
+  [ -x "$program" ] || { echo "error: no $program" >&2; exit 1; }
+done
+
+S=$(realpath "$(mktemp -d "${TMPDIR:-/tmp}/ahjo-try-linux.XXXXXX")")
+touch "$S/try-linux"
+die() { echo "error: $*" >&2; exit 1; }
+trap 'stop "$S"; echo "error: not started; its files are in $S" >&2' EXIT
+trap 'exit 130' INT TERM
+# Waits up to 30 s for a command to hold, while process $1 lives.
+await() {
+  local i process=$1
+  shift
+  for i in $(seq 1 150); do
+    "$@" && return
+    kill -0 "$process" 2>/dev/null || return 1
+    sleep 0.2
+  done
+  return 1
+}
+
+mkdir -p "$S/xdg/ahjo"
+cat > "$S/xdg/ahjo/config.toml" <<TOML
+[terminals]
+socket = "$S/tmux.sock"
+[files]
+roots = ["$S"]
+TOML
+for table in "${extra[@]}"; do printf '%s\n' "$table" >> "$S/xdg/ahjo/config.toml"; done
+HOME=$S "$TMUX_BIN" -S "$S/tmux.sock" new-session -d -s shell -c "$S"
+
+# Each program runs in a tmux server of its own, so it outlives this shell,
+# with the scratch home and nothing of the caller's that names another.
+run() { "$TMUX_BIN" -S "$S/run.sock" "$@"; }
+scratch=(env -u CODEX_HOME -u CLAUDE_CONFIG_DIR -u XDG_DATA_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME
+  -u WAYLAND_DISPLAY -u TMUX "HOME=$S" "XDG_CONFIG_HOME=$S/xdg" "AHJO_TMUX=$TMUX_BIN")
+# The command line of "$@", its errors in log $1, for tmux's shell.
+line() {
+  local log=$S/$1
+  shift
+  printf 'exec'
+  printf ' %q' "$@"
+  printf ' 2>%q' "$log"
+}
+node=$(run new-session -d -P -F '#{pane_pid}' -s node \
+  "$(line node.log "${scratch[@]}" "$bin/ahjo" serve --listen 127.0.0.1:0)")
+served() { NODE=$(sed -n 's|.* serving http://\(127\.0\.0\.1:[0-9]*\)$|\1|p' "$S/node.log" | head -1); [ -n "$NODE" ]; }
+await "$node" served || die "the node did not say where it serves: $S/node.log"
+# The node that answers there is the one started here.
+ss -ltnp "sport = :${NODE##*:}" | grep -q "pid=$node," || die "$NODE is not held by the node started here ($node)"
+"$bin/ahjo" version --node "$NODE" >/dev/null || die "the node does not answer on $NODE"
+
+display=$(run new-window -d -P -F '#{pane_pid}' -t node \
+  "$(line display.log Xvfb -displayfd 3 -screen 0 "${size}x24" -nolisten tcp) 3>$(printf %q "$S/display")")
+echo "$display" > "$S/display.pid"
+await "$display" test -s "$S/display" || die "no display: $S/display.log"
+D=:$(cat "$S/display")
+
+app=$(run new-window -d -P -F '#{pane_pid}' -t node \
+  "$(line app.log "${scratch[@]}" "DISPLAY=$D" VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
+    "AHJO_SWARM_CONFIG=$S/app.json" "AHJO_SWARM_BOUNDS=0,0,${size/x/,}" "$bin/ahjo-swarm" --node "http://$NODE")")
+# Its window stands before it has reached the node, which `view open` needs.
+shown() {
+  [ -n "$(DISPLAY=$D xdotool search --onlyvisible --name . 2>/dev/null)" ] &&
+    "$bin/ahjo" view show --node "$NODE" 2>/dev/null | grep -q "app="
+}
+await "$app" shown || die "Swarm showed no window on the node: $S/app.log"
+trap - EXIT INT TERM
+printf 'S=%q\nNODE=http://%s\nD=%s\n' "$S" "$NODE" "$D"
