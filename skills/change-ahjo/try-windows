@@ -154,7 +154,7 @@ pids=()
 
 # schtasks.exe, asked again when WSL could not start it: about one start of a
 # Windows program in 25 ends so after 10 s under load (accept4 failed 110).
-# Asking twice does a step once: try-windows.ps1 takes job.txt as it starts.
+# Asking twice does a step once: try-windows.ps1 takes the step's file.
 schtasks() {
   local try said
   for try in 1 2 3 4; do
@@ -169,31 +169,43 @@ schtasks() {
 # One step of try-windows.ps1 in the user's desktop session: WSL runs in
 # session 0, where a window never shows, so the step goes through a one-off
 # scheduled task with /IT, run by a headless console (no window of its own).
+# Each step has a number, so that a slow one before it does not answer for it.
+steps=0
 step() {
-  rm -f "$RUN/done.txt" "$RUN/failed.txt" "$RUN/result.txt"
+  local n=$((++steps)) until=$((SECONDS + 100)) asked=$SECONDS
+  rm -f "$RUN"/job-*.txt "$RUN/result.txt"
   (IFS=$'\t'; printf '%s' "$*") > "$RUN/job.new"
-  mv "$RUN/job.new" "$RUN/job.txt"
-  # The task is the same for every step, which job.txt names.
+  mv "$RUN/job.new" "$RUN/job-$n.txt"
+  # The task is the same for every step; the file names what to do.
   if [ ! -e "$RUN/task-made" ]; then
+    touch "$RUN/task-made"
     schtasks /Create /F /TN $TASK /SC ONCE /ST 23:59 /IT \
       /TR "conhost.exe --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File $RUNW\\try-windows.ps1 -Run $RUNW"
-    touch "$RUN/task-made"
   fi
   schtasks /Run /TN $TASK
-  local i
-  for i in $(seq 1 400); do
-    [ -e "$RUN/done.txt" ] || [ -e "$RUN/failed.txt" ] && break
-    # Windows ignores a run asked for while the last step's console closes.
-    if [ $((i % 20)) = 0 ] && [ -e "$RUN/job.txt" ]; then schtasks /Run /TN $TASK; fi
+  while [ ! -e "$RUN/done-$n.txt" ] && [ ! -e "$RUN/failed-$n.txt" ] && [ $SECONDS -lt $until ]; do
+    # Windows ignores a run asked for while the step before still runs.
+    if [ -e "$RUN/job-$n.txt" ] && [ $((SECONDS - asked)) -ge 5 ]; then
+      schtasks /Run /TN $TASK
+      asked=$SECONDS
+    fi
     sleep 0.25
   done
-  [ -e "$RUN/done.txt" ] || die "Windows step '$1': $(cat "$RUN/failed.txt" 2>/dev/null || echo 'no answer in 100 s')"
+  [ -e "$RUN/done-$n.txt" ] || die "Windows step '$1': $(cat "$RUN/failed-$n.txt" 2>/dev/null || echo 'no answer in 100 s')"
 }
 
 cleanup() {
   set +e
-  if ls "$RUN"/*.pid >/dev/null 2>&1; then (step stop) || say "the apps may still run: see $RUNW"; fi
-  [ -e "$RUN/task-made" ] && schtasks /Delete /F /TN $TASK
+  local try stopped=yes
+  # Also when no app is known yet: the step that starts one may still run.
+  if [ -e "$RUN/task-made" ]; then
+    stopped=
+    for try in 1 2; do
+      steps=$((steps + 1))
+      (step stop) && stopped=yes && break
+    done
+    schtasks /Delete /F /TN $TASK
+  fi
   for f in "$RUN"/appdata/Ahjo/*.log; do
     [ -e "$f" ] && cp "$f" "$out/"
   done
@@ -201,9 +213,12 @@ cleanup() {
   "$TMUX_BIN" -S "$S/tmux.sock" kill-server 2>/dev/null
   rm -rf "$S" 2>/dev/null
   rm -f "$WIN/target/release/install.json" "$WIN"/target/release/.updated-from.* 2>/dev/null
+  if [ -z "$stopped" ]; then
+    say "error: NOT stopped: its apps may still run on the desktop; $RUNW\\*.pid names them"
+    exit 1
+  fi
   # WebView2's browser process outlives Desk's for a moment and holds its
   # lockfile, so the run folder goes on a few tries.
-  local try
   for try in 1 2 3 4 5 6 7 8 9 10; do
     rm -rf "$RUN" 2>/dev/null && break
     sleep 0.5

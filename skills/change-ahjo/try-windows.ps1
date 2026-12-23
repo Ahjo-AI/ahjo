@@ -1,7 +1,7 @@
 # The Windows half of try-windows: runs in the user's desktop session
 # (a one-off scheduled task with /IT) and acts only on the processes it
 # started, by the ids it wrote. One step per run, named in the run folder's
-# job.txt; done.txt (or failed.txt) says when it is over.
+# job-<n>.txt; done-<n>.txt (or failed-<n>.txt) says when it is over.
 #
 #   start <app> <exe> [args...]  start the app with the run's scratch settings,
 #                                its window placed off every screen
@@ -103,13 +103,14 @@ function Shown-Page([string]$app) {
 }
 # Taken by one run only: a step whose start had to be asked for again is not
 # done twice.
-$taken = Join-Path $Run "job-$PID.txt"
-try { [IO.File]::Move((Join-Path $Run "job.txt"), $taken) }
-catch [IO.FileNotFoundException] { exit }
-$job = [IO.File]::ReadAllText($taken, (New-Object Text.UTF8Encoding $false))
-Remove-Item -LiteralPath $taken
-$words = $job -split "`t"
+$n = $null
+foreach ($f in Get-ChildItem -LiteralPath $Run -Filter "job-*.txt") {
+    $taken = Join-Path $Run ("taken" + $f.BaseName.Substring(3) + ".txt")
+    try { [IO.File]::Move($f.FullName, $taken); $n = $f.BaseName.Substring(4); break } catch { }
+}
+if (-not $n) { exit }
 try {
+    $words = [IO.File]::ReadAllText($taken, (New-Object Text.UTF8Encoding $false)) -split "`t"
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     Add-Type @"
 using System; using System.Runtime.InteropServices;
@@ -433,7 +434,7 @@ public static class Win {
         }
         default { throw "unknown step '$($words[0])'" }
     }
-    Set-Content -LiteralPath (Join-Path $Run "done.txt") -Value "ok"
+    Set-Content -LiteralPath (Join-Path $Run "done-$n.txt") -Value "ok"
 } catch {
-    Write-Utf8 "failed.txt" "$($words[0]): $_"
+    Write-Utf8 "failed-$n.txt" "$($words[0]): $_"
 }
