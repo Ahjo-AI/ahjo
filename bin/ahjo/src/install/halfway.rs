@@ -465,12 +465,34 @@ fn finish(journal: &Journal, left: &mut Vec<String>) -> Result<(), Error> {
 pub(super) struct Stops {
     signals: Vec<(&'static str, tokio::signal::unix::Signal)>,
     heard: Option<&'static str>,
+    /// Nothing ends for a stop: it is only known that one came.
+    waits: bool,
 }
 
 #[cfg(unix)]
 impl Stops {
     pub fn new() -> Result<Stops, Error> {
-        use tokio::signal::unix::{SignalKind, signal};
+        use tokio::signal::unix::SignalKind;
+        Stops::of(&[
+            ("SIGTERM", SignalKind::terminate()),
+            ("SIGHUP", SignalKind::hangup()),
+            ("SIGINT", SignalKind::interrupt()),
+        ])
+    }
+
+    /// For the watch, which waits for its update to end, and hears the
+    /// SIGTERM its unit stops it with already.
+    pub fn waiting() -> Result<Stops, Error> {
+        let term = tokio::signal::unix::SignalKind::terminate();
+        let stops = Stops::of(&[("SIGTERM", term)])?;
+        Ok(Stops {
+            waits: true,
+            ..stops
+        })
+    }
+
+    fn of(kinds: &[(&'static str, tokio::signal::unix::SignalKind)]) -> Result<Stops, Error> {
+        use tokio::signal::unix::signal;
         // Linux says them as a mask, bit n-1 for signal n.
         let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
         let ignored = (status.lines())
@@ -478,11 +500,7 @@ impl Stops {
             .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
             .unwrap_or(0);
         let mut signals = Vec::new();
-        for (name, kind) in [
-            ("SIGTERM", SignalKind::terminate()),
-            ("SIGHUP", SignalKind::hangup()),
-            ("SIGINT", SignalKind::interrupt()),
-        ] {
+        for &(name, kind) in kinds {
             if ignored & (1 << (kind.as_raw_value() - 1)) != 0 {
                 continue;
             }
@@ -493,15 +511,8 @@ impl Stops {
         Ok(Stops {
             signals,
             heard: None,
+            waits: false,
         })
-    }
-
-    /// Hears none: for the watch, which itself waits for its update to end.
-    pub fn deaf() -> Stops {
-        Stops {
-            signals: Vec::new(),
-            heard: None,
-        }
     }
 
     fn poll(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<&'static str> {
@@ -517,11 +528,19 @@ impl Stops {
 
     /// The signal that asked to stop, once one does.
     pub async fn recv(&mut self) -> &'static str {
+        if self.waits {
+            return std::future::pending().await;
+        }
         std::future::poll_fn(|cx| self.poll(cx)).await
     }
 
-    /// The signal that has asked to stop, if one has by now.
+    /// The signal to end for, if one has asked by now.
     pub fn heard(&mut self) -> Option<&'static str> {
+        if self.waits { None } else { self.asked() }
+    }
+
+    /// The signal that has asked to stop by now, also where that waits.
+    pub fn asked(&mut self) -> Option<&'static str> {
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         match self.poll(&mut cx) {
             std::task::Poll::Ready(name) => Some(name),
@@ -539,13 +558,16 @@ impl Stops {
     pub fn new() -> Result<Stops, Error> {
         Ok(Stops)
     }
-    pub fn deaf() -> Stops {
-        Stops
+    pub fn waiting() -> Result<Stops, Error> {
+        Ok(Stops)
     }
     pub async fn recv(&mut self) -> &'static str {
         std::future::pending().await
     }
     pub fn heard(&mut self) -> Option<&'static str> {
+        None
+    }
+    pub fn asked(&mut self) -> Option<&'static str> {
         None
     }
 }

@@ -576,7 +576,7 @@ pub(super) async fn upgrade(
     PLACING.store(true, std::sync::atomic::Ordering::SeqCst);
     let mut stops = match hears {
         Hears::Stops => Stops::new().map_err(undone)?,
-        Hears::Nothing => Stops::deaf(),
+        Hears::Nothing => Stops::waiting().map_err(undone)?,
     };
     let mut journal =
         Journal::new(parts, windows.clone(), handout, flags.timeout).map_err(undone)?;
@@ -626,7 +626,7 @@ pub(super) async fn upgrade(
     let error = roll_back(journal.parts, failure, flags.timeout).await;
     // Whoever stopped it may read no answer: what did not go back then is
     // left to the next command, which finds the journal.
-    if error.code == "upgrade_rollback_failed" && stops.heard().is_some() {
+    if error.code == "upgrade_rollback_failed" && stops.asked().is_some() {
         return Err(Error::new(
             error.code,
             format!("{}\nThe next ahjo upgrade tries again", error.message),
@@ -946,7 +946,7 @@ fn keep(parts: &mut [Part]) -> Result<(), Error> {
                 std::fs::File::open(&kept)
                     .and_then(|file| file.sync_all())
                     .map_err(|e| io("writing", &kept, e))?;
-                super::settle_folder(&kept)?;
+                super::settle_folder(&kept);
             }
         }
     }

@@ -602,12 +602,12 @@ fn io(what: &str, path: &Path, error: std::io::Error) -> Error {
 }
 
 /// Writes out the folder `file` is in, so what was just renamed or linked
-/// there is there also after the machine went down.
-fn settle_folder(file: &Path) -> Result<(), Error> {
+/// there is there also after the machine went down. Where that fails, as on
+/// a filesystem that does not sync folders, the file is in place all the
+/// same: a caller told otherwise would not put it back.
+fn settle_folder(file: &Path) {
     let dir = file.parent().unwrap_or(Path::new("."));
-    std::fs::File::open(dir)
-        .and_then(|dir| dir.sync_all())
-        .map_err(|e| io("writing", dir, e))
+    let _ = std::fs::File::open(dir).and_then(|dir| dir.sync_all());
 }
 
 /// Where process `pid` writes the file it is about to put at `to`.
@@ -624,7 +624,7 @@ fn place(from: &Path, to: &Path) -> Result<(), Error> {
     let dir = to.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| io("creating", dir, e))?;
     let next = unplaced(to, std::process::id());
-    let placed = (|| {
+    let placed: Result<(), Error> = (|| {
         std::fs::copy(from, &next)
             .map_err(|e| io(&format!("copying {} to", from.display()), &next, e))?;
         #[cfg(unix)]
@@ -639,7 +639,8 @@ fn place(from: &Path, to: &Path) -> Result<(), Error> {
             .and_then(|file| file.sync_all())
             .map_err(|e| io("writing", &next, e))?;
         std::fs::rename(&next, to).map_err(|e| io("replacing", to, e))?;
-        settle_folder(to)
+        settle_folder(to);
+        Ok(())
     })();
     placed.map_err(|error| match std::fs::remove_file(&next) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Error::new(
