@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# The painted parts of a world, made with Codex's image generation. See README.md.
+# The painted parts of a world. Grok paints them; Codex cuts out the foreground, since Grok makes no see-through picture. See README.md.
 #   paint split  <dir> "<what stands in front>" "<what is seen behind it>"   from <dir>/stage.png; a layer that exists is kept
 #   paint places <dir> <tile|band|row1|row2|row3> "<its scene>" [<place> "<its scene>" ...]
 #   paint finish <dir>                       the layers and places at the sizes the Desk takes, in <dir>
-# Every picture of one call is made at the same time, about a minute in all. A picture that exists is never replaced.
+# Every picture of one call is made at the same time, about two minutes in all. A picture that exists is never replaced.
 set -euo pipefail
 usage() { sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [ $# -ge 2 ] || usage
@@ -11,7 +11,7 @@ what=$1; dir=$(realpath "$2"); shift 2
 if [ "$what" = finish ]; then
   cd "$dir"; ff() { ffmpeg -v error -y -i "$@"; }
   for l in back fore; do [ ! -f $l.png ] || ff $l.png -c:v libwebp -quality 90 $l.webp; done
-  for r in row1 row2 row3; do [ ! -f $r.png ] || ff $r.png -vf scale=1296:432:flags=lanczos -q:v 2 $r.jpg; done
+  for r in row1 row2 row3; do [ ! -f $r.png ] || ff $r.png -vf "crop=iw:trunc(iw/3),scale=1296:432:flags=lanczos" -q:v 2 $r.jpg; done
   [ ! -f band.png ] || ff band.png -vf "crop=iw:trunc(iw/7.2)" -q:v 2 band.jpg
   [ ! -f tile.png ] || ff tile.png -vf scale=256:256:flags=lanczos tile-256.png
   made=0
@@ -25,13 +25,18 @@ fi
 stage=$dir/stage.png; [ -f "$stage" ] || { echo "paint: no $stage" >&2; exit 1; }
 same="same square framing, same positions and sizes, same horizon, same oil-paint style, light and colours"
 place="paint another picture of the SAME place as the reference, in the same oil-paint hand, light and colours, made for its own shape"
-never="No text, no UI, no border, no vignette. Shadows never pure black."
+never="Fill the whole picture: no bars or empty strips. No text, no UI, no border, no vignette. Shadows never pure black."
 
-make() { # name, the arguments and words after the reference
-  local out=$dir/$1.png log=$dir/$1.log
-  timeout 580 codex exec --skip-git-repo-check -m gpt-6.1-sol -c 'model_reasoning_effort="low"' \
-    "Use the built-in image_gen tool with referenced_image_paths=[\"$stage\"]$2 Copy the result to $out." </dev/null >"$log" 2>&1 \
-    && [ -s "$out" ] || { echo "paint: $1 was not made; see $log" >&2; return 1; }
+empty=$(mktemp -d); trap 'rm -rf "$empty"' EXIT # in a project's folder the agent reads its instructions and does more than the picture
+make() { # name, the words after the reference
+  local out=$dir/$1.png log=$dir/$1.log raw=$empty/$1.jpg
+  if [ "$1" = fore ]; then
+    (cd "$empty" && timeout 580 codex exec --skip-git-repo-check -m gpt-6.1-terra -c 'model_reasoning_effort="low"' \
+      "Use the built-in image_gen tool with referenced_image_paths=[\"$stage\"]$2 Copy the result to $out." </dev/null >"$log" 2>&1)
+  else
+    (cd "$empty" && timeout 580 grok -p "Use GenerateImage once with reference_image_paths $stage$2 Copy the result to $raw." \
+      --permission-mode bypassPermissions --output-format json </dev/null >"$log" 2>&1) && ffmpeg -v error -y -i "$raw" "$out"
+  fi && [ -s "$out" ] || { echo "paint: $1 was not made; see $log" >&2; return 1; }
   echo "$out"
 }
 
@@ -50,9 +55,9 @@ places)
   [ $(($# % 2)) -eq 0 ] || usage
   while [ $# -gt 0 ]; do
     case $1 in
-    tile) rule="A square emblem, not a scene: one subject, centred, filling 65% of the square, light against a much darker plain ground, readable at 40 pixels, plain corners, the bottom right low in detail." ;;
-    band) rule="A very wide landscape strip, 3:1. It will be cut to its middle strip, so EVERYTHING that matters lies between 32% and 68% of the height, with plain sky or dark above and plain dark ground below. The left third is calm. The subject is small, at 60% to 85% of the width. One continuous scene." ;;
-    row[123]) rule="A wide 3:1 landscape strip. The left 55% is calm, low in detail, in darker mid-tones, and nothing bright such as a moon or a star stands in the upper half, where a title is written, and no long bright edge such as a rail or a beam crosses it; the subject and the light are in the right part, centred at 65% of the width, inside the middle 60% of the height. One continuous scene." ;;
+    tile) rule="aspect_ratio 1:1. A square emblem, not a scene: one subject, centred, filling 65% of the square, light against a much darker plain ground, readable at 40 pixels, plain corners, the bottom right low in detail." ;;
+    band) rule="aspect_ratio 16:9. It will be cut to its middle quarter, a very wide strip, so EVERYTHING that matters, small, lies between 40% and 60% of the height, with plain sky or dark above and plain dark ground below. The left third is calm. The subject is small, at 60% to 85% of the width. One continuous scene." ;;
+    row[123]) rule="aspect_ratio 16:9. It will be cut to its middle strip, so everything that matters lies between 28% and 72% of the height. The left 55% is calm, low in detail, in darker mid-tones, and nothing bright such as a moon or a star stands in the upper half, where a title is written, and no long bright edge such as a rail or a beam crosses it; the subject and the light are in the right part, centred at 65% of the width, on the middle line of the height. One continuous scene." ;;
     *) usage ;;
     esac
     names+=("$1"); words+=(". $place: $rule $2 $never"); shift 2
