@@ -4,6 +4,9 @@
 //! Ctrl+- step it from the keyboard, Ctrl+0 puts it back. Each surface keeps
 //! its own level where it keeps its other settings; this reads the gesture.
 
+use crate::chords::KeyLike;
+use crate::keymap::From;
+use crate::keys_file;
 use gpui::{
     App, DispatchPhase, HitboxBehavior, IntoElement, Keystroke, Pixels, Point, ScrollDelta,
     ScrollEvent, Styled, Window, canvas,
@@ -20,7 +23,7 @@ pub enum Zoom {
 }
 
 /// How zooming reads in the Keys panel.
-pub const HINT: &str = "Zoom: Ctrl+wheel over a terminal, code, a picture, a page you read or a calendar's hours zooms it; anywhere else, the whole app. Ctrl+= and Ctrl+- from the keyboard; Ctrl+0 resets.";
+pub const HINT: &str = "Zoom: Ctrl+wheel over a terminal, code, a picture, a page you read or a calendar's hours zooms it; anywhere else, the whole app.";
 
 /// The whole app's size, in percent of its own measures: the `size`
 /// setting. Terminals keep their text size through it; code, pictures and
@@ -69,11 +72,11 @@ pub mod app {
     }
 
     /// What the toast says at `percent`.
-    pub fn words(percent: u16) -> String {
+    pub fn words(percent: u16, cx: &gpui::App) -> String {
         if percent == DEFAULT {
             format!("App zoom {percent}%")
         } else {
-            format!("App zoom {percent}% · Ctrl+0 resets")
+            format!("App zoom {percent}%{}", super::resets(cx))
         }
     }
 }
@@ -81,6 +84,8 @@ pub mod app {
 thread_local! {
     /// A surface with its own zoom took this wheel event's Ctrl+wheel.
     static CLAIMED: Cell<bool> = const { Cell::new(false) };
+    /// The zoom [`ask`] is handing on.
+    static ASKED: Cell<Option<Zoom>> = const { Cell::new(None) };
 }
 
 /// Put over a surface with a zoom of its own that reads Ctrl+wheel in its
@@ -147,9 +152,40 @@ pub fn app_catch(
     .with_priority(usize::MAX)
 }
 
-/// The zoom a key asks for: Ctrl, without Alt or the platform key, and
-/// `=`, `+`, `-` or `0`. Shift is allowed, since `+` takes it on many layouts.
-pub fn from_key(k: &Keystroke) -> Option<Zoom> {
+/// The zoom actions, by their names in `keys.toml`: what the keys panel
+/// calls each, and the key of its own it has by default.
+pub const ACTIONS: [(Zoom, &str, &str, &str); 3] = [
+    (Zoom::In, "zoom.in", "Zoom in", "+"),
+    (Zoom::Out, "zoom.out", "Zoom out", "-"),
+    (Zoom::Reset, "zoom.reset", "Reset zoom", "0"),
+];
+
+/// The zoom a key asks for: the user's own key for it (`keys.toml`), else
+/// Ctrl and the browser's, with or without Shift.
+pub fn from_key(k: &Keystroke, window: &Window, cx: &App) -> Option<Zoom> {
+    if let Some(asked) = ASKED.get() {
+        return Some(asked);
+    }
+    let Some(keys) = keys_file::keys(cx) else {
+        return by_default(k);
+    };
+    let keys = keys.read(cx);
+    let mut pressed = KeyLike::of_stroke(k);
+    // The platforms drop Shift from a key whose shifted character they
+    // report.
+    pressed.shift |= window.modifiers().shift;
+    ACTIONS.iter().find_map(|&(zoom, id, ..)| {
+        let own = keys.of(id);
+        let hit = match keys.from(id) {
+            // Its key may be another action's now: then it has none.
+            From::Default => !own.is_empty() && by_default(k) == Some(zoom),
+            _ => own.iter().any(|c| c.matches(&pressed)),
+        };
+        hit.then_some(zoom)
+    })
+}
+
+fn by_default(k: &Keystroke) -> Option<Zoom> {
     let m = &k.modifiers;
     if !m.control || m.alt || m.platform {
         return None;
@@ -159,6 +195,45 @@ pub fn from_key(k: &Keystroke) -> Option<Zoom> {
         "-" => Some(Zoom::Out),
         "0" => Some(Zoom::Reset),
         _ => None,
+    }
+}
+
+/// Zooms what has the keyboard, as its key would, whatever that key is.
+pub fn ask(zoom: Zoom, window: &mut Window, cx: &mut App) {
+    // Any key carries it: what hears it asks `from_key`. Ctrl, so that
+    // it types nothing where no zoom is.
+    let key = Keystroke {
+        key: "zoom".into(),
+        modifiers: gpui::Modifiers {
+            control: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    ASKED.set(Some(zoom));
+    window.dispatch_keystroke(key, cx);
+    ASKED.set(None);
+}
+
+/// A zoom is on its way to what has the keyboard ([`ask`]).
+pub fn asked() -> bool {
+    ASKED.get().is_some()
+}
+
+/// What the note of a zoom ends with, naming the key that resets it;
+/// nothing when it has none.
+pub fn resets(cx: &App) -> String {
+    match reset_key(cx) {
+        Some(key) => format!(" · {key} resets"),
+        None => String::new(),
+    }
+}
+
+/// The key that resets a zoom.
+pub fn reset_key(cx: &App) -> Option<String> {
+    match keys_file::keys(cx) {
+        Some(_) => keys_file::hint("zoom.reset", cx),
+        None => Some("Ctrl+0".into()),
     }
 }
 
@@ -269,17 +344,17 @@ mod tests {
 
     #[test]
     fn ctrl_and_the_browser_keys_zoom_and_nothing_else_does() {
-        assert_eq!(from_key(&key("=", true, false)), Some(Zoom::In));
-        assert_eq!(from_key(&key("+", true, false)), Some(Zoom::In));
-        assert_eq!(from_key(&key("-", true, false)), Some(Zoom::Out));
-        assert_eq!(from_key(&key("0", true, false)), Some(Zoom::Reset));
-        assert_eq!(from_key(&key("=", false, false)), None);
+        assert_eq!(by_default(&key("=", true, false)), Some(Zoom::In));
+        assert_eq!(by_default(&key("+", true, false)), Some(Zoom::In));
+        assert_eq!(by_default(&key("-", true, false)), Some(Zoom::Out));
+        assert_eq!(by_default(&key("0", true, false)), Some(Zoom::Reset));
+        assert_eq!(by_default(&key("=", false, false)), None);
         assert_eq!(
-            from_key(&key("=", true, true)),
+            by_default(&key("=", true, true)),
             None,
             "Alt+Ctrl is not a zoom"
         );
-        assert_eq!(from_key(&key("9", true, false)), None);
+        assert_eq!(by_default(&key("9", true, false)), None);
     }
 
     #[test]

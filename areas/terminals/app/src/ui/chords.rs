@@ -6,6 +6,7 @@ use super::page::Terminals;
 use super::surface::{self, Surface};
 use crate::store::sessions::{self, Key};
 use ahjo_app_kit::chords::Chord;
+use ahjo_app_kit::keymap::group::{PANELS, SESSIONS, TABS, VIEWS};
 use ahjo_app_kit::widgets::field;
 use gpui::{Context, WeakEntity, Window};
 
@@ -48,57 +49,96 @@ fn chords(page: &WeakEntity<Terminals>, tabs: usize) -> Vec<Chord> {
             } else {
                 format!("Sessions tab {} (not open)", i + 1)
             };
-            chord(&label, Action::Tab(i)).ctrl(key)
+            chord(&label, Action::Tab(i))
+                .named(format!("Sessions tab {}", i + 1))
+                .ctrl(key)
+                .id(format!("tab.{key}"))
+                .group(TABS)
         })
         .collect();
     // The letters games use: M the map, Space to what calls for you, E
     // the menu of what is in front of you.
     all.extend([
-        chord("Next window", Action::NextWindow).ctrl("tab"),
-        chord("Previous window", Action::PreviousWindow).ctrl_shift("tab"),
+        chord("Next window", Action::NextWindow)
+            .ctrl("tab")
+            .id("window.next"),
+        chord("Previous window", Action::PreviousWindow)
+            .ctrl_shift("tab")
+            .id("window.previous"),
         // The Plus key types + on a US keyboard with Shift, and ? on a
         // Finnish one; Ctrl and the Plus key alone is the zoom.
         chord("Add a window", Action::AddWindow)
             .ctrl_shift("+")
-            .or_layout(&["=", "?"]),
+            .id("window.add"),
         chord("Remove the last empty window", Action::RemoveWindow)
             .ctrl_shift("-")
-            .or_layout(&["_"]),
+            .id("window.remove"),
         chord(
             "Find a session by name; Enter peeks the match",
             Action::SearchSessions,
         )
-        .ctrl_shift("p"),
+        .ctrl_shift("p")
+        .id("sessions.search")
+        .named("Find a session")
+        .group(SESSIONS),
         chord(
             "Launcher in the focused window, or over another page",
             Action::Launcher,
         )
-        .ctrl_shift("n"),
+        .ctrl_shift("n")
+        .id("sessions.launcher")
+        .named("Launcher")
+        .group(SESSIONS),
         chord(
             "Quick shell (terminal) beside this window, or in Peek",
             Action::QuickShell,
         )
-        .ctrl_shift("t"),
-        chord("Sessions panel", Action::Sessions).ctrl_shift("s"),
-        chord("Send from the focused session", Action::Send).ctrl_shift("enter"),
-        chord("Overview of every session", Action::Overview).ctrl_shift("m"),
-        chord("Find text in every session's output", Action::Find).ctrl_shift("f"),
-        chord("Go to the session that asks or reported", Action::Reported).ctrl_shift("space"),
-        chord("Menu of the focused window", Action::Menu).ctrl_shift("e"),
+        .ctrl_shift("t")
+        .id("sessions.shell")
+        .named("Quick shell")
+        .group(SESSIONS),
+        chord("Sessions panel", Action::Sessions)
+            .ctrl_shift("s")
+            .id("sessions.panel")
+            .group(PANELS),
+        chord("Send from the focused session", Action::Send)
+            .ctrl_shift("enter")
+            .id("sessions.send")
+            .named("Send")
+            .group(SESSIONS),
+        chord("Overview of every session", Action::Overview)
+            .ctrl_shift("m")
+            .id("sessions.overview")
+            .named("Overview")
+            .group(SESSIONS),
+        chord("Find text in every session's output", Action::Find)
+            .ctrl_shift("f")
+            .id("sessions.find")
+            .named("Find in output")
+            .group(SESSIONS),
+        chord("Go to the session that asks or reported", Action::Reported)
+            .ctrl_shift("space")
+            .id("sessions.reported")
+            .named("Session that asks")
+            .group(SESSIONS),
+        chord("Menu of the focused window", Action::Menu)
+            .ctrl_shift("e")
+            .id("sessions.menu")
+            .named("Window menu")
+            .group(SESSIONS),
     ]);
     // Views on Ctrl+Shift and a digit, as an RTS keeps control groups:
-    // Ctrl and a digit are the tabs. With Shift the platform sends the
-    // digit's shifted character, which the layouts differ on; where they
-    // clash (( and )) the Finnish one wins.
-    for (k, (digit, shifted)) in VIEW_KEYS.iter().enumerate() {
-        let key = k as u8 + 1;
+    // Ctrl and a digit are the tabs.
+    for key in 1..=crate::store::views::VIEW_KEYS {
         all.push(
             chord(
                 &format!("View {key}: show it, or keep this tab there"),
                 Action::View(key),
             )
-            .ctrl_shift(digit)
-            .or_layout(shifted),
+            .ctrl_shift(&key.to_string())
+            .id(super::views::view_id(key))
+            .named(format!("View {key}"))
+            .group(VIEWS),
         );
     }
     // Peek keeps Escape for the program in it; Shift+Esc closes it from
@@ -115,20 +155,6 @@ fn chords(page: &WeakEntity<Terminals>, tabs: usize) -> Vec<Chord> {
 
 /// The keys of the tabs, Ctrl+1 to Ctrl+6.
 const TAB_KEYS: [&str; crate::store::workspace::MAX_TABS] = ["1", "2", "3", "4", "5", "6"];
-
-/// The keys of the views, Ctrl+Shift+1 to 9: each digit, and the
-/// characters Shift gives it on a Finnish keyboard and on a US one.
-const VIEW_KEYS: [(&str, &[&str]); crate::store::views::VIEW_KEYS as usize] = [
-    ("1", &["!"]),
-    ("2", &["\"", "@"]),
-    ("3", &["#"]),
-    ("4", &["¤", "$"]),
-    ("5", &["%"]),
-    ("6", &["&", "^"]),
-    ("7", &["/"]),
-    ("8", &["(", "*"]),
-    ("9", &[")"]),
-];
 
 impl Terminals {
     /// Every chord of the page.
@@ -160,7 +186,7 @@ impl Terminals {
                     self.histories.clear();
                 } else {
                     self.report(
-                        "No empty window to remove; Ctrl+Shift+E offers Close window.",
+                        "No empty window to remove; a window's own menu offers Close window.",
                         false,
                         None,
                     );

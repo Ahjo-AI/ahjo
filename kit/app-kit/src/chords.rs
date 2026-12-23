@@ -1,21 +1,23 @@
 //! The keyboard (CHROTE's keys/chords.ts and useAppChords.ts). A focused
-//! terminal gets every key, so Ahjo takes only keys a program loses
-//! nothing by: Ctrl+Shift and a letter, which a terminal sends as the same
-//! byte as Ctrl and the letter, so the program still has the key without
-//! Shift; and Ctrl with a digit, Tab, a function key or `,`. A chord
-//! never takes Alt, which is the shell's word keys and many programs'
-//! own (Alt+B, Alt+F, Alt+P), nor plain Ctrl and a letter (Ctrl+B is
-//! tmux's, Ctrl+C, Ctrl+R and Ctrl+J are the shell's). AltGr arrives as
-//! Ctrl+Alt on Windows, which a Finnish layout needs for `@`, `$`, `{` and
-//! `}`, so a key with Alt is never a chord. Keys off means nothing is
-//! taken, except the keys panel's own key, the way back. The letters are
-//! the ones games use: M the map (Overview), J the journal (Issues), I
-//! the inventory (Files), K the keys.
+//! terminal gets every key, so by default Ahjo takes only keys a program
+//! loses nothing by: Ctrl+Shift and a letter, which a terminal sends as the
+//! same byte as Ctrl and the letter, so the program still has the key
+//! without Shift; and Ctrl with a digit, Tab, a function key or `,`. No
+//! default takes Alt, which is the shell's word keys and many programs' own
+//! (Alt+B, Alt+F, Alt+P), nor plain Ctrl and a letter (Ctrl+B is tmux's,
+//! Ctrl+C, Ctrl+R and Ctrl+J are the shell's). The user may choose those in
+//! `keys.toml` ([`crate::keymap`]). AltGr arrives as Ctrl+Alt on Windows,
+//! which a Finnish layout needs for `@`, `$`, `{` and `}`, so no chord ever
+//! has both. Keys off means nothing is taken, except the keys panel's own
+//! key, the way back. The letters are the ones games use: M the map
+//! (Overview), J the journal (Issues), I the inventory (Files), K the keys.
 //!
 //! [`route`] is the one decision every key passes: the shell only carries
 //! out its verdict.
 
+use crate::keymap::{Combo, Mods};
 use gpui::{App, Window};
+use std::borrow::Cow;
 use std::rc::Rc;
 
 /// What a chord does.
@@ -27,8 +29,15 @@ pub type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 pub struct Chord {
     /// The keys that run it; the first is the one the panel shows first.
     /// None: it is listed and run from the keys panel only.
-    pub keys: Vec<Keys>,
+    pub keys: Vec<Combo>,
+    /// Its name in `keys.toml`, by which the user changes its keys. None:
+    /// they are fixed.
+    pub id: Option<Cow<'static, str>>,
+    /// The group whose modifiers it follows there.
+    pub group: Option<&'static str>,
     pub label: String,
+    /// What Settings calls it, when the label says how it stands now.
+    pub name: Option<String>,
     pub run: Run,
     /// Live while any page shows, not only its own.
     pub everywhere: bool,
@@ -50,7 +59,10 @@ impl Chord {
     pub fn new(label: impl Into<String>, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         Self {
             keys: vec![],
+            id: None,
+            group: None,
             label: label.into(),
+            name: None,
             run: Rc::new(run),
             everywhere: false,
             on_page: None,
@@ -79,38 +91,39 @@ impl Chord {
         self
     }
 
-    /// Ctrl+Shift and `key`.
-    pub fn ctrl_shift(mut self, key: &'static str) -> Self {
-        self.keys.push(Keys {
-            shift: true,
-            key,
-            layout: &[],
-        });
+    /// The user may change its keys, under this name in `keys.toml`. A
+    /// name is a contract with the file: it does not change.
+    pub fn id(mut self, id: impl Into<Cow<'static, str>>) -> Self {
+        self.id = Some(id.into());
         self
     }
 
-    /// Ctrl and `key`, which is never a letter: Ctrl and a letter is the
-    /// program's.
-    pub fn ctrl(mut self, key: &'static str) -> Self {
+    /// Settings calls it `name`, whatever its label says now.
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Its modifiers are those of this group, unless it has its own keys.
+    pub fn group(mut self, group: &'static str) -> Self {
+        self.group = Some(group);
+        self
+    }
+
+    /// Ctrl+Shift and `key`.
+    pub fn ctrl_shift(mut self, key: &str) -> Self {
+        self.keys.push(Combo::new(Mods::CTRL_SHIFT, key));
+        self
+    }
+
+    /// Ctrl and `key`, which is never a letter: by default Ctrl and a
+    /// letter is the program's.
+    pub fn ctrl(mut self, key: &str) -> Self {
         assert!(
             !(key.len() == 1 && key.chars().all(|c| c.is_ascii_alphabetic())),
             "Ctrl+{key} is the program's; a chord on a letter takes Ctrl+Shift"
         );
-        self.keys.push(Keys {
-            shift: false,
-            key,
-            layout: &[],
-        });
-        self
-    }
-
-    /// Other characters layouts type the last key with: each is that
-    /// layout's own, typed with the same Shift (Ctrl+Shift+2 reaches the
-    /// app as Ctrl+" or Ctrl+@).
-    pub fn or_layout(mut self, layout: &'static [&'static str]) -> Self {
-        if let Some(k) = self.keys.last_mut() {
-            k.layout = layout;
-        }
+        self.keys.push(Combo::new(Mods::CTRL, key));
         self
     }
 
@@ -134,52 +147,19 @@ impl Chord {
         self
     }
 
+    /// It works on every page the same, so no page's own key may hide it:
+    /// the way back to the others, and what each surface takes for itself.
+    /// `apps`: the app declares it, not a page.
+    pub(crate) fn everywhere_alike(&self, apps: bool) -> bool {
+        apps && (self.keys_off || self.page_takes)
+    }
+
     /// Whether one key could run both.
     pub fn clashes(&self, other: &Chord) -> bool {
         self.keys
             .iter()
             .any(|a| other.keys.iter().any(|b| a.overlaps(b)))
             || (self.on_page.is_some() && self.on_page == other.on_page)
-    }
-}
-
-/// Keys that run a chord: Ctrl, Shift as `shift` says, and `key`, or a
-/// character a layout types that key with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Keys {
-    pub shift: bool,
-    pub key: &'static str,
-    pub layout: &'static [&'static str],
-}
-
-impl Keys {
-    fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
-        std::iter::once(self.key).chain(self.layout.iter().copied())
-    }
-
-    fn overlaps(&self, other: &Keys) -> bool {
-        self.shift == other.shift
-            && self
-                .names()
-                .any(|a| other.names().any(|b| a.eq_ignore_ascii_case(b)))
-    }
-
-    fn matches(&self, k: &KeyLike) -> bool {
-        k.ctrl
-            && !k.alt
-            && !k.platform
-            && k.shift == self.shift
-            && self.names().any(|w| same_key(w, k))
-    }
-
-    /// Key caps for the panel and the echo, modifier first.
-    pub fn caps(&self) -> Vec<String> {
-        let mut caps = vec!["Ctrl".to_string()];
-        if self.shift {
-            caps.push("Shift".into());
-        }
-        caps.push(cap(self.key));
-        caps
     }
 }
 
@@ -202,7 +182,14 @@ pub struct KeyLike {
 impl KeyLike {
     /// The key a key-down event reports.
     pub fn of(e: &gpui::KeyDownEvent) -> Self {
-        let k = &e.keystroke;
+        Self {
+            repeat: e.is_held,
+            ..Self::of_stroke(&e.keystroke)
+        }
+    }
+
+    /// A key on its own.
+    pub fn of_stroke(k: &gpui::Keystroke) -> Self {
         Self {
             key: k.key.clone(),
             ch: k.key_char.clone(),
@@ -210,7 +197,7 @@ impl KeyLike {
             ctrl: k.modifiers.control,
             shift: k.modifiers.shift,
             platform: k.modifiers.platform,
-            repeat: e.is_held,
+            repeat: false,
         }
     }
 
@@ -235,17 +222,6 @@ pub struct Row {
     pub label: String,
 }
 
-fn cap(key: &str) -> String {
-    match key {
-        "+" | "=" => "Plus".into(),
-        "-" => "Minus".into(),
-        "tab" => "Tab".into(),
-        "enter" => "Enter".into(),
-        "space" => "Space".into(),
-        k => k.to_uppercase(),
-    }
-}
-
 fn row(i: usize, c: &Chord) -> Row {
     let caps = match (c.keys.first(), c.on_page) {
         (Some(k), _) => k.caps(),
@@ -257,7 +233,7 @@ fn row(i: usize, c: &Chord) -> Row {
     } else {
         c.keys
             .iter()
-            .map(|k| k.caps().join("+"))
+            .map(Combo::words)
             .collect::<Vec<_>>()
             .join(" or ")
     };
@@ -286,14 +262,6 @@ pub fn as_they_work(mut chords: Vec<Chord>) -> Vec<Chord> {
 /// Every chord in scope, for the keys panel, in the order registered.
 pub fn rows(chords: &[Chord]) -> Vec<Row> {
     chords.iter().enumerate().map(|(i, c)| row(i, c)).collect()
-}
-
-fn same_key(wanted: &str, k: &KeyLike) -> bool {
-    let ch = k.ch.as_deref().unwrap_or("");
-    if wanted.len() == 1 && wanted.chars().all(|c| c.is_ascii_alphabetic()) {
-        return k.key.eq_ignore_ascii_case(wanted);
-    }
-    k.key == wanted || ch == wanted
 }
 
 /// The chord a key runs, with the keys it was typed with, or `None` if the
@@ -377,10 +345,10 @@ mod tests {
             c("Shortcuts off"),
             c("Next window").ctrl("tab"),
             c("Previous window").ctrl_shift("tab"),
-            c("Add a window").ctrl_shift("+").or_layout(&["=", "?"]),
-            c("Remove a window").ctrl_shift("-").or_layout(&["_"]),
+            c("Add a window").ctrl_shift("+"),
+            c("Remove a window").ctrl_shift("-"),
             c("Launcher").ctrl_shift("n"),
-            c("View 2").ctrl_shift("2").or_layout(&["\"", "@"]),
+            c("View 2").ctrl_shift("2"),
             c("Settings").ctrl("f9").ctrl(","),
         ]);
         list
@@ -490,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn every_alt_key_is_the_programs() {
+    fn every_alt_key_is_the_programs_by_default() {
         let t = table();
         // Alt+B and Alt+F are the shell's word keys, Alt+P Claude Code's
         // model switch; the old Alt chords are gone with them.
@@ -503,6 +471,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_chord_the_user_put_on_alt_answers_there_and_nowhere_else() {
+        let mut t = table();
+        let launcher = t.iter().position(|c| c.label == "Launcher").unwrap();
+        t[launcher].keys = vec![Combo::new(Mods::ALT, "n")];
+        assert_eq!(
+            label(&alt("n", "n", false), &t).as_deref(),
+            Some("Launcher")
+        );
+        assert_eq!(label(&alt("n", "n", true), &t), None);
+        // The key it had is the terminal's.
+        assert_eq!(label(&ctrl("n", "", true), &t), None);
+        // AltGr still types, whatever is on Alt.
+        let altgr = KeyLike {
+            ctrl: true,
+            ..alt("n", "n", false)
+        };
+        assert_eq!(label(&altgr, &t), None);
+        // A digit is found by what the layout types with Shift, and only
+        // then.
+        let view = t.iter().position(|c| c.label == "View 2").unwrap();
+        t[view].keys = vec![Combo::parse("alt+shift+2").unwrap()];
+        assert_eq!(label(&alt("\"", "\"", true), &t).as_deref(), Some("View 2"));
+        t[view].keys = vec![Combo::parse("alt+2").unwrap()];
+        assert_eq!(label(&alt("2", "2", false), &t).as_deref(), Some("View 2"));
+        assert_eq!(label(&alt("\"", "\"", true), &t), None);
     }
 
     #[test]

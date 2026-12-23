@@ -54,10 +54,9 @@ impl FilesPage {
         for code in [self.code.clone(), self.pretty_code.clone()] {
             code.update(cx, |c, cx| c.set_text_size(to, cx));
         }
-        let words = if to == size::TEXT {
-            ""
-        } else {
-            " · Ctrl+0 resets"
+        let words = match to == size::TEXT {
+            true => String::new(),
+            false => zoom::resets(cx),
         };
         let me = cx.entity().downgrade();
         let reset = (to != size::TEXT).then(|| -> ahjo_app_kit::chords::Run {

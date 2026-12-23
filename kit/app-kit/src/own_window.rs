@@ -132,7 +132,7 @@ impl OwnWindow {
     }
 
     fn zoom_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(z) = zoom::from_key(&e.keystroke) {
+        if let Some(z) = zoom::from_key(&e.keystroke, window, cx) {
             self.zoom(z, 1, window, cx);
             cx.stop_propagation();
         }

@@ -1372,8 +1372,7 @@ fn render_menu(
                 div().flex_1().debug_selector(move || name).child(label)
             })
             .children(
-                row.chord
-                    .clone()
+                row.keys_shown(cx)
                     .map(|c| div().text_size(px(size::SMALL)).text_color(t.dim).child(c)),
             )
             .children(row.info.clone().map(|i| div().text_color(t.text2).child(i)));

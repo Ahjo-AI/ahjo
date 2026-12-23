@@ -602,7 +602,7 @@ impl RelaysPage {
         {
             return;
         }
-        if let Some(z) = zoom::from_key(key) {
+        if let Some(z) = zoom::from_key(key, window, cx) {
             self.grid_zoom(z, 1, cx);
             cx.stop_propagation();
             return;
@@ -716,9 +716,9 @@ impl RelaysPage {
         }
     }
 
-    fn large_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn large_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        if let Some(z) = zoom::from_key(key) {
+        if let Some(z) = zoom::from_key(key, window, cx) {
             self.magnify(z, 1, cx);
             cx.stop_propagation();
             return;
@@ -983,7 +983,7 @@ impl RelaysPage {
             .children(narrow_by)
             .child(
                 kit::button(t, "attempts-zoom-out", "−", Kind::Quiet)
-                    .tooltip(kit::tip("More side by side (Ctrl+wheel, Ctrl+-)"))
+                    .tooltip(kit::tip("More side by side (Ctrl+wheel)"))
                     .on_click(cx.listener(|p, _, _, cx| p.grid_zoom(Zoom::Out, 1, cx))),
             )
             .child(
@@ -995,12 +995,12 @@ impl RelaysPage {
             )
             .child(
                 kit::button(t, "attempts-zoom-in", "+", Kind::Quiet)
-                    .tooltip(kit::tip("Fewer, larger (Ctrl+wheel, Ctrl+=)"))
+                    .tooltip(kit::tip("Fewer, larger (Ctrl+wheel)"))
                     .on_click(cx.listener(|p, _, _, cx| p.grid_zoom(Zoom::In, 1, cx))),
             )
             .child(
                 kit::option(t, "attempts-fit", "Fit", self.run.grid.across.is_none())
-                    .tooltip(kit::tip("Every attempt in view (Ctrl+0)"))
+                    .tooltip(kit::tip("Every attempt in view"))
                     .on_click(cx.listener(|p, _, _, cx| p.grid_zoom(Zoom::Reset, 1, cx))),
             );
         let head = div()
@@ -1779,7 +1779,9 @@ impl RelaysPage {
                     .id("attempt-picture-size")
                     .text_size(px(size::SMALL))
                     .text_color(t.dim)
-                    .tooltip(kit::tip("Ctrl+wheel magnifies, Ctrl+0 fits; ← → another attempt, ↑ ↓ another picture"))
+                    .tooltip(kit::tip(
+                        "Ctrl+wheel magnifies; ← → another attempt, ↑ ↓ another picture",
+                    ))
                     .child(if pw > 0 {
                         format!("{}% · {pw}×{ph}", (magnify * 100.).round())
                     } else {

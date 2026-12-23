@@ -8,8 +8,10 @@ use crate::keys::KeysPanel;
 use crate::settings_page::SettingsPage;
 use crate::view_control::ViewControl;
 use ahjo_app_kit::chords::{self, Chord, KeyLike, Keyboard, Run, Verdict};
-use ahjo_app_kit::frame::{self, Cover, FrameEvent, Layer};
+use ahjo_app_kit::frame::{self, Cover, FrameEvent, Layer, Status};
 use ahjo_app_kit::hub::HubEvent;
+use ahjo_app_kit::keymap;
+use ahjo_app_kit::keys_file::{self, Trouble};
 use ahjo_app_kit::page::Meta;
 use ahjo_app_kit::theme::size;
 use ahjo_app_kit::zoom::{self, Zoom};
@@ -200,7 +202,7 @@ impl Shell {
         }
         let size = hub.read(cx).settings.size;
         window.set_ui_scale(ahjo_app_kit::zoom::app::scale(size), cx);
-        Self {
+        let mut shell = Self {
             hub,
             host,
             pages,
@@ -222,7 +224,34 @@ impl Shell {
             page_press: None,
             updates: None,
             _subscriptions: subscriptions,
+        };
+        shell.read_keys(cx);
+        shell
+    }
+
+    /// Reads the user's `keys.toml`, beside `app.json`, for every action
+    /// the app and its pages declare.
+    fn read_keys(&mut self, cx: &mut Context<Self>) {
+        let mut actions = keys_file::actions(None, &self.own_chords(cx));
+        for page in &self.pages {
+            actions.extend(keys_file::actions(Some(page.meta.id), &page.chords(cx)));
+            actions.extend(keys_file::fixed(page.meta.id, page.meta.fixed_keys));
         }
+        let path = (self.hub.read(cx).settings.path()).map(|p| p.with_file_name("keys.toml"));
+        let keys = keys_file::install(path, actions, cx);
+        if let Some(trouble) = keys.read(cx).trouble() {
+            let hub = self.hub.clone();
+            cx.defer(move |cx| {
+                hub.update(cx, |h, cx| h.report(Status::failure(trouble.message), cx));
+            });
+        }
+        self._subscriptions.extend([
+            cx.observe(&keys, |_, _, cx| cx.refresh_windows()),
+            cx.subscribe(&keys, |s, _, trouble: &Trouble, cx| {
+                let status = Status::failure(trouble.0.message.clone());
+                s.hub.update(cx, |h, cx| h.report(status, cx));
+            }),
+        ]);
     }
 
     /// Keeps `subscription` for the shell's life.
@@ -240,8 +269,13 @@ impl Shell {
     }
 
     /// A zoom key no surface with a zoom of its own took sizes the app.
-    pub(crate) fn zoom_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(z) = ahjo_app_kit::zoom::from_key(&e.keystroke) {
+    pub(crate) fn zoom_key(
+        &mut self,
+        e: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(z) = ahjo_app_kit::zoom::from_key(&e.keystroke, window, cx) {
             cx.stop_propagation();
             self.hub.update(cx, |h, cx| h.zoom_app(z, 1, cx));
         }
@@ -528,8 +562,30 @@ impl Shell {
     }
 
     /// [`Self::chords`] by whose they are: the app's own, each page not
-    /// shown, then the shown page, each under its name.
+    /// shown, then the shown page, each under its name, with the keys the
+    /// user gave them.
     fn chord_groups(&self, cx: &mut Context<Self>) -> Vec<(&'static str, Vec<Chord>)> {
+        let mut groups = vec![(APP, self.own_chords(cx))];
+        for (i, page) in self.pages.iter().enumerate() {
+            if self.shown != Some(i) {
+                let live = page.chords(cx).into_iter().filter(|c| c.everywhere);
+                groups.push((page.meta.title, live.collect()));
+            }
+        }
+        if let Some(i) = self.shown {
+            groups.push((self.pages[i].meta.title, self.pages[i].chords(cx)));
+        }
+        if let Some(keys) = keys_file::keys(cx) {
+            let keys = keys.read(cx);
+            for (_, chords) in &mut groups {
+                keys.apply(chords);
+            }
+        }
+        groups
+    }
+
+    /// The app's own chords, on their default keys.
+    fn own_chords(&self, cx: &mut Context<Self>) -> Vec<Chord> {
         let shell = cx.entity().downgrade();
         let shell2 = shell.clone();
         let on = self.hub.read(cx).settings.keys;
@@ -537,6 +593,7 @@ impl Shell {
             let _ = shell.update(cx, |s, cx| s.toggle_keys(window, cx));
         })
         .ctrl_shift("k")
+        .id("app.keys")
         .with_keys_off();
         let switch = Chord::new(
             if on { "Shortcuts off" } else { "Shortcuts on" },
@@ -552,16 +609,9 @@ impl Shell {
         };
         // Zoom is no chord but the same keys everywhere; picked here it
         // acts where the keyboard was.
-        for (keys, label, stroke) in [
-            ("Ctrl+Plus", "Zoom in", "ctrl-="),
-            ("Ctrl+Minus", "Zoom out", "ctrl--"),
-            ("Ctrl+0", "Reset zoom", "ctrl-0"),
-        ] {
-            all.push(Chord::on_page(keys, label, move |window, cx| {
-                if let Ok(k) = gpui::Keystroke::parse(stroke) {
-                    window.dispatch_keystroke(k, cx);
-                }
-            }));
+        for (zoom, id, label, key) in zoom::ACTIONS {
+            let ask = move |window: &mut Window, cx: &mut App| zoom::ask(zoom, window, cx);
+            all.push(Chord::new(label, ask).ctrl(key).id(id).taken_by_page());
         }
         for &(i, f_key) in &self.page_keys {
             let shell = cx.entity().downgrade();
@@ -569,24 +619,16 @@ impl Shell {
             let mut chord = Chord::new(format!("Show {}", meta.title), move |window, cx| {
                 let _ = shell.update(cx, |s, cx| s.show(i, window, cx));
             })
-            .ctrl(f_key);
+            .ctrl(f_key)
+            .id(format!("page.{}", meta.id))
+            .group(keymap::group::PAGES);
             // Settings is also where other apps keep it, on Ctrl+,.
             if meta.id == crate::settings_page::ID {
                 chord = chord.ctrl(",");
             }
             all.push(chord);
         }
-        let mut groups = vec![(APP, all)];
-        for (i, page) in self.pages.iter().enumerate() {
-            if self.shown != Some(i) {
-                let live = page.chords(cx).into_iter().filter(|c| c.everywhere);
-                groups.push((page.meta.title, live.collect()));
-            }
-        }
-        if let Some(i) = self.shown {
-            groups.push((self.pages[i].meta.title, self.pages[i].chords(cx)));
-        }
-        groups
+        all
     }
 
     pub(crate) fn toggle_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -635,6 +677,15 @@ impl Shell {
     pub fn capture_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let frame = self.hub.read(cx).frame.clone();
         let key = KeyLike::of(e);
+        let top = frame.read(cx).stack.top().cloned();
+        if let Some(frame::Surface::Popup(open)) = top
+            && let Some(take) = open.popup.keys()
+            && !(e.keystroke.key == "escape" && e.keystroke.modifiers == Default::default())
+        {
+            cx.stop_propagation();
+            take(&KeyLike::held(e, window), window, cx);
+            return;
+        }
         if frame::menu_key(&frame, &key, window, cx) || frame::copy_key(&frame, &key, window, cx) {
             cx.stop_propagation();
             cx.notify();
@@ -643,7 +694,7 @@ impl Shell {
         // The note of a zoom says the reset key puts it back: while it
         // shows, the key does, wherever the keyboard is. One press resets
         // one thing: held, it does not go on to what has the keyboard.
-        if zoom::from_key(&e.keystroke) == Some(Zoom::Reset) {
+        if zoom::from_key(&e.keystroke, window, cx) == Some(Zoom::Reset) {
             if e.is_held {
                 cx.stop_propagation();
                 return;
@@ -653,6 +704,10 @@ impl Shell {
                 window.defer(cx, move |window, cx| reset(window, cx));
                 return;
             }
+        }
+        // Handed on by the keys panel: no chord's, whatever carries it.
+        if zoom::asked() {
+            return;
         }
         let k = KeyLike::held(e, window);
         let all = self.chords(cx);
@@ -743,6 +798,7 @@ mod tests {
             channels: &[],
             answers: &[],
             settings: &[],
+            fixed_keys: &[],
         }
     }
 
@@ -807,7 +863,7 @@ mod tests {
         let plain = vec![chord("Plain").everywhere().ctrl("tab")];
         assert!(check_chords(&[("a", shifted), ("b", plain)]).is_ok());
         // A layout's character is the key it is typed with.
-        let plus = vec![chord("Add").everywhere().ctrl_shift("+").or_layout(&["?"])];
+        let plus = vec![chord("Add").everywhere().ctrl_shift("+")];
         let question = vec![chord("Ask").everywhere().ctrl_shift("?")];
         assert!(check_chords(&[("a", plus), ("b", question)]).is_err());
     }

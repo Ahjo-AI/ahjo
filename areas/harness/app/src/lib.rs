@@ -232,6 +232,7 @@ impl HarnessPage {
 }
 impl Page for HarnessPage {
     const ID: &'static str = "harness";
+    const FIXED_KEYS: &'static [(&'static str, &'static str)] = &[("ctrl+s", "Save")];
     const TITLE: &'static str = "Harness";
     const F_KEY: Option<u8> = Some(3);
     const AREA: Option<&'static str> = Some("harness");

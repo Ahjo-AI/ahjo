@@ -14,9 +14,14 @@ use ahjo_app_kit::widgets::kit;
 
 use gpui::{AnyElement, Context, MouseButton, div, prelude::*, px};
 
-/// The chord a view is kept on, as menus show it.
-pub fn view_chord(key: u8) -> String {
-    format!("Ctrl+Shift+{key}")
+/// A view's shortcut, by its name in `keys.toml`.
+pub fn view_id(key: u8) -> String {
+    format!("view.{key}")
+}
+
+/// The keys a view is kept on, or its number where it has none.
+fn view_keys(key: u8, cx: &gpui::App) -> String {
+    ahjo_app_kit::keys_file::hint(&view_id(key), cx).unwrap_or_else(|| format!("View {key}"))
 }
 
 /// The rows of a window's menu that act on the window: a new session in
@@ -77,12 +82,12 @@ pub fn views_menu(acts: &Acts, ws: &Workspace) -> Vec<MenuRow> {
         .iter()
         .map(|v| {
             acts.row(format!("{}  {}", v.key, v.name), Act::RecallView(v.key))
-                .chord(&view_chord(v.key))
+                .runs_on(view_id(v.key))
         })
         .collect();
     if rows.is_empty() {
         rows.push(MenuRow::note(
-            "No views yet. A view keeps this tab's windows and sessions on Ctrl+Shift+1 to 9.",
+            "No views yet. A view keeps this tab's windows and sessions on a number of its own.",
         ));
     }
     let keep = (1..=VIEW_KEYS)
@@ -90,7 +95,7 @@ pub fn views_menu(acts: &Acts, ws: &Workspace) -> Vec<MenuRow> {
             Some(v) => acts.row(format!("{k}  replace {}", v.name), Act::SaveView(k)),
             None => acts
                 .row(format!("{k}  free"), Act::SaveView(k))
-                .chord(&view_chord(k)),
+                .runs_on(view_id(k)),
         })
         .collect();
     rows.push(MenuRow::rule());
@@ -114,8 +119,7 @@ pub fn views_menu(acts: &Acts, ws: &Workspace) -> Vec<MenuRow> {
 /// One view's own menu, from its chip on the tab bar.
 fn view_menu(acts: &Acts, key: u8) -> Vec<MenuRow> {
     vec![
-        acts.row("Show", Act::RecallView(key))
-            .chord(&view_chord(key)),
+        acts.row("Show", Act::RecallView(key)).runs_on(view_id(key)),
         acts.row("Replace with this tab", Act::SaveView(key)),
         acts.row("Rename…", Act::RenameView(key)),
         MenuRow::rule(),
@@ -142,7 +146,7 @@ impl Terminals {
             } else {
                 format!(
                     "Kept this tab as view {key} ({name}): {} brings it back",
-                    view_chord(key)
+                    view_keys(key, cx)
                 )
             };
             self.report(&text, false, None);
@@ -222,7 +226,7 @@ impl Terminals {
                     )
                     .tooltip(kit::tip(format!(
                         "{} · right-click to replace, rename or delete",
-                        view_chord(key)
+                        view_keys(key, cx)
                     )))
                     .on_click(cx.listener(move |s, _, _, cx| s.recall_view(key, cx)))
                     .on_popup(
@@ -274,7 +278,7 @@ impl Terminals {
         } else {
             format!(
                 "Enter keeps this tab's windows and sessions · {} brings them back · Esc cancels",
-                view_chord(key)
+                view_keys(key, cx)
             )
         };
         Some(

@@ -36,7 +36,7 @@ impl Render for Panel {
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .on_key_down(cx.listener(move |panel, event: &KeyDownEvent, window, cx| {
                 let k = &event.keystroke;
-                if let Some(z) = ahjo_app_kit::zoom::from_key(k) {
+                if let Some(z) = ahjo_app_kit::zoom::from_key(k, window, cx) {
                     panel.zoom_read(z, 1, cx);
                     cx.stop_propagation();
                 } else if k.key == "left" && k.modifiers.alt && !k.modifiers.control {

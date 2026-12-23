@@ -37,6 +37,10 @@ pub trait Page: Render + Sized + 'static {
     /// The settings the shell's Settings page lists for it, kept in its
     /// section of `app.json`.
     const SETTINGS: &'static [Setting] = &[];
+    /// Keys with Ctrl, Alt or Shift the page takes itself and the user
+    /// cannot change, as `keys.toml` writes them, each with what it does:
+    /// no shortcut can be put on one.
+    const FIXED_KEYS: &'static [(&'static str, &'static str)] = &[];
 
     /// A frame of one of its kinds, from `node`.
     fn frame(
@@ -120,6 +124,7 @@ pub struct Meta {
     pub channels: &'static [u8],
     pub answers: &'static [Answers],
     pub settings: &'static [Setting],
+    pub fixed_keys: &'static [(&'static str, &'static str)],
 }
 
 impl Meta {
@@ -156,6 +161,7 @@ pub fn mount<P: Page>(
             channels: P::CHANNELS,
             answers: P::ANSWERS,
             settings: P::SETTINGS,
+            fixed_keys: P::FIXED_KEYS,
         },
         slot: Box::new(entity),
     }

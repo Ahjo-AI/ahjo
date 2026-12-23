@@ -11,6 +11,8 @@ pub mod drag;
 pub mod frame;
 pub mod host;
 pub mod hub;
+pub mod keymap;
+pub mod keys_file;
 pub mod layers;
 pub mod link;
 pub mod menu;

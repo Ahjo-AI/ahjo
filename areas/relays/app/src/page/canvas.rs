@@ -724,7 +724,7 @@ impl RelaysPage {
             .overflow_hidden()
             .bg(t.surface)
             .child(
-                button("canvas-out", "canvas-out", "−", "Zoom out (Ctrl+-)").on_click(cx.listener(
+                button("canvas-out", "canvas-out", "−", "Zoom out").on_click(cx.listener(
                     |p, _, _, cx| {
                         p.canvas.step(false);
                         cx.notify();
@@ -742,7 +742,7 @@ impl RelaysPage {
                     .child(format!("{:.0}%", view.zoom * 100.)),
             )
             .child(
-                button("canvas-in", "canvas-in", "+", "Zoom in (Ctrl+=)").on_click(cx.listener(
+                button("canvas-in", "canvas-in", "+", "Zoom in").on_click(cx.listener(
                     |p, _, _, cx| {
                         p.canvas.step(true);
                         cx.notify();
@@ -750,22 +750,17 @@ impl RelaysPage {
                 )),
             )
             .child(
-                button(
-                    "canvas-fit",
-                    "canvas-fit",
-                    "Fit",
-                    "Show the whole relay (Ctrl+0: back to how it opened)",
-                )
-                .border_l_1()
-                .border_color(t.divider)
-                .on_click(cx.listener(move |p, _, _, cx| {
-                    // The view is the user's again: it stops following an
-                    // edited card and frames each change.
-                    p.canvas.follow = None;
-                    p.canvas.touched = false;
-                    p.canvas.fit(&fit);
-                    cx.notify();
-                })),
+                button("canvas-fit", "canvas-fit", "Fit", "Show the whole relay")
+                    .border_l_1()
+                    .border_color(t.divider)
+                    .on_click(cx.listener(move |p, _, _, cx| {
+                        // The view is the user's again: it stops following an
+                        // edited card and frames each change.
+                        p.canvas.follow = None;
+                        p.canvas.touched = false;
+                        p.canvas.fit(&fit);
+                        cx.notify();
+                    })),
             );
         if let Some(id) = &self.reveal_card {
             let selector = format!("relay-reveal-{id}");

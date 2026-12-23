@@ -2125,6 +2125,14 @@ impl Terminals {
 
 impl Page for Terminals {
     const ID: &'static str = crate::PAGE;
+    const FIXED_KEYS: &'static [(&'static str, &'static str)] = &[
+        ("ctrl+shift+c", "Copy"),
+        ("ctrl+v", "Paste"),
+        ("ctrl+shift+v", "Paste"),
+        ("alt+up", "the launcher's harness before"),
+        ("alt+down", "the launcher's next harness"),
+        ("alt+enter", "Send anyway"),
+    ];
     const TITLE: &'static str = "Sessions";
     const F_KEY: Option<u8> = Some(1);
     const AREA: Option<&'static str> = Some(crate::AREA);

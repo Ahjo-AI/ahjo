@@ -49,8 +49,8 @@ impl Render for Form {
                 div()
                     .id("own")
                     .track_focus(&self.own)
-                    .on_key_down(|e, _, cx| {
-                        if zoom::from_key(&e.keystroke) == Some(zoom::Zoom::Reset) {
+                    .on_key_down(|e, window, cx| {
+                        if zoom::from_key(&e.keystroke, window, cx) == Some(zoom::Zoom::Reset) {
                             OWN_RESETS.set(OWN_RESETS.get() + 1);
                             cx.stop_propagation();
                         }

@@ -1269,7 +1269,7 @@ impl Terminals {
         if live {
             items.push(
                 acts.row("Send to session…", Act::Send(key.clone()))
-                    .chord("Ctrl+Shift+Enter"),
+                    .runs_on("sessions.send"),
             );
             items.push(
                 acts.row("Schedule a prompt…", Act::Schedule(key.clone()))
@@ -1312,7 +1312,7 @@ impl Terminals {
         let acts = self.acts();
         let mut items = vec![
             acts.row("Send to session…", Act::Send(key.clone()))
-                .chord("Ctrl+Shift+Enter"),
+                .runs_on("sessions.send"),
             acts.row("Schedule a prompt…", Act::Schedule(key.clone()))
                 .key("d"),
             acts.row("Peek", Act::Peek(key.clone())),
@@ -1364,7 +1364,7 @@ impl Terminals {
         let size = self.font_of(i);
         Some(
             acts.row(format!("Reset text size ({size} px)"), Act::ResetZoom(i))
-                .chord("Ctrl+0"),
+                .runs_on("zoom.reset"),
         )
     }
 
@@ -1957,11 +1957,7 @@ impl Terminals {
         }
         self.save(cx);
         let size = self.settings.font(own);
-        let words = if own.is_some() {
-            " · Ctrl+0 resets"
-        } else {
-            ""
-        };
+        let words = own.map(|_| zoom::resets(cx)).unwrap_or_default();
         // Drawn smaller than asked (its grid is set elsewhere): the size
         // it is drawn at, which is what the user sees.
         let shown = drawn.filter(|_| capped).unwrap_or(size);
@@ -2021,7 +2017,10 @@ impl Terminals {
         }
         self.save(cx);
         let text = match to {
-            Some(v) => format!("Text {v} px · Ctrl+0 fits the whole session"),
+            Some(v) => match zoom::reset_key(cx) {
+                Some(key) => format!("Text {v} px · {key} fits the whole session"),
+                None => format!("Text {v} px"),
+            },
             None => "Text fits the whole session".to_string(),
         };
         let reset = to.map(|_| self.slot_reset(PEEK_SLOT, cx));
@@ -2131,7 +2130,7 @@ impl Terminals {
         // At the end of the range the key is still the zoom's. A window
         // with no session (its launcher) has no text of its own: the key
         // goes on to the app's zoom.
-        if let Some(z) = zoom::from_key(k)
+        if let Some(z) = zoom::from_key(k, window, cx)
             && (w == PEEK_SLOT || self.settings.workspace.shown(w).is_some())
         {
             self.zoom_slot(w, z, 1, cx);

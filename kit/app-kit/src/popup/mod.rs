@@ -403,7 +403,11 @@ pub struct Popup {
     may_close: Option<MayClose>,
     leave: Option<Rc<RefCell<Option<gpui::Task<()>>>>>,
     origin_click: Option<Run>,
+    keys: Option<TakesKeys>,
 }
+
+/// What hears every key of a popup that takes them all.
+pub type TakesKeys = Rc<dyn Fn(&crate::chords::KeyLike, &mut Window, &mut App)>;
 
 impl Popup {
     /// `view` beside `spot`, closed by a press outside it.
@@ -428,6 +432,7 @@ impl Popup {
             may_close: None,
             leave: None,
             origin_click: None,
+            keys: None,
         }
     }
 
@@ -450,6 +455,20 @@ impl Popup {
     pub fn focus(mut self, focus: FocusHandle) -> Self {
         self.focus = Some(focus);
         self
+    }
+
+    /// While it is on top, `run` hears every key but Escape alone, before
+    /// any shortcut: for a popup that asks which keys to use.
+    pub fn takes_keys(
+        mut self,
+        run: impl Fn(&crate::chords::KeyLike, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.keys = Some(Rc::new(run));
+        self
+    }
+
+    pub fn keys(&self) -> Option<TakesKeys> {
+        self.keys.clone()
     }
 
     pub fn outside(mut self, outside: Outside) -> Self {

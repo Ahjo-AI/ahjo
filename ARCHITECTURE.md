@@ -287,7 +287,7 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Confirm | a dangerous act asked about before it runs: one armed row | `Host::confirm` |
 | Layer | a surface across the page or window, such as Overview or Peek; one shown as a card may close on a press outside it, anywhere in the window | `Host::layer`, `frame::Layer`, `frame::Shape`, `Layer::closes_outside` |
 | Close control | the one small × on every surface that opens, except a menu, a confirm, an edit in place and a toast; `kit::cross` for removing something | `kit::close`, `kit::cross` |
-| Escape and the stack | Escape closes only the top popup, menu or layer; a layer that keeps Escape for its content does not close on it (Peek closes on Shift+Escape), and a popup may refuse to close | `frame::key`, `frame::dismiss_top`, `Layer::keeps_escape`, `Popup::may_close` |
+| Escape and the stack | Escape closes only the top popup, menu or layer; a layer that keeps Escape for its content does not close on it (Peek closes on Shift+Escape), and a popup may refuse to close. A popup that asks for a shortcut's new keys hears every other key before any shortcut does | `frame::key`, `frame::dismiss_top`, `Layer::keeps_escape`, `Popup::may_close`, `Popup::takes_keys` |
 | Panel | content opened beside the page; it stays while the user works on the page, unless it is about one thing there and closes on a click outside it | `Host::show_panel`, `panel::Panel`, `panel::PanelView`, `PanelView::clicked_outside` |
 | Edge column | a column at the window's edge in an app without the shell | `panel::EdgeColumn` |
 | Side section | a page's part of the shell's left column | `Host::lend_side`, `SideOn` |
@@ -329,6 +329,7 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Pin layer | pointing at what a report is about, over a frozen picture | `pin_layer::open`, `PinLayer::set_report`, `PinLayerEvent`, `pin_layer::close` |
 | Own window | content in its own window, with the kit frame | `own_window::open` |
 | App zoom | the whole app's size, the window's own scale | `zoom::app` |
+| Shortcuts | which keys run which action: a page declares a chord with its name, group and default keys, and the user's `keys.toml` beside `app.json` changes a group or one action. What runs a key and every hint of it read the same map, so a hint is never written by hand | `chords::Chord`, `keymap`, `keys_file::keys`, `keys_file::hint`, `MenuRow::runs_on`, `zoom::from_key` |
 | AppFrame and Hub | a window's stack and notices with no node; Swarm's shared state (App pages) | `frame::AppFrame`, `hub::Hub` |
 
 `bin/ahjo/tests/layout.rs` refuses selected hand-made patterns outside the

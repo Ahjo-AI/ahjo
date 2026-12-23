@@ -25,6 +25,8 @@ sha2 = "0.10"
 time = { version = "0.3", features = ["local-offset"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "macros", "time", "io-util"] }
 tokio-tungstenite = "0.30"
+# `keys.toml`, written so the user's own comments stay.
+toml_edit = "0.25"
 unicode-segmentation = "1"
 
 # A web page laid inside the window on Windows, in WebView2 (part of

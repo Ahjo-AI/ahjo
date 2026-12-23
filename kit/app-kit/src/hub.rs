@@ -246,7 +246,7 @@ impl Hub {
             })
         });
         self.frame.update(cx, |f, cx| {
-            f.zoomed(&crate::zoom::app::words(to), reset, cx)
+            f.zoomed(&crate::zoom::app::words(to, cx), reset, cx)
         });
         cx.notify();
     }

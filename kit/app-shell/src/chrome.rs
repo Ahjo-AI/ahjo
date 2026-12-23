@@ -5,6 +5,7 @@
 use crate::shell::Shell;
 use ahjo_app_kit::frame::{self, Cover};
 use ahjo_app_kit::hub::{Edge, SideOn};
+use ahjo_app_kit::keys_file;
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::panel::{Act, EdgeColumn};
@@ -225,9 +226,12 @@ impl Shell {
                     .px(px(END_PAD))
                     .text_color(if keys_on { t.text2 } else { t.accent })
                     .tooltip(kit::tip(if keys_on {
-                        "Every shortcut  Ctrl+Shift+K"
+                        keys_file::with_hint("Every shortcut", "app.keys", cx)
                     } else {
-                        "Ahjo Swarm's shortcuts are off: every key goes to the terminal but Ctrl+Shift+K. Click to turn them on."
+                        format!(
+                            "Ahjo Swarm's shortcuts are off: every key goes to the terminal but {}. Click to turn them on.",
+                            keys_file::hint("app.keys", cx).unwrap_or_default()
+                        )
                     }))
                     .child(keys_words)
                     .on_click(cx.listener(move |s, _, window, cx| {
@@ -248,7 +252,7 @@ impl Shell {
                                     let _ = shell.update(cx, |s, cx| s.toggle_keys(window, cx));
                                 })
                                 .key("e")
-                                .chord("Ctrl+Shift+K"),
+                                .runs_on("app.keys"),
                                 MenuRow::rule(),
                                 MenuRow::new("Shortcuts on", move |_, cx| {
                                     let _ = shell2.update(cx, |s, cx| s.set_keys(Some(!on), cx));
@@ -393,7 +397,11 @@ impl Shell {
                         // The edge's press opens it; the button says so.
                         kit::button(t, "side-open", "›", kit::Kind::Quiet)
                             .debug_selector(|| "side-open".into())
-                            .tooltip(kit::tip("Show sessions  Ctrl+Shift+S")),
+                            .tooltip(kit::tip(keys_file::with_hint(
+                                "Show sessions",
+                                "sessions.panel",
+                                cx,
+                            ))),
                     )
                     .children(sections.into_iter().map(|view| {
                         div()

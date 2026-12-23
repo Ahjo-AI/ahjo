@@ -108,7 +108,11 @@ impl Terminals {
             .child(
                 kit::button(&t, "rail-close", "‹", Kind::Quiet)
                     .debug_selector(|| "rail-close".into())
-                    .tooltip(kit::tip("Hide sessions  Ctrl+Shift+S"))
+                    .tooltip(kit::tip(ahjo_app_kit::keys_file::with_hint(
+                        "Hide sessions",
+                        "sessions.panel",
+                        cx,
+                    )))
                     .on_click(cx.listener(|s, _, window, cx| {
                         s.run(super::chords::Action::Sessions, window, cx);
                     })),
@@ -121,7 +125,10 @@ impl Terminals {
                 .debug_selector(|| "rail-search-inside".into())
                 .child(pane::cell(format!("Search output for “{}”", query.trim())))
                 // The key on the row itself: a tooltip lay over the words.
-                .child(pane::meta(&t, "Ctrl+Shift+F", None))
+                .children(
+                    ahjo_app_kit::keys_file::hint("sessions.find", cx)
+                        .map(|keys| pane::meta(&t, keys, None)),
+                )
                 .on_click(cx.listener(move |s, _, window, cx| s.search_inside(&words, window, cx)))
         });
         let devices = self.rail_devices();

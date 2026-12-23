@@ -40,7 +40,6 @@ use std::time::Duration;
 const WATCH: Duration = Duration::from_secs(2);
 /// Files' content in the window's panel.
 const PANEL: &str = "files";
-pub(crate) const PANEL_KEY: &str = "i";
 /// Changes seen on disk ask for recent changes again at most this often.
 const RECENT_AGAIN: Duration = Duration::from_secs(60);
 /// A pause in typing this long sends the find.
@@ -389,6 +388,23 @@ fn code_of(body: &[u8]) -> Option<String> {
 
 impl Page for FilesPage {
     const ID: &'static str = "files";
+    const FIXED_KEYS: &'static [(&'static str, &'static str)] = &[
+        ("ctrl+s", "Save"),
+        ("ctrl+w", "Close the file tab"),
+        ("ctrl+pageup", "the file tab before"),
+        ("ctrl+pagedown", "the next file tab"),
+        ("alt+left", "Back"),
+        ("alt+right", "Forward"),
+        ("alt+up", "the folder above"),
+        ("ctrl+p", "Find a file"),
+        ("ctrl+e", "Find a file"),
+        ("ctrl+g", "Go to a line"),
+        ("ctrl+f", "Find in the file"),
+        ("ctrl+h", "Replace in the file"),
+        ("f2", "Rename"),
+        ("f3", "the next find"),
+        ("f5", "Refresh"),
+    ];
     const TITLE: &'static str = "Files";
     const F_KEY: Option<u8> = Some(2);
     const AREA: Option<&'static str> = Some("files");
@@ -425,12 +441,15 @@ impl Page for FilesPage {
                 }
             })
             .ctrl_shift("o")
+            .id("files.open")
             .everywhere(),
             // I for the inventory, as games keep it.
             Chord::new("Files panel", move |window, cx| {
                 let _ = me.update(cx, |page, cx| page.toggle_panel(false, window, cx));
             })
-            .ctrl_shift(PANEL_KEY)
+            .ctrl_shift("i")
+            .id("files.panel")
+            .group(ahjo_app_kit::keymap::group::PANELS)
             .everywhere(),
             // The editor's keys, as VS Code has them: while the page
             // shows they are its own, over the app's on the same keys
@@ -440,39 +459,51 @@ impl Page for FilesPage {
                 page_key(|p, w, cx| p.step_tab(1, w, cx)),
             )
             .ctrl("tab")
+            .id("files.next")
             .taken_by_page(),
             Chord::new(
                 "Previous file tab, held: switch",
                 page_key(|p, w, cx| p.step_tab(-1, w, cx)),
             )
             .ctrl_shift("tab")
+            .id("files.previous")
             .taken_by_page(),
             Chord::new("Folders", page_key(|p, w, cx| p.focus_folders(w, cx)))
                 .ctrl_shift("e")
+                .id("files.folders")
+                .group(ahjo_app_kit::keymap::group::FILES)
                 .taken_by_page(),
             Chord::new(
                 "Go to a symbol in the file",
                 page_key(|p, w, cx| p.find_with("@", w, cx)),
             )
             .ctrl_shift("o")
+            .id("files.symbol")
+            .group(ahjo_app_kit::keymap::group::FILES)
             .taken_by_page(),
             Chord::new(
                 "Search in files",
                 page_key(|p, w, cx| p.search_files(w, cx)),
             )
             .ctrl_shift("f")
+            .id("files.search")
+            .group(ahjo_app_kit::keymap::group::FILES)
             .taken_by_page(),
             Chord::new(
                 "Reopen the closed file tab",
                 page_key(|p, w, cx| p.reopen_closed(w, cx)),
             )
             .ctrl_shift("t")
+            .id("files.reopen")
+            .group(ahjo_app_kit::keymap::group::FILES)
             .taken_by_page(),
             Chord::new(
                 "Copy the picked file's path",
                 page_key(|p, _, cx| p.copy_picked_path(cx)),
             )
             .ctrl_shift("c")
+            .id("files.copy_path")
+            .group(ahjo_app_kit::keymap::group::FILES)
             .taken_by_page(),
         ]
     }
@@ -2406,7 +2437,7 @@ impl FilesPage {
             return;
         }
         if self.opened.is_some()
-            && let Some(z) = ahjo_app_kit::zoom::from_key(&e.keystroke)
+            && let Some(z) = ahjo_app_kit::zoom::from_key(&e.keystroke, window, cx)
         {
             self.zoom_file(z, 1, cx);
             cx.stop_propagation();
@@ -2443,7 +2474,13 @@ impl FilesPage {
         if reading {
             return;
         }
-        if m.alt || m.platform || (m.control && key.key != "c") {
+        if self.own_key(e, window, cx).as_deref() == Some("files.copy_path") {
+            self.copy_picked_path(cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if m.alt || m.platform || m.control {
             return;
         }
         match key.key.as_str() {
@@ -2511,7 +2548,6 @@ impl FilesPage {
                     return;
                 }
             }
-            "c" if m.control && m.shift => self.copy_picked_path(cx),
             "backspace" => self.up(window, cx),
             _ => {
                 // Letters typed go to the next row whose name starts so.
@@ -2526,7 +2562,7 @@ impl FilesPage {
         cx.stop_propagation();
         cx.notify();
     }
-    /// Ctrl+Shift+C: the picked row's path to the clipboard.
+    /// The picked row's path to the clipboard.
     pub(crate) fn copy_picked_path(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.picked_path() {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(path))

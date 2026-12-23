@@ -2443,6 +2443,7 @@ fn read_definition(
 }
 impl Page for RelaysPage {
     const ID: &'static str = "relays";
+    const FIXED_KEYS: &'static [(&'static str, &'static str)] = &[("f2", "Rename the relay")];
     const TITLE: &'static str = "Relays";
     const F_KEY: Option<u8> = Some(5);
     const AREA: Option<&'static str> = Some("relays");
@@ -2494,6 +2495,9 @@ impl Page for RelaysPage {
                 },
             )
             .ctrl_shift("r")
+            .id("relays.panel")
+            .named("Relays panel")
+            .group(ahjo_app_kit::keymap::group::PANELS)
             .everywhere(),
         ]
     }
@@ -2813,12 +2817,14 @@ impl Render for RelaysPage {
                 {
                     page.step_history(key.key == "y" || key.modifiers.shift, cx);
                     cx.stop_propagation();
-                } else if let Some(zoom) = ahjo_app_kit::zoom::from_key(key).filter(|_| {
-                    // Only a canvas on screen has a zoom of its own: a run's
-                    // steps are sized with the app.
-                    page.board_shown.is_some()
-                        && window.focused(cx).is_some_and(|focus| focus == page.focus)
-                }) {
+                } else if let Some(zoom) =
+                    ahjo_app_kit::zoom::from_key(key, window, cx).filter(|_| {
+                        // Only a canvas on screen has a zoom of its own: a run's
+                        // steps are sized with the app.
+                        page.board_shown.is_some()
+                            && window.focused(cx).is_some_and(|focus| focus == page.focus)
+                    })
+                {
                     // The canvas zooms as every surface does; Ctrl+0 goes
                     // back to the view it opened at.
                     match zoom {

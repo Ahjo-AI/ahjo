@@ -237,6 +237,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-tungstenite 0.30.0",
+ "toml_edit 0.25.19+spec-1.1.0",
  "unicode-segmentation",
  "webview2-com",
  "windows 0.62.2",
@@ -258,6 +259,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
 ]

@@ -1238,7 +1238,7 @@ pub fn line(t: &Theme, name: impl Into<SharedString>, value: impl IntoElement) -
 }
 
 /// The most of a narrow line its name takes.
-const NAME_SHARE: f32 = 0.3;
+pub const NAME_SHARE: f32 = 0.3;
 
 /// An empty list or detail, or one still loading: one short line in the
 /// reading face, and the action that fills it if there is one.

@@ -160,33 +160,11 @@ pub fn save<E: KeepsSettings>(owner: &mut E, cx: &mut Context<E>) {
 /// file's own events wake it. A folder that cannot be watched is reported:
 /// edits then apply at the next start.
 pub fn watch<E: KeepsSettings>(owner: &mut E, cx: &mut Context<E>) {
-    use notify::Watcher;
     let Some(path) = owner.settings_file().path.clone() else {
         return;
     };
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-        return;
-    };
-    let name = name.to_os_string();
-    // One pending wake is enough: the reload reads the file as it is.
-    let (tx, rx) = async_channel::bounded::<()>(1);
-    let watched = std::fs::create_dir_all(dir)
-        .map_err(notify::Error::io)
-        .and_then(|_| {
-            let mut w = notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
-                // Reading the file is an event too: only a change wakes it.
-                let changed = |ev: &notify::Event| {
-                    !ev.kind.is_access() && ev.paths.iter().any(|p| p.file_name() == Some(&name))
-                };
-                if ev.is_ok_and(|ev| changed(&ev)) {
-                    let _ = tx.try_send(());
-                }
-            })?;
-            w.watch(dir, notify::RecursiveMode::NonRecursive)?;
-            Ok(w)
-        });
-    let watcher = match watched {
-        Ok(w) => w,
+    let (watcher, rx) = match watcher(&path) {
+        Ok(watching) => watching,
         Err(e) => {
             let error = Error::new(
                 "settings_unwatched",
@@ -207,6 +185,32 @@ pub fn watch<E: KeepsSettings>(owner: &mut E, cx: &mut Context<E>) {
             }
         }
     }));
+}
+
+/// Watches the file at `path`, made or not yet, for as long as the watcher
+/// is held: the channel wakes when it changes.
+pub(crate) fn watcher(
+    path: &Path,
+) -> notify::Result<(notify::RecommendedWatcher, async_channel::Receiver<()>)> {
+    use notify::Watcher;
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(notify::Error::path_not_found());
+    };
+    let name = name.to_os_string();
+    // One pending wake is enough: the reload reads the file as it is.
+    let (tx, rx) = async_channel::bounded::<()>(1);
+    std::fs::create_dir_all(dir).map_err(notify::Error::io)?;
+    let mut w = notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
+        // Reading the file is an event too: only a change wakes it.
+        let changed = |ev: &notify::Event| {
+            !ev.kind.is_access() && ev.paths.iter().any(|p| p.file_name() == Some(&name))
+        };
+        if ev.is_ok_and(|ev| changed(&ev)) {
+            let _ = tx.try_send(());
+        }
+    })?;
+    w.watch(dir, notify::RecursiveMode::NonRecursive)?;
+    Ok((w, rx))
 }
 
 /// Reads `owner`'s settings file again. An edit made outside the app

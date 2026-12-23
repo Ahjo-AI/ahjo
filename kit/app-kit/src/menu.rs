@@ -34,6 +34,8 @@ pub struct MenuRow {
     /// A shortcut that does the same anywhere on its page, shown dim at
     /// the right; not a key of the menu.
     pub chord: Option<String>,
+    /// The shortcut whose keys stand there instead ([`MenuRow::runs_on`]).
+    pub action: Option<std::borrow::Cow<'static, str>>,
     /// What stands at the right after the label: a sub-menu's state and ›.
     pub info: Option<String>,
     /// The keys it would take, the first free one among its siblings
@@ -107,6 +109,20 @@ impl MenuRow {
         self.key
     }
 
+    /// The shortcut that does the same, by its name in `keys.toml`.
+    pub fn runs_on(mut self, id: impl Into<std::borrow::Cow<'static, str>>) -> Self {
+        self.action = Some(id.into());
+        self
+    }
+
+    /// The keys shown at its right, as they are now.
+    pub fn keys_shown(&self, cx: &gpui::App) -> Option<String> {
+        match &self.action {
+            Some(id) => crate::keys_file::hint(id, cx),
+            None => self.chord.clone(),
+        }
+    }
+
     pub fn chord(mut self, c: &str) -> Self {
         self.chord = Some(c.into());
         self
@@ -123,6 +139,7 @@ impl MenuRow {
         Self {
             label: String::new(),
             chord: None,
+            action: None,
             info: None,
             prefer: vec![],
             key: None,

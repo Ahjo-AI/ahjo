@@ -1563,9 +1563,9 @@ impl FilesPage {
                 .served
                 .serve(&opened.node, &folder, &opened.name, reach),
         };
-        self.web.panel_key(
-            (self.is_panel && self.host.shortcuts_on(cx)).then_some(crate::page::PANEL_KEY),
-        );
+        let key = ahjo_app_kit::keys_file::first("files.panel", cx);
+        self.web
+            .panel_key(key.filter(|_| self.is_panel && self.host.shortcuts_on(cx)));
         let live = self.served.clone();
         let focus = self.focus.clone();
         let said = self.said.clone();

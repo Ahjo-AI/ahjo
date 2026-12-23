@@ -9,6 +9,7 @@
 //! Typing in the search shows every setting that matches, from every group.
 
 use crate::kept::{self, APP, Owner};
+use crate::shortcuts;
 use ahjo_app_kit::ask::{Answers, Ask};
 use ahjo_app_kit::frame::Status;
 use ahjo_app_kit::link::client::LinkState;
@@ -43,6 +44,7 @@ pub const ID: &str = "settings";
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
     App,
+    Shortcuts,
     Page(&'static str),
     Node,
 }
@@ -57,6 +59,8 @@ pub struct SettingsPage {
     node_config: Option<Result<ConfigShown, String>>,
     /// The pages that declare settings, in the app's order.
     pages: Vec<Meta>,
+    /// Every page's id and title.
+    titles: Vec<(&'static str, &'static str)>,
     /// A field for each text setting.
     fields: HashMap<(Owner, &'static str), Entity<TextField>>,
     /// What each field was last given: one that holds anything else is
@@ -167,6 +171,7 @@ impl SettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let titles = pages.iter().map(|p| (p.id, p.title)).collect();
         let pages: Vec<Meta> = pages
             .into_iter()
             .filter(|p| !p.settings.is_empty())
@@ -209,6 +214,7 @@ impl SettingsPage {
             search,
             node_config: None,
             pages,
+            titles,
             fields,
             given: HashMap::new(),
             _fields: subscriptions,
@@ -690,7 +696,10 @@ impl SettingsPage {
 
     /// The groups in the list's order, each with its name.
     fn groups(&self) -> Vec<(Group, String)> {
-        let mut all = vec![(Group::App, "App".to_string())];
+        let mut all = vec![
+            (Group::App, "App".to_string()),
+            (Group::Shortcuts, "Shortcuts".to_string()),
+        ];
         all.extend(
             self.pages
                 .iter()
@@ -719,6 +728,7 @@ impl SettingsPage {
                 }
                 lines
             }
+            Group::Shortcuts => shortcuts::parts(&self.host, &self.titles, matches, t, cx),
             Group::Page(id) => {
                 let settings = self
                     .pages
@@ -931,6 +941,7 @@ impl Render for SettingsPage {
             let chosen = query.is_empty() && self.chosen == group;
             let id = match group {
                 Group::App => "app".to_string(),
+                Group::Shortcuts => "shortcuts".to_string(),
                 Group::Page(p) => p.to_string(),
                 Group::Node => "node".to_string(),
             };
@@ -992,6 +1003,10 @@ impl Render for SettingsPage {
             }
             (format!("Settings matching “{query}”"), all)
         };
+        let on_head = match query.is_empty() && self.chosen == Group::Shortcuts {
+            true => shortcuts::head(&t, cx),
+            false => vec![],
+        };
         // The node's own configuration is paths: they use the width.
         let detail = if query.is_empty() && self.chosen == Group::Node {
             pane::detail_wide
@@ -1004,7 +1019,9 @@ impl Render for SettingsPage {
             detail(
                 &t,
                 "settings-page",
-                pane::head(&t).child(pane::title(&t, title)),
+                pane::head(&t)
+                    .child(pane::title(&t, title))
+                    .children(on_head),
                 div()
                     .flex()
                     .flex_col()

@@ -17,12 +17,12 @@ pub(crate) const APP: &[Setting] = &[
     Setting::choice("theme", "Theme", "night", Direction::CHOICES)
         .note("Odin's ravens three ways, or a colour theme from your editor."),
     Setting::number("size", "Zoom", 100., (75., 200., 5.)).note(
-        "The whole app's text and spacing. Ctrl+wheel, Ctrl+= or Ctrl+- anywhere without a zoom of its own; Ctrl+0 resets. Terminals keep their own text size.",
+        "The whole app's text and spacing. Ctrl+wheel sizes it anywhere without a zoom of its own. Terminals keep their own text size.",
     ),
     Setting::text("node", "Node", DEFAULT_NODE)
         .note("The node this app talks to, as http://host:port. Enter connects."),
     Setting::toggle("keys", "Shortcuts", true)
-        .note("Ahjo Swarm's shortcuts are Ctrl+Shift and a letter, and Ctrl with a digit, Tab or a function key; they take their keys before the terminal does, and every Alt key is the terminal's. Off, only Ctrl+Shift+K still answers."),
+        .note("Ahjo Swarm's shortcuts take their keys before the terminal does. Off, every key is the terminal's but the one that lists every shortcut."),
     Setting::toggle("show_keys", "Show shortcut keys", false)
         .note("Each shortcut's keys show at the foot of the window for a moment."),
     Setting::choice("panel_edge", "Panel", "right", &[("right", "Right"), ("left", "Left")])

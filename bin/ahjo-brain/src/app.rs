@@ -1122,7 +1122,7 @@ impl BrainApp {
         };
         self.app_size = to;
         window.set_ui_scale(zoom::app::scale(to), cx);
-        self.say(zoom::app::words(to), cx);
+        self.say(zoom::app::words(to, cx), cx);
         self.replanned = true;
         self.settings.app_size = Some(to);
         settings_file::save(self, cx);
@@ -2498,7 +2498,7 @@ impl BrainApp {
         let typing = self.field.read(cx).is_focused(window);
         // The one zoom rule: the keys zoom what the wheel would under the
         // pointer, the page read's text over it, else the whole app.
-        if let Some(z) = zoom::from_key(ks) {
+        if let Some(z) = zoom::from_key(ks, window, cx) {
             if self.over_sheet(window) {
                 self.zoom_reader(z, 1, cx);
             } else {

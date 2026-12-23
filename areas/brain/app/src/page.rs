@@ -27,6 +27,7 @@ pub struct BrainPage {
 
 impl Page for BrainPage {
     const ID: &'static str = "brain";
+    const FIXED_KEYS: &'static [(&'static str, &'static str)] = &[("alt+left", "Back")];
     const TITLE: &'static str = "Brain";
     const TAB: bool = false;
     const AREA: Option<&'static str> = Some("brain");
@@ -38,6 +39,8 @@ impl Page for BrainPage {
                 let _ = panel.update(cx, |panel, cx| panel.toggle(window, cx));
             })
             .ctrl_shift("b")
+            .id("brain.panel")
+            .group(ahjo_app_kit::keymap::group::PANELS)
             .everywhere(),
         ]
     }
@@ -312,7 +315,10 @@ impl Panel {
             read: (to != usual).then_some(to as u8),
         };
         let _ = self.host.set_setting(&kept, cx);
-        let words = if to == usual { "" } else { " · Ctrl+0 resets" };
+        let words = match to == usual {
+            true => String::new(),
+            false => ahjo_app_kit::zoom::resets(cx),
+        };
         let me = cx.entity().downgrade();
         let reset = (to != usual).then(|| -> ahjo_app_kit::chords::Run {
             std::rc::Rc::new(move |_, cx| {

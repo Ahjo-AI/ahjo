@@ -8,6 +8,7 @@ mod kept;
 mod keys;
 mod settings_page;
 pub mod shell;
+mod shortcuts;
 mod update;
 mod veil;
 pub mod view_control;

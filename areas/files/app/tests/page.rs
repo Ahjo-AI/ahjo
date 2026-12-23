@@ -3917,6 +3917,11 @@ fn moving_through_many_files_keeps_tabs_places_and_marks(cx: &mut TestAppContext
     until(cx, "a again, where it was", |cx| {
         shown(cx) == "a.rs" && line(cx) == 29
     });
+    // On a key with none to hold (F8), each press switches at once.
+    for to in ["b.txt", "a.rs"] {
+        page.update_in(cx, |p, window, cx| p.switch_step(true, false, window, cx));
+        until(cx, "the switch without a held key", |cx| shown(cx) == to);
+    }
     page.update(cx, |p, cx| {
         let b = p
             .tabs

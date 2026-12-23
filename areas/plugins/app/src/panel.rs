@@ -364,7 +364,8 @@ impl Panel {
     /// The plugin's page in the web view, or why the view did not open.
     fn page(&mut self, plugin: &Plugin, t: &Theme, cx: &App) -> AnyElement {
         let surface = self.surfaces.entry(plugin.name.clone()).or_default();
-        surface.panel_key(self.host.shortcuts_on(cx).then_some(crate::PANEL_KEY));
+        let key = ahjo_app_kit::keys_file::first("plugins.panel", cx);
+        surface.panel_key(key.filter(|_| self.host.shortcuts_on(cx)));
         if let Some(failed) = surface.failed() {
             return pane::empty(
                 t,

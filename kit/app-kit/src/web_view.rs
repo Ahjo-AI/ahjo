@@ -23,6 +23,7 @@
 //! tells the owner beforehand so it can offer the browser instead.
 
 use crate::Error;
+use crate::keymap::Combo;
 use gpui::{
     App, Bounds, FocusHandle, IntoElement, Keystroke, Pixels, Styled, Window, WindowId, canvas,
 };
@@ -216,7 +217,7 @@ pub struct WebSurface {
 #[derive(Default)]
 struct Inner {
     slot: Slot,
-    panel_key: Rc<std::cell::Cell<Option<&'static str>>>,
+    panel_key: PanelKey,
     /// Where it was painted since the last [`settle`]: its url, bounds and
     /// the window's zoom then.
     painted: Option<(String, Bounds<Pixels>, f32, u64)>,
@@ -255,11 +256,16 @@ fn covered(bounds: Bounds<Pixels>, order: u64, covers: &[(Bounds<Pixels>, u64)])
         .any(|(b, n)| *n > order && bounds.intersects(b))
 }
 
+/// The shortcut that toggles the panel a page stands in, shared with the
+/// native handler that hears it.
+type PanelKey = Rc<std::cell::RefCell<Option<Combo>>>;
+
 impl WebSurface {
-    /// Keep the panel's Ctrl+Shift+letter toggle working when its child
-    /// window has the keyboard. Refresh on paint: shortcuts may be off.
-    pub fn panel_key(&self, key: Option<&'static str>) {
-        self.inner.borrow().panel_key.set(key);
+    /// Keep the panel's own shortcut working when its child window has the
+    /// keyboard. Refresh on paint: the user may change it, or have shortcuts
+    /// off.
+    pub fn panel_key(&self, key: Option<Combo>) {
+        self.inner.borrow().panel_key.replace(key);
     }
 
     /// The surface showing `url`, filling its parent. Its first paint starts
@@ -366,7 +372,7 @@ impl WebSurface {
 )]
 struct Opening {
     url: String,
-    panel_key: Rc<std::cell::Cell<Option<&'static str>>>,
+    panel_key: PanelKey,
     native: async_channel::Sender<Said>,
     data_dir: Option<PathBuf>,
     /// Each script, and whether it runs in the main frame only.
@@ -380,7 +386,7 @@ impl Opening {
     fn of(
         url: String,
         setup: WebViewSetup,
-        panel_key: Rc<std::cell::Cell<Option<&'static str>>>,
+        panel_key: PanelKey,
     ) -> (Self, Option<FocusHandle>, async_channel::Receiver<Said>) {
         let (said, heard) = async_channel::unbounded::<Said>();
         let owner = setup.on_message;
@@ -409,13 +415,41 @@ impl Opening {
     }
 }
 
-#[cfg(any(windows, test))]
-fn panel_letter(key: &str, code: u32) -> bool {
-    matches!(key.as_bytes(), [letter] if letter.is_ascii_alphabetic() && u32::from(letter.to_ascii_uppercase()) == code)
+/// The virtual key Windows reports for a key as `keys.toml` names it; none
+/// for a key each layout has elsewhere.
+#[cfg_attr(not(windows), allow(dead_code, reason = "only WebView2 reports them"))]
+fn virtual_key(key: &str) -> Option<u32> {
+    Some(match key {
+        "tab" => 0x09,
+        "enter" => 0x0d,
+        "space" => 0x20,
+        "pageup" => 0x21,
+        "pagedown" => 0x22,
+        "end" => 0x23,
+        "home" => 0x24,
+        "left" => 0x25,
+        "up" => 0x26,
+        "right" => 0x27,
+        "down" => 0x28,
+        "insert" => 0x2d,
+        "delete" => 0x2e,
+        "plus" => 0xbb,
+        "comma" => 0xbc,
+        "minus" => 0xbd,
+        "period" => 0xbe,
+        key => match key.as_bytes() {
+            [c] if c.is_ascii_alphanumeric() => u32::from(c.to_ascii_uppercase()),
+            [b'f', n @ ..] => {
+                let n: u32 = std::str::from_utf8(n).ok()?.parse().ok()?;
+                (1..=24).contains(&n).then_some(0x6f + n)?
+            }
+            _ => return None,
+        },
+    })
 }
 
 /// What the child window said to the kit.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Said {
     /// It took the keyboard.
     Focus,
@@ -426,7 +460,7 @@ enum Said {
         not(windows),
         expect(dead_code, reason = "only WebView2 sends accelerators")
     )]
-    Panel(&'static str),
+    Panel(Combo),
     /// It left an Escape unhandled.
     Escape,
 }
@@ -468,19 +502,9 @@ fn hear(
             }
         }
         Said::Panel(key) => {
-            if me.borrow().panel_key.get() == Some(key) {
-                window.dispatch_keystroke(
-                    Keystroke {
-                        key: key.into(),
-                        modifiers: gpui::Modifiers {
-                            control: true,
-                            shift: true,
-                            ..Default::default()
-                        },
-                        key_char: None,
-                    },
-                    cx,
-                );
+            let still = me.borrow().panel_key.borrow().as_ref() == Some(&key);
+            if still {
+                window.dispatch_keystroke(key.stroke(), cx);
             }
         }
         Said::Escape => {
@@ -556,13 +580,13 @@ mod imp {
     // before the browser can consume it (Ctrl+Shift+I opens developer tools).
     fn panel_shortcut(
         view: &WebView,
-        key: std::rc::Rc<std::cell::Cell<Option<&'static str>>>,
+        key: super::PanelKey,
         native: async_channel::Sender<super::Said>,
     ) -> windows::core::Result<()> {
         use webview2_com::{AcceleratorKeyPressedEventHandler, Microsoft::Web::WebView2::Win32::*};
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
         let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
-            let (Some(key), Some(args)) = (key.get(), args) else {
+            let (Some(key), Some(args)) = (key.borrow().clone(), args) else {
                 return Ok(());
             };
             let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
@@ -574,13 +598,16 @@ mod imp {
                 args.KeyEventKind(&mut kind)?;
                 args.VirtualKey(&mut code)?;
                 let held = |vk: VIRTUAL_KEY| GetKeyState(i32::from(vk.0)) < 0;
-                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
-                    || !held(VK_CONTROL)
-                    || !held(VK_SHIFT)
-                    || held(VK_MENU)
+                // A key with Alt comes as a system key.
+                let down = kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                    || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN;
+                if !down
+                    || held(VK_CONTROL) != key.mods.ctrl
+                    || held(VK_SHIFT) != key.mods.shift
+                    || held(VK_MENU) != key.mods.alt
                     || held(VK_LWIN)
                     || held(VK_RWIN)
-                    || !super::panel_letter(key, code)
+                    || super::virtual_key(&key.key) != Some(code)
                 {
                     return Ok(());
                 }
@@ -919,8 +946,11 @@ mod tests {
 
     #[test]
     fn the_panel_toggle_is_a_native_key_not_a_page_message() {
-        assert!(panel_letter("u", 0x55));
-        assert!(!panel_letter("i", 0x55));
+        assert_eq!(virtual_key("u"), Some(0x55));
+        assert_eq!(virtual_key("2"), Some(0x32));
+        assert_eq!(virtual_key("f12"), Some(0x7b));
+        assert_eq!(virtual_key("f25"), None);
+        assert_eq!(virtual_key("ö"), None, "each layout has it elsewhere");
         assert_eq!(Said::of("ahjo-kit:ctrl-shift-u"), None);
     }
 

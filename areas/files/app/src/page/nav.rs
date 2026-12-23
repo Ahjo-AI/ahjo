@@ -437,7 +437,13 @@ impl FilesPage {
 
     /// Ctrl+Tab: through the tabs in the order last shown, while Ctrl is
     /// held; letting go shows the one it is on.
-    pub fn switch_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+    pub fn switch_step(
+        &mut self,
+        forward: bool,
+        held: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let n = self.tabs.recent().len();
         if n < 2 {
             return;
@@ -449,6 +455,10 @@ impl FilesPage {
             Some(i) => (i + n - 1) % n,
         };
         self.switching = Some(at);
+        // Its key may have none to hold: then a press is the whole of it.
+        if !held {
+            self.switch_done(true, window, cx);
+        }
         cx.notify();
     }
 
@@ -634,6 +644,24 @@ impl FilesPage {
         }
     }
 
+    /// Which of the page's own changeable actions this key runs
+    /// (`keys.toml`), by its name there.
+    pub(crate) fn own_key(
+        &self,
+        e: &KeyDownEvent,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> Option<std::borrow::Cow<'static, str>> {
+        use ahjo_app_kit::chords::{KeyLike, direct};
+        let mut own = ahjo_app_kit::Page::chords(self, cx);
+        own.retain(|c| c.page_takes);
+        if let Some(keys) = ahjo_app_kit::keys_file::keys(cx) {
+            keys.read(cx).apply(&mut own);
+        }
+        let (at, _) = direct(&KeyLike::held(e, window), &own)?;
+        own.swap_remove(at).id
+    }
+
     /// The keys that move between files, wherever the keyboard is in the
     /// page. Answers whether the key was one.
     pub(crate) fn files_key(
@@ -642,11 +670,27 @@ impl FilesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if let Some(id) = self.own_key(e, window, cx) {
+            match id.as_ref() {
+                "files.next" => self.switch_step(true, holds(&e.keystroke.modifiers), window, cx),
+                "files.previous" => {
+                    self.switch_step(false, holds(&e.keystroke.modifiers), window, cx)
+                }
+                "files.folders" if self.split_of.is_none() && !self.is_panel => {
+                    self.focus_folders(window, cx)
+                }
+                "files.symbol" => self.find_with("@", window, cx),
+                "files.search" => self.search_files(window, cx),
+                "files.reopen" => self.reopen_closed(window, cx),
+                // The list's own, on the row picked there.
+                _ => return false,
+            }
+            return true;
+        }
         let k = &e.keystroke;
         let m = k.modifiers;
         let (ctrl, shift, alt) = (m.control || m.platform, m.shift, m.alt);
         match k.key.as_str() {
-            "tab" if ctrl && !alt => self.switch_step(!shift, cx),
             "escape" if self.switching.is_some() => self.switch_done(false, window, cx),
             "escape" if self.asked_to_close().is_some() => self.close_cancel(cx),
             "escape" if self.naming_shown() => self.stop_naming(window, cx),
@@ -666,20 +710,14 @@ impl FilesPage {
                 Some(key) => self.close_tab(key, window, cx),
                 None => return false,
             },
-            "t" if ctrl && shift && !alt => self.reopen_closed(window, cx),
             "left" | "right" if alt && !ctrl && !shift => self.travel(k.key == "left", window, cx),
             "up" if alt && !ctrl && !shift => self.up(window, cx),
-            "e" if ctrl && shift && !alt && self.split_of.is_none() && !self.is_panel => {
-                self.focus_folders(window, cx)
-            }
             "p" | "e" if ctrl && !alt && !shift => {
                 self.search_inside = false;
                 self.reselect_query(cx);
                 self.find_anywhere(window, cx)
             }
             "g" if ctrl && !alt && !shift => self.find_with(":", window, cx),
-            "o" if ctrl && shift && !alt => self.find_with("@", window, cx),
-            "f" if ctrl && shift && !alt => self.search_files(window, cx),
             "f" if ctrl && !alt && !shift && self.opened.is_some() => {
                 self.find_in_file(false, window, cx)
             }
@@ -702,14 +740,14 @@ impl FilesPage {
         true
     }
 
-    /// Ctrl held up: the Ctrl+Tab switch shows the tab it is on.
+    /// Ctrl or Alt let go: the Ctrl+Tab switch shows the tab it is on.
     pub fn modifiers(
         &mut self,
         e: &gpui::ModifiersChangedEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.switching.is_some() && !e.modifiers.control && !e.modifiers.platform {
+        if self.switching.is_some() && !holds(&e.modifiers) {
             self.switch_done(true, window, cx);
         }
     }
@@ -1152,4 +1190,9 @@ impl FilesPage {
         });
         cx.notify();
     }
+}
+
+/// A key that keeps the switch between tabs open is held.
+fn holds(m: &gpui::Modifiers) -> bool {
+    m.control || m.alt || m.platform
 }

@@ -2386,8 +2386,11 @@ impl DeskApp {
             .path()
             .map(|p| desk::write_size(&desk::size_path(p), to))
         {
-            Some(Err(e)) => self.fail(format!("{} · not kept: {}", app::words(to), e.message), cx),
-            _ => self.toast(app::words(to), cx),
+            Some(Err(e)) => self.fail(
+                format!("{} · not kept: {}", app::words(to, cx), e.message),
+                cx,
+            ),
+            _ => self.toast(app::words(to, cx), cx),
         }
     }
 
@@ -3452,7 +3455,7 @@ impl DeskApp {
     pub fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // The zoom keys size the whole app, wherever the keyboard is: the
         // picture zooms by its own keys and the wheel.
-        if let Some(z) = ahjo_app_kit::zoom::from_key(&e.keystroke) {
+        if let Some(z) = ahjo_app_kit::zoom::from_key(&e.keystroke, window, cx) {
             cx.stop_propagation();
             return self.zoom_app(z, 1, window, cx);
         }

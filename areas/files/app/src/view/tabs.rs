@@ -63,7 +63,7 @@ impl FilesPage {
                     .child(
                         pane::act(t, "files-open-list", "\u{25be}")
                             .debug_selector(|| "files-open-list".into())
-                            .tooltip(kit::tip("Every file open (Ctrl+Tab goes to the last)"))
+                            .tooltip(kit::tip("Every file open"))
                             .on_popup(
                                 MouseButton::Left,
                                 self.host

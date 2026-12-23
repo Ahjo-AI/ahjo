@@ -240,6 +240,7 @@ pub struct Issue {
 
 impl Page for Issue {
     const ID: &'static str = NAME;
+    const FIXED_KEYS: &'static [(&'static str, &'static str)] = &[("alt+left", "Back")];
     const TITLE: &'static str = "Issues";
     const F_KEY: Option<u8> = Some(4);
     const AREA: Option<&'static str> = Some(NAME);
@@ -336,12 +337,16 @@ impl Page for Issue {
                 },
             )
             .ctrl_shift("j")
+            .id("issues.panel")
+            .named("Issues panel")
+            .group(ahjo_app_kit::keymap::group::PANELS)
             .everywhere(),
             // While the page shows, Send hands over the item in hand.
             ahjo_app_kit::chords::Chord::new("Send the item to a session", move |window, cx| {
                 let _ = send.update(cx, |work, cx| work.send(window, cx));
             })
-            .ctrl_shift("enter"),
+            .ctrl_shift("enter")
+            .id("issues.send"),
             // The keys the page takes itself, so the keys panel lists them.
             ahjo_app_kit::chords::Chord::on_page(
                 "V",

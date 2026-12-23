@@ -4,6 +4,7 @@
 //! dials a node.
 
 use ahjo_app_kit::Hub;
+use ahjo_app_kit::keymap::{Combo, Mods};
 use ahjo_app_kit::link::socket::Net;
 use ahjo_app_shell::shell::mount;
 use gpui::{AppContext, TestAppContext};
@@ -212,20 +213,21 @@ fn every_key_a_page_takes_is_one_it_declares(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     cx.update(ahjo_app_shell::prepare);
     let (tx, _rx) = async_channel::unbounded();
-    let mut declared: Vec<(&'static str, bool, Vec<Chord>)> = vec![];
+    let mut declared: Vec<(ahjo_app_kit::page::Meta, bool, Vec<Chord>)> = vec![];
     let (shell, cx) = cx.add_window_view(|window, cx| {
         let hub = cx.new(|cx| Hub::new(Net::start(), tx, None, cx));
         let pages = mount(ahjo_app_swarm::PAGES, &hub, window, cx).unwrap();
         declared = (pages.iter())
-            .map(|p| (p.meta.id, p.meta.tab, p.chords(cx)))
+            .map(|p| (p.meta, p.meta.tab, p.chords(cx)))
             .collect();
         // Shortcuts off: every key but the Keys panel's own reaches the page.
         hub.update(cx, |h, _| h.settings.keys = false);
         ahjo_app_shell::Shell::new(hub, pages, window, cx)
     });
     cx.run_until_parked();
-    // The keys a chord may take (chords.rs): Ctrl+Shift and a letter, a
-    // digit or another key, and Ctrl with a digit, Tab, a function key or `,`.
+    // The keys the user may give a shortcut: with Ctrl+Shift, Ctrl or Alt.
+    // What a page takes itself it declares, as a chord or a fixed key, or
+    // Settings would let a shortcut take it.
     let mut keys: Vec<(String, bool)> = ('a'..='z')
         .filter(|c| *c != 'k')
         .map(|c| (c.to_string(), true))
@@ -242,14 +244,30 @@ fn every_key_a_page_takes_is_one_it_declares(cx: &mut TestAppContext) {
         keys.push((format!("f{n}"), false));
         keys.push((format!("f{n}"), true));
     }
+    let mut strokes: Vec<(String, Mods, String)> = (keys.into_iter())
+        .map(|(key, shift)| match shift {
+            true => (format!("ctrl-shift-{key}"), Mods::CTRL_SHIFT, key),
+            false => (format!("ctrl-{key}"), Mods::CTRL, key),
+        })
+        .collect();
+    let letters = ('a'..='z').map(String::from);
+    let moves = ["left", "right", "up", "down", "enter", "pageup", "pagedown"].map(String::from);
+    for key in letters.chain(moves) {
+        strokes.push((format!("ctrl-{key}"), Mods::CTRL, key.clone()));
+        strokes.push((format!("alt-{key}"), Mods::ALT, key));
+    }
+    for n in 1..=12 {
+        strokes.push((format!("f{n}"), Mods::default(), format!("f{n}")));
+    }
     // Redo, Ctrl+Shift+Z (or Y), is every editable surface's: the kit's
     // fields and code, the Relays canvas. So no chord may take it.
     let redo = |key: &str, shift: bool| shift && (key == "z" || key == "y");
     for (page, _, own) in &declared {
         for c in own {
             assert!(
-                !c.keys.iter().any(|k| redo(k.key, k.shift)),
-                "{page}'s {} takes Redo",
+                !c.keys.iter().any(|k| redo(&k.key, k.mods.shift)),
+                "{}'s {} takes Redo",
+                page.id,
                 c.label
             );
         }
@@ -259,7 +277,11 @@ fn every_key_a_page_takes_is_one_it_declares(cx: &mut TestAppContext) {
     for &i in &tabs {
         let (page, _, own) = &declared[i];
         let away = *tabs.iter().find(|&&t| t != i).unwrap();
-        for (key, shift) in &keys {
+        for (stroke, mods, key) in &strokes {
+            // No shortcut can have it at all.
+            if Combo::new(*mods, key).reserved().is_some() {
+                continue;
+            }
             // Shown afresh for each key, as the user comes to it: what an
             // earlier key opened is put away and the page has the keyboard.
             shell.update_in(cx, |s, window, cx| {
@@ -267,29 +289,33 @@ fn every_key_a_page_takes_is_one_it_declares(cx: &mut TestAppContext) {
                 s.show(i, window, cx);
             });
             cx.run_until_parked();
-            let stroke = format!("ctrl-{}{key}", if *shift { "shift-" } else { "" });
             let keystroke = gpui::Keystroke::parse(stroke.clone().leak()).expect("a keystroke");
             // The app's zoom, and a focused field's own keys (its keymap:
             // Redo on Ctrl+Shift+Z), are the kit's on every page, not this
             // page's.
-            let kits = ahjo_app_kit::zoom::from_key(&keystroke).is_some()
+            let kits = cx
+                .update(|window, cx| ahjo_app_kit::zoom::from_key(&keystroke, window, cx))
+                .is_some()
                 || cx.update(|window, _| {
                     !(window.possible_bindings_for_input(std::slice::from_ref(&keystroke)))
                         .is_empty()
                 });
-            if kits || redo(key, *shift) {
+            if kits || redo(key, mods.shift) {
                 continue;
             }
             let taken = cx.update(|window, cx| window.dispatch_keystroke(keystroke, cx));
             cx.run_until_parked();
             let like = KeyLike {
                 key: key.clone(),
-                ctrl: true,
-                shift: *shift,
+                ctrl: mods.ctrl,
+                shift: mods.shift,
+                alt: mods.alt,
                 ..Default::default()
             };
-            if taken && direct(&like, own).is_none() {
-                undeclared.push(format!("{page}: {stroke}"));
+            let fixed = (page.fixed_keys.iter())
+                .any(|(fixed, _)| Combo::parse(fixed).is_ok_and(|k| k.matches(&like)));
+            if taken && !fixed && direct(&like, own).is_none() {
+                undeclared.push(format!("{}: {stroke}", page.id));
             }
         }
     }
