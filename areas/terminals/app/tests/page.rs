@@ -5444,6 +5444,10 @@ fn a_match_of_an_ended_pane_says_so_and_opens_nothing(cx: &mut TestAppContext) {
     let before = ids("alpha");
     tmux(&running, &["kill-session", "-t", "alpha"]);
     listed(cx, &[]);
+    // While it ends it still takes connections, and answers none of them.
+    until(cx, "the old tmux gone", |_| {
+        std::os::unix::net::UnixStream::connect(&running.socket).is_err()
+    });
     tmux(&running, &["new-session", "-d", "-s", "alpha"]);
     listed(cx, &["alpha"]);
     assert_eq!(ids("alpha"), before, "not the same numbers again");
