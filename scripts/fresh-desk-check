@@ -164,7 +164,7 @@ step "install.sh desk --backup, the backup damaged (expect exit 8)"
 guest desk-damage
 out=$(guest install desk --backup desk-backup-damaged)
 echo "$out"
-expect damaged-refused 8 "ahjo install desk failed" "exit 8"
+expect damaged-refused 8 "it is not what was backed up" "exit 8, and it says why"
 run desk-nothing
 step "install.sh desk --backup: the desk on a new machine"
 out=$(guest install desk --backup desk-backup)

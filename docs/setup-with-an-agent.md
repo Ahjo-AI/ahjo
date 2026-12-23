@@ -117,7 +117,8 @@ are not needed.
    one's name, questions, answers and settings, but only this machine reaches
    it, and it has no connection to a brain. The two do not follow each other,
    so tell the user to answer only on the new one, and to run `ahjo uninstall
-   desk` on the old one when the new one works.
+   desk` on the old one when the new one works (`ahjo uninstall desk NAME` if
+   it is not called main).
 3. **Check it.** `ahjo installed` lists the desk with its address and
    health. Then the user opens the app with `ahjo-desk`. `desk --help` says
    how an agent asks a question and reads the answer.

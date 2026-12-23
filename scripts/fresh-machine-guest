@@ -777,11 +777,10 @@ desk_kept() {
 	fi
 }
 
-# The asks as the page lists them, without the count of changes since the
-# server started.
+# The asks as the page lists them.
 desk_listed() {
 	curl -fsS -m 20 -H 'Content-Type: application/json' -d '{"desk":"desk"}' \
-		"$desk_at/api/call/ask_list" | sed 's/,"change":[0-9]*}$//'
+		"$desk_at/api/call/ask_list"
 }
 
 # As on the old machine: a setting of the user's own, and a backup. Then
@@ -825,13 +824,15 @@ desk_left() {
 	done
 }
 
-# A copy of the backup with one desk's file cut short.
+# A copy of the backup whose asks are gone.
 desk_damage() {
 	local file
 	cp -r "$HOME/desk-backup" "$HOME/desk-backup-damaged"
-	file=$(find "$HOME/desk-backup-damaged" -type f ! -name backup.json -size +0 | sort | head -1)
-	: >"$file"
-	echo "emptied $file"
+	for file in "$HOME"/desk-backup-damaged/records-*.sqlite; do
+		[[ -s $file ]] || fail desk-damage "no asks in the backup: $file"
+		: >"$file"
+		echo "emptied $file"
+	done
 }
 
 # After an install from the damaged copy.

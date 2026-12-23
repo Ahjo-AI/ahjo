@@ -271,7 +271,7 @@ install_product() {
 		fix="if another build of Ahjo Desk already runs here, ahjo upgrade --release $version replaces it"
 		[ -z "$backup" ] || {
 			set -- "$@" --backup "$backup"
-			fix="if a desk of that name is here already, give the new one another: install.sh desk NAME --backup $backup"
+			fix="if a desk of that name is here already, give the new one another: install.sh desk NAME --backup '$backup'"
 		}
 		"$dir/ahjo" "$@" </dev/null || die 8 "ahjo install desk failed (above)" "$fix"
 		say "done: Ahjo Desk $version is installed; open the app with ahjo-desk, and an agent asks with desk ask (desk --help)"
