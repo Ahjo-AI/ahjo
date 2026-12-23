@@ -1064,11 +1064,13 @@ impl FilesPage {
             move |p, answer, cx| {
                 p.status_asked.remove(&folder);
                 let due = p.status_due.remove(&folder);
-                if p.tree.node != node {
-                    return;
-                }
+                // Due again is due from the node shown now, which may hold a
+                // repository at the same path.
                 if due && p.status_asked.insert(folder.clone()) {
                     p.read_status(folder.clone(), cx);
+                }
+                if p.tree.node != node {
+                    return;
                 }
                 if answer.as_ref().is_err_and(|error| {
                     matches!(
