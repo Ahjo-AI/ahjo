@@ -42,6 +42,8 @@ pub struct Scene {
     pub(crate) paint_operations: Vec<PaintOperation>,
     primitive_bounds: BoundsTree<ScaledPixels>,
     layer_stack: Vec<DrawOrder>,
+    /// Ahjo: how what is painted now is moved.
+    pub(crate) moved: Option<Moved>,
     pub shadows: Vec<Shadow>,
     pub quads: Vec<Quad>,
     pub paths: Vec<Path<ScaledPixels>>,
@@ -58,6 +60,7 @@ impl Scene {
         self.paint_operations.clear();
         self.primitive_bounds.clear();
         self.layer_stack.clear();
+        self.moved = None;
         self.paths.clear();
         self.shadows.clear();
         self.quads.clear();
@@ -73,6 +76,8 @@ impl Scene {
     }
 
     pub fn push_layer(&mut self, bounds: Bounds<ScaledPixels>) {
+        // Ahjo: a layer moves with what is in it.
+        let bounds = self.moved.map_or(bounds, |moved| moved.clip(bounds));
         let order = self.primitive_bounds.insert(bounds);
         self.layer_stack.push(order);
         self.paint_operations
@@ -86,6 +91,9 @@ impl Scene {
 
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
         let mut primitive = primitive.into();
+        if let Some(moved) = &self.moved {
+            moved.primitive(&mut primitive);
+        }
         let clipped_bounds = primitive
             .bounds()
             .intersect(&primitive.content_mask().bounds);
@@ -228,6 +236,155 @@ pub enum Primitive {
     SubpixelSprite(SubpixelSprite),
     PolychromeSprite(PolychromeSprite),
     Surface(PaintSurface),
+}
+
+/// Ahjo: where what is painted goes instead of where it was laid out: the
+/// point `from` to `to`, `scale` times its size, none of it outside `within`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Moved {
+    pub from: Point<ScaledPixels>,
+    pub to: Point<ScaledPixels>,
+    pub scale: f32,
+    pub within: Bounds<ScaledPixels>,
+}
+
+impl Moved {
+    fn point(&self, at: Point<ScaledPixels>) -> Point<ScaledPixels> {
+        let along = |at: ScaledPixels, from: ScaledPixels, to: ScaledPixels| {
+            ScaledPixels(to.0 + (at.0 - from.0) * self.scale)
+        };
+        crate::point(
+            along(at.x, self.from.x, self.to.x),
+            along(at.y, self.from.y, self.to.y),
+        )
+    }
+
+    fn bounds(&self, bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
+        Bounds {
+            origin: self.point(bounds.origin),
+            size: bounds.size.map(|length| self.length(length)),
+        }
+    }
+
+    fn length(&self, length: ScaledPixels) -> ScaledPixels {
+        ScaledPixels(length.0 * self.scale)
+    }
+
+    fn clip(&self, bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
+        self.bounds(bounds).intersect(&self.within)
+    }
+
+    /// A turn or a growth about a point stays the same about the moved one.
+    fn turn(&self, turn: &mut TransformationMatrix) {
+        let axes = [(self.from.x, self.to.x), (self.from.y, self.to.y)];
+        let shift = axes.map(|(from, to)| to.0 - self.scale * from.0);
+        for row in 0..2 {
+            let turned = turn.rotation_scale[row][0] * shift[0] + turn.rotation_scale[row][1] * shift[1];
+            turn.translation[row] = self.scale * turn.translation[row] + shift[row] - turned;
+        }
+    }
+
+    fn primitive(&self, primitive: &mut Primitive) {
+        let radii = |radii: &mut Corners<ScaledPixels>| *radii = radii.map(|r| self.length(*r));
+        match primitive {
+            Primitive::Shadow(shadow) => {
+                shadow.bounds = self.bounds(shadow.bounds);
+                shadow.element_bounds = self.bounds(shadow.element_bounds);
+                shadow.blur_radius = self.length(shadow.blur_radius);
+                radii(&mut shadow.corner_radii);
+                radii(&mut shadow.element_corner_radii);
+                shadow.content_mask.bounds = self.clip(shadow.content_mask.bounds);
+            }
+            Primitive::Quad(quad) => {
+                quad.bounds = self.bounds(quad.bounds);
+                radii(&mut quad.corner_radii);
+                quad.content_mask.bounds = self.clip(quad.content_mask.bounds);
+            }
+            Primitive::Path(path) => {
+                path.bounds = self.bounds(path.bounds);
+                path.content_mask.bounds = self.clip(path.content_mask.bounds);
+                for vertex in &mut path.vertices {
+                    vertex.xy_position = self.point(vertex.xy_position);
+                    vertex.content_mask.bounds = self.clip(vertex.content_mask.bounds);
+                }
+            }
+            Primitive::Underline(underline) => {
+                underline.bounds = self.bounds(underline.bounds);
+                underline.content_mask.bounds = self.clip(underline.content_mask.bounds);
+            }
+            Primitive::MonochromeSprite(sprite) => {
+                sprite.bounds = self.bounds(sprite.bounds);
+                sprite.content_mask.bounds = self.clip(sprite.content_mask.bounds);
+                self.turn(&mut sprite.transformation);
+            }
+            Primitive::SubpixelSprite(sprite) => {
+                sprite.bounds = self.bounds(sprite.bounds);
+                sprite.content_mask.bounds = self.clip(sprite.content_mask.bounds);
+                self.turn(&mut sprite.transformation);
+            }
+            Primitive::PolychromeSprite(sprite) => {
+                sprite.bounds = self.bounds(sprite.bounds);
+                radii(&mut sprite.corner_radii);
+                sprite.content_mask.bounds = self.clip(sprite.content_mask.bounds);
+            }
+            Primitive::Surface(surface) => {
+                surface.bounds = self.bounds(surface.bounds);
+                surface.content_mask.bounds = self.clip(surface.content_mask.bounds);
+            }
+        }
+    }
+}
+
+/// Ahjo: what a window showed within some bounds, to paint again as it goes
+/// ([`Window::still`](crate::Window::still)). An image in it that is dropped
+/// ([`App::drop_image`](crate::App::drop_image)) must not be painted again.
+pub struct Still(Vec<Primitive>);
+
+impl Scene {
+    /// Ahjo: what was painted within `bounds`, in its order.
+    pub(crate) fn still(&self, bounds: Bounds<ScaledPixels>) -> Still {
+        let painted = self.paint_operations.iter().filter_map(|operation| {
+            let PaintOperation::Primitive(primitive) = operation else {
+                return None;
+            };
+            let mask = primitive.content_mask().bounds.intersect(&bounds);
+            let moved = Moved {
+                from: Point::default(),
+                to: Point::default(),
+                scale: 1.,
+                within: mask,
+            };
+            (!primitive.bounds().intersect(&mask).is_empty()).then(|| {
+                let mut primitive = primitive.clone();
+                moved.primitive(&mut primitive);
+                primitive
+            })
+        });
+        Still(painted.collect())
+    }
+
+    /// Ahjo: paints `still` once more, this much of it showing.
+    pub(crate) fn paint_still(&mut self, still: &Still, opacity: f32) {
+        for primitive in &still.0 {
+            let mut primitive = primitive.clone();
+            match &mut primitive {
+                Primitive::Shadow(shadow) => shadow.color = shadow.color.opacity(opacity),
+                Primitive::Quad(quad) => {
+                    quad.background = quad.background.opacity(opacity);
+                    quad.border_color = quad.border_color.opacity(opacity);
+                }
+                Primitive::Path(path) => path.color = path.color.opacity(opacity),
+                Primitive::Underline(underline) => {
+                    underline.color = underline.color.opacity(opacity);
+                }
+                Primitive::MonochromeSprite(sprite) => sprite.color = sprite.color.opacity(opacity),
+                Primitive::SubpixelSprite(sprite) => sprite.color = sprite.color.opacity(opacity),
+                Primitive::PolychromeSprite(sprite) => sprite.opacity *= opacity,
+                Primitive::Surface(_) => {}
+            }
+            self.insert_primitive(primitive);
+        }
+    }
 }
 
 #[expect(missing_docs)]

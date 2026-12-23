@@ -10,11 +10,12 @@
 //! aid: he can lean to one, but his words are the answer.
 
 use crate::answer::Gist;
-use crate::app::{DeskApp, Grip, List, Reach, Reached};
+use crate::app::{DeskApp, Grip, Key, List, Reach, Reached};
 use crate::icons::Icon;
 use crate::marks;
 use crate::menus::Target;
 use crate::model::{self, Ask, Form, MediaKind};
+use crate::moving::{Moment, fade};
 use crate::panel::{BLOCK, LINE, readable};
 use crate::tokens::{self, CAP_TEXT, GAP, GAP_SMALL, META};
 use ahjo_app_kit::frame::{self, Cover};
@@ -36,6 +37,8 @@ impl Render for DeskApp {
         self.keep_drafts(cx);
         self.wear_world(cx);
         let t = theme(cx).clone();
+        let moment = self.moment(window, cx);
+        let moment = moment.as_ref();
         // The columns share what the rail leaves.
         let wide = f32::from(window.viewport_size().width) - tokens::RAIL;
         let (_, talk_w) = self.columns(wide);
@@ -43,6 +46,11 @@ impl Render for DeskApp {
         self.words.update(cx, |f, _| f.set_max_lines(lines));
         let shown = self.current_ask().cloned();
         let looked = shown.is_some() && !self.items().is_empty();
+        {
+            let painted = (self.current.as_ref()).filter(|_| !looked).map(|key| key.0);
+            let mut places = self.places.borrow_mut();
+            (places.front, places.painted) = (self.current.clone(), painted);
+        }
         let settings = self.settings_open(cx);
         let full = self.full && looked && !settings;
         let body = if settings {
@@ -53,27 +61,80 @@ impl Render for DeskApp {
         } else if self.on().next().is_none() {
             with_notices(self.notices(cx), no_desks(&t))
         } else if full {
-            let stage = self.stage(window, cx);
+            let stage = self.stage(None, window, cx);
             div()
                 .size_full()
                 .on_drop(cx.listener(|app, paths: &gpui::ExternalPaths, _, cx| {
                     app.drop_files(paths.paths(), cx)
                 }))
+                .relative()
                 .child(with_notices(self.notices(cx), stage))
+                .children(self.said_over(&t, tokens::TOOLS, cx))
                 .into_any_element()
         } else {
-            let main = match shown {
-                // Nothing waiting on desks of one world: the room of an
-                // ask with nothing to look at, in that world, its name at
-                // the head and its painting at rest where the pictures go.
-                None => match self.one_world().and_then(|d| self.world(d)).cloned() {
-                    Some(world) => {
+            let main =
+                match shown {
+                    // Nothing waiting on desks of one world: the room of an
+                    // ask with nothing to look at, in that world, its name at
+                    // the head and its painting at rest where the pictures go.
+                    None => match self.one_world().and_then(|d| self.world(d)).cloned() {
+                        Some(world) => {
+                            let list_w = self.columns(wide).0;
+                            let stage_w = wide - list_w - talk_w - 1.;
+                            let clear = self.arriving_clear(moment, self.all_clear(&t, false, cx));
+                            let notices = self.notices(cx);
+                            let edge = self.talk_edge(&t, talk_w, wide, window, cx);
+                            div()
+                                .size_full()
+                                .flex()
+                                .child(
+                                    div()
+                                        .debug_selector(|| "answer-column".into())
+                                        .w(px(talk_w))
+                                        .flex_none()
+                                        .h_full()
+                                        .flex()
+                                        .flex_col()
+                                        .bg(t.surface)
+                                        .child(self.headed(&t, band(&t, &world), cx))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_h_0()
+                                                .child(with_notices(notices, clear)),
+                                        ),
+                                )
+                                .child(edge)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h_full()
+                                        .relative()
+                                        .child(self.arriving(
+                                            moment,
+                                            self.at_rest(&t, stage_w, Some(&world)),
+                                        ))
+                                        .children(self.old_pictures(moment)),
+                                )
+                                .into_any_element()
+                        }
+                        None => {
+                            let clear = self.arriving_clear(moment, self.all_clear(&t, true, cx));
+                            let clear = self.headed(&t, div().size_full().child(clear), cx);
+                            with_notices(self.notices(cx), clear.into_any_element())
+                        }
+                    },
+                    // The answer and the reply stand where they stand for
+                    // every ask (AH58): one with nothing to look at shows its
+                    // world's painting where the pictures go.
+                    Some(ask) => {
                         let list_w = self.columns(wide).0;
                         let stage_w = wide - list_w - talk_w - 1.;
-                        let clear = self.all_clear(&t, false, cx);
-                        let notices = self.notices(cx);
-                        let edge = self.talk_edge(&t, talk_w, wide, window, cx);
                         div()
+                            .on_drop(cx.listener(|app, paths: &gpui::ExternalPaths, _, cx| {
+                                app.drop_files(paths.paths(), cx)
+                            }))
                             .size_full()
                             .flex()
                             .child(
@@ -82,66 +143,35 @@ impl Render for DeskApp {
                                     .w(px(talk_w))
                                     .flex_none()
                                     .h_full()
-                                    .flex()
-                                    .flex_col()
-                                    .bg(t.surface)
-                                    .child(band(&t, &world))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_h_0()
-                                            .child(with_notices(notices, clear)),
-                                    ),
+                                    .child(self.conversation(&t, &ask, moment, window, cx)),
                             )
-                            .child(edge)
-                            .child(div().flex_1().min_w_0().h_full().child(self.at_rest(
-                                &t,
-                                stage_w,
-                                Some(&world),
-                            )))
+                            .child(self.talk_edge(&t, talk_w, wide, window, cx))
+                            .child({
+                                let pictures = if looked {
+                                    self.stage(moment, window, cx)
+                                } else {
+                                    let world = self.current.as_ref().and_then(|k| self.world(k.0));
+                                    let rest = self.at_rest(&t, stage_w, world);
+                                    self.arriving(moment, rest).into_any_element()
+                                };
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .relative()
+                                    .child(pictures)
+                                    .children(self.old_pictures(moment))
+                            })
                             .into_any_element()
                     }
-                    None => {
-                        let clear = self.all_clear(&t, true, cx);
-                        with_notices(self.notices(cx), clear)
-                    }
-                },
-                // The answer and the reply stand where they stand for
-                // every ask (AH58): one with nothing to look at shows its
-                // world's painting where the pictures go.
-                Some(ask) => {
-                    let list_w = self.columns(wide).0;
-                    let stage_w = wide - list_w - talk_w - 1.;
-                    div()
-                        .on_drop(cx.listener(|app, paths: &gpui::ExternalPaths, _, cx| {
-                            app.drop_files(paths.paths(), cx)
-                        }))
-                        .size_full()
-                        .flex()
-                        .child(
-                            div()
-                                .debug_selector(|| "answer-column".into())
-                                .w(px(talk_w))
-                                .flex_none()
-                                .h_full()
-                                .child(self.conversation(&t, &ask, window, cx)),
-                        )
-                        .child(self.talk_edge(&t, talk_w, wide, window, cx))
-                        .child(div().flex_1().min_w_0().h_full().child(if looked {
-                            self.stage(window, cx)
-                        } else {
-                            let world = self.current.as_ref().and_then(|k| self.world(k.0));
-                            self.at_rest(&t, stage_w, world)
-                        }))
-                        .into_any_element()
-                }
-            };
+                };
             div()
                 .size_full()
                 .flex()
                 .child(self.rail(&t, cx))
-                .children(self.list_column(&t, wide, window, cx))
+                .children(self.list_column(&t, wide, moment, window, cx))
                 .child(div().flex_1().min_w_0().h_full().child(main))
+                .children(self.thrown_card(&t, moment, window, cx))
                 .into_any_element()
         };
         let frame = self.frame.clone();
@@ -297,6 +327,7 @@ impl DeskApp {
         &mut self,
         t: &Theme,
         wide: f32,
+        moment: Option<&Moment>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -314,7 +345,7 @@ impl DeskApp {
             range,
             first_width: first,
             head: self.lists(t, cx).into_any_element(),
-            content: self.side_panel(t, width, cx),
+            content: self.side_panel(t, width, moment, window, cx),
             focus: self.list_focus.clone(),
             back: None,
             close: Rc::new(move |_, cx| {
@@ -421,9 +452,15 @@ impl DeskApp {
     /// The list at the window's left, as the web desk has it: each ask by
     /// its kind, its title in words to read, where it comes from and how
     /// long it has waited, its picture beside. Put away with Ctrl+B.
-    fn side_panel(&mut self, t: &Theme, width: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn side_panel(
+        &mut self,
+        t: &Theme,
+        width: f32,
+        moment: Option<&Moment>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let queue = self.listed();
-        let many = self.many_desks();
         let answered_list = self.list == List::Answered;
         let by_project = !answered_list && self.config.order == crate::desk::Order::ByProject;
         // Each desk's theme in its world, made once for all its rows.
@@ -432,7 +469,7 @@ impl DeskApp {
             .iter()
             .map(|d| d.world.as_ref().map(|w| w.theme(&self.base)))
             .collect();
-        let mut rows = Vec::new();
+        let mut rows: Vec<AnyElement> = Vec::new();
         // What he answered goes under the day it left Waiting (AH124).
         let now = time::OffsetDateTime::now_utc();
         let mut day_was = None;
@@ -441,7 +478,7 @@ impl DeskApp {
                 continue;
             };
             if by_project && (i == 0 || queue[i - 1].0 != k.0) {
-                rows.push(self.group_head(t, k.0, i == 0, cx));
+                rows.push(self.group_head(t, k.0, i == 0, cx).into_any_element());
             }
             if answered_list {
                 let day = day_heading(ask.left_at(), now);
@@ -452,216 +489,36 @@ impl DeskApp {
                             .flex_none()
                             .when(day_was.is_some(), |d| d.pt(px(GAP)))
                             .px(px(GAP_SMALL))
-                            .child(ahjo_app_kit::widgets::kit::group_label(t, day.clone())),
+                            .child(ahjo_app_kit::widgets::kit::group_label(t, day.clone()))
+                            .into_any_element(),
                     );
                     day_was = Some(day);
                 }
             }
-            let world = self.world(k.0).cloned();
             let rt = worlds[k.0].clone().unwrap_or_else(|| self.base.clone());
-            let rt = &rt;
-            let on = self.current.as_ref() == Some(k);
-            let first = ask
-                .all_media()
-                .into_iter()
-                .find(|m| m.kind() == MediaKind::Image)
-                .cloned();
-            // Answered asks are many and looked at seldom: their pictures
-            // are fetched when one is opened, not for the list.
-            let first = first.filter(|_| !answered_list);
-            let thumb = first.and_then(|m| match self.picture(k.0, &ask, &m, cx) {
-                Some(crate::app::Pic::Ready { image, w, h, .. }) => {
-                    Some((image.clone(), tokens::thumb_fit(*w, *h)))
-                }
-                _ => None,
-            });
-            // The desk's name only tells one desk's asks from another's,
-            // and a world tells it without words.
-            let mut meta = if many && world.is_none() {
-                vec![format!("{} {}", self.desks[k.0].name(), ask.id)]
-            } else {
-                vec![ask.id.clone()]
+            // Its mark stands alone while it goes from row to row, and the
+            // row lights as it comes.
+            let on = match moment.filter(|_| self.mark_travels(moment)) {
+                _ if self.current.as_ref() != Some(k) => 0.,
+                Some(m) => m.list.clamp(0., 0.999),
+                None => 1.,
             };
-            // Agents often title a later round with it already.
-            let round = format!("round {}", ask.round());
-            if ask.round() > 1 && !ask.title.to_lowercase().contains(&round) {
-                meta.push(round);
-            }
-            // How many options or questions says what kind of ask it is.
-            match ask.form() {
-                // "Answered 2 of 2" says it once answered.
-                Form::Grill if !(answered_list && ask.answer.is_some()) => {
-                    meta.push(counted(ask.questions.len(), "question"))
-                }
-                Form::Open if !ask.options.is_empty() => {
-                    meta.push(counted(ask.options.len(), "option"))
-                }
-                Form::Hands => meta.push("by hand".into()),
-                _ if ask.follows.is_some() => {
-                    meta.extend(ask.follows.iter().map(|f| format!("follows {f}")))
-                }
-                _ => {}
-            }
-            let all = ask.all_media();
-            if ask.doc.is_some() {
-                meta.push("document".into());
-            }
-            if all.iter().any(|m| m.kind() == MediaKind::Page) {
-                meta.push("page".into());
-            }
-            if all
-                .iter()
-                .any(|m| matches!(m.kind(), MediaKind::Video | MediaKind::OtherVideo))
-            {
-                meta.push("clip".into());
-            }
-            // What he has said on it: the options he chose, his words in
-            // quotes. His marks are
-            // counted in words; their numbered pins belong on the picture,
-            // where they point at something (AH14: no little circles).
-            let (gist, when) = match &ask.answer {
-                Some(a) if answered_list => {
-                    if a.verdict != "pick" && a.verdict != "marks" {
-                        meta.push(verdict_words(a, &ask));
-                    }
-                    (Gist::of_answer(a, &ask), short_age(&a.at))
-                }
-                _ if answered_list => (Gist::default(), short_age(ask.left_at())),
-                _ => {
-                    let at = (self.desks[k.0].place.url.clone(), k.1.clone(), ask.round());
-                    let gist = self
-                        .drafts
-                        .get(&at)
-                        .map(|d| Gist::of_draft(d, &ask))
-                        .unwrap_or_default();
-                    (gist, short_age(&ask.created_at))
-                }
-            };
-            match gist.marks {
-                0 => {}
-                1 => meta.push("1 mark".into()),
-                n => meta.push(format!("{n} marks")),
-            }
-            if answered_list {
-                meta.extend(ask.taken_off().map(str::to_lowercase));
-            }
-            meta.push(when);
-            let key = k.clone();
-            let thumb = thumb.filter(|_| width >= tokens::LIST_THUMBS);
-            // How long it has waited is never cut: the rest gives way.
-            let when = meta.pop().unwrap_or_default();
-            let row_painting = world
-                .as_ref()
-                .and_then(|w| w.row_painting(&ask.id))
-                .cloned();
-            rows.push(
-                crate::panel::lifted(rt, on)
-                    // Known by its ask, not its place: asks arrive and
-                    // leave while a click is pressed.
-                    .id(gpui::ElementId::Name(
-                        format!("ask-row-{}-{}", key.0, key.1).into(),
-                    ))
-                    // Its painting is clipped to it, and a clipped row
-                    // would give way to the others' height.
-                    .flex_none()
-                    .relative()
-                    .overflow_hidden()
-                    .min_h(px(tokens::ROW_MIN))
-                    .flex()
-                    .gap(px(GAP))
-                    .px(px(GAP))
-                    .py(px(GAP - 2.))
-                    .text_color(rt.text)
-                    // A row in a world stands in its ground, the slice of
-                    // its painting that is this ask's behind it, the words'
-                    // side veiled; the one in front shows more of it.
-                    .when_some(world.as_ref(), |d, _| {
-                        d.bg(rt.surface)
-                            .when(!on, |d| d.hover(|d| d.border_color(rt.dim)))
-                            .children(row_painting.as_ref().map(|p| {
-                                painting(
-                                    p,
-                                    if on {
-                                        tokens::ROW_PAINTING_ON
-                                    } else {
-                                        tokens::ROW_PAINTING
-                                    },
-                                )
-                            }))
-                            .children(veil(rt.surface, 90., tokens::ROW_VEIL, tokens::ROW_VEIL_AT))
-                    })
-                    .when(!on && world.is_none(), |d| {
-                        d.border_color(gpui::transparent_black())
-                            .bg(gpui::transparent_black())
-                            .hover(|d| d.bg(t.accent_soft()))
-                    })
-                    .cursor_pointer()
-                    // The title and what he said beside the picture, and
-                    // the quiet line across the row's foot, where it has
-                    // room enough not to be cut.
-                    .flex_col()
-                    .justify_between()
-                    .gap(px(GAP_SMALL))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(GAP))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.))
-                                    .child(
-                                        // The list scans in one face,
-                                        // whatever the rows' worlds (AH58).
-                                        div()
-                                            .line_clamp(3)
-                                            .text_ellipsis()
-                                            .font_family(FAMILY)
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_size(px(tokens::ROW_TITLE))
-                                            .line_height(relative(1.35))
-                                            .child(ask.title.clone()),
-                                    )
-                                    .children(
-                                        (!gist.picks.is_empty() || !gist.words.is_empty())
-                                            .then(|| said_line(rt, &gist)),
-                                    ),
-                            )
-                            .when_some(thumb, |d, (image, (w, h))| {
-                                d.child(
-                                    div()
-                                        .flex_none()
-                                        .w(px(tokens::ROW_THUMB_W))
-                                        .h(px(tokens::ROW_THUMB_H))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(tokens::RADIUS))
-                                        .overflow_hidden()
-                                        // The whole picture at its own
-                                        // shape, sized here: a portrait
-                                        // showed only its top half.
-                                        .child(
-                                            img(image)
-                                                .w(px(w))
-                                                .h(px(h))
-                                                .object_fit(ObjectFit::Fill),
-                                        ),
-                                )
-                            }),
-                    )
-                    .child(meta_line(rt, ask.ending(), &meta, when))
-                    .on_popup(
-                        MouseButton::Right,
-                        DeskApp::on_right(Target::Ask(key.clone()), cx),
-                    )
-                    .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
-                        app.open(Some(key.clone()), cx)
-                    })),
+            let words = DeskApp::row_words(moment, k);
+            let row = self.ask_row(t, &rt, k, &ask, (width, on, words), cx);
+            let (key, right) = (k.clone(), Target::Ask(k.clone()));
+            let row = div().flex_none().child(
+                // Known by its ask, not its place: asks arrive and leave
+                // while a click is pressed.
+                row.id(gpui::ElementId::Name(
+                    format!("ask-row-{}-{}", key.0, key.1).into(),
+                ))
+                .cursor_pointer()
+                .on_popup(MouseButton::Right, DeskApp::on_right(right, cx))
+                .on_click(
+                    cx.listener(move |app, _: &ClickEvent, _, cx| app.open(Some(key.clone()), cx)),
+                ),
             );
+            rows.push(self.carried_row(moment, k, row).into_any_element());
         }
         // Desks of one home are away together: one line says it for them all.
         let mut failed: Vec<(String, String)> = Vec::new();
@@ -703,6 +560,9 @@ impl DeskApp {
                         .relative()
                         .flex()
                         .flex_col()
+                        .child(self.rows_gone(moment, &queue, &|d| {
+                            worlds[d].as_ref().map(|world| world.surface)
+                        }))
                         .child(
                             pane::scroll("rail")
                                 .track_scroll(&self.rail)
@@ -722,8 +582,22 @@ impl DeskApp {
                                     ))
                                 }),
                         )
+                        .children(self.mark_travelling(moment, t.accent))
                         .children(fades(&self.rail, t.surface)),
                 ),
+            )
+            // What he answered last, under what waits.
+            .children(
+                (!answered_list)
+                    .then(|| self.latest_card(t, true, window, cx))
+                    .flatten()
+                    .map(|card| {
+                        div()
+                            .flex_none()
+                            .px(px(tokens::LIST_PAD))
+                            .pb(px(tokens::LIST_PAD))
+                            .child(self.resting_card(moment, card))
+                    }),
             )
             // A desk that does not answer says so where its asks would be.
             .children((!failed.is_empty()).then(|| {
@@ -760,6 +634,212 @@ impl DeskApp {
                     .child(b)
             }))
             .into_any_element()
+    }
+
+    /// The row of `ask`, `k`, in its desk's theme `rt`: in a list `width`
+    /// wide, lit as far as it is `on`, the one in front, this much of its
+    /// `words` showing.
+    fn ask_row(
+        &mut self,
+        t: &Theme,
+        rt: &Theme,
+        k: &Key,
+        ask: &Ask,
+        (width, lit, words): (f32, f32, f32),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let on = lit == 1.;
+        let many = self.many_desks();
+        let answered_list = self.list == List::Answered;
+        let world = self.world(k.0).cloned();
+        let first = ask
+            .all_media()
+            .into_iter()
+            .find(|m| m.kind() == MediaKind::Image)
+            .cloned();
+        // Answered asks are many and looked at seldom: their pictures
+        // are fetched when one is opened, not for the list.
+        let first = first.filter(|_| !answered_list);
+        let thumb = first.and_then(|m| match self.picture(k.0, ask, &m, cx) {
+            Some(crate::app::Pic::Ready { image, w, h, .. }) => {
+                Some((image.clone(), tokens::thumb_fit(*w, *h)))
+            }
+            _ => None,
+        });
+        // The desk's name only tells one desk's asks from another's,
+        // and a world tells it without words.
+        let mut meta = if many && world.is_none() {
+            vec![format!("{} {}", self.desks[k.0].name(), ask.id)]
+        } else {
+            vec![ask.id.clone()]
+        };
+        // Agents often title a later round with it already.
+        let round = format!("round {}", ask.round());
+        if ask.round() > 1 && !ask.title.to_lowercase().contains(&round) {
+            meta.push(round);
+        }
+        // How many options or questions says what kind of ask it is.
+        match ask.form() {
+            // "Answered 2 of 2" says it once answered.
+            Form::Grill if !(answered_list && ask.answer.is_some()) => {
+                meta.push(counted(ask.questions.len(), "question"))
+            }
+            Form::Open if !ask.options.is_empty() => {
+                meta.push(counted(ask.options.len(), "option"))
+            }
+            Form::Hands => meta.push("by hand".into()),
+            _ if ask.follows.is_some() => {
+                meta.extend(ask.follows.iter().map(|f| format!("follows {f}")))
+            }
+            _ => {}
+        }
+        let all = ask.all_media();
+        if ask.doc.is_some() {
+            meta.push("document".into());
+        }
+        if all.iter().any(|m| m.kind() == MediaKind::Page) {
+            meta.push("page".into());
+        }
+        if all
+            .iter()
+            .any(|m| matches!(m.kind(), MediaKind::Video | MediaKind::OtherVideo))
+        {
+            meta.push("clip".into());
+        }
+        // What he has said on it: the options he chose, his words in
+        // quotes. His marks are
+        // counted in words; their numbered pins belong on the picture,
+        // where they point at something (AH14: no little circles).
+        let (gist, when) = match &ask.answer {
+            Some(a) if answered_list => {
+                if a.verdict != "pick" && a.verdict != "marks" {
+                    meta.push(verdict_words(a, ask));
+                }
+                (Gist::of_answer(a, ask), short_age(&a.at))
+            }
+            _ if answered_list => (Gist::default(), short_age(ask.left_at())),
+            _ => {
+                let at = (self.desks[k.0].place.url.clone(), k.1.clone(), ask.round());
+                let gist = self
+                    .drafts
+                    .get(&at)
+                    .map(|d| Gist::of_draft(d, ask))
+                    .unwrap_or_default();
+                (gist, short_age(&ask.created_at))
+            }
+        };
+        match gist.marks {
+            0 => {}
+            1 => meta.push("1 mark".into()),
+            n => meta.push(format!("{n} marks")),
+        }
+        if answered_list {
+            meta.extend(ask.taken_off().map(str::to_lowercase));
+        }
+        meta.push(when);
+        let thumb = thumb.filter(|_| width >= tokens::LIST_THUMBS);
+        // How long it has waited is never cut: the rest gives way.
+        let when = meta.pop().unwrap_or_default();
+        let row_painting = world
+            .as_ref()
+            .and_then(|w| w.row_painting(&ask.id))
+            .cloned();
+        crate::panel::lifted(rt, on)
+            // Its painting is clipped to it, and a clipped row
+            // would give way to the others' height.
+            .flex_none()
+            .relative()
+            .overflow_hidden()
+            .min_h(px(tokens::ROW_MIN))
+            .flex()
+            .gap(px(GAP))
+            .px(px(GAP))
+            .py(px(GAP - 2.))
+            .text_color(rt.text)
+            // A row in a world stands in its ground, the slice of
+            // its painting that is this ask's behind it, the words'
+            // side veiled; the one in front shows more of it.
+            .when_some(world.as_ref(), |d, _| {
+                d.bg(rt.surface)
+                    .when(!on, |d| d.hover(|d| d.border_color(rt.dim)))
+                    .children(row_painting.as_ref().map(|p| {
+                        painting(
+                            p,
+                            tokens::ROW_PAINTING
+                                + (tokens::ROW_PAINTING_ON - tokens::ROW_PAINTING) * lit,
+                        )
+                    }))
+                    .children(veil(rt.surface, 90., tokens::ROW_VEIL, tokens::ROW_VEIL_AT))
+            })
+            .when(!on && world.is_none(), |d| {
+                let ground = rt.accent_light();
+                d.border_color(gpui::transparent_black())
+                    .bg(alpha(ground, ground.a * lit))
+                    .hover(|d| d.bg(t.accent_soft()))
+            })
+            // The title and what he said beside the picture, and
+            // the quiet line across the row's foot, where it has
+            // room enough not to be cut.
+            .flex_col()
+            .justify_between()
+            .gap(px(GAP_SMALL))
+            .child(
+                div()
+                    .opacity(words)
+                    .flex()
+                    .gap(px(GAP))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                // The list scans in one face,
+                                // whatever the rows' worlds (AH58).
+                                div()
+                                    .line_clamp(3)
+                                    .text_ellipsis()
+                                    .font_family(FAMILY)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_size(px(tokens::ROW_TITLE))
+                                    .line_height(relative(1.35))
+                                    .child(ask.title.clone()),
+                            )
+                            .children(
+                                (!gist.picks.is_empty() || !gist.words.is_empty())
+                                    .then(|| said_line(rt, &gist)),
+                            ),
+                    )
+                    .when_some(thumb, |d, (image, (w, h))| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .w(px(tokens::ROW_THUMB_W))
+                                .h(px(tokens::ROW_THUMB_H))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(tokens::RADIUS))
+                                .overflow_hidden()
+                                // The whole picture at its own
+                                // shape, sized here: a portrait
+                                // showed only its top half.
+                                .child(img(image).w(px(w)).h(px(h)).object_fit(ObjectFit::Fill)),
+                        )
+                    }),
+            )
+            .child(meta_line(rt, ask.ending(), &meta, when).opacity(words))
+            // Why the desk did not take his answer to it.
+            .children(self.refusal(k.0, ask).map(|why| {
+                div()
+                    .debug_selector(|| "refused".into())
+                    .opacity(words)
+                    .text_size(px(CAP_TEXT))
+                    .text_color(rt.error)
+                    .child(why.to_string())
+            }))
     }
 
     /// The rail at the window's left, there whether the list is out or
@@ -1097,6 +1177,7 @@ impl DeskApp {
         &mut self,
         t: &Theme,
         ask: &Ask,
+        moment: Option<&Moment>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1146,6 +1227,11 @@ impl DeskApp {
                 .children((!open).then(|| self.said_turn(t, ask, pics, cx))),
         );
         let folded = self.config.fold_list;
+        let said = world.is_none().then(|| self.sent_line(t, cx)).flatten();
+        let named = match moment {
+            Some(m) if m.opens => fade(m.open, 0.35, 0.85),
+            _ => 1.,
+        };
         let head = div()
             .flex_none()
             .h(px(tokens::TOOLS))
@@ -1171,8 +1257,9 @@ impl DeskApp {
             })
             // In a narrow window the words give way, never the button. The
             // desk's name only tells one desk's asks from another's.
-            .child(
-                div().flex_1().min_w_0().truncate().child(select::label(
+            .child(match said {
+                Some(said) if world.is_none() => div().flex_1().min_w_0().child(said),
+                _ => div().flex_1().min_w_0().truncate().opacity(named).child(select::label(
                     "ask-id",
                     [
                         (self.many_desks() && world.is_none()).then(|| desk.clone()),
@@ -1184,7 +1271,7 @@ impl DeskApp {
                     .collect::<Vec<_>>()
                     .join(" · "),
                 )),
-            )
+            })
             // Up here, away from the answer's own buttons: it closes the
             // round on no words of the agent's, and waits out an undo.
             // The desk takes neither on a notice, which asks nothing.
@@ -1213,36 +1300,54 @@ impl DeskApp {
                     .tooltip(kit::tip("Open on the web desk · O"))
                     .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.open_on_web(cx))),
             );
+        let face = (moment.filter(|m| m.opens).zip(key.as_ref())).map(|(m, key)| {
+            let mut face = self.base.clone();
+            if let Some(world) = self.world(key.0) {
+                face = world.theme(&self.base);
+            }
+            let row = m.before.rows.get(key).map(|row| f32::from(row.size.width));
+            let width = row.unwrap_or(tokens::FOLDED_ROW.0);
+            self.ask_row(t, &face, key, ask, (width, 0., 1.), cx)
+        });
+        let read = self
+            .selecting(
+                // The reply waits at the column's foot, where it stands
+                // for every ask (AH58); the conversation scrolls above
+                // it, fading at an edge with more beyond it rather than
+                // cut.
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        pane::scroll("turns")
+                            .debug_selector(|| "turns".into())
+                            .track_scroll(&self.turns)
+                            .flex_initial()
+                            .children(rounds),
+                    )
+                    .children(fades(&self.turns, t.surface)),
+                cx,
+            )
+            .into_any_element();
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(t.surface)
-            .children(world.as_ref().map(|w| band(t, w)))
+            .children(world.as_ref().map(|w| self.headed(t, band(t, w), cx)))
             .child(head)
             .children(self.notices(cx))
             .child(
-                self.selecting(
-                    // The reply waits at the column's foot, where it stands
-                    // for every ask (AH58); the conversation scrolls above
-                    // it, fading at an edge with more beyond it rather than
-                    // cut.
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            pane::scroll("turns")
-                                .debug_selector(|| "turns".into())
-                                .track_scroll(&self.turns)
-                                .flex_initial()
-                                .children(rounds),
-                        )
-                        .children(fades(&self.turns, t.surface)),
-                    cx,
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .children(self.opening(t, moment, read, face)),
             )
             .when(!open, |d| d.child(self.marks_list(t, ask, window, cx)))
             .child(if open {
@@ -1250,6 +1355,45 @@ impl DeskApp {
             } else {
                 sent_note(t, ask)
             })
+            .into_any_element()
+    }
+
+    /// `head` with what is said of his last answer over it, while the list
+    /// does not show it: it moves nothing under it.
+    fn headed(&self, t: &Theme, head: Div, cx: &mut Context<Self>) -> Div {
+        head.relative().children(self.said_over(t, 0., cx))
+    }
+
+    /// What is said of his answers, over what it is put in, `under` its top.
+    fn said_over(&self, t: &Theme, under: f32, cx: &mut Context<Self>) -> Option<Div> {
+        self.sent_line(t, cx).map(|said| {
+            div()
+                .absolute()
+                .top(px(under + GAP_SMALL))
+                .left(px(GAP_SMALL))
+                .right(px(GAP_SMALL))
+                .flex()
+                .child(
+                    div()
+                        .min_w_0()
+                        .px(px(GAP_SMALL))
+                        .py(px(4.))
+                        .rounded(px(tokens::RADIUS))
+                        .bg(t.surface)
+                        .child(said),
+                )
+        })
+    }
+
+    /// Nothing left to answer, coming up once the last ask is gone.
+    fn arriving_clear(&self, moment: Option<&Moment>, clear: AnyElement) -> AnyElement {
+        let shown = moment
+            .filter(|m| m.opens)
+            .map_or(1., |m| fade(m.open, 0.2, 1.));
+        div()
+            .size_full()
+            .opacity(shown)
+            .child(clear)
             .into_any_element()
     }
 

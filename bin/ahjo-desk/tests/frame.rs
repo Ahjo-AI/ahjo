@@ -57,35 +57,15 @@ fn escape_closes_only_the_top_layer(cx: &mut gpui::TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// An answer the desk refuses says so, and the words stay long after a
-/// moment's word would have gone, until he closes them.
+/// What went wrong is said in the answer's flow and stays long after a
+/// moment's word would have gone, until he closes it.
 #[gpui::test]
 fn an_error_stays_until_closed(cx: &mut gpui::TestAppContext) {
-    let desk = FakeDesk::start(vec![
-        doc_ask("AH1", "A document."),
-        doc_ask("AH2", "Another."),
-    ]);
+    let desk = FakeDesk::start(vec![doc_ask("AH1", "A document.")]);
     let dir = scratch("error-stays");
     let (app, cx) = open(&desk, &dir, cx);
-    desk.state.lock().unwrap().refuse = true;
-    click(cx, "elsewhere");
-    let undo = Duration::from_millis(ahjo_app_desk::tokens::UNDO_MS);
-    cx.executor().advance_clock(undo);
-    let said = |cx: &mut gpui::VisualTestContext| {
-        app.read_with(cx, |a, cx| {
-            a.frame
-                .read(cx)
-                .status_shown()
-                .filter(|s| s.failure)
-                .map(|s| s.text.clone())
-        })
-    };
-    until(cx, "the refusal", |cx| said(cx).is_some());
-    let words = said(cx).unwrap();
-    assert!(
-        words.contains("Not sent") && words.contains("restarting"),
-        "{words}"
-    );
+    app.update(cx, |a, cx| a.fail("The desk could not be read", cx));
+    until(cx, "the error", |cx| bounds(cx, "status-text").is_some());
     // In the answer's flow: beside the list, above the question, over
     // neither.
     let (status, list, turns) = (

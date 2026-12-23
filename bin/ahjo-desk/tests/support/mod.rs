@@ -18,6 +18,10 @@ pub struct State {
     pub asks: Vec<Value>,
     /// Every POST is refused, as a desk restarting does.
     pub refuse: bool,
+    /// Every POST waits for its answer until this is let go.
+    pub held: bool,
+    /// Every POST's path as it came, answered or not.
+    pub came: Vec<String>,
     /// Every POST: its path and body.
     pub posts: Vec<(String, Value)>,
     /// The project's world as `/api/world` gives it; none answers 404, as
@@ -70,6 +74,16 @@ impl FakeDesk {
 
     pub fn posts(&self) -> Vec<(String, Value)> {
         self.state.lock().unwrap().posts.clone()
+    }
+
+    /// Whether it keeps every POST waiting.
+    pub fn hold(&self, held: bool) {
+        self.state.lock().unwrap().held = held;
+    }
+
+    /// Every POST's path as it came, answered or not.
+    pub fn came(&self) -> Vec<String> {
+        self.state.lock().unwrap().came.clone()
     }
 
     /// How often its asks were read.
@@ -128,6 +142,12 @@ fn serve(mut stream: std::net::TcpStream, state: &Mutex<State>) {
         );
         let _ = stream.write_all(PAINTING);
         return;
+    }
+    if method == "POST" {
+        state.lock().unwrap().came.push(path.clone());
+        while state.lock().unwrap().held {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
     let (status, reply) = route(&method, &path, &body, state);
     let bytes = reply.to_string();

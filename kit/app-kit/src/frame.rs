@@ -37,13 +37,16 @@ pub const STACK: usize = 40;
 const WEB_VIEWS: usize = STACK + 10_000;
 
 /// A line for the status line: what happened, whether it failed, and a
-/// button that acts on it. A failure stays until it is closed or replaced;
-/// other words go after [`NOTICE_SHOWN`].
+/// button that acts on it. A failure stays until it is closed or replaced,
+/// as do words that say what the app waits for; others go after
+/// [`NOTICE_SHOWN`].
 #[derive(Clone)]
 pub struct Status {
     pub at: SystemTime,
     pub text: String,
     pub failure: bool,
+    /// It says what is under way: whoever said it withdraws it.
+    pub lasts: bool,
     pub action: Option<(String, Run)>,
 }
 
@@ -53,7 +56,16 @@ impl Status {
             at: SystemTime::now(),
             text: text.into(),
             failure: false,
+            lasts: false,
             action: None,
+        }
+    }
+
+    /// Words true until they are withdrawn, however long that takes.
+    pub fn lasting(text: impl Into<String>) -> Self {
+        Self {
+            lasts: true,
+            ..Self::new(text)
         }
     }
 
@@ -346,7 +358,7 @@ impl AppFrame {
     /// Says something on the status line. A failure stays until it is
     /// closed or replaced; other words go after [`NOTICE_SHOWN`].
     pub fn report(&mut self, status: Status, cx: &mut Context<Self>) {
-        self.status_task = (!status.failure).then(|| {
+        self.status_task = (!status.failure && !status.lasts).then(|| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(NOTICE_SHOWN).await;
                 let _ = this.update(cx, |_, cx| cx.notify());
@@ -368,7 +380,7 @@ impl AppFrame {
     pub fn status_shown(&self) -> Option<&Status> {
         self.status
             .as_ref()
-            .filter(|s| s.failure || s.at.elapsed().is_ok_and(|age| age < NOTICE_SHOWN))
+            .filter(|s| s.failure || s.lasts || s.at.elapsed().is_ok_and(|age| age < NOTICE_SHOWN))
     }
 
     /// A moment's word, which fades on its own. Never a failure: that is
@@ -884,6 +896,7 @@ fn notice_column(
         text,
         failure,
         action,
+        ..
     }) = status
     {
         let mut notice = kit::panel(&t)

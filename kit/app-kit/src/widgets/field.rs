@@ -580,8 +580,11 @@ impl TextField {
     }
 
     /// Back to the text as it was before the last step, its selection
-    /// with it.
+    /// with it. With no step to take back the key is the page's.
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.history.can_undo() {
+            return cx.propagate();
+        }
         let back = self.history.undo(self.state());
         self.restore(back, cx);
     }

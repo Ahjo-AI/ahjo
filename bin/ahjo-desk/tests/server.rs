@@ -279,7 +279,7 @@ fn a_homes_desks_are_found_and_answered_from_its_address(cx: &mut gpui::TestAppC
     server.post("lamps", Some("L1"), titled("Or elm?"));
     after_undo(cx);
     until(cx, "the drop refused", |cx| {
-        app.read_with(cx, |a, _| !a.sending)
+        app.read_with(cx, |a, _| !a.outgoing.is_busy())
     });
     let ask = server.ask("lamps", "L1");
     assert_eq!((ask.now.round, ask.now.status), (3, Status::Open));
@@ -333,7 +333,7 @@ fn a_home_that_is_away_shows_what_was_last_read_and_keeps_the_answer(
         app.update(cx, |a, cx| a.send(Verdict::Send, cx));
         after_undo(cx);
         until(cx, "it went or not", |cx| {
-            app.read_with(cx, |a, _| !a.sending)
+            app.read_with(cx, |a, _| !a.outgoing.is_busy())
         });
     };
     app.update(cx, |a, _| a.draft_mut().unwrap().words = "Ash".into());

@@ -33,13 +33,17 @@ impl DeskApp {
     /// over. One on its way, or waiting out its undo, stays until it is
     /// known how it went.
     pub(crate) fn carry_drafts(&mut self, d: usize, cx: &mut Context<Self>) {
+        self.tell_refusals_over(d, cx);
         let url = self.desks[d].place.url.clone();
         self.unsent.closed.retain(|key| key.0 != url);
         let is_over = |key: &&DraftKey| {
             let ask = self.ask(&(d, key.1.clone()));
+            // Nor into an answer that is on its way already, as it was.
+            let next = ask.map(|a| (url.clone(), key.1.clone(), a.round()));
             key.0 == url
                 && !ask.is_some_and(|a| a.round() == key.2 && a.is_open())
                 && !self.is_on_its_way(key)
+                && !next.is_some_and(|next| self.is_on_its_way(&next))
         };
         let mut over: Vec<DraftKey> = self.drafts.keys().filter(is_over).cloned().collect();
         over.sort();

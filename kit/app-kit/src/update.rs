@@ -676,7 +676,9 @@ impl Updates {
         .detach();
     }
 
-    fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Starts the app anew in the version that is in place, unless its guard
+    /// holds it: an app whose guard did calls this once it is ready.
+    pub fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(install) = self.install.clone() else {
             return;
         };

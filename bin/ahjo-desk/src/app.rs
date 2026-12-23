@@ -10,6 +10,7 @@ use crate::marks::{self, Tool};
 use crate::model::{self, Ask, Compare, Form, Mark, Media, MediaKind, Reply};
 use crate::page::{self, FromPage};
 use crate::player::{Out, Player};
+use crate::sending::Leave;
 use crate::tokens;
 use crate::video::Clip;
 use crate::world::World;
@@ -148,24 +149,6 @@ pub enum Handing {
     /// A fresh session in the ask's project's folder, running the agent
     /// named (a launcher harness id).
     Start(desk::Project, String),
-}
-
-/// An answer made and not yet posted: what goes to the desk, and the ask
-/// to open after.
-pub struct PendingAnswer {
-    pub key: Key,
-    pub title: String,
-    round: u32,
-    revision: u64,
-    marks: Vec<model::Mark>,
-    /// His marks differ from the desk's, so they go first.
-    changed: bool,
-    payload: serde_json::Value,
-    next: Option<Key>,
-    /// Dropped, not answered: no answer goes, and no session is told.
-    dropping: bool,
-    /// Close work: the sessions he was shown it would end.
-    closing: Option<Vec<String>>,
 }
 
 /// Which asks the list on the left shows: those waiting on him, or those
@@ -366,6 +349,8 @@ pub struct DeskApp {
     uploading: HashMap<DraftKey, usize>,
     /// Hands jobs he pressed Done on, until their check comes out.
     pub checking: std::collections::HashSet<Key>,
+    /// The window is behind another app's.
+    pub(crate) behind: bool,
     /// The asks whose answer is on its way to another session, once
     /// pressed: a second press starts nothing more.
     pub handing: std::collections::HashSet<Key>,
@@ -390,20 +375,18 @@ pub struct DeskApp {
     /// anywhere but a picture, and the zoom keys.
     pub app_size: u16,
     app_wheel: Rc<Cell<ahjo_app_kit::zoom::Wheel>>,
-    /// An answer waiting out its undo before it is posted, and when the
-    /// status line began to say so.
-    pub pending_answer: Option<PendingAnswer>,
-    pending_said: Option<SystemTime>,
+    /// His answers on their way to the desk.
+    pub outgoing: crate::sending::Outgoing,
     /// When the status line said why an answer could not be sent as it
     /// stood: the answer that goes takes it back.
-    refused: Option<SystemTime>,
-    undo_gen: u64,
-    pub sending: bool,
-    /// How many answers are on their way: one that waited out its undo may
-    /// go beside the next.
-    posting: usize,
-    /// The unsent answers those are of.
-    on_their_way: Vec<DraftKey>,
+    pub(crate) unready: Option<SystemTime>,
+    /// What moves now, and where the last frame drawn has what may move.
+    pub(crate) gesture: Option<crate::moving::Gesture>,
+    pub places: crate::moving::Seen,
+    /// A picture the last frame drawn may hold is gone.
+    pub(crate) pictures_dropped: bool,
+    /// What the empty field asks for.
+    pub(crate) words_hint: String,
     pub(crate) unsent: crate::carried::Unsent,
     live: Arc<AtomicU64>,
     /// Where each surface panel was laid out, where its picture was drawn
@@ -552,7 +535,8 @@ impl DeskApp {
         });
         cx.subscribe_in(&pen, window, Self::on_pen).detach();
         cx.observe_window_activation(window, |this, window, cx| {
-            this.follow(window.is_window_active(), cx);
+            this.behind = !window.is_window_active();
+            this.follow(!this.behind || this.is_leaving(), cx);
             if window.is_window_active() {
                 this.refresh_all(cx);
                 this.read_connections(cx);
@@ -571,10 +555,10 @@ impl DeskApp {
         }
         let me = cx.weak_entity();
         updates.update(cx, |u, cx| {
-            // Unsent answers are kept before the restart, as at closing.
-            u.set_guard(std::rc::Rc::new(move |_, cx| {
-                let _ = me.update(cx, |app, _| app.keep_drafts_last());
-                true
+            // What he answered is done before the restart, as at closing.
+            u.set_guard(std::rc::Rc::new(move |window, cx| {
+                me.update(cx, |app, cx| app.leaves(Leave::Restart, window, cx))
+                    .unwrap_or(true)
             }));
             u.check(cx);
         });
@@ -637,9 +621,9 @@ impl DeskApp {
             frame.update(cx, |f, cx| f.report(Status::failure(notice), cx));
         }
         let this = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            let _ = this.update(cx, |app, _| app.keep_drafts_last());
-            true
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |app, cx| app.leaves(Leave::Close, window, cx))
+                .unwrap_or(true)
         });
         let mut app = Self {
             base: ahjo_app_kit::theme::theme(cx).clone(),
@@ -688,6 +672,7 @@ impl DeskApp {
             agent_field,
             node_check: None,
             uploading: HashMap::new(),
+            behind: false,
             checking: Default::default(),
             handing: Default::default(),
             handed: Default::default(),
@@ -702,13 +687,12 @@ impl DeskApp {
             aim: Some(Aim::Words),
             app_size: (window.ui_scale() * 100.).round() as u16,
             app_wheel: Rc::default(),
-            pending_answer: None,
-            pending_said: None,
-            refused: None,
-            undo_gen: 0,
-            sending: false,
-            posting: 0,
-            on_their_way: vec![],
+            outgoing: Default::default(),
+            unready: None,
+            gesture: None,
+            places: Default::default(),
+            pictures_dropped: false,
+            words_hint: String::new(),
             unsent: Default::default(),
             live: Arc::new(AtomicU64::new(0)),
             rooms: Rc::new(RefCell::new(vec![])),
@@ -771,6 +755,7 @@ impl DeskApp {
             .on()
             .filter(|(d, _)| self.only.is_none_or(|o| o == *d))
             .flat_map(|(d, s)| s.asks.iter().filter(|a| a.is_open()).map(move |a| (a, d)))
+            .filter(|(a, d)| !self.is_put_away(*d, a))
             .collect();
         match self.config.order {
             desk::Order::Quickest => open.sort_by(|(a, _), (b, _)| {
@@ -843,7 +828,16 @@ impl DeskApp {
 
     /// Open asks on desk `d`. A notice asks nothing and is not counted.
     pub fn waiting_on(&self, d: usize) -> usize {
-        self.desks[d].asks.iter().filter(|a| a.is_waiting()).count()
+        let asks = self.desks[d].asks.iter();
+        asks.filter(|a| a.is_waiting() && !self.is_put_away(d, a))
+            .count()
+    }
+
+    /// His answer to `ask` on desk `d` has left the column: it is no longer
+    /// among those that wait.
+    fn is_put_away(&self, d: usize, ask: &Ask) -> bool {
+        let desk = self.desks[d].place.url.clone();
+        self.outgoing.has(&(desk, ask.id.clone(), ask.round()))
     }
 
     /// The asks the list counts as waiting on him.
@@ -880,7 +874,7 @@ impl DeskApp {
         self.current.as_ref().and_then(|k| self.ask(k))
     }
 
-    fn draft_key(&self) -> Option<DraftKey> {
+    pub(crate) fn draft_key(&self) -> Option<DraftKey> {
         let k = self.current.as_ref()?;
         let desk = self.desks.get(k.0)?.place.url.clone();
         Some((desk, k.1.clone(), self.ask(k)?.round()))
@@ -888,11 +882,7 @@ impl DeskApp {
 
     /// The answer drafted as `key` is being sent, or waits out its undo.
     pub(crate) fn is_on_its_way(&self, key: &DraftKey) -> bool {
-        let waits = self.pending_answer.as_ref().is_some_and(|waits| {
-            let url = &self.desks[waits.key.0].place.url;
-            (url, &waits.key.1, waits.round) == (&key.0, &key.1, key.2)
-        });
-        waits || self.on_their_way.contains(key)
+        self.outgoing.has(key)
     }
 
     pub fn draft(&self) -> Draft {
@@ -953,7 +943,7 @@ impl DeskApp {
 
     /// The drafts kept as the window closes or the app restarts: what
     /// fails then has no window left to say it in, so it goes to the log.
-    fn keep_drafts_last(&mut self) {
+    pub(crate) fn keep_drafts_last(&mut self) {
         if let Err(e) = self.keep_drafts_now() {
             log::error!("{e}");
         }
@@ -1024,6 +1014,7 @@ impl DeskApp {
             f.set_placeholder(&hint);
             f.set(&text, false, cx);
         });
+        self.words_hint = hint;
     }
 
     /// Puts an ask in front: its draft, its first picture, and the next
@@ -1034,11 +1025,7 @@ impl DeskApp {
                 .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
             self.grading = Default::default();
         }
-        if let Some(answer) = &self.pending_answer
-            && key.as_ref() == Some(&answer.key)
-        {
-            self.pending_answer = None;
-        }
+        self.gesture = None;
         self.current = key;
         self.view = View::default();
         self.held = None;
@@ -1472,12 +1459,12 @@ impl DeskApp {
             // A preview never replaces the whole picture.
             if matches!(app.pictures.get(key), Some(Pic::Ready { full: true, .. })) {
                 if let Pic::Ready { image, .. } = pic {
-                    cx.drop_image(image, None);
+                    app.drop_picture(image, cx);
                 }
                 return;
             }
             if let Some(Pic::Ready { image, .. }) = app.pictures.insert(key.to_string(), pic) {
-                cx.drop_image(image, None);
+                app.drop_picture(image, cx);
             }
             app.trim_pictures(cx);
             cx.notify();
@@ -1508,7 +1495,7 @@ impl DeskApp {
             if let Some(p) = self.pictures.remove(&old) {
                 total -= size(&p);
                 if let Pic::Ready { image, .. } = p {
-                    cx.drop_image(image, None);
+                    self.drop_picture(image, cx);
                 }
             }
         }
@@ -1588,7 +1575,7 @@ impl DeskApp {
                     match out {
                         Out::Frame(i, image) => {
                             for gone in p.keep(i, image) {
-                                cx.drop_image(gone, None);
+                                app.drop_picture(gone, cx);
                             }
                         }
                         Out::Failed(e) => p.failed = Some(e.message),
@@ -1616,7 +1603,7 @@ impl DeskApp {
         self.clip_loading = None;
         if let Some((_, mut p)) = self.player.take() {
             for f in p.release() {
-                cx.drop_image(f, None);
+                self.drop_picture(f, cx);
             }
         }
     }
@@ -2041,6 +2028,7 @@ impl DeskApp {
     /// Leans to option `i` (again: no longer), of the ask or of the grill's
     /// question his words are on.
     pub fn pick(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.gesture = None;
         let Some(ask) = self.current_ask().cloned() else {
             return;
         };
@@ -2130,240 +2118,6 @@ impl DeskApp {
     /// The question's state as he has answered it.
     pub fn said(&self, q: &model::Question) -> Said {
         self.draft().said(q)
-    }
-
-    /// Sends his answer (his marks first when he changed them), and opens
-    /// the next ask while the desk keeps it. Answered elsewhere waits out
-    /// a short undo before anything is posted: it says nothing of its own,
-    /// so a slip would close a round on nothing. Close work does too: the
-    /// desk closes a notice for good.
-    pub fn send(&mut self, verdict: Verdict, cx: &mut Context<Self>) {
-        if self.uploading() > 0 {
-            return self.fail("Wait for the files to finish uploading", cx);
-        }
-        if self.sending || self.read_only() {
-            return;
-        }
-        // Answering on before the undo ran out lets the waiting one go.
-        if let Some(waiting) = self.pending_answer.take() {
-            self.unsay_pending(cx);
-            self.post(waiting, cx);
-        }
-        let Some(key) = self.current.clone() else {
-            return;
-        };
-        let Some(ask) = self.ask(&key).cloned() else {
-            return;
-        };
-        let draft = self.draft();
-        let marks = draft.marks(&ask).to_vec();
-        let payload = match answer::payload(&ask, &draft, verdict, marks.len()) {
-            Ok(p) => p,
-            Err(why) => {
-                let why = Status::failure(why.message);
-                self.refused = Some(why.at);
-                return self.frame.update(cx, |f, cx| f.report(why, cx));
-            }
-        };
-        if let Some(at) = self.refused.take() {
-            self.frame.update(cx, |f, cx| f.withdraw(at, cx));
-        }
-        let queue = self.queue();
-        let next = queue
-            .iter()
-            .position(|k| *k == key)
-            .and_then(|i| queue.get(i + 1).or_else(|| queue.get(i.wrapping_sub(1))))
-            .cloned();
-        let answer = PendingAnswer {
-            changed: draft.marks.as_ref().is_some_and(|m| *m != ask.marks),
-            key,
-            title: ask.title.clone(),
-            round: ask.round(),
-            revision: ask.revision,
-            marks,
-            payload,
-            next,
-            dropping: false,
-            closing: (verdict == Verdict::CloseWork)
-                .then(|| self.ends().map(|e| e.shown()).unwrap_or_default()),
-        };
-        let words = match verdict {
-            Verdict::Elsewhere => format!("Answered elsewhere · {}", answer.title),
-            // Not "Closed": the desk does not have it yet.
-            Verdict::CloseWork => format!("Closing · {}", answer.title),
-            _ => return self.post(answer, cx),
-        };
-        self.wait_out(answer, words, cx);
-    }
-
-    /// Drops the ask in front, unanswered: it leaves his list and nobody
-    /// is told; its lead ends it later (ahjo-q1zg). His words, if he wrote
-    /// any, go with it. It waits out an undo, as Answered elsewhere does.
-    pub fn drop_ask(&mut self, cx: &mut Context<Self>) {
-        if self.uploading() > 0 {
-            return self.fail("Wait for the files to finish uploading", cx);
-        }
-        // The desk takes no drop of a notice.
-        if self.sending || self.read_only() || self.current_ask().is_some_and(Ask::is_notice) {
-            return;
-        }
-        if let Some(waiting) = self.pending_answer.take() {
-            self.unsay_pending(cx);
-            self.post(waiting, cx);
-        }
-        let Some(key) = self.current.clone() else {
-            return;
-        };
-        let Some(ask) = self.ask(&key).cloned() else {
-            return;
-        };
-        let queue = self.queue();
-        let next = queue
-            .iter()
-            .position(|k| *k == key)
-            .and_then(|i| queue.get(i + 1).or_else(|| queue.get(i.wrapping_sub(1))))
-            .cloned();
-        let answer = PendingAnswer {
-            changed: false,
-            key,
-            title: ask.title.clone(),
-            round: ask.round(),
-            revision: ask.revision,
-            marks: vec![],
-            payload: serde_json::Value::String(self.draft().words.trim().to_string()),
-            next,
-            dropping: true,
-            closing: None,
-        };
-        let words = format!("Dropped · {}", answer.title);
-        self.wait_out(answer, words, cx);
-    }
-
-    /// Holds `answer` back for a moment, saying `words` with an Undo, and
-    /// opens the next ask; then it goes.
-    fn wait_out(&mut self, answer: PendingAnswer, words: String, cx: &mut Context<Self>) {
-        self.undo_gen += 1;
-        let generation = self.undo_gen;
-        let next = answer.next.clone();
-        let me = cx.weak_entity();
-        let waiting = Status::new(words).action("Undo", move |_, cx| {
-            let _ = me.update(cx, |app, cx| app.undo_answer(cx));
-        });
-        self.pending_said = Some(waiting.at);
-        self.frame.update(cx, |f, cx| f.report(waiting, cx));
-        self.pending_answer = Some(answer);
-        self.open(next, cx);
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(tokens::UNDO_MS))
-                .await;
-            let _ = this.update(cx, |app, cx| {
-                if app.undo_gen == generation
-                    && let Some(answer) = app.pending_answer.take()
-                {
-                    app.unsay_pending(cx);
-                    app.post(answer, cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Takes back an answer still waiting out its undo, and opens its ask
-    /// again as he left it.
-    pub fn undo_answer(&mut self, cx: &mut Context<Self>) {
-        let Some(answer) = self.pending_answer.take() else {
-            return;
-        };
-        self.unsay_pending(cx);
-        let d = answer.key.0;
-        self.open(Some(answer.key), cx);
-        self.carry_drafts(d, cx);
-        self.toast(format!("Still open · {}", answer.title), cx);
-    }
-
-    /// The status line no longer says an answer is waiting.
-    fn unsay_pending(&mut self, cx: &mut Context<Self>) {
-        if let Some(at) = self.pending_said.take() {
-            self.frame.update(cx, |f, cx| f.withdraw(at, cx));
-        }
-    }
-
-    fn post(&mut self, answer: PendingAnswer, cx: &mut Context<Self>) {
-        let PendingAnswer {
-            key,
-            title,
-            round,
-            revision,
-            marks,
-            changed,
-            payload,
-            next,
-            dropping,
-            closing,
-        } = answer;
-        self.posting += 1;
-        self.sending = true;
-        let base = self.desks[key.0].place.url.clone();
-        let draft: DraftKey = (base.clone(), key.1.clone(), round);
-        self.on_their_way.push(draft.clone());
-        cx.spawn(async move |this, cx| {
-            let id = key.1.clone();
-            let sent = desk::off(async move {
-                if dropping {
-                    let words = payload.as_str().unwrap_or_default().to_string();
-                    return desk::drop_ask(base, id, round, words).await;
-                }
-                if changed {
-                    let (base, id) = (base.clone(), id.clone());
-                    desk::save_marks(base, id, round, &marks, revision).await?;
-                }
-                desk::answer(base, id, payload).await
-            })
-            .await;
-            let _ = this.update(cx, |app, cx| {
-                app.posting -= 1;
-                app.sending = app.posting > 0;
-                app.on_their_way.retain(|sent| *sent != draft);
-                match sent {
-                    Ok(now) => {
-                        // A later read may already show the next round.
-                        let asks = &mut app.desks[key.0].asks;
-                        if let Some(a) = asks.iter_mut().find(|a| a.id == now.id)
-                            && a.revision <= now.revision
-                        {
-                            *a = now;
-                        }
-                        app.drafts.remove(&draft);
-                        app.drafts_changed = true;
-                        // A dropped ask wakes nobody: no note to its session.
-                        if dropping {
-                            app.toast(format!("Dropped · {title}"), cx);
-                        } else if let Some(shown) = closing {
-                            app.toast(format!("Closed · {title}"), cx);
-                            app.end_work(key.clone(), shown, cx);
-                        } else {
-                            app.toast(format!("Sent · {title}"), cx);
-                            if let Some(a) = app.ask(&key).cloned() {
-                                app.tell(key.0, &a, cx);
-                            }
-                        }
-                        if app.current.as_ref() == Some(&key) {
-                            app.open(next.filter(|n| app.ask(n).is_some_and(|a| a.is_open())), cx);
-                        }
-                    }
-                    Err(e) if dropping => app.fail(format!("Not dropped: {}", e.message), cx),
-                    Err(e) if closing.is_some() => {
-                        app.fail(format!("{} is not closed: {}", key.1, e.message), cx)
-                    }
-                    Err(e) => app.fail(format!("Not sent: {}", e.message), cx),
-                }
-                // Its round may have ended meanwhile.
-                app.carry_drafts(key.0, cx);
-            });
-        })
-        .detach();
-        cx.notify();
     }
 
     /// The whole app `n` steps bigger or smaller, or back to 100%; kept,
@@ -2481,10 +2235,11 @@ impl DeskApp {
                 let listed = app.listed();
                 let gone = app.current.as_ref().is_some_and(|k| !listed.contains(k));
                 let first = listed.first().cloned();
-                if (app.current.is_none() || gone || (!app.chosen && app.current != first))
-                    && !app.sending
-                {
+                if app.current != first && (app.current.is_none() || gone || !app.chosen) {
+                    // He did not choose the one that opens then.
+                    let gesture = gone.then(|| app.gesture_from_here(cx)).flatten();
                     app.show(first, cx);
+                    app.begin(gesture, true, crate::moving::Card::Stays);
                 } else if app.current.as_ref().is_some_and(|k| k.0 == d) {
                     app.read_ends(cx);
                 }
@@ -2595,9 +2350,9 @@ impl DeskApp {
         .detach();
     }
 
-    /// Follows every desk's changes while the window is in front; a desk
-    /// in the background costs its server nothing.
-    fn follow(&mut self, on: bool, cx: &mut Context<Self>) {
+    /// Follows every desk's changes while the window is in front, or he is
+    /// leaving; a desk in the background costs its server nothing.
+    pub(crate) fn follow(&mut self, on: bool, cx: &mut Context<Self>) {
         let generation = self.live.fetch_add(1, Ordering::Relaxed) + 1;
         if !on {
             return;
@@ -2669,7 +2424,7 @@ impl DeskApp {
         if pasted.is_empty() {
             return;
         }
-        if self.read_only() || self.sending {
+        if self.read_only() {
             return self.fail("This answer is already sent", cx);
         }
         if self.draft().attachments.len() + self.uploading() + pasted.len() > 20 {
@@ -2787,6 +2542,7 @@ impl DeskApp {
             let _ = this.update(cx, |app, cx| {
                 if let Err(e) = got {
                     app.checking.remove(&key);
+                    app.stays(cx);
                     app.fail(format!("The check did not start: {}", e.message), cx);
                 }
                 app.refresh(key.0, cx);
@@ -2814,11 +2570,13 @@ impl DeskApp {
                 }
                 Some(c) => {
                     self.checking.remove(&key);
+                    self.stays(cx);
                     self.fail(format!("The check did not pass: {}", c.summary), cx);
                 }
                 None => {}
             }
         }
+        self.leave_when_done(cx);
     }
 
     // ---- Telling the agent ----
@@ -2833,6 +2591,7 @@ impl DeskApp {
         }
         let (node, note) = (self.config.node(), desk::note(&self.config, ask));
         let mut ask = ask.clone();
+        self.follows();
         cx.spawn(async move |this, cx| {
             // A node that does not say is told by the name there is, and
             // why it did not work said below.
@@ -2844,10 +2603,8 @@ impl DeskApp {
             let error = match got {
                 Ok(()) => {
                     let _ = this.update(cx, |app, cx| {
-                        let said = app.frame.read(cx).toast.as_ref().map(|t| t.text.clone());
-                        if let Some(words) = said {
-                            app.toast(format!("{words} · {session} told"), cx);
-                        }
+                        app.told(d, &ask, session, cx);
+                        app.followed(true, cx);
                     });
                     return;
                 }
@@ -2864,6 +2621,7 @@ impl DeskApp {
             })
             .await;
             let _ = this.update(cx, |app, cx| {
+                app.followed(false, cx);
                 let words = format!("Sent, but {} was not told: {}", ask.session, error.message);
                 match looked {
                     Ok(Some((live, projects, agents))) => {
@@ -3005,6 +2763,10 @@ impl DeskApp {
             let _ = this.update(cx, |app, cx| {
                 app.handing.remove(&key);
                 app.frame.update(cx, |f, cx| f.withdraw(said, cx));
+                if !matches!(done, Ok((_, Ok(_)))) {
+                    app.stays(cx);
+                }
+                app.leave_when_done(cx);
                 if done.is_ok() {
                     app.handed.insert(answer);
                 }
@@ -3373,6 +3135,9 @@ impl DeskApp {
         if shown && (!was || matches!(desk.reach, Reach::Loading)) {
             self.refresh(d, cx);
         }
+        if was && !shown {
+            self.leave_when_done(cx);
+        }
         cx.notify();
     }
 
@@ -3396,6 +3161,7 @@ impl DeskApp {
                 self.chosen = false;
                 self.show(listed.first().cloned(), cx);
             }
+            self.leave_when_done(cx);
         }
         self.follow(true, cx);
         cx.notify();
@@ -3490,6 +3256,8 @@ impl DeskApp {
                 "pagedown" => return self.step_ask(cursor::Step::By(1), cx),
                 "pageup" => return self.step_ask(cursor::Step::By(-1), cx),
                 "b" => return self.toggle_fold(cx),
+                // A field takes back its own words first.
+                "z" if !m.shift && self.outgoing.can_undo() => return self.undo_answer(cx),
                 // A field keeps its own selection. A new passage clears
                 // prose, so any selected conversation words are newer.
                 "c" if !self.typing(window, cx) => {

@@ -257,6 +257,7 @@ impl DeskApp {
             );
             list = list.child(if now {
                 card.id(("option", i))
+                    .debug_selector(move || format!("option-{i}"))
                     .cursor_pointer()
                     .on_click(cx.listener(move |app, e: &ClickEvent, _, cx| {
                         // Words selected on the card, or its link, are not
@@ -447,7 +448,7 @@ impl DeskApp {
                     .id(("words", i))
                     .debug_selector(move || format!("words-{i}"));
                 Some(if active {
-                    field.child(self.words.clone()).into_any_element()
+                    field.child(self.words_measured()).into_any_element()
                 } else {
                     field
                         .cursor_text()
@@ -564,7 +565,6 @@ impl DeskApp {
             t,
         )
         .debug_selector(|| "send".into())
-        .when(self.sending, |d| d.opacity(0.5))
         .tooltip(kit::tip(format!("{key}{told}")))
         .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.send(Verdict::Send, cx)));
         let running = ask.check.as_ref().is_some_and(|c| c.running);
@@ -615,7 +615,6 @@ impl DeskApp {
         let close = notice.then(|| {
             big(button(t, "close-work", "Close work", Kind::Primary), t)
                 .debug_selector(|| "close-work".into())
-                .when(self.sending, |d| d.opacity(0.5))
                 .tooltip(kit::tip(
                     "Closes this notice for good, after a moment to undo, and ends the sessions named above; your words are kept with the work",
                 ))
@@ -626,7 +625,6 @@ impl DeskApp {
         let back = notice.then(|| {
             big(button(t, "send-back", "Send back", Kind::Plain), t)
                 .debug_selector(|| "send-back".into())
-                .when(self.sending, |d| d.opacity(0.5))
                 .tooltip(kit::tip(format!(
                     "The work is not done: your words and marks say why{told}"
                 )))
@@ -688,7 +686,7 @@ impl DeskApp {
             div()
                 .px(px(tokens::CARD_PAD_X))
                 .pt(px(tokens::FIELD_PAD_Y + 2.))
-                .child(self.words.clone())
+                .child(self.words_measured())
                 .into_any_element()
         };
         // Read from the right, the way he answers: the main way first at
@@ -741,6 +739,8 @@ impl DeskApp {
             .px(px(tokens::COLUMN_PAD))
             .pt(px(tokens::BEFORE_ANSWER))
             .pb(px(tokens::COLUMN_PAD))
+            // Over the ask's card as it opens out of its row.
+            .bg(t.surface)
             .when(!links.is_empty(), |d| {
                 d.child(div().flex().flex_wrap().gap(px(GAP_SMALL)).children(links))
             })
@@ -769,6 +769,17 @@ impl DeskApp {
 }
 
 impl DeskApp {
+    /// His words' field: his card is thrown from where it stands.
+    fn words_measured(&self) -> Div {
+        let places = self.places.clone();
+        div()
+            .relative()
+            .child(crate::moving::measured(move |at| {
+                places.borrow_mut().words = Some(at);
+            }))
+            .child(self.words.clone())
+    }
+
     /// What Close work ends and what stays, over the card its button is in.
     /// A long list scrolls in its own room.
     fn ends_block(&self, t: &Theme) -> AnyElement {

@@ -193,6 +193,39 @@ pub const TOAST_MS: u64 = 3200;
 /// How long an answer that says nothing of its own (answered elsewhere)
 /// waits for an undo before it is posted.
 pub const UNDO_MS: u64 = 6000;
+/// How often the ring round Undo's time is drawn again as it runs out.
+pub const UNDO_STEP_MS: u64 = 100;
+
+// What moves after Send, Drop and Undo (AH144): the answer is thrown to the
+// foot of the list and the next ask opens out of its row, one gesture.
+
+/// The gesture, and how hard its spring is thrown.
+pub const OPEN_MS: u64 = 300;
+pub const OPEN_THROW: (f32, f32) = (6., 0.35);
+/// The list closing up or parting, and its spring's damping.
+pub const LIST_MS: u64 = 200;
+pub const LIST_DAMPING: f32 = 0.8;
+/// A card no throw brings comes down into the foot of the list: after the
+/// one before is gone, for how long, and from how far above.
+pub const CARD_DOWN_AFTER_MS: u64 = 90;
+pub const CARD_DOWN_MS: u64 = 260;
+pub const CARD_DOWN: f32 = 14.;
+/// The card of an answer on its way is lit; it cools this long after it
+/// landed and the desk has it, for this long.
+pub const COOL_AFTER_MS: u64 = 160;
+pub const COOL_MS: u64 = 340;
+pub const COOL_SPRING: f32 = 4.;
+/// With the list away the next ask comes out from the rail's edge as wide
+/// and tall as a row, this far under the column's top.
+pub const FOLDED_ROW: (f32, f32) = (282., 74.);
+pub const FOLDED_TOP: f32 = 12.;
+/// His card's width then, and how far past the edge it is thrown.
+pub const FOLDED_CARD_W: f32 = 284.;
+pub const FOLDED_PAST: f32 = 24.;
+/// The opening card's shadow: its fall, its blur and how dark.
+pub const OPEN_SHADOW: (f32, f32, f32) = (12., 32., 0.5);
+/// The ring round Undo's time: its size and its line.
+pub const RING: (f32, f32) = (14., 2.);
 /// How soon after a change his unsent answers are written to disk.
 pub const KEEP_DRAFTS_MS: u64 = 400;
 

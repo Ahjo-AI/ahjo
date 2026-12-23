@@ -106,7 +106,12 @@ impl DeskApp {
     }
 
     /// The surface for the ask in front, filling what it is given.
-    pub fn stage(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn stage(
+        &mut self,
+        moment: Option<&crate::moving::Moment>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx).clone();
         let items = self.items();
         let Some(key) = self.current.clone() else {
@@ -141,6 +146,11 @@ impl DeskApp {
         } else {
             self.pictures_surface(&t, &ask, key.0, &items, at, rec, window, cx)
         };
+        let body = self.arriving(moment, body);
+        let film = (!grid)
+            .then(|| self.film(&t, &ask, key.0, &items, &slots, rec, cx))
+            .flatten()
+            .map(|film| self.arriving(moment, film));
         let video = shown_item.kind() == Some(MediaKind::Video);
         // A page's marks stand inside the page, where nothing of the
         // app's can be drawn over it: its note is written under it. A
@@ -191,11 +201,7 @@ impl DeskApp {
                     .child(card)
             }))
             .when(video, |d| d.child(self.transport(&t, &shown_item, cx)))
-            .children(
-                (!grid)
-                    .then(|| self.film(&t, &ask, key.0, &items, &slots, rec, cx))
-                    .flatten(),
-            )
+            .children(film)
             .into_any_element()
     }
 

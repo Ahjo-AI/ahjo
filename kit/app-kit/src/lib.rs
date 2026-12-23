@@ -16,6 +16,7 @@ pub mod keys_file;
 pub mod layers;
 pub mod link;
 pub mod menu;
+pub mod motion;
 pub mod own_window;
 pub mod page;
 pub mod panel;

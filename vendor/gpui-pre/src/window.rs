@@ -4828,6 +4828,47 @@ impl Window {
         result
     }
 
+    /// Ahjo: paints what `paint` paints with the point `from` at `to`,
+    /// `scale` times its size, `opacity` of it showing and none of it
+    /// outside `within`. Only what is seen moves: it was laid out, and takes
+    /// the pointer, where it rests.
+    pub fn paint_moved<R>(
+        &mut self,
+        from: Point<Pixels>,
+        to: Point<Pixels>,
+        scale: f32,
+        within: Bounds<Pixels>,
+        opacity: f32,
+        paint: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint();
+        let moved = crate::scene::Moved {
+            from: from.scale(self.scale_factor()),
+            to: to.scale(self.scale_factor()),
+            scale,
+            within: self.cover_bounds(within),
+        };
+        debug_assert!(
+            self.next_frame.scene.moved.is_none(),
+            "what is moved holds nothing moved"
+        );
+        self.next_frame.scene.moved = Some(moved);
+        let result = self.with_element_opacity(Some(opacity), paint);
+        self.next_frame.scene.moved = None;
+        result
+    }
+
+    /// Ahjo: what the window shows within `bounds`, as last drawn.
+    pub fn still(&self, bounds: Bounds<Pixels>) -> crate::Still {
+        self.rendered_frame.scene.still(self.cover_bounds(bounds))
+    }
+
+    /// Ahjo: paints `still` where it was, this much of it showing.
+    pub fn paint_still(&mut self, still: &crate::Still, opacity: f32) {
+        self.invalidator.debug_assert_paint();
+        self.next_frame.scene.paint_still(still, opacity);
+    }
+
     /// Paint the drop (non-inset) shadows from `shadows` into the scene at the current
     /// z-index. Inset shadows are skipped; paint those with [`Self::paint_inset_shadows`]
     /// after the element's background so they layer on top of the fill.

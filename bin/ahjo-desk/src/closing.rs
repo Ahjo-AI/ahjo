@@ -119,6 +119,7 @@ impl DeskApp {
         if !self.ending.insert(key.clone()) {
             return;
         }
+        self.follows();
         let node = self.config.node();
         let named = shown.clone();
         cx.spawn(async move |this, cx| {
@@ -140,7 +141,10 @@ impl DeskApp {
                 app.ending.remove(&key);
                 let (words, act, next) = match done {
                     Ok(Ended::Done(done)) => match said(&ask.id, &ask.title, &done, &shown) {
-                        (words, false) => return app.toast(words, cx),
+                        (words, false) => {
+                            app.toast(words, cx);
+                            return app.followed(true, cx);
+                        }
                         (words, true) => (words, "Try again", shown),
                     },
                     Ok(Ended::Unseen(more)) => {
@@ -162,6 +166,7 @@ impl DeskApp {
                         shown,
                     ),
                 };
+                app.followed(false, cx);
                 let me = cx.weak_entity();
                 let status = Status::failure(words);
                 let at = status.at;

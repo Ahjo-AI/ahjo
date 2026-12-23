@@ -1,6 +1,7 @@
 //! Undo in a text field, as typed in a window: a word at a time, the
 //! selection with it, redo by Ctrl+Shift+Z and Ctrl+Y, and the page's own
-//! Ctrl+Z still the page's while the field does not have the keyboard.
+//! Ctrl+Z still the page's while the field does not have the keyboard, or
+//! has nothing to take back.
 
 use ahjo_app_kit::theme::Theme;
 use ahjo_app_kit::widgets::field::{self, TextField};
@@ -87,17 +88,19 @@ fn a_field_undoes_and_redoes_what_was_typed(cx: &mut TestAppContext) {
         "the field kept its Ctrl+Z"
     );
 
-    // Text the page puts in is a new draft: undo does not go behind it.
+    // Text the page puts in is a new draft: undo does not go behind it, and
+    // is the page's.
     form.update(cx, |form, cx| {
         form.field
             .update(cx, |field, cx| field.set("saved", false, cx))
     });
     cx.simulate_keystrokes("ctrl-z");
     assert_eq!(shown(&form, cx), "saved");
+    assert_eq!(form.read_with(cx, |form, _| form.page_undos), 1);
 
     // Away from the field, Ctrl+Z is the page's.
     cx.update(|window, cx| form.update(cx, |form, cx| window.focus(&form.focus, cx)));
     cx.simulate_keystrokes("ctrl-z");
-    assert_eq!(form.read_with(cx, |form, _| form.page_undos), 1);
+    assert_eq!(form.read_with(cx, |form, _| form.page_undos), 2);
     assert_eq!(shown(&form, cx), "saved");
 }
