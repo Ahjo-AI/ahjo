@@ -19,7 +19,8 @@ minute, and pictures are made side by side.
    Then choose its colours and faces, the keys of `[world]`
    (`/srv/desk/README.md`). The light must not be taken for a state: hold it
    beside `done`, `failed`, `needs` and `running` of every theme
-   (`kit/app-kit/src/theme.rs`) and change it if you hesitate. Text stands at
+   (`kit/app-kit/src/theme.rs`) and change it if you hesitate. Amber is
+   taken: the default theme's `needs` is `#ffbf5a`. Text stands at
    least 4.5:1 on the world's grounds; the app lifts an ink that does not, so
    what you chose is not what shows. A face shows only where it is installed
    or carried by the app (`kit/app-kit/assets/fonts`); without it the theme's
@@ -81,7 +82,7 @@ not play `stage.mp4` yet.
 |---|---|---|
 | Stage | 864 × 1036, down to about 540 wide | `back.webp`, `fore.webp`; `stage.mp4`, `stage.jpg` |
 | Band, at the answer's head | 660 × 92; the world's name over its left third | `band.jpg`, 7.2:1 |
-| Rows, one per ask in the list | 324 × 74 to 110; the title over the left 55 % | `row1.jpg` to `row3.jpg`, 3:1 |
+| Rows, one per ask in the list | 324 × 74 to 110; the title over the left 55 %, where no long bright edge such as a rail or beam may cross it | `row1.jpg` to `row3.jpg`, 3:1 |
 | Tile, in the rail | 40 × 40; a count over the bottom right | `tile-256.png` |
 
 ## The scene
@@ -93,7 +94,9 @@ A scene is one GLSL function, `vec3 scene(vec2 p)`, over the helpers in
 
 - **Narrow rooms.** `rooms(p, bx, fx, s, u, w)` slides each layer to its own
   centre and draws the foreground at size `s`, so a narrow window keeps both
-  the subject and the light. A shrunk foreground no longer reaches the top:
+  the subject and the light. Even a full room cuts about 8 % off each side: a
+  subject away from the middle loses its edge there, so shift `w.x` until it
+  is whole. A shrunk foreground no longer reaches the top:
   fade out what touched it, as `totem-lights.js` does with its big spruce.
 - **Light.** Find the painted light by its colour (`cyan`, `fox`), multiply
   it by a slow breath, and add a small halo from a blurred read
@@ -104,4 +107,6 @@ A scene is one GLSL function, `vec3 scene(vec2 p)`, over the helpers in
   cloth and ferns stir by a few thousandths. Mask what moves by its colour or
   place, or shores and stars are dragged along. Nothing blinks or darts.
 - **Depth.** Put mist or haze between the two layers; it is what makes them
-  stand apart.
+  stand apart. Where the split hid the ground something stands on, look at
+  where the back's far ground meets the foreground's: draw the back higher
+  and cover its foot if they do not meet.

@@ -52,7 +52,7 @@ places)
     case $1 in
     tile) rule="A square emblem, not a scene: one subject, centred, filling 65% of the square, light against a much darker plain ground, readable at 40 pixels, plain corners, the bottom right low in detail." ;;
     band) rule="A very wide landscape strip, 3:1. It will be cut to its middle strip, so EVERYTHING that matters lies between 32% and 68% of the height, with plain sky or dark above and plain dark ground below. The left third is calm. The subject is small, at 60% to 85% of the width. One continuous scene." ;;
-    row[123]) rule="A wide 3:1 landscape strip. The left 55% is calm, low in detail, in darker mid-tones, and nothing bright such as a moon or a star stands in the upper half, where a title is written; the subject and the light are in the right part, centred at 65% of the width, inside the middle 60% of the height. One continuous scene." ;;
+    row[123]) rule="A wide 3:1 landscape strip. The left 55% is calm, low in detail, in darker mid-tones, and nothing bright such as a moon or a star stands in the upper half, where a title is written, and no long bright edge such as a rail or a beam crosses it; the subject and the light are in the right part, centred at 65% of the width, inside the middle 60% of the height. One continuous scene." ;;
     *) usage ;;
     esac
     names+=("$1"); words+=(". $place: $rule $2 $never"); shift 2
