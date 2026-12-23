@@ -187,7 +187,8 @@ pub struct EditSetting {
     pub harness: String,
     /// The file listed by harness show-shape.
     pub file: String,
-    /// The dotted setting key.
+    /// The dotted setting key, as harness show-shape gives it. A name in the
+    /// file may hold a dot; a new one is split at each.
     pub key: String,
     /// The new value. On the command line, pass JSON or plain words. A part
     /// given as show-shape gave it, `(set, not shown …)`, keeps its value.

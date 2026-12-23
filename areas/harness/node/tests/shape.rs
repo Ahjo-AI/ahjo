@@ -971,3 +971,245 @@ async fn an_untouched_command_stays_whole_and_odd_hooks_are_refused() {
     }
     ended(node, &w).await;
 }
+
+/// The value of a settings file, JSON or TOML.
+fn settings_in(file: &Path) -> Value {
+    let text = std::fs::read_to_string(file).unwrap();
+    match file.extension().unwrap().to_str() {
+        Some("toml") => serde_json::to_value(toml::from_str::<toml::Value>(&text).unwrap()),
+        _ => serde_json::from_str(&text),
+    }
+    .unwrap()
+}
+
+/// `v` without the objects that are empty, or are once those in them went.
+fn without_empty(mut v: Value) -> Value {
+    if let Some(map) = v.as_object_mut() {
+        for inner in map.values_mut() {
+            *inner = without_empty(inner.take());
+        }
+        map.retain(|_, v| v.as_object().is_none_or(|o| !o.is_empty()));
+    }
+    v
+}
+
+/// Every setting is changed and taken out by the key it is shown with, and
+/// nothing else in the file is: also one whose name has a dot in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setting_is_changed_by_the_key_it_is_shown_with() {
+    let w = world();
+    let dir = w.srv.join("my.proj");
+    put(&dir.join(".git/HEAD"), "ref: refs/heads/main\n");
+    let project = dir.to_string_lossy().into_owned();
+    let claude = w.home.join(".claude/settings.json");
+    let codex = w.home.join(".codex/config.toml");
+    put(
+        &claude,
+        &json!({
+            "model": "opus",
+            "top.level": "old",
+            "env": {"FOO": "bar"},
+            "modelOverrides": {"claude-opus-4": "other", "claude-opus-4.1": "old"},
+            "enabledPlugins": {"fmt@acme.io": true, "fmt@acme": false},
+        })
+        .to_string(),
+    );
+    put(
+        &codex,
+        &format!(
+            "# kept\nmodel = \"gpt\"\nsince = 2026-01-02\n\n\
+             [profiles.\"gpt-5.6\"]\nmodel = \"x\"\n\n[profiles.gpt-5]\nmodel = \"y\"\n\n\
+             [plugins.\"fmt@acme.io\"]\nenabled = true\n\n\
+             [projects.{project:?}]\ntrust_level = \"trusted\"\n"
+        ),
+    );
+    let trust = format!("projects.{project}.trust_level");
+    let node = started(&w).await;
+    for (harness, file, shown) in [
+        (
+            "claude",
+            &claude,
+            vec![
+                ("model", vec!["model"]),
+                ("top.level", vec!["top.level"]),
+                ("env.FOO", vec!["env", "FOO"]),
+                (
+                    "modelOverrides.claude-opus-4",
+                    vec!["modelOverrides", "claude-opus-4"],
+                ),
+                (
+                    "modelOverrides.claude-opus-4.1",
+                    vec!["modelOverrides", "claude-opus-4.1"],
+                ),
+                (
+                    "enabledPlugins.fmt@acme.io",
+                    vec!["enabledPlugins", "fmt@acme.io"],
+                ),
+                (
+                    "enabledPlugins.fmt@acme",
+                    vec!["enabledPlugins", "fmt@acme"],
+                ),
+            ],
+        ),
+        (
+            "codex",
+            &codex,
+            vec![
+                ("model", vec!["model"]),
+                ("since", vec!["since"]),
+                ("profiles.gpt-5.6", vec!["profiles", "gpt-5.6"]),
+                ("profiles.gpt-5", vec!["profiles", "gpt-5"]),
+                ("plugins.fmt@acme.io", vec!["plugins", "fmt@acme.io"]),
+                (&trust, vec!["projects", &project, "trust_level"]),
+            ],
+        ),
+    ] {
+        let asked = json!({"dir": dir, "harness": harness});
+        let shape = node.call("harness_show_shape", asked).await.unwrap();
+        let settings = shape["settings"].as_array().unwrap().iter();
+        let mut keys: Vec<&str> = settings
+            .filter(|s| s["file"] == json!(file))
+            .map(|s| s["key"].as_str().unwrap())
+            .collect();
+        let mut expected: Vec<&str> = shown.iter().map(|(key, _)| *key).collect();
+        keys.sort();
+        expected.sort();
+        assert_eq!(keys, expected, "{harness}");
+
+        let text = std::fs::read_to_string(file).unwrap();
+        for (key, names) in shown {
+            let edit = |more: Value| {
+                let mut edit = json!({"harness": harness, "file": file, "key": key});
+                let more = more.as_object().unwrap().clone();
+                edit.as_object_mut().unwrap().extend(more);
+                node.call("harness_edit_setting", edit)
+            };
+            let (last, above) = names.split_last().unwrap();
+            let place = |v: &mut Value, new: Option<Value>| {
+                let map = above.iter().fold(v, |v, name| &mut v[*name]);
+                match new {
+                    Some(new) => map[*last] = new,
+                    None => drop(map.as_object_mut().unwrap().shift_remove(*last)),
+                }
+            };
+            let mut want = settings_in(file);
+            place(&mut want, Some(json!("changed")));
+            edit(json!({"value": "changed"})).await.unwrap();
+            assert_eq!(settings_in(file), want, "{harness}: {key} set");
+            place(&mut want, None);
+            edit(json!({"unset": true})).await.unwrap();
+            assert_eq!(
+                without_empty(settings_in(file)),
+                without_empty(want),
+                "{harness}: {key} taken out"
+            );
+            put(file, &text);
+        }
+    }
+    ended(node, &w).await;
+}
+
+/// What is new goes below a name with a dot in it, and a hidden value in one
+/// outlives an edit. A key that could mean two settings, or that would put
+/// one in another's place, is refused and the file stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_setting_goes_below_a_dotted_name_or_is_refused() {
+    let w = world();
+    let claude = w.home.join(".claude/settings.json");
+    let codex = w.home.join(".codex/config.toml");
+    let options = json!({"options": {"apiKey": "wren"}});
+    put(
+        &claude,
+        &json!({"pluginConfigs": {"fmt@acme.io": options}}).to_string(),
+    );
+    put(
+        &codex,
+        "[profiles.\"gpt-5.6\"]\nmodel = \"x\"\nmade = 1979-05-27T07:32:00Z\n",
+    );
+    let node = started(&w).await;
+    let set = |harness: &str, file: &Path, key: &str, value: Value| {
+        node.call(
+            "harness_edit_setting",
+            json!({"harness": harness, "file": file, "key": key, "value": value.to_string()}),
+        )
+    };
+    let shown = async |harness: &str, key: &str| {
+        let asked = json!({"dir": w.dir, "harness": harness});
+        let shape = node.call("harness_show_shape", asked).await.unwrap();
+        assert!(!shape.to_string().contains("wren"), "{shape:#}");
+        let all = shape["settings"].as_array().unwrap();
+        let found = all.iter().find(|s| s["key"] == key);
+        found.unwrap_or_else(|| panic!("{key} in {shape:#}"))["value"].clone()
+    };
+
+    let plugin = "pluginConfigs.fmt@acme.io";
+    set(
+        "claude",
+        &claude,
+        &format!("{plugin}.options.width"),
+        json!(80),
+    )
+    .await
+    .unwrap();
+    // Given back by its own key and as part of what it is in.
+    let mut config = shown("claude", plugin).await;
+    config["options"]["width"] = json!(90);
+    set("claude", &claude, plugin, config.clone())
+        .await
+        .unwrap();
+    config["options"]["tabs"] = json!(true);
+    set(
+        "claude",
+        &claude,
+        "pluginConfigs",
+        json!({"fmt@acme.io": config}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        settings_in(&claude),
+        json!({"pluginConfigs": {"fmt@acme.io": {"options":
+               {"apiKey": "wren", "width": 90, "tabs": true}}}})
+    );
+
+    set("codex", &codex, "profiles.gpt-5.6.effort", json!("high"))
+        .await
+        .unwrap();
+    // A date comes back as the date it was, not as a text or a table.
+    let mut profile = shown("codex", "profiles.gpt-5.6").await;
+    profile["model"] = json!("z");
+    set("codex", &codex, "profiles.gpt-5.6", profile)
+        .await
+        .unwrap();
+    let text = std::fs::read_to_string(&codex).unwrap();
+    let want =
+        "[profiles.\"gpt-5.6\"]\nmodel = \"z\"\nmade = 1979-05-27T07:32:00Z\neffort = \"high\"\n";
+    let read = |text: &str| toml::from_str::<toml::Value>(text).unwrap();
+    assert_eq!(read(&text), read(want), "{text}");
+
+    put(
+        &claude,
+        r#"{"a": {"b.c": 1, "b": {"c": 2}}, "m": {"opus-4": "x"}}"#,
+    );
+    put(
+        &codex,
+        "[a]\n\"b.c\" = 1\n\n[a.b]\nc = 2\n\n[m]\nopus-4 = \"x\"\n",
+    );
+    for (harness, file) in [("claude", &claude), ("codex", &codex)] {
+        let before = std::fs::read_to_string(file).unwrap();
+        for (key, said) in [
+            ("a.b.c", "a.\"b.c\""),
+            ("m.opus-4.1", "m.opus-4 is a value"),
+            ("m..x", "empty name"),
+        ] {
+            let refused = set(harness, file, key, json!("new")).await.unwrap_err();
+            assert_eq!(refused.code, "harness_invalid", "{key}: {refused:?}");
+            assert!(refused.message.contains(said), "{key}: {refused:?}");
+        }
+        let unset = json!({"harness": harness, "file": file, "key": "a.b.c", "unset": true});
+        let refused = node.call("harness_edit_setting", unset).await.unwrap_err();
+        assert_eq!(refused.code, "harness_invalid", "{refused:?}");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), before, "{harness}");
+    }
+    ended(node, &w).await;
+}

@@ -9,7 +9,9 @@
 //! may hold a dot, and `a.b` can then be two places.
 //!
 //! The tag tells one hidden value from another. It is keyed for this run of
-//! the node, since a short secret could be guessed from a plain hash.
+//! the node, since a short secret could be guessed from a plain hash. It goes
+//! by the dotted text, which is all a setting is shown with; two places with
+//! one text have the same tag only while they hold the same value.
 
 use super::secret::{self, HIDDEN, Under, is_option, tells_secret};
 use ahjo_core::Error;
@@ -28,8 +30,16 @@ enum Step {
     Item,
 }
 
-fn way(dotted: &str) -> Vec<Step> {
-    dotted.split('.').map(|k| Step::Key(k.to_owned())).collect()
+fn way(names: &[&str]) -> Vec<Step> {
+    names.iter().map(|k| Step::Key((*k).to_owned())).collect()
+}
+
+fn dotted(way: &[Step]) -> String {
+    let steps = way.iter().map(|step| match step {
+        Step::Key(name) => name,
+        Step::Item => "[]",
+    });
+    steps.collect::<Vec<_>>().join(".")
 }
 
 fn on(way: &[Step], step: Step) -> Vec<Step> {
@@ -43,7 +53,7 @@ fn stand_in(file: &str, way: &[Step], value: &Value) -> String {
 
 fn tag(run: &str, file: &str, way: &[Step], value: &Value) -> String {
     let mut hash = Sha256::new();
-    for part in [run, file, &format!("{way:?}"), &value.to_string()] {
+    for part in [run, file, &dotted(way), &value.to_string()] {
         hash.update(part.len().to_le_bytes());
         hash.update(part);
     }
@@ -53,7 +63,7 @@ fn tag(run: &str, file: &str, way: &[Step], value: &Value) -> String {
 
 /// The value of the setting `key` (dotted) in `file`, as it is answered.
 pub fn setting(file: &str, key: &str, value: &Value) -> Value {
-    Kept::new(file).show(&way(key), value, Under::at(key))
+    Kept::new(file).show(&way(&[key]), value, Under::at(key))
 }
 
 /// What a hook of `event` in `file` runs, as it is answered.
@@ -61,7 +71,7 @@ pub fn command(file: &str, event: &str, run: &str) -> String {
     if !tells_secret(run) {
         return run.to_owned();
     }
-    let stand_in = stand_in(file, &way(&format!("hooks.{event}.run")), &run.into());
+    let stand_in = stand_in(file, &way(&["hooks", event, "run"]), &run.into());
     match secret::run(run) {
         told if told == secret::COMMAND => stand_in,
         told => format!("{told} {stand_in}"),
@@ -73,11 +83,7 @@ pub fn matcher(file: &str, event: &str, matcher: &str) -> String {
     if !tells_secret(matcher) {
         return matcher.to_owned();
     }
-    stand_in(
-        file,
-        &way(&format!("hooks.{event}.matcher")),
-        &matcher.into(),
-    )
+    stand_in(file, &way(&["hooks", event, "matcher"]), &matcher.into())
 }
 
 /// A name in a file. An edit cannot give a hidden one back.
@@ -85,14 +91,19 @@ pub fn name(text: &str) -> String {
     if tells_secret(text) { HIDDEN } else { text }.to_owned()
 }
 
-/// `given` for the setting `key` of `file`, each stand-in in it replaced by
-/// the value it stands for in `now`, what the file has at that key.
-pub fn put_back(file: &str, key: &str, given: &Value, now: Option<&Value>) -> Result<Value, Error> {
+/// `given` for the setting of `file` that the `names` lead to, each stand-in
+/// in it replaced by the value it stands for in `now`, what the file has there.
+pub fn put_back(
+    file: &str,
+    names: &[&str],
+    given: &Value,
+    now: Option<&Value>,
+) -> Result<Value, Error> {
     let mut kept = Kept::new(file);
     if let Some(now) = now {
-        kept.show(&way(key), now, Under::at(key));
+        kept.show(&way(names), now, Under::at(&names.join(".")));
     }
-    kept.fill(&way(key), given)
+    kept.fill(&way(names), given)
 }
 
 /// The refusal of a stand-in that stands for nothing where it is given.
@@ -209,6 +220,11 @@ mod tests {
             out.push_str(rest);
         }
         out
+    }
+
+    fn put_back(file: &str, key: &str, given: &Value, now: Option<&Value>) -> Result<Value, Error> {
+        let names: Vec<&str> = key.split('.').collect();
+        super::put_back(file, &names, given, now)
     }
 
     #[test]
@@ -408,7 +424,7 @@ mod tests {
         let guess = tag(
             "",
             FILE,
-            &way("hooks.Stop.run"),
+            &way(&["hooks", "Stop", "run"]),
             &json!("curl -u me:wren x"),
         );
         assert!(!one.contains(&guess));

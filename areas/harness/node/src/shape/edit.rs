@@ -484,10 +484,6 @@ pub fn known_event(harness: &str, event: &str) -> Result<(), Error> {
 
 pub fn setting_edit(roots: &Roots, edit: &SettingEdit) -> Result<SettingEdited, Error> {
     let file = path(roots, &edit.file)?;
-    let keys: Vec<&str> = edit.key.split('.').filter(|k| !k.is_empty()).collect();
-    if keys.is_empty() {
-        return Err(invalid("a setting needs a key"));
-    }
     if not_shown(&edit.key) {
         return Err(invalid(
             "a key that is not shown cannot be named: change the file itself",
@@ -495,31 +491,104 @@ pub fn setting_edit(roots: &Roots, edit: &SettingEdit) -> Result<SettingEdited, 
     }
     let harness = edited(&edit.harness, &edit.file)?;
     let _guard = lock();
-    let put_back = |all: Option<Value>| {
-        let now = all
-            .as_ref()
-            .and_then(|v| keys.iter().try_fold(v, |v, k| v.get(k)));
-        kept::put_back(&shown(&file), &keys.join("."), &edit.value, now)
+    let toml = harness.id == "codex";
+    let mut v = if toml {
+        super::toml_file(&file, &mut vec![]).unwrap_or_else(|| json!({}))
+    } else {
+        json_value(&file)?
     };
-    match harness.id {
-        "codex" => {
-            let value = put_back(super::toml_file(&file, &mut vec![]))?;
-            codex::setting_edit(&file, &keys, &value)?
-        }
-        _ => {
-            if keys[0] == "hooks" {
-                return Err(invalid("hooks are changed as hooks"));
-            }
-            let mut v = json_value(&file)?;
-            let value = put_back(Some(v.clone()))?;
-            set_json(&mut v, &keys, &value);
-            save_json(&file, &v)?;
-        }
+    let names = names(&file, &v, &edit.key)?;
+    if names[0] == "hooks" {
+        return Err(invalid("hooks are changed as hooks"));
+    }
+    let now = names.iter().try_fold(&v, |v, name| v.get(name));
+    let value = kept::put_back(&shown(&file), &names, &edit.value, now)?;
+    if toml {
+        codex::setting_edit(&file, &names, &value)?;
+    } else {
+        set_json(&mut v, &names, &value);
+        save_json(&file, &v)?;
     }
     Ok(SettingEdited {
         file: edit.file.clone(),
         key: edit.key.clone(),
     })
+}
+
+/// The names on the way to the setting `key` (dotted) in `v`, which `file`
+/// has. A name may hold a dot itself, so those that are there are matched
+/// first; what is left is new, and split at each dot.
+fn names<'k>(file: &Path, v: &Value, key: &'k str) -> Result<Vec<&'k str>, Error> {
+    let mut all = vec![];
+    ways(v, vec![], Some(key), &mut all);
+    let left = |way: &Way| way.left.map_or(0, |left| left.len() + 1);
+    let least = all.iter().map(left).min();
+    all.retain(|way| Some(left(way)) == least);
+    let file = file.display();
+    let [way] = all.as_slice() else {
+        let all: Vec<String> = all.iter().map(|way| written(&way.names)).collect();
+        return Err(invalid(format!(
+            "{key:?} can mean {} in {file}: change the file itself",
+            all.join(" or ")
+        )));
+    };
+    let new: Vec<&str> = way.left.map_or(vec![], |left| left.split('.').collect());
+    if new.contains(&"") {
+        return Err(invalid(format!(
+            "a setting needs a key, and {key:?} has an empty name in it"
+        )));
+    }
+    let holds = way.at.is_null() || way.at.is_object() && codex::date(way.at).is_none();
+    if !new.is_empty() && !way.names.is_empty() && !holds {
+        let above = &way.names[..way.names.len() - 1];
+        let instead = match above {
+            [] => "change the file itself".to_owned(),
+            _ => format!("set {} as a whole", written(above)),
+        };
+        return Err(invalid(format!(
+            "{} is a value in {file}, so nothing goes below it: for a new name with a dot in it, {instead}",
+            written(&way.names)
+        )));
+    }
+    Ok([way.names.as_slice(), &new].concat())
+}
+
+/// Names that are in a file one below the other, and what is `left` of the
+/// key they were matched with; none when they are all of it.
+struct Way<'v, 'k> {
+    names: Vec<&'k str>,
+    left: Option<&'k str>,
+    at: &'v Value,
+}
+
+/// Adds the way that led to `at`, and every one that goes on from there.
+fn ways<'v, 'k>(
+    at: &'v Value,
+    names: Vec<&'k str>,
+    left: Option<&'k str>,
+    all: &mut Vec<Way<'v, 'k>>,
+) {
+    for (name, below) in at.as_object().into_iter().flatten() {
+        let Some(rest) = left.and_then(|left| left.strip_prefix(name.as_str())) else {
+            continue;
+        };
+        let rest = match rest.strip_prefix('.') {
+            None if !rest.is_empty() => continue,
+            rest => rest,
+        };
+        let name = &left.unwrap_or_default()[..name.len()];
+        ways(below, [names.as_slice(), &[name]].concat(), rest, all);
+    }
+    all.push(Way { names, left, at });
+}
+
+/// `names` as a key, one with a dot in it in quotes.
+fn written(names: &[&str]) -> String {
+    let quoted = |name: &&str| match name.contains('.') {
+        true => format!("{name:?}"),
+        false => (*name).to_owned(),
+    };
+    names.iter().map(quoted).collect::<Vec<_>>().join(".")
 }
 
 /// Sets the value at `keys`, making the objects on the way; `null` takes

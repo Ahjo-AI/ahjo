@@ -11,7 +11,7 @@ use ahjo_app_kit::theme::{Theme, size, theme};
 use ahjo_app_kit::widgets::code::{Code, CodeEvent};
 use ahjo_app_kit::widgets::field::{FieldEvent, TextField};
 use ahjo_app_kit::widgets::kit::{self, Kind};
-use ahjo_app_kit::widgets::{markdown, pane, syntax};
+use ahjo_app_kit::widgets::{fit, markdown, pane, syntax};
 use ahjo_harness_contract::commands::{
     AtNode, CreateHook, DeleteHook, EditHook, EditSetting, HookEdited, ReadFile, ShowShape,
     SwitchHook,
@@ -1324,11 +1324,8 @@ impl HarnessPage {
                     div()
                         .flex_none()
                         .max_w(px(tokens::KEY_W))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
                         .text_color(t.text2)
-                        .child(s.key.clone()),
+                        .child(fit::words(s.key.clone(), vec![], t.accent)),
                 )
                 .child(pane::cell(sh::value_words(&s.value)))
                 .child(pane::meta(

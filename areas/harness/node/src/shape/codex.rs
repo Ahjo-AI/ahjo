@@ -82,14 +82,13 @@ fn strings(v: &Value) -> Option<Vec<String>> {
 }
 
 /// The trust the user gave the folder, its project root or the main
-/// repository: `trusted`, `untrusted` or none.
-fn trust(user: &Value, keys: &[&Path]) -> Option<String> {
+/// repository: which of them, and `trusted` or `untrusted`.
+fn trust(user: &Value, keys: &[&Path]) -> Option<(String, String)> {
     keys.iter().find_map(|k| {
         let canon = k.canonicalize().unwrap_or_else(|_| k.to_path_buf());
-        [shown(&canon), shown(k)].iter().find_map(|key| {
-            user["projects"][key]["trust_level"]
-                .as_str()
-                .map(str::to_owned)
+        [shown(&canon), shown(k)].into_iter().find_map(|key| {
+            let level = user["projects"][&key]["trust_level"].as_str()?.to_owned();
+            Some((key, level))
         })
     })
 }
@@ -116,7 +115,8 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
         .into_iter()
         .flatten()
         .collect();
-    let trust = trust(&user, &trust_keys);
+    let given = trust(&user, &trust_keys);
+    let trust = given.as_ref().map(|(_, level)| level.clone());
     let trusted = trust.as_deref() == Some("trusted");
 
     let mut layers = vec![];
@@ -178,7 +178,7 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
         }
         notes.push("features.hooks is off: no hook runs".into());
     }
-    shape.settings = settings(&layers, dir, trust.as_deref());
+    shape.settings = settings(&layers, given);
     shape.servers = servers(&layers);
     if user["plugins"]
         .as_object()
@@ -564,7 +564,7 @@ fn hooks(roots: &Roots, layers: &[Layer], user: &Value, notes: &mut Vec<String>)
     out
 }
 
-fn settings(layers: &[Layer], dir: &Path, trust: Option<&str>) -> Vec<Setting> {
+fn settings(layers: &[Layer], trust: Option<(String, String)>) -> Vec<Setting> {
     const SHOWN_ELSEWHERE: &[&str] = &["projects", "hooks", "mcp_servers", "notice", "skills"];
     let mut out: Vec<Setting> = vec![];
     for layer in layers {
@@ -586,7 +586,7 @@ fn settings(layers: &[Layer], dir: &Path, trust: Option<&str>) -> Vec<Setting> {
                 continue;
             }
             match value.as_object() {
-                Some(inner) if !inner.is_empty() => {
+                Some(inner) if !inner.is_empty() && date(value).is_none() => {
                     for (k, x) in inner {
                         add(format!("{key}.{k}"), x);
                     }
@@ -595,10 +595,9 @@ fn settings(layers: &[Layer], dir: &Path, trust: Option<&str>) -> Vec<Setting> {
             }
         }
         if layer.file.origin == Origin::User
-            && let Some(t) = trust
+            && let Some((project, level)) = &trust
         {
-            let _ = dir;
-            add("trust_level".into(), &json!(t));
+            add(format!("projects.{project}.trust_level"), &json!(level));
         }
     }
     let n = out.len();
@@ -819,16 +818,13 @@ fn put_state(doc: &mut Option<toml_edit::DocumentMut>, key: &str, item: toml_edi
     }
 }
 
-/// Sets a key in a Codex `config.toml`, keeping the rest of the file as
-/// written; `null` takes it out.
-pub fn setting_edit(file: &Path, keys: &[&str], value: &Value) -> Result<(), Error> {
+/// Sets the setting the `names` lead to in a Codex `config.toml`, keeping the
+/// rest of the file as written; `null` takes it out.
+pub fn setting_edit(file: &Path, names: &[&str], value: &Value) -> Result<(), Error> {
     let mut doc = read_doc(file)?.unwrap_or_default();
-    let (last, path) = keys
+    let (last, path) = names
         .split_last()
         .ok_or_else(|| Error::new(INVALID, "no key"))?;
-    if path.first().is_some_and(|k| *k == "hooks") {
-        return Err(Error::new(INVALID, "hooks are changed as hooks"));
-    }
     let mut table: &mut dyn toml_edit::TableLike = doc.as_table_mut();
     for k in path {
         if table.get(k).and_then(|i| i.as_table_like()).is_none() {
@@ -850,7 +846,20 @@ pub fn setting_edit(file: &Path, keys: &[&str], value: &Value) -> Result<(), Err
     edit::replace_file(file, doc.to_string().as_bytes())
 }
 
+/// A date in a TOML file, which reads as an object with this one key.
+pub fn date(v: &Value) -> Option<&str> {
+    const KEY: &str = "$__toml_private_datetime";
+    let map = v.as_object().filter(|map| map.len() == 1)?;
+    map.get(KEY)?.as_str()
+}
+
 fn toml_value(v: &Value) -> Result<toml_edit::Value, Error> {
+    if let Some(date) = date(v) {
+        let date = date.parse::<toml_edit::Datetime>();
+        return date
+            .map(toml_edit::Value::from)
+            .map_err(|e| Error::new(INVALID, format!("not a TOML date: {e}")));
+    }
     Ok(match v {
         Value::Bool(b) => (*b).into(),
         Value::Number(n) if n.is_i64() => n.as_i64().unwrap_or_default().into(),

@@ -221,7 +221,18 @@ const NAMED_ALIKE: &[&str] = &[
 ];
 
 /// What a rule says of the thing its key names: `"auth.x.example" = "allow"`.
-const VERDICTS: &[&str] = &["allow", "deny", "ask", "none", "read", "write", "on", "off"];
+const VERDICTS: &[&str] = &[
+    "allow",
+    "deny",
+    "ask",
+    "none",
+    "read",
+    "write",
+    "on",
+    "off",
+    "trusted",
+    "untrusted",
+];
 
 /// Keys of theirs that name a secret and hold none.
 const KNOWN: &[&str] = &[
