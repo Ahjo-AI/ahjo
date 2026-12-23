@@ -179,8 +179,10 @@ rules and no tokens, as before.
   code. The connector is different: through it Muse may start agents and
   open a terminal on the node, as other chats may. The node refuses a chat
   the files the user has withheld when it asks for them, but not in a
-  terminal. There, only Muse's instructions keep it from opening them, and
-  the calls it made are recorded afterwards.
+  terminal. There, only Muse's instructions keep Muse from opening those
+  files. Its calls are recorded afterwards with their full text, except
+  through a private connector, where only the command, the connector and the
+  client are logged.
 
 ## What is recorded and told
 
