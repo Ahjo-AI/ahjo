@@ -1746,9 +1746,10 @@ async fn a_client_known_to_read_one_copy_of_an_answer_gets_that_one() {
     }
 }
 
-/// A Bead a chat makes or changes names the chat in the store's history;
-/// one changed on this machine names the node's user, as bd does by itself
-/// (AH135, ahjo-htsh). A claim made for someone is theirs.
+/// A Bead a chat makes, claims, comments on or changes the status of names
+/// the chat: bd is run under its name. For a change of its text bd keeps no
+/// name (ahjo-ljqb.4). One changed on this machine names the node's user, as
+/// bd does by itself (AH135, ahjo-htsh). A claim made for someone is theirs.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bead_a_chat_changes_names_the_chat() {
     let Some(tmux) = Server::start_in("ahjo-chat-bead") else {
