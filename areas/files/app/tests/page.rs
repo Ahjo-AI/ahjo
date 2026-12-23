@@ -1200,6 +1200,69 @@ fn changes_on_disk_show_without_asking_and_never_replace_an_edit(cx: &mut TestAp
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A file deleted under an unsaved edit takes nothing with it: the text
+/// stays in view, also after another tab, and Save offers to put it back.
+#[gpui::test]
+fn an_edit_outlives_its_file_and_saves_it_back(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-deleted-under");
+    std::fs::write(root.join("note.txt"), "first").unwrap();
+    std::fs::write(root.join("other.txt"), "other").unwrap();
+    let running = start(root.clone());
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[observed_files], Some(url), None, w, cx)
+    });
+    tree(cx, "file-row-note.txt");
+    cx.update(|window, _| window.activate_window());
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    let text =
+        |cx: &mut VisualTestContext| page.read_with(cx, |p, cx| p.code.read(cx).text().to_owned());
+    click(cx, "file-row-note.txt");
+    until(cx, "read", |cx| text(cx) == "first");
+    click(cx, "files-edit");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("mine");
+    std::fs::remove_file(root.join("note.txt")).unwrap();
+    let told = |cx: &mut VisualTestContext| cx.debug_bounds("files-deleted-on-disk").is_some();
+    until(cx, "told it was deleted under the edit", |cx| {
+        watch_once(cx);
+        told(cx)
+    });
+    assert_eq!(text(cx), "mine");
+    let open = |cx: &mut VisualTestContext, name: &str| {
+        let path = root.join(name).to_string_lossy().into_owned();
+        page.update_in(cx, |p, w, cx| p.open(path, w, cx));
+    };
+    open(cx, "other.txt");
+    until(cx, "the other file", |cx| text(cx) == "other");
+    open(cx, "note.txt");
+    until(cx, "the edit back, still told", |cx| {
+        text(cx) == "mine" && told(cx)
+    });
+    cx.simulate_keystrokes("ctrl-s");
+    until(cx, "asked", |cx| {
+        cx.debug_bounds("conflict-restore").is_some()
+    });
+    // Made again by another before the press: theirs is never overwritten.
+    std::fs::write(root.join("note.txt"), "theirs").unwrap();
+    click(cx, "conflict-restore");
+    until(cx, "asked about theirs instead", |cx| {
+        cx.debug_bounds("conflict-copy").is_some() && cx.debug_bounds("conflict-restore").is_none()
+    });
+    assert_eq!(std::fs::read(root.join("note.txt")).unwrap(), b"theirs");
+    std::fs::remove_file(root.join("note.txt")).unwrap();
+    cx.simulate_keystrokes("ctrl-s");
+    click(cx, "conflict-restore");
+    until(cx, "saved back", |_| {
+        std::fs::read(root.join("note.txt")).is_ok_and(|b| b == b"mine")
+    });
+    until(cx, "nothing left to tell", |cx| !told(cx));
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Closing the window over an edit asks first; Keep editing, or Escape,
 /// puts the keyboard back in the editor, so typing goes on (ahjo-azn).
 #[gpui::test]

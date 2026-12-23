@@ -68,6 +68,15 @@ pub enum Show {
     Failed(String),
 }
 
+/// The file on disk against what an unsaved edit began from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnDisk {
+    #[default]
+    Same,
+    Changed,
+    Deleted,
+}
+
 #[derive(Clone)]
 pub struct Opened {
     pub node: String,
@@ -100,8 +109,8 @@ pub struct Opened {
     pub diff_folds: std::collections::HashSet<usize>,
     /// The change the changes view was last taken to, from 0.
     pub diff_at: usize,
-    /// The file changed on disk under an unsaved edit.
-    pub changed_on_disk: bool,
+    /// What became of the file on disk under an unsaved edit.
+    pub on_disk: OnDisk,
     /// This open of a web page was dealt with outside the app (ADR 0006):
     /// run in the system's browser, or the user told why it could not.
     pub outside_done: bool,
@@ -198,7 +207,7 @@ impl Opened {
             diff_open: false,
             diff_folds: Default::default(),
             diff_at: 0,
-            changed_on_disk: false,
+            on_disk: OnDisk::Same,
             outside_done: false,
             cannot_show: None,
             open_id: {
@@ -216,7 +225,7 @@ impl Opened {
     /// it): the file as the device now has it.
     pub fn wrote(&mut self, target: &str, sent: &str) {
         self.saving = false;
-        self.changed_on_disk = false;
+        self.on_disk = OnDisk::Same;
         if target != self.path {
             self.path = target.to_owned();
             self.name = super::store::paths::base_name(target).to_owned();
@@ -272,6 +281,8 @@ pub enum Write {
     Overwrite,
     /// Beside it, as a new file under a free name.
     Copy,
+    /// Where it was deleted, as a new file: never over one made there since.
+    Restore,
 }
 
 /// The name of the `n`th copy of `name` that keeps an edit.

@@ -1,7 +1,7 @@
 //! Page state, file requests and user actions.
 mod nav;
 use crate::{
-    open::{self, Draft, Opened, Show},
+    open::{self, Draft, OnDisk, Opened, Show},
     store::{self, Side, find::Find, paths, tree::Tree},
 };
 use ahjo_app_kit::widgets::cursor;
@@ -1816,7 +1816,21 @@ impl FilesPage {
                 {
                     return;
                 }
+                let edited = p.drafts.contains_key(&(node.clone(), path.clone()))
+                    || p.opened.as_ref().is_some_and(|o| o.editing);
                 if s != 200 {
+                    // An unsaved edit stays in view whatever became of the
+                    // file: it is the only place its text is.
+                    if edited
+                        && let Some(o) = p.opened.as_mut()
+                        && matches!(o.show, Show::Text { .. })
+                    {
+                        if code_of(&b).as_deref() == Some(ahjo_files_contract::NOT_FOUND) {
+                            o.on_disk = OnDisk::Deleted;
+                        }
+                        cx.notify();
+                        return;
+                    }
                     if code_of(&b).as_deref() == Some(ahjo_files_contract::NOT_FILE) {
                         p.opened = None;
                         p.show_folder(path, cx);
@@ -1867,13 +1881,16 @@ impl FilesPage {
                 let version = open::version(&b);
                 let key = (node.clone(), path.clone());
                 let o = p.opened.as_mut().unwrap();
-                if again && o.base == version {
+                if again && o.base == version && !matches!(o.show, Show::Failed(_) | Show::Gone) {
+                    // As the edit began from, or so again.
+                    o.on_disk = OnDisk::Same;
+                    cx.notify();
                     return;
                 }
                 let draft = p.drafts.get(&key).cloned();
                 if again && draft.is_some() {
                     // Theirs changed under an edit: Save will ask.
-                    o.changed_on_disk = true;
+                    o.on_disk = OnDisk::Changed;
                     cx.notify();
                     return;
                 }
@@ -1882,7 +1899,7 @@ impl FilesPage {
                 o.saved = text.clone();
                 o.base = draft.as_ref().map_or(version, |d| d.base.clone());
                 o.pretty = pretty.clone();
-                o.changed_on_disk = false;
+                o.on_disk = OnDisk::Same;
                 let lang = syntax::lang(&name);
                 let line = p.pending_line.take();
                 let column = p.pending_column.take();
@@ -2111,6 +2128,17 @@ impl FilesPage {
         }
         cx.notify();
     }
+    /// Writes as chosen at the question; the keyboard goes back to the text
+    /// the button took it from.
+    pub(crate) fn settle_conflict(
+        &mut self,
+        mode: open::Write,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        Code::focus(&self.code, window, cx);
+        self.write(mode, cx);
+    }
     pub fn write(&mut self, mode: open::Write, cx: &mut Context<Self>) {
         let Some(opened) = self.opened.as_mut() else {
             return;
@@ -2152,7 +2180,7 @@ impl FilesPage {
                 204,
             ),
             open::Write::Overwrite => ("PUT", bytes_uri(&target), 204),
-            open::Write::Copy => ("POST", bytes_uri(&target), 201),
+            open::Write::Copy | open::Write::Restore => ("POST", bytes_uri(&target), 201),
         };
         let mut request = Request::new(method, NodeId(node.clone()), uri);
         request.body = Some(("application/octet-stream".into(), sent.as_bytes().to_vec()));
@@ -2168,9 +2196,13 @@ impl FilesPage {
                     } else {
                         p.leave_after_save = false;
                         p.opened.as_mut().unwrap().saving = false;
-                        if status == 412 {
+                        if status == 412 || (status == 409 && mode == open::Write::Restore) {
                             p.conflict = true;
                             p.copy_ordinal = 1;
+                            // Changed, or deleted: the question says which.
+                            if p.drafts.contains_key(&key) {
+                                p.read(node, path, true, cx);
+                            }
                         } else if status == 409 && mode == open::Write::Copy {
                             p.copy_ordinal = ordinal + 1;
                             p.write(mode, cx);
@@ -2271,7 +2303,9 @@ impl FilesPage {
         if let Some(kept) = self.tab_kept.get_mut(key) {
             let o = kept.opened_mut();
             o.saving = false;
-            o.changed_on_disk |= status == 412;
+            if status == 412 && o.on_disk == OnDisk::Same {
+                o.on_disk = OnDisk::Changed;
+            }
         }
         if self
             .close_after_save
@@ -2284,7 +2318,7 @@ impl FilesPage {
         self.fail(
             if status == 412 {
                 format!(
-                    "{name} was not saved: it changed on disk since it was opened. Open it to keep yours or theirs."
+                    "{name} was not saved: it changed or was deleted on disk since it was opened. Open it to keep yours or theirs."
                 )
             } else {
                 format!("{name} was not saved: {}", message(status, body))
@@ -2480,7 +2514,7 @@ impl FilesPage {
         if let Some(opened) = self.opened.as_mut() {
             self.drafts.remove(&opened.key());
             let saved = opened.saved.clone();
-            let stale = std::mem::take(&mut opened.changed_on_disk);
+            let stale = std::mem::take(&mut opened.on_disk) != OnDisk::Same;
             opened.editing = false;
             let (node, path) = (opened.node.clone(), opened.path.clone());
             self.symbols = store::symbols::of(&opened.name, &saved);
@@ -3435,7 +3469,8 @@ impl FilesPage {
                     }
                     any = true;
                     if let Some(o) = p.opened.as_ref().filter(|o| o.path == path) {
-                        if time.is_some() {
+                        // Gone matters only to an edit that would be lost.
+                        if time.is_some() || o.editing || p.drafts.contains_key(&o.key()) {
                             let node = o.node.clone();
                             p.read(node, path, true, cx);
                         }

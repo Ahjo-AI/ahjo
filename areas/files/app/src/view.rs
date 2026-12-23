@@ -5,7 +5,7 @@ mod reader;
 mod tabs;
 mod zoomed;
 
-use crate::open::Show;
+use crate::open::{OnDisk, Show};
 use crate::page::{FilesPage, Naming, Pick, Rename, RenameIn};
 use crate::store::{self, Side};
 use crate::store::{format, paths, tree::Row};
@@ -1115,11 +1115,14 @@ impl FilesPage {
         let text = matches!(o.show, Show::Text { .. });
         let dirty = self.drafts.contains_key(&o.key());
         if o.editing {
-            if o.changed_on_disk {
-                head = head.child(
-                    pane::meta(t, "Changed on disk", Some(t.error))
-                        .debug_selector(|| "files-changed-on-disk".into()),
-                );
+            let theirs = match o.on_disk {
+                OnDisk::Same => None,
+                OnDisk::Changed => Some(("Changed on disk", "files-changed-on-disk")),
+                OnDisk::Deleted => Some(("Deleted on disk", "files-deleted-on-disk")),
+            };
+            if let Some((words, id)) = theirs {
+                head = head
+                    .child(pane::meta(t, words, Some(t.error)).debug_selector(move || id.into()));
             } else if dirty || o.saving {
                 head = head.child(
                     pane::meta(t, if o.saving { "Saving…" } else { "Unsaved" }, None)
@@ -1251,21 +1254,41 @@ impl FilesPage {
                 .border_color(t.divider)
                 .child(div().flex_1().min_w_0().text_color(t.text).child(words))
         };
+        let deleted = self
+            .opened
+            .as_ref()
+            .is_some_and(|o| o.on_disk == OnDisk::Deleted);
+        if self.conflict && deleted {
+            return Some(
+                line("It was deleted on disk since you began. Your edit is kept.".into())
+                    .child(
+                        kit::button(t, "conflict-restore", "Save it back", Kind::Primary)
+                            .debug_selector(|| "conflict-restore".into())
+                            .on_click(cx.listener(|p, _, w, cx| {
+                                p.settle_conflict(crate::open::Write::Restore, w, cx)
+                            })),
+                    )
+                    .child(
+                        pane::act(t, "conflict-cancel", "Keep editing")
+                            .on_click(cx.listener(|p, _, w, cx| p.cancel_conflict(w, cx))),
+                    ),
+            );
+        }
         if self.conflict {
             return Some(
                 line("It changed on disk since you began. Your edit is kept.".into())
                     .child(
                         kit::button(t, "conflict-copy", "Save as a copy", Kind::Primary)
                             .debug_selector(|| "conflict-copy".into())
-                            .on_click(
-                                cx.listener(|p, _, _, cx| p.write(crate::open::Write::Copy, cx)),
-                            ),
+                            .on_click(cx.listener(|p, _, w, cx| {
+                                p.settle_conflict(crate::open::Write::Copy, w, cx)
+                            })),
                     )
                     .child(
                         pane::act(t, "conflict-overwrite", "Overwrite theirs")
                             .debug_selector(|| "conflict-overwrite".into())
-                            .on_click(cx.listener(|p, _, _, cx| {
-                                p.write(crate::open::Write::Overwrite, cx)
+                            .on_click(cx.listener(|p, _, w, cx| {
+                                p.settle_conflict(crate::open::Write::Overwrite, w, cx)
                             })),
                     )
                     .child(
