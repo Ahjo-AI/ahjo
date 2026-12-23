@@ -631,6 +631,35 @@ fn the_arrow_keys_move_the_ends_of_the_days_chosen(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_last_edge_is_taken_from_beside_the_strip(cx: &mut TestAppContext) {
+    let (work, cx) = on(crate::Layout::Strip, cx);
+    let range = |cx: &mut VisualTestContext| work.read_with(cx, |w, _| w.range);
+    let plot = crate::chart::plot_of(cx.debug_bounds("issue-strip").unwrap());
+    let strip = work.read_with(cx, |w, _| crate::chart::strip_of(&w.timeline));
+    let (last, wide) = (strip.last(), strip.day_width(plot));
+    let beside = gpui::point(plot.right() + gpui::px(3.), plot.center().y);
+    let inward = gpui::point(beside.x - wide, beside.y);
+    let press = |cx: &mut VisualTestContext| {
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_move(beside, None, none);
+        cx.simulate_mouse_down(beside, gpui::MouseButton::Left, none);
+        cx.simulate_mouse_move(inward, gpui::MouseButton::Left, none);
+        cx.simulate_mouse_up(inward, gpui::MouseButton::Left, none);
+        cx.run_until_parked();
+    };
+    press(cx);
+    assert_eq!(range(cx), None, "beside the strip there is no day to take");
+    cx.update(|_, cx| {
+        work.update(cx, |w, cx| {
+            w.choose_range(Some(crate::Range::between(last - 3, last)), cx)
+        })
+    });
+    cx.run_until_parked();
+    press(cx);
+    assert_eq!(range(cx), Some(crate::Range::between(last - 3, last - 1)));
+}
+
+#[gpui::test]
 fn the_time_page_says_what_a_range_opened_finished_and_left_idle(cx: &mut TestAppContext) {
     // It opens on the last week. In the chosen project nothing was opened or
     // finished then, so it lists what sat idle instead of nothing.

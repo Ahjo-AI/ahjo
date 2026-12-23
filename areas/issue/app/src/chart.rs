@@ -17,8 +17,8 @@ use ahjo_app_kit::widgets::boundary;
 use ahjo_app_kit::widgets::day_range::{self, Press, Strip};
 use ahjo_app_kit::widgets::drag::Held;
 use gpui::{
-    App, Bounds, DispatchPhase, Hsla, MouseMoveEvent, PathBuilder, Pixels, Point, TextAlign,
-    WeakEntity, Window, canvas, fill, point, prelude::*, px, size,
+    App, Bounds, DispatchPhase, Hitbox, Hsla, MouseMoveEvent, PathBuilder, Pixels, Point,
+    TextAlign, WeakEntity, Window, canvas, fill, point, prelude::*, px, size,
 };
 use std::rc::Rc;
 
@@ -48,11 +48,11 @@ pub fn chart(
 ) -> impl IntoElement {
     let t = t.clone();
     canvas(
-        |_, _, _| (),
-        boundary::paint(move |b: Bounds<Pixels>, _: (), window, cx| {
+        |b, window, _| day_range::hitbox(over(plot_of(b)), window),
+        boundary::paint(move |b: Bounds<Pixels>, hit: Hitbox, window, cx| {
             let plot = plot_of(b);
             draw(&t, &picture, b, plot, window, cx);
-            follow(&picture, &held, plot, page.clone(), window);
+            follow(&picture, &held, plot, &hit, page.clone(), window);
         }),
     )
     .size_full()
@@ -65,6 +65,18 @@ pub(crate) fn plot_of(b: Bounds<Pixels>) -> Bounds<Pixels> {
         size(
             (b.size.width - px(AXIS_LEFT + AXIS_RIGHT)).max(px(1.)),
             (b.size.height - px(AXIS_TOP + AXIS_BOTTOM)).max(px(1.)),
+        ),
+    )
+}
+
+/// Where the mouse is over the days: the bars and their axes' room above
+/// and below.
+fn over(plot: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(
+        point(plot.origin.x, plot.origin.y - px(AXIS_TOP)),
+        size(
+            plot.size.width,
+            plot.size.height + px(AXIS_TOP + AXIS_BOTTOM),
         ),
     )
 }
@@ -510,25 +522,18 @@ fn follow(
     picture: &Picture,
     held: &Held<Press>,
     plot: Bounds<Pixels>,
+    hit: &Hitbox,
     page: WeakEntity<Issue>,
     window: &mut Window,
 ) {
-    let hit = Bounds::new(
-        point(plot.origin.x, plot.origin.y - px(AXIS_TOP)),
-        size(
-            plot.size.width,
-            plot.size.height + px(AXIS_TOP + AXIS_BOTTOM),
-        ),
-    );
     let strip = strip_of(&picture.timeline);
-    let hovered = page.clone();
+    let (hovered, chosen, seen) = (page.clone(), page.clone(), hit.clone());
     // Heard before the drag, which keeps its moves to itself.
-    window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+    window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
         if phase != DispatchPhase::Capture {
             return;
         }
-        let over = hit
-            .contains(&e.position)
+        let over = (seen.is_hovered(window) && over(plot).contains(&e.position))
             .then(|| strip.day_at(plot, e.position.x));
         let _ = hovered.update(cx, |w, cx| w.hover_day(over, cx));
     });
@@ -537,7 +542,7 @@ fn follow(
         strip,
         plot,
         hit,
-        picture.range,
+        move |cx| chosen.read_with(cx, |w, _| w.range).ok().flatten(),
         window,
         move |range, _, cx| {
             let _ = page.update(cx, |w, cx| w.choose_range(range, cx));

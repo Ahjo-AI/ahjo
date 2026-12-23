@@ -13,13 +13,15 @@
 //! Movement tells a click from a drag, not the place alone, so one chosen
 //! day can be let go with a click and widened by its edge.
 //!
-//! The owner keeps the range and draws it. [`follow`], called while
-//! painting, reads presses over the strip and says what they chose.
+//! The owner keeps the range and draws it. [`hitbox`], called before
+//! painting, is where the strip takes presses; [`follow`], called while
+//! painting, reads them and says what they chose.
 
 use super::drag::Held;
 use crate::theme::{Theme, alpha};
 use gpui::{
-    App, Bounds, DispatchPhase, MouseButton, MouseDownEvent, Pixels, Window, fill, point, px, size,
+    App, Bounds, DispatchPhase, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent, Pixels,
+    Window, fill, point, px, size,
 };
 use std::rc::Rc;
 
@@ -127,6 +129,14 @@ impl Strip {
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, end)| end)
     }
+    /// The day at the other end from `anchor` when the edge being moved
+    /// stands at `x`: it goes to the nearest line between two days, and
+    /// `anchor` stays chosen on whichever side of it that is.
+    fn day_to_edge(self, plot: Bounds<Pixels>, anchor: Day, x: Pixels) -> Day {
+        let lines = (x - plot.origin.x) / self.day_width(plot);
+        let line = self.first + lines.round().clamp(0., self.count as f32) as i64;
+        if line > anchor { line - 1 } else { line }
+    }
 }
 
 /// A press on the strip, until it is let go.
@@ -137,6 +147,9 @@ pub struct Press {
     /// The day pressed, which a click takes.
     day: Day,
     at: Pixels,
+    /// How far right of the edge it took the press landed, so the edge
+    /// moves with the pointer and does not jump to it.
+    off: Option<Pixels>,
     /// What was chosen before the press.
     was: Option<Range>,
     moved: bool,
@@ -164,6 +177,13 @@ impl Press {
             },
             day,
             at: x,
+            off: edge.and_then(|(r, end)| {
+                let (left, right) = strip.edges(plot, r)?;
+                Some(match end {
+                    End::From => x - left,
+                    End::To => x - right,
+                })
+            }),
             was,
             moved: false,
             waits: edge.is_some() || was == Some(one),
@@ -175,8 +195,11 @@ impl Press {
     /// The pointer moved to `x`: the days chosen now, once it is a drag.
     fn moved(&mut self, strip: Strip, plot: Bounds<Pixels>, x: Pixels) -> Option<Range> {
         self.moved |= f32::from(x - self.at).abs() >= SLOP;
-        self.moved
-            .then(|| Range::between(self.anchor, strip.day_at(plot, x)))
+        let day = match self.off {
+            Some(off) => strip.day_to_edge(plot, self.anchor, x - off),
+            None => strip.day_at(plot, x),
+        };
+        self.moved.then(|| Range::between(self.anchor, day))
     }
 
     /// Let go: what a click that waited chooses, `Some(None)` when it lets
@@ -187,15 +210,28 @@ impl Press {
     }
 }
 
-/// Reads presses inside `hit` as choices of days, while painting: `chose`
-/// hears each new choice, `None` when the days are let go. Call it every
-/// frame with the range as it stands and a `held` its owner keeps.
+/// Where a strip takes presses: `over`, and as far to each side as a press
+/// reaches an edge that stands at the strip's end.
+pub fn hitbox(over: Bounds<Pixels>, window: &mut Window) -> Hitbox {
+    window.insert_hitbox(
+        Bounds::new(
+            point(over.origin.x - px(GRAB), over.origin.y),
+            size(over.size.width + px(GRAB * 2.), over.size.height),
+        ),
+        HitboxBehavior::Normal,
+    )
+}
+
+/// Reads presses on `hit` ([`hitbox`]) as choices of days, while painting:
+/// `chose` hears each new choice, `None` when the days are let go. Call it
+/// every frame with a `held` its owner keeps; `range` reads the days chosen
+/// as they stand when the press comes.
 pub fn follow(
     held: &Held<Press>,
     strip: Strip,
     plot: Bounds<Pixels>,
-    hit: Bounds<Pixels>,
-    range: Option<Range>,
+    hit: &Hitbox,
+    range: impl Fn(&App) -> Option<Range> + 'static,
     window: &mut Window,
     chose: impl Fn(Option<Range>, &mut Window, &mut App) + 'static,
 ) {
@@ -203,15 +239,21 @@ pub fn follow(
         return;
     }
     let chose = Rc::new(chose);
-    let (start, down) = (held.clone(), chose.clone());
+    let (start, down, hit) = (held.clone(), chose.clone(), hit.clone());
     window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
         if phase != DispatchPhase::Bubble
             || e.button != MouseButton::Left
-            || !hit.contains(&e.position)
+            || !hit.is_hovered(window)
         {
             return;
         }
-        let (press, now) = Press::new(strip, plot, range, e.position.x);
+        let (was, x) = (range(cx), e.position.x);
+        // Beside the days there is only an edge to take.
+        let beside = x < plot.left() || x >= plot.right();
+        if beside && was.and_then(|r| strip.edge_at(plot, r, x)).is_none() {
+            return;
+        }
+        let (press, now) = Press::new(strip, plot, was, x);
         start.start(press, e.position, window, cx);
         if now.is_some() {
             down(now, window, cx);
@@ -358,6 +400,18 @@ mod tests {
         // One day is widened by either edge.
         assert_eq!(after(days(103, 103), &[111., mid(101)]), days(101, 103));
         assert_eq!(after(days(103, 103), &[129., mid(106)]), days(103, 106));
+    }
+
+    #[test]
+    fn an_edge_moves_with_the_pointer_and_does_not_jump_to_it() {
+        // Taken 4 px outside the edge at 170 and drawn 3 px inward.
+        assert_eq!(after(days(103, 105), &[174., 171.]), days(103, 105));
+        assert_eq!(after(days(103, 105), &[106., 109.]), days(103, 105));
+        // It goes to the next line once it is past the middle of a day.
+        assert_eq!(after(days(103, 105), &[174., 183.]), days(103, 105));
+        assert_eq!(after(days(103, 105), &[174., 185.]), days(103, 106));
+        // The strip's last edge, taken from beside the strip.
+        assert_eq!(after(days(103, 109), &[253., 233.]), days(103, 108));
     }
 
     #[test]

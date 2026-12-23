@@ -200,8 +200,7 @@ pub struct Issue {
     text_hits: (String, HashSet<String>),
     /// The take on the page in use; kept.
     layout: Layout,
-    /// The days chosen on the chart, and the day a drag started from
-    /// while the mouse is held.
+    /// The days chosen on the chart.
     range: Option<Range>,
     /// The press on the chart that chooses days.
     choosing: Held<Press>,
