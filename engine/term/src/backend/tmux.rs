@@ -77,16 +77,19 @@ impl Socket {
 }
 
 /// How the session `id` ends: the shell script that hangs up what its panes
-/// run, the condition that it is still there then, and the command that
-/// ends it.
+/// run and waits for it to exit, the condition that the session is still
+/// there then, and the command that ends it.
 ///
 /// `kill-session` alone closes each pane's terminal, and the kernel wakes a
 /// shell reading it before it sends the hangup. On a busy machine the shell
 /// exits in between, and a shell such as bash passes only a hangup, not an
 /// end of input, on to its background jobs: they stayed running
-/// (ahjo-1vye). So the hangup goes first. The server runs the script, as
-/// its own user and with its own panes' pids; a window that is in another
-/// session too lives on and is left alone.
+/// (ahjo-1vye). So the hangup goes first, and the terminal stays open until
+/// the shell has gone: one that closes while bash is still dealing with the
+/// hangup leaves the jobs too. What ignores the hangup is waited for two
+/// seconds or so, and then loses its terminal. The server runs the script,
+/// as its own user and with its own panes' pids; a window that is in
+/// another session too lives on and is left alone.
 ///
 /// `run-shell` takes some other session when its target is gone, so the
 /// script names pids only where the id matches.
@@ -100,7 +103,11 @@ fn ending(id: &str) -> anyhow::Result<[String; 3]> {
     let is_it = format!("#{{==:#{{session_id}},{id}}}");
     let panes = "#{W:#{?window_linked,,#{P:#{?pane_dead,,#{pane_pid} }}}}";
     Ok([
-        format!("for pid in #{{?{is_it},{panes},}}; do kill -HUP $pid; done >/dev/null 2>&1; true"),
+        format!(
+            "{{ pids=\"#{{?{is_it},{panes},}}\"; for pid in $pids; do kill -HUP $pid; done; n=0; \
+             for pid in $pids; do while [ $n -lt 40 ] && kill -0 $pid; do \
+             sleep 0.05; n=$((n + 1)); done; done; }} >/dev/null 2>&1; true"
+        ),
         is_it,
         format!("kill-session -t {id}"),
     ])

@@ -345,6 +345,41 @@ async fn a_session_ends_with_its_shells_background_jobs() {
     engine.stop().await;
 }
 
+/// bash leaves its background jobs running when its terminal closes while it
+/// deals with a hangup (ahjo-1vye), so the terminal waits for the shell. This
+/// one takes its time, and then finds its terminal still there. A program
+/// that ignores the hangup does not keep its session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_stays_open_until_its_shell_has_dealt_with_the_hangup() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    server.new_session("keep", 80, 24);
+    let engine = Engine::start(server.socket());
+    let (ready, size) = (server.dir().join("ready"), server.dir().join("size"));
+    let slow = format!(
+        "trap 'sleep 0.5; stty size > {}; exit' HUP; : > {}; while :; do sleep 0.05; done",
+        size.display(),
+        ready.display()
+    );
+    // It outlives its session, so it ends by itself soon after.
+    let deaf = format!("trap '' HUP; : > {}; exec sleep 10", ready.display());
+    for (name, script) in [("slow", slow), ("deaf", deaf)] {
+        let _ = std::fs::remove_file(&ready);
+        let shell = SessionSpec {
+            command: vec!["sh".into(), "-c".into(), script],
+            ..spec(name)
+        };
+        let owned = engine.create_session(shell).await.unwrap();
+        eventually("the shell to be ready", || ready.exists().then_some(())).await;
+        engine.kill_session(&owned).await.unwrap();
+        assert_eq!(engine.find_session(name).await.unwrap(), None);
+    }
+    let seen = std::fs::read_to_string(&size).unwrap();
+    assert_eq!(seen.trim(), "48 160", "its terminal was open");
+    engine.stop().await;
+}
+
 /// Ending a session closes no window that is in another session too, and
 /// ending the server's last session is no failure.
 #[tokio::test(flavor = "multi_thread")]
