@@ -74,7 +74,7 @@ async fn show(
     let (sessions, runs, scheduled, issues) = tokio::join!(
         ask(
             &commands,
-            ahjo_terminals_contract::commands::SessionList { project: None }
+            ahjo_terminals_contract::commands::SessionList::every()
         ),
         ask(
             &commands,

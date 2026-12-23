@@ -251,7 +251,8 @@ async fn served_to_this_call(files: &Commands, roots: &Roots, written: &str) -> 
         _ => Err(Error::new(
             OUTSIDE_ROOTS,
             format!(
-                "{path} is not served to a chat: it is outside the files roots, withheld, or not there"
+                "{path} is not served to a chat: it is outside the files roots, withheld, or not \
+                 there; file_list without a path names the roots"
             ),
         )),
     }

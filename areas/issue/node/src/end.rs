@@ -36,7 +36,7 @@ pub async fn end(
     let stores = stores.map_err(|error| unread("the issues", format!("{error:#}")))?;
     let beads: Vec<&Item> = stores.iter().flat_map(|items| items.iter()).collect();
     let family = family(&issue, &beads);
-    let listed = ask(commands, SessionList { project: None }, WAIT).await;
+    let listed = ask(commands, SessionList::every(), WAIT).await;
     let started: Vec<(SessionSummary, String)> = listed
         .map_err(|error| unread("the sessions", error.message))?
         .sessions

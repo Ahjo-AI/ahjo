@@ -155,9 +155,7 @@ impl Issue {
                 continue;
             }
             let id = NodeId(node.clone());
-            let sessions = self
-                .host
-                .call(id.clone(), SessionList { project: None }, cx);
+            let sessions = self.host.call(id.clone(), SessionList::default(), cx);
             let runs = RunList {
                 from: Some(now_ms()),
                 ..RunList::default()

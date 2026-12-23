@@ -326,8 +326,32 @@ async fn list_sessions(ctx: Arc<Ctx>, args: SessionList) -> Result<SessionsListe
             !place.private && place.project.is_some_and(|p| p.folder == project)
         });
     }
+    let limit = match args.limit {
+        Some(0) => bail!("limit is how many sessions a page holds: at least 1"),
+        Some(limit) => limit as usize,
+        None if ahjo_node_kit::mcp::through_connectors() => CHAT_PAGE,
+        None => usize::MAX,
+    };
+    // A page starts after the session its cursor names, wherever that
+    // session's state has taken it since.
+    let start = match &args.cursor {
+        None => 0,
+        Some(cursor) => match listed.iter().position(|info| info.id == *cursor) {
+            Some(at) => at + 1,
+            None => bail!(
+                "{cursor:?} is not a cursor this listing gave, or its session is gone; list \
+                 again without cursor"
+            ),
+        },
+    };
+    // Reading a state reads a screen, so only a listing by state reads all.
+    let every = listed.len();
+    if args.state.is_none() {
+        listed.drain(..start);
+        listed.truncate(limit);
+    }
     let mut reports = ctx.hub.events(&listed);
-    let sessions = stream::iter(listed.into_iter().map(|info| {
+    let mut sessions: Vec<SessionSummary> = stream::iter(listed.into_iter().map(|info| {
         let report = reports.remove(&info.id);
         let ctx = &ctx;
         async move { session_summary(ctx, info, report).await }
@@ -335,11 +359,30 @@ async fn list_sessions(ctx: Arc<Ctx>, args: SessionList) -> Result<SessionsListe
     .buffered(8)
     .collect()
     .await;
+    let (total, more) = match args.state {
+        None => (every, start + sessions.len() < every),
+        Some(state) => {
+            let total = sessions.iter().filter(|s| s.state == state).count();
+            sessions.drain(..start);
+            sessions.retain(|s| s.state == state);
+            let more = sessions.len() > limit;
+            sessions.truncate(limit);
+            (total, more)
+        }
+    };
+    let last = sessions.last().map(|session| session.id.clone());
     Ok(SessionsListed {
         node: ctx.node.clone(),
         sessions,
+        total,
+        next_cursor: last.filter(|_| more),
     })
 }
+
+/// How many sessions a chat's connector gives at a time when the call names
+/// no limit: a whole list was 27 KB to say whether anything runs
+/// (ahjo-k1dq.10).
+const CHAT_PAGE: usize = 20;
 
 async fn session_summary(
     ctx: &Ctx,

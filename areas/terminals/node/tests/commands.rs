@@ -368,6 +368,35 @@ fn show(screen: &str) {
         };
         assert_eq!(shell["state"], expected, "{shell}");
     }
+    // By state, the total counts that state alone, on a short page too.
+    for name in ["ask-b", "ask-c"] {
+        let program = harness.to_str().unwrap();
+        node.tmux.run(&["new-session", "-d", "-s", name, program]);
+    }
+    for name in ["coding", "ask-b", "ask-c"] {
+        node.tmux.run(&["send-keys", "-t", name, "ask", "Enter"]);
+        eventually("the question", || {
+            session_text(sessions.as_ref(), name)?
+                .contains("Esc to cancel")
+                .then_some(())
+        })
+        .await;
+    }
+    let mut asked = json!({ "state": "needs-input", "limit": 2 });
+    let first = node.call("session_list", asked.clone()).await.unwrap();
+    assert_eq!(first["sessions"].as_array().unwrap().len(), 2, "{first}");
+    assert_eq!(first["total"], 3, "{first}");
+    asked["cursor"] = first["next_cursor"].clone();
+    let last = node.call("session_list", asked).await.unwrap();
+    assert_eq!(last["total"], 3, "{last}");
+    assert!(last.get("next_cursor").is_none(), "{last}");
+    let mut names: Vec<_> = [&first, &last]
+        .iter()
+        .flat_map(|page| page["sessions"].as_array().unwrap())
+        .map(|session| session["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["ask-b", "ask-c", "coding"]);
     node.stop().await;
 }
 

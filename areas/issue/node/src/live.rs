@@ -19,7 +19,7 @@ const CALLER: &str = "issue";
 
 pub async fn read(commands: &Commands) -> Live {
     let (sessions, runs) = tokio::join!(
-        ask(commands, SessionList { project: None }, WAIT),
+        ask(commands, SessionList::every(), WAIT),
         ask(commands, RunList::default(), WAIT)
     );
     let sessions = sessions.ok().map(|listed| {

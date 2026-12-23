@@ -7,12 +7,32 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// List the sessions on this node with their harness, state, panes and activity.
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionList {
     /// Only the sessions of this project: its folder, or a fragment of its name as project search takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// Only the sessions in this state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<SessionState>,
+    /// At most this many sessions. A chat's connector gives 20 when none is named; elsewhere all come.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The next_cursor of the page before, with the same project and state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+impl SessionList {
+    /// Every session, for an area that asks as part of another call: a
+    /// chat's call would otherwise get a chat's page.
+    pub fn every() -> SessionList {
+        SessionList {
+            limit: Some(u32::MAX),
+            ..SessionList::default()
+        }
+    }
 }
 
 /// Read a pane's screen and input blocker. Use --lines or --all for scrollback.
@@ -222,6 +242,12 @@ pub struct SessionReply {
 pub struct SessionsListed {
     pub node: NodeId,
     pub sessions: Vec<SessionSummary>,
+    /// How many sessions there are in all, on this page and the others.
+    #[serde(default)]
+    pub total: usize,
+    /// Where the next page starts; absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -265,7 +291,7 @@ pub enum SessionHarness {
     None,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum SessionState {
     Working,

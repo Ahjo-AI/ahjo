@@ -3,7 +3,7 @@
 use crate::{Files, FilesError};
 use ahjo_core::{Error, TypedCommand};
 use ahjo_files_contract::{
-    BASE_REQUIRED, Diff, FILE_CHANGED, IO_ERROR, Matches, NOT_FOUND, RepoStatus,
+    BASE_REQUIRED, Diff, FILE_CHANGED, IO_ERROR, Matches, NOT_FOUND, OUTSIDE_ROOTS, RepoStatus,
     commands::{
         FileCopy, FileCreateFolder, FileDelete, FileDeleted, FileDiff, FileList, FileListChanges,
         FileListImages, FileListRecent, FileListed, FileMove, FilePath, FileRead, FileReadImage,
@@ -189,20 +189,34 @@ fn on_path<T>(
     raw: &str,
     operation: impl FnOnce(&str) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let at = path(files, raw)?;
+    // A chat runs the command as a tool, anyone else at a command line.
+    let list = match ahjo_node_kit::mcp::through_connectors() {
+        true => "file_list",
+        false => "ahjo file list",
+    };
+    let outside = |error: Error| match error.code == OUTSIDE_ROOTS {
+        true => Error::new(
+            error.code,
+            format!("{}; {list} without a path names them", error.message),
+        ),
+        false => error,
+    };
+    let at = path(files, raw).map_err(outside)?;
     operation(&at).map_err(|error| {
         let at = Path::new(&at);
         if error.code == NOT_FOUND && !at.exists() {
+            // The nearest folder that is there: the parent may be gone too.
+            let near = at.ancestors().skip(1).find(|folder| folder.is_dir());
             Error::new(
                 error.code,
                 format!(
-                    "nothing at {}; ahjo file list {} lists what is there",
+                    "nothing at {}; {list} {} lists what is there",
                     at.display(),
-                    at.parent().unwrap_or(at).display()
+                    near.unwrap_or(at).display()
                 ),
             )
         } else {
-            error
+            outside(error)
         }
     })
 }

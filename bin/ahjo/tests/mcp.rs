@@ -2242,3 +2242,107 @@ async fn a_bead_a_chat_changes_names_the_chat() {
         assert_eq!(kept(&format!("{other}/assignee")), "lane-a", "{agent}");
     }
 }
+
+/// A chat gets the sessions 20 at a time unless it names a limit, with how
+/// many there are and where the next page starts; the node's own callers get
+/// them all, as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_gets_the_session_list_in_pages() {
+    let Some((tmux, node)) = fresh_node("ahjo-pages") else {
+        return;
+    };
+    for n in 0..23 {
+        let name = format!("many-{n}");
+        tmux.run(&["new-session", "-d", "-s", &name, "sleep 600"]);
+    }
+    let read = |arguments: Value| json!({ "command": "session_list", "arguments": arguments });
+    let set = "/mcp/assistant";
+    let (door, own) = (node.door(), node.address);
+    let mut every = json!(null);
+    for tries in 0.. {
+        every = call(own, set, "command_read", read(json!({}))).await["structuredContent"].clone();
+        if every["total"].as_u64() >= Some(23) {
+            break;
+        }
+        assert!(tries < 100, "the sessions were never listed: {every}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let ids = |page: &Value| -> Vec<String> {
+        let sessions = page["sessions"].as_array().unwrap();
+        (sessions.iter())
+            .map(|session| session["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(every["total"], ids(&every).len(), "{every}");
+    assert!(every.get("next_cursor").is_none(), "{every}");
+
+    let first = call(door, set, "command_read", read(json!({}))).await["structuredContent"].clone();
+    assert_eq!(ids(&first).len(), 20, "{first}");
+    assert_eq!(first["total"], every["total"]);
+    let next = read(json!({ "cursor": first["next_cursor"] }));
+    let last = call(door, set, "command_read", next).await["structuredContent"].clone();
+    assert!(last.get("next_cursor").is_none(), "{last}");
+    assert_eq!([ids(&first), ids(&last)].concat(), ids(&every));
+
+    let gone = call(door, set, "command_read", read(json!({ "cursor": "gone" }))).await;
+    let gone = error_of(&gone)["message"].to_string();
+    assert!(gone.contains("list again without cursor"), "{gone}");
+    let none = call(door, set, "command_read", read(json!({ "limit": 0 }))).await;
+    assert!(
+        error_of(&none)["message"]
+            .to_string()
+            .contains("at least 1")
+    );
+}
+
+/// The refusals chats met most name a next call, and that call works
+/// (ahjo-k1dq.10).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_common_refusal_names_a_next_step_that_works() {
+    let Some((tmux, node)) = fresh_node("ahjo-refusals") else {
+        return;
+    };
+    let set = "/mcp/assistant";
+    let door = node.door();
+    let dir = tmux.dir().to_str().unwrap();
+    let says = |result: &Value| error_of(result)["message"].as_str().unwrap().to_owned();
+    let read = |command: &str, arguments: Value| {
+        call(
+            door,
+            set,
+            "command_read",
+            json!({ "command": command, "arguments": arguments }),
+        )
+    };
+
+    for (command, arguments) in [
+        ("file_list", json!({ "path": "/" })),
+        ("file_read", json!({ "path": "/etc/hostname" })),
+        (
+            "harness_show_shape",
+            json!({ "dir": "/", "harness": "codex" }),
+        ),
+    ] {
+        let refused = says(&read(command, arguments).await);
+        assert!(
+            refused.contains("file_list without a path names"),
+            "{command}: {refused}"
+        );
+    }
+    let roots = read("file_list", json!({})).await;
+    assert!(roots.to_string().contains(dir), "{roots}");
+
+    // The folder it names is one that is there, however much is missing.
+    let missing = format!("{dir}/no/such/note.md");
+    let refused = says(&read("file_read", json!({ "path": missing })).await);
+    let folder = (refused.split_once("; file_list "))
+        .and_then(|(_, rest)| rest.strip_suffix(" lists what is there"))
+        .unwrap_or_else(|| panic!("{refused}"));
+    let listed = read("file_list", json!({ "path": folder })).await;
+    assert_eq!(listed["isError"], false, "{refused}: {listed}");
+
+    let refused = says(&read("issue_show", json!({ "ref": "nowhere-1" })).await);
+    assert!(refused.contains("issue_search finds"), "{refused}");
+    let found = read("issue_search", json!({ "query": "nowhere" })).await;
+    assert_eq!(found["isError"], false, "{found}");
+}

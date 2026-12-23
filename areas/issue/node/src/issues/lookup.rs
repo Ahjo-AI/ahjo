@@ -34,6 +34,11 @@ impl Issues {
                 folder: folder.clone(),
                 id,
             }),
+            // A chat cannot add a project; it can look for the issue meant.
+            [] if ahjo_node_kit::mcp::through_connectors() => bail!(
+                "no Beads store in this node's [issue] projects has the prefix of {id}; \
+                 issue_search finds an issue by its words"
+            ),
             [] => bail!(
                 "no Beads store in this node's [issue] projects has the prefix of {id}; to read its project, {}",
                 super::config::ADDING
