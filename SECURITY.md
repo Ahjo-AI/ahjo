@@ -152,9 +152,11 @@ rules and no tokens, as before.
   with a line naming the connector and the call. An actor a change names
   (`by`, `actor`, `updated_by`, `author`, a track record's `by`) is the
   connector, and a scheduled prompt's and an issue comment's always are; an
-  actor left out is `agent:ahjo`. A Bead's history names the chat as who
-  changed it (`bd --actor`), except that a claim made for someone names
-  them; a GitHub issue's names the node's user, whose `gh` writes it. So an agent, and the user, can
+  actor left out is `agent:ahjo`. A Bead names the chat that created it,
+  claimed it, commented on it or changed its status. For a change of its
+  text, only Ahjo's record of the chats' calls names the chat. A claim made
+  for someone names them, and a GitHub issue names the node's user, whose
+  `gh` writes it. So an agent, and the user, can
   tell what a chat did from what the user did. A reply
   that answers a menu, and a slash command, pass unmarked, since the program
   must read them as typed (`bin/ahjo/src/lib.rs`, `mark_arrival`).
@@ -171,6 +173,22 @@ rules and no tokens, as before.
   still print the file (`areas/files/node/src/roots.rs`,
   `withheld_from_connectors`; `bin/ahjo/tests/mcp.rs`,
   `what_is_withheld_from_connectors_is_hidden_from_chats_alone`).
+- **Some questions on the Desk are kept from chats.** A question can be marked
+  as not for chats, and so can a whole desk. For a chat, a marked one does not
+  exist: the Desk server gives the answer it gives for one that never was. The
+  server lets a chat use only the commands on a short list, so a new command
+  is closed to chats until somebody adds it. The mark holds for every round of
+  a question, whichever round it came with.
+- **What is written elsewhere about a marked question.** Its Bead is told only
+  that it was answered. Its answer is not written to the brain, unless that
+  brain's settings say that no chat reads it. Ahjo does not check that those
+  settings are true.
+- **What the mark does not do.** A missing number in the list still shows that
+  a question was kept. What was written to the brain or to a Bead before the
+  mark stays there. The mark holds only for calls that come in as a chat's: an
+  agent in a terminal reads everything, and so does a chat that starts one.
+  When a chat sends an answer, the record says which chat it came from, but no
+  program can check that the user said it.
 - **An assistant may work from a computer of its own.** Muse does, on one
   that Meta runs. Its GitHub account has no rights on this repository: it
   sends changes from a fork, and an agent on the user's machine reviews them
