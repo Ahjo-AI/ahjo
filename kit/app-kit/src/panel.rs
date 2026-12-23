@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 type Head = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 type MayClose = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 type Focus = Rc<dyn Fn(&App) -> Option<FocusHandle>>;
+type KeptNow = Rc<dyn Fn(&App) -> Option<Kept>>;
 
 /// What a page shows in the panel.
 pub trait PanelView: Render {
@@ -147,7 +148,7 @@ pub struct Panel {
     /// It was brought back and not opened yet.
     pub waiting: Option<Entity<crate::kept_panels::Waiting>>,
     pub(crate) label: Rc<dyn Fn(&App) -> SharedString>,
-    pub(crate) kept: Rc<dyn Fn(&App) -> Option<Kept>>,
+    pub(crate) kept: KeptNow,
     pub(crate) head: Head,
     pub(crate) can_go_back: Rc<dyn Fn(&App) -> bool>,
     pub(crate) go_back: Run,
