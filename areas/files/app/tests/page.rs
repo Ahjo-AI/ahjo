@@ -3846,23 +3846,34 @@ fn find_plan(cx: &mut VisualTestContext) {
     shows(cx, "hit-plan.md");
 }
 
-/// Folders or Changes pressed over a find shows that list, the words kept
-/// in the field; the keyboard steps through the list shown, and an edit of
-/// the words finds again (ahjo-swo2).
+/// Changes pressed over a find shows what changed (ahjo-swo2).
 #[gpui::test]
-fn a_tab_pressed_over_a_find_shows_its_list_until_the_words_are_edited(cx: &mut TestAppContext) {
-    let root = a_folder_to_find_in("files-tab-over-find");
+fn changes_pressed_over_a_find_shows_its_list_until_the_words_are_edited(cx: &mut TestAppContext) {
+    a_tab_over_a_find(cx, "files-side-changes", "group-proj");
+}
+
+/// Folders pressed over a find shows the folders (ahjo-swo2).
+#[gpui::test]
+fn folders_pressed_over_a_find_shows_its_list_until_the_words_are_edited(cx: &mut TestAppContext) {
+    a_tab_over_a_find(cx, "files-side-folders", "file-row-loose.txt");
+}
+
+/// `tab` pressed over a find shows its list, which holds `row`, the words
+/// kept in the field; the keyboard steps through the list shown, and an edit
+/// of the words finds again.
+fn a_tab_over_a_find(cx: &mut TestAppContext, tab: &'static str, row: &'static str) {
+    let root = a_folder_to_find_in(&format!("{tab}-over-find"));
     let running = start(root.clone());
     let (page, cx) = with_a_find(cx, &running);
     let words =
         |cx: &mut VisualTestContext| page.read_with(cx, |p, cx| p.query.read(cx).text.clone());
-    // From the other tab, and the tab already chosen.
-    for (tab, row) in [
-        ("files-side-changes", "group-proj"),
-        ("files-side-changes", "group-proj"),
-        ("files-side-folders", "file-row-loose.txt"),
-        ("files-side-folders", "file-row-loose.txt"),
-    ] {
+    // From the other tab, then with the tab already chosen.
+    let other = match tab {
+        "files-side-folders" => "files-side-changes",
+        _ => "files-side-folders",
+    };
+    click(cx, other);
+    for _ in 0..2 {
         find_plan(cx);
         assert!(cx.debug_bounds(row).is_none(), "the find's results show");
         click(cx, tab);
