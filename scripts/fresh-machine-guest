@@ -737,7 +737,7 @@ desk_uninstall() {
 	local out code left=() program data=$HOME/.local/share/ahjo/desk extra
 	out=$(ahjo uninstall desk 2>&1)
 	code=$?
-	sed 's/^/  /' <<<"$out"
+	printf '%s\n' "$out" | sed 's/^/  /'
 	if [[ $code == 0 ]]; then pass uninstall-exit "ahjo uninstall desk exited 0"; else fail uninstall-exit "ahjo uninstall desk exited $code"; fi
 	for program in ahjo desk ahjo-desk; do
 		[[ -e $HOME/.local/bin/$program ]] && left+=("$program")
