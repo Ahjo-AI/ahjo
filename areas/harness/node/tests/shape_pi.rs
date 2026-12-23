@@ -792,6 +792,20 @@ async fn context_and_settings() {
         "start"
     );
     assert_eq!(instruction(&v, &repo.join("AGENTS.md"))["load"], "off");
+    // A subfolder's link to that off file loads: only a file that
+    // loads is recorded as seen.
+    std::fs::create_dir_all(repo.join("sub")).unwrap();
+    std::os::unix::fs::symlink(repo.join("AGENTS.md"), repo.join("sub/AGENTS.md")).unwrap();
+    let v = shape(&node, &repo.join("sub")).await;
+    assert_eq!(
+        instruction(&v, &repo.join("sub/AGENTS.md"))["load"],
+        "start"
+    );
+    assert_eq!(instruction(&v, &repo.join("AGENTS.md"))["load"], "off");
+    assert_eq!(
+        instruction(&v, &repo.join("AGENTS.override.md"))["load"],
+        "start"
+    );
 
     let v = shape(&node, &worktree).await;
     let setting = |key: &str, value: Value| {
@@ -1139,6 +1153,12 @@ async fn context_submodule_worktree_and_links() {
     std::fs::remove_file(wt.join("AGENTS.md")).unwrap();
     let v = shape(&node, &wt).await;
     assert_eq!(instruction(&v, &main.join("AGENTS.md"))["load"], "start");
+    // A worktree file linked to the main checkout's loads, though the
+    // main one is shown off: only a file that loads is seen.
+    std::os::unix::fs::symlink(main.join("AGENTS.md"), wt.join("AGENTS.md")).unwrap();
+    let v = shape(&node, &wt).await;
+    assert_eq!(instruction(&v, &wt.join("AGENTS.md"))["load"], "start");
+    assert_eq!(instruction(&v, &main.join("AGENTS.md"))["load"], "off");
     node.stop().await;
     for d in [&home, &srv] {
         std::fs::remove_dir_all(d).unwrap();
@@ -1214,6 +1234,197 @@ async fn patterns_loose_skills_and_mode() {
     assert_eq!(s["on"], true, "the override is refused whole: {s}");
     assert!(
         v["notes"].to_string().contains("refused"),
+        "{:#}",
+        v["notes"]
+    );
+    // A saved "no" wins over `always`, and the mode fact says so
+    // rather than contradicting the trust fact.
+    put(
+        &agent.join("trust.json"),
+        &json!({canon(&project): false}).to_string(),
+    );
+    let v = shape(&node, &project).await;
+    assert_eq!(find(&v, "facts", "about", "trust")["value"], "not trusted");
+    let mode = find(&v, "facts", "about", "mode");
+    assert!(
+        !mode["value"]
+            .as_str()
+            .unwrap()
+            .contains("load in every mode"),
+        "{mode}"
+    );
+    node.stop().await;
+    for d in [&home, &srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// What a project switches off stays off: the first entry for a file
+/// wins, on or off, as `pi config --local` writes it, and an
+/// `autoload: false` entry enters only what its patterns name. A
+/// manifest glob may start with `./`, and a `pi` key that only
+/// describes its package is no manifest.
+#[tokio::test(flavor = "multi_thread")]
+async fn switched_off_glob_and_described_packages() {
+    let home = fresh_dir("ahjo-harness-pi-off-home");
+    let srv = fresh_dir("ahjo-harness-pi-off-srv");
+    let project = srv.join("proj");
+    std::fs::create_dir_all(project.join(".git")).unwrap();
+    put(&project.join(".git/HEAD"), "ref: refs/heads/main\n");
+    let agent = home.join(".pi/agent");
+    let put_skill = |folder: &Path, name: &str| {
+        put(
+            &folder.join("SKILL.md"),
+            &format!("---\nname: {name}\ndescription: {name}.\n---\n"),
+        );
+    };
+    let put_ext = |path: &Path| {
+        put(
+            path,
+            "export default (pi) => { pi.on(\"input\", () => {}); };\n",
+        );
+    };
+    // The user's skill and extension, switched off for this project.
+    put_skill(&agent.join("skills/switched"), "switched");
+    put_ext(&agent.join("extensions/switched.ts"));
+    // The user's package, partly switched off for this project.
+    let foo = agent.join("npm/node_modules/foo");
+    put_skill(&foo.join("skills/foo"), "foo");
+    put_skill(&foo.join("skills/kept"), "kept");
+    put_ext(&foo.join("extensions/foo.ts"));
+    put_ext(&foo.join("extensions/kept.ts"));
+    // A manifest whose globs start with `./`; its `!./` exclusion
+    // excludes nothing in Pi.
+    put(
+        &srv.join("globpkg/package.json"),
+        &json!({"pi": {
+            "skills": ["./skills/*", "!./skills/bad"],
+            "extensions": ["./extensions/*.ts"]
+        }})
+        .to_string(),
+    );
+    put_skill(&srv.join("globpkg/skills/good"), "good");
+    put_skill(&srv.join("globpkg/skills/bad"), "bad");
+    put_ext(&srv.join("globpkg/extensions/g.ts"));
+    // A `pi` key that only describes the package: the convention
+    // folders give, and a lone `index.ts` loads.
+    put(
+        &srv.join("described/package.json"),
+        &json!({"pi": {"image": "x.png", "video": "x.mp4", "changelogPath": "CHANGELOG.md"}})
+            .to_string(),
+    );
+    put_skill(&srv.join("described/skills/dskill"), "dskill");
+    put_ext(&srv.join("described/extensions/d.ts"));
+    put(&srv.join("described/prompts/d.md"), "A prompt.\n");
+    put(
+        &srv.join("described-index/package.json"),
+        &json!({"pi": {"image": "x.png"}}).to_string(),
+    );
+    put_ext(&srv.join("described-index/index.ts"));
+    put(
+        &agent.join("settings.json"),
+        &json!({"packages": [
+            "npm:foo",
+            srv.join("globpkg").to_string_lossy(),
+            srv.join("described").to_string_lossy(),
+            srv.join("described-index").to_string_lossy()
+        ]})
+        .to_string(),
+    );
+    let user_skill = agent.join("skills/switched/SKILL.md");
+    let user_ext = agent.join("extensions/switched.ts");
+    put(
+        &project.join(".pi/settings.json"),
+        &json!({
+            "skills": [
+                user_skill.to_string_lossy(),
+                format!("-{}", user_skill.to_string_lossy())
+            ],
+            "extensions": [
+                user_ext.to_string_lossy(),
+                format!("-{}", user_ext.to_string_lossy())
+            ],
+            "packages": [
+                {"source": "npm:foo", "autoload": false,
+                 "skills": ["-skills/foo"], "extensions": ["-extensions/foo.ts"]}
+            ]
+        })
+        .to_string(),
+    );
+    put(
+        &agent.join("trust.json"),
+        &json!({canon(&project): true}).to_string(),
+    );
+    let node = start(&home).await;
+    let v = shape(&node, &project).await;
+    let hook = |ends: &str| {
+        v["hooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|h| h["run"].as_str().unwrap().ends_with(ends))
+            .collect::<Vec<_>>()
+    };
+    let project_settings = project.join(".pi/settings.json");
+    let project_settings = project_settings.to_string_lossy();
+    // Case A: the project's `-` entries win over the user's folders.
+    let switched: Vec<&Value> = v["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["name"] == "switched")
+        .collect();
+    assert_eq!(switched.len(), 1, "{switched:#?}");
+    assert_eq!(switched[0]["load"], "off", "{}", switched[0]);
+    assert!(
+        switched[0]["why"]
+            .as_str()
+            .unwrap()
+            .contains(project_settings.as_ref()),
+        "{}",
+        switched[0]
+    );
+    let switched_ext = hook("extensions/switched.ts");
+    assert_eq!(switched_ext.len(), 1, "{switched_ext:#?}");
+    assert_eq!(switched_ext[0]["on"], false, "{}", switched_ext[0]);
+    assert!(
+        switched_ext[0]["note"]
+            .as_str()
+            .unwrap()
+            .contains(project_settings.as_ref()),
+        "{}",
+        switched_ext[0]
+    );
+    // Case B: the named files are off, the rest of the user's package
+    // still loads.
+    assert_eq!(skill(&v, "foo")["load"], "off");
+    assert!(
+        skill(&v, "foo")["why"]
+            .as_str()
+            .unwrap()
+            .contains(project_settings.as_ref()),
+        "{}",
+        skill(&v, "foo")
+    );
+    assert_eq!(skill(&v, "kept")["load"], "start");
+    let foo_ext = hook("foo/extensions/foo.ts");
+    assert_eq!(foo_ext.len(), 1, "{foo_ext:#?}");
+    assert_eq!(foo_ext[0]["on"], false, "{}", foo_ext[0]);
+    let kept_ext = hook("foo/extensions/kept.ts");
+    assert_eq!(kept_ext.len(), 1, "{kept_ext:#?}");
+    assert_eq!(kept_ext[0]["on"], true, "{}", kept_ext[0]);
+    // `./` globs find their files; `!./skills/bad` excludes nothing.
+    assert_eq!(skill(&v, "good")["load"], "start");
+    assert_eq!(skill(&v, "bad")["load"], "start");
+    assert_eq!(hook("globpkg/extensions/g.ts")[0]["on"], true);
+    // A describing `pi` key: folders and the lone index load.
+    assert_eq!(skill(&v, "dskill")["load"], "start");
+    assert_eq!(hook("described/extensions/d.ts")[0]["on"], true);
+    assert_eq!(hook("described-index/index.ts")[0]["on"], true);
+    assert!(
+        v["notes"]
+            .to_string()
+            .contains("1 of 1 prompt template(s) load"),
         "{:#}",
         v["notes"]
     );

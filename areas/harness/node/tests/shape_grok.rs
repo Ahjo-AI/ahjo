@@ -833,6 +833,20 @@ async fn hooks_and_skills_as_grok_has_them() {
         &home.join(".cursor/skills/shell/SKILL.md"),
         "---\nname: shell\ndescription: Cursor's shell.\n---\n",
     );
+    // Names outside ASCII: a letter becomes a hyphen, and a name with
+    // nothing left takes its folder's name.
+    put(
+        &home.join(".grok/skills/päivä/SKILL.md"),
+        "---\nname: päivä\ndescription: A day.\n---\n",
+    );
+    put(
+        &home.join(".grok/skills/日本語/SKILL.md"),
+        "---\nname: 日本語\ndescription: Japanese.\n---\n",
+    );
+    put(
+        &home.join(".grok/skills/韓国語/SKILL.md"),
+        "---\nname: 한국어\ndescription: Korean.\n---\n",
+    );
     put(
         &home.join(".claude/settings.json"),
         &json!({"enabledPlugins": {"mine@market": true}}).to_string(),
@@ -860,6 +874,9 @@ async fn hooks_and_skills_as_grok_has_them() {
     );
     let skill = find(&v, "skills", "name", "my-skill-two");
     assert_eq!(skill["description"], "Does a thing.");
+    for name in ["p-iv", "日本語", "韓国語"] {
+        assert_eq!(find(&v, "skills", "name", name)["load"], "start", "{name}");
+    }
     assert!(
         !v["skills"]
             .as_array()
@@ -983,7 +1000,16 @@ async fn claude_import_marker_and_event_names() {
     );
     put(
         &home.join(".claude/settings.local.json"),
-        &json!({"permissions": {"allow": ["Bash(user-local-allow)"]}}).to_string(),
+        &json!({
+            "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "user-local-claude-hook"}]}]},
+            "permissions": {
+                "allow": ["Bash(user-local-allow)"],
+                "deny": ["Bash(user-local-deny)"],
+                "ask": ["Bash(user-local-ask)"],
+                "defaultMode": "dontAsk"
+            }
+        })
+        .to_string(),
     );
     put(
         &project.join(".claude/settings.json"),
@@ -995,7 +1021,16 @@ async fn claude_import_marker_and_event_names() {
     );
     put(
         &project.join(".claude/settings.local.json"),
-        &json!({"permissions": {"allow": ["Bash(proj-local-allow)"]}}).to_string(),
+        &json!({
+            "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "proj-local-claude-hook"}]}]},
+            "permissions": {
+                "allow": ["Bash(proj-local-allow)"],
+                "deny": ["Bash(proj-local-deny)"],
+                "ask": ["Bash(proj-local-ask)"],
+                "defaultMode": "bypassPermissions"
+            }
+        })
+        .to_string(),
     );
     // Cursor's names: a flat entry and a matcher group.
     put(
@@ -1012,6 +1047,8 @@ async fn claude_import_marker_and_event_names() {
             "SubagentEnd": [{"hooks": [{"type": "command", "command": "sub-end"}]}],
             "pre_tool_use": [{"hooks": [{"type": "command", "command": "snake-pre"}]}],
             "beforeShellExecution": [{"hooks": [{"type": "command", "command": "before-shell"}]}],
+            "afterAgentResponse": [{"hooks": [{"type": "command", "command": "after-response"}]}],
+            "afterAgentThought": [{"hooks": [{"type": "command", "command": "after-thought"}]}],
             "NoSuch": [{"hooks": [{"type": "command", "command": "no-such"}]}],
             "PermissionRequest": [{"hooks": [{"type": "command", "command": "perm-req"}]}]
         }})
@@ -1057,7 +1094,12 @@ async fn claude_import_marker_and_event_names() {
         "a parent folder's entry is not read: {:#}",
         v["servers"]
     );
-    for run in ["user-claude-hook", "proj-claude-hook"] {
+    for run in [
+        "user-claude-hook",
+        "proj-claude-hook",
+        "user-local-claude-hook",
+        "proj-local-claude-hook",
+    ] {
         let h = find(&v, "hooks", "run", run);
         assert_eq!(h["on"], false, "{run}: {h}");
         assert!(
@@ -1068,8 +1110,8 @@ async fn claude_import_marker_and_event_names() {
             "{run}: {h}"
         );
     }
-    // `allow` and `defaultMode` from `settings.json` are dropped;
-    // `deny`, `ask` and the local files' rules stand.
+    // `allow` and `defaultMode` are dropped from both file names,
+    // `settings.local.json` included; `deny` and `ask` stand.
     let setting = |value: &str| {
         v["settings"]
             .as_array()
@@ -1079,7 +1121,15 @@ async fn claude_import_marker_and_event_names() {
             .unwrap_or_else(|| panic!("no setting with {value}: {:#}", v["settings"]))
             .clone()
     };
-    for dropped in ["user-allow", "proj-allow", "acceptEdits"] {
+    for dropped in [
+        "user-allow",
+        "proj-allow",
+        "acceptEdits",
+        "user-local-allow",
+        "proj-local-allow",
+        "dontAsk",
+        "bypassPermissions",
+    ] {
         assert!(
             setting(dropped)["why"]
                 .as_str()
@@ -1093,8 +1143,10 @@ async fn claude_import_marker_and_event_names() {
         "user-deny",
         "user-ask",
         "proj-deny",
-        "user-local-allow",
-        "proj-local-allow",
+        "user-local-deny",
+        "user-local-ask",
+        "proj-local-deny",
+        "proj-local-ask",
     ] {
         assert!(setting(kept)["why"].is_null(), "{kept}: {}", setting(kept));
     }
@@ -1115,6 +1167,8 @@ async fn claude_import_marker_and_event_names() {
         ("sub-end", "SubagentStop", "SubagentEnd"),
         ("snake-pre", "PreToolUse", "pre_tool_use"),
         ("before-shell", "PreToolUse", "beforeShellExecution"),
+        ("after-response", "Stop", "afterAgentResponse"),
+        ("after-thought", "PostToolUse", "afterAgentThought"),
         ("named-file", "SessionEnd", "SessionEnd"),
     ] {
         let h = find(&v, "hooks", "run", run);

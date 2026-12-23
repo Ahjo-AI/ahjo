@@ -57,10 +57,11 @@
 //! and the launch folder's own entry under its `projects`, and the
 //! project's `.mcp.json` files. When `[claude_compat] imported` is
 //! true, as `/import-claude` writes it, Grok no longer reads Claude's
-//! servers, the hooks in Claude's `settings.json` files, or the
-//! `allow` rules and `defaultMode` in them; `deny` and `ask` still
-//! hold, and Claude's instructions, skills and commands still load
-//! (07-mcp-servers, 22-permissions-and-safety, and `inspect` for the
+//! servers, the hooks in Claude's `settings.json` and
+//! `settings.local.json` files, or the `allow` rules and
+//! `defaultMode` in them; `deny` and `ask` still hold, and Claude's
+//! instructions, skills and commands still load (07-mcp-servers,
+//! 22-permissions-and-safety, and `inspect` for the
 //! hooks and `~/.claude.json`).
 //!
 //! Hook event names are read as Grok reads them: Cursor's camelCase
@@ -847,15 +848,13 @@ fn instructions(
 }
 
 /// A skill's name as Grok writes it: lower case, and anything that is
-/// not a letter or a digit a hyphen (08-skills). A letter outside
-/// ASCII is dropped, as `ä` is (seen in `inspect`).
+/// not an ASCII letter or digit a hyphen (08-skills), a letter
+/// outside ASCII included: `päivä` is `p-iv` (seen in `inspect`).
 fn skill_name(written: &str) -> String {
     let mut out = String::new();
     for c in written.chars() {
         if c.is_ascii_alphanumeric() {
             out.extend(c.to_lowercase());
-        } else if c.is_alphabetic() {
-            continue;
         } else if !out.is_empty() && !out.ends_with('-') {
             out.push('-');
         }
@@ -922,14 +921,27 @@ fn skill_file(file: &Path, origin: Origin, folder_name: &str) -> Option<SeenSkil
         .filter(|d| !d.trim().is_empty())
         .cloned()
         .unwrap_or_else(|| first_paragraph(&text));
+    // A name with nothing ASCII in it leaves nothing; Grok then uses
+    // the folder's name.
+    let name = skill_name(
+        front
+            .get("name")
+            .filter(|n| !n.is_empty())
+            .map(String::as_str)
+            .unwrap_or(folder_name),
+    );
+    let name = if name.is_empty() {
+        let folder = skill_name(folder_name);
+        if folder.is_empty() {
+            folder_name.to_owned()
+        } else {
+            folder
+        }
+    } else {
+        name
+    };
     Some(SeenSkill {
-        name: skill_name(
-            front
-                .get("name")
-                .filter(|n| !n.is_empty())
-                .map(String::as_str)
-                .unwrap_or(folder_name),
-        ),
+        name,
         description,
         path: shown(file),
         target: file.parent().and_then(target).map(|p| shown(&p)),
@@ -1340,6 +1352,8 @@ fn grok_event(written: &str) -> Option<&'static str> {
         "subagentend" => Some("SubagentStop"),
         "beforeshellexecution" | "beforemcpexecution" | "beforereadfile" => Some("PreToolUse"),
         "aftershellexecution" | "aftermcpexecution" | "afterfileedit" => Some("PostToolUse"),
+        "afteragentresponse" => Some("Stop"),
+        "afteragentthought" => Some("PostToolUse"),
         "beforesubmitprompt" => Some("UserPromptSubmit"),
         _ => None,
     };
@@ -1494,7 +1508,7 @@ fn hooks(
                     false,
                     false,
                 ),
-                imported.is_some() && name == "settings.json",
+                imported.is_some(),
             ));
         }
     }
@@ -1553,7 +1567,7 @@ fn hooks(
                             false,
                             false,
                         ),
-                        imported.is_some() && name == "settings.json",
+                        imported.is_some(),
                     ));
                 }
             }
@@ -1716,36 +1730,27 @@ fn settings(
     }
     // Claude's permission rules reach Grok, the user's and the
     // project's, `settings.local.json` included
-    // (22-permissions-and-safety).
+    // (22-permissions-and-safety). After a Claude import both file
+    // names count alike: only `deny` and `ask` apply.
     let imported = claude_imported(layers);
-    // The last flag: a `settings.json`, whose `allow` rules and
-    // `defaultMode` the import marker drops. What it does to
-    // `settings.local.json` was not seen, so those rows stand.
-    let mut permission_files: Vec<(PathBuf, Origin, bool, bool)> = vec![
+    let mut permission_files: Vec<(PathBuf, Origin, bool)> = vec![
         (
             roots.home.dir.join(".claude/settings.json"),
             Origin::User,
             false,
-            true,
         ),
         (
             roots.home.dir.join(".claude/settings.local.json"),
             Origin::User,
             false,
-            false,
         ),
     ];
     for d in &scope.project_dirs {
-        permission_files.push((d.join(".claude/settings.json"), Origin::Project, true, true));
-        permission_files.push((
-            d.join(".claude/settings.local.json"),
-            Origin::Local,
-            true,
-            false,
-        ));
+        permission_files.push((d.join(".claude/settings.json"), Origin::Project, true));
+        permission_files.push((d.join(".claude/settings.local.json"), Origin::Local, true));
     }
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    for (file, origin, project, settings_json) in permission_files {
+    for (file, origin, project) in permission_files {
         if !seen.insert(shown(&canonical(&file))) {
             continue;
         }
@@ -1757,10 +1762,9 @@ fn settings(
                 continue;
             }
             // The import marker drops Claude's `allow` rules and
-            // `defaultMode`; `deny` and `ask` still hold.
-            let dropped = imported.is_some()
-                && settings_json
-                && matches!(key.as_str(), "allow" | "defaultMode");
+            // `defaultMode`, in `settings.local.json` as in
+            // `settings.json`; `deny` and `ask` still hold.
+            let dropped = imported.is_some() && matches!(key.as_str(), "allow" | "defaultMode");
             out.push(Setting {
                 key: format!("permissions.{key}"),
                 value,

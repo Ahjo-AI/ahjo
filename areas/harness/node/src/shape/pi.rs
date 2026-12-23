@@ -38,11 +38,11 @@
 //! the outer repository's file loads too (resource-loader.js
 //! `findShadowedContextFile`).
 //!
-//! Packages: a folder's `package.json` `pi` key, when there is one,
-//! names all it gives, by path, glob and `!`/`+`/`-` patterns; without
-//! one its `extensions`, `skills` and `prompts` folders give, and a
-//! local folder with none of those loads its `index.ts` as an
-//! extension. A package entry with filters, or with
+//! Packages: a folder's `package.json` `pi` key, when it lists
+//! resources, names all it gives, by path, glob and `!`/`+`/`-`
+//! patterns; without one its `extensions`, `skills` and `prompts`
+//! folders give, and a local folder with none of those loads its
+//! `index.ts` as an extension. A package entry with filters, or with
 //! `autoload: false` and `+path` entries as `pi config` writes, loads
 //! only what it names; the same package in both settings files counts
 //! once by name without its version, the project's, unless the
@@ -54,9 +54,10 @@
 //! all the way down. `skills`, `extensions`, `prompts` and `packages`
 //! are read from each file on its own, so both lists apply. Resources
 //! resolve in this order: project settings entries, project folders,
-//! user settings entries, user folders, then packages last
-//! (package-manager.js). A skill with no description does not load;
-//! one with `disable-model-invocation` is left out of the prompt and
+//! user settings entries, user folders, then packages last, and the
+//! first entry for a file wins, on or off (package-manager.js). A
+//! skill with no description does not load; one with
+//! `disable-model-invocation` is left out of the prompt and
 //! runs only when asked for by name.
 //!
 //! MCP servers are in `<agent folder>/mcp.json` and, when trusted,
@@ -487,8 +488,12 @@ fn instructions(agent: &Path, dir: &Path, root: Option<&Path>, trust: &Trust) ->
             if first {
                 winner = Some(name.to_owned());
             }
-            // The same file by real path loads once.
-            if !seen.insert(shown(&canonical(&path))) {
+            // The same file by real path loads once. A file that does
+            // not load here is not recorded as seen: a worktree's
+            // `AGENTS.md` linked to the main checkout's still loads,
+            // though the main one is shown off.
+            let real = shown(&canonical(&path));
+            if seen.contains(&real) {
                 continue;
             }
             i.basis = Some(Basis::Inferred);
@@ -504,6 +509,9 @@ fn instructions(agent: &Path, dir: &Path, root: Option<&Path>, trust: &Trust) ->
                     "{} in this folder is read instead",
                     winner.as_deref().unwrap_or_default()
                 ));
+            }
+            if i.load == Load::Start {
+                seen.insert(real);
             }
             out.push(i);
         }
@@ -529,6 +537,11 @@ struct Resource {
     off_why: Option<String>,
     basis: Basis,
     modes: Vec<Mode>,
+    /// Whether Pi enters it at all, so it holds its place against a
+    /// later entry for the same file. What waits for trust, and what
+    /// an `autoload: false` entry does not name, is never entered: it
+    /// is shown only when nothing entered gives the file.
+    entered: bool,
 }
 
 impl Resource {
@@ -540,6 +553,7 @@ impl Resource {
             off_why: None,
             basis: Basis::Inferred,
             modes: vec![],
+            entered: true,
         }
     }
 
@@ -840,14 +854,23 @@ fn extension_files(rec: &mut Recorder, folder: &Path, origin: Origin) -> Vec<Pat
     out
 }
 
-/// A folder's `package.json` `pi` key, when it has one that is not
-/// null (package-manager.js `readPiManifest`).
+/// A folder's `package.json` `pi` key, when it is a manifest: it
+/// holds a list of strings for `extensions`, `skills`, `prompts` or
+/// `themes`. A key that only describes the package, with an `image`,
+/// a `video` or a `changelogPath`, is no manifest and the convention
+/// folders give (package-manager.js `readPiManifest`,
+/// `hasManifestResourceFields`; pi-manifest.js).
 fn pi_manifest(rec: &mut Recorder, folder: &Path, origin: Origin) -> Option<Value> {
     let pkg = rec.json(&folder.join("package.json"), origin, false)?;
-    match pkg.get("pi") {
-        Some(v) if !v.is_null() => Some(v.clone()),
-        _ => None,
-    }
+    let manifest = pkg.get("pi")?;
+    let lists_resources = ["extensions", "skills", "prompts", "themes"]
+        .iter()
+        .any(|kind| {
+            manifest[kind]
+                .as_array()
+                .is_some_and(|entries| entries.iter().all(Value::is_string))
+        });
+    lists_resources.then(|| manifest.clone())
 }
 
 /// What a folder's `package.json` `pi.<kind>` names, when it names any
@@ -942,8 +965,15 @@ fn collect_from_path(rec: &mut Recorder, path: &Path, kind: &str, origin: Origin
 
 /// The paths under `folder` a manifest glob names, files and folders,
 /// hidden ones left out (package-manager.js `globSync` with
-/// `dot: false`).
+/// `dot: false`). A leading `./` is dropped, as Pi's own package
+/// example writes its globs; a `!` pattern keeps it, and so excludes
+/// nothing (that path goes through `enabled_by`, not here).
 fn glob_expand(folder: &Path, pattern: &str) -> Vec<PathBuf> {
+    let pattern = if pattern.starts_with('!') {
+        pattern
+    } else {
+        pattern.strip_prefix("./").unwrap_or(pattern)
+    };
     fn go(at: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(at) else {
             return;
@@ -1061,6 +1091,26 @@ fn package_pattern_on(patterns: &[String], autoload_off: bool, path: &Path, base
     on
 }
 
+/// Whether a package entry's patterns name `path` at all, plain or
+/// with a `!`, `+` or `-` prefix. An `autoload: false` entry enters
+/// only the files its patterns name; the rest must not compete with
+/// the user's entry for the same package.
+fn package_pattern_names(patterns: &[String], path: &Path, base: &Path) -> bool {
+    let globs: Vec<&str> = patterns
+        .iter()
+        .map(|p| p.strip_prefix('!').unwrap_or(p))
+        .filter(|p| !p.starts_with(['+', '-']))
+        .collect();
+    if matches_any_pattern(&globs, path, base) {
+        return true;
+    }
+    let exact: Vec<&str> = patterns
+        .iter()
+        .filter_map(|p| p.strip_prefix(['+', '-']))
+        .collect();
+    matches_any_exact(&exact, path, base)
+}
+
 /// The resources of one package folder, as its entry in `file` reads it
 /// (package-manager.js `collectPackageResources`): an entry with
 /// filters for a kind, or with `autoload: false`, loads only what it
@@ -1097,7 +1147,12 @@ fn package_resources(
         let named_any = manifest
             .as_ref()
             .is_some_and(|m| !strings(&m[kind]).is_empty());
-        let mut found: Vec<(PathBuf, Option<String>)> = vec![];
+        // Each file, why it is off when it is, and whether this entry
+        // enters it. An `autoload: false` entry enters only the files
+        // its patterns name; the rest are shown off only when nothing
+        // entered gives them, so they never switch the user's package
+        // off.
+        let mut found: Vec<(PathBuf, Option<String>, bool)> = vec![];
         if let Some(patterns) = &patterns {
             // What there is to filter: the manifest's own, its patterns
             // applied, else the convention folder
@@ -1113,7 +1168,8 @@ fn package_resources(
             };
             for path in all {
                 let on = package_pattern_on(patterns, autoload_off, &path, folder);
-                found.push((path, (!on).then(|| entry_why.clone())));
+                let entered = !autoload_off || package_pattern_names(patterns, &path, folder);
+                found.push((path, (!on).then(|| entry_why.clone()), entered));
             }
         } else if autoload_off {
             let all: Vec<PathBuf> = if named_any {
@@ -1126,31 +1182,32 @@ fn package_resources(
                 convention_files(rec, folder, kind, origin)
             };
             for path in all {
-                found.push((path, Some(entry_why.clone())));
+                found.push((path, Some(entry_why.clone()), false));
             }
         } else if entry.is_object() {
             if named {
                 for (path, on) in manifest_files(rec, folder, kind, origin, manifest_value) {
-                    found.push((path, (!on).then(|| manifest_why.clone())));
+                    found.push((path, (!on).then(|| manifest_why.clone()), true));
                 }
             } else {
                 for path in convention_files(rec, folder, kind, origin) {
-                    found.push((path, None));
+                    found.push((path, None, true));
                 }
             }
         } else if let Some(manifest) = &manifest {
             if named {
                 for (path, on) in manifest_files(rec, folder, kind, origin, manifest) {
-                    found.push((path, (!on).then(|| manifest_why.clone())));
+                    found.push((path, (!on).then(|| manifest_why.clone()), true));
                 }
             }
         } else {
             for path in convention_files(rec, folder, kind, origin) {
-                found.push((path, None));
+                found.push((path, None, true));
             }
         }
-        for (path, off_why) in found {
-            let r = Resource::new(path, origin);
+        for (path, off_why, entered) in found {
+            let mut r = Resource::new(path, origin);
+            r.entered = entered;
             let r = match off_why {
                 Some(why) => r.off(why),
                 None => r,
@@ -1329,7 +1386,9 @@ fn extend(out: &mut Resources, other: Resources) {
 }
 
 /// A project's resources wait for trust: shown off, shadowing nothing.
-/// One a pattern already switches off keeps that nearer reason.
+/// None is entered, one a pattern already switches off included, as
+/// the project's settings are not read at all while it waits. One a
+/// pattern already switches off keeps that nearer reason.
 fn gate(resources: &mut Resources, trust: &Trust) {
     if trust.trusted() {
         return;
@@ -1340,6 +1399,7 @@ fn gate(resources: &mut Resources, trust: &Trust) {
         &mut resources.prompts,
     ] {
         for r in list.iter_mut() {
+            r.entered = false;
             if r.on {
                 r.on = false;
                 r.off_why = Some(trust.waits());
@@ -1493,6 +1553,16 @@ fn packages(
                         shown(file)
                     ));
                 }
+                // An `autoload: false` entry enters the file only
+                // when its patterns name it.
+                r.entered = !autoload_off
+                    || patterns.as_ref().is_some_and(|patterns| {
+                        package_pattern_names(
+                            patterns,
+                            &path,
+                            path.parent().unwrap_or(&path),
+                        )
+                    });
                 out.extensions.push(r);
             }
             Some(folder) => {
@@ -1683,21 +1753,25 @@ fn resources(
     );
     extend(&mut out, user_packages);
 
-    // The same file found twice is one resource, at its first place in
-    // the order that loads: the user's skill linked to the project's
-    // own loads through the user's folder while the project waits for
-    // trust (package-manager.js `toResolvedPaths`, and the order of
-    // work here).
+    // The same file found twice is one resource: the first entry for
+    // it wins, on or off, so what a project switches off for itself
+    // stays off though the user's folder also gives it
+    // (package-manager.js `addResource`, `toResolvedPaths`). What was
+    // never entered — waiting for trust, or unnamed by an
+    // `autoload: false` entry — holds no place: the user's skill
+    // linked to the project's own loads through the user's folder
+    // while the project waits for trust, and is shown off only when
+    // nothing entered gives the file.
     for list in [&mut out.skills, &mut out.extensions, &mut out.prompts] {
-        let loading: BTreeSet<String> = list
+        let entered: BTreeSet<String> = list
             .iter()
-            .filter(|r| r.on)
+            .filter(|r| r.entered)
             .map(|r| shown(&canonical(&r.path)))
             .collect();
         let mut seen: BTreeSet<String> = BTreeSet::new();
         list.retain(|r| {
             let real = shown(&canonical(&r.path));
-            (!loading.contains(&real) || r.on) && seen.insert(real)
+            (r.entered || !entered.contains(&real)) && seen.insert(real)
         });
     }
     out
@@ -2295,7 +2369,9 @@ fn facts(
         modes: vec![],
     });
     let (mode_value, mode_from) = match global["defaultProjectTrust"].as_str() {
-        Some("always") => (
+        // A saved decision wins over `always`, so its text stands
+        // only when no saved "no" decided.
+        Some("always") if trust.state != TrustState::NotTrusted => (
             format!(
                 "defaultProjectTrust is \"always\" in {}, so project files load in every mode",
                 shown(global_file)
