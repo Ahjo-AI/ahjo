@@ -161,6 +161,7 @@ impl Panel {
             view.downgrade(),
             view.downgrade(),
             view.downgrade(),
+            view.downgrade(),
         );
         Self {
             name: name.to_string(),
