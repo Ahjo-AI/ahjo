@@ -62,7 +62,7 @@ impl Corpus {
         let subject_ids = subjects_of(read.iter().map(|it| it.page.path.as_str()));
         let mut subjects: Vec<Subject> = vec![];
         let mut subject_at: HashMap<&str, usize> = HashMap::new();
-        let mut sorted_ids: Vec<&str> = subject_ids.iter().map(String::as_str).collect();
+        let mut sorted_ids = subject_ids.clone();
         sorted_ids.sort();
         sorted_ids.dedup();
         for id in sorted_ids {
@@ -74,10 +74,10 @@ impl Corpus {
             });
         }
         let mut pages = Vec::with_capacity(read.len());
-        let mut by_slug = HashMap::new();
-        let mut by_path = HashMap::new();
+        let mut by_slug = HashMap::with_capacity(read.len());
+        let mut by_path = HashMap::with_capacity(read.len());
         for (i, (it, id)) in read.iter().zip(&subject_ids).enumerate() {
-            let subject = subject_at[id.as_str()];
+            let subject = subject_at[id];
             subjects[subject].pages.push(i);
             by_slug.entry(it.page.slug.clone()).or_insert(i);
             by_path.insert(it.page.path.clone(), i);
@@ -106,18 +106,35 @@ impl Corpus {
             by_slug,
             by_path,
         };
-        for (from, it) in read.iter().enumerate() {
-            for to in &it.links {
-                if let Some(to) = corpus.by_path(to)
-                    && to != from
-                {
-                    corpus.out[from].push(to);
-                    corpus.inc[to].push(from);
-                    corpus.links.push((from, to));
-                }
-            }
+        corpus.links = corpus.links_of(&read);
+        for &(from, to) in &corpus.links {
+            corpus.out[from].push(to);
+            corpus.inc[to].push(from);
         }
         corpus
+    }
+
+    /// The links of `read`, in its order. Finding where they lead is much of
+    /// opening a large brain, so several threads share it.
+    fn links_of(&self, read: &[&SyncedPage]) -> Vec<(usize, usize)> {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        let size = read.len().div_ceil(threads).max(1000);
+        let of = |(part, pages): (usize, &[&SyncedPage])| -> Vec<(usize, usize)> {
+            let numbered = (part * size..).zip(pages);
+            numbered
+                .flat_map(|(from, it)| it.links.iter().map(move |to| (from, to)))
+                .filter_map(|(from, to)| Some((from, self.by_path(to)?)))
+                .filter(|(from, to)| from != to)
+                .collect()
+        };
+        std::thread::scope(|scope| {
+            let parts: Vec<_> = (read.chunks(size).enumerate())
+                .map(|part| scope.spawn(move || of(part)))
+                .collect();
+            (parts.into_iter())
+                .flat_map(|part| part.join().expect("no lookup panics"))
+                .collect()
+        })
     }
 
     /// The page that a link being written will lead to: a slug, a path, or a
@@ -197,23 +214,23 @@ impl Corpus {
 /// folder under the producer names the subject the record supports; where
 /// another collection has a subject of that name the record is drawn with
 /// it, and otherwise it stays with its producer.
-pub fn subjects_of<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<String> {
+pub fn subjects_of<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
     let paths: Vec<&str> = paths.collect();
-    let own = |path: &str| -> String {
-        let parts: Vec<&str> = path.split('/').collect();
-        if parts.len() > 2 {
-            format!("{}/{}", parts[0], parts[1])
-        } else {
-            parts[0].to_string()
+    // `collection/folder`, or the collection alone for a page at its top.
+    fn own(path: &str) -> &str {
+        let mut ends = path.match_indices('/').map(|(at, _)| at);
+        match (ends.next(), ends.next()) {
+            (_, Some(end)) | (Some(end), None) => &path[..end],
+            (None, None) => path,
         }
-    };
+    }
     let rank = |collection: &str| {
         HOME_ORDER
             .iter()
             .position(|c| *c == collection)
             .unwrap_or(HOME_ORDER.len())
     };
-    let mut homes: HashMap<String, String> = HashMap::new();
+    let mut homes: HashMap<&str, &str> = HashMap::new();
     for path in &paths {
         let id = own(path);
         let Some((collection, name)) = id.split_once('/') else {
@@ -224,18 +241,19 @@ pub fn subjects_of<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<String> {
             None => true,
         };
         if better {
-            homes.insert(name.to_string(), id.clone());
+            homes.insert(name, id);
         }
     }
     paths
         .iter()
         .map(|path| {
-            let parts: Vec<&str> = path.split('/').collect();
-            if parts.len() >= 4
-                && let Some(home) = homes.get(parts[2])
-                && home.split('/').next() != Some(parts[0])
+            let mut parts = path.splitn(4, '/');
+            if let (Some(collection), Some(_), Some(name), Some(_)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+                && let Some(home) = homes.get(name)
+                && home.split('/').next() != Some(collection)
             {
-                return home.clone();
+                return *home;
             }
             own(path)
         })
@@ -313,6 +331,17 @@ pub mod made {
 mod tests {
     use super::made::page;
     use super::*;
+
+    #[test]
+    fn links_start_from_their_own_page_in_a_brain_that_threads_share() {
+        let path = |i: usize| format!("knowledge/sea/p{i:04}.md");
+        let pages: Vec<SyncedPage> = (0..2500)
+            .map(|i| page(&path(i), "Page", &[&path(i + 1)]))
+            .collect();
+        let corpus = Corpus::new(&pages);
+        let each: Vec<_> = (0..2499).map(|i| (i, i + 1)).collect();
+        assert_eq!(corpus.links, each);
+    }
 
     #[test]
     fn local_search_ranks_titles_then_aliases_then_names() {
