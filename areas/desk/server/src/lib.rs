@@ -57,6 +57,8 @@
 //! [desk.check.sources]             # and finds what is already written about it
 //! agent = "claude"
 //! files = ["~/handbook"]           # a folder is the .md files in it
+//! in_repo = ["*.md", "docs/*.md"]  # and these in the repository of the ask's issue:
+//!                                  # that of its store, else the desk's repo
 //! ```
 //!
 //! A desk whose repo has a Beads store (`.beads`), or that names `stores`, takes
@@ -413,7 +415,18 @@ impl Desk {
                 let desk = settings.meant(asked.desk.as_deref())?.to_owned();
                 let (ask, round_of) = (asked.ask, asked.round_of);
                 can_post(&store, &deliveries, &desk, &ask, round_of.as_deref()).await?;
-                blocking(move || settings.check.of(&desk)).await
+                blocking(move || {
+                    // A new round is on the issue the ask is on.
+                    let bead = match round_of {
+                        Some(id) => Some(store.ask(&desk, &id)?.bead),
+                        None => ask.bead,
+                    };
+                    let bead = bead.unwrap_or_default();
+                    settings
+                        .check
+                        .of(&desk, settings.store_of(&desk, &bead).as_deref())
+                })
+                .await
             }
         })
         .with_error_status(status)

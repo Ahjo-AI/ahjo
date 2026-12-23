@@ -3,7 +3,8 @@
 //! edit of one counts at once.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::io::ErrorKind::{NotADirectory, NotFound};
+use std::path::{Component, Path, PathBuf};
 
 use ahjo_core::Error;
 use ahjo_desk_contract::{Agent, AskChecks, Reader, Text};
@@ -34,6 +35,11 @@ struct Section {
     seconds: u64,
     #[serde(default)]
     files: Vec<PathBuf>,
+    /// What to read in the repository of the ask's project, such as
+    /// `docs/*.md`: found anew at each check, so what is added is read and
+    /// what is gone is not missed.
+    #[serde(default)]
+    in_repo: Vec<String>,
 }
 
 fn seconds() -> u64 {
@@ -52,23 +58,50 @@ impl Checks {
         if (self.wording.as_ref()).is_some_and(|wording| wording.files.is_empty()) {
             return bad("[desk.check.wording] files names the rules an ask is judged by");
         }
-        let has_none = self.desks.values().all(Vec::is_empty);
-        if (self.sources.as_ref()).is_some_and(|sources| sources.files.is_empty()) && has_none {
+        if (self.wording.as_ref()).is_some_and(|wording| !wording.in_repo.is_empty()) {
             return bad(
-                "[desk.check.sources] files, or a desk's sources, names the documents to look in",
+                "[desk.check.wording] takes no in_repo: its rules are the same for every ask",
+            );
+        }
+        let is_inside = |pattern: &String| {
+            let is_name = |part: &str| !part.contains("**") && !part.contains('\\');
+            let mut parts = Path::new(pattern).components();
+            parts.all(|part| matches!(part, Component::Normal(_)))
+                && pattern
+                    .split('/')
+                    .all(|part| !part.is_empty() && is_name(part))
+        };
+        if (self.sources.as_ref()).is_some_and(|sources| !sources.in_repo.iter().all(is_inside)) {
+            return bad(
+                "[desk.check.sources] in_repo names files in a repository, such as docs/*.md, \
+                 where * is any letters of one name",
+            );
+        }
+        let has_none = self.desks.values().all(Vec::is_empty);
+        let names_none = |sources: &Section| sources.files.is_empty() && sources.in_repo.is_empty();
+        if self.sources.as_ref().is_some_and(names_none) && has_none {
+            return bad(
+                "[desk.check.sources] files or in_repo, or a desk's sources, names the documents \
+                 to look in",
             );
         }
         Ok(())
     }
 
-    /// What an ask on `desk` is checked with.
-    pub fn of(&self, desk: &str) -> Result<AskChecks, Error> {
-        let own = self.desks.get(desk).map_or(&[][..], Vec::as_slice);
+    /// What an ask on `desk` is checked with, when its project's repository
+    /// is `repo`.
+    pub fn of(&self, desk: &str, repo: Option<&Path>) -> Result<AskChecks, Error> {
+        let mut own = self.desks.get(desk).cloned().unwrap_or_default();
+        if let (Some(sources), Some(repo)) = (&self.sources, repo) {
+            for pattern in &sources.in_repo {
+                own.extend(matching(repo, pattern)?);
+            }
+        }
         let wording = (self.wording.as_ref()).map(|section| section.reader(&[]));
         // Another desk's documents may be all there are.
         let sources = (self.sources.as_ref())
             .filter(|section| !(section.files.is_empty() && own.is_empty()))
-            .map(|section| section.reader(own));
+            .map(|section| section.reader(&own));
         Ok(AskChecks {
             wording: wording.transpose()?,
             sources: sources.transpose()?,
@@ -137,6 +170,68 @@ fn files(path: &Path) -> Result<Vec<PathBuf>, Error> {
     Ok(found)
 }
 
+/// The files in `repo` that `pattern` names, where `*` in a name is any
+/// letters. A folder that is not there holds none.
+fn matching(repo: &Path, pattern: &str) -> Result<Vec<PathBuf>, Error> {
+    let mut found = vec![repo.to_owned()];
+    for part in pattern.split('/') {
+        if !part.contains('*') {
+            found.iter_mut().for_each(|path| path.push(part));
+            continue;
+        }
+        let mut inside = Vec::new();
+        for folder in &found {
+            let entries = match std::fs::read_dir(folder) {
+                Ok(entries) => entries,
+                Err(error) if matches!(error.kind(), NotFound | NotADirectory) => continue,
+                Err(error) => return Err(unread(folder, error)),
+            };
+            for entry in entries {
+                let entry = entry.map_err(|error| unread(folder, error))?;
+                if (entry.file_name().to_str()).is_some_and(|name| is_like(name, part)) {
+                    inside.push(entry.path());
+                }
+            }
+        }
+        inside.sort();
+        found = inside;
+    }
+    found.retain(|path| path.is_file());
+    Ok(found)
+}
+
+/// Whether `name` is `pattern`, where `*` is any letters.
+fn is_like(name: &str, pattern: &str) -> bool {
+    let Some((start, rest)) = pattern.split_once('*') else {
+        return name == pattern;
+    };
+    let Some(name) = name.strip_prefix(start) else {
+        return false;
+    };
+    let mut ends = name.char_indices().map(|(at, _)| at).chain([name.len()]);
+    ends.any(|at| is_like(&name[at..], rest))
+}
+
 fn unread(path: &Path, error: std::io::Error) -> Error {
     Error::new("no_check", format!("{}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_like;
+
+    #[test]
+    fn a_star_is_any_letters_of_one_name() {
+        for name in ["wood.md", ".md", "a.md.md"] {
+            assert!(is_like(name, "*.md"), "{name}");
+        }
+        assert!(is_like("adr-7-wood.md", "adr-*-*.md"));
+        for (name, pattern) in [
+            ("wood.txt", "*.md"),
+            ("wood.md", "Wood*"),
+            ("adr.md", "adr-*"),
+        ] {
+            assert!(!is_like(name, pattern), "{name} {pattern}");
+        }
+    }
 }

@@ -1102,6 +1102,56 @@ fn an_ask_is_told_what_is_already_written_about_it() {
 
 #[cfg(unix)]
 #[test]
+fn an_ask_is_checked_against_the_documents_of_its_own_project_as_they_are_now() {
+    let home = checked_home(
+        "echo '{\"structured_output\": {\"passages\": []}}'",
+        "[desk.desks.lamps]\nprefix = \"L\"\nrepo = \"../../../lamps\"\n\
+         stores = { oil = \"../../../oil\" }\n\
+         [desk.check.sources]\nagent = \"claude\"\n\
+         in_repo = [\"*.md\", \"docs/*.md\", \"design/*/README.md\"]\n",
+    );
+    home.beads(&["lamps-1", "oil-1"]);
+    home.file("lamps/VISION.md", "Lamps stand on the floor.");
+    home.file("oil/VISION.md", "Oil is pressed cold.");
+    home.file("oil/design/jars/README.md", "Jars are green.");
+    home.file("oil/design/jars/notes.md", "Jars were blue.");
+    let _server = home.serve_on("lamps");
+    let told = |args: &[&str]| {
+        let (_, err, code) = home.checked(&[args, &["--project", "lamps"]].concat());
+        assert_eq!((code, err.as_str()), (0, ""));
+        home.told("prompt")
+    };
+    let holds = |prompt: &str, are: &[&str], are_not: &[&str]| {
+        are.iter()
+            .for_each(|text| assert!(prompt.contains(text), "{text}: {prompt}"));
+        are_not
+            .iter()
+            .for_each(|text| assert!(!prompt.contains(text), "{text}: {prompt}"));
+    };
+    let on_lamps = ["ask", "--bead", "lamps-1", "--title", "Which wood?"];
+    let on_oil = ["ask", "--bead", "oil-1", "--title", "Which jar?"];
+    holds(&told(&on_lamps), &["on the floor"], &["pressed cold"]);
+    let oils = ["pressed cold", "are green"];
+    holds(&told(&on_oil), &oils, &["on the floor", "were blue"]);
+
+    home.file("oil/docs/lids.md", "Lids are cork.");
+    std::fs::remove_file(home.dir.path().join("oil/VISION.md")).unwrap();
+    let round = ["ask", "--round", "L2", "--title", "Which lid?"];
+    let now = ["are green", "are cork"];
+    holds(&told(&round), &now, &["pressed cold", "on the floor"]);
+
+    for pattern in ["/docs/*.md", "../*.md", "docs/**/*.md", "docs/*.md/", ""] {
+        let home = Home::new(&format!(
+            "[desk.check.sources]\nagent = \"claude\"\nin_repo = [\"{pattern}\"]\n"
+        ));
+        let (_, err, code) = home.try_to_serve();
+        assert_ne!(code, 0, "{pattern}");
+        assert!(err.contains("in_repo names files"), "{pattern}: {err}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn an_ask_that_could_not_be_checked_is_not_lost() {
     let slow = format!("{WORDING}seconds = 1\n");
     for (script, check, why) in [
