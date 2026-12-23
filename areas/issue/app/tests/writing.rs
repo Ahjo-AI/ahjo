@@ -258,7 +258,8 @@ fn a_text_is_edited_where_it_stands_and_never_written_over(cx: &mut TestAppConte
         shows(cx, "issue-not-saved") && shows(cx, "issue-save")
     });
     assert_eq!(running.stored("title"), "Read the notes");
-    assert!(shows(cx, "status"));
+    // Said where it was written, not over the buttons as well.
+    until(cx, "said in one place", |cx| !shows(cx, "status"));
     std::fs::remove_file(&refuses).unwrap();
     cx.simulate_keystrokes("enter");
     until(cx, "the new title", |cx| {
@@ -431,7 +432,12 @@ fn comments_are_written_told_and_kept_until_they_arrive(cx: &mut TestAppContext)
         click(cx, "issue-field-comment");
         cx.simulate_input("Look at");
         cx.simulate_keystrokes("shift-enter");
-        cx.simulate_input("this");
+        cx.simulate_input("his");
+        // Ctrl+Home and Ctrl+End reach the whole text's ends, not the line's.
+        cx.simulate_keystrokes("ctrl-home delete");
+        cx.simulate_input("L");
+        cx.simulate_keystrokes("ctrl-end left left left");
+        cx.simulate_input("t");
         until(cx, "the session to tell", |cx| {
             shows(cx, "issue-comment-tell")
         });
@@ -454,7 +460,7 @@ fn comments_are_written_told_and_kept_until_they_arrive(cx: &mut TestAppContext)
             std::fs::read_to_string(&kept).is_ok_and(|s| s.contains("Not lost"))
                 && shows(cx, "issue-comment-text-said")
         });
-        assert!(shows(cx, "status"));
+        until(cx, "said in one place", |cx| !shows(cx, "status"));
         // Tried again it arrives, and nothing says it did not (ahjo-0q4o).
         std::fs::remove_file(&refuses).unwrap();
         cx.simulate_keystrokes("enter");
@@ -467,11 +473,18 @@ fn comments_are_written_told_and_kept_until_they_arrive(cx: &mut TestAppContext)
         std::fs::write(&refuses, "").unwrap();
         cx.simulate_input("Kept");
         cx.simulate_keystrokes("enter");
+        // With the keyboard elsewhere, the status line says it.
+        cx.update(|window, _| window.blur());
         until(cx, "the next one kept", |cx| {
             cx.executor().advance_clock(Duration::from_millis(300));
             std::fs::read_to_string(&kept).is_ok_and(|s| s.contains("Kept"))
                 && shows(cx, "issue-comment-text-said")
         });
+        assert!(shows(cx, "status"));
+        // Back at the field, why it failed stands there alone.
+        click(cx, "issue-field-comment");
+        until(cx, "said in one place", |cx| !shows(cx, "status"));
+        assert!(shows(cx, "issue-comment-text-said"));
         std::fs::remove_file(&refuses).unwrap();
         cx.update(|window, _| window.remove_window());
     }
@@ -619,7 +632,6 @@ fn why_it_is_finished_is_kept_until_it_is_stored(cx: &mut TestAppContext) {
     assert!(shows(cx, "issue-field-finish"));
     assert_eq!(running.stored("reason"), "It reads well");
     // Given up, nothing says it was refused (ahjo-0q4o).
-    assert!(shows(cx, "status"));
     click(cx, "issue-finish-discard");
     click(cx, "issue-confirm-discard");
     assert!(!shows(cx, "issue-field-finish"));

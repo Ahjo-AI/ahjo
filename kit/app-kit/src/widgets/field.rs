@@ -34,6 +34,10 @@ actions!(
         End,
         SelectHome,
         SelectEnd,
+        TextStart,
+        TextEnd,
+        SelectTextStart,
+        SelectTextEnd,
         Paste,
         Cut,
         Copy,
@@ -75,6 +79,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("end", End, c),
         KeyBinding::new("shift-home", SelectHome, c),
         KeyBinding::new("shift-end", SelectEnd, c),
+        KeyBinding::new("ctrl-home", TextStart, c),
+        KeyBinding::new("ctrl-end", TextEnd, c),
+        KeyBinding::new("ctrl-shift-home", SelectTextStart, c),
+        KeyBinding::new("ctrl-shift-end", SelectTextEnd, c),
         KeyBinding::new("ctrl-v", Paste, c),
         KeyBinding::new("shift-insert", Paste, c),
         KeyBinding::new("ctrl-x", Cut, c),
@@ -695,6 +703,18 @@ impl TextField {
     fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
         let at = self.line_end(self.cursor());
         self.select_to(at, cx);
+    }
+    fn text_start(&mut self, _: &TextStart, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(0, cx);
+    }
+    fn text_end(&mut self, _: &TextEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.text.len(), cx);
+    }
+    fn select_text_start(&mut self, _: &SelectTextStart, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(0, cx);
+    }
+    fn select_text_end(&mut self, _: &SelectTextEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.text.len(), cx);
     }
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         self.paste_clipboard(cx);
@@ -1516,6 +1536,10 @@ impl Render for TextField {
             .on_action(cx.listener(Self::end))
             .on_action(cx.listener(Self::select_home))
             .on_action(cx.listener(Self::select_end))
+            .on_action(cx.listener(Self::text_start))
+            .on_action(cx.listener(Self::text_end))
+            .on_action(cx.listener(Self::select_text_start))
+            .on_action(cx.listener(Self::select_text_end))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))

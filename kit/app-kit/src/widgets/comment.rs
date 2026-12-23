@@ -45,6 +45,22 @@ pub const DISCARD: &str = "Discard";
 /// Sends a saved comment that did not reach its session once more.
 pub const SEND_AGAIN: &str = "Send again";
 
+/// Why what was written did not arrive: a line of its own between the text
+/// and its acts, as wide as they are.
+pub fn said(
+    t: &Theme,
+    selector: impl Into<String>,
+    why: impl Into<SharedString>,
+) -> impl IntoElement + use<> {
+    let (selector, why) = (selector.into(), why.into());
+    div()
+        .debug_selector(move || selector)
+        .w_full()
+        .text_size(px(size::SMALL))
+        .text_color(t.error)
+        .child(why)
+}
+
 type Press = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 struct Act {
@@ -149,22 +165,13 @@ impl RenderOnce for Comment {
         let t: Theme = theme(cx).clone();
         let id = self.id;
         let saving = self.saving;
-        let acts = self.said.is_some() || !self.acts.is_empty();
+        let acts = !self.acts.is_empty();
         let line = div()
             .flex()
             .flex_wrap()
             .items_center()
             .justify_end()
             .gap(px(self.gap))
-            .children(self.said.map(|said| {
-                div()
-                    .debug_selector(move || format!("{id}-said"))
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(size::SMALL))
-                    .text_color(t.error)
-                    .child(said)
-            }))
             .children(self.acts.into_iter().map(|act| -> Stateful<gpui::Div> {
                 let saving = saving && act.kind == Kind::Primary;
                 let label = if saving {
@@ -186,6 +193,7 @@ impl RenderOnce for Comment {
             .flex_col()
             .gap(px(self.gap))
             .child(div().debug_selector(move || id.into()).child(self.field))
+            .children(self.said.map(|why| said(&t, format!("{id}-said"), why)))
             .when(acts, |d| d.child(line))
     }
 }

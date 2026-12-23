@@ -118,6 +118,12 @@ impl Issue {
         }
         self.want_text(row, cx);
         self.want_comments(row, cx);
+        if self.focus.contains_focused(window, cx)
+            && self.drafts.read(cx).has_reported(&target.reference)
+        {
+            let (drafts, reference) = (self.drafts.clone(), target.reference.clone());
+            cx.defer(move |cx| drafts.update(cx, |d, cx| d.seen(&reference, cx)));
+        }
         let mut written: HashMap<Field, String> = HashMap::new();
         let (mut joined, mut clashes) = (HashMap::new(), HashSet::new());
         for draft in self.drafts.read(cx).of(&target.reference) {
@@ -703,10 +709,15 @@ impl Issue {
             .unwrap_or_else(|| {
                 div()
                     .flex()
-                    .items_center()
+                    .flex_col()
                     .gap(px(size::HEAD_GAP))
-                    .child(self.said_of(t, reference, field, cx))
-                    .child(self.save_acts(t, reference, part, place, cx))
+                    .children(self.said_of(t, reference, field, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .child(self.save_acts(t, reference, part, place, cx)),
+                    )
             });
         div()
             .flex()
@@ -716,21 +727,17 @@ impl Issue {
             .child(acts)
     }
 
-    /// Why a draft's last save did not arrive, filling the line before its
+    /// Why a draft's last save did not arrive, on a line of its own over its
     /// acts.
-    fn said_of(&self, t: &Theme, reference: &str, field: Field, cx: &gpui::App) -> Div {
-        let said = self
-            .drafts
-            .read(cx)
-            .get(reference, field)
-            .and_then(|d| d.said.clone());
-        div()
-            .flex_1()
-            .min_w_0()
-            .debug_selector(|| "issue-not-saved".into())
-            .text_size(px(size::SMALL))
-            .text_color(t.error)
-            .children(said)
+    fn said_of(
+        &self,
+        t: &Theme,
+        reference: &str,
+        field: Field,
+        cx: &gpui::App,
+    ) -> Option<impl IntoElement + use<>> {
+        let said = self.drafts.read(cx).get(reference, field)?.said.clone()?;
+        Some(comment::said(t, "issue-not-saved", said))
     }
 
     /// Somebody else changed the text under the edit: both, as Files shows
@@ -842,12 +849,10 @@ impl Issue {
         over.extend(self.both_texts(t, reference, TextPart::Title, place, cx));
         over.extend(self.discard_asked(t, reference, title, place, cx));
         let drafts = self.drafts.read(cx);
-        if drafts
-            .get(reference, title)
-            .is_some_and(|d| d.said.is_some())
-        {
-            over.push(self.said_of(t, reference, title, cx));
-        }
+        over.extend(
+            self.said_of(t, reference, title, cx)
+                .map(|said| div().child(said)),
+        );
         if let Some(finish) = drafts.get(reference, Field::Finish).cloned() {
             let asked = self.discard_asked(t, reference, Field::Finish, place, cx);
             let acts = div().flex_none().flex().gap(px(size::HEAD_GAP));
@@ -882,10 +887,10 @@ impl Issue {
                     .child(asked.unwrap_or_else(|| {
                         div()
                             .flex()
-                            .items_center()
+                            .flex_col()
                             .gap(px(size::HEAD_GAP))
-                            .child(self.said_of(t, reference, Field::Finish, cx))
-                            .child(acts)
+                            .children(self.said_of(t, reference, Field::Finish, cx))
+                            .child(div().flex().justify_end().child(acts))
                     })),
             );
         }
