@@ -2305,6 +2305,7 @@ async fn a_common_refusal_names_a_next_step_that_works() {
     let (kept, later) = (tmux.dir().join("kept"), tmux.dir().join("kept-later"));
     std::fs::create_dir(&kept).unwrap();
     std::fs::write(kept.join("there.md"), "kept").unwrap();
+    std::os::unix::fs::symlink(tmux.dir(), tmux.dir().join("alias")).unwrap();
     let more = format!("withheld_from_connectors = [{kept:?}, {later:?}]");
     let (tmux, node) = node_on(tmux, &more);
     let set = "/mcp/assistant";
@@ -2345,6 +2346,10 @@ async fn a_common_refusal_names_a_next_step_that_works() {
         (within("there.md"), within("missing.md")),
         (within("there.md"), within("no/such/note.md")),
         (within("there.md"), format!("{dir}/kept-later")),
+        (
+            within("there.md"),
+            format!("{dir}/alias/kept-later/note.md"),
+        ),
     ] {
         let mut said = Vec::new();
         for path in [there, missing] {

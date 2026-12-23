@@ -211,10 +211,15 @@ fn on_path<T>(
         let near = at.ancestors().find(|folder| folder.is_dir());
         // To a chat, what is missing where it may not look is refused as what
         // is there would be: neither the path nor the folder is told of.
-        if chat
-            && (files.roots.withheld_from_connectors(at)
-                || near.is_some_and(|near| files.roots.existing(&near.to_string_lossy()).is_err()))
-        {
+        let refused = |near: &Path| {
+            let Ok(real) = files.roots.existing(&near.to_string_lossy()) else {
+                return true;
+            };
+            // By where the folder's links lead, too.
+            let rest = at.strip_prefix(near).unwrap_or(at);
+            files.roots.withheld_from_connectors(&real.join(rest))
+        };
+        if chat && (files.roots.withheld_from_connectors(at) || near.is_some_and(refused)) {
             return outside(crate::error::FilesError::Outside.to_string());
         }
         if error.code != NOT_FOUND || at.exists() {
