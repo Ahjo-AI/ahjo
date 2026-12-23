@@ -526,7 +526,7 @@ pub fn read(roots: &Roots, dir: &Path) -> Shape {
 /// the note in `read` is about. A plain scan: sections and keys as Git
 /// writes them, comments left out.
 fn gitconfig_sets_excludes(path: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(text) = super::reading::text(path) else {
         return false;
     };
     let mut core = false;
@@ -607,7 +607,7 @@ fn push_instruction(out: &mut Vec<Instruction>, i: Option<Instruction>, basis: B
         i.basis = Some(basis);
         // An instruction file with nothing but white space in it is
         // not sent (seen in a request).
-        let blank = || std::fs::read_to_string(&i.path).is_ok_and(|t| t.trim().is_empty());
+        let blank = || super::reading::text(Path::new(&i.path)).is_ok_and(|t| t.trim().is_empty());
         if i.load != Load::Off && (i.bytes == 0 || blank()) {
             i.load = Load::Off;
             i.why = Some("empty, so not sent".into());
@@ -644,7 +644,7 @@ fn rule_instructions(folder: &Path, origin: Origin, cursor: bool) -> Vec<Instruc
         .filter_map(|p| {
             let mut i = instruction(&p, origin, Load::Start)?;
             if p.extension().is_some_and(|x| x == "mdc") {
-                let text = std::fs::read_to_string(&p).unwrap_or_default();
+                let text = super::reading::text(&p).unwrap_or_default();
                 let front = front_matter(&text);
                 if front.get("alwaysApply").map(String::as_str) == Some("true") {
                     i.why = Some("a Cursor rule that always applies".into());
@@ -976,7 +976,10 @@ fn scan_skills(folder: &Path, origin: Origin, depth: usize, leave_out: &[&str]) 
 }
 
 fn skill_file(file: &Path, origin: Origin, folder_name: &str) -> Option<SeenSkill> {
-    let text = std::fs::read_to_string(file).ok()?;
+    let text = match super::reading::text(file) {
+        Ok(text) => text,
+        Err(why) => return super::unread_skill(file, origin, folder_name, &why),
+    };
     let front = front_matter(&text);
     let description = front
         .get("description")
@@ -1502,7 +1505,7 @@ fn hook_poison(scope: &Scope) -> Option<PathBuf> {
     let file_source = |p: &Path| {
         dangling(p)
             || (outside(p)
-                && std::fs::read_to_string(p).is_ok_and(|text| {
+                && super::reading::text(p).is_ok_and(|text| {
                     text.trim().is_empty() || serde_json::from_str::<Value>(&text).is_ok()
                 }))
     };

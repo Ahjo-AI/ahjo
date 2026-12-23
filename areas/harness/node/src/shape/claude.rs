@@ -272,7 +272,7 @@ fn rules(folder: &Path) -> Vec<PathBuf> {
 /// A rule loads at the start unless its front matter names `paths:`.
 fn rule_file(path: &Path, origin: Origin) -> Option<Instruction> {
     let mut i = instruction(path, origin, Load::Start)?;
-    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let text = super::reading::text(path).unwrap_or_default();
     let mut lines = text.lines();
     if lines.next().map(str::trim) == Some("---")
         && let Some(paths) = lines

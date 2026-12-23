@@ -293,7 +293,7 @@ fn inlined(text: &str, base: &Path, bound: Option<&Path>, home: &Path) -> (Strin
                 None => base.join(to),
             };
             let to = to.canonicalize().ok().filter(|to| inside(bound, to))?;
-            let text = std::fs::read(&to).ok()?;
+            let text = super::reading::bytes(&to).ok()?;
             Some((to, String::from_utf8_lossy(&text).into_owned(), after))
         });
         match file {
@@ -449,7 +449,7 @@ impl Reader<'_> {
             imports: vec![],
         };
         rule.item.basis = Some(Basis::Observed);
-        let Ok(text) = std::fs::read(path) else {
+        let Ok(text) = super::reading::bytes(path) else {
             self.shape.notes.push(unread(path, "text"));
             rule.item.basis = Some(Basis::Unknown);
             rule.off("this node cannot read it");
@@ -1053,7 +1053,7 @@ fn skills_in(folder: &Path, of: &Folder, notes: &mut Vec<String>) -> Vec<SeenSki
 fn skills_of(folders: Vec<PathBuf>, of: &Folder, notes: &mut Vec<String>) -> Vec<SeenSkill> {
     let mut one = |entry: PathBuf| {
         let file = entry.join("SKILL.md");
-        let text = file.is_file().then(|| std::fs::read(&file))?;
+        let text = file.exists().then(|| super::reading::bytes(&file))?;
         let Ok(text) = text else {
             notes.push(unread(&file, "text"));
             return None;
@@ -1127,7 +1127,7 @@ fn alike(one: &str, other: &str) -> bool {
         && one.1.iter().zip(&other.1).all(|(a, b)| {
             a.strip_prefix(&one.0).ok() == b.strip_prefix(&other.0).ok()
                 && size(a) == size(b)
-                && std::fs::read(a).ok() == std::fs::read(b).ok()
+                && super::reading::bytes(a).ok() == super::reading::bytes(b).ok()
         })
 }
 

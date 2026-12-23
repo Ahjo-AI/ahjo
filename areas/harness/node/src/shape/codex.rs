@@ -22,8 +22,8 @@ use super::{Roots, ancestors, edit, instruction, shown, source, toml_file};
 use ahjo_core::Error;
 use ahjo_harness_contract::commands::HookEdited;
 use ahjo_harness_contract::shape::{
-    Hook, HookChange, HookEdit, INVALID, Instruction, Load, Origin, STALE, SeenSkill, Server,
-    Setting, Shape, Source,
+    Basis, Hook, HookChange, HookEdit, INVALID, Instruction, Load, Origin, STALE, SeenSkill,
+    Server, Setting, Shape, Source,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -202,16 +202,12 @@ fn instructions(
     let home = codex_home(roots);
     let mut out = vec![];
     // The user's file: the override when it says something.
-    let blank = |p: &Path| {
-        std::fs::read_to_string(p)
-            .map(|t| t.trim().is_empty())
-            .unwrap_or(true)
-    };
+    let blank = |p: &Path| super::reading::text(p).is_ok_and(|t| t.trim().is_empty());
     let over = home.join("AGENTS.override.md");
     let main = home.join("AGENTS.md");
     let override_wins = over.is_file() && !blank(&over);
     if let Some(mut i) = instruction(&over, Origin::User, Load::Start) {
-        if !override_wins {
+        if !override_wins && over.is_file() {
             i.load = Load::Off;
             i.why = Some("blank, so AGENTS.md is read".into());
         }
@@ -361,9 +357,13 @@ fn scan(folder: &Path, origin: Origin, follow: bool) -> Vec<SeenSkill> {
                 .into_iter()
                 .find(|s| Path::new(&s.path) == d.join("SKILL.md"))
             {
-                s.why = None;
+                let unread = s.basis == Some(Basis::Unknown);
+                if !unread {
+                    s.why = None;
+                }
                 if let Ok(rest) = d.strip_prefix(folder)
                     && rest.components().count() > 1
+                    && !unread
                 {
                     s.why = Some(format!("found in {}", rest.display()));
                 }

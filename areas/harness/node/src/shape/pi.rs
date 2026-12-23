@@ -231,7 +231,7 @@ fn trust(
         }
     }
     for file in user_extensions {
-        if std::fs::read_to_string(&file).is_ok_and(|t| t.contains("project_trust")) {
+        if super::reading::text(&file).is_ok_and(|t| t.contains("project_trust")) {
             handler = Some(shown(&file));
             break;
         }
@@ -456,7 +456,7 @@ fn instructions(agent: &Path, dir: &Path, root: Option<&Path>, trust: &Trust) ->
     // `.git/modules/` and shadows nothing.
     let shadowed = root.and_then(|r| {
         let git = r.join(".git");
-        let text = std::fs::read_to_string(&git).ok()?;
+        let text = super::reading::text(&git).ok()?;
         let gitdir = text.trim().strip_prefix("gitdir:")?.trim();
         let gitdir = r.join(gitdir);
         let worktree = gitdir
@@ -1925,10 +1925,6 @@ fn resources(
 fn skills(resources: &[Resource]) -> Vec<SeenSkill> {
     let mut out: Vec<SeenSkill> = vec![];
     for r in resources {
-        let Ok(text) = std::fs::read_to_string(&r.path) else {
-            continue;
-        };
-        let front = front_matter(&text);
         // A skill with no name in its front matter takes its folder's
         // name, a loose `.md` file's folder included (skills.js).
         let folder = r
@@ -1938,6 +1934,14 @@ fn skills(resources: &[Resource]) -> Vec<SeenSkill> {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
+        let text = match super::reading::text(&r.path) {
+            Ok(text) => text,
+            Err(why) => {
+                out.extend(super::unread_skill(&r.path, r.origin, &folder, &why));
+                continue;
+            }
+        };
+        let front = front_matter(&text);
         let name = front
             .get("name")
             .filter(|n| !n.is_empty())
@@ -2015,7 +2019,7 @@ fn extension_events(text: &str) -> Vec<String> {
 fn hooks(resources: &[Resource]) -> Vec<Hook> {
     let mut out = vec![];
     for r in resources {
-        let text = std::fs::read_to_string(&r.path).unwrap_or_default();
+        let text = super::reading::text(&r.path).unwrap_or_default();
         let events = extension_events(&text);
         // No note on an extension that is on: registering a tool is
         // what most extensions are for, and a note there reads as

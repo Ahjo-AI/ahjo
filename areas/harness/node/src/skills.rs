@@ -154,7 +154,7 @@ fn classify(path: &Path) -> Option<(Link, Option<PathBuf>)> {
 
 /// The `description:` in the skill's front matter, if any.
 fn description(source: &Path) -> String {
-    let Ok(text) = std::fs::read_to_string(source.join("SKILL.md")) else {
+    let Ok(text) = crate::shape::reading::text(&source.join("SKILL.md")) else {
         return String::new();
     };
     let mut lines = text.lines();

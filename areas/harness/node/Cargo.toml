@@ -36,3 +36,6 @@ ahjo-testkit = { path = "../../../kit/testkit" }
 ahjo-terminals = { path = "../../terminals/node" }
 
 tokio-tungstenite = "0.30"
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

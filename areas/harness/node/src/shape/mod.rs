@@ -28,11 +28,13 @@ mod freehand;
 mod grok;
 mod kept;
 mod pi;
+pub mod reading;
 mod secret;
 
 use ahjo_core::Error;
 use ahjo_harness_contract::shape::{
-    HARNESSES, Harness, INVALID, Instruction, Load, Origin, SeenSkill, Shape, Source, harness,
+    Basis, HARNESSES, Harness, INVALID, Instruction, Load, Origin, SeenSkill, Shape, Source,
+    harness,
 };
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -189,7 +191,7 @@ pub fn git_root(dir: &Path) -> Option<PathBuf> {
 /// folder under `<outer>/.git/modules` and is a repository of its own.
 pub fn main_root(root: &Path) -> PathBuf {
     let main = || {
-        let text = std::fs::read_to_string(root.join(".git")).ok()?;
+        let text = reading::text(&root.join(".git")).ok()?;
         let own = root.join(text.trim().strip_prefix("gitdir:")?.trim());
         let worktrees = own.parent().filter(|at| at.ends_with("worktrees"))?;
         let git = worktrees.parent().filter(|at| at.ends_with(".git"))?;
@@ -211,15 +213,20 @@ pub fn shown(path: &Path) -> String {
 /// An instruction file as found, if it is there.
 pub fn instruction(path: &Path, origin: Origin, load: Load) -> Option<Instruction> {
     let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() {
+    if meta.is_dir() {
         return None;
     }
-    let lines = std::fs::read(path)
-        .map(|b| {
-            let breaks = b.iter().filter(|&&c| c == b'\n').count();
-            (breaks + usize::from(b.last().is_some_and(|&c| c != b'\n'))) as u32
-        })
-        .unwrap_or(0);
+    let read = reading::bytes(path).map(|b| {
+        let breaks = b.iter().filter(|&&c| c == b'\n').count();
+        (breaks + usize::from(b.last().is_some_and(|&c| c != b'\n'))) as u32
+    });
+    let why = read.as_ref().err().map(cannot);
+    let lines = read.unwrap_or(0);
+    // What a harness makes of a pipe or a device is not known here.
+    let (load, basis) = match meta.is_file() {
+        true => (load, None),
+        false => (Load::Off, Some(Basis::Unknown)),
+    };
     Some(Instruction {
         path: shown(path),
         target: target(path).map(|p| shown(&p)),
@@ -227,8 +234,9 @@ pub fn instruction(path: &Path, origin: Origin, load: Load) -> Option<Instructio
         load,
         bytes: meta.len(),
         lines,
-        why: None,
+        why,
         from: None,
+        basis,
         ..Instruction::default()
     })
 }
@@ -279,6 +287,31 @@ pub fn front_matter(text: &str) -> BTreeMap<String, String> {
     out
 }
 
+/// Why a file that is there is shown without what is in it.
+fn cannot(why: &std::io::Error) -> String {
+    format!("this node cannot read it: {why}")
+}
+
+/// A skill whose `SKILL.md` is there and was not read, under its folder's
+/// name; none when there is no such file.
+fn unread_skill(
+    file: &Path,
+    origin: Origin,
+    name: &str,
+    why: &std::io::Error,
+) -> Option<SeenSkill> {
+    file.exists().then(|| SeenSkill {
+        name: name.to_owned(),
+        path: shown(file),
+        target: file.parent().and_then(target).map(|p| shown(&p)),
+        origin,
+        load: Load::Off,
+        why: Some(cannot(why)),
+        basis: Some(Basis::Unknown),
+        ..SeenSkill::default()
+    })
+}
+
 /// The skills in a skills folder: each entry holding a `SKILL.md`,
 /// following links. `prefix` names a plugin's skills (`plugin:`).
 pub fn skills_in(folder: &Path, origin: Origin, prefix: &str) -> Vec<SeenSkill> {
@@ -290,9 +323,14 @@ pub fn skills_in(folder: &Path, origin: Origin, prefix: &str) -> Vec<SeenSkill> 
         .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|e| {
             let file = e.path().join("SKILL.md");
-            let text = std::fs::read_to_string(&file).ok()?;
-            let front = front_matter(&text);
             let dir_name = e.file_name().to_string_lossy().into_owned();
+            let text = match reading::text(&file) {
+                Ok(text) => text,
+                Err(why) => {
+                    return unread_skill(&file, origin, &format!("{prefix}{dir_name}"), &why);
+                }
+            };
+            let front = front_matter(&text);
             let name = front
                 .get("name")
                 .filter(|n| !n.is_empty())
@@ -425,11 +463,11 @@ pub fn noted(note: &str) -> Vec<&str> {
 /// A file's text: none when it is not there; a note when it is there
 /// but cannot be read, so what could not be read is never silent.
 pub fn read_text(path: &Path, notes: &mut Vec<String>) -> Option<String> {
-    match std::fs::read_to_string(path) {
+    match reading::text(path) {
         Ok(text) => Some(text),
-        Err(_) => {
+        Err(why) => {
             if path.exists() {
-                notes.push(unread(path, "cannot be read"));
+                notes.push(unread(path, &format!("text: {why}")));
             }
             None
         }
@@ -530,7 +568,7 @@ pub fn with_imports(home: &Home, file: Instruction, hops: usize, out: &mut Vec<I
     let text = if load == Load::Off {
         String::new()
     } else {
-        std::fs::read_to_string(&path).unwrap_or_default()
+        reading::text(&path).unwrap_or_default()
     };
     out.push(file);
     if hops == 0 {
@@ -675,7 +713,7 @@ pub fn ignored_by(files: &[(PathBuf, PathBuf)], path: &Path, is_dir: bool) -> Op
     let read: Vec<(&Path, PathBuf, Vec<IgnoreLine>)> = files
         .iter()
         .filter_map(|(base, file)| {
-            let text = std::fs::read_to_string(file).ok()?;
+            let text = reading::text(file).ok()?;
             Some((base.as_path(), file.clone(), ignore_lines(&text)))
         })
         .collect();

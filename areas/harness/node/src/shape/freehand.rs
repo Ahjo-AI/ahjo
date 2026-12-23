@@ -167,7 +167,7 @@ fn repository(dir: &Path) -> Option<PathBuf> {
     for d in dir.ancestors() {
         let git = d.join(".git");
         if git.is_file() {
-            let text = std::fs::read_to_string(&git).ok()?;
+            let text = super::reading::text(&git).ok()?;
             let to = d.join(text.trim().strip_prefix("gitdir:")?.trim());
             return (to.join("HEAD").is_file() && !bare(&to)).then(|| d.to_owned());
         }
@@ -181,7 +181,7 @@ fn repository(dir: &Path) -> Option<PathBuf> {
 /// Whether the Git repository `at` says it has no work tree. A worktree of
 /// one has a `commondir` instead of a `config`.
 fn bare(at: &Path) -> bool {
-    let config = std::fs::read_to_string(at.join("config")).unwrap_or_default();
+    let config = super::reading::text(&at.join("config")).unwrap_or_default();
     let (mut core, mut bare) = (false, false);
     for line in config.lines() {
         let line = line.split(['#', ';']).next().unwrap_or_default().trim();
@@ -235,7 +235,7 @@ fn instructions(
         i.basis = Some(Basis::Observed);
         i.modes = modes;
         i.why = why;
-        match std::fs::read(path) {
+        match super::reading::bytes(path) {
             Ok(bytes) if load == Load::Start => {
                 let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
                 if text.chars().count() > CUT {
@@ -321,7 +321,7 @@ fn skills_in(folder: &Path, origin: Origin, notes: &mut Vec<String>) -> Vec<Seen
         .flatten()
         .filter_map(|entry| {
             let file = entry.path().join("SKILL.md");
-            let bytes = file.is_file().then(|| std::fs::read(&file))?;
+            let bytes = file.exists().then(|| super::reading::bytes(&file))?;
             let Ok(bytes) = bytes else {
                 notes.push(super::unread(&file, "text"));
                 return None;

@@ -251,7 +251,7 @@ fn closed(text: impl Iterator<Item = char>, end: char) -> Option<End> {
 /// A JSON file with its bytes as `taken`; none when it is not there or
 /// empty, a note when it does not read.
 pub fn json(path: &Path, notes: &mut Vec<String>, taken: Taken) -> Option<Value> {
-    let text = match std::fs::read(path) {
+    let text = match crate::shape::reading::bytes(path) {
         Ok(bytes) => taken(bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(_) => None,

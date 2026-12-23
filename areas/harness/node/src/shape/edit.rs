@@ -58,7 +58,7 @@ fn real(p: &Path) -> PathBuf {
 pub fn read_text(roots: &Roots, written: &str) -> Result<Text, Error> {
     let p = path(roots, written)?;
     let target = super::target(&p).map(|t| shown(&t));
-    match std::fs::read(&p) {
+    match super::reading::bytes(&p) {
         Ok(bytes) => Ok(Text {
             path: shown(&p),
             target,
@@ -113,7 +113,7 @@ fn replace(p: &Path, bytes: &[u8]) -> Result<(), Error> {
 /// and only then. Any other failure refuses the change, which would replace
 /// what could not be read.
 fn bytes_in(p: &Path) -> Result<Option<Vec<u8>>, Error> {
-    match std::fs::read(p) {
+    match super::reading::bytes(p) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(unreadable(p, e)),
