@@ -1066,10 +1066,9 @@ fn said(ask: &Ask) -> String {
     let on_media = ask.marks.iter().filter(|mark| !mark.on_text());
     let marks = ahjo_desk_contract::marks_counted(on_media.map(|mark| mark.kind == "pin"));
     let is_wordless = |a: &Answer| a.verdict == "marks" && a.comment.trim().is_empty();
-    if let Some(marks) = &marks
-        && ask.answer.as_ref().is_some_and(is_wordless)
-    {
-        return format!("marks only ({marks})");
+    if !ask.marks.is_empty() && ask.answer.as_ref().is_some_and(is_wordless) {
+        // Those on a document's words are read there.
+        return marks.map_or("marks only".into(), |marks| format!("marks only ({marks})"));
     }
     let marks = marks.map_or_else(String::new, |marks| format!(" + {marks}"));
     ask.answer
@@ -1796,6 +1795,7 @@ mod handover_tests {
         // Those on the document's words are not on the media.
         assert_eq!(says("pick", "", &["tick", "note"]), "picked B");
         assert_eq!(says("marks", "", &["pin", "tick"]), "marks only (1 pin)");
+        assert_eq!(says("marks", "", &["tick"]), "marks only");
         assert_eq!(says("marks", "See", &["pin"]), "answered in words + 1 pin");
     }
 

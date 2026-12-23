@@ -2,8 +2,11 @@
 //! workspace: ten desks of 2,000 asks. A release build is held to the limits
 //! themselves, as `cargo nextest run --release -p desk --test limits`; a
 //! debug build, on any machine, to ten times them, which a change of order
-//! does not pass. What else runs there slows a call now and then, a desk that
-//! has become slow every one, so a debug build tries a slow call again.
+//! does not pass. What else runs there slows a call now and then, so a debug
+//! build tries a slow call again and holds the best time: it catches a desk
+//! that has become slow at something every time. One slow only sometimes, or
+//! only the first time, shows in the first tries' p95, which is printed, and
+//! fails a release build, which tries each call once.
 #![cfg(unix)]
 
 mod home;
@@ -181,9 +184,10 @@ fn create(desk: &str, n: usize) -> AskCreate {
 async fn hold(what: &str, limit: Duration, calls: usize, took: impl AsyncFn(usize) -> Duration) {
     let most = limit * MARGIN;
     let may_pass = calls - (calls * 95).div_ceil(100);
-    let (mut best, mut again, mut slow) = (Vec::new(), 0, 0);
+    let (mut best, mut first, mut again, mut slow) = (Vec::new(), Vec::new(), 0, 0);
     for n in 0..calls {
         let mut time = took(n).await;
+        first.push(time);
         for _ in 1..TRIES {
             if time < most {
                 break;
@@ -200,10 +204,12 @@ async fn hold(what: &str, limit: Duration, calls: usize, took: impl AsyncFn(usiz
         best.push(time);
     }
     best.sort();
-    let p95 = best[(calls * 95).div_ceil(100) - 1];
+    first.sort();
+    let at95 = (calls * 95).div_ceil(100) - 1;
+    let (p95, first95) = (best[at95], first[at95]);
     let (middle, last) = (best[calls / 2], best[calls - 1]);
     println!(
-        "{what}: p50 {middle:.1?}, p95 {p95:.1?}, most {last:.1?}, limit {limit:?}, {again} tried again"
+        "{what}: p50 {middle:.1?}, p95 {p95:.1?}, most {last:.1?}, limit {limit:?}, {again} tried again, first tries' p95 {first95:.1?}"
     );
     assert!(p95 < most, "{what}: p95 is {p95:.1?}");
 }
