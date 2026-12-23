@@ -100,6 +100,7 @@ mod x11 {
             .bounds();
         let scale = f32::from(root.width_in_pixels) / f32::from(display.size.width).max(1.);
         Ok(Screen {
+            display: None,
             picture: image(&conn, root.root, (x, y), (width, height))?,
             bounds: Bounds {
                 origin: point(px(f32::from(x) / scale), px(f32::from(y) / scale)),
@@ -310,11 +311,11 @@ mod win32 {
         let (width, height) = (on.right - on.left, on.bottom - on.top);
         // The same monitor as gpui places windows on it: its corner and
         // size in gpui's pixels, which are the screen's divided by its scale.
-        let bounds = cx
+        let (bounds, display) = cx
             .displays()
             .into_iter()
-            .map(|d| d.bounds())
-            .find(|b| {
+            .map(|d| (d.bounds(), d.id()))
+            .find(|(b, _)| {
                 let scale = width as f32 / f32::from(b.size.width).max(1.);
                 (f32::from(b.origin.x) * scale - on.left as f32).abs() < 2.
                     && (f32::from(b.origin.y) * scale - on.top as f32).abs() < 2.
@@ -346,6 +347,7 @@ mod win32 {
         Ok(Screen {
             picture,
             bounds,
+            display: Some(display),
             windows: shown_on(on, scale)?,
             windows_before,
             names_windows: true,

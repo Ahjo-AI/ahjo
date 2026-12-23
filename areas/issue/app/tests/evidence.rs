@@ -819,6 +819,7 @@ fn covered(_: &App) -> Result<ahjo_app_kit::capture::Screen, Error> {
 /// One of a system that names no windows, as X11.
 fn unnamed(_: &App) -> Result<ahjo_app_kit::capture::Screen, Error> {
     Ok(ahjo_app_kit::capture::Screen {
+        display: None,
         names_windows: false,
         ..monitor(&[])?
     })
@@ -852,6 +853,7 @@ fn monitor(
             height: 600,
         },
         bounds,
+        display: None,
         windows_before: windows.clone(),
         names_windows: true,
         windows,

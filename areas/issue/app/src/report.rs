@@ -1129,13 +1129,14 @@ impl Issue {
             .clone();
         // Before the report draws: the monitor as he saw it where the app
         // can read the screen, else its own window.
-        let (picture, own_window, bounds, windows) = match self.host.capture_screen(cx) {
+        let (picture, own_window, bounds, display, windows) = match self.host.capture_screen(cx) {
             Ok(screen) => {
                 let own_window = screen.own_window();
                 (
                     Ok(screen.picture),
                     own_window,
                     screen.bounds,
+                    screen.display,
                     screen.windows,
                 )
             }
@@ -1147,6 +1148,7 @@ impl Issue {
                     self.host.capture(window, cx).map_err(|e| e.message),
                     OwnWindow::Shown,
                     window.bounds(),
+                    window.display(cx).map(|d| d.id()),
                     Vec::new(),
                 )
             }
@@ -1160,7 +1162,7 @@ impl Issue {
         // On the frozen window, where the user points at what it is about
         // (ADR 0008); without a picture, over the page as before.
         if let Some(Ok(picture)) = report.read(cx).evidence.as_ref().map(|e| e.picture.clone()) {
-            match pin_layer::open(bounds, &picture, windows, cx) {
+            match pin_layer::open(bounds, display, &picture, windows, cx) {
                 Ok(layer) => {
                     let view = report.clone().into();
                     layer.update(cx, |l, cx| l.set_report(view, focus.clone(), cx));

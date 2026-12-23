@@ -5,7 +5,7 @@
 
 use crate::pin_layer::Shown;
 use ahjo_core::Error;
-use gpui::{App, Bounds, Pixels, Window};
+use gpui::{App, Bounds, DisplayId, Pixels, Window};
 
 /// Runs `then` once the window shows what it draws next: for a picture that
 /// must not show what was just closed. A frame's callback runs before that
@@ -53,6 +53,8 @@ pub struct Screen {
     pub picture: Picture,
     /// The monitor, where a window of the app's would cover it.
     pub bounds: Bounds<Pixels>,
+    /// Which monitor that is to gpui; `None` where a test makes one up.
+    pub display: Option<DisplayId>,
     /// The windows on it, the front one first, placed from its corner.
     pub windows: Vec<Shown>,
     /// The same, read just before the picture was taken: windows move while
@@ -144,6 +146,7 @@ mod tests {
                     height: 0,
                 },
                 bounds: at(1920., 0., 800., 600.),
+                display: None,
                 windows,
                 windows_before,
                 names_windows: true,

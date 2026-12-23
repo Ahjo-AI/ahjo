@@ -15,8 +15,8 @@ use crate::capture::Picture;
 use crate::theme::{Theme, size, theme};
 use ahjo_core::Error;
 use gpui::{
-    Animation, AnimationExt, AnyView, App, AppContext, Bounds, BoxShadow, Context, Entity,
-    EventEmitter, FocusHandle, Focusable, Image, ImageFormat, IntoElement, KeyDownEvent,
+    Animation, AnimationExt, AnyView, App, AppContext, Bounds, BoxShadow, Context, DisplayId,
+    Entity, EventEmitter, FocusHandle, Focusable, Image, ImageFormat, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Render,
     SharedString, Size, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, canvas, div,
     ease_in_out, ease_out_quint, img, point, prelude::*, px, size as sz,
@@ -287,11 +287,13 @@ impl Focusable for PinLayer {
     }
 }
 
-/// Opens the layer over `bounds` (the screen's, or a window's), showing
+/// Opens the layer over `bounds` (the screen's, or a window's) on
+/// `display`, which Windows takes for the main one when unsaid, showing
 /// `picture`, which was taken of what is there before anything drew.
 /// `windows` are the windows on it, the front one first.
 pub fn open(
     bounds: Bounds<Pixels>,
+    display: Option<DisplayId>,
     picture: &Picture,
     windows: Vec<Shown>,
     cx: &mut App,
@@ -302,6 +304,7 @@ pub fn open(
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id: display,
             titlebar: None,
             focus: true,
             show: true,
@@ -313,6 +316,7 @@ pub fn open(
             ..Default::default()
         },
         move |window, cx| {
+            crate::own_window::hold_size(window, bounds.size);
             let layer = cx.new(|cx| PinLayer {
                 picture: Some(Arc::new(Image::from_bytes(ImageFormat::Png, png))),
                 scale,
