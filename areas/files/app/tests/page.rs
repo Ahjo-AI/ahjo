@@ -3548,20 +3548,23 @@ fn media_layer_returns_to_selection_and_pop_out_keeps_the_file(cx: &mut TestAppC
     let position = cx.debug_bounds("media-preview").unwrap().center();
     let modifiers = Modifiers::none();
     let button = gpui::MouseButton::Left;
-    cx.simulate_event(gpui::MouseDownEvent {
-        position,
-        modifiers,
-        button,
-        click_count: 2,
-        first_mouse: false,
-    });
-    cx.simulate_event(gpui::MouseUpEvent {
-        position,
-        modifiers,
-        button,
-        click_count: 2,
-    });
-    tree(cx, "media-view-pixel.png");
+    let expand = |cx: &mut VisualTestContext| {
+        cx.simulate_event(gpui::MouseDownEvent {
+            position,
+            modifiers,
+            button,
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position,
+            modifiers,
+            button,
+            click_count: 2,
+        });
+        tree(cx, "media-view-pixel.png");
+    };
+    expand(cx);
     cx.simulate_keystrokes("escape");
     until(cx, "back at the same picture", |cx| {
         cx.debug_bounds("media-view-pixel.png").is_none()
@@ -3574,6 +3577,24 @@ fn media_layer_returns_to_selection_and_pop_out_keeps_the_file(cx: &mut TestAppC
             .unwrap()
             .ends_with("pixel.png")
     );
+    // Rename in the full view closes it: the name is typed under it.
+    expand(cx);
+    let middle = cx.debug_bounds("media-view-pixel.png").unwrap().center();
+    cx.simulate_mouse_down(middle, gpui::MouseButton::Right, modifiers);
+    tree(cx, "menu-label-Rename");
+    menu(cx, "Rename");
+    until(cx, "the name to type, in the viewer's head", |cx| {
+        cx.debug_bounds("media-view-pixel.png").is_none() && cx.debug_bounds("files-name").is_some()
+    });
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("dot.png");
+    cx.simulate_keystrokes("enter");
+    until(cx, "renamed", |cx| {
+        root.join("dot.png").is_file() && cx.debug_bounds("file-view-dot.png").is_some()
+    });
+    until(cx, "the picture again", |cx| {
+        cx.debug_bounds("media-preview").is_some()
+    });
     cx.simulate_mouse_down(position, gpui::MouseButton::Right, modifiers);
     tree(cx, "menu-label-Pop out");
     click(cx, "menu-label-Pop out");
@@ -3581,7 +3602,7 @@ fn media_layer_returns_to_selection_and_pop_out_keeps_the_file(cx: &mut TestAppC
     let main = gpui::VisualContext::window_handle(&*cx);
     let pop = cx.windows().into_iter().find(|w| *w != main).unwrap();
     let mut pop = VisualTestContext::from_window(pop, cx);
-    tree(&mut pop, "media-view-pixel.png");
+    tree(&mut pop, "media-view-dot.png");
     drop(running);
     std::fs::remove_dir_all(root).unwrap();
 }

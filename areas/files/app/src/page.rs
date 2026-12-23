@@ -2612,6 +2612,16 @@ impl FilesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The name stands under the full view: that closes first, and gives
+        // the keyboard back before the name takes it.
+        if self.host.is_open(crate::media::LAYER, cx) {
+            self.host.close_layer(crate::media::LAYER, cx);
+            cx.defer_in(window, move |page, window, cx| {
+                page.naming_in = place;
+                page.start_naming(Naming::Rename(path), window, cx);
+            });
+            return;
+        }
         self.naming_in = place;
         self.start_naming(Naming::Rename(path), window, cx);
     }
