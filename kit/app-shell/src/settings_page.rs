@@ -8,9 +8,11 @@
 //! shows, and shown as named settings; it changes by editing its file.
 //! Typing in the search shows every setting that matches, from every group.
 
+use crate::connections::Connections;
 use crate::kept::{self, APP, Owner};
 use crate::shortcuts;
 use ahjo_app_kit::ask::{Answers, Ask};
+use ahjo_app_kit::connection::{self, ConnectionEdit};
 use ahjo_app_kit::frame::Status;
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::page::Meta;
@@ -57,6 +59,8 @@ pub struct SettingsPage {
     search: Entity<TextField>,
     /// The connected node's config as it last answered, or why it did not.
     node_config: Option<Result<ConfigShown, String>>,
+    /// What the connected node is connected to.
+    connections: Entity<Connections>,
     /// The pages that declare settings, in the app's order.
     pages: Vec<Meta>,
     /// Every page's id and title.
@@ -95,6 +99,7 @@ impl Page for SettingsPage {
         if shown {
             self.refresh(true, cx);
             self.read_node_config(cx);
+            self.connections.update(cx, |c, cx| c.read(cx));
         }
     }
 
@@ -105,8 +110,11 @@ impl Page for SettingsPage {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.shown && state == Some(LinkState::Open) {
-            self.read_node_config(cx);
+        if state == Some(LinkState::Open) {
+            if self.shown {
+                self.read_node_config(cx);
+            }
+            self.connections.update(cx, |c, cx| c.read(cx));
         }
     }
 
@@ -209,9 +217,18 @@ impl SettingsPage {
             }
             cx.notify();
         }));
+        let connections = cx.new(|cx| Connections::new(hub.clone(), host.clone(), cx));
+        subscriptions.push(cx.observe(&connections, |_, _, cx| cx.notify()));
+        // Another product may have been installed while the app was behind.
+        subscriptions.push(cx.observe_window_activation(window, |page, window, cx| {
+            if window.is_window_active() {
+                page.connections.update(cx, |c, cx| c.read(cx));
+            }
+        }));
         Self {
             hub,
             host,
+            connections,
             shown: false,
             chosen: Group::App,
             search,
@@ -381,6 +398,78 @@ impl SettingsPage {
             });
         })
         .detach();
+    }
+
+    /// What the connected node is connected to, a switch for each; none
+    /// until it has said.
+    fn connection_part(
+        &self,
+        t: &Theme,
+        within: bool,
+        matches: &dyn Fn(&str) -> bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.hub.read(cx).fleet.here().state != LinkState::Open {
+            return None;
+        }
+        let part = pane::section(
+            t,
+            if within {
+                "Node · Connections"
+            } else {
+                "Connections"
+            },
+        );
+        let rows = match self.connections.read(cx).listed.as_ref()? {
+            Ok(rows) => rows.clone(),
+            // A search shows what matches, not what did not answer.
+            Err(_) if within => return None,
+            Err(e) => {
+                let words = format!("The node's connections did not read: {}", e.message);
+                return Some(part.child(pane::empty(t, words, None)).into_any_element());
+            }
+        };
+        let mut lines = vec![];
+        for (i, row) in rows.into_iter().enumerate() {
+            let name = connection::title(&row.product, row.instance.as_deref());
+            if !matches("connections") && !matches(&name) {
+                continue;
+            }
+            let (state, words, colour) = match (&row.instance, row.on, row.working, &row.why) {
+                (None, ..) => ("none", "None connected yet.".to_owned(), t.dim),
+                (_, false, ..) => ("off", "Off.".to_owned(), t.dim),
+                (_, true, true, _) => ("working", "Working.".to_owned(), t.dim),
+                (_, true, false, None) => ("reaching", "Reaching it…".to_owned(), t.dim),
+                (_, true, false, Some(why)) => ("failing", format!("Not working: {why}"), t.error),
+            };
+            let switch = row.instance.map(|instance| {
+                let change = ConnectionEdit {
+                    product: row.product,
+                    instance,
+                    on: !row.on,
+                };
+                kit::toggle(t, ("connection", i), row.on)
+                    .debug_selector(move || format!("connection-{i}"))
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        let change = change.clone();
+                        page.connections.update(cx, |c, cx| c.set(change, cx));
+                    }))
+            });
+            let selector = format!("connection-{i}-{state}");
+            let value = div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(size::RADIUS))
+                .children(switch)
+                .child(div().debug_selector(move || selector).child(kit::note(
+                    t,
+                    words,
+                    Some(colour),
+                )));
+            lines.push(pane::line(t, name, value).items_start());
+        }
+        (!lines.is_empty()).then(|| part.children(lines).into_any_element())
     }
 
     /// The connected node's configuration, a part for each section it
@@ -741,7 +830,14 @@ impl SettingsPage {
                     .unwrap_or_default();
                 self.lines(Owner::Page(id), settings, matches, t, cx)
             }
-            Group::Node => self.node_parts(t, within.then_some("Node"), matches, cx),
+            Group::Node => {
+                let mut parts: Vec<_> = self
+                    .connection_part(t, within, matches, cx)
+                    .into_iter()
+                    .collect();
+                parts.extend(self.node_parts(t, within.then_some("Node"), matches, cx));
+                parts
+            }
         }
     }
 }

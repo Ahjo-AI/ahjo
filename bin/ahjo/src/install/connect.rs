@@ -341,11 +341,49 @@ fn announce(app: App, name: &str) -> String {
         name => (format!("{} \"{name}\"", app.title()), format!(" {name}")),
     };
     format!(
-        // The apps' settings gain the switch with ahjo-ssz1.3.8 and .5.10;
-        // until then the line names only the command that exists.
-        "{title} found and connected. Undo: ahjo connect {}{named} off.",
+        "{title} found and connected. Undo: ahjo connect {}{named} off, or turn it off in settings.",
         app.name()
     )
+}
+
+/// The connections the servers here have, on or off, as each says itself:
+/// a line and a record of each. A server that does not answer has its own
+/// line in `ahjo installed`, and none here.
+pub(super) async fn listed() -> Result<Vec<(String, Value)>, Error> {
+    let mut listed = Vec::new();
+    for pair in pairs(false)?.pairs {
+        let Ok(said) = pair.user.ask(&ConnectionList {}).await else {
+            continue;
+        };
+        let row = (said.connections.into_iter()).find(|row| row.product == pair.product.name);
+        let Some((row, to)) = row.and_then(|row| row.instance.clone().map(|to| (row, to))) else {
+            continue;
+        };
+        let state = match (row.on, row.working, &row.why) {
+            (false, ..) => "off".to_owned(),
+            (true, true, _) => "working".to_owned(),
+            (true, false, Some(why)) => format!("not working: {why}"),
+            (true, false, None) => "not working".to_owned(),
+        };
+        let line = format!(
+            "{} uses {} \"{to}\": {state}",
+            pair.user.who(),
+            pair.product.title
+        );
+        listed.push((
+            line,
+            json!({
+                "user": pair.user.app().name(),
+                "instance": pair.user.name(),
+                "product": pair.product.name,
+                "to": to,
+                "on": row.on,
+                "working": row.working,
+                "why": row.why,
+            }),
+        ));
+    }
+    Ok(listed)
 }
 
 /// Runs `ahjo connect ...`.

@@ -289,7 +289,7 @@ impl DeskApp {
                     (false, ..) if row.instance.is_some() => (t.dim, "off".to_owned()),
                     (false, ..) => (t.dim, "none connected yet".to_owned()),
                 };
-                let name = connections::title(&row.product, row.instance.as_deref());
+                let name = ahjo_app_kit::connection::title(&row.product, row.instance.as_deref());
                 let switch = row.instance.clone().map(|instance| {
                     let change = ConnectionEdit {
                         product: row.product.clone(),

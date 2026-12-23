@@ -4,6 +4,7 @@
 
 mod chrome;
 mod close;
+mod connections;
 pub mod global_key;
 mod kept;
 mod keys;

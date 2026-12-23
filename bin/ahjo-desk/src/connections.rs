@@ -8,7 +8,7 @@
 use crate::app::DeskApp;
 use crate::desk;
 use ahjo_app_kit::Error;
-use ahjo_app_kit::connection::{ConnectionEdit, ConnectionListed};
+use ahjo_app_kit::connection::{ConnectionEdit, ConnectionListed, title};
 use ahjo_app_kit::frame::Status;
 use gpui::Context;
 use std::collections::BTreeSet;
@@ -26,19 +26,6 @@ pub struct Server {
     /// taken, and what he switches meanwhile goes after it, in order.
     is_changing: bool,
     next: Vec<ConnectionEdit>,
-}
-
-/// What the user calls a product and its instance: `Ahjo Brain`, or
-/// `Ahjo Brain "studio"` for one that is not the main one.
-pub fn title(product: &str, instance: Option<&str>) -> String {
-    let name = match product {
-        "brain" => "Ahjo Brain",
-        other => other,
-    };
-    match instance {
-        None | Some("main") => name.to_owned(),
-        Some(instance) => format!("{name} \"{instance}\""),
-    }
 }
 
 impl DeskApp {

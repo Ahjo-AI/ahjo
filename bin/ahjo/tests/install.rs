@@ -2326,7 +2326,8 @@ async fn a_second_app_is_connected_once_and_an_undo_holds() {
         .collect();
     assert_eq!(said.len(), 2, "{summary}");
     assert_eq!(
-        said[0], "Ahjo Brain found and connected. Undo: ahjo connect brain off.",
+        said[0],
+        "Ahjo Brain found and connected. Undo: ahjo connect brain off, or turn it off in settings.",
         "{summary}"
     );
     assert!(
@@ -2346,7 +2347,7 @@ async fn a_second_app_is_connected_once_and_an_undo_holds() {
     let swarm = machine.succeeded(&machine.install(&build));
     let summary = swarm["summary"].as_str().unwrap();
     assert!(
-        summary.ends_with("\nAhjo Swarm found and connected. Undo: ahjo connect swarm off."),
+        summary.ends_with("\nAhjo Swarm found and connected. Undo: ahjo connect swarm off, or turn it off in settings."),
         "{summary}"
     );
     assert_eq!(users(&swarm, "connected"), ["swarm"], "{swarm}");
@@ -2364,6 +2365,20 @@ async fn a_second_app_is_connected_once_and_an_undo_holds() {
         );
     }
 
+    // `ahjo installed` lists them.
+    let list = |state: &str| {
+        let listed = machine.product(&build, &["installed", "--unit", UNIT]);
+        let listed = machine.succeeded(&listed);
+        let summary = listed["summary"].as_str().unwrap();
+        let lines = format!(
+            "\n\nAhjo Swarm uses Ahjo Brain \"main\": {state}\n\
+             Ahjo Desk \"main\" uses Ahjo Brain \"main\": {state}"
+        );
+        assert!(summary.contains(&lines), "{summary}");
+        assert_eq!(users(&listed, "connections"), ["swarm", "desk"], "{listed}");
+    };
+    list("working");
+
     // Undone, every connection the line named is off, and says so.
     let off = machine.succeeded(&machine.connect(&build, &["brain", "off"]));
     let said = off["summary"].as_str().unwrap();
@@ -2372,6 +2387,7 @@ async fn a_second_app_is_connected_once_and_an_undo_holds() {
             && said.contains("Disconnected Ahjo Desk \"main\" from Ahjo Brain \"main\"."),
         "{said}"
     );
+    list("off");
     let off = Some(("main".to_owned(), false));
     let listed = call(&desk_at, "connection_list", serde_json::json!({})).await;
     assert_eq!(listed["connections"][0]["working"], false, "{listed}");
@@ -2689,7 +2705,7 @@ async fn one_upgrade_replaces_swarm_desk_and_brain_and_one_can_go_alone() {
     // The upgrade connects only what had no connection, and says it.
     let summary = upgraded["summary"].as_str().unwrap();
     assert!(
-        summary.ends_with("\nAhjo Brain found and connected. Undo: ahjo connect brain off."),
+        summary.ends_with("\nAhjo Brain found and connected. Undo: ahjo connect brain off, or turn it off in settings."),
         "{summary}"
     );
     assert_eq!(upgraded["connected"][0]["user"], "swarm", "{upgraded}");

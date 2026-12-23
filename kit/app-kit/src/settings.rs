@@ -11,7 +11,7 @@ use ahjo_core::Error;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 /// The node of the app's own environment, on its default port: a Windows
@@ -51,6 +51,9 @@ pub struct Settings {
     /// too, and an address to serve through while the configured node is
     /// away.
     pub nodes: BTreeMap<String, KnownNode>,
+    /// The nodes' connections to other products the user knows of, each
+    /// `<node> <product>/<instance>`: a connection is said once.
+    pub told: BTreeSet<String>,
     /// Each page's section, by its id, and whatever else the file holds.
     #[serde(flatten)]
     pub sections: Map<String, Value>,
@@ -110,6 +113,7 @@ impl Default for Settings {
             panel_width: crate::theme::size::PANEL,
             wide_panel_width: crate::theme::size::PANEL_WIDE,
             nodes: Default::default(),
+            told: Default::default(),
             sections: Map::new(),
         }
     }

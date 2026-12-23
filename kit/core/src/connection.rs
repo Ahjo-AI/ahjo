@@ -20,7 +20,7 @@ pub struct ConnectionsListed {
     pub connections: Vec<ConnectionListed>,
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ConnectionListed {
     /// The product used, such as brain.
     pub product: String,
@@ -81,6 +81,19 @@ pub struct Connection {
     /// else.
     pub instance: String,
     pub on: bool,
+}
+
+/// What the user calls a product and its instance: `Ahjo Brain`, or
+/// `Ahjo Brain "studio"` for one that is not the main one.
+pub fn title(product: &str, instance: Option<&str>) -> String {
+    let name = match product {
+        "brain" => "Ahjo Brain",
+        other => other,
+    };
+    match instance {
+        None | Some("main") => name.to_owned(),
+        Some(instance) => format!("{name} \"{instance}\""),
+    }
 }
 
 crate::typed_commands! {
