@@ -1,0 +1,92 @@
+# Making a world for the Desk
+
+A world is what Ahjo Desk wears around one project's asks: its colours, its
+faces and six pictures. The large one, the stage, fills the room where the
+pictures go when an ask has none, and it moves. It is made of two painted
+layers that code lights and moves (desk AH195, 2026-12-23). Perttu picks a
+world's look; the steps below bring them something to pick from.
+
+Everything here is made without the graphics card. A picture takes about a
+minute, and pictures are made side by side.
+
+## Steps
+
+1. **Say what the place is**, in one line from the project's own words and
+   work: Korpi is the woods with Ahti, Totem the shaman with magical stones.
+   Name its one light (the low sun, an ember, a sign waking in a stone): it
+   lights the painting and becomes the colour of action and focus. Look at the
+   worlds there are, and choose a light and a ground none of them has.
+2. **Paint the stage** with image generation (skill `codex-image-edits`), two
+   takes of each idea, square. Give it a picture of the project as reference
+   for the place, and another world's stage for the oil-paint hand. Rules
+   below. Look at the takes and keep one as `<dir>/stage.png`. This picture is
+   the bar for everything after it: change it now, not after the split.
+3. **Split it**: `./paint split <dir> "<what stands in front>" "<what is seen
+   behind it>"` makes `back.png`, opaque, and `fore.png`, transparent around
+   the subject. Lay one over the other and look: they line up by themselves
+   nearly always; make one again if they do not. Lights stay painted **on**.
+   Then `./paint finish <dir>`.
+4. **Write the scene**, `scenes/<project>.js`, starting from the one nearest
+   to it: `totem-lights.js` has a sky and water, `totem-hand.js` mist and a
+   light that spreads, `korpi.js` a sun, smoke and windows. See The scene.
+5. **Look**: `node render.js stills scenes/<project>.js <dir>` draws three
+   widths at three moments in one picture. Check that the subject and its
+   light are in view at every width, that no edge of a layer shows, that
+   light never swells into a flat neon shape, and that it still looks like
+   `stage.png`.
+6. **Paint the other places**, each for its own shape: `./paint places <dir>
+   tile "…" band "…" row1 "…" row2 "…" row3 "…"`, then `./paint finish
+   <dir>`. The script holds each place's rules; you say what is in it.
+7. **Render the loop**: `node render.js loop scenes/<project>.js <dir>` makes
+   `stage.mp4`, eight seconds without a seam, and its still `stage.jpg`.
+8. **Show it** in the whole Desk with real asks of the project, at 1920 and
+   1600 wide, and have another agent look at it cold. Then put it on the
+   desk. A project's first world comes as two looks, side by side with the
+   same asks, and the loops as clips.
+9. **After the pick**, put the pictures in the project's work folder under
+   `desk-world/` and name them, with the colours and faces, in its
+   `[world]` (`/srv/desk/README.md`). Keep the `.png` originals there too.
+
+The app shows `stage.jpg` today, with its own specks over it (`air`). It does
+not play `stage.mp4` yet.
+
+## What every painting keeps to
+
+- Painterly key art: oil paint with visible brush texture, dusk or night, one
+  key light against deep shadow, three or four clear groups of value. Shadows
+  stay above black, so the fade into the window's ground does not band.
+- A figure is seen from behind or in profile, never looking out.
+- No text, UI, border or vignette: the app adds its own fade.
+- The stage: the subject stands inside the middle half; the left 15 % is
+  dark and calm, because the answer's shadow falls there.
+- A painted light has a colour nothing else in its layer has, since the
+  scene finds it by its colour.
+
+| Place | Shown at 1920 × 1080 | File |
+|---|---|---|
+| Stage | 864 × 1036, down to about 540 wide | `back.webp`, `fore.webp`; `stage.mp4`, `stage.jpg` |
+| Band, at the answer's head | 660 × 92; the world's name over its left third | `band.jpg`, 7.2:1 |
+| Rows, one per ask in the list | 324 × 74 to 110; the title over the left 55 % | `row1.jpg` to `row3.jpg`, 3:1 |
+| Tile, in the rail | 40 × 40; a count over the bottom right | `tile-256.png` |
+
+## The scene
+
+A scene is one GLSL function, `vec3 scene(vec2 p)`, over the helpers in
+`painted.js` (layers, narrow rooms, drift, ripples, mist) and `parts.js`
+(noise, stars). `u` is a place in the back layer and `w` in the foreground,
+0 to 1 with y up; read positions off `back.png` and `fore.png`.
+
+- **Narrow rooms.** `rooms(p, bx, fx, s, u, w)` slides each layer to its own
+  centre and draws the foreground at size `s`, so a narrow window keeps both
+  the subject and the light. A shrunk foreground no longer reaches the top:
+  fade out what touched it, as `totem-lights.js` does with its big spruce.
+- **Light.** Find the painted light by its colour (`cyan`, `fox`), multiply
+  it by a slow breath, and add a small halo from a blurred read
+  (`foreLod`). Keep the brightest moment close to the painting: about 1.0
+  times it, never far over. The light it throws on the ground breathes too.
+- **Movement.** Things move as they would there: clouds and northern lights
+  drift (`drift`), water ripples (`ripple`), mist lies in banks (`bank`),
+  cloth and ferns stir by a few thousandths. Mask what moves by its colour or
+  place, or shores and stars are dragged along. Nothing blinks or darts.
+- **Depth.** Put mist or haze between the two layers; it is what makes them
+  stand apart.
