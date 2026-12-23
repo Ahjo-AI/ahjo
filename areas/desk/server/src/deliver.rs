@@ -50,6 +50,9 @@ pub(crate) struct Deliveries {
     found: Mutex<HashSet<(PathBuf, String)>>,
     /// What needs the user, a line each: what is parked, and the file.
     parked: Mutex<Vec<String>>,
+    /// Held from reading what is parked until it is kept, so that an older
+    /// reading never replaces a newer one.
+    seeing: tokio::sync::Mutex<()>,
     unwritten: Mutex<Option<String>>,
 }
 
@@ -61,6 +64,7 @@ impl Deliveries {
             data,
             found: Mutex::default(),
             parked: Mutex::default(),
+            seeing: tokio::sync::Mutex::default(),
             unwritten: Mutex::default(),
         }
     }
@@ -155,8 +159,18 @@ impl Deliveries {
     }
 
     /// What is left of those that are `meant`, once each was tried, or after
-    /// a while: the rest goes on by itself.
+    /// a while: the rest goes on by itself. `needs` agrees with it by then.
     pub async fn left(
+        &self,
+        desk: String,
+        meant: impl Fn(&Undelivered) -> bool,
+    ) -> Result<Vec<Undelivered>, Error> {
+        let left = self.once_tried(desk, meant).await?;
+        self.see_parked().await?;
+        Ok(left)
+    }
+
+    async fn once_tried(
         &self,
         desk: String,
         meant: impl Fn(&Undelivered) -> bool,
@@ -180,6 +194,7 @@ impl Deliveries {
 
     /// Keeps what `needs` says of the parked ones.
     pub async fn see_parked(&self) -> Result<(), Error> {
+        let _seeing = self.seeing.lock().await;
         let store = self.store.clone();
         let mut parked = blocking(move || store.undelivered(None)).await?;
         parked.retain(|it| it.parked);
