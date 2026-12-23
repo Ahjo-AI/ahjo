@@ -47,7 +47,8 @@ what that leaves unproven.
 `scripts/fresh-desk-check`, run with `--memory 9`, does it for Ahjo Desk
 alone, on a VM without tmux, git and bd: `install.sh desk`, an ask whose
 answer reaches the agent waiting for it, the app finding its server, and an
-uninstall that keeps the asks (about 10 minutes).
+uninstall that keeps the asks, and the desk set up again from a backup (about
+10 minutes).
 
 Bump `[workspace.package] version` in `Cargo.toml` on main, then tag that
 commit with the release notes as the tag's message and push the tag:

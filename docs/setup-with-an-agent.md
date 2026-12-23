@@ -110,6 +110,11 @@ are not needed.
    app `ahjo-desk` and `ahjo` in `~/.local/bin`, starts the desk's server as
    the systemd user service `ahjo-desk-main` and gives the app its address,
    unless the app already opens other desks.
+
+   If the user has a desk on another machine and wants it here, run `desk
+   backup FOLDER` there, copy the folder to this machine and run `sh
+   install.sh desk --backup FOLDER` instead: the new desk has its questions,
+   answers and settings.
 3. **Check it.** `ahjo installed` lists the desk with its address and
    health. Then the user opens the app with `ahjo-desk`. `desk --help` says
    how an agent asks a question and reads the answer.

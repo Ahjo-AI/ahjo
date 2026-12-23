@@ -777,15 +777,52 @@ desk_kept() {
 	fi
 }
 
+# As on the old machine: the user's own settings are in the desk's file, and
+# the desk is backed up. Then nothing of Ahjo is left here, as on a new one.
+desk_backup() {
+	local id backup=$HOME/desk-backup
+	id=$(cat "$answers/desk-id.txt")
+	printf '\n[desk]\nuser = "Robin"\n' >>"$HOME/.config/ahjo/desk/main.toml"
+	desk show "$id" --json >"$answers/desk-before-move.json"
+	if desk backup "$backup" >"$answers/desk-backup.txt" 2>&1 && [[ -s $answers/desk-before-move.json ]]; then
+		pass desk-backup "$(head -1 "$answers/desk-backup.txt")"
+	else
+		fail desk-backup "$(head -c 300 "$answers/desk-backup.txt")"
+	fi
+	ahjo uninstall desk >/dev/null 2>&1
+	rm -rf "$HOME/.config/ahjo" "$HOME/.local/share/ahjo"
+	if [[ -e $HOME/.local/bin/desk || -e $HOME/.local/bin/ahjo ]]; then
+		fail machine-new "programs are left in ~/.local/bin"
+	else
+		pass machine-new "no program, settings or desk of Ahjo is here, only the backup"
+	fi
+}
+
+desk_moved() {
+	local id
+	id=$(cat "$answers/desk-id.txt")
+	if desk show "$id" --json >"$answers/desk-after-move.json" 2>&1 &&
+		cmp -s "$answers/desk-before-move.json" "$answers/desk-after-move.json"; then
+		pass moved-asks "$id and its answer read as on the old machine"
+	else
+		fail moved-asks "$(diff "$answers/desk-before-move.json" "$answers/desk-after-move.json" | head -c 300)"
+	fi
+	if grep -q '^user = "Robin"$' "$HOME/.config/ahjo/desk/main.toml"; then
+		pass moved-settings "the desk's own settings came along"
+	else
+		fail moved-settings "main.toml: $(head -c 300 "$HOME/.config/ahjo/desk/main.toml" 2>&1)"
+	fi
+}
+
 case ${1-} in
 before | install | checks | app | uninstall | listen | deploy | follow | followed) "$@" ;;
-follow-before | follow-checks | follow-refuses | desk-before | desk-checks | desk-ask | desk-unit | desk-app | desk-uninstall | desk-kept)
+follow-before | follow-checks | follow-refuses | desk-before | desk-checks | desk-ask | desk-unit | desk-app | desk-uninstall | desk-kept | desk-backup | desk-moved)
 	command=${1//-/_}
 	shift
 	"$command" "$@"
 	;;
 *)
-	echo "usage: fresh-machine-guest before|install [args]|checks|app [display]|uninstall|listen ADDR|deploy NAME URL|follow-before|follow URL|follow-checks URL|followed SHA|follow-refuses|desk-before|desk-checks|desk-ask|desk-unit|desk-app|desk-uninstall|desk-kept" >&2
+	echo "usage: fresh-machine-guest before|install [args]|checks|app [display]|uninstall|listen ADDR|deploy NAME URL|follow-before|follow URL|follow-checks URL|followed SHA|follow-refuses|desk-before|desk-checks|desk-ask|desk-unit|desk-app|desk-uninstall|desk-kept|desk-backup|desk-moved" >&2
 	exit 2
 	;;
 esac

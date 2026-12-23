@@ -28,7 +28,7 @@ repo=Ahjo-AI/ahjo
 
 usage() {
 	cat <<'EOF'
-usage: install.sh [desk] [--version X.Y.Z]
+usage: install.sh [desk [--backup FOLDER]] [--version X.Y.Z]
 Install Ahjo Swarm (ahjo and the ahjo-swarm app) into ~/.local/bin from a
 release, and start this machine's node as a systemd user unit (ahjo install).
 Linux on x86_64, WSL included. Needs tmux, git, bd (Beads), curl or wget, tar
@@ -38,6 +38,9 @@ and sha256sum; gh, claude and codex are used when present.
               and a desk server as a systemd user unit (ahjo install desk),
               with ahjo to upgrade and remove them. It needs no Swarm, tmux,
               git or bd; it goes beside Swarm where that is installed.
+  --backup    FOLDER: with desk, one that desk backup made. The new desk gets
+              its name, questions, answers and settings; one that is already
+              here is never written over
 
 The archive is checked against the SHA256SUMS of the same release, both
 fetched over HTTPS from GitHub, so this first install trusts HTTPS and GitHub.
@@ -262,8 +265,13 @@ install_product() {
 	export PATH
 	if [ "$product" = desk ]; then
 		say "installing: ahjo install desk, into $HOME/.local/bin as a systemd user unit"
-		"$dir/ahjo" install desk --app "$app" </dev/null || die 8 "ahjo install desk failed (above)" \
-			"if another build of Ahjo Desk already runs here, ahjo upgrade --release $version replaces it"
+		set -- install desk --app "$app"
+		fix="if another build of Ahjo Desk already runs here, ahjo upgrade --release $version replaces it"
+		[ -z "$backup" ] || {
+			set -- "$@" --backup "$backup"
+			fix=
+		}
+		"$dir/ahjo" "$@" </dev/null || die 8 "ahjo install desk failed (above)" "$fix"
 		say "done: Ahjo Desk $version is installed; open the app with ahjo-desk, and an agent asks with desk ask (desk --help)"
 	else
 		install_swarm
@@ -291,7 +299,7 @@ install_swarm() {
 }
 
 main() {
-	wanted=
+	wanted='' backup=''
 	product=swarm title="Ahjo Swarm"
 	while [ $# -gt 0 ]; do
 		case $1 in
@@ -299,6 +307,11 @@ main() {
 			wanted=$2
 			shift 2 ;;
 		--version=*) wanted=${1#--version=}
+			shift ;;
+		--backup) [ $# -ge 2 ] && [ -n "$2" ] || die 2 "--backup needs the folder desk backup made"
+			backup=$2
+			shift 2 ;;
+		--backup=?*) backup=${1#--backup=}
 			shift ;;
 		desk) product=desk title="Ahjo Desk"
 			shift ;;
@@ -312,6 +325,10 @@ main() {
 	case $wanted in
 	*[!0-9A-Za-z.+-]*) die 2 "not a version: $wanted (such as 0.1.0)" ;;
 	esac
+	if [ -n "$backup" ]; then
+		[ "$product" = desk ] || die 2 "--backup goes with desk: install.sh desk --backup FOLDER"
+		[ -d "$backup" ] || die 2 "--backup $backup is not a folder here" "copy the folder desk backup made to this machine first"
+	fi
 
 	releases=${AHJO_RELEASES:-https://github.com/$repo/releases}
 	releases=${releases%/}

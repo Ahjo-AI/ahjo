@@ -582,6 +582,46 @@ fn desk_alone_installs_without_what_only_swarm_needs() {
         .says("ahjo upgrade --release 0.1.0 replaces it");
 }
 
+/// `install.sh desk --backup FOLDER` hands the folder on as it was given,
+/// and a wrong one stops it before anything is fetched.
+#[test]
+fn a_desk_is_installed_from_the_backup_named() {
+    let trial = Trial::new().with_releases();
+    let folder = trial.home().join("my desk");
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = folder.to_str().unwrap();
+    trial.run(&["desk", "--backup", folder]).exits(0);
+    trial
+        .run(&[&format!("--backup={folder}"), "desk"])
+        .exits(0)
+        .says("done: Ahjo Desk 0.2.0 is installed");
+    let runs = trial.ahjo_runs();
+    assert_eq!(runs.lines().count(), 2, "{runs}");
+    for run in runs.lines() {
+        assert!(run.ends_with(&format!(" --backup {folder}")), "{runs}");
+    }
+
+    let trial = Trial::new().with_releases();
+    for (args, why) in [
+        (&["desk", "--backup"][..], "--backup needs the folder"),
+        (&["desk", "--backup", ""], "--backup needs the folder"),
+        (&["desk", "--backup", "/no/such"], "is not a folder here"),
+        (&["--backup", folder], "--backup goes with desk"),
+    ] {
+        let ran = trial.run(args);
+        ran.exits(2).says(why);
+        assert!(!ran.said().contains("release: "), "{}", ran.said());
+    }
+    assert_eq!(trial.ahjo_runs(), "");
+
+    // Its own message says what to do about a desk that is there: an
+    // upgrade would not help.
+    trial.set("ahjo-fails", "");
+    let ran = trial.run(&["desk", "--backup", folder]);
+    ran.exits(8);
+    assert!(!ran.said().contains("ahjo upgrade"), "{}", ran.said());
+}
+
 #[test]
 fn the_attestation_is_checked_with_gh_and_a_failing_one_stops_it() {
     let trial = Trial::new().with_releases();
