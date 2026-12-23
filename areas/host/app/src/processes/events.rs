@@ -19,7 +19,7 @@ use ahjo_app_kit::{
     theme::{Theme, size},
     widgets::{
         field::{FieldEvent, TextField},
-        kit, pane,
+        kit, pane, select,
     },
 };
 use ahjo_core::NodeId;
@@ -634,16 +634,10 @@ impl ProcessesPage {
                 .border_color(t.divider)
                 .bg(t.bg)
                 .text_size(px(size::SMALL))
-                .flex()
-                .flex_col()
-                .children(lines.iter().map(|l| {
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(l.clone())
-                }))
+                // Whole, as a failure's lines read on Operations: what
+                // went wrong is often at a line's end.
+                .whitespace_normal()
+                .child(select::words(lines.join("\n")))
                 .into_any_element(),
         };
         let body = div()
