@@ -6442,6 +6442,50 @@ fn a_session_is_renamed_where_its_name_is_shown(cx: &mut TestAppContext) {
     until(cx, "the name's field", |cx| {
         cx.debug_bounds("session-name-field").is_some()
     });
+    // A name another session has, or one no session can have, is refused
+    // with the field still open on it, so what is typed next goes there.
+    until(cx, "beta listed", |cx| {
+        page.read_with(cx, |p, _| p.fleet.all.iter().any(|s| s.name == "beta"))
+    });
+    for refused in ["beta", "a:b"] {
+        cx.simulate_input(refused);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("session-name-field").is_some(),
+            "{refused} closed the field"
+        );
+        assert!(page.read_with(cx, |p, _| p.renames.is_empty()), "{refused}");
+        cx.simulate_keystrokes("ctrl-a");
+    }
+    // Refused as the keyboard leaves it, the field closes and the name stays;
+    // the next rename opens as ever.
+    cx.simulate_input("beta");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_click(window.center(), Modifiers::none());
+    until(cx, "a refused name left behind", |cx| {
+        cx.debug_bounds("session-name-field").is_none()
+    });
+    assert!(page.read_with(cx, |p, _| p.renames.is_empty()
+        && p.fleet.session(&kept).is_some()));
+    let beta_row: &'static str = Box::leak(format!("row-{}::beta", running.node).into_boxed_str());
+    // Each is asked for while the one before stands refused.
+    for (row, typed) in [(kept_row, "beta"), (beta_row, "kept"), (kept_row, "")] {
+        ahjo_testkit::app::right_click(cx, row);
+        click(cx, "menu-label-Rename…".into());
+        until(cx, "the name's field in its row", |cx| {
+            let row = cx.debug_bounds(row).unwrap();
+            cx.debug_bounds("session-name-field")
+                .is_some_and(|f| row.contains(&f.center()))
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("session-name-field").is_some(), "it stays");
+        if !typed.is_empty() {
+            cx.simulate_input(typed);
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+        }
+    }
     cx.simulate_input("omega");
     cx.simulate_keystrokes("enter");
     let renamed = Key {

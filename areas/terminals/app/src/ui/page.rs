@@ -285,6 +285,8 @@ pub struct Terminals {
     pub naming: Option<Naming>,
     /// Status lines said since the page last handed them to the app.
     said: Vec<Status>,
+    /// How many times the name field has been given something to name.
+    namings: u64,
     pub geo: Rc<RefCell<[Geo; SLOTS]>>,
     /// The small pictures each window last drew, for the pointer.
     pub chips: Rc<RefCell<[Vec<super::tiles::pictures::Chip>; SLOTS]>>,
@@ -505,6 +507,7 @@ impl Terminals {
             naming: None,
             said,
             geo: Rc::new(RefCell::new([Geo::default(); SLOTS])),
+            namings: 0,
             chips: Rc::default(),
             pictures: Default::default(),
             launch_grids: Rc::default(),
@@ -682,31 +685,49 @@ impl Terminals {
             }
         })
         .detach();
-        cx.subscribe(&self.name_edit.clone(), |s, _, ev: &InlineEditEvent, cx| {
-            let naming = match s.naming {
-                Some(Naming::Tab(_) | Naming::Session(..)) => s.naming.take(),
-                _ => None,
-            };
-            match (naming, ev) {
-                (Some(Naming::Tab(i)), InlineEditEvent::Committed(name)) => {
-                    s.settings.workspace.rename_tab(i, name);
-                    s.close(surface::RENAME_TAB, cx);
-                    s.save(cx);
+        cx.subscribe_in(
+            &self.name_edit.clone(),
+            window,
+            |s, edit, ev, window, cx| {
+                let naming = match s.naming {
+                    Some(Naming::Tab(_) | Naming::Session(..)) => s.naming.take(),
+                    _ => None,
+                };
+                match (naming, ev) {
+                    (Some(Naming::Tab(i)), InlineEditEvent::Committed(name)) => {
+                        s.settings.workspace.rename_tab(i, name);
+                        s.close(surface::RENAME_TAB, cx);
+                        s.save(cx);
+                    }
+                    (Some(Naming::Session(k, at)), InlineEditEvent::Committed(name)) => {
+                        let name = name.trim();
+                        let refused = s.refuses_name(&k, name);
+                        if let Some(why) = &refused {
+                            s.report(why, true, None);
+                        }
+                        // Left by the keyboard, a field still open would take the
+                        // next Escape from what has the keyboard now.
+                        if refused.is_some() && edit.focus_handle(cx).is_focused(window) {
+                            s.naming = Some(Naming::Session(k, at));
+                            edit.update(cx, |e, cx| e.resume(cx));
+                            return cx.notify();
+                        }
+                        s.close(surface::RENAME_SESSION, cx);
+                        if refused.is_none() {
+                            s.rename_session(k, name);
+                        }
+                    }
+                    (Some(Naming::Tab(_)), InlineEditEvent::Reverted) => {
+                        s.close(surface::RENAME_TAB, cx);
+                    }
+                    (Some(Naming::Session(..)), InlineEditEvent::Reverted) => {
+                        s.close(surface::RENAME_SESSION, cx);
+                    }
+                    _ => {}
                 }
-                (Some(Naming::Session(k, _)), InlineEditEvent::Committed(name)) => {
-                    s.close(surface::RENAME_SESSION, cx);
-                    s.rename_session(k, name.trim());
-                }
-                (Some(Naming::Tab(_)), InlineEditEvent::Reverted) => {
-                    s.close(surface::RENAME_TAB, cx);
-                }
-                (Some(Naming::Session(..)), InlineEditEvent::Reverted) => {
-                    s.close(surface::RENAME_SESSION, cx);
-                }
-                _ => {}
-            }
-            cx.notify();
-        })
+                cx.notify();
+            },
+        )
         .detach();
     }
 
@@ -1365,7 +1386,9 @@ impl Terminals {
         self.host.is_open(name, cx)
     }
 
-    /// The name field now names `naming`; what it named before closes.
+    /// The name field now names `naming`; what it named before closes. That
+    /// one's dismiss comes later and must not end this one, so each is
+    /// numbered.
     fn name_in_field(&mut self, naming: Naming, cx: &mut Context<Self>) {
         match self.naming.replace(naming) {
             Some(Naming::Tab(_)) => self.host.close_layer(surface::RENAME_TAB, cx),
@@ -1380,6 +1403,7 @@ impl Terminals {
         let name = s.name();
         let focus = match &s {
             Surface::Overview => self.focus.clone(),
+        self.namings += 1;
             Surface::Peek => self.peek_focus.clone(),
             Surface::Tidy => self.tidy_focus(cx),
             Surface::Start => self.launchers[super::launcher::PEEK].read(cx).keyboard(cx),
@@ -1393,11 +1417,11 @@ impl Terminals {
             }
         };
         let view = surface::view(self.me.clone(), name, cx);
-        let page = self.me.clone();
+        let (page, naming) = (self.me.clone(), self.namings);
         let mut layer = ahjo_app_kit::frame::Layer::new(name, view)
             .focus(focus.clone())
             .on_dismiss(move |_, cx| {
-                let _ = page.update(cx, |p, cx| p.closed(name, cx));
+                let _ = page.update(cx, |p, cx| p.closed(name, naming, cx));
             });
         // Peek is a terminal: Escape is its program's. A rename is an
         // edit in its own field, which Enter and Escape settle.
@@ -1501,8 +1525,9 @@ impl Terminals {
         self.host.panel_shows(name, cx)
     }
 
-    /// The app closed the surface named `name`.
-    fn closed(&mut self, name: &str, cx: &mut Context<Self>) {
+    /// The app closed the surface named `name`, opened when `naming` was the
+    /// name field's latest use.
+    fn closed(&mut self, name: &str, naming: u64, cx: &mut Context<Self>) {
         match name {
             surface::OVERVIEW => {
                 self.host
@@ -1533,6 +1558,8 @@ impl Terminals {
     }
 
     /// Opens the app's menu at `at` with these rows.
+            // Another name has the field now.
+            surface::RENAME_TAB | surface::RENAME_SESSION if naming != self.namings => {}
     pub fn menu(&mut self, rows: Vec<MenuRow>, at: Spot, cx: &mut Context<Self>) {
         self.menu_at = at;
         self.host.menu_on(rows, at, cx);
@@ -1930,6 +1957,27 @@ impl Terminals {
                 None,
             ),
         }
+    }
+
+    /// Why `k` can't be called `name`, where it shows before its node is
+    /// asked; an empty or unchanged name changes nothing, so it can.
+    fn refuses_name(&self, k: &Key, name: &str) -> Option<String> {
+        if name.is_empty() || name == k.name {
+            return None;
+        }
+        if let Some(rule) = ahjo_terminals_contract::session_name::refused(name) {
+            return Some(format!("Could not rename {}: {rule}", k.name));
+        }
+        let taken = Key {
+            name: name.to_string(),
+            ..k.clone()
+        };
+        self.fleet.session(&taken).map(|_| {
+            format!(
+                "Could not rename {}: another session is named {name}",
+                k.name
+            )
+        })
     }
 
     /// Asks the session's node to rename it; its windows follow once the

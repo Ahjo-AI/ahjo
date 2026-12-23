@@ -241,16 +241,10 @@ pub fn command_line(command: &str, flags: &str) -> String {
 /// A session name tmux targets unambiguously: letters, digits, `_` and `-`,
 /// at most 50, as in CHROTE 2.
 pub fn check_name(name: &str) -> Result<()> {
-    if name.is_empty() || name.len() > 50 {
-        bail!("a session name is 1 to 50 characters");
+    match ahjo_terminals_contract::session_name::refused(name) {
+        Some(why) => bail!(why),
+        None => Ok(()),
     }
-    if !name
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        bail!("a session name is letters, digits, _ and -");
-    }
-    Ok(())
 }
 
 /// A Unix user name as `useradd` takes it, so it reads plainly in a session
@@ -581,8 +575,12 @@ pub async fn rename(backend: &dyn Backend, session: &str, name: &str) -> Result<
         bail!("{session:?} is not a session id");
     }
     check_name(name)?;
-    run(backend, &["rename-session", "-t", session, name]).await?;
-    Ok(())
+    match run(backend, &["rename-session", "-t", session, name]).await {
+        Err(e) if format!("{e:#}").contains("duplicate session") => {
+            bail!("another session is named {name}")
+        }
+        done => done.map(|_| ()),
+    }
 }
 
 /// Marks exactly the session with this id with the issue it works on, or

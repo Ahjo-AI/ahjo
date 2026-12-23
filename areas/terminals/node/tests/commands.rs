@@ -755,7 +755,7 @@ async fn renames_a_session_unless_the_name_is_taken() {
         )
         .await
         .unwrap_err();
-    assert!(taken.contains("duplicate session"), "{taken}");
+    assert!(taken.contains("another session is named taken"), "{taken}");
     let unknown = node
         .call(
             "session_edit",

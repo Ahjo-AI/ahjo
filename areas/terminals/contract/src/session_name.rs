@@ -93,6 +93,16 @@ pub fn without_code(name: &str) -> &str {
     }
 }
 
+/// Why `name` can't be a session's; none if it can. What tmux targets
+/// unambiguously, and short enough to show.
+pub fn refused(name: &str) -> Option<&'static str> {
+    if name.is_empty() || name.len() > 50 {
+        return Some("a session name is 1 to 50 characters");
+    }
+    let fits = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    (!name.bytes().all(fits)).then_some("a session name is letters, digits, _ and -")
+}
+
 /// The name for a session of `harness` in `folder`, free among `taken`, made
 /// safe for tmux (letters, digits, `_`, `-`): the folder's own name, after
 /// its project's when it is inside one (`cc-ahjo-engine`). `projects` are the
