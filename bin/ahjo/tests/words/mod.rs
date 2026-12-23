@@ -432,6 +432,11 @@ const ALLOWED: &[Allowed] = &[
         why: "an ask is read round by round, the shared glossary's Round",
     },
     Allowed {
+        source: "SECURITY.md",
+        phrase: "every round of a question, whichever round",
+        why: "a desk's question kept from chats is kept in each of its rounds, the shared glossary's Round",
+    },
+    Allowed {
         source: "ARCHITECTURE.md",
         phrase: "rounds, answers, marks",
         why: "the desk's records keep each ask's rounds, the shared glossary's Round",

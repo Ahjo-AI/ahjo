@@ -152,11 +152,9 @@ rules and no tokens, as before.
   with a line naming the connector and the call. An actor a change names
   (`by`, `actor`, `updated_by`, `author`, a track record's `by`) is the
   connector, and a scheduled prompt's and an issue comment's always are; an
-  actor left out is `agent:ahjo`. A Bead names the chat that created it,
-  claimed it, commented on it or changed its status. For a change of its
-  text, only Ahjo's record of the chats' calls names the chat. A claim made
-  for someone names them, and a GitHub issue names the node's user, whose
-  `gh` writes it. So an agent, and the user, can
+  actor left out is `agent:ahjo`. A Bead's history names the chat as who
+  changed it (`bd --actor`), except that a claim made for someone names
+  them; a GitHub issue's names the node's user, whose `gh` writes it. So an agent, and the user, can
   tell what a chat did from what the user did. A reply
   that answers a menu, and a slash command, pass unmarked, since the program
   must read them as typed (`bin/ahjo/src/lib.rs`, `mark_arrival`).
