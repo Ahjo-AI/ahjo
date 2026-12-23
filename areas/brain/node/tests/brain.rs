@@ -732,23 +732,13 @@ async fn searches_through_citadel_keeping_its_ranking() {
 
 #[tokio::test]
 async fn says_what_is_missing() {
-    let unconfigured = serve_brain(None, None).await;
-    let (status, body) = get(unconfigured, "brain_search?query=x").await;
-    assert_eq!(status, 503);
-    assert!(
-        body["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("[brain].citadel")
-    );
-    let (status, body) = get(unconfigured, "brain_read?path=a.md").await;
-    assert_eq!(status, 503);
-    assert!(
-        body["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("[brain].corpus")
-    );
+    // Swarm alone: it names no program the user never had.
+    let alone = serve_brain(None, None).await;
+    for command in ["brain_search?query=x", "brain_read?path=a.md"] {
+        let (status, body) = get(alone, command).await;
+        assert_eq!(status, 503);
+        assert_eq!(body["error"]["message"], "No Ahjo Brain is connected");
+    }
     // A corpus without a Citadel is read, never written: Citadel is the
     // brain's one writer.
     let corpus = Corpus::new("no-writer");
@@ -778,7 +768,12 @@ async fn says_what_is_missing() {
         std::fs::read_to_string(corpus.0.join("knowledge/a.md")).unwrap(),
         "# A\n"
     );
-    let (status, body) = get(unconfigured, "brain_read?path=a.md").await;
+    // A Citadel that is not there is a bad gateway, not an empty answer.
+    let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", gone.local_addr().unwrap());
+    drop(gone);
+    let addr = serve_brain(None, Some(&url)).await;
+    let (status, body) = get(addr, "brain_read?path=a.md").await;
     assert_eq!(status, 503);
     assert!(
         body["error"]["message"]
@@ -786,12 +781,6 @@ async fn says_what_is_missing() {
             .unwrap()
             .contains("[brain].corpus")
     );
-
-    // A Citadel that is not there is a bad gateway, not an empty answer.
-    let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", gone.local_addr().unwrap());
-    drop(gone);
-    let addr = serve_brain(None, Some(&url)).await;
     let (status, body) = get(addr, "brain_search?query=x").await;
     assert_eq!(status, 502);
     assert!(

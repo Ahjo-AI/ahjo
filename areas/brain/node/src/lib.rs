@@ -57,7 +57,14 @@ struct BrainArea {
 }
 impl Area for BrainArea {
     fn unset(&self) -> Vec<ahjo_core::commands::Unset> {
-        self.brain.unset()
+        let mut unset = self.brain.unset();
+        if self.bridge.is_none() && self.brain.is_before() {
+            unset.push(ahjo_core::commands::Unset::new(
+                "[brain] bridge",
+                "the brain's own tools in the connectors; its MCP bridge's address",
+            ));
+        }
+        unset
     }
 
     fn commands(&self) -> Vec<Command> {

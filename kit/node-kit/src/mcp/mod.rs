@@ -257,18 +257,11 @@ impl Mcp {
                     .flat_map(|g| g.commands.iter().cloned())
                     .collect();
                 let forward = set.forward.and_then(|area| {
-                    let upstream = groups
+                    // None where the user has no such server: nothing to say.
+                    groups
                         .iter()
                         .find(|g| g.name == area)
-                        .and_then(|g| g.upstream.clone());
-                    if upstream.is_none() {
-                        eprintln!(
-                            "ahjo: the tool set {} forwards {area}'s MCP server, which this \
-                             node does not have (the area is off or names none)",
-                            set.name
-                        );
-                    }
-                    upstream
+                        .and_then(|g| g.upstream.clone())
                 });
                 Set {
                     name: set.name.into(),

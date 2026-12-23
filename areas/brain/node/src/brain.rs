@@ -107,9 +107,7 @@ impl Brain {
             };
         }
         let Some(citadel) = &self.citadel else {
-            return Err(unconfigured(
-                "No Citadel is configured for search ([brain].citadel)",
-            ));
+            return Err(self.without("No Citadel is configured for search ([brain].citadel)"));
         };
         if query.trim().is_empty() {
             return Ok((Vec::new(), false));
@@ -259,7 +257,7 @@ impl Brain {
     /// The Citadel that writes the corpus.
     fn writer(&self) -> Result<citadel::Citadel, Refusal> {
         self.citadel.clone().ok_or_else(|| {
-            unconfigured(
+            self.without(
                 "Brain writes go through Citadel, and none is configured ([brain].citadel)",
             )
         })
@@ -342,6 +340,19 @@ impl Brain {
         if !matches!(self.server(), Ok(None)) {
             return Vec::new();
         }
+        if !self.is_before() {
+            let gives = "searching, reading and changing the brain's pages";
+            return vec![match connection::read(&self.dir, product::BRAIN) {
+                Ok(Some(off)) => Unset::new(
+                    &format!("the connection to Ahjo Brain \"{}\"", off.instance),
+                    &format!("{gives}; it is turned off, and Settings turns it on"),
+                ),
+                _ => Unset::new(
+                    "a connection to an Ahjo Brain",
+                    &format!("{gives}; ahjo install brain makes both"),
+                ),
+            }];
+        }
         let corpus = Unset::new(
             "[brain] corpus",
             "reading the brain's pages; the folder of its checkout",
@@ -397,7 +408,29 @@ impl Brain {
     fn corpus(&self) -> Result<Arc<corpus::Corpus>, Refusal> {
         self.corpus
             .clone()
-            .ok_or_else(|| unconfigured("No corpus is configured ([brain].corpus)"))
+            .ok_or_else(|| self.without("No corpus is configured ([brain].corpus)"))
+    }
+
+    /// Whether this node reads or searches a brain from before Ahjo Brain.
+    pub fn is_before(&self) -> bool {
+        self.corpus.is_some() || self.citadel.is_some()
+    }
+
+    /// The refusal of what no brain here can do: `lacks` names the setting
+    /// left out beside the brain from before, and a user who never had that
+    /// one is told of Ahjo Brain alone.
+    fn without(&self, lacks: &str) -> Refusal {
+        if self.is_before() {
+            return unconfigured(lacks);
+        }
+        match connection::read(&self.dir, product::BRAIN) {
+            Ok(Some(off)) => unconfigured(&format!(
+                "The connection to Ahjo Brain \"{}\" is turned off",
+                off.instance
+            )),
+            Ok(None) => unconfigured("No Ahjo Brain is connected"),
+            Err(error) => error.into(),
+        }
     }
 }
 

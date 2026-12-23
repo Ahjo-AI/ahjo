@@ -15,6 +15,7 @@ use ahjo_core::{
 };
 
 use crate::config::Config;
+use crate::serve::BuiltAreas;
 use crate::view::{self, Views};
 
 /// The names of the node's own commands.
@@ -26,8 +27,9 @@ pub(crate) struct Own {
     pub config: Config,
     /// Every listed area's name: the sections the config may have.
     pub areas: Vec<&'static str>,
-    /// How each listed area is set up, which only a restart changes.
-    pub standings: Vec<AreaListed>,
+    /// The areas this node serves, asked how they are set up: a connection
+    /// changes that while the node runs.
+    pub built: BuiltAreas,
     pub node: NodeId,
     /// The apps connected to this node, for view control.
     pub views: Arc<Views>,
@@ -52,7 +54,7 @@ pub(crate) fn commands(own: &Arc<Own>) -> Vec<Command> {
     )];
     let set_up = own.clone();
     commands.push(Command::for_request(Effect::Reads, move |_: AreaList| {
-        let areas = set_up.standings.clone();
+        let areas = standings(&set_up.areas, &set_up.built);
         async move { Ok::<_, Error>(AreasListed { areas }) }
     }));
     commands.extend(view::commands(&own.views, own.node.clone()));
@@ -70,7 +72,7 @@ pub(crate) fn commands(own: &Arc<Own>) -> Vec<Command> {
 
 /// How each of `names` is set up: what each area built says it lacks
 /// ([`crate::Area::unset`]), and off for one not built.
-pub(crate) fn standings(
+fn standings(
     names: &[&'static str],
     built: &[(crate::Listing, Arc<dyn crate::Area>)],
 ) -> Vec<AreaListed> {

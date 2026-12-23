@@ -23,7 +23,7 @@ pub struct BrainRead {
     pub path: String,
 }
 
-/// Create or change a page as one commit through Citadel, the brain's one writer. Create a page with new: true; change one with base, its newest commit as you read it (the first in brain read's history), or with replace: true to overwrite whatever it holds. The text a page already holds changes nothing and answers committed false, so a retry is safe. brain_search finds the page at once.
+/// Create or change a page as one commit. Create a page with new: true; change one with base, its newest commit as you read it (the first in brain read's history), or with replace: true to overwrite whatever it holds. The text a page already holds changes nothing and answers committed false, so a retry is safe. brain_search finds the page at once.
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrainWrite {
@@ -45,7 +45,7 @@ pub struct BrainWrite {
     pub replace: Option<bool>,
 }
 
-/// Remove a page as one commit through Citadel. base, the page's newest commit as you read it (the first in brain read's history), is required, and a page changed since is refused. Refused while other pages still link to it.
+/// Remove a page as one commit. base, the page's newest commit as you read it (the first in brain read's history), is required, and a page changed since is refused. Refused while other pages still link to it.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrainDelete {
@@ -85,7 +85,7 @@ pub struct BrainSend {
 pub struct BrainSearchResults {
     pub node: String,
     pub results: Vec<Found>,
-    /// Citadel found more than it gave: narrow the words to see the rest.
+    /// The search found more than it gave: narrow the words to see the rest.
     #[serde(default)]
     pub truncated: bool,
 }

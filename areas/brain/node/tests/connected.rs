@@ -190,4 +190,25 @@ async fn a_connected_node_reads_searches_and_writes_through_the_brains_server() 
         (refused.status.as_u16(), refused.code.as_str()),
         (503, NO_SERVER)
     );
+
+    // Turned off, nothing passes, and the node says why.
+    let off = json!({"product": "brain", "instance": "main", "on": false});
+    node.ok("connection_edit", off).await;
+    let words = "The connection to Ahjo Brain \"main\" is turned off".to_owned();
+    for (name, body) in [
+        ("brain_search", json!({"query": "steeped"})),
+        ("brain_read", json!({"path": "tea/oolong.md"})),
+    ] {
+        let refused = node.call(name, body).await.unwrap_err();
+        assert_eq!(refused, (503, words.clone()), "{name}");
+    }
+    let areas = node.ok("area_list", json!({})).await;
+    assert_eq!(areas["areas"][0]["state"], "unconfigured", "{areas}");
+    let lacks = &areas["areas"][0]["unset"][0];
+    assert_eq!(lacks["setting"], "the connection to Ahjo Brain \"main\"");
+    // On again, with no restart.
+    let on = json!({"product": "brain", "instance": "main", "on": true});
+    node.ok("connection_edit", on).await;
+    let areas = node.ok("area_list", json!({})).await;
+    assert_eq!(areas["areas"][0]["state"], "ready", "{areas}");
 }
