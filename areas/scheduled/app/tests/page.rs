@@ -201,6 +201,16 @@ fn open_page<'a>(
     running: &Served<Fixture>,
     name: &str,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    open_pages(cx, running, name, &[ahjo_scheduled_app::build])
+}
+
+/// The same beside the toy Files page, when `pages` names it too.
+fn open_pages<'a>(
+    cx: &'a mut TestAppContext,
+    running: &Served<Fixture>,
+    name: &str,
+    pages: &'static [ahjo_app_kit::Build],
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let settings = settings_dir(name).join("app.json");
     std::fs::create_dir_all(settings_dir(name)).expect("a folder");
     // The node and the link run on their own threads.
@@ -208,13 +218,7 @@ fn open_page<'a>(
     cx.update(ahjo_app_shell::prepare);
     let (url, path) = (running.url.clone(), settings.clone());
     let (shell, cx) = cx.add_window_view(move |window, cx| {
-        ahjo_app_shell::start(
-            &[ahjo_scheduled_app::build],
-            Some(url),
-            Some(path),
-            window,
-            cx,
-        )
+        ahjo_app_shell::start(pages, Some(url), Some(path), window, cx)
     });
     until(cx, "the link to open", |cx| {
         shell.read_with(cx, |s, cx| {
@@ -404,7 +408,13 @@ fn a_new_prompt_asked_for_a_session_has_it_chosen(cx: &mut TestAppContext) {
         );
         return;
     };
-    let (shell, cx) = open_page(cx, &running, "for-a-session");
+    cx.update(|cx| cx.set_global(Asked::default()));
+    let (shell, cx) = open_pages(
+        cx,
+        &running,
+        "for-a-session",
+        &[ahjo_scheduled_app::build, toy_files],
+    );
     publish_sessions(&shell, &running.id, cx);
     let sessions = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("sessions", &[]));
     let ask = ahjo_app_kit::Ask::Reveal {
@@ -414,6 +424,11 @@ fn a_new_prompt_asked_for_a_session_has_it_chosen(cx: &mut TestAppContext) {
         part: None,
         beside: false,
     };
+    // From another page: Operations comes forward, then its editor.
+    shell.update_in(cx, |s, window, cx| s.show_id("toy-files", window, cx));
+    until(cx, "the other page", |cx| {
+        shell.read_with(cx, |s, _| s.shown_page()) == Some("toy-files")
+    });
     cx.update(|_, cx| sessions.ask(ask, cx))
         .expect("Operations answers it");
     until(cx, "the editor with beta chosen", |cx| {
@@ -422,9 +437,9 @@ fn a_new_prompt_asked_for_a_session_has_it_chosen(cx: &mut TestAppContext) {
     cx.simulate_input("echo for beta");
     click(cx, "form-save");
     until(cx, "the prompt saved for beta alone", |_| {
-        listed(&running.url).iter().any(|p| {
-            p["prompt"] == "echo for beta" && p["targets"] == json!([{"session_name": "beta"}])
-        })
+        listed(&running.url)
+            .iter()
+            .any(|p| p["name"] == "echo for beta" && p["sessions"] == json!(["beta"]))
     });
     let _ = std::fs::remove_dir_all(settings_dir("for-a-session"));
 }

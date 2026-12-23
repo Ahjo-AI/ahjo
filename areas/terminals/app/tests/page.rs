@@ -598,6 +598,25 @@ fn sessions_open_and_start_in_peek_over_another_page(cx: &mut TestAppContext) {
         peeked(cx).as_deref() == Some("asked")
     });
     on_toy(cx, "a page's Launch");
+
+    // Scheduling a prompt from Peek hands the session to the page that
+    // schedules, and Peek does not stay over it.
+    ITEM_ASK.with(|slot| *slot.borrow_mut() = None);
+    let schedule = page.read_with(cx, |p, _| {
+        let key = p.peek.as_ref().expect("peeked").key.clone();
+        let rows = p.row_menu(&key).into_iter();
+        let mut row = rows.filter(|r| r.label == "Schedule a prompt…");
+        row.next().expect("the menu offers it").run.unwrap()
+    });
+    cx.update(|window, cx| schedule(window, cx));
+    until(cx, "Peek gone from over the page asked", |cx| {
+        cx.debug_bounds("peek").is_none()
+    });
+    let asked = ITEM_ASK.with(|slot| slot.borrow().clone());
+    assert!(
+        matches!(&asked, Some(Ask::Reveal { what, id, .. }) if what == "new-prompt" && id == "asked"),
+        "{asked:?}"
+    );
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 

@@ -1144,6 +1144,15 @@ impl Terminals {
 
     // ---- surfaces ----
 
+    /// Has another page show what `ask` names. Peek goes, which would stand
+    /// over that page.
+    fn ask_page(&mut self, ask: ahjo_app_kit::Ask, cx: &mut Context<Self>) {
+        match self.host.ask(ask, cx) {
+            Ok(()) => self.close(surface::PEEK, cx),
+            Err(e) => self.report(&e.message, true, None),
+        }
+    }
+
     /// This page's layer `name` is on the app's stack.
     pub fn is_open(&self, name: &str, cx: &App) -> bool {
         self.host.is_open(name, cx)
@@ -1532,9 +1541,7 @@ impl Terminals {
                     part: harness.map(str::to_string),
                     beside: false,
                 };
-                if let Err(e) = self.host.ask(ask, cx) {
-                    self.report(&e.message, true, None);
-                }
+                self.ask_page(ask, cx);
                 return;
             }
             Act::Schedule(k) => {
@@ -1545,9 +1552,7 @@ impl Terminals {
                     part: Some(k.user).filter(|user| !user.is_empty()),
                     beside: false,
                 };
-                if let Err(e) = self.host.ask(ask, cx) {
-                    self.report(&e.message, true, None);
-                }
+                self.ask_page(ask, cx);
                 return;
             }
             Act::Attach(k, w) => self.attach(k, w, window, cx),
