@@ -16,7 +16,8 @@ use ahjo_testkit::tmux::{Server, eventually, write_script};
 use serde_json::Value;
 
 mod fake_systemd;
-use fake_systemd::{FAKE_SYSTEMCTL, Warden, own_address};
+use ahjo_testkit::warden::Warden;
+use fake_systemd::{FAKE_SYSTEMCTL, own_address, warden};
 
 /// `journalctl --user --unit <unit> ...`: the output the fake systemd kept
 /// of that unit's processes.
@@ -46,7 +47,7 @@ fn begun() -> std::time::Instant {
 
 /// One machine's worth of scratch: the fake systemd, the unit folder, the
 /// install root, HOME and the config. Every process it runs is stopped,
-/// and its folder removed, when it drops or its test dies ([`Warden`]).
+/// and its folder removed, when it drops or its test dies ([`warden`]).
 struct Machine {
     dir: PathBuf,
     listen: SocketAddr,
@@ -77,7 +78,7 @@ impl Machine {
         )
         .unwrap();
         Machine {
-            _warden: Warden::new(&dir),
+            _warden: warden(&dir),
             dir,
             listen: own_address(),
         }

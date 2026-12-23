@@ -13,6 +13,8 @@ pub mod process;
 pub mod sessions;
 #[cfg(unix)]
 pub mod tmux;
+#[cfg(unix)]
+pub mod warden;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};

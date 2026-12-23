@@ -21,7 +21,8 @@ use ahjo_testkit::tmux::{Server, write_script};
 use sha2::{Digest, Sha256};
 
 mod fake_systemd;
-use fake_systemd::{FAKE_SYSTEMCTL, Warden, own_address};
+use ahjo_testkit::warden::Warden;
+use fake_systemd::{FAKE_SYSTEMCTL, own_address, warden};
 
 const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/install.sh");
 const AHJO: &str = env!("CARGO_BIN_EXE_ahjo");
@@ -217,7 +218,7 @@ impl Trial {
         }
         let github = format!("https://github.com/{}/releases", repo());
         let trial = Trial {
-            _warden: Warden::new(&dir),
+            _warden: warden(&dir),
             dir,
         };
         trial.fake("curl", &fake_curl(&github));

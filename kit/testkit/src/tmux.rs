@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use ahjo_term::backend::tmux::{Socket, program};
 
 use crate::fresh_dir;
+use crate::warden::Warden;
 use ahjo_term::engine::{Engine, Snapshot};
 
 /// The start of the name of every private directory `Server::start` makes.
@@ -22,15 +23,14 @@ pub const SERVER_DIR: &str = "ahjo-tmux";
 ///
 /// A test process killed outright (nextest's timeout) drops nothing, and
 /// tmux runs its server apart from the test, so a warden stops it then:
-/// a shell in a process group of its own, which nextest's signal to the
-/// test's group does not reach, waits for the test's end of a pipe to
-/// close and then ends the server and removes its directory (ahjo-w2rs).
+/// once the test is gone it ends the server and removes its directory
+/// (ahjo-w2rs).
 /// Left running, the server would hold the build's heavy reservation.
 pub struct Server {
     /// Unique to this server; tests name their own scratch files after it.
     pub name: String,
     dir: PathBuf,
-    warden: Child,
+    warden: Warden,
 }
 
 impl Server {
@@ -336,34 +336,18 @@ impl Server {
     }
 }
 
-/// Waits on its stdin, which only this process writes to; once that closes
-/// without the warden being stopped first, the test is gone, and the
-/// warden ends the server on the socket in `dir` and removes `dir`. It
-/// ends it by its process id, as [`Server::stop`] does: a host's `tmux` may
-/// be a wrapper that refuses `kill-server` (ahjo-q7j5). The pipe's end here
-/// closes on exec, so no process the test starts holds it.
-fn warden(dir: &Path) -> Child {
-    use std::os::unix::process::CommandExt;
-    Command::new("sh")
-        .args([
-            "-c",
-            r#"read _; pid=$("$0" -S "$1/tmux" display-message -p '#{pid}') && kill "$pid"; sleep 1; rm -rf -- "$1""#,
-        ])
-        .arg(program())
-        .arg(dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .expect("start the tmux server's warden")
+/// Ends the server on the socket in `dir` and removes `dir` once the test
+/// is gone. It ends it by its process id, as [`Server::stop`] does: a
+/// host's `tmux` may be a wrapper that refuses `kill-server` (ahjo-q7j5).
+fn warden(dir: &Path) -> Warden {
+    let script = r#"pid=$("$2" -S "$1/tmux" display-message -p '#{pid}') && kill "$pid"; sleep 1; rm -rf -- "$1""#;
+    Warden::new(script, &[dir.as_os_str(), program().as_ref()])
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
         // The test ends its server itself; the warden is for when it can't.
-        let _ = self.warden.kill();
-        let _ = self.warden.wait();
+        self.warden.dismiss();
         let stopped = self.stop().and_then(|()| {
             std::fs::remove_dir_all(&self.dir).map_err(|e| format!("removing it: {e}"))
         });
@@ -584,8 +568,9 @@ mod tests {
     const ABANDON: &str = "AHJO_TESTKIT_ABANDON";
 
     /// A test nextest kills on its timeout drops nothing: its group gets
-    /// SIGTERM, then SIGKILL. Its server still stops, and its folder goes,
-    /// so nothing holds the run's heavy reservation (ahjo-w2rs).
+    /// SIGTERM, then SIGKILL. Whoever stops a run from outside kills all
+    /// its processes at once. Its server still stops, and its folder goes,
+    /// so nothing holds the run's heavy reservation (ahjo-w2rs, ahjo-twd5).
     #[test]
     fn a_test_killed_outright_leaves_no_server() {
         use std::os::unix::process::CommandExt;
@@ -617,6 +602,10 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         };
+        for pid in descendants(test.id()) {
+            // SAFETY: signals only what the stand-in started.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        }
         // SAFETY: signals only the stand-in's own process group.
         assert_eq!(
             unsafe { libc::killpg(test.id() as libc::pid_t, libc::SIGKILL) },
@@ -636,6 +625,33 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         std::fs::remove_dir_all(said.parent().unwrap()).unwrap();
+    }
+
+    /// Every process below `root`.
+    fn descendants(root: u32) -> Vec<u32> {
+        let listed = Command::new("ps")
+            .args(["-A", "-o", "pid=,ppid="])
+            .output()
+            .unwrap();
+        let listed = String::from_utf8(listed.stdout).unwrap();
+        let pairs: Vec<(u32, u32)> = (listed.lines())
+            .filter_map(|line| {
+                let mut ids = line.split_whitespace().map(|id| id.parse().unwrap());
+                Some((ids.next()?, ids.next()?))
+            })
+            .collect();
+        let mut found = vec![root];
+        let mut next = 0;
+        while let Some(&parent) = found.get(next) {
+            found.extend(
+                pairs
+                    .iter()
+                    .filter(|(_, of)| *of == parent)
+                    .map(|(id, _)| id),
+            );
+            next += 1;
+        }
+        found.split_off(1)
     }
 
     /// The stand-in for a killed test: run only by the test above.
