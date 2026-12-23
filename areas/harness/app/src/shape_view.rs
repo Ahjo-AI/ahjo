@@ -585,14 +585,12 @@ impl HarnessPage {
                 let Some(now) = self.shape.hook() else {
                     return;
                 };
-                // What is left out stays as it is: a field that was emptied
-                // says that it goes.
-                if hook.matcher.is_none() && now.matcher.is_some() {
-                    hook.matcher = Some(String::new());
-                }
-                if hook.timeout.is_none() && now.timeout.is_some() {
-                    hook.timeout = Some(0);
-                }
+                // What is left out stays as it is, so only what the user
+                // changed is sent: a field that was emptied says that it goes.
+                let had = now.matcher.as_deref().map(str::trim).unwrap_or_default();
+                let matcher = hook.matcher.take().unwrap_or_default();
+                hook.matcher = (matcher != had).then_some(matcher);
+                hook.timeout = (hook.timeout != now.timeout).then(|| hook.timeout.unwrap_or(0));
                 let was = now.run.clone();
                 self.hook_send(sh::HookChange::Set { at, was, hook }, file, cx)
             }

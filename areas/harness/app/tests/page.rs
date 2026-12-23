@@ -407,8 +407,10 @@ fn a_hook_keeps_what_its_form_leaves_and_loses_what_was_emptied(cx: &mut TestApp
     first["timeout"] = serde_json::json!(1.5);
     let mut second = hook("second");
     second["timeout"] = serde_json::json!(9);
+    let mut third = hook("third");
+    third["timeout"] = serde_json::json!(0);
     let before = serde_json::json!([
-        {"matcher": "Bash", "hooks": [first, second, hook("third")]},
+        {"matcher": " Bash ", "hooks": [first, second, third]},
     ]);
     let text = serde_json::json!({"hooks": {"PreToolUse": before}}).to_string();
     std::fs::write(&file, &text).unwrap();
@@ -423,19 +425,24 @@ fn a_hook_keeps_what_its_form_leaves_and_loses_what_was_emptied(cx: &mut TestApp
         let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
         (saved["hooks"]["PreToolUse"].clone(), text)
     };
-    click(cx, "shape-hook-PreToolUse-0-0");
-    let (hooks, text) = saved(cx, &text);
-    assert_eq!(hooks, before);
+    let mut last = String::new();
+    for row in ["shape-hook-PreToolUse-0-0", "shape-hook-PreToolUse-0-2"] {
+        std::fs::write(&file, &text).unwrap();
+        click(cx, row);
+        let (hooks, now) = saved(cx, &text);
+        assert_eq!(hooks, before, "{row}");
+        last = now;
+    }
     click(cx, "shape-hook-PreToolUse-0-1");
     for field in ["shape-hook-field-Matching", "shape-hook-field-Timeout"] {
         click(cx, field);
         cx.simulate_keystrokes("ctrl-a backspace");
     }
-    let (hooks, _) = saved(cx, &text);
+    let (hooks, _) = saved(cx, &last);
     assert_eq!(
         hooks,
         serde_json::json!([
-            {"matcher": "Bash", "hooks": [first, hook("third")]},
+            {"matcher": " Bash ", "hooks": [first, third]},
             {"hooks": [hook("second")]},
         ])
     );
