@@ -1,10 +1,10 @@
 //! Serving one instance of a product.
 
 use std::fs::{File, TryLockError};
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ahjo_core::{Error, PROTOCOL};
 use anyhow::{Context, Result};
@@ -271,8 +271,22 @@ impl Instance {
     }
 }
 
+/// How long a folder is waited for that is held while no server answers.
+const LEFT: Duration = Duration::from_secs(3);
+
+/// Whether something listens where the server of `data` recorded it does.
+fn is_answered(data: &Path) -> bool {
+    (address::recorded(data).and_then(|at| at.parse().ok()))
+        .is_some_and(|at| TcpStream::connect_timeout(&at, Duration::from_millis(500)).is_ok())
+}
+
 /// Takes the instance's data folder, until the file is dropped or the
-/// process ends, however it ends.
+/// process ends, however it ends. A program that a server was just starting
+/// when it was killed holds the lock too, until it has started: that is
+/// waited for, or a server could not be started again at once. So is whoever
+/// else has the folder and does not answer at a recorded address, such as a
+/// server that is stopping or has not recorded one yet. When another program
+/// listens at the address a killed server had, it is refused at once.
 fn take(product: Product, data: &Path) -> Result<File> {
     std::fs::create_dir_all(data).with_context(|| format!("creating {}", data.display()))?;
     let path = data.join(LOCK);
@@ -282,7 +296,16 @@ fn take(product: Product, data: &Path) -> Result<File> {
         .write(true)
         .open(&path)
         .with_context(|| format!("opening {}", path.display()))?;
-    match lock.try_lock() {
+    let since = Instant::now();
+    let taken = loop {
+        match lock.try_lock() {
+            Err(TryLockError::WouldBlock) if since.elapsed() < LEFT && !is_answered(data) => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            taken => break taken,
+        }
+    };
+    match taken {
         Ok(()) => {
             // What a server that was killed left says nothing now.
             address::forget(data)?;

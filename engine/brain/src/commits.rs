@@ -30,6 +30,7 @@
 
 pub mod git;
 mod placing;
+mod queue;
 #[cfg(test)]
 mod tests;
 
@@ -49,6 +50,7 @@ use crate::{pages, remote};
 use git::{Blob, Entries, Repo, failed, fed, line, out, parts, sync_folder};
 use placing::Operation;
 pub use placing::{Cleared, Kept, Settle, Stopped, Write, hash};
+use queue::Place;
 
 /// The committer's folder, beside Git's index: one for each work tree, on
 /// the index's own file system.
@@ -66,6 +68,9 @@ pub struct Turn {
     dir: PathBuf,
     /// Held by one process at a time, and by its Git while HEAD moves.
     turn: File,
+    /// Let go after `turn`, as fields are dropped in order: the next in this
+    /// program then finds that free.
+    _place: Place,
     journal: Journal,
     /// A folder for what is made on the way, new each time, so a Git that
     /// outlived an earlier commit writes into nothing of this one's.
@@ -462,14 +467,16 @@ impl Turn {
         let turn = (fs::create_dir_all(&dir))
             .and_then(|()| File::create(dir.join("turn")))
             .map_err(|error| failed(format!("{}: {error}", dir.display())))?;
+        let busy = || {
+            let message = "other commits to this brain are still under way; try again";
+            Error::new("git_busy", message)
+        };
+        let place = Place::first(&dir, deadline).ok_or_else(busy)?;
         loop {
             match turn.try_lock() {
                 Ok(()) => break,
                 Err(TryLockError::WouldBlock) if Instant::now() < deadline => thread::sleep(LOOK),
-                Err(TryLockError::WouldBlock) => {
-                    let message = "other commits to this brain are still under way; try again";
-                    return Err(Error::new("git_busy", message));
-                }
+                Err(TryLockError::WouldBlock) => return Err(busy()),
                 Err(TryLockError::Error(error)) => {
                     return Err(failed(format!("{}: {error}", dir.display())));
                 }
@@ -491,6 +498,7 @@ impl Turn {
             repo,
             dir,
             turn,
+            _place: place,
             journal,
             deadline,
             is_local: false,

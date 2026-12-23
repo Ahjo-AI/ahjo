@@ -293,6 +293,25 @@ async fn swarms_node_refuses_a_products_command() {
     node.stop().await;
 }
 
+/// A program that the killed server was starting has its lock for a moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_waits_for_what_a_killed_one_was_starting() {
+    let dir = tempfile::tempdir().unwrap();
+    let hall = instance(dir.path(), "hall", "");
+    let data = hall.here().unwrap().data.clone();
+    std::fs::create_dir_all(&data).unwrap();
+    let lock = std::fs::File::create(data.join("lock")).unwrap();
+    lock.lock().unwrap();
+    // Nothing listens there, and no test is given that port.
+    std::fs::write(data.join("listen"), "127.0.0.1:1\n").unwrap();
+    let left = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(lock);
+    });
+    serve(&hall, AREAS).await.unwrap().stop().await.unwrap();
+    left.join().unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_still_running_keeps_its_area_and_data() {
     let dir = tempfile::tempdir().unwrap();
