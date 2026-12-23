@@ -109,7 +109,25 @@ impl Home {
         (out.lines().map(str::to_owned).collect(), code)
     }
 
+    /// Serves the pages, all of them in the index.
     fn serve(&self) -> Serving {
+        let serving = self.serve_at_once();
+        let started = Instant::now();
+        // A search that fails is for the test to find.
+        let is_partial = || {
+            let (out, _, code) = self.run(&["search", "pages", "--json"]);
+            let said: Value = serde_json::from_str(&out).unwrap_or_default();
+            code == 0 && !said["partial"].is_null()
+        };
+        while is_partial() {
+            assert!(started.elapsed() < PATIENCE, "the index is never whole");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        serving
+    }
+
+    /// Serves the pages from when it first answers, most not in the index yet.
+    fn serve_at_once(&self) -> Serving {
         self.serve_by(self.command(&["serve"]))
     }
 

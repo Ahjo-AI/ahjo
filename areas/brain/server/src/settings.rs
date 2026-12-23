@@ -20,21 +20,42 @@ struct Section {
     gardener: Tending,
 }
 
-#[derive(Default, Deserialize)]
+/// When the brain is tended, and by whom where that takes judgement.
+#[derive(Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Tending {
+pub struct Tending {
     at: Option<String>,
+    /// The one that is installed when left out, Claude Code before Codex.
+    pub agent: Option<Kind>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// How long it may take for one instruction.
+    pub minutes: Option<u64>,
 }
 
-/// The time of day at which the brain is tended, if it is.
-pub fn tending_at(config: &Config) -> Result<Option<Time>, Error> {
-    let Some(at) = config.section::<Section>(crate::SECTION)?.gardener.at else {
-        return Ok(None);
-    };
-    Time::strptime("%H:%M", &at).map(Some).map_err(|_| {
-        let message = format!("[brain.gardener] at is a time such as 03:30, not {at}");
-        Error::new("bad_config", message)
-    })
+/// The longest that one instruction may take.
+const MINUTES: u64 = 240;
+
+impl Tending {
+    /// The time of day comes with it, if there is one.
+    pub fn read(config: &Config) -> Result<(Tending, Option<Time>), Error> {
+        let set = config.section::<Section>(crate::SECTION)?.gardener;
+        let bad = |message: String| Error::new("bad_config", message);
+        if (set.minutes).is_some_and(|given| !(1..=MINUTES).contains(&given)) {
+            return Err(bad(format!(
+                "[brain.gardener] minutes is from 1 to {MINUTES}"
+            )));
+        }
+        let time = set.at.as_ref().map(|at| {
+            Time::strptime("%H:%M", at).map_err(|_| {
+                bad(format!(
+                    "[brain.gardener] at is a time such as 03:30, not {at}"
+                ))
+            })
+        });
+        let time = time.transpose()?;
+        Ok((set, time))
+    }
 }
 
 /// Who answers questions: the user's coding agent on this machine.

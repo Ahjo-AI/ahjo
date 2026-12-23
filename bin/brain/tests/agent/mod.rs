@@ -193,7 +193,7 @@ fn an_agent_searches_reads_and_writes() {
     };
     let found = agent.calls("search", json!({"query": "hull shape"}));
     let same = home.json(&["search", "hull shape"]);
-    assert_eq!(found["has_match"], true);
+    assert_eq!(found["has_match"], true, "{found}");
     assert_eq!(found["results"][0]["id"], "hull");
     let same: Vec<_> = (same["found"].as_array().unwrap().iter())
         .map(|found| found["page"]["slug"].as_str().unwrap())

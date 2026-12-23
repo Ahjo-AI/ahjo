@@ -190,7 +190,7 @@ fn many_write_while_the_server_is_killed_and_nothing_said_to_be_done_is_lost() {
         let mut dice = Dice::new();
         for _ in 0..KILLS {
             let before = served(&said).0;
-            let serving = home.serve();
+            let serving = home.serve_at_once();
             // Killed at any moment of its work, once it does some.
             let started = Instant::now();
             while served(&said).0 < before + 5 {
@@ -201,7 +201,7 @@ fn many_write_while_the_server_is_killed_and_nothing_said_to_be_done_is_lost() {
             drop(serving);
         }
         // The last one lives until each has had its turn.
-        let _serving = home.serve();
+        let _serving = home.serve_at_once();
         let started = Instant::now();
         while served(&said).1 < WRITERS {
             assert!(started.elapsed() < super::PATIENCE, "some never committed");
@@ -209,7 +209,7 @@ fn many_write_while_the_server_is_killed_and_nothing_said_to_be_done_is_lost() {
         }
     });
 
-    let serving = home.serve();
+    let serving = home.serve_at_once();
     let said = said.into_inner().unwrap();
     println!(
         "{} commits said to be done",
@@ -238,7 +238,7 @@ fn many_write_while_the_server_is_killed_and_nothing_said_to_be_done_is_lost() {
     let followed = known(&home);
     drop(serving);
     std::fs::remove_dir_all(home.config().join("data/index")).unwrap();
-    let _serving = home.serve();
+    let _serving = home.serve_at_once();
     for (followed, new) in followed.iter().zip(known(&home)) {
         assert_eq!(*followed, new);
     }

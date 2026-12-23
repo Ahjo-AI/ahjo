@@ -190,10 +190,12 @@ fn is_entered(path: &str, policy: &Policy) -> bool {
         && (depth < 2 || collection(path, policy).is_none_or(|known| known.only.is_none()))
 }
 
-/// A dot hides a name, and the policy ignores some.
+/// A dot hides a name, and the policy ignores some. What tells the gardener
+/// what to do is no page, so nothing that writes pages can change it.
 fn is_shown(path: &str, policy: &Policy) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
-    !name.starts_with('.') && !policy.ignore.iter().any(|known| known == path)
+    let mut hidden = policy.ignore.iter().chain(&policy.tending.instructions);
+    !name.starts_with('.') && !hidden.any(|known| known == path)
 }
 
 /// Whether all the folders that `path` is in may hold pages.

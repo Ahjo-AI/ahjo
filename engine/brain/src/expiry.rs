@@ -551,8 +551,8 @@ mod tests {
         assert_eq!(parts("<!-- Expires: 2024-01-01 -->\nold").0.len(), 1);
     }
 
-    /// Pages of any lines at all: nothing is lost, and what nobody marked as past
-    /// stays.
+    /// Pages of any lines at all: nothing is lost, and with no part marked as past
+    /// nothing is taken.
     #[test]
     fn whatever_a_page_holds_no_line_of_it_is_lost() {
         let (past_day, later) = (

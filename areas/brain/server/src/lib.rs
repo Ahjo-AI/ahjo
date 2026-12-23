@@ -15,12 +15,17 @@
 //!
 //! [brain.gardener]           # tends the pages each day; off without it
 //! at = "03:30"               # by this machine's time
+//! agent = "claude"           # who follows the brain's own instructions, as for [brain.ask]
+//! model = "opus"
+//! effort = "high"
+//! minutes = 30               # for one instruction
 //! ```
 
 mod agent;
 mod ask;
 mod gardener;
 mod settings;
+mod tender;
 mod wire;
 
 use std::path::PathBuf;
@@ -69,7 +74,9 @@ struct Server {
 fn build(setup: &Setup) -> anyhow::Result<Built> {
     let places = Places::read(&setup.config, &setup.dir)?;
     places.prepare()?;
-    let asker = ask::Asker::new(settings::Ask::read(&setup.config)?, setup.address);
+    let tools = ask::reading(setup.address);
+    let asker = ask::Asker::new(settings::Ask::read(&setup.config)?, tools.clone());
+    let (tending, at) = settings::Tending::read(&setup.config)?;
     let own = [&places.pages, &places.sources, &places.index, &setup.dir];
     let own: Vec<&PathBuf> = own.into_iter().chain(&setup.home).collect();
     // Git names them without the links on the way.
@@ -86,7 +93,8 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
     })?);
     let gardener = Arc::new(gardener::Gardener::open(
         brain.clone(),
-        settings::tending_at(&setup.config)?,
+        tender::Tender::new(tending, tools),
+        at,
         setup.dir.join("tending.json"),
     ));
     let mut tasks = tokio::task::JoinSet::new();

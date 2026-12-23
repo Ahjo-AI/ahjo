@@ -38,7 +38,10 @@ fn serve(home: &Home) -> Serving {
 
 /// A script that read with the brain's tool and answers `claims`.
 fn answers(claims: &[Value], missing: &str) -> String {
-    let answer = json!({"claims": claims, "missing": missing});
+    answer_with(&json!({"claims": claims, "missing": missing}))
+}
+
+pub fn answer_with(answer: &Value) -> String {
     let used = json!({"type": "tool_use", "name": "mcp__brain__show"});
     let log = [
         json!({"type": "assistant", "message": {"content": [used]}}),
@@ -51,7 +54,7 @@ fn claim(text: &str, page: &str, quote: &str) -> Value {
     json!({"claim": text, "sources": [{"page": page, "quote": quote}]})
 }
 
-fn told(home: &Home, name: &str) -> String {
+pub fn told(home: &Home, name: &str) -> String {
     std::fs::read_to_string(home.dir.path().join(name)).unwrap()
 }
 

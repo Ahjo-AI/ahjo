@@ -39,6 +39,7 @@ pub const EDITED: &str = "page_edited";
 pub const STOPPED: &str = "write_stopped";
 
 /// A file an operation changes, by its path in the brain. None is no file.
+#[derive(Clone)]
 pub struct Write {
     pub path: String,
     /// What the new one was made from.

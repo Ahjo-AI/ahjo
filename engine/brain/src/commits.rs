@@ -229,6 +229,82 @@ pub fn bytes_of(pages: &Path, version: &Version) -> Result<Option<Vec<u8>>, Erro
     }
 }
 
+/// The last commit of the repository that the brain is in.
+pub fn head(pages: &Path) -> Result<Option<String>, Error> {
+    match Repo::of(pages)? {
+        Some(repo) => repo.commit("HEAD"),
+        None => Ok(None),
+    }
+}
+
+/// The files right in `folder` of the brain, as `commit` has them.
+pub fn files_in(pages: &Path, commit: &str, folder: &str) -> Result<Vec<String>, Error> {
+    let Some(repo) = Repo::of(pages)? else {
+        return Ok(Vec::new());
+    };
+    let folder = format!("{}{folder}/", repo.prefix);
+    let said = out((repo.git())
+        .args(["ls-tree", "-z", "--name-only", "--full-tree", commit, "--"])
+        .arg(folder))?;
+    let paths = parts(&said)?.into_iter();
+    Ok((paths.filter_map(|path| path.strip_prefix(&repo.prefix)))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The file `path` of the brain as `commit` has it.
+pub fn file_at(pages: &Path, commit: &str, path: &str) -> Result<Option<Vec<u8>>, Error> {
+    match Repo::of(pages)? {
+        Some(repo) => repo.file_at(commit, &format!("{}{path}", repo.prefix)),
+        None => Ok(None),
+    }
+}
+
+/// The files of the brain that commits after `since` changed, up to `to`, but
+/// for the commit `own`. Nothing when a person has taken `since` out of the
+/// history.
+pub fn changed_since(
+    pages: &Path,
+    since: &str,
+    to: &str,
+    own: Option<&str>,
+) -> Result<BTreeSet<String>, Error> {
+    let mut changed = BTreeSet::new();
+    let Some(repo) = Repo::of(pages)? else {
+        return Ok(changed);
+    };
+    if repo.commit(since)?.is_none() {
+        return Ok(changed);
+    }
+    let said = out((repo.git())
+        .args(["log", "-z", "--name-only", "--no-renames", "-c"])
+        .args(["--format=%x01%H%x00", &format!("{since}..{to}"), "--"]))?;
+    for commit in said.split(|byte| *byte == 1).skip(1) {
+        let mut parts = (commit.split(|byte| *byte == 0))
+            .map(|part| String::from_utf8_lossy(part).trim_matches('\n').to_owned());
+        if parts.next().as_deref() == own && own.is_some() {
+            continue;
+        }
+        let paths = parts.filter_map(|path| Some(path.strip_prefix(&repo.prefix)?.to_owned()));
+        changed.extend(paths.filter(|path| !path.is_empty()));
+    }
+    Ok(changed)
+}
+
+/// The last commit after `since` whose message begins with the line `title`.
+pub fn called_since(pages: &Path, since: &str, title: &str) -> Result<Option<String>, Error> {
+    let Some(repo) = Repo::of(pages)? else {
+        return Ok(None);
+    };
+    if repo.commit(since)?.is_none() {
+        return Ok(None);
+    }
+    let said = out((repo.git()).args(["log", "--format=%H %s", &format!("{since}..HEAD"), "--"]))?;
+    let said = String::from_utf8_lossy(&said);
+    let mut commits = said.lines().filter_map(|line| line.split_once(' '));
+    Ok((commits.find(|(_, its)| *its == title)).map(|(commit, _)| commit.to_owned()))
+}
+
 /// What differs from HEAD, in the files or the index: under the paths
 /// `asked`, or in all of the brain.
 fn changed(repo: &Repo, pages: &Path, asked: Option<&[String]>) -> Result<Changed, Error> {

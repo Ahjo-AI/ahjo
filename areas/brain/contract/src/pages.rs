@@ -894,7 +894,7 @@ pub struct Tending {
     pub told: Vec<String>,
 }
 
-/// A page, or parts of one, that the gardener moved.
+/// A page, or parts of one, that the gardener moved or changed.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct TendedPage {
     pub path: String,
@@ -902,6 +902,10 @@ pub struct TendedPage {
     /// How many parts of the page were moved. None when it was all of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parts: Option<usize>,
+    /// The agent's reason, for a change that it proposed. `to` is `path` when
+    /// the page did not move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
 }
@@ -973,8 +977,9 @@ const COMMITTING: Duration = Duration::from_secs(120);
 /// A pull waits for a push under way, then fetches and pushes, and the server
 /// gives each two minutes.
 const PULLING: Duration = Duration::from_secs(500);
-/// A commit for each page, of what may be many.
-const TENDING: Duration = Duration::from_secs(1800);
+/// A commit for each page, of what may be many, and an agent's hours for each
+/// instruction.
+const TENDING: Duration = Duration::from_secs(24 * 3600);
 /// The most a coding agent may be given to answer a question in. Agents' tools
 /// wait 300 s for any answer.
 pub const ANSWERING: Duration = Duration::from_secs(270);

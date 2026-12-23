@@ -288,6 +288,11 @@ fn a_page_moves_with_every_link_to_it_in_one_commit() {
     for (path, code, says) in [
         (HULL, 1, "exists"),
         ("loose/knots.md", 2, "no place for a page"),
+        (
+            "projects/raft/knots.md",
+            2,
+            "only the page project-{folder}.md",
+        ),
         (KNOTS, 2, "is there already"),
         ("knowledge/boats/crew.md", 1, "duplicate slug crew"),
     ] {

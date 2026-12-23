@@ -71,20 +71,8 @@ struct Source {
 }
 
 impl Asker {
-    /// `address` is where this server answers.
-    pub fn new(settings: Ask, address: SocketAddr) -> Asker {
-        let ip = match address.ip() {
-            ip if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
-            ip => ip,
-        };
-        let address = SocketAddr::new(ip, address.port());
-        Asker {
-            settings,
-            tools: Tools {
-                name: "brain",
-                url: format!("http://{address}/mcp/{}", mcp::READ),
-            },
-        }
+    pub fn new(settings: Ask, tools: Tools) -> Asker {
+        Asker { settings, tools }
     }
 
     pub async fn answer(
@@ -97,7 +85,13 @@ impl Asker {
             let message = format!("a question has from 1 to {LONGEST} bytes");
             return Err(Error::new("bad_request", message));
         }
-        let agent = self.agent()?;
+        let set = &self.settings;
+        let within = Duration::from_secs(set.seconds.unwrap_or(SECONDS));
+        let wanted = (set.agent, &set.model, &set.effort);
+        let agent = installed(wanted, ("brain.ask", CLAUDE), within).map_err(|error| {
+            let message = format!("{}, or use brain search", error.message);
+            Error::new(&error.code, message)
+        })?;
         let prompt = format!("{PROMPT}\n\n# The question\n\n{question}\n");
         let answer: Answer =
             (agent.ask(&prompt, &schema(), Some(&self.tools)).await).map_err(|why| {
@@ -107,48 +101,69 @@ impl Asker {
             .await
             .unwrap_or_else(|error| Err(Error::new("brain_failed", error.to_string())))
     }
+}
 
-    fn agent(&self) -> Result<Agent, Error> {
-        let set = &self.settings;
-        let one = match set.agent {
-            Some(kind) => Some(kind).filter(|kind| is_here(*kind)),
-            None => [Kind::Claude, Kind::Codex]
-                .into_iter()
-                .find(|kind| is_here(*kind)),
-        };
-        let Some(kind) = one else {
-            let wanted = match set.agent {
-                Some(kind) => format!("{}, which [brain.ask] names,", kind.program()),
-                None => "Claude Code or Codex".into(),
-            };
-            let message = format!(
-                "a question is answered by your own coding agent, and {wanted} is not on the \
-                 brain's machine. Install it there and sign in, or use brain search"
-            );
-            return Err(Error::new(NO_AGENT, message));
-        };
-        let own = |own: &str| (kind == Kind::Claude).then(|| own.to_owned());
-        Ok(Agent {
-            kind,
-            model: set.model.clone().or_else(|| own(CLAUDE.0)),
-            effort: set.effort.clone().or_else(|| own(CLAUDE.1)),
-            within: Duration::from_secs(set.seconds.unwrap_or(SECONDS)),
-        })
+/// The brain's tools that only read, where the server at `address` has them.
+pub fn reading(address: SocketAddr) -> Tools {
+    let ip = match address.ip() {
+        ip if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        ip => ip,
+    };
+    let address = SocketAddr::new(ip, address.port());
+    Tools {
+        name: "brain",
+        url: format!("http://{address}/mcp/{}", mcp::READ),
     }
 }
 
-fn schema() -> Value {
-    let object = |fields: Value| {
-        let names: Vec<&String> = fields
-            .as_object()
+/// The user's coding agent on this machine, as the section `of` of the
+/// server's file wants it; else with the model and effort `claude`, when it
+/// is Claude Code.
+pub fn installed(
+    (agent, model, effort): (Option<Kind>, &Option<String>, &Option<String>),
+    (of, claude): (&str, (&str, &str)),
+    within: Duration,
+) -> Result<Agent, Error> {
+    let one = match agent {
+        Some(kind) => Some(kind).filter(|kind| is_here(*kind)),
+        None => [Kind::Claude, Kind::Codex]
             .into_iter()
-            .flat_map(|all| all.keys())
-            .collect();
-        json!({
-            "type": "object", "required": names, "properties": fields,
-            "additionalProperties": false,
-        })
+            .find(|kind| is_here(*kind)),
     };
+    let Some(kind) = one else {
+        let wanted = match agent {
+            Some(kind) => format!("{}, which [{of}] names,", kind.program()),
+            None => "Claude Code or Codex".into(),
+        };
+        let message = format!(
+            "this is done by your own coding agent, and {wanted} is not on the brain's machine. \
+             Install it there and sign in"
+        );
+        return Err(Error::new(NO_AGENT, message));
+    };
+    let own = |own: &str| (kind == Kind::Claude).then(|| own.to_owned());
+    Ok(Agent {
+        kind,
+        model: model.clone().or_else(|| own(claude.0)),
+        effort: effort.clone().or_else(|| own(claude.1)),
+        within,
+    })
+}
+
+/// The schema of an object with all of `fields` and no other.
+pub fn object(fields: Value) -> Value {
+    let names: Vec<&String> = fields
+        .as_object()
+        .into_iter()
+        .flat_map(|all| all.keys())
+        .collect();
+    json!({
+        "type": "object", "required": names, "properties": fields,
+        "additionalProperties": false,
+    })
+}
+
+fn schema() -> Value {
     let text = json!({"type": "string"});
     let source = object(json!({"page": text, "quote": text}));
     let claim = object(json!({"claim": text, "sources": {"type": "array", "items": source}}));

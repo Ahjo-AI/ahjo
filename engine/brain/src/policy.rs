@@ -50,6 +50,7 @@
 //!
 //! [tending]                        # what the gardener does, once it is on
 //! sources = "records/sources/{subject}" # where stored sources leave the inbox for; else they stay
+//! instructions = "tending"         # what an agent is told to tend; no pages
 //! ```
 
 use std::collections::BTreeMap;
@@ -100,6 +101,7 @@ pub struct Kind {
 #[serde(default, deny_unknown_fields)]
 pub struct Tending {
     pub sources: Option<String>,
+    pub instructions: Option<String>,
 }
 
 /// Records that rank higher when a search asks about them.
@@ -168,6 +170,7 @@ impl Policy {
             .chain(policy.weights.keys())
             .chain(policy.lifts.iter().map(|lift| &lift.folder))
             .chain(&policy.tending.sources)
+            .chain(&policy.tending.instructions)
             .chain(
                 (policy.kinds.iter().flat_map(BTreeMap::values))
                     .filter_map(|it| it.folder.as_ref()),

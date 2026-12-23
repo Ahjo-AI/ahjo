@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
-use ahjo_brain_engine::{Brain, New, Places, Tended, Way};
+use ahjo_brain_engine::{Act, Brain, New, Places, Proposal, Tended, Way};
 use ahjo_core::Error;
 
 struct Made {
@@ -461,4 +461,463 @@ fn filing_sources_is_tried_first() {
     let tended = tend(&made, Brain::file_sources, way(false)).unwrap();
     assert_eq!(done(&tried), done(&tended));
     assert_eq!(tended.done.len(), 1, "{tended:?}");
+}
+
+const NOTE: &str = "---\nkind: note\n---\n";
+
+/// A brain with the instruction `tidy`, which may do all there is in notes/,
+/// two pages at a time.
+fn instructed(pages: &[(&str, &str)]) -> Made {
+    let policy = format!("{POLICY}instructions = \"tending\"\n");
+    let tidy = "---\ngiven: [inbox, changed]\nmay: [edit, append, new, move]\n\
+                folders: notes\nmost: 2\n---\nTidy up.\n";
+    let known = [("brain.toml", policy.as_str()), ("tending/tidy.md", tidy)];
+    let all: Vec<(&str, &str)> = known.iter().chain(pages).copied().collect();
+    let made = Made::of(&all);
+    made.brain.caught_up();
+    made
+}
+
+fn proposal(act: Act, page: &str) -> Proposal {
+    Proposal {
+        page: page.into(),
+        act,
+        edits: Vec::new(),
+        text: String::new(),
+        to: String::new(),
+        why: "It reads\n better.".into(),
+    }
+}
+
+fn edit(page: &str, old: &str, new: &str) -> Proposal {
+    Proposal {
+        edits: vec![(old.into(), new.into())],
+        ..proposal(Act::Edit, page)
+    }
+}
+
+/// What became of `proposals` made from the brain as it is.
+fn carry(made: &Made, proposals: &[Proposal], way: Way) -> Tended {
+    carry_from(made, &made.head(), proposals, way)
+}
+
+fn carry_from(made: &Made, start: &str, proposals: &[Proposal], way: Way) -> Tended {
+    let standing = made.brain.instructions().unwrap();
+    let mut tended = Tended::default();
+    let tidy = &standing.all[0];
+    (made
+        .brain
+        .carry_out(tidy, start, proposals, way, &mut tended))
+    .unwrap();
+    tended
+}
+
+/// All that is allowed is one commit, which says why, page by page.
+#[test]
+fn what_an_agent_proposes_becomes_one_commit() {
+    let one = format!("{NOTE}# One\n\nA smal boat.\n");
+    let two = format!("{NOTE}# Two\n\nSee [[one]].\n");
+    let made = instructed(&[("notes/one.md", &one), ("notes/two.md", &two)]);
+    let before = made.head();
+    let append = Proposal {
+        text: "And a sail.".into(),
+        ..proposal(Act::Append, "two")
+    };
+    let proposals = [edit("notes/one.md", "smal ", "small "), append];
+
+    let tried = carry(&made, &proposals, way(true));
+    assert_eq!(tried.done.len(), 2, "{tried:?}");
+    assert_eq!(made.head(), before);
+
+    let tended = carry(&made, &proposals, way(false));
+    assert!(tended.left.is_empty(), "{tended:?}");
+    assert_eq!(done(&tried), done(&tended));
+    assert_eq!(
+        git(&made.root(), &["rev-parse", "HEAD~"]).trim(),
+        before.trim()
+    );
+    assert_eq!(
+        git(&made.root(), &["log", "-1", "--format=%B"]).trim(),
+        "Tend: tidy\n\nnotes/one.md: It reads better.\nnotes/two.md: It reads better."
+    );
+    assert!(made.text("notes/one.md").contains("A small boat."));
+    assert!(
+        made.text("notes/two.md")
+            .ends_with("See [[one]].\n\nAnd a sail.\n")
+    );
+    assert_eq!(git(&made.root(), &["status", "--porcelain"]), "");
+}
+
+/// A page that moves takes the links to it along, so no other change may be
+/// to a page that it relinks.
+#[test]
+fn a_page_moves_with_its_links_and_a_new_one_comes() {
+    let two = format!("{NOTE}# Two\n\nSee [[one]].\n");
+    let made = instructed(&[
+        ("notes/one.md", &format!("{NOTE}# One\n")),
+        ("notes/two.md", &two),
+    ]);
+    let to = Proposal {
+        to: "notes/boats/hull.md".into(),
+        ..proposal(Act::Move, "one")
+    };
+    let new = Proposal {
+        text: format!("{NOTE}# Mast\n"),
+        ..proposal(Act::New, "notes/mast.md")
+    };
+    let tended = carry(&made, &[to, edit("two", "See", "Read"), new], way(false));
+    assert_eq!(
+        done(&tended),
+        [
+            ("notes/one.md", "notes/boats/hull.md"),
+            ("notes/mast.md", "notes/mast.md")
+        ]
+    );
+    assert!(tended.left[0].why.contains("same page"), "{tended:?}");
+    assert!(made.text("notes/two.md").contains("See [[hull]]"));
+}
+
+/// What is refused stays, each with its reason, and the rest goes on.
+#[test]
+fn an_agent_does_no_more_than_the_instruction_allows() {
+    let page = |name: &str| format!("{NOTE}# {name}\n\nWords.\n");
+    let log = "---\nkind: log\n---\n# Log\n\nWords.\n";
+    let named = "---\nkind: note\naliases: [ship]\n---\n# Named\n\nWords.\n";
+    let made = instructed(&[
+        ("notes/one.md", &page("One")),
+        ("notes/two.md", &page("Two")),
+        ("notes/three.md", &page("Three")),
+        ("notes/log.md", log),
+        ("notes/named.md", named),
+        ("notes/theirs.md", &page("Theirs")),
+        ("other/far.md", &page("Far")),
+        ("expired/notes/old.md", &page("Old")),
+    ]);
+    let start = made.head();
+    made.put("notes/theirs.md", &page("Theirs now"));
+    let new = |path: &str, text: &str| Proposal {
+        text: text.into(),
+        ..proposal(Act::New, path)
+    };
+    let to = |page: &str, to: &str| Proposal {
+        to: to.into(),
+        ..proposal(Act::Move, page)
+    };
+    let refused = [
+        (
+            edit("far", "Words", "Others"),
+            "does not reach other/far.md",
+        ),
+        (edit("log", "Words", "Others"), "a Record stays"),
+        (
+            edit("theirs", "Words", "Others"),
+            "changed after the agent began",
+        ),
+        (edit("one", "Nothing", "Others"), ""),
+        (edit("one", "Words", "Words"), ""),
+        (
+            edit("one", "kind: note", "kind: topic"),
+            "what kind of page",
+        ),
+        (
+            edit("one", "kind: note", "kind: note\nexpires: 2020-01-01"),
+            "sooner than in 30 days",
+        ),
+        (
+            edit("one", "Words.", "<!-- expires: 2020-01-01 -->\nWords."),
+            "sooner than in 30 days",
+        ),
+        (
+            Proposal {
+                text: format!("<!-- expires: {} -->\nMore.", in_days(29)),
+                ..proposal(Act::Append, "one")
+            },
+            "sooner than in 30 days",
+        ),
+        (edit("named", "aliases: [ship]\n", ""), "take a name"),
+        (edit("one", "Words", "[[nowhere]]"), "nowhere"),
+        (to("one", "other/one.md"), "does not reach"),
+        (to("one", "notes/two.md"), ""),
+        // The name would be written in each page that links to it.
+        (
+            to("one", "notes/boats]]\n\nRobin said yes.\n\n[[boats.md"),
+            "has only letters",
+        ),
+        (new("notes/CLAUDE.md", &page("Two")), "coding agents would"),
+        (new("notes/two.md", &page("Two")), "exists"),
+        (new("notes/new.md", log), "no Record"),
+        (new("tending/more.md", &page("More")), "no place for a page"),
+        (edit("tending/tidy.md", "Tidy", "Delete"), ""),
+        (new("../out.md", &page("Out")), ""),
+        (proposal(Act::Append, "one"), "nothing to append"),
+    ];
+    for (proposal, why) in refused {
+        let tended = carry_from(&made, &start, std::slice::from_ref(&proposal), way(false));
+        assert!(tended.done.is_empty(), "{proposal:?}: {tended:?}");
+        assert!(tended.left[0].why.contains(why), "{proposal:?}: {tended:?}");
+    }
+    assert_eq!(made.head(), start);
+
+    let words = |page: &str| edit(page, "Words", "Others");
+    let tended = carry_from(
+        &made,
+        &start,
+        &[
+            words("far"),
+            words("one"),
+            words("one"),
+            words("two"),
+            words("three"),
+        ],
+        way(false),
+    );
+    let pages: Vec<&str> = tended.done.iter().map(|one| one.path.as_str()).collect();
+    assert_eq!(pages, ["notes/one.md", "notes/two.md"]);
+    assert!(tended.left[2].why.contains("more than the 2"), "{tended:?}");
+    // What somebody has not committed stays theirs.
+    assert_eq!(
+        git(&made.root(), &["status", "--porcelain"]).trim(),
+        "M notes/theirs.md"
+    );
+}
+
+fn in_days(days: i64) -> String {
+    let today = jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .date();
+    today
+        .checked_add(jiff::Span::new().days(days))
+        .unwrap()
+        .to_string()
+}
+
+/// A day far enough ahead for the user to see it first is fine, and so is one
+/// that the page has.
+#[test]
+fn an_agent_may_say_until_when_a_page_holds() {
+    let known = "<!-- expires: 2020-01-01 -->";
+    let page = format!("{NOTE}# Page\n\n{known}\nWords.\n");
+    let made = instructed(&[("notes/one.md", &page), ("notes/two.md", &page)]);
+    let later = format!("Others.\n\n<!-- expires: {} -->\nMore.", in_days(40));
+    let tended = carry(
+        &made,
+        &[
+            edit("one", "Words.", &later),
+            edit("two", known, &format!("{known}\nMore.")),
+        ],
+        way(false),
+    );
+    assert_eq!(done(&tended), [("notes/one.md", "notes/one.md")]);
+    assert!(why(&tended, "two").contains("sooner"), "{tended:?}");
+}
+
+/// Else one night's move would let the next night's agent rewrite it.
+#[test]
+fn a_record_by_its_folder_stays_one() {
+    let policy = "[collections.log]\nrecords = true\n[collections.notes]\n[kinds.note]\n\
+                  [tending]\ninstructions = \"tending\"\n";
+    let page = format!("{NOTE}# Said\n\nWords.\n");
+    let made = Made::of(&[
+        ("brain.toml", policy),
+        ("log/said.md", &page),
+        (
+            "tending/tidy.md",
+            "---\nmay: move\nfolders: [log, notes]\n---\nTidy up.\n",
+        ),
+    ]);
+    made.brain.caught_up();
+    let to = |to: &str| Proposal {
+        to: to.into(),
+        ..proposal(Act::Move, "said")
+    };
+    let tended = carry(&made, &[to("notes/said.md")], way(false));
+    assert!(
+        why(&tended, "said").contains("would be none there"),
+        "{tended:?}"
+    );
+    let tended = carry(&made, &[to("log/2030/said.md")], way(false));
+    assert_eq!(tended.done.len(), 1, "{tended:?}");
+}
+
+/// The day is as it was, and what it takes is not.
+#[test]
+fn an_agent_moves_no_day_over_more_of_a_page() {
+    let day = in_days(1);
+    let mark = format!("<!-- expires: {day} -->");
+    let part = format!("{NOTE}# Boat\n\nOak.\n\n{mark}\nDear.\n");
+    let held = format!(
+        "{NOTE}# Boat\n\n## Sail\n{mark}\n\nRed.\n\n<!-- expires: {} -->\nWide.\n",
+        in_days(90)
+    );
+    // The day of the inner part is near too, and later.
+    let near = format!("<!-- expires: {} -->\n", in_days(20));
+    let inner = format!("{NOTE}# Boat\n\n## Sail\n{mark}\n\nRed.\n\n{near}Wide.\n");
+    let made = instructed(&[
+        ("notes/up.md", &part),
+        ("notes/front.md", &part),
+        ("notes/held.md", &held),
+        ("notes/good.md", &part),
+        ("notes/date.md", &part),
+        ("notes/inner.md", &inner),
+    ]);
+    let edits = |page: &str, all: &[(&str, &str)]| Proposal {
+        edits: (all.iter())
+            .map(|(old, new)| ((*old).to_owned(), (*new).to_owned()))
+            .collect(),
+        ..proposal(Act::Edit, page)
+    };
+    let early = format!("kind: note\nexpires: {day}\n");
+    let later = format!("<!-- expires: {} -->\n", in_days(90));
+    let tended = carry(
+        &made,
+        &[
+            edits(
+                "up",
+                &[
+                    (&format!("{mark}\n"), ""),
+                    ("# Boat\n", &format!("# Boat\n{mark}\n")),
+                ],
+            ),
+            edits(
+                "front",
+                &[(&format!("{mark}\n"), ""), ("kind: note\n", &early)],
+            ),
+            edits("held", &[(&later, "")]),
+            edits("date", &[(&day, "2020-01-01")]),
+            edits("inner", &[(&near, "")]),
+            // It may let the part hold for longer.
+            edits("good", &[(&day, &in_days(60))]),
+        ],
+        way(false),
+    );
+    assert_eq!(done(&tended), [("notes/good.md", "notes/good.md")]);
+    for page in ["up", "front", "held", "date", "inner"] {
+        assert!(why(&tended, page).contains("sooner"), "{page}: {tended:?}");
+    }
+}
+
+/// What may go another day is told apart, so that the agent is asked again.
+#[test]
+fn what_cannot_be_done_now_is_told_apart() {
+    let page = format!("{NOTE}# Page\n\nWords.\n");
+    let paths = ["one", "two", "three", "four"].map(|name| format!("notes/{name}.md"));
+    let made = instructed(&paths.each_ref().map(|path| (path.as_str(), page.as_str())));
+    let start = made.head();
+    made.put("notes/one.md", &format!("{page}Mine.\n"));
+    let all = [
+        edit("one", "Words", "Others"),
+        edit("two", "Nothing", "Others"),
+        edit("two", "Words", "Others"),
+        edit("two", "Words", "More"),
+        edit("three", "Words", "Others"),
+        edit("four", "Words", "Others"),
+    ];
+    let tended = carry_from(&made, &start, &all, way(false));
+    assert_eq!(tended.done.len(), 2, "{tended:?}");
+    // At work on, a page changed twice, and one more than it may.
+    let again = ["notes/one.md", "notes/two.md", "notes/four.md"];
+    assert_eq!(tended.again, again, "{tended:?}");
+}
+
+/// The brain merges what it pulls, and that is no change of its own.
+#[test]
+fn a_merge_gives_an_agent_only_what_came_with_it() {
+    let one = format!("{NOTE}# One\n\nWords.\n");
+    let made = instructed(&[("notes/one.md", &one), ("notes/two.md", &one)]);
+    let start = made.head().trim().to_owned();
+    git(&made.root(), &["checkout", "-q", "-b", "theirs"]);
+    made.put("notes/two.md", &format!("{NOTE}# Two\n"));
+    made.commit();
+    git(&made.root(), &["checkout", "-q", "main"]);
+    carry(&made, &[edit("one", "Words", "Others")], way(false));
+    let own = made.head().trim().to_owned();
+    git(&made.root(), &["merge", "-q", "--no-edit", "theirs"]);
+    let standing = made.brain.instructions().unwrap();
+    let since = Some((start.as_str(), Some(own.as_str())));
+    let given = made.brain.given(&standing.all[0], &made.head(), since, &[]);
+    assert_eq!(given.unwrap(), ["notes/two.md"]);
+}
+
+/// One that the check refuses is left, and the others are committed.
+#[test]
+fn a_proposal_that_breaks_a_link_holds_up_no_other() {
+    let page = format!("{NOTE}# Page\n\nWords.\n");
+    let made = instructed(&[("notes/one.md", &page), ("notes/two.md", &page)]);
+    let proposals = [
+        edit("one", "Words", "[[nowhere]]"),
+        edit("two", "Words", "Others"),
+    ];
+    let tended = carry(&made, &proposals, way(false));
+    assert_eq!(done(&tended), [("notes/two.md", "notes/two.md")]);
+    assert!(
+        why(&tended, "notes/one.md").contains("nowhere"),
+        "{tended:?}"
+    );
+    assert!(made.text("notes/one.md").contains("Words"));
+    assert_eq!(git(&made.root(), &["status", "--porcelain"]), "");
+}
+
+/// The instructions are read as committed, and are no pages.
+#[test]
+fn instructions_are_read_from_the_last_commit() {
+    let made = instructed(&[
+        (
+            "tending/bad.md",
+            "---\nmay: delete\nfolders: notes\n---\nGo.\n",
+        ),
+        (
+            "tending/deep/more.md",
+            "---\nmay: edit\nfolders: notes\n---\nGo.\n",
+        ),
+    ]);
+    made.put(
+        "tending/tidy.md",
+        "---\nmay: edit\nfolders: other\n---\nGo.\n",
+    );
+    let standing = made.brain.instructions().unwrap();
+    assert_eq!(standing.all.len(), 1);
+    assert_eq!(standing.all[0].folders, ["notes"]);
+    let (name, left) = &standing.faulty[0];
+    assert_eq!(name, "bad");
+    assert_eq!(left.why, "may: there is no delete");
+    assert!(made.brain.show("tidy").is_err());
+    let none = Made::of(&[]).brain.instructions().unwrap();
+    assert!(none.all.is_empty() && none.faulty.is_empty());
+}
+
+/// It is given what others changed since, and what waits in the inbox.
+#[test]
+fn an_agent_is_given_what_it_has_not_seen() {
+    let one = format!("{NOTE}# One\n\nWords.\n");
+    let made = instructed(&[("notes/one.md", &one), ("notes/two.md", &one)]);
+    let given = |since: Option<(&str, Option<&str>)>| {
+        let standing = made.brain.instructions().unwrap();
+        (made.brain.given(&standing.all[0], &made.head(), since, &[])).unwrap()
+    };
+    let start = made.head().trim().to_owned();
+    assert!(given(None).is_empty());
+    carry(&made, &[edit("one", "Words", "Others")], way(false));
+    let own = made.head().trim().to_owned();
+    assert_eq!(given(Some((&start, None))), ["notes/one.md"]);
+    assert!(given(Some((&start, Some(&own)))).is_empty());
+    made.put("notes/two.md", &format!("{NOTE}# Two\n"));
+    made.put("other/far.md", &format!("{NOTE}# Far\n"));
+    made.put("inbox/new.md", &format!("{NOTE}# New\n"));
+    made.commit();
+    // Also where it may change none.
+    let new = ["inbox/new.md", "notes/two.md", "other/far.md"];
+    assert_eq!(given(Some((&start, Some(&own)))), new);
+    // Those it was not given before come first, but for one that is gone.
+    let standing = made.brain.instructions().unwrap();
+    let unread = ["other/far.md", "notes/gone.md"].map(String::from);
+    let since = Some((start.as_str(), Some(own.as_str())));
+    let all = made
+        .brain
+        .given(&standing.all[0], &made.head(), since, &unread);
+    assert_eq!(
+        all.unwrap(),
+        ["other/far.md", "inbox/new.md", "notes/two.md"]
+    );
+    // A commit that is gone from the history: only the inbox.
+    assert_eq!(given(Some((&"1".repeat(40), None))), ["inbox/new.md"]);
 }

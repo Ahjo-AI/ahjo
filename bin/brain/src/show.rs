@@ -397,12 +397,17 @@ pub fn tending(shown: &TendingShown, is_trial: bool) -> String {
             (None, Some(ended)) => format!("  ended well {ended}"),
         });
         if last.done.is_empty() && last.ended.is_some() && last.fault.is_none() {
-            lines.push("  no page to move".to_owned());
+            lines.push("  no page to change".to_owned());
         }
         lines.extend(last.done.iter().map(|page| {
             let parts = page.parts.map(|count| format!("{count} part(s) of "));
             let parts = parts.unwrap_or_default();
-            format!("  move    {parts}{} -> {}", page.path, page.to)
+            let why = page.why.iter().map(|why| format!(": {why}"));
+            let why = why.collect::<String>();
+            match page.to == page.path {
+                true => format!("  change  {}{why}", page.path),
+                false => format!("  move    {parts}{} -> {}{why}", page.path, page.to),
+            }
         }));
         lines.extend(
             (last.left.iter()).map(|page| format!("  stays   {}: {}", page.path, page.why)),

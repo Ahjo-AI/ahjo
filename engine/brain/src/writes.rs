@@ -82,6 +82,22 @@ pub(crate) struct Plan {
     pub refused: Option<Error>,
 }
 
+impl Plan {
+    /// The page at `path`, which is `old`, written anew.
+    pub fn of(path: String, old: Option<Vec<u8>>, new: String) -> Plan {
+        Plan {
+            writes: vec![Write {
+                path: path.clone(),
+                old,
+                new: Some(new.into_bytes()),
+            }],
+            path,
+            relinked: Vec::new(),
+            refused: None,
+        }
+    }
+}
+
 /// What stands for `text`, as [`Brain::show`]'s reader names it.
 pub fn version(text: &[u8]) -> String {
     commits::hash(text)[..SHOWN].to_owned()
@@ -168,45 +184,52 @@ impl Brain {
         edits: &[(String, String)],
         message: impl Into<Message<'a>>,
     ) -> Result<Written, Error> {
+        self.change(message.into(), |now| self.plan_edit(now, name, edits))
+    }
+
+    pub(crate) fn plan_edit(
+        &self,
+        now: &Moment,
+        name: &str,
+        edits: &[(String, String)],
+    ) -> Result<Plan, Error> {
         if edits.is_empty() || edits.len() > MOST_EDITS {
             return Err(bad(format!(
                 "an edit has from 1 to {MOST_EDITS} replacements"
             )));
         }
-        self.change(message.into(), |now| {
-            let path = one(now, name)?;
-            let old = self.bytes(&path)?.ok_or_else(|| no_page(name))?;
-            let mut text = String::from_utf8(old.clone())
-                .map_err(|_| Error::new("unreadable_page", format!("{path} is not UTF-8 text")))?;
-            let mut refused = None;
-            for (at, (from, to)) in edits.iter().enumerate() {
-                let count = match from.is_empty() {
-                    true => 0,
-                    false => text.matches(from.as_str()).count(),
-                };
-                if count != 1 {
-                    refused = Some(Error::new(
-                        EDIT_UNCLEAR,
-                        format!(
-                            "edit {}: its old text is in {path} {count} times, and must be there \
-                             exactly once; read the page again",
-                            at + 1
-                        ),
-                    ));
-                    break;
-                }
-                text = text.replacen(from.as_str(), to, 1);
+        let path = one(now, name)?;
+        let old = self.bytes(&path)?.ok_or_else(|| no_page(name))?;
+        let mut text = String::from_utf8(old.clone())
+            .map_err(|_| Error::new("unreadable_page", format!("{path} is not UTF-8 text")))?;
+        let mut refused = None;
+        for (at, (from, to)) in edits.iter().enumerate() {
+            let count = match from.is_empty() {
+                true => 0,
+                false => text.matches(from.as_str()).count(),
+            };
+            if count != 1 {
+                refused = Some(Error::new(
+                    EDIT_UNCLEAR,
+                    format!(
+                        "edit {}: its old text is in {path} {count} times, and must be there \
+                         exactly once; read the page again",
+                        at + 1
+                    ),
+                ));
+                break;
             }
-            Ok(Plan {
-                writes: vec![Write {
-                    path: path.clone(),
-                    old: Some(old),
-                    new: Some(text.into_bytes()),
-                }],
-                path,
-                relinked: Vec::new(),
-                refused,
-            })
+            text = text.replacen(from.as_str(), to, 1);
+        }
+        Ok(Plan {
+            writes: vec![Write {
+                path: path.clone(),
+                old: Some(old),
+                new: Some(text.into_bytes()),
+            }],
+            path,
+            relinked: Vec::new(),
+            refused,
         })
     }
 
@@ -242,81 +265,97 @@ impl Brain {
         message: impl Into<Message<'a>>,
         base: Option<&str>,
     ) -> Result<Written, Error> {
-        self.change(message.into(), |now| {
-            let (from, to) = (one(now, name)?, self.place(now, to)?);
-            if from == to {
-                return Err(bad(format!("{from} is there already")));
-            }
-            let old = self.bytes(&from)?.ok_or_else(|| no_page(name))?;
-            let there = self.folder.root.join(&to);
-            let refused = self.moved_on(&from, &old, base).or_else(|| {
-                std::fs::symlink_metadata(there).is_ok().then(|| {
-                    let message = format!("{to} exists; name a path where there is no page");
-                    Error::new("page_exists", message)
-                })
-            });
-            let (moved, mut relinked_in) = (
-                Move {
-                    from: &from,
-                    to: &to,
-                },
-                Vec::new(),
-            );
-            let text = |path: &str, bytes: &[u8]| {
-                String::from_utf8(bytes.to_vec())
-                    .map_err(|_| Error::new("unreadable_page", format!("{path} is not UTF-8 text")))
-            };
-            // An archived page's links still start where it was.
-            let home = |path: &str| (now.pages.at(path)).and_then(|page| page.expired_from.clone());
-            let before = home(&from).unwrap_or_else(|| from.clone());
-            let after = match home(&from) {
-                Some(home) if top(&to) == now.policy.archive => home,
-                _ => to.clone(),
-            };
-            let (new, count) = relinked(&text(&from, &old)?, &moved, &before, &after);
-            if count > 0 {
-                relinked_in.push((to.clone(), count));
-            }
-            let mut writes = vec![
-                Write {
-                    path: from.clone(),
-                    old: Some(old),
-                    new: None,
-                },
-                Write {
-                    path: to.clone(),
-                    old: None,
-                    new: Some(new.into_bytes()),
-                },
-            ];
-            let slug = slug_of_path(&from);
-            let linking: BTreeSet<String> = (now.pages.linking_to(slug).into_iter())
-                .map(|page| page.path.clone())
-                .chain((now.pages.edges_to(slug).into_iter()).map(|edge| edge.from.path.clone()))
-                .filter(|path| *path != from)
-                .collect();
-            for path in linking {
-                let Some(old) = self.bytes(&path)? else {
-                    continue;
-                };
-                let at = home(&path).unwrap_or_else(|| path.clone());
-                let (new, count) = relinked(&text(&path, &old)?, &moved, &at, &at);
-                if count > 0 {
-                    relinked_in.push((path.clone(), count));
-                    writes.push(Write {
-                        path,
-                        old: Some(old),
-                        new: Some(new.into_bytes()),
-                    });
-                }
-            }
-            Ok(Plan {
-                path: to.clone(),
-                writes,
-                relinked: relinked_in,
-                refused,
+        self.change(message.into(), |now| self.plan_move(now, name, to, base))
+    }
+
+    pub(crate) fn plan_move(
+        &self,
+        now: &Moment,
+        name: &str,
+        to: &str,
+        base: Option<&str>,
+    ) -> Result<Plan, Error> {
+        let (from, to) = (one(now, name)?, self.place(now, to)?);
+        if from == to {
+            return Err(bad(format!("{from} is there already")));
+        }
+        let old = self.bytes(&from)?.ok_or_else(|| no_page(name))?;
+        let there = self.folder.root.join(&to);
+        let refused = self.moved_on(&from, &old, base).or_else(|| {
+            std::fs::symlink_metadata(there).is_ok().then(|| {
+                let message = format!("{to} exists; name a path where there is no page");
+                Error::new("page_exists", message)
             })
+        });
+        let (moved, mut relinked_in) = (
+            Move {
+                from: &from,
+                to: &to,
+            },
+            Vec::new(),
+        );
+        let text = |path: &str, bytes: &[u8]| {
+            String::from_utf8(bytes.to_vec())
+                .map_err(|_| Error::new("unreadable_page", format!("{path} is not UTF-8 text")))
+        };
+        // An archived page's links still start where it was.
+        let home = |path: &str| (now.pages.at(path)).and_then(|page| page.expired_from.clone());
+        let before = home(&from).unwrap_or_else(|| from.clone());
+        let after = match home(&from) {
+            Some(home) if top(&to) == now.policy.archive => home,
+            _ => to.clone(),
+        };
+        let (new, count) = relinked(&text(&from, &old)?, &moved, &before, &after);
+        if count > 0 {
+            relinked_in.push((to.clone(), count));
+        }
+        let mut writes = vec![
+            Write {
+                path: from.clone(),
+                old: Some(old),
+                new: None,
+            },
+            Write {
+                path: to.clone(),
+                old: None,
+                new: Some(new.into_bytes()),
+            },
+        ];
+        let slug = slug_of_path(&from);
+        let linking: BTreeSet<String> = (now.pages.linking_to(slug).into_iter())
+            .map(|page| page.path.clone())
+            .chain((now.pages.edges_to(slug).into_iter()).map(|edge| edge.from.path.clone()))
+            .filter(|path| *path != from)
+            .collect();
+        for path in linking {
+            let Some(old) = self.bytes(&path)? else {
+                continue;
+            };
+            let at = home(&path).unwrap_or_else(|| path.clone());
+            let (new, count) = relinked(&text(&path, &old)?, &moved, &at, &at);
+            if count > 0 {
+                relinked_in.push((path.clone(), count));
+                writes.push(Write {
+                    path,
+                    old: Some(old),
+                    new: Some(new.into_bytes()),
+                });
+            }
+        }
+        Ok(Plan {
+            path: to.clone(),
+            writes,
+            relinked: relinked_in,
+            refused,
         })
+    }
+
+    /// A page at `path`, where there is none.
+    pub(crate) fn plan_new(&self, path: String, text: String) -> Result<Plan, Error> {
+        match std::fs::symlink_metadata(self.file(&path)) {
+            Ok(_) => Err(Error::new("page_exists", format!("{path} exists"))),
+            Err(_) => Ok(Plan::of(path, None, text)),
+        }
     }
 
     /// Why `base` is not what the page at `path` is made from now. A commit's
@@ -354,7 +393,7 @@ impl Brain {
     }
 
     /// Checks what was planned, and does it unless it `is_done` already.
-    fn apply(
+    pub(crate) fn apply(
         &self,
         mut turn: Turn,
         message: Message,
@@ -410,11 +449,19 @@ impl Brain {
     }
 
     /// `path` as a page's, where this brain may have one.
-    fn place(&self, now: &Moment, path: &str) -> Result<String, Error> {
+    pub(crate) fn place(&self, now: &Moment, path: &str) -> Result<String, Error> {
         let path = commits::inside(&self.folder.root, &path.replace('\\', "/"))?;
         match is_page(&path, &now.policy) {
             true => Ok(path),
             false => {
+                let top = path.split('/').next().unwrap_or_default();
+                let collection = (now.policy.collections.as_ref()).and_then(|all| all.get(top));
+                if let Some(only) = collection.and_then(|own| own.only.as_ref()) {
+                    return Err(bad(format!(
+                        "{path} is no place for a page of this brain: each folder in {top}/ has \
+                         only the page {only}"
+                    )));
+                }
                 let known = (now.policy.collections.iter().flat_map(|known| known.keys()))
                     .map(|name| format!("{name}/"))
                     .collect::<Vec<_>>()
@@ -695,7 +742,7 @@ fn folder_for(now: &Moment, new: &New) -> Result<String, Error> {
 }
 
 /// The path of the one page that `name` means.
-fn one(now: &Moment, name: &str) -> Result<String, Error> {
+pub(crate) fn one(now: &Moment, name: &str) -> Result<String, Error> {
     match now.pages.meant(name).as_slice() {
         [] => Err(no_page(name)),
         [page] => Ok(page.path.clone()),

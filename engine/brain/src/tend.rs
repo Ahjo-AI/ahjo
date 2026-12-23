@@ -4,7 +4,7 @@
 //! committed as any other ([`crate::writes`]): one that cannot be done now is
 //! left as it is, with the reason, and holds up no other.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
@@ -17,7 +17,7 @@ use crate::front::{self, Fields, Value};
 use crate::page::Page;
 use crate::policy::FILE;
 use crate::writes::{Plan, Written, slug_of, version};
-use crate::{Brain, Message, expiry, no_page, sources};
+use crate::{Brain, Committed, Message, expiry, no_page, sources};
 
 /// What an archive page of parts says it comes from.
 const ORIGIN: &str = "expiry-archive";
@@ -27,6 +27,8 @@ const UNSORTED: &str = "unsorted";
 /// Refusals of one page. After any other nothing can be done to the next.
 const OF_A_PAGE: &[&str] = &[
     "bad_request",
+    "edit_unclear",
+    "not_now",
     "page_changed",
     "page_edited",
     "page_exists",
@@ -54,6 +56,9 @@ pub struct Tended {
     /// What its commits found that is not of these pages, such as others'
     /// commits that no check has seen: whoever commits next is told, once.
     pub told: Vec<String>,
+    /// The pages that an agent proposed to change, where that could not be done
+    /// now and may be later.
+    pub again: Vec<String>,
 }
 
 /// A page, or parts of one, now in another place.
@@ -63,6 +68,8 @@ pub struct Moved {
     pub to: String,
     /// How many parts of the page it was. None when it was all of it.
     pub parts: Option<usize>,
+    /// The agent's reason, for a change that it proposed.
+    pub why: Option<String>,
     /// None when it was only tried.
     pub commit: Option<String>,
 }
@@ -82,37 +89,61 @@ impl Tended {
         path: &str,
         done: Result<(Written, Option<usize>), Error>,
     ) -> Result<(), Error> {
-        let why = match done {
-            Ok((written, parts)) => match written.committed.checked.problems.first() {
-                None => {
-                    let warnings = written.committed.checked.warnings.into_iter();
-                    let is_own = |of: &String| *of == path || *of == written.path;
-                    self.told.extend(
-                        warnings
-                            .filter(|found| !found.paths.iter().any(is_own))
-                            .map(|found| found.text),
-                    );
-                    self.done.push(Moved {
-                        path: path.to_owned(),
-                        to: written.path,
-                        parts,
-                        commit: written.committed.commit,
-                    });
-                    return Ok(());
-                }
-                Some(problem) if problem.paths.iter().any(|path| path == FILE) => {
-                    return Err(Error::new("policy_fault", &problem.text));
-                }
-                Some(problem) => format!("the check found: {}", problem.text),
-            },
-            Err(error) if OF_A_PAGE.contains(&error.code.as_str()) => error.message,
-            Err(error) => return Err(error),
+        let (written, parts) = match done {
+            Ok(done) => done,
+            Err(error) => return self.leave_for(path, error),
         };
-        self.leave(path, why);
+        let own = BTreeSet::from([path.to_owned(), written.path.clone()]);
+        let moved = Moved {
+            path: path.to_owned(),
+            to: written.path,
+            parts,
+            why: None,
+            commit: None,
+        };
+        self.settle(vec![moved], written.committed, &own)
+    }
+
+    /// Notes what became of `moved`, which were to be `committed` at once.
+    /// `own` are the files that they are.
+    pub(crate) fn settle(
+        &mut self,
+        moved: Vec<Moved>,
+        committed: Committed,
+        own: &BTreeSet<String>,
+    ) -> Result<(), Error> {
+        let Committed {
+            commit, checked, ..
+        } = committed;
+        if let Some(problem) = checked.problems.first() {
+            if problem.paths.iter().any(|path| path == FILE) {
+                return Err(Error::new("policy_fault", &problem.text));
+            }
+            for one in moved {
+                self.leave(&one.path, format!("the check found: {}", problem.text));
+            }
+            return Ok(());
+        }
+        let warnings = checked.warnings.into_iter();
+        let others = warnings.filter(|found| !found.paths.iter().any(|path| own.contains(path)));
+        self.told.extend(others.map(|found| found.text));
+        self.done.extend(moved.into_iter().map(|one| Moved {
+            commit: commit.clone(),
+            ..one
+        }));
         Ok(())
     }
 
-    fn leave(&mut self, path: &str, why: impl Into<String>) {
+    /// Notes why the page at `path` stays, unless `error` is not of the page.
+    pub(crate) fn leave_for(&mut self, path: &str, error: Error) -> Result<(), Error> {
+        if !OF_A_PAGE.contains(&error.code.as_str()) {
+            return Err(error);
+        }
+        self.leave(path, error.message);
+        Ok(())
+    }
+
+    pub(crate) fn leave(&mut self, path: &str, why: impl Into<String>) {
         self.left.push(Left {
             path: path.to_owned(),
             why: why.into(),
@@ -120,12 +151,12 @@ impl Tended {
     }
 }
 
-fn stays(why: impl Into<String>) -> Error {
+pub(crate) fn stays(why: impl Into<String>) -> Error {
     Error::new("stays", why)
 }
 
 /// Whether a job may go on to its next page.
-fn goes_on(now: &Moment, way: Way) -> Result<(), Error> {
+pub(crate) fn goes_on(now: &Moment, way: Way) -> Result<(), Error> {
     if way.stops.load(Ordering::Relaxed) {
         return Err(Error::new("stopped", "the server stopped before it ended"));
     }
@@ -375,7 +406,11 @@ impl Brain {
     }
 
     /// The page at `path`, its bytes and its text.
-    fn read_now(&self, now: &Moment, path: &str) -> Result<(Arc<Page>, Vec<u8>, String), Error> {
+    pub(crate) fn read_now(
+        &self,
+        now: &Moment,
+        path: &str,
+    ) -> Result<(Arc<Page>, Vec<u8>, String), Error> {
         let bytes = self.bytes(path)?.ok_or_else(|| no_page(path))?;
         let text = text_of(path, &bytes)?;
         // The moment may be older than the file.
