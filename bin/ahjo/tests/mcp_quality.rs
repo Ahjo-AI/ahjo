@@ -8,8 +8,10 @@
 //!   `MOST_TOKENS`. A brain of the test's own lists `brain_tools.json`, a copy
 //!   of what the live one listed on 2026-12-23, with the user's name taken
 //!   out: copy it again when the brain's tools change.
-//! - Reported, not held yet: descriptions over `LONG` characters and changes
-//!   that take no idempotency key (ahjo-k1dq.6 holds them).
+//! - Each listed tool of Ahjo's own: a description of at most `LONG`
+//!   characters, a schema without nulls and defaults that say nothing, and an
+//!   idempotency key on a change. The brain's descriptions are its own;
+//!   the long ones are reported. What a set does not list, its search finds.
 //! - Discovery: `command_search` on everyday intents, in words that are not
 //!   the commands' (`QUERIES`; the held-out half was never tuned on). Its
 //!   recall and precision may not fall below the baseline.
@@ -160,9 +162,9 @@ const BASELINE: &str = include_str!("mcp_quality.json");
 /// The brain's tools, as its server lists them.
 const BRAIN_TOOLS: &str = include_str!("brain_tools.json");
 
-/// The most a client may have to load, in estimated tokens: today's size.
-/// ahjo-k1dq.6 brings it to 4,500.
-const MOST_TOKENS: u64 = 10_800;
+/// The most a client may have to load, in estimated tokens. The aim is 4,000
+/// (ahjo-k1dq.6).
+const MOST_TOKENS: u64 = 4_500;
 
 /// The longest description worth its place, in characters.
 const LONG: usize = 240;
@@ -216,8 +218,14 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
             tool["annotations"]["readOnlyHint"] != true
                 && tool["inputSchema"]["properties"]["idempotency_key"].is_null()
         });
-        measured["reported"][set.name] =
-            json!({ "long_descriptions": long, "changes_without_a_key": unkeyed });
+        let theirs = set.forwarded.unwrap_or_default();
+        let own = |name: &&Value| !theirs.iter().any(|&t| **name == t);
+        let long_own: Vec<_> = long.iter().filter(own).collect();
+        assert!(long_own.is_empty(), "over {LONG} characters: {long_own:?}");
+        assert!(unkeyed.is_empty(), "changes without a key: {unkeyed:?}");
+        let empty = names_of(&|tool| says_nothing(&tool["inputSchema"]));
+        assert!(empty.is_empty(), "nulls or empty defaults: {empty:?}");
+        measured["reported"][set.name] = json!({ "long_descriptions": long });
         let list_bytes = listed["result"].to_string().len();
         let (_, said) = post(address, &path, request("initialize", json!({}))).await;
         let instructions = said["result"]["instructions"].as_str().unwrap();
@@ -268,6 +276,15 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
             "mean_answer_bytes": bytes / queries.len(),
             "missed": missed,
         });
+    }
+
+    // What a chat is not shown it finds by name: every tool that was listed
+    // before the list was cut, and every one of the brain's.
+    let brains: Value = serde_json::from_str(BRAIN_TOOLS).unwrap();
+    let brains = (brains.as_array().unwrap().iter()).map(|t| t["name"].as_str().unwrap());
+    for name in ahjo::ASSISTANT.unlisted.iter().copied().chain(brains) {
+        let (found, _) = search(address, name).await;
+        assert_eq!(found, [name]);
     }
 
     // Finding nothing costs no more than finding something.
@@ -437,9 +454,9 @@ async fn a_retried_change_with_its_key_happens_once() {
             .unwrap()["inputSchema"]
             .clone()
     };
-    // Offered where a repeat would do it again, not where it would not.
+    // Offered on every change, and not on a read.
     assert!(schema("scheduled_create")["properties"]["idempotency_key"].is_object());
-    assert!(schema("file_create_folder")["properties"]["idempotency_key"].is_null());
+    assert!(schema("file_create_folder")["properties"]["idempotency_key"].is_object());
     assert!(schema("file_list")["properties"]["idempotency_key"].is_null());
 
     tmux.new_session("worker", 80, 24);
@@ -474,6 +491,27 @@ async fn a_retried_change_with_its_key_happens_once() {
     let made = listed["result"]["structuredContent"].to_string();
     assert_eq!(made.matches("\"daily\"").count(), 1, "{made}");
     drop(tmux);
+}
+
+/// Whether `schema` holds a null as the default of a field, or a field that
+/// may be left out and says it may be null too.
+fn says_nothing(schema: &Value) -> bool {
+    let needed = schema["required"].as_array();
+    let field = |(name, field): (&String, &Value)| {
+        let optional = needed.is_none_or(|needed| !needed.iter().any(|n| n == name));
+        let nullable = field["type"]
+            .as_array()
+            .is_some_and(|t| t.contains(&json!("null")))
+            || (field["anyOf"].as_array())
+                .is_some_and(|some| some.iter().any(|one| one["type"] == "null"));
+        let empty = field
+            .get("default")
+            .is_some_and(|d| d.is_null() || *d == false);
+        (optional && nullable) || empty || says_nothing(field)
+    };
+    schema["properties"]
+        .as_object()
+        .is_some_and(|fields| fields.iter().any(field))
 }
 
 fn round(value: f64) -> f64 {

@@ -207,7 +207,8 @@ connector exclusions. The optional `desk` URL is included in the instructions.
 
 Instead of `tools`, `base = "muse"` (or another compiled set) gives the set
 that set's whole surface: its tools, `command_search`, `command_read` and
-`command_change`, media and the marks on what a chat sends an agent. The set
+`command_change`, which reach every other command, media included, and the
+marks on what a chat sends an agent. The set
 keeps its own instructions, forward and file roots, and reaches no brain
 command; its search finds the tools of its own forward. Calls through a
 configured set go to the node's log with the set and client, not to

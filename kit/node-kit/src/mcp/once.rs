@@ -188,10 +188,11 @@ impl Once {
     }
 }
 
-/// Whether a command's schema offers a key: one whose repeat would do it
-/// again, and `command_change`, which runs any change.
+/// Whether a command's schema offers a key: every change does. One that sets
+/// or deletes is safe to repeat, but without a key its repeat may answer that
+/// there is nothing left to do.
 pub(crate) fn takes_key(command: &Command) -> bool {
-    command.effect == Effect::Writes || command.name == super::sets::CHANGE
+    !command.effect.reads()
 }
 
 /// Adds the key to `schema`, a command's input schema, if it takes one:
@@ -216,9 +217,9 @@ pub(crate) fn offer_key(schema: &mut Value) {
 fn property() -> Value {
     json!({
         "type": "string",
-        "description": "Any unique string, to make a retry safe: repeating the call with the \
-            same key and arguments within a day returns the first call's answer instead of \
-            doing it again, even while it is still running.",
+        "description": "Any unique string. A retry with the same key and arguments within a \
+            day gives the first call's answer instead of doing it again. A restart of the node \
+            forgets keys.",
     })
 }
 

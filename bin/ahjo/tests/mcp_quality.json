@@ -1,16 +1,16 @@
 {
   "sets": {
     "muse": {
-      "tools": 40,
-      "list_bytes": 41178,
-      "instructions_bytes": 1465,
-      "tokens_estimate": 10660
+      "tools": 15,
+      "list_bytes": 13048,
+      "instructions_bytes": 1534,
+      "tokens_estimate": 3645
     },
     "assistant": {
-      "tools": 40,
-      "list_bytes": 41178,
-      "instructions_bytes": 1465,
-      "tokens_estimate": 10660
+      "tools": 15,
+      "list_bytes": 13048,
+      "instructions_bytes": 1534,
+      "tokens_estimate": 3645
     }
   },
   "discovery": {
@@ -19,14 +19,14 @@
       "recall_at_1": 1.0,
       "recall_at_3": 1.0,
       "precision_at_3": 0.77,
-      "mean_answer_bytes": 585
+      "mean_answer_bytes": 588
     },
     "held_out": {
       "queries": 37,
       "recall_at_1": 0.89,
       "recall_at_3": 1.0,
       "precision_at_3": 0.62,
-      "mean_answer_bytes": 638
+      "mean_answer_bytes": 648
     }
   }
 }

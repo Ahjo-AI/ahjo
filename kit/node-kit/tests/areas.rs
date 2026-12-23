@@ -1145,6 +1145,8 @@ const HOME: ToolSet = ToolSet {
     forward: None,
     changes: None,
     mark: None,
+    unlisted: &[],
+    forwarded: None,
     renamed: &[],
     clients: &[],
 };
@@ -1326,6 +1328,30 @@ async fn a_tool_set_serves_its_commands_and_reaches_the_rest_as_they_are() {
     let first = wound().await.unwrap();
     assert_eq!(wound().await.unwrap(), first);
     assert_eq!(WOUND.load(Ordering::SeqCst), 1);
+    node.stop().await.unwrap();
+}
+
+/// A tool taken off a set's list still answers to its name, for a chat that
+/// keeps the list it loaded; a chat that reads the new one finds the command
+/// and runs it through a relay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_a_set_no_longer_lists_still_answers() {
+    const SHORT: ToolSet = ToolSet {
+        name: "short",
+        unlisted: &["clock_reset"],
+        ..HOME
+    };
+    let node = start_with(&[CLOCK_LISTED], &[SHORT], "").await.unwrap();
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let (_, body) = rpc(&node, "/mcp/short", list).await;
+    assert_eq!(tool_names(&body), HOME.tools);
+    let direct = called(&node, "/mcp/short", "clock_reset", json!({})).await;
+    assert!(direct.is_ok(), "{direct:?}");
+    let query = json!({ "query": "clock_reset" });
+    let found = called(&node, "/mcp/short", "command_search", query).await;
+    let first = &found.unwrap()["commands"][0];
+    assert_eq!(first["name"], "clock_reset", "{first}");
+    assert_eq!(first["run_with"], "command_change", "{first}");
     node.stop().await.unwrap();
 }
 
@@ -1960,6 +1986,8 @@ const HOME_CAMERA: ToolSet = ToolSet {
     forward: None,
     changes: None,
     mark: None,
+    unlisted: &[],
+    forwarded: None,
     renamed: &[
         Renamed {
             was: "swarm_read",
@@ -2017,6 +2045,8 @@ async fn a_command_knows_its_calls_transport() {
         forward: None,
         changes: None,
         mark: None,
+        unlisted: &[],
+        forwarded: None,
         renamed: &[],
         clients: &[],
     };
@@ -2059,6 +2089,8 @@ const DOOR: ToolSet = ToolSet {
     forward: None,
     changes: None,
     mark: Some(mark_note),
+    unlisted: &[],
+    forwarded: None,
     renamed: &[],
     clients: &[],
 };
@@ -2374,6 +2406,8 @@ async fn a_call_names_the_agent_session_it_came_from_and_a_connector_marks_its_o
         forward: None,
         changes: None,
         mark: Some(mark_chat),
+        unlisted: &[],
+        forwarded: None,
         renamed: &[],
         clients: &[],
     };
@@ -2433,6 +2467,8 @@ async fn a_sets_instructions_read_the_nodes_brief() {
         forward: None,
         changes: None,
         mark: None,
+        unlisted: &[],
+        forwarded: None,
         renamed: &[],
         clients: &[],
     };

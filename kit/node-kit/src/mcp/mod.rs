@@ -9,6 +9,7 @@
 mod call_log;
 mod calls;
 mod http;
+mod light;
 mod notice;
 mod once;
 pub(crate) use once::{CONFLICT as IDEMPOTENCY_CONFLICT, Once};
@@ -167,6 +168,10 @@ struct Set {
     files: Option<std::sync::Arc<crate::config::ConnectorFiles>>,
     instructions: String,
     tools: Vec<Command>,
+    /// Tools it answers and does not list ([`ToolSet::unlisted`]).
+    unlisted: Vec<Command>,
+    /// Which tools of `forward` it lists ([`ToolSet::forwarded`]).
+    forwarded: Option<&'static [&'static str]>,
     /// The areas it leaves ([`ToolSet::leaves`]).
     leaves: Vec<&'static str>,
     /// The server whose tools it lists after its own and calls through.
@@ -275,19 +280,20 @@ impl Mcp {
                     once: once.clone(),
                     forward: forward.clone().zip(set.forward),
                 };
+                // A command of an area turned off is not there to serve.
+                let served = |names: &[&str]| {
+                    let command = |name| reached.iter().find(|c| c.name == name).cloned();
+                    (names.iter())
+                        .filter_map(|&name| relays.tool(name).or_else(|| command(name)))
+                        .collect()
+                };
                 Set {
                     name: set.name.into(),
                     files: None,
                     instructions: (set.instructions)(told),
-                    // A command of an area turned off is not there to serve.
-                    tools: set
-                        .tools
-                        .iter()
-                        .filter_map(|&tool| {
-                            (relays.tool(tool))
-                                .or_else(|| reached.iter().find(|c| c.name == tool).cloned())
-                        })
-                        .collect(),
+                    tools: served(set.tools),
+                    unlisted: served(set.unlisted),
+                    forwarded: set.forwarded,
                     leaves: groups
                         .iter()
                         .map(|g| g.name)
@@ -397,6 +403,9 @@ impl Mcp {
                     name: name.clone(),
                     instructions,
                     forward,
+                    // Its own server's tools are all listed: the base names
+                    // none of them.
+                    forwarded: None,
                     relays,
                     tools,
                     files: Some(std::sync::Arc::new(files)),
@@ -428,6 +437,8 @@ impl Mcp {
                 name: name.clone(),
                 instructions,
                 tools,
+                unlisted: Vec::new(),
+                forwarded: None,
                 leaves: self.groups.iter().map(|g| g.name).collect(),
                 forward,
                 relays: None,
@@ -477,6 +488,8 @@ impl Mcp {
             files: None,
             instructions,
             tools,
+            unlisted: Vec::new(),
+            forwarded: None,
             leaves: Vec::new(),
             forward: None,
             relays: None,
@@ -642,8 +655,11 @@ impl Mcp {
     /// not listed, since no other node is reached yet.
     /// Output schemas come when the request's `_meta` asks for them
     /// ([`OUTPUTS`]).
+    /// A set's schemas are light ([`light`]); the command line reads the
+    /// areas' own, whole.
     /// A set that forwards another server lists that server's tools after
-    /// its own, as the server lists them; one whose name a tool of the set
+    /// its own, those it names ([`ToolSet::forwarded`]), as the server lists
+    /// them; one whose name a tool of the set
     /// already has is left out, and logged. Their output schemas come when
     /// asked for too: a tool that lists one must answer `structuredContent`,
     /// which a client that reads text is not given ([`Reads`]).
@@ -652,10 +668,20 @@ impl Mcp {
     async fn list(&self, reach: &Reach, meta: &Value) -> Value {
         let asked = meta[OUTPUTS] == true;
         let mut tools: Vec<Value> = self.commands(reach).map(|c| tool(c, asked)).collect();
+        let mut named = None;
+        if let Reach::Set(at) = reach {
+            named = self.sets[*at].forwarded;
+            for tool in &mut tools {
+                light::lighten(&mut tool["inputSchema"]);
+            }
+        }
         if let Some(upstream) = self.forward(reach) {
             match upstream.tools().await {
                 Ok(theirs) => {
-                    for mut theirs in theirs.tools {
+                    let listed = |tool: &Value| {
+                        named.is_none_or(|named| named.iter().any(|&name| tool["name"] == name))
+                    };
+                    for mut theirs in theirs.tools.into_iter().filter(listed) {
                         if !asked && let Some(tool) = theirs.as_object_mut() {
                             tool.shift_remove("outputSchema");
                         }
@@ -722,9 +748,16 @@ impl Mcp {
     }
 
     /// The command `name` runs on `reach`: a set answers a tool's old name
-    /// too ([`ToolSet::renamed`]).
+    /// too ([`ToolSet::renamed`]), and one it does not list
+    /// ([`ToolSet::unlisted`]).
     fn command<'a>(&'a self, reach: &'a Reach, name: &str) -> Option<&'a Command> {
-        let named = |name: &str| self.commands(reach).find(|command| command.name == name);
+        let unlisted = match reach {
+            Reach::Set(at) => self.sets[*at].unlisted.as_slice(),
+            Reach::Groups(_) => &[],
+        };
+        let named = |name: &str| {
+            (self.commands(reach).chain(unlisted)).find(|command| command.name == name)
+        };
         named(name).or_else(|| match reach {
             Reach::Set(at) => named(sets::now_called(&self.sets[*at].renamed, name)?),
             Reach::Groups(_) => None,

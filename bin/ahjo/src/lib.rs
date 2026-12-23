@@ -27,43 +27,52 @@ pub const AREAS: &[Listing] = &[
 /// `/mcp/<name>`, for the remote connectors (`[node] connectors`).
 pub const TOOL_SETS: &[ToolSet] = &[MUSE, ASSISTANT];
 
-/// What a connector runs: a coding agent launched with a brief and followed,
-/// the issues and the host, files and the images agents leave, and the rest
-/// of Swarm found with `command_search` and run with `command_read` or
-/// `command_change`. Whether the client asks the user before a change is up to
-/// the client. A chat is a copilot the user steers and may change what an
-/// agent on this machine may (Perttu, 2026-12-15, AH135); its words and
-/// actors say it was the chat ([`mark_arrival`]), and every call is recorded.
+/// What a connector lists of Swarm: what needs attention, agents launched
+/// with a brief and followed, issues and files read, and the three that find
+/// and run the rest. A chat reads its whole list before the first word, so
+/// the list stays short (ahjo-k1dq.6); `mcp_quality.rs` measures it. Whether
+/// the client asks the user before a change is up to the client. A chat is a
+/// copilot the user steers and may change what an agent on this machine may
+/// (Perttu, 2026-12-15, AH135); its words and actors say it was the chat
+/// ([`mark_arrival`]), and every call is recorded.
 const CONNECTOR_TOOLS: &[&str] = &[
     "attention_show",
+    "command_search",
+    "command_read",
+    "command_change",
+    "issue_search",
+    "issue_show",
+    "session_list",
+    "session_show",
+    "session_reply",
+    "session_launch",
+    "file_read",
+    "file_list",
+];
+
+/// What a connector listed until 2026-12-23. A chat goes on calling what it
+/// loaded then, so each answers still (ahjo-34mf takes them out).
+const CONNECTOR_UNLISTED: &[&str] = &[
     "media_make",
     "media_show",
     "project_search",
-    "session_launch",
-    "session_show",
-    "session_reply",
-    "session_list",
     "issue_list",
-    "issue_search",
-    "issue_show",
     "issue_create",
     "issue_edit",
     "issue_comment",
     "host_show",
-    "file_list",
     "file_search_paths",
     "file_search",
-    "file_read",
     "file_list_images",
     "file_read_image",
     "file_write",
     "file_move",
     "file_delete",
     "file_create_folder",
-    "command_search",
-    "command_read",
-    "command_change",
 ];
+
+/// The brain's tools a connector lists, by the names its bridge gives them.
+const BRAIN_TOOLS: &[&str] = &["search", "show", "ask_context"];
 
 /// What connector tools were called before. ChatGPT went on calling
 /// `overview_show` for a week after it was renamed, and every call failed
@@ -230,12 +239,13 @@ fn connector_rules(node: &NodeSection) -> String {
         sessions in the Swarm app and can type into them, and every call here is \
         recorded. {brief}Before you send an agent anything more, check with session_show \
         that it has taken the brief; then put everything in one message and wait for its \
-        answer. Run what command_search finds with command_read if it only \
-        reads, and a change with its own tool or command_change, as command_search names it. A change that takes idempotency_key is safe to retry with the same key. An error says its \
+        answer. command_search finds every command not listed here, such as project_search, \
+        issue_edit and file_write: run one that only reads with command_read, and a change with \
+        command_change. A change that takes idempotency_key is safe to retry with the same key. An error says its \
         code and what to do next: base_required means file_read first and pass its \
         version as base; guard_paused means a guard stopped the write, so tell the user \
         its reason before repeating it. To see a screenshot or render an agent made, \
-        file_list_images in the folder it saved to, then file_read_image."
+        run file_list_images on the folder it saved to, then file_read_image."
     )
 }
 
@@ -252,6 +262,8 @@ macro_rules! assistant {
             vocabulary: WORDS,
             forward: Some("brain"),
             tools: CONNECTOR_TOOLS,
+            unlisted: CONNECTOR_UNLISTED,
+            forwarded: Some(BRAIN_TOOLS),
             changes: None,
             mark: Some(mark_arrival),
             renamed: CONNECTOR_RENAMED,
@@ -261,13 +273,16 @@ macro_rules! assistant {
                 agents (Claude Code, Grok Build, Codex) in terminal sessions, Beads and GitHub \
                 issues, relays, scheduled prompts, services and the company brain. Start with \
                 attention_show for what needs attention; each item names what to act on. To \
-                hand work to an agent: project_search, then session_launch with a brief that \
+                hand work to an agent: session_launch in the project's folder with a brief that \
                 stands on its own; follow with session_show (wait long-polls). command_search \
                 finds any other command from your own words.\n\n"
                     .to_owned()
                     + &connector_rules(node)
                     + "\n\nThe tools that find, read and write the company brain's pages are \
                 the brain's own, as it serves them to every client."
+                    + "\n\nsearch, show and ask_context are the company brain's own tools, as it serves \
+                them to every client; command_search finds the rest, such as write_page and \
+                edit_page."
             },
         }
     };
@@ -594,12 +609,13 @@ mod tests {
         recorded. Before session_launch or session_reply, file_read \
         /home/perttu/skills/swarm-brief/SKILL.md and write the brief as it says. Before you send an agent anything more, check with session_show \
         that it has taken the brief; then put everything in one message and wait for its \
-        answer. Run what command_search finds with command_read if it only \
-        reads, and a change with its own tool or command_change, as command_search names it. A change that takes idempotency_key is safe to retry with the same key. An error says its \
+        answer. command_search finds every command not listed here, such as project_search, \
+        issue_edit and file_write: run one that only reads with command_read, and a change with \
+        command_change. A change that takes idempotency_key is safe to retry with the same key. An error says its \
         code and what to do next: base_required means file_read first and pass its \
         version as base; guard_paused means a guard stopped the write, so tell the user \
         its reason before repeating it. To see a screenshot or render an agent made, \
-        file_list_images in the folder it saved to, then file_read_image.";
+        run file_list_images on the folder it saved to, then file_read_image.";
         let landmass = NodeSection {
             brief: Some("/home/perttu/skills/swarm-brief/SKILL.md".into()),
             ..NodeSection::default()

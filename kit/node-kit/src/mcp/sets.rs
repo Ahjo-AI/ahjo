@@ -45,6 +45,11 @@ pub struct ToolSet {
     pub name: &'static str,
     /// Its tools in order: commands by name, and any of [`SET_TOOLS`].
     pub tools: &'static [&'static str],
+    /// Commands it answers as tools of its own and does not list. A client
+    /// keeps the tool list it last loaded, so one taken off the list goes on
+    /// being called by name; a client that reads the list anew finds it with
+    /// `command_search`.
+    pub unlisted: &'static [&'static str],
     /// What `initialize` tells a client, from the node's `[node]` settings
     /// (such as `brief`). Its first 512 characters stand on their own:
     /// ChatGPT may show no more.
@@ -58,6 +63,10 @@ pub struct ToolSet {
     /// them, and `command_search`, `command_read` and `command_change` find
     /// and run the server's tools in their place.
     pub forward: Option<&'static str>,
+    /// Which of the forwarded server's tools the set lists, by name; `None`
+    /// lists all. `command_search` finds the others, and each still answers
+    /// to its name.
+    pub forwarded: Option<&'static [&'static str]>,
     /// The changes `command_change` runs, by command name, if the set names
     /// it: `None` runs every change the set reaches, a list only those.
     /// `command_search` finds the others without a tool to run them, and
@@ -195,7 +204,8 @@ pub fn check(sets: &[ToolSet], areas: &[Listing]) -> Result<(), Error> {
                 set.name
             )));
         }
-        for (at, tool) in set.tools.iter().enumerate() {
+        let named: Vec<&str> = [set.tools, set.unlisted].concat();
+        for (at, tool) in named.iter().enumerate() {
             if let Some(left) = areas
                 .iter()
                 .find(|a| set.leaves(a.name) && a.commands.contains(tool))
@@ -214,7 +224,7 @@ pub fn check(sets: &[ToolSet], areas: &[Listing]) -> Result<(), Error> {
                     set.name
                 )));
             }
-            if set.tools[..at].contains(tool) {
+            if named[..at].contains(tool) {
                 return Err(conflict(format!(
                     "the tool set {} names {tool} twice",
                     set.name
@@ -249,7 +259,7 @@ pub fn check(sets: &[ToolSet], areas: &[Listing]) -> Result<(), Error> {
                     set.name
                 )));
             }
-            if !set.tools.contains(now) {
+            if !named.contains(now) {
                 return Err(conflict(format!(
                     "the tool set {} says {was} became {now}, which it does not name",
                     set.name
@@ -260,7 +270,7 @@ pub fn check(sets: &[ToolSet], areas: &[Listing]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Find the command for what you want done, in your own words (e.g. "close a bug", "what needs my attention"), or by its exact name, which also gives its input schema. Finds Swarm's commands and the brain's tools. Each match says what it does, its arguments and the tool that runs it.
+/// Find a command by what you want done, in your own words (e.g. "close a bug"), or by its exact name, which also gives its input schema. Finds Swarm's commands and the brain's tools, each with its arguments and the tool that runs it.
 #[derive(Deserialize, JsonSchema)]
 struct SearchCommands {
     /// What you want to do, in plain words, or a command's exact name. Omit to list the areas.
@@ -735,6 +745,7 @@ impl<'a> Entry<'a> {
         match self.schema {
             Schema::Command(command) => {
                 let mut schema = (command.schema)();
+                super::light::lighten(&mut schema);
                 super::once::offer(command, &mut schema);
                 schema
             }
@@ -743,7 +754,7 @@ impl<'a> Entry<'a> {
                     Value::Null => serde_json::json!({ "type": "object" }),
                     schema => schema.clone(),
                 };
-                if self.effect == Effect::Writes && self.run_with == Some(CHANGE) {
+                if !self.effect.reads() && self.run_with == Some(CHANGE) {
                     super::once::offer_key(&mut schema);
                 }
                 schema

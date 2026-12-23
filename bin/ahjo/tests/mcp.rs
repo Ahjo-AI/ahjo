@@ -285,7 +285,7 @@ async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
             refused["message"]
                 .as_str()
                 .unwrap()
-                .contains("run it with file_create_folder"),
+                .contains("run it with command_change"),
             "{path}: {refused}"
         );
         assert!(
@@ -493,8 +493,10 @@ fn every_published_connector_name_still_answers() {
     for set in ahjo::TOOL_SETS {
         for name in &published {
             assert!(
-                set.tools.contains(name) || set.renamed.iter().any(|r| r.was == *name),
-                "{} no longer answers {name}: name what it is now in CONNECTOR_RENAMED",
+                set.tools.contains(name)
+                    || set.unlisted.contains(name)
+                    || set.renamed.iter().any(|r| r.was == *name),
+                "{} no longer answers {name}: name it in CONNECTOR_UNLISTED or CONNECTOR_RENAMED",
                 set.name
             );
         }
@@ -686,7 +688,15 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
     let listed = rpc(address, "/mcp/assistant", "tools/list", json!({})).await;
     let tools = listed["result"]["tools"].as_array().unwrap();
     let ahjo = ahjo::ASSISTANT.tools.len();
-    let mut unasked = bridge_tools();
+    // Those the set names, as the bridge lists them; the others by search.
+    let listed_of_theirs = || {
+        let mut theirs = bridge_tools();
+        let named = ahjo::ASSISTANT.forwarded.unwrap();
+        (theirs.as_array_mut().unwrap()).retain(|tool| named.iter().any(|&n| tool["name"] == n));
+        assert_ne!(theirs, json!([]));
+        theirs
+    };
+    let mut unasked = listed_of_theirs();
     for tool in unasked.as_array_mut().unwrap() {
         tool.as_object_mut().unwrap().remove("outputSchema");
     }
@@ -694,7 +704,7 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
     let asked = json!({ "_meta": { "ahjo/outputs": true } });
     let asked = rpc(address, "/mcp/assistant", "tools/list", asked).await;
     let tools = asked["result"]["tools"].as_array().unwrap();
-    assert_eq!(Value::from(tools[ahjo..].to_vec()), bridge_tools());
+    assert_eq!(Value::from(tools[ahjo..].to_vec()), listed_of_theirs());
     for set in ["/mcp/assistant", "/mcp/muse"] {
         for tool in list(address, set).await {
             let name = tool["name"].as_str().unwrap();
@@ -1938,15 +1948,11 @@ files = {{ roots = [{root:?}] }}
     assert!(muse.iter().any(|t| t == "search"), "{muse:?}");
     assert_eq!(based, muse[..ahjo::MUSE.tools.len()]);
     assert!(!based.iter().any(|t| t == "search"), "{based:?}");
-    for tool in [
-        "session_launch",
-        "command_change",
-        "file_write",
-        "media_make",
-        "media_show",
-    ] {
+    for tool in ["session_launch", "command_change", "file_read"] {
         assert!(based.iter().any(|t| t == tool), "{tool}: {based:?}");
     }
+    // What the base answers unlisted, the set does too: file_write, below.
+    assert!(!based.iter().any(|t| t == "file_write"), "{based:?}");
     let found = call(
         door,
         "/mcp/based-set",

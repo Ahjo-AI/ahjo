@@ -48,9 +48,8 @@ pub struct IssuesListed {
     pub next_cursor: Option<String>,
 }
 /// Search issues by words in their text and metadata, closed ones too, a
-/// page at a time; follow next_cursor for the rest. Every item holding all
-/// the words matches, in project then id order, not by relevance: read the
-/// titles to pick the one meant.
+/// page at a time. Every item holding all the words matches, in project then
+/// id order, not by relevance: read the titles to pick the one meant.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchIssues {
