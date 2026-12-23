@@ -10,7 +10,7 @@
 //! one, an empty one, or leaving stops it. Everything goes through the
 //! [`Hub`], so a client sees every tmux server the node follows as one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,6 +40,10 @@ const OVERVIEW_BATCH: usize = 20;
 pub(crate) struct Terminal {
     me: u64,
     hub: Arc<Hub>,
+    /// The session list and the launcher as they were when the client came.
+    /// They go before anything else: after a later list, the first would
+    /// put back what that one had changed.
+    first: VecDeque<Vec<u8>>,
     outbox: mpsc::Sender<Vec<u8>>,
     outgoing: mpsc::Receiver<Vec<u8>>,
     changes: watch::Receiver<u64>,
@@ -52,8 +56,8 @@ pub(crate) struct Terminal {
 }
 
 impl Terminal {
-    /// A client's terminals, with the session list and the launcher queued
-    /// for it first.
+    /// A client's terminals, which send it the session list and the launcher
+    /// first.
     pub(crate) fn new(client: Client, hub: Arc<Hub>, launcher: Arc<Launcher>) -> Terminal {
         let (outbox, outgoing) = mpsc::channel(OUTBOX);
         launcher.look();
@@ -61,16 +65,15 @@ impl Terminal {
         let changes = hub.watch();
         let looking = hub.look();
         hub.refresh_facts();
-        let first = frames::launcher(
+        let launcher_frame = frames::launcher(
             &launcher_changes.borrow_and_update(),
             &hub.users(),
             hub.notify_off(),
             hub.home(),
         );
-        let _ = outbox.try_send(sessions(&hub, client.id));
-        let _ = outbox.try_send(first);
         Terminal {
             me: client.id,
+            first: VecDeque::from([sessions(&hub, client.id), launcher_frame]),
             hub,
             outbox,
             outgoing,
@@ -185,6 +188,9 @@ impl Channel for Terminal {
 
     fn next(&mut self) -> BoxFuture<'_, Option<Vec<u8>>> {
         Box::pin(async move {
+            if let Some(frame) = self.first.pop_front() {
+                return Some(frame);
+            }
             tokio::select! {
                 frame = self.outgoing.recv() => frame,
                 changed = self.changes.changed() => {
@@ -330,5 +336,34 @@ fn frame(pane: PaneId, update: &PaneUpdate) -> Vec<u8> {
     match update {
         PaneUpdate::Screen { cols, rows, bytes } => contract::screen(pane, *cols, *rows, bytes),
         PaneUpdate::Output(bytes) => contract::output(pane, bytes),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub::Server;
+    use ahjo_term::backend::tmux::Socket;
+    use ahjo_term::engine::Engine;
+
+    /// The app shows the last list it was sent, so a change that comes as
+    /// the client does must not be followed by the list from before it.
+    #[tokio::test]
+    async fn what_was_so_when_a_client_came_is_sent_before_what_changed_since() {
+        let dir = ahjo_testkit::fresh_dir("ahjo-channel-first");
+        let engine = Arc::new(Engine::start(Socket::Path(dir.join("none"))));
+        let hub = Arc::new(Hub::new(vec![Server { user: None, engine }]).unwrap());
+        let launcher = Arc::new(Launcher::load(dir.join("launch.conf")).unwrap());
+        // Which of two ready frames goes is chance, so one client may pass.
+        for id in 0..50 {
+            let mut terminal = Terminal::new(Client { id }, hub.clone(), launcher.clone());
+            terminal.changes.mark_changed();
+            terminal.launcher_changes.mark_changed();
+            let first = [terminal.next().await, terminal.next().await];
+            let kinds = first.map(|frame| frame.unwrap()[0]);
+            assert_eq!(kinds, [contract::SESSIONS, contract::LAUNCHER]);
+            assert!(terminal.first.is_empty() && terminal.outgoing.is_empty());
+        }
+        hub.stop().await;
     }
 }
