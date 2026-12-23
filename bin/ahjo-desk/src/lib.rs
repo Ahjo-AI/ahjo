@@ -33,6 +33,7 @@ pub mod tokens;
 pub mod video;
 pub mod views;
 pub mod world;
+pub mod written;
 
 use gpui::{App, AppContext, Bounds, WindowBounds, WindowOptions, point, px, size};
 

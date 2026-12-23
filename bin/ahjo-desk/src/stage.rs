@@ -99,7 +99,7 @@ impl DeskApp {
                 "{}: this kind of clip plays in the browser (O on the shown item)",
                 item.media.file_name()
             )),
-            MediaKind::Page | MediaKind::Other => {
+            MediaKind::Page | MediaKind::Text | MediaKind::Other => {
                 Shown::Elsewhere(format!("{}: opens in the browser", item.media.file_name()))
             }
         }
@@ -143,6 +143,9 @@ impl DeskApp {
             (self.doc_surface(&t, cx), None, vec![at])
         } else if shown_item.kind() == Some(MediaKind::Page) {
             (self.page_surface(&t, &shown_item, cx), None, vec![at])
+        } else if shown_item.kind() == Some(MediaKind::Text) {
+            let sheet = self.written_surface(&t, &ask, key.0, &shown_item, cx);
+            (sheet, None, vec![at])
         } else {
             self.pictures_surface(&t, &ask, key.0, &items, at, rec, window, cx)
         };
@@ -249,7 +252,7 @@ impl DeskApp {
                 _ => None,
             };
             let word = match item.kind() {
-                None => "Document",
+                None | Some(MediaKind::Text) => "Document",
                 Some(MediaKind::Video | MediaKind::OtherVideo) => "Clip",
                 Some(MediaKind::Page) => "Page",
                 _ => "",
@@ -502,6 +505,21 @@ impl DeskApp {
                 );
             return tail(bar).into_any_element();
         }
+        if item.kind() == Some(MediaKind::Text) {
+            let bar = bar
+                .child(
+                    div()
+                        .px(px(GAP_SMALL))
+                        .min_w_0()
+                        .truncate()
+                        .child(select::words(item.media.file_name().to_string())),
+                )
+                .child(
+                    button(t, "open-text", "Open in browser", Kind::Quiet)
+                        .on_click(cx.listener(|app, _: &ClickEvent, _, cx| app.open_media(cx))),
+                );
+            return tail(bar).into_any_element();
+        }
         let markable = matches!(item.kind(), Some(MediaKind::Image | MediaKind::Video));
         if read_only {
             let n = self.marks().len();
@@ -747,13 +765,13 @@ impl DeskApp {
         let over_at = self
             .partner(items)
             .filter(|_| self.view.side && mode != Compare::Side)
-            .filter(|&p| p != at && !items[p].doc && items[p].kind() != Some(MediaKind::Page));
+            .filter(|&p| p != at && items[p].compares());
         if self.view.side && mode == Compare::Side {
             // Every picture of the ask at once, in the rows and columns
             // that draw them largest, while each still reads; past that,
             // the one in front and its partner, the strip for the rest.
             let pictures: Vec<usize> = (0..items.len())
-                .filter(|&j| j != at && !items[j].doc && items[j].kind() != Some(MediaKind::Page))
+                .filter(|&j| j != at && items[j].compares())
                 .collect();
             let room = self.stage_room(window);
             let shape = self.last_shape.get();
@@ -762,8 +780,7 @@ impl DeskApp {
                 slots.extend(pictures);
                 cols = c;
             } else if let Some(p) = self.partner(items)
-                && !items[p].doc
-                && items[p].kind() != Some(MediaKind::Page)
+                && items[p].compares()
             {
                 slots.push(p);
                 cols = tokens::grid(2, room, shape, 2.).0;
@@ -1775,7 +1792,7 @@ impl DeskApp {
             let beside = slots.get(1) == Some(&i);
             let is_rec = item.option.is_some() && item.option == rec;
             let word = match item.kind() {
-                None => "Doc",
+                None | Some(MediaKind::Text) => "Doc",
                 Some(MediaKind::Video | MediaKind::OtherVideo) => "Clip",
                 Some(MediaKind::Page) => "Page",
                 _ => "",
@@ -2446,7 +2463,7 @@ fn paint_words(
     );
 }
 
-fn quiet(words: String, colour: Hsla) -> AnyElement {
+pub(crate) fn quiet(words: String, colour: Hsla) -> AnyElement {
     div()
         .size_full()
         .flex()

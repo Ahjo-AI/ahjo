@@ -177,6 +177,12 @@ impl Item {
     pub fn kind(&self) -> Option<MediaKind> {
         (!self.doc).then(|| self.media.kind())
     }
+
+    /// It can stand beside another picture; what is read (the document, a
+    /// page, a text) has the surface to itself.
+    pub fn compares(&self) -> bool {
+        !matches!(self.kind(), None | Some(MediaKind::Page | MediaKind::Text))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -224,6 +230,8 @@ pub enum Pic {
         h: f32,
         full: bool,
     },
+    /// Not a picture: a file of words, to read.
+    Written(Rc<crate::written::Written>),
     Failed(String),
 }
 
@@ -305,6 +313,10 @@ pub struct DeskApp {
     pub grid_scroll: gpui::ScrollHandle,
     pub grid_cols: Rc<Cell<usize>>,
     pub grid_at: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// An attached text's words, selected apart from the conversation's,
+    /// and where it is scrolled.
+    pub written: Rc<RefCell<ahjo_app_kit::widgets::select::Selectable>>,
+    pub written_scroll: gpui::ScrollHandle,
     /// Where the document is scrolled.
     pub doc_scroll: gpui::ScrollHandle,
     pub drafts: HashMap<DraftKey, Draft>,
@@ -653,6 +665,8 @@ impl DeskApp {
             grid_scroll: gpui::ScrollHandle::new(),
             grid_cols: Rc::new(Cell::new(1)),
             grid_at: Rc::new(Cell::new(None)),
+            written: Default::default(),
+            written_scroll: gpui::ScrollHandle::new(),
             doc_scroll: gpui::ScrollHandle::new(),
             drafts,
             drafts_at,
@@ -1035,6 +1049,7 @@ impl DeskApp {
         self.gesture = None;
         self.current = key;
         self.view = View::default();
+        self.top_of_written();
         self.held = None;
         self.drawing = None;
         self.selected = None;
@@ -1146,7 +1161,7 @@ impl DeskApp {
         let n = items.len();
         (1..n)
             .map(|k| (at + k) % n)
-            .find(|&j| items[j].option != items[at].option && !items[j].doc)
+            .find(|&j| items[j].option != items[at].option && items[j].compares())
             .or(Some((at + 1) % n))
     }
 
@@ -1321,9 +1336,9 @@ impl DeskApp {
         let Some(item) = self.shown_item() else {
             return;
         };
-        if item.doc {
-            // The document is marked by its words; a word on all of it is
-            // his answer.
+        if item.doc || item.kind() == Some(MediaKind::Text) {
+            // The document is marked by its words, an attached text not at
+            // all; a word on all of it is his answer.
             return self.aim(Aim::Words, cx);
         }
         if let Some((_, p)) = self.player.as_mut()
@@ -1461,6 +1476,44 @@ impl DeskApp {
         self.pictures.get(&key)
     }
 
+    /// An attached text, fetched when not yet asked for; kept with the
+    /// pictures.
+    pub fn text(
+        &mut self,
+        desk: usize,
+        ask: &Ask,
+        m: &Media,
+        cx: &mut Context<Self>,
+    ) -> Option<&Pic> {
+        let key = self.media_key(desk, ask, m);
+        if !self.pictures.contains_key(&key) {
+            self.pictures.insert(key.clone(), Pic::Loading);
+            self.picture_order.push_back(key.clone());
+            let slot = key.clone();
+            let url = self.media_url(desk, ask, m);
+            let name = m.file_name().to_string();
+            cx.spawn(async move |this, cx| {
+                let got = match desk::off(desk::media(url)).await {
+                    Ok(bytes) => match crate::written::Written::read(&name, &bytes) {
+                        Ok(w) => Pic::Written(Rc::new(w)),
+                        Err(why) => Pic::Failed(why),
+                    },
+                    Err(e) => Pic::Failed(e.message),
+                };
+                Self::put(&this, cx, &slot, got);
+            })
+            .detach();
+        }
+        self.pictures.get(&key)
+    }
+
+    /// Another text comes in front: from its top, nothing of it selected.
+    fn top_of_written(&mut self) {
+        self.written_scroll
+            .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+        self.written.borrow_mut().clear();
+    }
+
     fn put(this: &WeakEntity<Self>, cx: &mut AsyncApp, key: &str, pic: Pic) {
         let _ = this.update(cx, |app, cx| {
             // A preview never replaces the whole picture.
@@ -1492,6 +1545,7 @@ impl DeskApp {
     fn trim_pictures(&mut self, cx: &mut Context<Self>) {
         let size = |p: &Pic| match p {
             Pic::Ready { w, h, .. } => (*w * *h * 4.) as usize,
+            Pic::Written(w) => w.source.len(),
             _ => 0,
         };
         let mut total: usize = self.pictures.values().map(size).sum();
@@ -1674,6 +1728,9 @@ impl DeskApp {
         let n = self.items().len();
         if n == 0 {
             return;
+        }
+        if self.view.item != i.min(n - 1) {
+            self.top_of_written();
         }
         self.view.item = i.min(n - 1);
         self.film_scroll.scroll_to_item(self.view.item);
@@ -3284,6 +3341,7 @@ impl DeskApp {
                 // prose, so any selected conversation words are newer.
                 "c" if !self.typing(window, cx) => {
                     let prose = self.prose.borrow().copied();
+                    let prose = prose.or_else(|| self.written.borrow().copied());
                     if let Some(words) = prose.or_else(|| {
                         let r = self.grading.chosen.clone()?;
                         Some(self.paper()?.copy_passage(&r))

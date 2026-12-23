@@ -41,6 +41,8 @@ pub enum Target {
     Ask(Key),
     /// A desk's tile on the rail, or the tile for every desk.
     Desk(Option<usize>),
+    /// An attached text.
+    Written,
     /// Words shown in the conversation: an agent's, his, a comment.
     Words(String),
 }
@@ -59,7 +61,7 @@ impl DeskApp {
             // Words and the page can be tall: hung from their foot, the
             // menu would stand far below the press.
             let spot = match target {
-                Target::Words(_) | Target::Page => Spot::point(spot.pressed()),
+                Target::Words(_) | Target::Page | Target::Written => Spot::point(spot.pressed()),
                 _ => spot,
             };
             let _ = me.update(cx, |app, cx| app.context_menu(target.clone(), spot, cx));
@@ -75,6 +77,7 @@ impl DeskApp {
             Target::Surface { at: spot, mark } => self.surface_rows(spot, mark, cx),
             Target::Paper(at) => self.paper_rows(at, cx),
             Target::Page => self.page_rows(cx),
+            Target::Written => self.written_rows(spot.pressed(), cx),
             Target::Mark(id) => self.mark_rows_menu(&id, cx),
             Target::Choice { question, option } => self.choice_rows(question, option, cx),
             Target::Item(i) => self.item_rows(i, cx),
@@ -263,6 +266,23 @@ impl DeskApp {
         rows
     }
 
+    /// An attached text: the link under the pointer, the words selected,
+    /// and the file.
+    fn written_rows(&self, at: Point<Pixels>, cx: &mut Context<Self>) -> Vec<MenuRow> {
+        let mut rows = vec![];
+        let written = self.written.borrow();
+        if let Some(url) = written.link_at(at) {
+            let to = url.clone();
+            rows.push(MenuRow::new("Open link", move |_, cx| cx.open_url(&to)));
+            rows.push(copy_row("Copy link", url));
+        }
+        if let Some(words) = written.copied() {
+            rows.push(copy_row("Copy", words).chord("Ctrl C"));
+        }
+        rows.extend(self.media_rows(self.shown_item().as_ref(), cx));
+        rows
+    }
+
     /// The document at character `at`: the passage there chosen (or his
     /// mark there), and the pens for it.
     fn paper_rows(&mut self, at: usize, cx: &mut Context<Self>) -> Vec<MenuRow> {
@@ -433,7 +453,7 @@ impl DeskApp {
                 }),
             ));
         }
-        if items.len() > 1 && !item.doc {
+        if items.len() > 1 && item.compares() {
             rows.push(
                 MenuRow::new(
                     "Side by side",

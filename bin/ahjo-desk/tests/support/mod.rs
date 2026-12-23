@@ -34,6 +34,8 @@ pub struct State {
     /// It stands behind a proxy with nothing running: every request
     /// answers 502, as Tailscale serve does.
     pub down: bool,
+    /// What a media id serves instead of the plain picture.
+    pub files: std::collections::HashMap<String, Vec<u8>>,
 }
 
 pub struct FakeDesk {
@@ -124,6 +126,18 @@ fn serve(mut stream: std::net::TcpStream, state: &Mutex<State>) {
     }
     let mut body = vec![0; length];
     let _ = reader.read_exact(&mut body);
+    let file = (state.lock().unwrap().files)
+        .get(path.rsplit('/').next().unwrap_or(""))
+        .cloned();
+    if let Some(file) = file.filter(|_| method == "GET") {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            file.len()
+        );
+        let _ = stream.write_all(&file);
+        return;
+    }
     // Every picture, and its thumbnail, is the same plain one.
     if method == "GET" && (path.starts_with("/media/") || path.starts_with("/thumb/")) {
         let _ = write!(

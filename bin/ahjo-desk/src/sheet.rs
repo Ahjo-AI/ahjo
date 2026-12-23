@@ -27,11 +27,11 @@ use std::rc::Rc;
 
 /// The sheet's colours.
 #[derive(Clone, Copy)]
-struct Inks {
-    paper: Hsla,
-    ink: Hsla,
-    soft: Hsla,
-    rule: Hsla,
+pub(crate) struct Inks {
+    pub paper: Hsla,
+    pub ink: Hsla,
+    pub soft: Hsla,
+    pub rule: Hsla,
     grade: Hsla,
     wash: Hsla,
     old: Hsla,
@@ -39,7 +39,7 @@ struct Inks {
     gone: Hsla,
 }
 
-fn inks() -> Inks {
+pub(crate) fn inks() -> Inks {
     Inks {
         paper: rgb(P::PAPER),
         ink: rgb(P::INK),

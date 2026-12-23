@@ -24,6 +24,8 @@ pub enum MediaKind {
     OtherVideo,
     /// A page the agent made (a prototype), rendered from the desk.
     Page,
+    /// Markdown or plain text, read on a sheet like the ask's document.
+    Text,
     Other,
 }
 
@@ -36,6 +38,7 @@ impl Media {
             "mp4" | "m4v" => MediaKind::Video,
             "webm" | "mov" | "ogv" => MediaKind::OtherVideo,
             "html" | "htm" => MediaKind::Page,
+            "md" | "markdown" | "txt" => MediaKind::Text,
             _ => MediaKind::Other,
         }
     }

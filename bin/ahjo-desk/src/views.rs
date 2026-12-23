@@ -700,7 +700,7 @@ impl DeskApp {
             _ => {}
         }
         let all = ask.all_media();
-        if ask.doc.is_some() {
+        if ask.doc.is_some() || all.iter().any(|m| m.kind() == MediaKind::Text) {
             meta.push("document".into());
         }
         if all.iter().any(|m| m.kind() == MediaKind::Page) {
