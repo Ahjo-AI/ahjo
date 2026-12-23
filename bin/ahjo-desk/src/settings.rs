@@ -3,7 +3,6 @@
 //! is chosen with the kit's picker, as in Ahjo Swarm.
 
 use crate::app::{DeskApp, Reach};
-use crate::connections;
 use crate::desk::Order;
 use crate::tokens::{self, GAP, GAP_SMALL, META, PAD};
 use crate::views::{button, chip};

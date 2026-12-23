@@ -125,6 +125,15 @@ fn ahjo(args: &[&str]) -> std::process::Output {
 /// wrong command line is one usage line and exit 2, not the whole usage.
 #[test]
 fn own_commands_have_help_and_a_wrong_command_line_exits_2() {
+    // Help names the config folder, which a node another test of this
+    // process starts would change between two answers.
+    let help = |args: &[&str]| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ahjo"));
+        command
+            .args(args)
+            .env("XDG_CONFIG_HOME", "/home/user/.config");
+        command.output().unwrap()
+    };
     for command in [
         "serve",
         "install",
@@ -138,7 +147,7 @@ fn own_commands_have_help_and_a_wrong_command_line_exits_2() {
         "hook",
         "help",
     ] {
-        let out = ahjo(&[command, "--help"]);
+        let out = help(&[command, "--help"]);
         let text = String::from_utf8_lossy(&out.stdout);
         assert_eq!(out.status.code(), Some(0), "{command}: {out:?}");
         assert!(
@@ -146,7 +155,7 @@ fn own_commands_have_help_and_a_wrong_command_line_exits_2() {
             "{command}: {text}"
         );
         assert!(text.lines().count() > 1, "{command} says only its usage");
-        let asked = ahjo(&["help", command]);
+        let asked = help(&["help", command]);
         assert_eq!(asked.stdout, out.stdout, "ahjo help {command}");
     }
     for (args, says) in [

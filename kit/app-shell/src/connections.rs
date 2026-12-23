@@ -6,7 +6,7 @@
 
 use ahjo_app_kit::connection::{ConnectionEdit, ConnectionList, ConnectionListed, title};
 use ahjo_app_kit::frame::Status;
-use ahjo_app_kit::link::LinkState;
+use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::{Error, Host, Hub};
 use ahjo_core::NodeId;
 use gpui::{App, Context, Entity, Subscription};
