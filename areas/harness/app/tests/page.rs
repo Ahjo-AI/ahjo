@@ -363,11 +363,12 @@ fn a_harness_that_is_only_shown_offers_no_way_to_change_it(cx: &mut TestAppConte
     cx.simulate_keystrokes("ctrl-s");
     cx.run_until_parked();
     none(cx, "a file open");
-    for part in ["shape-hook-Stop-0-0", "shape-setting-0"] {
+    for (part, shown) in [
+        ("shape-hook-Stop-0-0", "shape-shown-Hook"),
+        ("shape-setting-0", "shape-shown-Setting"),
+    ] {
         click(cx, part);
-        until(cx, "the file closed", |cx| {
-            cx.debug_bounds(opened).is_none()
-        });
+        until(cx, shown, |cx| cx.debug_bounds(shown).is_some());
         cx.run_until_parked();
         none(cx, part);
     }

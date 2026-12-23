@@ -1412,7 +1412,9 @@ impl HarnessPage {
                 for (label, words) in lines {
                     body = body.child(pane::line(t, label, words));
                 }
-                let head = bar(cx).child(pane::title(t, title));
+                let head = bar(cx)
+                    .debug_selector(move || format!("shape-shown-{title}"))
+                    .child(pane::title(t, title));
                 div().flex().flex_col().size_full().child(head).child(body)
             }
             Pick::File(path) => {
