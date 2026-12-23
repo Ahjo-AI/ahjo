@@ -1653,6 +1653,24 @@ fn a_job_that_ends_after_the_reading_does_not_have_a_request_refused() {
     assert_eq!(machine.waited_for("large"), [], "it is no reason to tell");
 }
 
+/// WSL has 14 GiB free beside a job of 14, and nothing says what that holds.
+#[test]
+fn a_silent_pool_does_not_have_a_request_at_the_front_refused() {
+    let machine = all_at_the_front("silent-pool");
+    runs(&machine, "runs", memory(14));
+    let (stop, _) = std::os::unix::net::UnixStream::pair().unwrap();
+    let read = |ledger: &Ledger| {
+        let mut read = with_wsl(readings(&machine.dir, ledger), "runs", 14, 14);
+        read.pool = None;
+        read
+    };
+    let large = ask("large", Class::Agent, memory(10));
+    let outcome = machine.host.wait(large, read, Some(stop.as_fd()));
+    assert_eq!(outcome, Ok(Outcome::Stopped));
+    let told = machine.waited_for("large");
+    assert_eq!(told, [(WaitReason::PoolSilent, false)]);
+}
+
 /// Its memory was free no more when WSL was read, and its group was not yet
 /// in the ledger when the pool was.
 #[test]

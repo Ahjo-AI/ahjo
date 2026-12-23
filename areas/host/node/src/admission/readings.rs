@@ -127,14 +127,15 @@ impl Readings {
         let pool = fresh(&self.pool, ages.pool, now);
         let wsl = fresh(&self.wsl_available, ages.wsl, now).copied();
 
+        // With no reading of the pool no job answered: none is taken to hold
+        // nothing.
         let mut held = BTreeMap::new();
-        for grant in &ledger.granted {
-            let read = pool
-                .as_ref()
-                .ok()
-                .and_then(|pool| pool.held.get(&grant.claim));
-            if let Some(bytes) = read.copied().unwrap_or(Some(0)) {
-                held.insert(grant.claim.clone(), bytes);
+        if let Ok(pool) = &pool {
+            for grant in &ledger.granted {
+                let read = pool.held.get(&grant.claim).copied();
+                if let Some(bytes) = read.unwrap_or(Some(0)) {
+                    held.insert(grant.claim.clone(), bytes);
+                }
             }
         }
         let told = claims::Readings::Host {
