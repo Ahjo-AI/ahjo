@@ -11,6 +11,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use serde_json::Value;
 use std::net::TcpListener;
 use std::time::{Duration, Instant};
+use tokio::net::TcpSocket;
 
 /// A stand-in for the terminals, shown first.
 struct Toy;
@@ -63,10 +64,10 @@ fn ahjo(cx: &mut VisualTestContext, url: &str, args: &[&str]) -> (i32, Value) {
 fn a_plugin_shows_in_the_panel_and_one_that_does_not_answer_says_so(cx: &mut TestAppContext) {
     let alive = TcpListener::bind("127.0.0.1:0").unwrap();
     let alive_page = format!("http://127.0.0.1:{}/", alive.local_addr().unwrap().port());
-    let silent_page = {
-        let gone = TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://127.0.0.1:{}/", gone.local_addr().unwrap().port())
-    };
+    // Bound and not listening, so it refuses, and no other test gets its port.
+    let silent = TcpSocket::new_v4().unwrap();
+    silent.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let silent_page = format!("http://127.0.0.1:{}/", silent.local_addr().unwrap().port());
     let config =
         format!("[plugins.alpha]\npage = {alive_page:?}\n[plugins.beta]\npage = {silent_page:?}\n");
     let running = serve(move || async move {

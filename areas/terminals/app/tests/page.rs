@@ -1033,10 +1033,11 @@ fn every_way_into_the_panel_squeezes_the_windows_and_gives_them_back(cx: &mut Te
     );
     // The shell took the Esc as a prefix; a fresh line for what follows.
     cx.simulate_keystrokes("ctrl-c");
-    // Its key takes the keyboard there first, and then hides the panel.
+    // The picture has a tab of its own: the key shows the Files list, with
+    // the keyboard, and then hides the panel.
     cx.simulate_keystrokes("ctrl-shift-i");
-    cx.run_until_parked();
-    assert!(!term_focused(cx) && cx.debug_bounds("files-picture").is_some());
+    opened(cx, "files-list", "the list beside the picture's tab");
+    assert!(!term_focused(cx));
     cx.simulate_keystrokes("ctrl-shift-i");
     closed(cx, "Ctrl+Shift+I");
 

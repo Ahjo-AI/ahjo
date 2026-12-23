@@ -248,8 +248,9 @@ pub struct FilesPage {
     pub(crate) folder_due: Option<String>,
     /// The device of a file's tab came back: it reads again once drawn.
     pub(crate) link_due: bool,
-    /// What a file's tab asked of the list, whose roots are on their way.
-    pub(crate) list_due: Option<panel::InList>,
+    /// What a file's tab asked of the list on a device whose roots are on
+    /// their way; another device in the list calls it off.
+    pub(crate) list_due: Option<(String, panel::InList)>,
     /// Where the reader was before and after now, to go back and forth.
     back: Vec<Spot>,
     forward: Vec<Spot>,

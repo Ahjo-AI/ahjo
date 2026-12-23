@@ -341,16 +341,18 @@ impl FilesPage {
             window.defer(cx, move |_, cx| host.close_panel(&name, cx));
         }
         if !self.tree.roots.is_empty()
-            && let Some(act) = self.list_due.take()
+            && let Some((node, act)) = self.list_due.take()
+            && node == self.tree.node
         {
             cx.defer_in(window, |p, window, cx| act(p, window, cx));
         }
         if std::mem::take(&mut self.link_due) {
-            cx.defer_in(window, |p, window, cx| {
+            cx.defer_in(window, |p, _, cx| {
                 p.start(cx);
                 let failed = p.opened.as_ref();
                 if let Some(o) = failed.filter(|o| matches!(o.show, Show::Failed(_))) {
-                    p.open_unasked(o.path.clone(), true, window, cx);
+                    let (node, path) = o.key();
+                    p.read(node, path, false, cx);
                 }
             });
         }
@@ -413,7 +415,7 @@ impl FilesPage {
             window.focus(&self.focus, cx);
         }
         if self.tree.roots.is_empty() {
-            self.list_due = Some(act);
+            self.list_due = Some((node.to_owned(), act));
         } else {
             act(self, window, cx);
         }

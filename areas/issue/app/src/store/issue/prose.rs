@@ -68,7 +68,7 @@ pub fn file(word: &str) -> Option<(paths::Found, usize)> {
 /// a mark of emphasis that does. `areas/*/a.rs` and `$HOME/a.rs` name none.
 fn may_start_path(before: &str) -> bool {
     let last = before.trim_end_matches(['*', '_']).chars().next_back();
-    last.is_none_or(|c| c.is_whitespace() || "([\"'“”‘’–—|,;=".contains(c))
+    last.is_none_or(|c| c.is_whitespace() || "([\"'“”‘’–—|,;".contains(c))
 }
 
 fn first_word(rest: &str) -> &str {
@@ -135,7 +135,9 @@ fn link_line(line: &str, is_id: &dyn Fn(&str) -> bool, out: &mut String) {
             .chars()
             .next_back()
             .is_some_and(|p| word_char(p) || p == '/' || p == '#');
-        if may_start_path(&line[..i])
+        // `CONFIG=/srv/a.toml` names one from the top, never a part of one.
+        let is_set = line[..i].ends_with('=') && rest.starts_with(['/', '~']);
+        if (is_set || may_start_path(&line[..i]))
             && let Some((_, len)) = file(first_word(rest))
             // `**/a/b.rs` is a pattern, unless the marks close after it.
             && !(rest.starts_with('/')
@@ -202,7 +204,7 @@ mod tests {
         for text in [
             "and/or, 24/7.5, GPL-2.0/3.0 and `/srv/ahjo`",
             "`cat a/b.rs c.rs`, panel.rs, ../up/x.rs, https://x.y/a/b.html",
-            "CONFIG=/srv, **/src/x.rs, areas/*/app/lib.rs, <tree>/src/x.rs, $HOME/notes/a.md, {a}/src/x.rs",
+            "CONFIG=/srv, year=2024/part.csv, **/src/x.rs, areas/*/app/lib.rs, <tree>/src/x.rs, $HOME/notes/a.md, {a}/src/x.rs",
             "[the glossary](docs/GLOSSARY.md)",
         ] {
             assert_eq!(link_ids(text, &none), text);
