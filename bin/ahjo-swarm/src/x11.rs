@@ -173,10 +173,10 @@ impl Grabs {
         };
         self.conn.allow_events(whose, e.time)?;
         self.conn.flush()?;
-        let again = std::mem::replace(&mut self.is_down, !is_ours);
         // One pressed before the key changed is no press of this one.
         let mods = ModMask::from(u16::from(e.state) & 0xff);
         let is_key = self.codes.contains(&e.detail) && self.mods.contains(&mods);
+        let again = std::mem::replace(&mut self.is_down, is_key && !is_ours);
         let counts = !is_ours && !again && is_key;
         Ok(self.key.clone().filter(|_| counts).map(Said::Pressed))
     }
