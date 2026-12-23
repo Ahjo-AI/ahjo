@@ -2248,7 +2248,8 @@ async fn a_bead_a_chat_changes_names_the_chat() {
 /// them all, as before.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_gets_the_session_list_in_pages() {
-    let Some((tmux, node)) = fresh_node("ahjo-pages") else {
+    let more = "[node]\nconnectors = { listen = \"127.0.0.1:0\" }\n";
+    let Some((tmux, node)) = fresh_node_with("ahjo-pages", more) else {
         return;
     };
     for n in 0..23 {
@@ -2306,7 +2307,9 @@ async fn a_common_refusal_names_a_next_step_that_works() {
     std::fs::create_dir(&kept).unwrap();
     std::fs::write(kept.join("there.md"), "kept").unwrap();
     std::os::unix::fs::symlink(tmux.dir(), tmux.dir().join("alias")).unwrap();
-    let more = format!("withheld_from_connectors = [{kept:?}, {later:?}]");
+    let more = format!(
+        "withheld_from_connectors = [{kept:?}, {later:?}]\n[node]\nconnectors = {{ listen = \"127.0.0.1:0\" }}\n"
+    );
     let (tmux, node) = node_on(tmux, &more);
     let set = "/mcp/assistant";
     let door = node.door();
