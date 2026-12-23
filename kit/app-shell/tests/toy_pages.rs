@@ -1483,7 +1483,7 @@ fn a_panel_in_two_parts_keeps_one_in_view_while_the_other_changes(cx: &mut TestA
     press(cx, "issue");
     cx.update(|_, cx| {
         let over = cx.new(|cx| Note::new("over", cx));
-        host.layer(ahjo_app_kit::layers::Layer::new("over", over), cx);
+        host.layer(Layer::new("over", over), cx);
     });
     cx.run_until_parked();
     press(cx, "over");
