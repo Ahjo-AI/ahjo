@@ -263,6 +263,7 @@ pub const FONT_FILES: [&[u8]; 16] = [
     include_bytes!("../assets/fonts/EBGaramond-Italic.ttf"),
     include_bytes!("../assets/fonts/Archivo-Regular.ttf"),
     include_bytes!("../assets/fonts/Archivo-ExtraBold.ttf"),
+    include_bytes!("../assets/fonts/Fondamento-Regular.ttf"),
 ];
 
 /// A theme. The first three are the app's own ideas of Odin's ravens,
