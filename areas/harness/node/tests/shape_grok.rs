@@ -299,8 +299,8 @@ async fn folder_trust_gates_the_project_together() {
         .collect();
     let at = |path: &Path| paths.iter().position(|x| *x == p(path)).unwrap();
     assert!(
-        at(&w.home.join(".grok/AGENTS.md")) < at(&w.project.join("CLAUDE.md")),
-        "home before project: {paths:#?}"
+        at(&w.dir.join("AGENTS.md")) < at(&w.home.join(".grok/AGENTS.md")),
+        "the project's files before the user's, as a request carries them: {paths:#?}"
     );
     assert!(
         at(&w.project.join("CLAUDE.md")) < at(&w.project.join("AGENTS.md")),
@@ -606,8 +606,9 @@ async fn requirements_never_ungate_and_unread_files_are_noted() {
     }
 }
 
-/// Reading order, one file under two names, and `.gitignore` in both
-/// directions.
+/// Reading order — the project's files before the user's, as a
+/// request carries them, each group in its own order — one file
+/// under two names, and `.gitignore` in both directions.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn order_dedup_and_gitignore() {
@@ -615,6 +616,8 @@ async fn order_dedup_and_gitignore() {
     let srv = fresh_dir("ahjo-harness-grok-order-srv");
     let repo = srv.join("repo");
     git(&repo);
+    put(&home.join(".grok/AGENTS.md"), "Mine.\n");
+    put(&home.join(".claude/CLAUDE.md"), "Claude mine.\n");
     put(&repo.join(".cursorrules"), "Cursor first.\n");
     put(&repo.join("AGENTS.md"), "Shared rules.\n");
     std::os::unix::fs::symlink(repo.join("AGENTS.md"), repo.join("CLAUDE.md")).unwrap();
@@ -645,6 +648,22 @@ async fn order_dedup_and_gitignore() {
     assert!(
         at(&repo.join(".cursor/rules/y.mdc")) < at(&repo.join(".cursor/rules/z.md")),
         "md and mdc sort together: {paths:#?}"
+    );
+    // The project's group whole before the user's, though `inspect`
+    // lists the user's first; within the user's, `$GROK_HOME` before
+    // `~/.claude`. Folders below stay last: they are read when the
+    // agent works there, not at start.
+    assert!(
+        at(&repo.join(".cursor/rules/z.md")) < at(&home.join(".grok/AGENTS.md")),
+        "the project's files before the user's: {paths:#?}"
+    );
+    assert!(
+        at(&home.join(".grok/AGENTS.md")) < at(&home.join(".claude/CLAUDE.md")),
+        "the user's own order kept: {paths:#?}"
+    );
+    assert!(
+        at(&home.join(".claude/CLAUDE.md")) < at(&repo.join("sub/AGENTS.md")),
+        "folders below last: {paths:#?}"
     );
     // The linked pair is one file, under the first name checked, and
     // the anchored ignore line leaves the deeper one loading.
@@ -1248,6 +1267,85 @@ async fn linked_skill_and_instruction_load() {
             .iter()
             .any(|i| i["path"] == project.join("CLAUDE.md").to_string_lossy().as_ref()),
         "the loading name is the one shown: {:#}",
+        v["instructions"]
+    );
+    node.stop().await;
+    for d in [&home, &srv] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// The user's `AGENTS.md` linked to the project's is one file,
+/// counted as the project's while the project is trusted and as the
+/// user's, in the user's place, while it waits for trust.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn users_agents_linked_to_the_projects() {
+    let home = fresh_dir("ahjo-harness-grok-linked-agents-home");
+    let srv = fresh_dir("ahjo-harness-grok-linked-agents-srv");
+    let project = srv.join("proj");
+    git(&project);
+    put(&project.join("CLAUDE.md"), "Project Claude rules.\n");
+    put(&project.join("AGENTS.md"), "Shared rules.\n");
+    std::fs::create_dir_all(home.join(".grok/rules")).unwrap();
+    std::os::unix::fs::symlink(project.join("AGENTS.md"), home.join(".grok/AGENTS.md")).unwrap();
+    put(&home.join(".grok/rules/a.md"), "A home rule.\n");
+    let node = start(&home).await;
+    let agents = |v: &Value| {
+        v["instructions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| {
+                i["path"] == project.join("AGENTS.md").to_string_lossy().as_ref()
+                    || i["path"] == home.join(".grok/AGENTS.md").to_string_lossy().as_ref()
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let at = |v: &Value, path: &Path| {
+        v["instructions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|i| i["path"] == path.to_string_lossy().as_ref())
+            .unwrap_or_else(|| panic!("{path:?} in {:#}", v["instructions"]))
+    };
+
+    // Untrusted: the user's name, loading, in the user's place.
+    let v = shape(&node, &project).await;
+    assert_eq!(trust_value(&v), "not trusted");
+    let shown = agents(&v);
+    assert_eq!(shown.len(), 1, "{shown:#?}");
+    assert_eq!(
+        shown[0]["path"],
+        home.join(".grok/AGENTS.md").to_string_lossy().as_ref()
+    );
+    assert_eq!(shown[0]["origin"], "user");
+    assert_eq!(shown[0]["load"], "start");
+    assert!(
+        at(&v, &project.join("CLAUDE.md")) < at(&v, &home.join(".grok/AGENTS.md"))
+            && at(&v, &home.join(".grok/AGENTS.md")) < at(&v, &home.join(".grok/rules/a.md")),
+        "in the user's place: {:#}",
+        v["instructions"]
+    );
+
+    // Trusted: the project's name, loading, in the project's place,
+    // and the user's name not shown at all.
+    grant(&home, &[(&project, true)]);
+    let v = shape(&node, &project).await;
+    assert_eq!(trust_value(&v), "trusted");
+    let shown = agents(&v);
+    assert_eq!(shown.len(), 1, "{shown:#?}");
+    assert_eq!(
+        shown[0]["path"],
+        project.join("AGENTS.md").to_string_lossy().as_ref()
+    );
+    assert_eq!(shown[0]["origin"], "project");
+    assert_eq!(shown[0]["load"], "start");
+    assert!(
+        at(&v, &project.join("AGENTS.md")) < at(&v, &home.join(".grok/rules/a.md")),
+        "in the project's place, before the user's files: {:#}",
         v["instructions"]
     );
     node.stop().await;

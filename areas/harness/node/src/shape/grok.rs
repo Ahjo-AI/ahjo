@@ -1,7 +1,9 @@
 //! What Grok Build reads, from its bundled user guide (`docs/user-guide`:
 //! 05-configuration, 07-mcp-servers, 08-skills, 10-hooks, 12-project-rules,
 //! 22-permissions-and-safety, 26-config-reference) and checked with
-//! `grok inspect --json` in scratch folders, signed out. The program
+//! `grok inspect --json` in scratch folders, signed out, and, for the
+//! order of the instructions, a real `grok -p` request against a
+//! made-up local server. The program
 //! reports `grokVersion` 2.0.25 and public version 1.0.116; both names
 //! are the same build. Each thing says which of the two its state rests
 //! on, in its basis; the guide section a rule comes from is named beside
@@ -25,18 +27,25 @@
 //! project folder and the trust key, and starting in home, `/` or the
 //! temporary folder itself reads no project hooks (10-hooks).
 //!
-//! Instructions: the home sources first (`$GROK_HOME`, then `~/.claude`
-//! and `~/.cursor` while their compatibility cells are on, then
-//! `[paths] extra_rule_dirs`), each its named files then `rules/*.md`;
-//! then the project's `.cursorrules`, then every folder from the
-//! repository root down to the folder (only the folder outside a
-//! repository), its named files, `.claude/CLAUDE*.md` and rules
-//! directories, Cursor's `*.md` and `*.mdc` sorted together. Files
-//! `.gitignore` leaves out are skipped, and a project file linked
-//! outside the repository, or outside the launch folder where there is
-//! no repository, is not loaded at start (12-project-rules).
-//! The same file under two names loads once, under the first name
-//! checked that loads. Grok also follows the user's
+//! Instructions, in the order the model gets them: the project's
+//! first, its `.cursorrules`, then every folder from the repository
+//! root down to the folder (only the folder outside a repository),
+//! its named files, `.claude/CLAUDE*.md` and rules directories,
+//! Cursor's `*.md` and `*.mdc` sorted together; then the user's,
+//! `$GROK_HOME`, then `~/.claude` and `~/.cursor` while their
+//! compatibility cells are on, then `[paths] extra_rule_dirs`, each
+//! its named files then `rules/*.md`. The guide and `grok inspect
+//! --json` list the user's first; the order here, the project's under
+//! `<always_applied_workspace_rules>` and the user's under
+//! `<user_rules>`, was seen in a real request of `grok -p` only, not
+//! in an interactive session. Files `.gitignore` leaves out are
+//! skipped, and a project file linked outside the repository, or
+//! outside the launch folder where there is no repository, is not
+//! loaded at start (12-project-rules).
+//! The same file under two names loads once, under a name that loads:
+//! the user's `AGENTS.md` linked to a trusted project's is counted
+//! once, as the project's, and as the user's while the project waits
+//! for trust. Grok also follows the user's
 //! `core.excludesFile`; that is not read here, and a note says so when
 //! `~/.gitconfig` sets one.
 //!
@@ -74,7 +83,9 @@
 //! with `HOME` and `GROK_HOME` pointed at the scratch home, and compare
 //! its instructions, skills, hooks and servers with this reader's
 //! answer for the same folders, trusted and not. Its limits: `inspect`
-//! shows what would load, not what a model got; it lists an untrusted
+//! shows what would load, not what a model got, and it lists the
+//! instructions the other way round from a request, the user's first;
+//! it lists an untrusted
 //! project's MCP servers, which the guide says wait for trust; and it
 //! does not show the managed-only hooks pin in JSON.
 
@@ -559,6 +570,22 @@ fn plugins_note(rec: &mut Recorder, roots: &Roots, home: &Path, layers: &[Layer]
     }
 }
 
+/// How much of a file loads, for the same file reached under two
+/// names: the name that loads more is the one shown.
+fn load_rank(load: Load) -> u8 {
+    match load {
+        Load::Start => 2,
+        Load::Later => 1,
+        Load::Off => 0,
+    }
+}
+
+/// The file an instruction names, links followed: two names for one
+/// file have the same one.
+fn real_path(i: &Instruction) -> String {
+    shown(&canonical(Path::new(&i.path)))
+}
+
 /// The same file reached twice loads once, under the first name checked
 /// that loads (12-project-rules; the same of hook files, 10-hooks): a
 /// name that is off, as a `CLAUDE.md` linked to `AGENTS.md` and left
@@ -566,17 +593,9 @@ fn plugins_note(rec: &mut Recorder, roots: &Roots, home: &Path, layers: &[Layer]
 fn push_instruction(out: &mut Vec<Instruction>, i: Option<Instruction>, basis: Basis) {
     if let Some(mut i) = i {
         i.basis = Some(basis);
-        let real = shown(&canonical(Path::new(&i.path)));
-        let rank = |load: Load| match load {
-            Load::Start => 2,
-            Load::Later => 1,
-            Load::Off => 0,
-        };
-        match out
-            .iter_mut()
-            .find(|o| shown(&canonical(Path::new(&o.path))) == real)
-        {
-            Some(o) if rank(i.load) > rank(o.load) => *o = i,
+        let real = real_path(&i);
+        match out.iter_mut().find(|o| real_path(o) == real) {
+            Some(o) if load_rank(i.load) > load_rank(o.load) => *o = i,
             Some(_) => {}
             None => out.push(i),
         }
@@ -640,7 +659,11 @@ fn instructions(
     trust: &Trust,
     layers: &[Layer],
 ) -> Vec<Instruction> {
-    let mut out: Vec<Instruction> = vec![];
+    // The user's and the project's are gathered apart and joined at
+    // the end, the project's first: that is the order a request
+    // carries them in, though `inspect` lists the user's first (see
+    // the module note).
+    let mut user: Vec<Instruction> = vec![];
     // Home sources, in table order (12-project-rules).
     let user_home = &roots.home.dir;
     let mut home_sources: Vec<(PathBuf, Basis)> = vec![(home.to_owned(), Basis::Observed)];
@@ -683,7 +706,7 @@ fn instructions(
         if agents_on {
             for name in NAMED {
                 push_instruction(
-                    &mut out,
+                    &mut user,
                     instruction(&folder.join(name), Origin::User, Load::Start),
                     *basis,
                 );
@@ -691,7 +714,7 @@ fn instructions(
         }
         if rules_on {
             for rule in rule_instructions(&folder.join("rules"), Origin::User, vendor == "cursor") {
-                push_instruction(&mut out, Some(rule), *basis);
+                push_instruction(&mut user, Some(rule), *basis);
             }
         }
     }
@@ -705,12 +728,13 @@ fn instructions(
             for rule in rule_instructions(&expand(roots, &written), Origin::User, false) {
                 let mut rule = rule;
                 rule.from = Some(from.clone());
-                push_instruction(&mut out, Some(rule), Basis::Inferred);
+                push_instruction(&mut user, Some(rule), Basis::Inferred);
             }
         }
     }
     // The project: `.cursorrules` first of its files, then root down to
     // the folder.
+    let mut project: Vec<Instruction> = vec![];
     let project_root = scope
         .project_dirs
         .first()
@@ -787,7 +811,7 @@ fn instructions(
         if !trust.trusted {
             i.load = Load::Off;
             i.why = Some(trust.waits());
-            push_instruction(&mut out, Some(i), Basis::Observed);
+            push_instruction(&mut project, Some(i), Basis::Observed);
         } else if let Some(repo) = &scope.repo
             && let Some(by) = ignored_by(
                 &ancestors(&folder)
@@ -804,7 +828,7 @@ fn instructions(
         {
             i.load = Load::Off;
             i.why = Some(format!("left out by {}", shown(&by)));
-            push_instruction(&mut out, Some(i), Basis::Observed);
+            push_instruction(&mut project, Some(i), Basis::Observed);
         } else if i
             .target
             .as_ref()
@@ -822,9 +846,27 @@ fn instructions(
                 }
                 .into(),
             );
-            push_instruction(&mut out, Some(i), Basis::Inferred);
+            push_instruction(&mut project, Some(i), Basis::Inferred);
         } else {
-            push_instruction(&mut out, Some(i), Basis::Observed);
+            push_instruction(&mut project, Some(i), Basis::Observed);
+        }
+    }
+    // The project's first, then the user's, each group in its own
+    // order. One file under a name in each group is shown once, under
+    // the name that loads: the project's while it loads, as a user's
+    // `AGENTS.md` linked to a trusted project's is counted, and the
+    // user's, in the user's place, while the project waits for trust
+    // or the project's name is otherwise off.
+    let mut out = project;
+    for i in user {
+        let real = real_path(&i);
+        match out.iter().position(|o| real_path(o) == real) {
+            Some(at) if load_rank(i.load) > load_rank(out[at].load) => {
+                out.remove(at);
+                out.push(i);
+            }
+            Some(_) => {}
+            None => out.push(i),
         }
     }
     // Folders below: read when the agent works there (12-project-rules),
