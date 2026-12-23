@@ -29,6 +29,7 @@ mod ring;
 pub mod serve;
 mod setup;
 mod view;
+pub mod whole_file;
 
 pub use area::{
     AgentTools, Area, BoxFuture, Build, Built, Channel, Client, Command, Effect, Finish,

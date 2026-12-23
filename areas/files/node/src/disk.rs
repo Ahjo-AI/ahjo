@@ -8,6 +8,7 @@ use std::time::UNIX_EPOCH;
 
 use super::error::FilesError;
 use super::roots::Roots;
+use ahjo_node_kit::whole_file;
 
 /// One thing in a folder. A link shows as what it points to; a link out of
 /// the roots, or to nothing, is left out.
@@ -121,7 +122,9 @@ pub fn save(roots: &Roots, path: &str, bytes: &[u8], base: Option<&str>) -> Resu
                 fs::OpenOptions::new().write(true),
                 place.path(),
             )?);
-            replace(place.path(), |out| out.write_all(bytes), meta.permissions())?;
+            whole_file::replace(place.path(), Some(meta.permissions()), |out| {
+                out.write_all(bytes)
+            })?;
             Ok(())
         }
         Err(FilesError::NotFound) if base.is_some() => Err(FilesError::Changed),
@@ -153,7 +156,7 @@ pub fn upload(roots: &Roots, path: &str, bytes: &[u8]) -> Result<(), FilesError>
     if fs::symlink_metadata(file).is_ok() {
         return Err(FilesError::Exists);
     }
-    let (temp, mut out) = temporary(file)?;
+    let (temp, mut out) = whole_file::beside(file, false)?;
     let result = out
         .write_all(bytes)
         .and_then(|()| out.sync_all())
@@ -165,48 +168,6 @@ pub fn upload(roots: &Roots, path: &str, bytes: &[u8]) -> Result<(), FilesError>
         let _ = fs::remove_file(&temp);
     }
     Ok(result?)
-}
-
-/// A new, empty temporary sibling of `file`.
-fn temporary(file: &Path) -> std::io::Result<(std::path::PathBuf, fs::File)> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let parent = file
-        .parent()
-        .ok_or_else(|| std::io::Error::other("file has no parent"))?;
-    loop {
-        let temp = parent.join(format!(
-            ".ahjo-save-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-        {
-            Ok(out) => return Ok((temp, out)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    }
-}
-
-fn replace(
-    file: &Path,
-    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
-    permissions: fs::Permissions,
-) -> std::io::Result<()> {
-    let (temp, mut out) = temporary(file)?;
-    let result = out
-        .set_permissions(permissions)
-        .and_then(|()| write(&mut out));
-    drop(out);
-    let result = result.and_then(|()| fs::rename(&temp, file));
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
 }
 
 /// A new folder in an existing one; refused when the name is taken.
@@ -448,25 +409,6 @@ mod tests {
         let after = fs::metadata(&file).unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"new");
         assert_eq!(after.permissions().mode() & 0o777, 0o750);
-    }
-
-    #[test]
-    fn failed_write_preserves_original_and_removes_temporary_file() {
-        let (_scratch, root, _roots) = setup();
-        let file = root.join("a.txt");
-        fs::write(&file, "original").unwrap();
-        let permissions = fs::metadata(&file).unwrap().permissions();
-        let result = replace(
-            &file,
-            |out| {
-                out.write_all(b"partial")?;
-                Err(std::io::Error::other("write failed"))
-            },
-            permissions,
-        );
-        assert!(result.is_err());
-        assert_eq!(fs::read(&file).unwrap(), b"original");
-        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
     }
 
     #[test]

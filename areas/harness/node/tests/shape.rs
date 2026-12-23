@@ -1611,3 +1611,32 @@ async fn an_edit_of_a_hook_keeps_what_it_leaves_out() {
     assert!(groups.contains(&back), "{saved:#}");
     ended(node, &w).await;
 }
+
+/// Settings hold secrets: a file kept from others stays so through an edit,
+/// by a link to it too, and nothing is left beside it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edited_file_stays_as_private_as_it_was() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = world();
+    let claude = w.home.join(".claude/settings.json");
+    let kept = w.home.join("dotfiles/config.toml");
+    let codex = w.home.join(".codex/config.toml");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    std::fs::rename(&codex, &kept).unwrap();
+    std::os::unix::fs::symlink(&kept, &codex).unwrap();
+    let node = started(&w).await;
+    for (harness, file, real) in [("claude", &claude, &claude), ("codex", &codex, &kept)] {
+        std::fs::set_permissions(real, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let beside = || std::fs::read_dir(real.parent().unwrap()).unwrap().count();
+        let before = beside();
+        let edit = json!({"harness": harness, "file": file, "key": "model", "value": "new"});
+        node.call("harness_edit_setting", edit).await.unwrap();
+        let mode = std::fs::metadata(real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{harness}");
+        assert!(std::fs::read_to_string(real).unwrap().contains("new"));
+        assert_eq!(beside(), before, "{harness}");
+    }
+    assert!(codex.symlink_metadata().unwrap().is_symlink());
+    ended(node, &w).await;
+}

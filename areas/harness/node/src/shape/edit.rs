@@ -1,7 +1,7 @@
 //! Changes the page makes to what shapes an agent, each saved to the file
 //! it came from: a file's text, a hook, a setting. A write replaces the
 //! file whole (a new file beside it, renamed over it), keeps its
-//! permissions, and goes through a link to the file it leads to. One that is
+//! permissions from its first byte, and goes through a link to the file it leads to. One that is
 //! there and cannot be read is left alone ([`bytes_in`]). A text write names
 //! the version it replaces; a hook names what it ran when it was read, so
 //! nothing changed meanwhile is overwritten. What was read may
@@ -16,8 +16,10 @@ use ahjo_harness_contract::shape::{
     Harness, HookAt, HookChange, HookEdit, HookSpec, INVALID, NOT_FOUND, Origin, STALE,
     SettingEdit, Text, Write, not_shown,
 };
+use ahjo_node_kit::whole_file;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -97,16 +99,12 @@ fn replace(p: &Path, bytes: &[u8]) -> Result<(), Error> {
         .parent()
         .ok_or_else(|| invalid("no folder to write in"))?;
     std::fs::create_dir_all(dir).map_err(failed)?;
-    let name = to.file_name().unwrap_or_default().to_string_lossy();
-    let temp = dir.join(format!(".{name}.ahjo-{}", std::process::id()));
-    std::fs::write(&temp, bytes).map_err(failed)?;
-    if let Ok(meta) = std::fs::metadata(&to) {
-        let _ = std::fs::set_permissions(&temp, meta.permissions());
-    }
-    std::fs::rename(&temp, &to).map_err(|e| {
-        let _ = std::fs::remove_file(&temp);
-        failed(e)
-    })
+    let permissions = match std::fs::metadata(&to) {
+        Ok(meta) => Some(meta.permissions()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(failed(e)),
+    };
+    whole_file::replace(&to, permissions, |out| out.write_all(bytes)).map_err(failed)
 }
 
 /// What is in a file that is about to be changed: none when it is not there,
