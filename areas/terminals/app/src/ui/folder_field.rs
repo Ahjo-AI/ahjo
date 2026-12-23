@@ -29,6 +29,8 @@ pub enum FolderEvent {
     Submit,
     /// Tab with nothing left to complete: on to the next field.
     Next,
+    /// Shift+Tab: to the field before.
+    Back,
 }
 
 pub struct FolderField {
@@ -160,6 +162,7 @@ impl FolderField {
                 Some(_) => self.show(cx),
                 None => cx.emit(FolderEvent::Next),
             },
+            FieldEvent::TabBack => cx.emit(FolderEvent::Back),
             FieldEvent::Submit => {
                 let enter = self.act(cx, Folder::enter);
                 self.show(cx);

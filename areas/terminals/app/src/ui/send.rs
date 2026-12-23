@@ -321,7 +321,7 @@ impl Terminals {
         cx: &mut Context<Self>,
     ) {
         match ev {
-            FinderEvent::Leave => {
+            FinderEvent::Leave | FinderEvent::Back => {
                 ahjo_app_kit::widgets::field::focus(&self.send_message, window, cx);
                 return;
             }

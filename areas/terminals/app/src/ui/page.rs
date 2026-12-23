@@ -622,7 +622,9 @@ impl Terminals {
                 FieldEvent::Submit => s.send_now(true, window, cx),
                 FieldEvent::SubmitAlt => s.send_now(false, window, cx),
                 // Tab goes to the sessions it is sent to, and back.
-                FieldEvent::Tab => ahjo_app_kit::widgets::finder::focus(&s.send_finder, window, cx),
+                FieldEvent::Tab | FieldEvent::TabBack => {
+                    ahjo_app_kit::widgets::finder::focus(&s.send_finder, window, cx)
+                }
                 FieldEvent::Changed => cx.notify(),
                 _ => {}
             },

@@ -385,6 +385,11 @@ impl StartForm {
                         window,
                         cx,
                     ),
+                    FieldEvent::TabBack => ahjo_app_kit::widgets::field::focus(
+                        &order[(index + order.len() - 1) % order.len()],
+                        window,
+                        cx,
+                    ),
                     _ => {}
                 },
             ));

@@ -336,7 +336,8 @@ impl ScheduledPage {
                 // Ctrl+Enter saves from any field; Enter does from the
                 // one-line ones.
                 FieldEvent::SubmitAlt | FieldEvent::Submit => page.save(cx),
-                FieldEvent::Tab => page.next_field(which, window, cx),
+                FieldEvent::Tab => page.step_field(f, false, window, cx),
+                FieldEvent::TabBack => page.step_field(f, true, window, cx),
                 _ => {}
             })
             .detach();
@@ -959,31 +960,41 @@ impl ScheduledPage {
         self.open(form, spot, window, cx);
     }
 
-    /// Tab goes on to the form's next field: the prompt, the schedule's
-    /// one field, the name, and round again.
-    fn next_field(&mut self, from: Field, window: &mut Window, cx: &mut Context<Self>) {
+    /// Tab goes on to the form's next field and Shift+Tab to the one
+    /// before, round the ones shown: the prompt, the sessions, then what
+    /// the chosen schedule asks for.
+    fn step_field(
+        &mut self,
+        from: &Entity<TextField>,
+        back: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(form) = self.editor.form() else {
             return;
         };
         let fields = &self.fields;
-        let measure = match form.schedule.mode {
-            Mode::Every => &fields.every,
-            Mode::Once => &fields.date,
-            Mode::Daily | Mode::Weekdays | Mode::Weekly | Mode::Monthly => &fields.time,
-            Mode::Cron => &fields.cron,
-        };
-        let to = match from {
-            Field::Prompt => measure,
-            Field::Date => &fields.time,
-            Field::Time if form.schedule.mode == Mode::Monthly => &fields.day,
-            Field::Every | Field::Time | Field::Day | Field::Cron => &fields.prompt,
-        };
-        if matches!(from, Field::Prompt) {
+        let sessions = fields.send_to.read(cx).query.clone();
+        let mut order = vec![&fields.prompt, &sessions];
+        order.extend(match form.schedule.mode {
+            Mode::Every => vec![&fields.every],
+            Mode::Once | Mode::Daily | Mode::Weekdays | Mode::Weekly => vec![&fields.time],
+            Mode::Monthly => vec![&fields.time, &fields.day],
+            Mode::Cron => vec![&fields.cron],
+        });
+        let at = order.iter().position(|f| *f == from).unwrap_or(0);
+        let step = if back { order.len() - 1 } else { 1 };
+        let to = order[(at + step) % order.len()];
+        if *to == sessions {
             ahjo_app_kit::widgets::finder::focus(&fields.send_to, window, cx);
             return;
         }
         field::focus(to, window, cx);
-        // What is there is selected, so typing replaces it.
+        if *to == fields.prompt {
+            return;
+        }
+        // A short value is selected, so typing replaces it; a prompt is
+        // gone back to for a word of it.
         to.update(cx, |f, cx| {
             let text = f.text.clone();
             f.set(&text, true, cx);
@@ -1156,7 +1167,7 @@ impl ScheduledPage {
 
     /// What the user did in the sessions' finder: a session taken or
     /// marked is added, or let go when it was chosen; done there, the
-    /// keyboard goes on to the time.
+    /// keyboard goes on to the next field, or back to the one before.
     fn sent_to(
         &mut self,
         finder: &Entity<Finder>,
@@ -1167,8 +1178,9 @@ impl ScheduledPage {
         let ids: Vec<gpui::SharedString> = match ev {
             FinderEvent::Take(id) | FinderEvent::Mark(id) => vec![id.clone()],
             FinderEvent::MarkAll(ids) => ids.clone(),
-            FinderEvent::Leave => {
-                field::focus(&self.fields.time, window, cx);
+            FinderEvent::Leave | FinderEvent::Back => {
+                let from = finder.read(cx).query.clone();
+                self.step_field(&from, matches!(ev, FinderEvent::Back), window, cx);
                 return;
             }
         };

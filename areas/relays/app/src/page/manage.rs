@@ -532,7 +532,7 @@ impl RelaysPage {
                         return;
                     };
                     // Enter in the name, and Ctrl+Enter anywhere, creates it;
-                    // Tab goes to the next field shown.
+                    // Tab goes to the next field shown, Shift+Tab to the one before.
                     let mut order = vec![form.name.clone(), form.intent.clone()];
                     if form.example.is_none() {
                         order.push(form.steps.clone());
@@ -544,6 +544,11 @@ impl RelaysPage {
                         FieldEvent::Tab => {
                             let next = &order[at.map_or(0, |i| (i + 1) % order.len())];
                             ahjo_app_kit::widgets::field::focus(next, window, cx);
+                        }
+                        FieldEvent::TabBack => {
+                            let before = at.unwrap_or(0) + order.len() - 1;
+                            let before = &order[before % order.len()];
+                            ahjo_app_kit::widgets::field::focus(before, window, cx);
                         }
                         _ => {}
                     }

@@ -43,6 +43,7 @@ actions!(
         Up,
         Down,
         Tab,
+        TabBack,
         Undo,
         Redo,
     ]
@@ -84,6 +85,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", Up, c),
         KeyBinding::new("down", Down, c),
         KeyBinding::new("tab", Tab, c),
+        KeyBinding::new("shift-tab", TabBack, c),
         KeyBinding::new("ctrl-z", Undo, c),
         KeyBinding::new("ctrl-shift-z", Redo, c),
         KeyBinding::new("ctrl-y", Redo, c),
@@ -100,6 +102,8 @@ pub enum FieldEvent {
     Up,
     Down,
     Tab,
+    /// Shift+Tab: the field before.
+    TabBack,
     Focused,
     /// Its caret stands somewhere new or it is another height, and it has
     /// been drawn so: what scrolls it reads `caret` and keeps it in sight.
@@ -808,6 +812,9 @@ impl TextField {
     fn tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(FieldEvent::Tab);
     }
+    fn tab_back(&mut self, _: &TabBack, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(FieldEvent::TabBack);
+    }
 
     /// Where a text area scrolled inside was, as last drawn; none when its
     /// top is in view, which stays without help.
@@ -1500,6 +1507,7 @@ impl Render for TextField {
             .on_action(cx.listener(Self::up))
             .on_action(cx.listener(Self::down))
             .on_action(cx.listener(Self::tab))
+            .on_action(cx.listener(Self::tab_back))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))

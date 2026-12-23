@@ -4293,8 +4293,8 @@ fn the_name_field_shows_the_name_the_launch_takes(cx: &mut TestAppContext) {
     until(cx, "the name suggested", |cx| {
         cx.debug_bounds("launch-name-0-named").is_some()
     });
-    // Folder, Flags, then Name.
-    cx.simulate_keystrokes("tab tab");
+    // Tab goes on to Flags; Shift+Tab back to Folder, and round to Name.
+    cx.simulate_keystrokes("tab shift-tab shift-tab");
     // Another hand takes the shown name while the keyboard is in Name: the
     // field stays as the user sees it, and Enter is refused as taken.
     tmux(&running, &["new-session", "-d", "-s", "named"]);

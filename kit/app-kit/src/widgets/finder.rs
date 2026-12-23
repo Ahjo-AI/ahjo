@@ -63,6 +63,8 @@ pub enum FinderEvent {
     MarkAll(Vec<SharedString>),
     /// Enter or Tab with no row lit: the user is done here.
     Leave,
+    /// Shift+Tab: to the field before, whatever row is lit.
+    Back,
 }
 
 pub struct Finder {
@@ -278,6 +280,7 @@ impl Finder {
                 Some(id) => cx.emit(FinderEvent::Take(id)),
                 None => cx.emit(FinderEvent::Leave),
             },
+            FieldEvent::TabBack => cx.emit(FinderEvent::Back),
             _ => return,
         }
         cx.notify();
@@ -569,7 +572,7 @@ impl Render for Finder {
 /// The marks after `ev`, for an owner that keeps them as the finder's ids.
 pub fn marks_after(ev: &FinderEvent, marked: &mut Vec<SharedString>) {
     match ev {
-        FinderEvent::Take(_) | FinderEvent::Leave => {}
+        FinderEvent::Take(_) | FinderEvent::Leave | FinderEvent::Back => {}
         FinderEvent::Mark(id) => {
             if let Some(i) = marked.iter().position(|m| m == id) {
                 marked.remove(i);
@@ -660,11 +663,17 @@ mod tests {
             f.field(&FieldEvent::Tab, cx);
             offer(f, &["a", "c"]);
             f.field(&FieldEvent::Submit, cx);
+            // Shift+Tab marks nothing, whatever row is lit.
+            f.field(&FieldEvent::TabBack, cx);
         });
         cx.run_until_parked();
         assert_eq!(
             heard.borrow()[1..],
-            [FinderEvent::Mark("a".into()), FinderEvent::Leave]
+            [
+                FinderEvent::Mark("a".into()),
+                FinderEvent::Leave,
+                FinderEvent::Back
+            ]
         );
     }
 }

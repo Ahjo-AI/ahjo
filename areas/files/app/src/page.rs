@@ -684,7 +684,9 @@ impl FilesPage {
                 FieldEvent::Changed => page.refind(true, cx),
                 FieldEvent::Submit | FieldEvent::Down => page.infile_step(true, cx),
                 FieldEvent::Up => page.infile_step(false, cx),
-                FieldEvent::Tab if page.infile.as_ref().is_some_and(|f| f.replace) => {
+                FieldEvent::Tab | FieldEvent::TabBack
+                    if page.infile.as_ref().is_some_and(|f| f.replace) =>
+                {
                     ahjo_app_kit::widgets::field::focus(&page.infile_with, window, cx);
                 }
                 _ => {}
@@ -697,6 +699,9 @@ impl FilesPage {
             move |page, _, event, window, cx| match event {
                 FieldEvent::Submit => page.replace_one(window, cx),
                 FieldEvent::SubmitAlt => page.replace_every(window, cx),
+                FieldEvent::Tab | FieldEvent::TabBack => {
+                    ahjo_app_kit::widgets::field::focus(&page.infile_query, window, cx);
+                }
                 _ => {}
             },
         )

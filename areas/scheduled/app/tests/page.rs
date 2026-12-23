@@ -1606,6 +1606,30 @@ fn a_repeat_is_chosen_in_words_from_the_day_pressed(cx: &mut TestAppContext) {
     let kept = cli_call(&running.url, &["show", &running.prompt])["scheduled_prompt"].clone();
     assert_eq!(kept["prompt"], "look again");
     assert_eq!(kept["schedule"]["expression"], "*/15 9-17 * * 1-5");
+
+    // By the keyboard alone: Tab goes from the prompt past the sessions to
+    // the cron shown, and Shift+Tab back the way it came.
+    until(cx, "its band again", |cx| cx.debug_bounds(band).is_some());
+    click(cx, band);
+    until(cx, "its card again", |cx| {
+        cx.debug_bounds("card-title-work hours").is_some()
+    });
+    cx.simulate_keystrokes("e");
+    until(cx, "the editor again", |cx| {
+        cx.debug_bounds("scheduled-cron").is_some()
+    });
+    click(cx, "scheduled-prompt");
+    cx.simulate_keystrokes("tab tab ctrl-a");
+    cx.simulate_input("*/20 9-17 * * 1-5");
+    cx.simulate_keystrokes("shift-tab shift-tab ctrl-a");
+    cx.simulate_input("look back");
+    cx.simulate_keystrokes("ctrl-enter");
+    until(cx, "saved by the keyboard", |cx| {
+        cx.debug_bounds("scheduled-prompt").is_none()
+    });
+    let kept = cli_call(&running.url, &["show", &running.prompt])["scheduled_prompt"].clone();
+    assert_eq!(kept["prompt"], "look back");
+    assert_eq!(kept["schedule"]["expression"], "*/20 9-17 * * 1-5");
 }
 
 /// A path in a prompt's words is a link in its card: pressed, Files is

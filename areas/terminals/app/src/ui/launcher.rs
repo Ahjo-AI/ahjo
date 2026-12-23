@@ -98,6 +98,7 @@ impl Launcher {
                 FolderEvent::Next => {
                     ahjo_app_kit::widgets::field::focus(&l.flags, window, cx);
                 }
+                FolderEvent::Back => l.focus_name(window, cx),
                 FolderEvent::Focused(_) | FolderEvent::Changed => {}
             }
             cx.notify();
@@ -109,11 +110,16 @@ impl Launcher {
                 // Tab goes round the fields: folder, flags, name.
                 FieldEvent::Tab => {
                     if *f == l.flags {
-                        // The name was made up, so typing replaces it.
-                        l.name.update(cx, |n, cx| n.select_everything(cx));
-                        ahjo_app_kit::widgets::field::focus(&l.name, window, cx);
+                        l.focus_name(window, cx);
                     } else {
                         l.focus_first(window, cx);
+                    }
+                }
+                FieldEvent::TabBack => {
+                    if *f == l.flags {
+                        l.focus_first(window, cx);
+                    } else {
+                        ahjo_app_kit::widgets::field::focus(&l.flags, window, cx);
                     }
                 }
                 FieldEvent::Focused => l.reveal(f.read(cx).bounds(), cx),
@@ -185,6 +191,12 @@ impl Launcher {
     pub fn focus_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.folder.update(cx, |f, cx| f.focus(window, cx));
         cx.notify();
+    }
+
+    /// The name was made up, so typing replaces it.
+    fn focus_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.name.update(cx, |n, cx| n.select_everything(cx));
+        ahjo_app_kit::widgets::field::focus(&self.name, window, cx);
     }
 
     /// Points the launcher at a node: its harnesses, folders, users and
