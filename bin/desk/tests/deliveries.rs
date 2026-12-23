@@ -283,7 +283,10 @@ fn a_page_for_another_programs_brain_is_a_file_there_that_is_committed() {
     let _server = home.serve();
     ask(&home, "lamps-1", &[]);
     home.desk(&["answer", "L1", "--pick", "Ash"]);
-    home.until("it is committed", || has(&home, "brain-runs"));
+    // The file is there before the line is in it.
+    home.until("it is committed", || {
+        read(&home, "brain-runs").ends_with('\n')
+    });
     let root = home.dir.path().join("notes");
     let runs = read(&home, "brain-runs");
     let wanted = format!(
