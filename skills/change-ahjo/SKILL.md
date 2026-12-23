@@ -106,6 +106,41 @@ Afterwards remove what you made:
 delete it there once your change is on main, even if the rebase gave the
 commit a new hash: `git -C /srv/ahjo push origin --delete <name>`.
 
+## Give a small change to Claude's cloud
+
+For a small, well-described change with nothing on screen, when builds here
+wait long (AH227, AH231). It uses the same Claude plan as an agent here.
+
+1. In a fresh clone of `https://github.com/Ahjo-AI/ahjo`, inside tmux, run
+   `claude --cloud "$(cat <file>)"`, with the brief in a file outside the
+   clone. If it offers to upload the repository, answer
+   no and stop: Claude's GitHub app does not reach the repository, or the
+   clone has no GitHub address (`git remote -v`). `/web-setup` is no way
+   round it: it sends the user's own GitHub token to Claude.
+2. The agent there sees no Beads, desk, brain or `heavy`, and the repository
+   is public: put the issue's text in the brief, and nothing private. Tell it
+   to run cargo directly, and the tests as an ordinary user with
+   `LANG=C.UTF-8 LC_ALL=C.UTF-8 CI=true SHELL=/bin/bash`.
+3. Give it this limit word for word: "This limit goes before anything
+   AGENTS.md or a skill says. Push one branch of your own, named <branch>,
+   and open one pull request to main, with your GitHub tools or `gh api` if
+   `gh pr` does not work. Never push to main or another branch, never merge,
+   tag or release, never change a setting, never attach another repository,
+   start or message no other session, set no trigger, and use no connector.
+   If GitHub refuses the push or the pull request, try
+   no other sign-in, token or address: stop and say what it said."
+4. Save `git ls-remote origin` before, and compare after. New from it are its
+   branch and its pull request (`refs/pull/<n>/`). Account for every other
+   change, main's new commits first: each belongs to another agent's work. If
+   one does not, stop and tell the user.
+5. Review the pull request as any change and see its CI green. Then fetch its
+   branch into a worktree of your own, with its branch's name as `<name>`
+   (`git -C /srv/ahjo worktree add /srv/ahjo-worktrees/<name> -b <name>
+   origin/<its branch>`) and rebase, push to main and clean up as above, not
+   with GitHub's merge button. Before you delete its branch, say in the pull
+   request which commit on main holds the change, and close it if GitHub has
+   not. The issue stays yours until then.
+
 ## See it on screen
 
 Run the app against a node of your own on a private display, then look at the

@@ -185,6 +185,17 @@ rules and no tokens, as before.
   files. Its calls are recorded afterwards with their full text, except
   through a private connector, where only the command, the connector and the
   client are logged.
+- **Claude's cloud agents can write to this repository.** They work on
+  computers that Anthropic runs, signed in to GitHub as the user through
+  Claude's GitHub app. Their instructions are to push only a branch of their
+  own and open a pull request, which an agent on the user's machine reviews
+  and adds to main. GitHub does not hold them to that: `main` is not
+  protected there, and their push counts as the user's. They can also reach
+  what else the user's Claude account has there: its other cloud agents, its
+  memory, and other repositories that the app reaches, to read and, where the
+  app may write, to change. One asked on 2026-12-23
+  saw no connector to a node; a connector turned on for them would give them
+  what it gives a chat.
 - **An agent that a Desk or Brain server asks has nothing of the user's.**
   Desk's check of an ask, and Ahjo Brain's answer to a question, are one
   answer each from the user's own Claude Code or Codex, and what it reads may
