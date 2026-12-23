@@ -629,6 +629,8 @@ pub struct Parts<T = Panel> {
     /// The part that what is there for one act was opened from: it gives way
     /// first where there is no room for all.
     covered: Option<PartId>,
+    /// The parts there was no height for when the panel was last drawn.
+    gave_way: Vec<PartId>,
     /// The tabs show; what is there for one act shows without them too.
     open: bool,
     /// The tabs that opened a hidden panel for themselves alone. The tabs
@@ -651,6 +653,7 @@ impl<T> Default for Parts<T> {
             used: Vec::new(),
             acting: None,
             covered: None,
+            gave_way: Vec::new(),
             open: false,
             alone: Vec::new(),
             passing: Vec::new(),
@@ -718,6 +721,11 @@ impl<T: Named> Parts<T> {
             .filter(move |p| p.shown_on(page).is_some())
     }
 
+    /// The panel was drawn without the parts `ids`, for want of height.
+    pub fn set_gave_way(&mut self, ids: Vec<PartId>) {
+        self.gave_way = ids;
+    }
+
     fn uses(&mut self, id: PartId) {
         self.used.retain(|u| *u != id);
         self.used.insert(0, id);
@@ -739,14 +747,12 @@ impl<T: Named> Parts<T> {
 
     /// Where a content without a tab opens beside page `page`: the part last
     /// used of those standing there, but for the one it is opened from and,
-    /// while there are others, the one that gave way to what is there for
-    /// one act.
+    /// while there are others, those out of sight for want of height.
     fn opens_in(&self, page: &str) -> Option<usize> {
         let used = || self.used.iter().filter_map(|id| self.at(*id));
         let stands = |at: &usize| self.parts[*at].shown_on(page).is_some();
         let is_other = |at: &usize| Some(self.parts[*at].id) != self.acting;
-        let gave_way = self.covered.filter(|_| self.passing_on(page).is_some());
-        let is_seen = |at: &usize| Some(self.parts[*at].id) != gave_way;
+        let is_seen = |at: &usize| !self.gave_way.contains(&self.parts[*at].id);
         let seen = used().find(|at| stands(at) && is_other(at) && is_seen(at));
         let other = seen.or_else(|| used().find(|at| stands(at) && is_other(at)));
         other.or_else(|| used().find(stands)).or(used().next())
@@ -1169,9 +1175,17 @@ mod tests {
         // seen, though that part was used longer ago.
         parts.act_in(Some(mid));
         parts.act_in(Some(low));
+        parts.set_gave_way(vec![mid]);
         parts.show(Content("files/four", None, false), false, "");
         assert_eq!(shown(&parts, "")[0], "files/four");
         assert_eq!(parts.fitting(&all, 500., 200., true), [top, low]);
+        parts.remove("files/four");
+        // With height for it too, it is one like the others.
+        parts.set_gave_way(Vec::new());
+        parts.act_in(Some(mid));
+        parts.act_in(Some(low));
+        parts.show(Content("files/four", None, false), false, "");
+        assert_eq!(shown(&parts, "")[1], "files/four");
         parts.remove("files/four");
         parts.select("files/one");
         assert!(parts.fitting(&all, 500., 200., true).contains(&mid));

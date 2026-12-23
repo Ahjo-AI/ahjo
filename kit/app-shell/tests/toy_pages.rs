@@ -1421,8 +1421,8 @@ fn a_panel_in_two_parts_keeps_one_in_view_while_the_other_changes(cx: &mut TestA
     let host = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy-a", &[]));
     let high = gpui::size(px(1400.), px(900.));
     cx.simulate_resize(high);
-    let [issue, file, other] =
-        ["issue", "file", "other"].map(|name| cx.new(|cx| Note::new(name, cx)));
+    let [issue, file, other, fourth] =
+        ["issue", "file", "other", "fourth"].map(|name| cx.new(|cx| Note::new(name, cx)));
     let show = |cx: &mut VisualTestContext, note: &Entity<Note>| {
         cx.update(|window, cx| {
             host.show_panel(Panel::new(note.read(cx).name, note.clone()), cx);
@@ -1456,6 +1456,40 @@ fn a_panel_in_two_parts_keeps_one_in_view_while_the_other_changes(cx: &mut TestA
     cx.simulate_click(at, gpui::Modifiers::none());
     show(cx, &other);
     assert!(drawn(cx, "issue") && drawn(cx, "other") && !drawn(cx, "file"));
+
+    // A menu acts for the part it was opened in, its keys too; a press
+    // elsewhere, in a layer over the page too, is in none, and what is
+    // opened then stands in the part last used.
+    let press = |cx: &mut VisualTestContext, name: &str| {
+        let at = ahjo_testkit::app::held_still(cx, name).center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    let opens_over_the_issue = |cx: &mut VisualTestContext| {
+        show(cx, &fourth);
+        let is_over = !drawn(cx, "issue");
+        cx.update(|_, cx| host.close_panel("fourth", cx));
+        cx.run_until_parked();
+        assert!(drawn(cx, "issue") && drawn(cx, "other"), "as they were");
+        is_over
+    };
+    press(cx, "issue");
+    ahjo_testkit::app::right_click(cx, "panel-tab-toy-a/issue");
+    cx.simulate_keystrokes("down escape");
+    assert!(!opens_over_the_issue(cx), "opened from the issue's menu");
+    press(cx, "issue");
+    press(cx, "app-mark");
+    assert!(opens_over_the_issue(cx), "opened from the bar");
+    press(cx, "issue");
+    cx.update(|_, cx| {
+        let over = cx.new(|cx| Note::new("over", cx));
+        host.layer(ahjo_app_kit::layers::Layer::new("over", over), cx);
+    });
+    cx.run_until_parked();
+    press(cx, "over");
+    assert!(opens_over_the_issue(cx), "opened from the layer");
+    cx.update(|_, cx| host.close_layer("over", cx));
+    show(cx, &other);
 
     // The line between them is dragged, and a double click sets it even.
     let line = shell.read_with(cx, |s, cx| {

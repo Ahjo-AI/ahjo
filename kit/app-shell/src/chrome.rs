@@ -546,6 +546,8 @@ impl Shell {
         let model = &self.hub.read(cx).panel;
         let fit = model.fitting(&ids, room, size::PART_MIN, passing.is_some());
         parts.retain(|(id, ..)| fit.contains(id));
+        let gave_way = ids.into_iter().filter(|id| !fit.contains(id)).collect();
+        self.hub.update(cx, |h, _| h.panel.set_gave_way(gave_way));
         if parts.is_empty() && passing.is_none() {
             return None;
         }
@@ -767,8 +769,8 @@ impl Render for Shell {
             .font_family(theme::FAMILY)
             .text_size(px(size::TEXT))
             .capture_key_down(cx.listener(Self::capture_key))
-            .capture_any_mouse_down(cx.listener(Self::pressed))
             .on_key_down(cx.listener(Self::zoom_key))
+            .child(Self::hears_presses(cx))
             .child(self.render_tab_bar(window, cx))
             .child(
                 div()

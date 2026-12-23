@@ -20,8 +20,9 @@ use ahjo_app_kit::zoom::{self, Zoom};
 use ahjo_app_kit::{Build, Error, Host, Hub, Mounted, declared, mount as mount_page};
 use ahjo_core::frame::{overlap, reserved};
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseUpEvent, Pixels, Point, Subscription, Task, Window,
+    App, AppContext, Context, DispatchPhase, Entity, FocusHandle, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Styled, Subscription, Task, Window,
+    canvas,
 };
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -377,17 +378,27 @@ impl Shell {
         }
     }
 
-    /// A press anywhere, before the part of the panel it is in, if any, takes
-    /// it as its own.
-    pub(crate) fn pressed(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.acts_in(None, cx);
+    /// Hears a press anywhere in the window, one in a layer over the page
+    /// too: it is in no part of the panel, until the part it is in, if any,
+    /// hears it after this. First of the window's content, so it is before.
+    pub(crate) fn hears_presses(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let me = cx.weak_entity();
+        let listen = move |_, (), window: &mut Window, _: &mut App| {
+            window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    let _ = me.update(cx, |s, cx| s.acts_in(None, cx));
+                }
+            });
+        };
+        canvas(|_, _, _| (), listen).absolute().size_0()
     }
 
     /// The user acts in part `part` of the panel, or in none. A popup acts
     /// for where it was opened: a key or a press in it changes nothing.
     fn acts_in(&self, part: Option<PartId>, cx: &mut Context<Self>) {
         self.hub.update(cx, |h, cx| {
-            if h.frame.read(cx).stack.top().is_none() {
+            let stack = &h.frame.read(cx).stack;
+            if !matches!(stack.top(), Some(frame::Surface::Popup(_))) {
                 h.act_in_panel(part);
             }
         });
