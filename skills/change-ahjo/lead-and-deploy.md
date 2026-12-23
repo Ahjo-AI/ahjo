@@ -67,12 +67,13 @@ pages: `open` (as `--page`), `click <x> <y>` at the pixels of the last
 screenshot, `type <text>`, `key enter|escape|tab|...` and `shot <name>`
 (`swarm-<name>.png`). Clicks and keys are posted to the scratch window
 alone, never through their keyboard or mouse. They carry no Alt or Ctrl, so
-a chord runs from the Keys panel: click Keys at the tab bar's right, then
-its row. Take a first try's screenshot to find the coordinates:
+a chord runs from the Keys panel: click Keys at the tab bar's right,
+type the row's words and press Enter. Take a first try's screenshot to find
+the Keys button:
 
 ```sh
 skills/change-ahjo/try-windows <commit> --app swarm --page 'sessions --session agent' \
-  --step 'click 1419 55' --step 'shot keys' --step 'click 424 521' \
+  --step 'click 1419 55' --step 'shot keys' --step 'type report an issue' --step 'key enter' \
   --step 'type This panel will not close' --step 'shot report' --step 'key escape'
 ```
 
