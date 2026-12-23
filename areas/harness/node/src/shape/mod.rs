@@ -184,24 +184,18 @@ pub fn git_root(dir: &Path) -> Option<PathBuf> {
 }
 
 /// The repository a worktree belongs to: a `.git` file naming
-/// `<repo>/.git/worktrees/<name>` gives `<repo>`; a `.git` folder gives
-/// its own folder.
+/// `<repo>/.git/worktrees/<name>` gives `<repo>`. A `.git` folder gives its
+/// own folder, and so does the `.git` file of a submodule, which names a
+/// folder under `<outer>/.git/modules` and is a repository of its own.
 pub fn main_root(root: &Path) -> PathBuf {
-    let git = root.join(".git");
-    if git.is_file()
-        && let Ok(text) = std::fs::read_to_string(&git)
-        && let Some(dir) = text.trim().strip_prefix("gitdir:")
-    {
-        let dir = root.join(dir.trim());
-        if let Some(repo) = dir
-            .ancestors()
-            .find(|a| a.file_name().is_some_and(|n| n == ".git"))
-            .and_then(Path::parent)
-        {
-            return repo.to_owned();
-        }
-    }
-    root.to_owned()
+    let main = || {
+        let text = std::fs::read_to_string(root.join(".git")).ok()?;
+        let own = root.join(text.trim().strip_prefix("gitdir:")?.trim());
+        let worktrees = own.parent().filter(|at| at.ends_with("worktrees"))?;
+        let git = worktrees.parent().filter(|at| at.ends_with(".git"))?;
+        git.parent().map(Path::to_owned)
+    };
+    main().unwrap_or_else(|| root.to_owned())
 }
 
 /// Where a path leads when it, or a folder on the way to it, is a link.
@@ -575,6 +569,25 @@ mod tests {
     fn imports_skip_code_and_addresses() {
         let text = "See @docs/a.md and @~/notes.md.\n`@not/this.md`\n```\n@nor/this.md\n```\nmail me@host.com @./b.md";
         assert_eq!(imports(text), ["docs/a.md", "~/notes.md", "./b.md"]);
+    }
+
+    #[test]
+    fn a_worktree_belongs_to_its_repository_and_a_submodule_to_itself() {
+        let at = std::env::temp_dir().join(format!("ahjo-main-root-{}", std::process::id()));
+        let repo = at.join("repo");
+        let named = |folder: &str, git: &str| {
+            let root = at.join(folder);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join(".git"), format!("gitdir: {git}\n")).unwrap();
+            main_root(&root)
+        };
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        assert_eq!(main_root(&repo), repo);
+        let worktree = repo.join(".git/worktrees/one");
+        assert_eq!(named("one", &worktree.to_string_lossy()), repo);
+        let outer = "../.git/modules/part";
+        assert_eq!(named("repo/part", outer), repo.join("part"));
+        std::fs::remove_dir_all(at).unwrap();
     }
 
     #[test]
