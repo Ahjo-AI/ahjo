@@ -240,12 +240,17 @@ impl Issue {
             {
                 self.list_scroll.scroll_to_item(at);
             }
-            body = body.child(
-                pane::scroll("issue-list")
-                    .flex_1()
-                    .track_scroll(&self.list_scroll)
-                    .children(rows),
-            );
+            let typed = self.search.read(cx).text.trim().to_owned();
+            body = if rows.is_empty() && !typed.is_empty() {
+                body.child(pane::empty(t, format!("Nothing matches “{typed}”."), None))
+            } else {
+                body.child(
+                    pane::scroll("issue-list")
+                        .flex_1()
+                        .track_scroll(&self.list_scroll)
+                        .children(rows),
+                )
+            };
         } else if self.entries.is_empty() {
             body = body.child(pane::empty(t, self.why_empty(cx), None));
         } else {
