@@ -195,6 +195,22 @@ mod tests {
 
     const FILE: &str = "/home/u/.claude/settings.json";
 
+    /// `text` without its stand-ins' tags: a tag is random hex, which can hold
+    /// the digits of a secret by chance.
+    fn without_tags(text: &str) -> String {
+        let mut parts = text.split("(set, not shown ");
+        let mut out = parts.next().unwrap_or_default().to_owned();
+        for part in parts {
+            let (tag, rest) = part.split_once(')').expect("a stand-in ends");
+            assert!(
+                tag.len() == 8 && tag.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{tag}"
+            );
+            out.push_str(rest);
+        }
+        out
+    }
+
     #[test]
     fn a_secret_is_shown_nowhere_and_put_back_where_it_was() {
         for (key, value) in [
@@ -245,7 +261,7 @@ mod tests {
             let shown = setting(FILE, key, &value);
             let text = shown.to_string();
             assert!(not_shown(&text) && !text.contains("wren"), "{key}: {text}");
-            assert!(!text.contains("482"), "{key}: {text}");
+            assert!(!without_tags(&text).contains("482"), "{key}: {text}");
             let back = |file, key, now| put_back(file, key, &shown, now);
             assert_eq!(back(FILE, key, Some(&value)).unwrap(), value, "{key}");
             // Not elsewhere, and not once the value is another.
@@ -449,7 +465,8 @@ mod tests {
             ("curl --user=wren: x", "wren"),
         ] {
             let shown = command(FILE, "Stop", run);
-            assert!(not_shown(&shown) && !shown.contains(kept), "{shown}");
+            assert!(not_shown(&shown), "{shown}");
+            assert!(!without_tags(&shown).contains(kept), "{shown}");
         }
         let run = "docker run -u 1000:1000 -p 80:80 mongo";
         assert_eq!(command(FILE, "Stop", run), run);
