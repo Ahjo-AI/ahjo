@@ -1,18 +1,20 @@
 #!/bin/sh
-# Install Ahjo Swarm, or Ahjo Desk alone, on this Linux machine from a GitHub
+# Install Ahjo Swarm, or Ahjo Desk or Ahjo Brain alone, on this Linux machine from a GitHub
 # release. Attached to every release; run it as the user who will use Ahjo:
 #
 #   curl -fsSL https://github.com/Ahjo-AI/ahjo/releases/latest/download/install.sh | sh
 #   wget -qO- https://github.com/Ahjo-AI/ahjo/releases/latest/download/install.sh | sh
 #
-# and for Ahjo Desk alone, with "| sh -s -- desk" at the end.
+# and for Ahjo Desk or Ahjo Brain alone, with "| sh -s -- desk" or
+# "| sh -s -- brain" at the end.
 #
 # A person or their coding agent runs it unchanged: it asks nothing, prints
 # one line per step and stops at the first problem with the fix named. The
 # exit codes and options are in usage() below (sh install.sh --help).
 #
 # The release's archive holds ahjo-<version>-x86_64-linux/ with ahjo,
-# ahjo-swarm, desk and ahjo-desk; SHA256SUMS lists every asset (ahjo-ssz1.2.1).
+# ahjo-swarm, desk, ahjo-desk, brain, ahjo-brain and brain-model/, what Brain
+# searches by meaning with; SHA256SUMS lists every asset (ahjo-ssz1.2.1).
 # ahjo install puts Swarm's or Desk's in ~/.local/bin and starts Swarm's node
 # or Desk's server as a systemd user unit.
 #
@@ -28,7 +30,7 @@ repo=Ahjo-AI/ahjo
 
 usage() {
 	cat <<'EOF'
-usage: install.sh [desk [NAME] [--backup FOLDER]] [--version X.Y.Z]
+usage: install.sh [desk [NAME] [--backup FOLDER] | brain [NAME]] [--version X.Y.Z]
 Install Ahjo Swarm (ahjo and the ahjo-swarm app) into ~/.local/bin from a
 release, and start this machine's node as a systemd user unit (ahjo install).
 Linux on x86_64, WSL included. Needs tmux, git, bd (Beads), curl or wget, tar
@@ -44,6 +46,12 @@ and sha256sum; gh, claude and codex are used when present.
               settings, but not its address or its connection to a brain; one
               that is already here is never written over
 
+  brain       install Ahjo Brain instead: the brain command, the ahjo-brain app,
+              what it searches by meaning with (about 60 MB) and a brain
+              server as a systemd user unit (ahjo install brain), with ahjo to
+              upgrade and remove them. It needs git, but no Swarm, tmux or bd.
+              NAME: the brain server's (default main)
+
 The archive is checked against the SHA256SUMS of the same release, both
 fetched over HTTPS from GitHub, so this first install trusts HTTPS and GitHub.
 With gh signed in, the build's GitHub attestation is checked as well. ahjo
@@ -58,7 +66,7 @@ Exit codes:
   2  the command line was wrong
   3  this machine or account cannot run Ahjo: not Linux, not x86_64, or root
   4  a required program is missing: tmux, git, bd, curl or wget, tar, sha256sum
-     (for desk: curl or wget, tar, sha256sum)
+     (for desk: curl or wget, tar, sha256sum; for brain: git as well)
   5  systemd user services are not available: WSL without systemd, no user
      manager, or lingering off
   6  the download failed: no network, or no such release
@@ -119,7 +127,12 @@ check_machine() {
 check_programs() {
 	missing=
 	required='tar sha256sum'
-	[ "$product" = desk ] || required="tmux git bd $required"
+	case $product in
+	desk) ;;
+	# A brain keeps its history in Git.
+	brain) required="git $required" ;;
+	*) required="tmux git bd $required" ;;
+	esac
 	for program in $required; do
 		have "$program" || missing="$missing $program"
 	done
@@ -166,6 +179,14 @@ check_systemd() {
 }
 
 check_optional() {
+	if [ "$product" = brain ]; then
+		# Git has no commit without them, so the first page would be refused.
+		if ! git config --get user.name >/dev/null 2>&1 || ! git config --get user.email >/dev/null 2>&1; then
+			warn "Git does not know your name yet, and Ahjo Brain commits each change to its pages in it: git config --global user.name 'Your Name'; git config --global user.email you@example.com"
+		fi
+		have claude || have codex || warn "neither claude nor codex is on PATH; Ahjo Brain works without them, but brain ask needs one to answer (then run this again so the server's PATH has it)"
+		return
+	fi
 	if [ "$product" = desk ]; then
 		if ! have ffmpeg || ! have ffprobe; then
 			warn "ffmpeg is not on PATH; Ahjo Desk works without it, but does not prepare clips for the phone. On Ubuntu or Debian: sudo apt-get install -y ffmpeg"
@@ -244,11 +265,12 @@ unpack() {
 		"report it at https://github.com/$repo/issues"
 	case $product in
 	desk) app=$dir/ahjo-desk programs='desk ahjo-desk' ;;
+	brain) app=$dir/ahjo-brain programs='brain ahjo-brain' ;;
 	*) app=$dir/ahjo-swarm programs=ahjo-swarm ;;
 	esac
 	for program in $programs; do
 		[ -x "$dir/$program" ] || die 7 "$archive holds no ${archive%.tar.gz}/$program; nothing was installed" \
-			"$([ "$product" = desk ] && echo "Ahjo $version may be from before Ahjo Desk was released: leave out --version; otherwise ")report it at https://github.com/$repo/issues"
+			"$([ "$product" = swarm ] || echo "Ahjo $version may be from before $title was released: leave out --version; otherwise ")report it at https://github.com/$repo/issues"
 	done
 	if have ldd; then
 		libraries=$(ldd "$app" 2>/dev/null | awk '/not found/ { printf "%s ", $1 }')
@@ -259,13 +281,18 @@ unpack() {
 
 install_product() {
 	# The unit keeps this PATH, so the node finds tmux, bd, the agent programs
-	# and ahjo itself where this shell does, and Desk's server ffmpeg.
+	# and ahjo itself where this shell does, Desk's server ffmpeg and Brain's Git.
 	case ":$PATH:" in
 	*":$HOME/.local/bin:"*) on_path=yes ;;
 	*) on_path=no PATH="$HOME/.local/bin:$PATH" ;;
 	esac
 	export PATH
-	if [ "$product" = desk ]; then
+	if [ "$product" = brain ]; then
+		say "installing: ahjo install brain, into $HOME/.local/bin as a systemd user unit"
+		"$dir/ahjo" install brain ${name:+"$name"} --app "$app" </dev/null || die 8 "ahjo install brain failed (above)" \
+			"if another build of Ahjo Brain already runs here, ahjo upgrade --release $version replaces it"
+		say "done: Ahjo Brain $version is installed; open the app with ahjo-brain, and an agent searches with brain search and writes with brain write (brain --help)"
+	elif [ "$product" = desk ]; then
 		say "installing: ahjo install desk, into $HOME/.local/bin as a systemd user unit"
 		set -- install desk ${name:+"$name"} --app "$app"
 		fix="if another build of Ahjo Desk already runs here, ahjo upgrade --release $version replaces it"
@@ -284,6 +311,7 @@ install_product() {
 	# those to 127.0.0.1 too, unless network_access is on (ahjo-ssz1.2.6).
 	case $product in
 	desk) server="Ahjo Desk" command=desk ;;
+	brain) server="Ahjo Brain" command=brain ;;
 	*) server="the node" command=ahjo ;;
 	esac
 	! have codex || printf '%s\n' \
@@ -316,7 +344,8 @@ main() {
 		--backup=*) [ -n "${1#--backup=}" ] || die 2 "--backup needs the folder desk backup made"
 			backup=${1#--backup=}
 			shift ;;
-		desk) product=desk title="Ahjo Desk"
+		desk | brain) product=$1 title="Ahjo Desk"
+			[ "$product" = desk ] || title="Ahjo Brain"
 			shift
 			# Its name may follow; ahjo says what one may be.
 			case ${1-} in

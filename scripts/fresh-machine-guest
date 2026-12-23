@@ -35,6 +35,15 @@
 #   fresh-machine-guest desk-uninstall   ahjo uninstall desk, and what it leaves
 #   fresh-machine-guest desk-kept        installed again, the ask is still there
 #
+# and for scripts/fresh-brain-check (ahjo-ssz1.5.6), Ahjo Brain alone:
+#
+#   fresh-machine-guest brain-before     git and a name in it, no tmux, bd or ahjo, and a snapshot of ~
+#   fresh-machine-guest brain-checks     Brain's server, programs and model, no node
+#   fresh-machine-guest brain-write      pages written, and found by word and by meaning
+#   fresh-machine-guest brain-app        the app on an Xvfb display, and its screenshot
+#   fresh-machine-guest brain-uninstall  ahjo uninstall brain, and what it leaves
+#   fresh-machine-guest brain-kept       installed again, the pages are still there
+#
 # Each check prints "PASS <name>: ..." or "FAIL <name>: ..."; the driver
 # counts them. Everything the node answered is kept in ~/answers for the
 # names check and for the driver to copy out.
@@ -588,6 +597,17 @@ desk_port=7320
 desk_at=http://127.0.0.1:$desk_port
 desk_unit=ahjo-desk-main.service
 
+# of PRODUCT: the product_* functions below are about it, installed alone.
+of() {
+	product=$1
+	case $product in
+	desk) its_port=$desk_port ;;
+	brain) its_port=7330 ;;
+	esac
+	at=http://127.0.0.1:$its_port
+	unit=ahjo-$product-main.service
+}
+
 # lacks PROGRAM...: a check that each is not on PATH.
 lacks() {
 	local program
@@ -607,19 +627,19 @@ desk_before() {
 	if sudo -n true 2>/dev/null; then fail no-sudo "$USER can sudo"; else pass no-sudo "$USER cannot sudo"; fi
 }
 
-desk_checks() {
-	if curl -fsS -m 10 "$desk_at/api/health" >"$answers/desk-health.json"; then
-		pass desk-answers "$desk_at/api/health: $(cat "$answers/desk-health.json")"
+product_checks() {
+	if curl -fsS -m 10 "$at/api/health" >"$answers/$product-health.json"; then
+		pass "$product-answers" "$at/api/health: $(cat "$answers/$product-health.json")"
 	else
-		fail desk-answers "nothing answers on $desk_at"
+		fail "$product-answers" "nothing answers on $at"
 	fi
-	if systemctl --user is-active --quiet "$desk_unit" && systemctl --user is-enabled --quiet "$desk_unit"; then
-		pass desk-unit "$desk_unit is active, and starts with the machine"
+	if systemctl --user is-active --quiet "$unit" && systemctl --user is-enabled --quiet "$unit"; then
+		pass "$product-unit" "$unit is active, and starts with the machine"
 	else
-		fail desk-unit "$desk_unit is $(systemctl --user is-active "$desk_unit"), $(systemctl --user is-enabled "$desk_unit" 2>&1)"
+		fail "$product-unit" "$unit is $(systemctl --user is-active "$unit"), $(systemctl --user is-enabled "$unit" 2>&1)"
 	fi
 	local program
-	for program in ahjo desk ahjo-desk; do
+	for program in ahjo "$product" "ahjo-$product"; do
 		if [[ -x $HOME/.local/bin/$program ]]; then
 			pass "has-$program" "$HOME/.local/bin/$program"
 		else
@@ -632,12 +652,17 @@ desk_checks() {
 	else
 		fail no-node "Ahjo Swarm or a node of it is here"
 	fi
-	if ahjo installed >"$answers/installed.txt" 2>&1 && grep -Eq '^desk +main +127\.0\.0\.1:'"$desk_port"' .* ok$' "$answers/installed.txt"; then
-		pass installed "ahjo installed lists Desk, and that it is well"
+	if ahjo installed >"$answers/installed.txt" 2>&1 && grep -Eq "^$product +main +127\.0\.0\.1:$its_port .* ok\$" "$answers/installed.txt"; then
+		pass installed "ahjo installed lists it, and that it is well"
 	else
 		fail installed "ahjo installed: $(head -c 300 "$answers/installed.txt")"
 	fi
 	sed 's/^/  /' "$answers/installed.txt"
+}
+
+desk_checks() {
+	of desk
+	product_checks
 }
 
 # An agent posts an ask and waits; the answer, typed as the user would,
@@ -687,84 +712,99 @@ desk_ask() {
 
 # The app finds the server by the address install wrote for it, with no
 # argument here.
-desk_app() {
+product_app() {
 	local shot=$HOME/app/shot.xwd icd app_pid reached=no
 	mkdir -p "$HOME/app"
 	Xvfb :7 -screen 0 1600x1000x24 -nolisten tcp >"$HOME/app/xvfb.log" 2>&1 &
 	sleep 3
 	icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
-	env DISPLAY=:7 VK_ICD_FILENAMES="${icd[0]}" AHJO_DESK_BOUNDS=0,0,1600,1000 \
-		ahjo-desk >"$answers/desk-app.log" 2>&1 &
+	env DISPLAY=:7 VK_ICD_FILENAMES="${icd[0]}" "AHJO_${product^^}_BOUNDS=0,0,1600,1000" \
+		"ahjo-$product" >"$answers/$product-app.log" 2>&1 &
 	app_pid=$!
 	for _ in $(seq 1 1200); do
 		kill -0 "$app_pid" 2>/dev/null || break
-		if ss -tnpH dst "127.0.0.1:$desk_port" | grep -q "pid=$app_pid,"; then
+		if ss -tnpH dst "127.0.0.1:$its_port" | grep -q "pid=$app_pid,"; then
 			reached=yes
 			break
 		fi
 		sleep 0.2
 	done
 	if [[ $reached == yes ]]; then
-		pass desk-app-reaches "ahjo-desk connected to $desk_at by itself"
+		pass "$product-app-reaches" "ahjo-$product connected to $at by itself"
 	else
-		fail desk-app-reaches "ahjo-desk never connected to $desk_at: $(tail -5 "$answers/desk-app.log"); desk.json: $(cat "$HOME/.config/ahjo/desk.json" 2>&1)"
+		fail "$product-app-reaches" "ahjo-$product never connected to $at: $(tail -5 "$answers/$product-app.log"); $product.json: $(cat "$HOME/.config/ahjo/$product.json" 2>&1)"
 	fi
 	# Let it draw, under software rendering.
 	sleep 30
 	if kill -0 "$app_pid" 2>/dev/null; then
-		pass desk-app-runs "it still runs after 30 s"
+		pass "$product-app-runs" "it still runs after 30 s"
 	else
-		fail desk-app-runs "it ended: $(tail -5 "$answers/desk-app.log")"
+		fail "$product-app-runs" "it ended: $(tail -5 "$answers/$product-app.log")"
 	fi
-	if xwd -root -display :7 -out "$shot"; then pass desk-app-screenshot "taken"; else fail desk-app-screenshot "xwd failed"; fi
+	if xwd -root -display :7 -out "$shot"; then pass "$product-app-screenshot" "taken"; else fail "$product-app-screenshot" "xwd failed"; fi
 	kill "$app_pid" %1 2>/dev/null
 	wait 2>/dev/null
-	journalctl --user -u "$desk_unit" --no-pager >"$answers/desk-server.log" 2>&1
-	if grep -qi 'panicked' "$answers/desk-server.log" "$answers/desk-app.log"; then
-		fail desk-logs "a panic: $(grep -him1 'panicked' "$answers/desk-server.log" "$answers/desk-app.log")"
+	journalctl --user -u "$unit" --no-pager >"$answers/$product-server.log" 2>&1
+	if grep -qi 'panicked' "$answers/$product-server.log" "$answers/$product-app.log"; then
+		fail "$product-logs" "a panic: $(grep -him1 'panicked' "$answers/$product-server.log" "$answers/$product-app.log")"
 	else
-		pass desk-logs "no panic in the server's or the app's log"
+		pass "$product-logs" "no panic in the server's or the app's log"
 	fi
 	names_check
 }
 
-# What the server's unit says, but for PATH.
-desk_unit() {
-	grep -v '^Environment="\?PATH=' "$HOME/.config/systemd/user/$desk_unit"
+desk_app() {
+	of desk
+	product_app
 }
 
-desk_uninstall() {
-	local out code left=() program data=$HOME/.local/share/ahjo/desk extra
-	out=$(ahjo uninstall desk 2>&1)
+# What the server's unit says, but for PATH.
+product_unit() {
+	grep -v '^Environment="\?PATH=' "$HOME/.config/systemd/user/$unit"
+}
+
+desk_unit() {
+	of desk
+	product_unit
+}
+
+product_uninstall() {
+	local out code left=() program data=$HOME/.local/share/ahjo/$product extra
+	out=$(ahjo uninstall "$product" 2>&1)
 	code=$?
 	printf '%s\n' "$out" | sed 's/^/  /'
-	if [[ $code == 0 ]]; then pass uninstall-exit "ahjo uninstall desk exited 0"; else fail uninstall-exit "ahjo uninstall desk exited $code"; fi
-	for program in ahjo desk ahjo-desk; do
+	if [[ $code == 0 ]]; then pass uninstall-exit "ahjo uninstall $product exited 0"; else fail uninstall-exit "ahjo uninstall $product exited $code"; fi
+	for program in ahjo "$product" "ahjo-$product"; do
 		[[ -e $HOME/.local/bin/$program ]] && left+=("$program")
 	done
-	[[ -e $HOME/.config/systemd/user/$desk_unit ]] && left+=(unit)
-	curl -fsS -m 5 "$desk_at/api/health" >/dev/null 2>&1 && left+=(answering)
+	[[ -e $HOME/.config/systemd/user/$unit ]] && left+=(unit)
+	curl -fsS -m 5 "$at/api/health" >/dev/null 2>&1 && left+=(answering)
 	if [[ ${#left[@]} == 0 ]]; then
-		pass uninstall-removes "no unit, no programs, nothing answers on $desk_port"
+		pass uninstall-removes "no unit, no programs, nothing answers on $its_port"
 	else
 		fail uninstall-removes "still here: ${left[*]}"
 	fi
 	if [[ -n $(find "$data" -type f 2>/dev/null | head -1) ]]; then
-		pass uninstall-keeps-asks "$data stays"
+		pass uninstall-keeps-data "$data stays"
 	else
-		fail uninstall-keeps-asks "nothing is left in $data"
+		fail uninstall-keeps-data "nothing is left in $data"
 	fi
 	home_files >"$answers/home-after.txt"
 	extra=$(comm -13 "$answers/home-before.txt" "$answers/home-after.txt" |
 		grep -vE "^$HOME/\.config(/ahjo(/.*)?|/systemd(/user)?)?$" |
-		grep -vE "^$HOME/\.local(/bin|/state|/share(/ahjo(/desk(/.*)?)?)?)?$" |
-		grep -vE "^$HOME/\.cache(/mesa_shader_cache(/.*)?)?$")
+		grep -vE "^$HOME/\.local(/bin|/state|/share(/ahjo(/$product(/.*)?)?)?)?\$" |
+		grep -vE "^$HOME/\.cache(/mesa_shader_cache(/.*)?|/ahjo-$product(/.*)?)?\$")
 	if [[ -z $extra ]]; then
-		pass uninstall-leaves-nothing "beside its settings, its asks, empty folders and Mesa's cache, ~ is as before"
+		pass uninstall-leaves-nothing "beside its settings, its data, empty folders and the app's and Mesa's cache, ~ is as before"
 	else
 		fail uninstall-leaves-nothing "left in $HOME: $(head -40 <<<"$extra" | sed 's/^/  /')"
 	fi
 	echo "settings left: $(find "$HOME/.config/ahjo" -type f | tr '\n' ' ')"
+}
+
+desk_uninstall() {
+	of desk
+	product_uninstall
 }
 
 desk_kept() {
@@ -880,15 +920,110 @@ desk_moved_answers() {
 	fi
 }
 
+# Ahjo Brain alone (ahjo-ssz1.5.6).
+
+model=$HOME/.local/share/ahjo/brain-model
+
+brain_before() {
+	mkdir -p "$answers"
+	# The user's own, as install.sh asks for.
+	git config --global user.name Robin
+	git config --global user.email robin@example.invalid
+	home_files >"$answers/home-before.txt"
+	lacks tmux bd ahjo brain ahjo-brain
+	if sudo -n true 2>/dev/null; then fail no-sudo "$USER can sudo"; else pass no-sudo "$USER cannot sudo"; fi
+}
+
+brain_checks() {
+	of brain
+	product_checks
+	if [[ -s $model/model.onnx && -s $model/libonnxruntime.so && -s $model/onnxruntime-LICENSE ]]; then
+		pass brain-model "$model: $(du -sh "$model" | cut -f1)"
+	else
+		fail brain-model "in $model: $(ls "$model" 2>&1 | tr '\n' ' ')"
+	fi
+}
+
+# An agent writes pages, and finds them by their words and by what they mean.
+brain_write() {
+	local pages found=no
+	printf '# The lamp by the gate\n\nIts oak post rotted, so a new one went in.\n' >"$answers/lamp.md"
+	printf '# Bread\n\nFlour, water, salt and a day of waiting.\n' >"$answers/bread.md"
+	if {
+		brain write notes/lamp.md -m "The lamp" --new --file "$answers/lamp.md" &&
+			brain write notes/bread.md -m "Bread" --new --file "$answers/bread.md"
+	} >"$answers/brain-write.txt" 2>&1; then
+		pass brain-writes "$(tail -1 "$answers/brain-write.txt")"
+	else
+		fail brain-writes "$(head -c 500 "$answers/brain-write.txt")"
+		return
+	fi
+	pages=$(brain where --pages)
+	if [[ $(git -C "$pages" log --format=%s 2>&1 | tr '\n' ' ') == "Bread The lamp " && -z $(git -C "$pages" status --short) ]]; then
+		pass brain-commits "$pages holds a commit for each page, by $(git -C "$pages" log -1 --format=%an)"
+	else
+		fail brain-commits "$pages: $(git -C "$pages" log --oneline 2>&1 | head -5); $(git -C "$pages" status --short)"
+	fi
+	if brain search rotted >"$answers/brain-search.txt" 2>&1 && grep -q 'The lamp by the gate' "$answers/brain-search.txt"; then
+		pass brain-search "by a word on the page"
+	else
+		fail brain-search "$(head -c 500 "$answers/brain-search.txt")"
+	fi
+	# No word of it is on the page; the model reads the pages in its own time.
+	for _ in $(seq 1 60); do
+		brain search timber pillar replaced outdoors >"$answers/brain-meaning.txt" 2>&1
+		if grep -q 'The lamp by the gate' "$answers/brain-meaning.txt"; then
+			found=yes
+			break
+		fi
+		sleep 2
+	done
+	if [[ $found == yes ]]; then
+		pass brain-meaning "found by what it means"
+	else
+		fail brain-meaning "$(head -c 500 "$answers/brain-meaning.txt")"
+	fi
+	if brain show lamp >"$answers/brain-show.txt" 2>&1 && grep -q 'oak post' "$answers/brain-show.txt"; then
+		pass brain-show "the page reads back"
+	else
+		fail brain-show "$(head -c 500 "$answers/brain-show.txt")"
+	fi
+	lacks tmux bd
+}
+
+brain_unit() {
+	of brain
+	product_unit
+}
+
+brain_app() {
+	of brain
+	product_app
+}
+
+brain_uninstall() {
+	of brain
+	product_uninstall
+	if [[ ! -e $model ]]; then pass uninstall-model "$model is gone"; else fail uninstall-model "$model is left"; fi
+}
+
+brain_kept() {
+	if brain show lamp >"$answers/brain-kept.txt" 2>&1 && grep -q 'oak post' "$answers/brain-kept.txt"; then
+		pass pages-come-back "the page is there after uninstall and install"
+	else
+		fail pages-come-back "brain show lamp: $(head -c 300 "$answers/brain-kept.txt")"
+	fi
+}
+
 case ${1-} in
 before | install | checks | app | uninstall | listen | deploy | follow | followed) "$@" ;;
-follow-before | follow-checks | follow-refuses | desk-before | desk-checks | desk-ask | desk-unit | desk-app | desk-uninstall | desk-kept | desk-backup | desk-damage | desk-nothing | desk-moved | desk-moved-answers)
+follow-before | follow-checks | follow-refuses | desk-before | desk-checks | desk-ask | desk-unit | desk-app | desk-uninstall | desk-kept | desk-backup | desk-damage | desk-nothing | desk-moved | desk-moved-answers | brain-before | brain-checks | brain-write | brain-unit | brain-app | brain-uninstall | brain-kept)
 	command=${1//-/_}
 	shift
 	"$command" "$@"
 	;;
 *)
-	echo "usage: fresh-machine-guest before|install [args]|checks|app [display]|uninstall|listen ADDR|deploy NAME URL|follow-before|follow URL|follow-checks URL|followed SHA|follow-refuses|desk-before|desk-checks|desk-ask|desk-unit|desk-app|desk-uninstall|desk-kept|desk-backup|desk-damage|desk-nothing|desk-moved|desk-moved-answers" >&2
+	echo "usage: fresh-machine-guest before|install [args]|checks|app [display]|uninstall|listen ADDR|deploy NAME URL|follow-before|follow URL|follow-checks URL|followed SHA|follow-refuses|desk-before|desk-checks|desk-ask|desk-unit|desk-app|desk-uninstall|desk-kept|desk-backup|desk-damage|desk-nothing|desk-moved|desk-moved-answers|brain-before|brain-checks|brain-write|brain-unit|brain-app|brain-uninstall|brain-kept" >&2
 	exit 2
 	;;
 esac

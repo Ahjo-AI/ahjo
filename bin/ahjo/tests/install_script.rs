@@ -279,7 +279,7 @@ impl Trial {
             ),
             None => write_script(&inside.join("ahjo"), FAKE_AHJO),
         }
-        for program in ["ahjo-swarm", "desk", "ahjo-desk"] {
+        for program in ["ahjo-swarm", "desk", "ahjo-desk", "brain", "ahjo-brain"] {
             write_script(&inside.join(program), PRESENT);
         }
         let out = self.release_dir(version);
@@ -524,6 +524,8 @@ fn an_archive_without_a_program_it_installs_is_refused() {
         ("ahjo-swarm", &[][..]),
         ("desk", &["desk"][..]),
         ("ahjo-desk", &["desk"][..]),
+        ("brain", &["brain"][..]),
+        ("ahjo-brain", &["brain"][..]),
     ] {
         let trial = Trial::new();
         trial.release("0.2.0", None, true);
@@ -580,6 +582,39 @@ fn desk_alone_installs_without_what_only_swarm_needs() {
         .exits(8)
         .says("ahjo install desk failed")
         .says("ahjo upgrade --release 0.1.0 replaces it");
+}
+
+/// `install.sh brain` needs Git but nothing else of Swarm's, and runs
+/// `ahjo install brain` with its app beside it.
+#[test]
+fn brain_alone_installs_with_git_and_not_what_only_swarm_needs() {
+    let trial = Trial::new().with_releases();
+    for program in ["tmux", "bd", "claude", "codex"] {
+        trial.remove(program);
+    }
+    let ran = trial.run(&["brain"]);
+    ran.exits(0)
+        .says("done: Ahjo Brain 0.2.0 is installed")
+        .says("brain ask needs one to answer");
+    // The stand-in for Git knows a name.
+    assert!(!ran.said().contains("does not know your name"));
+    let runs = trial.ahjo_runs();
+    assert!(runs.starts_with("install brain --app "), "{runs}");
+    assert!(runs.trim_end().ends_with("/ahjo-brain"), "{runs}");
+    trial.run(&["brain", "grove"]).exits(0);
+    assert!(trial.ahjo_runs().contains("\ninstall brain grove --app "));
+    trial
+        .run(&["brain", "--backup", "/tmp"])
+        .exits(2)
+        .says("--backup goes with desk");
+
+    trial.fake("git", "#!/bin/sh\nexit 1\n");
+    trial
+        .run(&["brain"])
+        .exits(0)
+        .says("Git does not know your name yet");
+    trial.remove("git");
+    trial.run(&["brain"]).exits(4).says("git is missing");
 }
 
 /// `install.sh desk --backup FOLDER` hands the folder on as it was given,

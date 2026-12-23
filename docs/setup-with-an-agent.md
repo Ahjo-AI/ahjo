@@ -16,7 +16,9 @@ with a node when this machine is one or uses one; otherwise ask. If there is
 none, this machine becomes one: follow **Make this machine a node**. If there
 is, follow **Use an existing node from this machine**. If the user wants
 only Ahjo Desk, where agents bring them questions, follow **Set up Ahjo Desk
-alone**: it needs no node.
+alone**: it needs no node. If they want only Ahjo Brain, which keeps notes
+that they and their agents search and write, follow **Set up Ahjo Brain
+alone**: it needs none either.
 
 ## Make this machine a node
 
@@ -125,6 +127,51 @@ are not needed.
 4. **Staying current.** `ahjo upgrade --release latest` updates the server,
    the command, the app and `ahjo` together, or puts them all back.
    `ahjo uninstall desk` removes them and keeps the questions and answers.
+
+## Set up Ahjo Brain alone
+
+This works from the first release after 0.1.0. The machine is as for a node,
+Linux on x86_64 or WSL 2 with systemd user services. Git is needed; tmux and
+Beads are not.
+
+1. **Codex's sandbox.** As in step 1 of **Make this machine a node**: `brain`
+   reaches its server on this machine the same way.
+2. **Install.** Tell the user what the install does, then run it as the
+   user, without sudo:
+
+   ```sh
+   curl -fsSLO https://github.com/Ahjo-AI/ahjo/releases/latest/download/install.sh
+   sh install.sh brain
+   ```
+
+   It stops and names fixes as step 2 of **Make this machine a node** says.
+   It installs `brain`, the app `ahjo-brain` and `ahjo` in `~/.local/bin`,
+   puts what it searches by meaning with in `~/.local/share/ahjo/brain-model`
+   and starts the brain's server as the systemd user service
+   `ahjo-brain-main`. Every change to a page is a Git commit, so if it warns
+   that Git does not know the user's name, ask for the name and address to
+   set.
+3. **The pages.** Ask the user whether they have notes to use. If not, there
+   is nothing to do: the new brain is an empty Git repository, and `brain
+   where --pages` says where. If they have, the notes must be Markdown files
+   in a Git repository. Name their folder in
+   `~/.config/ahjo/brain/main.toml`, leaving its `[server]` section as it is,
+   and run `systemctl --user restart ahjo-brain-main`:
+
+   ```toml
+   [brain]
+   pages = "~/notes"
+   ```
+
+   Then `brain check` lists what it cannot read or follow in them. It changes
+   nothing.
+4. **Check it.** `ahjo installed` lists the brain with its address and
+   health. Then the user opens the app with `ahjo-brain`. `brain --help` says
+   how an agent searches, reads and writes, and **Give an agent the brain's
+   tools** below gives it to an agent as MCP tools.
+5. **Staying current.** `ahjo upgrade --release latest` updates the server,
+   the command, the app, the model and `ahjo` together, or puts them all
+   back. `ahjo uninstall brain` removes them and keeps the pages.
 
 ## Use an existing node from this machine
 
@@ -235,8 +282,7 @@ there ([other-machines.md](other-machines.md)).
 
 ## Give an agent the brain's tools
 
-Ahjo Brain's server is not published yet. On a machine that has its `brain`
-command, `brain mcp` gives an agent tools to search, read and write the brain.
+On a machine that has Ahjo Brain's `brain` command, `brain mcp` gives an agent tools to search, read and write the brain.
 It works at the brain's home and on any other machine that reaches it. Run the
 line for your agent once:
 

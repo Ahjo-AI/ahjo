@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# Installs Ahjo Brain alone on a machine that has never seen Ahjo, and checks
+# that an agent there can write pages and find them (ahjo-ssz1.5.6). As
+# scripts/fresh-brain-check does for Ahjo Brain, it builds a release of this
+# checkout in the release workflow's format, boots a throwaway Ubuntu 24.04
+# cloud image under QEMU, and there, as a user without sudo on a machine
+# with git but without tmux and bd, runs the release's install.sh brain and
+# checks:
+#
+#   - it stops with exit 4 without git and with exit 5 while lingering is
+#     off, then installs, and run again changes nothing;
+#   - Brain's server answers on its port, what it searches by meaning with
+#     is in place, and no node of Ahjo Swarm runs;
+#   - brain write makes pages, each a commit; brain search finds one by a
+#     word on it and by words that only mean what it says;
+#   - the app opens on an Xvfb display and reaches the server without being
+#     told where it is, with a screenshot;
+#   - nothing Brain answered, logged or printed names Perttu's machine
+#     (the names in fresh-machine-guest);
+#   - ahjo uninstall brain removes the unit, brain, ahjo-brain, ahjo and
+#     what it searched with, keeps the pages, and install.sh brain brings
+#     them back.
+#
+# Run it from the repository's root, through heavy (the build wants 9 GiB,
+# the VM about 5):
+#
+#   heavy run --memory 9 -- scripts/fresh-brain-check --dir <scratch folder>
+#
+# --dir, --image, --dist and --keep are as for scripts/fresh-machine-check,
+# and so are the VM's network and its use of KVM. Exit 0 when every check
+# passed.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir='' image='' dist='' keep=no
+while [[ $# -gt 0 ]]; do
+	case $1 in
+	--dir) dir=$2; shift 2 ;;
+	--image) image=$2; shift 2 ;;
+	--dist) dist=$2; shift 2 ;;
+	--keep) keep=yes; shift ;;
+	-h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+	*) echo "fresh-brain-check: unknown argument $1 (see --help)" >&2; exit 2 ;;
+	esac
+done
+[[ -n $dir ]] || { echo "fresh-brain-check: --dir is required (see --help)" >&2; exit 2; }
+case $(realpath -m "$dir")/ in "$root"/*)
+	echo "fresh-brain-check: --dir must be outside the repository" >&2; exit 2 ;;
+esac
+# A folder of this run's own, as everything in it is made and removed here.
+if [[ -e $dir && -n $(ls -A "$dir") ]]; then
+	echo "fresh-brain-check: --dir $dir is not empty; name a new folder" >&2
+	exit 2
+fi
+mkdir -p "$dir"
+dir=$(realpath "$dir")
+
+log=$dir/check.log
+exec > >(tee "$log") 2>&1
+started=$(date +%s)
+# shellcheck source=scripts/fresh-machine-vm
+. "$root/scripts/fresh-machine-vm"
+vm_needs
+
+vm_release
+vm_image
+vm_make brain
+vm_boot brain 4096
+trap vm_stop_all EXIT
+vm_memory_watch
+as() { vm_as brain "$@"; }
+vm_wait brain
+
+# The cloud image carries tmux, and a machine for Brain does not need it.
+step "without tmux (keeper, apt)"
+as keeper 'sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y -q tmux >/dev/null && echo removed'
+
+vm_put brain stranger "$releases" "$root/scripts/fresh-machine-guest"
+guest() { as stranger "bash -lc './fresh-machine-guest $*'"; }
+results=$dir/results.txt
+timings=$dir/timings.txt
+: >"$results"
+: >"$timings"
+run() { guest "$@" | tee -a "$results"; }
+# expect NAME CODE WORDS WHAT: the last install exited CODE and said WORDS.
+expect() {
+	if [[ $(tail -1 <<<"$out") == "exit $2" ]] && grep -q -- "$3" <<<"$out"; then
+		echo "PASS $1: $4" | tee -a "$results"
+	else
+		echo "FAIL $1: $(tail -1 <<<"$out")" | tee -a "$results"
+	fi
+}
+
+step "before: what the machine has"
+run brain-before
+
+step "install.sh brain without git (expect exit 4)"
+as keeper 'sudo mv /usr/bin/git /usr/bin/git.away'
+out=$(guest install brain)
+echo "$out"
+expect install-needs-git 4 "git is missing" "exit 4, naming git"
+as keeper 'sudo mv /usr/bin/git.away /usr/bin/git'
+step "install.sh brain with lingering off (expect exit 5)"
+out=$(guest install brain)
+echo "$out"
+expect install-needs-linger 5 enable-linger "exit 5, naming loginctl enable-linger"
+step "lingering on, as install.sh says"
+as stranger 'loginctl enable-linger' 2>&1 || as keeper 'sudo loginctl enable-linger stranger'
+
+step "install.sh brain"
+began=$(vm_now)
+out=$(guest install brain)
+echo "TIME install: $(vm_took "$began") s, install.sh brain from start to Brain's server answering" | tee -a "$timings"
+echo "$out"
+expect install-brain 0 "Ahjo Brain $version is installed" "exit 0"
+as stranger "cat > answers/install-brain.txt" <<<"$out"
+# The unit keeps the PATH of who installs, and Ubuntu's ~/.profile adds
+# ~/.local/bin to it once the first install has made that folder: the next
+# login's install may write that one line anew.
+step "install.sh brain at the next login (only PATH may change)"
+unit=$(guest brain-unit)
+out=$(guest install brain)
+echo "$out"
+expect install-next-login 0 "Ahjo Brain $version is installed" "exit 0"
+if [[ -n $unit && $unit == "$(guest brain-unit)" ]]; then
+	echo "PASS install-keeps-unit: the unit is as it was, but for PATH" | tee -a "$results"
+else
+	echo "FAIL install-keeps-unit: the unit changed beyond PATH: $(diff <(echo "$unit") <(guest brain-unit))" | tee -a "$results"
+fi
+step "install.sh brain again (nothing changes)"
+out=$(guest install brain)
+echo "$out"
+expect install-again 0 "Already installed" "exit 0, already installed"
+
+step "checks: the server, and no node"
+run brain-checks
+step "pages written and found"
+run brain-write
+
+step "app: libraries, Xvfb and Mesa's software Vulkan (keeper, apt)"
+as keeper 'sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q xvfb x11-apps libxkbcommon-x11-0 libxcb-xkb1 mesa-vulkan-drivers >/dev/null && echo installed'
+step "app: ahjo-brain, told nothing"
+run brain-app
+if vm_get brain stranger app/shot.xwd "$dir/shot.xwd"; then
+	ffmpeg -loglevel error -y -i "$dir/shot.xwd" "$dir/shot.png" && rm "$dir/shot.xwd"
+	echo "screenshot: $dir/shot.png"
+fi
+# An empty display is one colour; the app's page has many shades.
+shades=$(ffmpeg -loglevel error -i "$dir/shot.png" -f rawvideo -pix_fmt gray - 2>/dev/null |
+	od -An -v -tu1 -w4096 | tr -s ' ' '\n' | sort -u | grep -c . || true)
+if [[ $shades -gt 16 ]]; then
+	echo "PASS app-drawn: the screenshot has $shades shades of grey" | tee -a "$results"
+else
+	echo "FAIL app-drawn: the screenshot has $shades shades of grey: nothing drawn" | tee -a "$results"
+fi
+
+step "uninstall"
+run brain-uninstall
+step "install.sh brain once more: the pages come back"
+out=$(guest install brain)
+echo "$out"
+expect install-after 0 "Ahjo Brain $version is installed" "exit 0 after an uninstall"
+run brain-kept
+
+step "answers: copied to $dir/answers"
+vm_get brain stranger answers "$dir/answers"
+
+step "result"
+passed=$(grep -c '^PASS' "$results" || true)
+failed=$(grep -c '^FAIL' "$results" || true)
+grep '^FAIL' "$results" || true
+{
+	echo "TIME whole-run: $(($(date +%s) - started)) s"
+	echo "MEMORY the VM's peak resident: $(vm_memory_peak) GiB (given 4 GiB)"
+} >>"$timings"
+cat "$timings"
+echo "$passed passed, $failed failed, in $(($(date +%s) - started)) s; log $log"
+if [[ $failed == 0 && $passed -gt 0 ]]; then exit 0; else exit 1; fi

@@ -1,6 +1,6 @@
 # Releases: the settings, the key and how to undo them
 
-A public release of Ahjo Swarm and Ahjo Desk is a GitHub release of `Ahjo-AI/ahjo` made by
+A public release of Ahjo Swarm, Ahjo Desk and Ahjo Brain is a GitHub release of `Ahjo-AI/ahjo` made by
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) when an
 admin pushes a tag `vX.Y.Z` equal to the workspace version (`Cargo.toml`).
 `install.sh` checks its download against the release's `SHA256SUMS`, and
@@ -49,6 +49,14 @@ alone, on a VM without tmux, git and bd: `install.sh desk`, an ask whose
 answer reaches the agent waiting for it, the app finding its server, an
 uninstall that keeps the asks, and the desk set up again from a backup (about
 12 minutes).
+`scripts/fresh-brain-check`, run the same way, does it for Ahjo Brain alone,
+on a VM with git but without tmux and bd: `install.sh brain`, pages written
+and found by their words and by their meaning, the app finding its server,
+and an uninstall that keeps the pages.
+
+The release carries what Brain searches by meaning with, which
+`scripts/brain-model` fetches, pinned by hash. Keep onnxruntime at the version
+that script names: later builds can report to Microsoft.
 
 Bump `[workspace.package] version` in `Cargo.toml` on main, then tag that
 commit with the release notes as the tag's message and push the tag:

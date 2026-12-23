@@ -12,8 +12,8 @@ use it too. It runs the agent programs you already have, signed in as you.
 Ahjo is three apps with one look. Ahjo Swarm is where you run your agents.
 Ahjo Brain is for exploring what you know. Ahjo Desk is where agents bring
 you questions and pictures, and you answer. You can install Swarm today on
-Linux or WSL. Desk can be installed from the first release after 0.1.0.
-Brain is not ready yet.
+Linux or WSL. Desk and Brain can be installed from the first release after
+0.1.0.
 
 ![Ahjo Swarm: three agents at work side by side in one window](docs/images/swarm-agents-working.gif)
 
@@ -81,8 +81,29 @@ grouped with the others on its subject. Open one to read it, with the pages
 it links to and the pages that link to it. You can also search, edit and
 replay how the notes grew.
 
-**Not yet available to install.** The app is in this repository, but search
-and editing need a server that isn't published yet.
+**From the first release after 0.1.0**, this installs Brain on Linux or WSL,
+with or without Swarm. It needs Git, but neither tmux nor Beads:
+
+```sh
+curl -fsSL https://github.com/Ahjo-AI/ahjo/releases/latest/download/install.sh | sh -s -- brain
+ahjo-brain       # the app
+brain --help     # how an agent searches, reads and writes
+```
+
+It puts the `brain` command, the app and `ahjo` in `~/.local/bin` and starts
+the brain's server as a systemd user service on `127.0.0.1:7330`. Search finds
+pages by their words and by what they mean, with a small model that runs on
+your machine. A new brain is an empty Git repository in
+`~/.local/share/ahjo/brain/main/pages`. To use notes you already keep in Git,
+name their folder in `~/.config/ahjo/brain/main.toml` and restart the service:
+
+```toml
+[brain]
+pages = "~/notes"
+```
+
+`ahjo upgrade --release latest` updates it, and `ahjo uninstall brain`
+removes it and keeps your pages.
 
 ![Ahjo Brain: a map of 79 pages as stars grouped by subject](docs/images/brain-map.png)
 <sub>Ahjo Brain's map of a made-up set of 79 pages.</sub>
