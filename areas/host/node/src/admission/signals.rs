@@ -8,11 +8,19 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::time::Duration;
 
-const ASKED_TO_STOP: [i32; 3] = [libc::SIGTERM, libc::SIGHUP, libc::SIGINT];
+/// Each would end this process.
+const FOR_THE_JOB: [i32; 6] = [
+    libc::SIGTERM,
+    libc::SIGHUP,
+    libc::SIGINT,
+    libc::SIGQUIT,
+    libc::SIGUSR1,
+    libc::SIGUSR2,
+];
 const STOPS: [i32; 3] = [libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU];
 
-/// The signals that ask this process to stop, for it to read, and those that
-/// stop it (Ctrl-Z), kept off it.
+/// The signals that are the job's once there is one, for this process to read,
+/// and those that stop it (Ctrl-Z), kept off it.
 pub struct Signals {
     /// A signalfd.
     heard: File,
@@ -28,16 +36,23 @@ pub(super) struct Heard {
 }
 
 impl Signals {
-    /// Call it before the process has another thread: those begun later keep
-    /// the signals off too, and one that did not would take them.
+    /// An error when the process has another thread already: those begun later
+    /// keep the signals off too, and one that did not would take them.
     pub fn take() -> io::Result<Signals> {
+        let threads = std::fs::read_dir("/proc/self/task")?.count();
+        if threads != 1 {
+            return Err(io::Error::other(format!(
+                "A starter takes its signals before its process begins another thread, which \
+                 would be ended by them: this one has {threads} threads"
+            )));
+        }
         // SAFETY: each set is set up by the call that is first given it, and
         // the descriptor is a new one that nothing else has.
         unsafe {
             // Ignored, it would have the kernel forget how the job ended.
             libc::signal(libc::SIGCHLD, libc::SIG_DFL);
             let mut asked = set(&[]);
-            for signal in ASKED_TO_STOP {
+            for signal in FOR_THE_JOB {
                 // One the caller had ignored (nohup) stays ignored.
                 let mut now: libc::sigaction = std::mem::zeroed();
                 libc::sigaction(signal, std::ptr::null(), &mut now);

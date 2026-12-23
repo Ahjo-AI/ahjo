@@ -167,7 +167,8 @@ pub struct Asker {
     pub user: UserRef,
     pub project_folder: Measured<String>,
     pub session: Measured<AskingSession>,
-    /// The claim of the job it runs in.
+    /// The claim its environment names, Host's or not: the job it runs in or
+    /// came from.
     pub within: Option<String>,
     /// What it said it needs, before anything was filled in.
     pub declared: claims::Needs,
@@ -363,15 +364,14 @@ impl Admission {
         })
     }
 
-    /// The grant of `claim`, when its job still runs and a process in the
-    /// group at `own` (below the cgroup root) is part of that job.
-    fn around(&self, claim: &str, own: &std::path::Path) -> Result<Option<Grant>, Error> {
+    /// The grant of the job that a process in the group at `own` (below the
+    /// cgroup root) is part of.
+    fn around(&self, own: &std::path::Path) -> Result<Option<Grant>, Error> {
         let boot = self.boot()?;
         let grants = files::read(&self.folder)?.granted.into_iter();
         let mut around = grants.filter(|grant| {
             let is_inside = |group: &Group| own.starts_with(&group.path);
-            grant.claim == claim
-                && grant.group.as_ref().is_some_and(is_inside)
+            grant.group.as_ref().is_some_and(is_inside)
                 && self.standing(grant, &boot) == Standing::Holds
         });
         Ok(around.next())

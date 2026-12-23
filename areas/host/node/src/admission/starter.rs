@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use ahjo_admission::{CardNeed, Needs};
+use ahjo_admission::CardNeed;
 use ahjo_host_contract::claims::GpuNeed;
 
 use super::scope::{COULD_NOT_START, OPEN, Scope, Scopes, become_it};
@@ -22,8 +22,8 @@ use super::signals::{Heard, Signals, die_of, sleep};
 use super::{Admission, Ask, Error, Grant, Ledger, Outcome, Readings, Sccache, Standing, identity};
 use crate::meter::cgroup;
 
-/// Tells a job its claim's id. It is no proof of being in that job: a daemon
-/// takes its environment along.
+/// Tells a job its claim's id, for the record of what it asks in turn. It is
+/// no proof of being in that job: a daemon takes its environment along.
 pub const CLAIM_VARIABLE: &str = "HOST_CLAIM";
 
 const NO_ROOM: i32 = 75;
@@ -50,8 +50,7 @@ pub struct Starter<S> {
 }
 
 pub struct Job {
-    /// Its unit is the starter's to name. `asker.within` is the claim the
-    /// environment names ([`CLAIM_VARIABLE`]), true or not.
+    /// Its unit is the starter's to name.
     pub ask: Ask,
     pub command: Vec<OsString>,
     /// The group this process is in ([`own_group`]).
@@ -119,8 +118,8 @@ impl<S: Scopes> Starter<S> {
         let Some(program) = job.command.first().cloned() else {
             return fails(COULD_NOT_START, &"There is no command to start");
         };
-        let outer = match job.ask.asker.within.take().zip(job.own_group.as_deref()) {
-            Some((claim, own)) => self.admission.around(&claim, own),
+        let outer = match &job.own_group {
+            Some(own) => self.admission.around(own),
             None => Ok(None),
         };
         match outer {
@@ -130,21 +129,10 @@ impl<S: Scopes> Starter<S> {
                 if let Some(why) = needs_more(&job.ask, &outer) {
                     return fails(NO_ROOM, &why);
                 }
-                if job.ask.needs.card.is_none() || outer.needs.card.is_some() {
-                    let mut command = Command::new(&program);
-                    command.args(&job.command[1..]);
-                    signals.leave_to(&mut command);
-                    return unmeasured(Exit::Code(become_it(&mut command)));
-                }
-                // Its memory is part of what the outer claim holds already.
-                job.ask.needs = Needs {
-                    hold: 0,
-                    ceiling: job.ask.needs.ceiling.min(outer.needs.ceiling),
-                    windows: 0,
-                    card: job.ask.needs.card,
-                    all_cores: false,
-                };
-                job.ask.asker.within = Some(outer.claim);
+                let mut command = Command::new(&program);
+                command.args(&job.command[1..]);
+                signals.leave_to(&mut command);
+                return unmeasured(Exit::Code(become_it(&mut command)));
             }
         }
 
@@ -424,26 +412,28 @@ impl First {
 /// runs it is asked, as it was when the job was started without a starter;
 /// after that, all that is left in the `group` is.
 fn pass_on(heard: Heard, first: Option<&First>, group: &Path) {
-    // The terminal has sent it to the job as well.
-    if heard.number == libc::SIGINT && heard.is_from_terminal {
-        return;
-    }
-    // Both fail only for a process that has just ended.
+    let from_keys = [libc::SIGINT, libc::SIGQUIT].contains(&heard.number) && heard.is_from_terminal;
+    // Each fails only for a process that has just ended.
     match first {
+        // The terminal has sent it to the job as well.
+        Some(_) if from_keys => {}
         // SAFETY: the pidfd is open.
         Some(first) => unsafe {
             let fd = first.process.as_raw_fd();
             let info = std::ptr::null::<libc::siginfo_t>();
             libc::syscall(libc::SYS_pidfd_send_signal, fd, heard.number, info, 0);
         },
-        None => {
-            let left = cgroup::processes(group).into_iter();
-            // One outside this pid namespace is listed as 0.
-            for pid in left.filter(|pid| *pid != 0) {
-                // SAFETY: a signal to one process.
-                unsafe { libc::kill(pid as i32, heard.number) };
-            }
-        }
+        None => send_all(group, heard.number),
+    }
+    // Ctrl-Z stopped all of the job, and a stopped process acts on no signal.
+    send_all(group, libc::SIGCONT);
+}
+
+fn send_all(group: &Path, signal: i32) {
+    // One outside this pid namespace is listed as 0.
+    for pid in cgroup::processes(group).into_iter().filter(|pid| *pid != 0) {
+        // SAFETY: a signal to one process.
+        unsafe { libc::kill(pid as i32, signal) };
     }
 }
 
@@ -455,7 +445,7 @@ fn needs_more(ask: &Ask, outer: &Grant) -> Option<String> {
     let card = match (declared.gpu, has.card) {
         (Some(GpuNeed::Whole), Some(CardNeed::Memory(_))) => true,
         (Some(GpuNeed::Memory(needs)), Some(CardNeed::Memory(has))) => needs > has,
-        // With none, the card is asked for on its own.
+        (_, None) => ask.needs.card.is_some(),
         _ => false,
     };
     let what = [
@@ -469,8 +459,8 @@ fn needs_more(ask: &Ask, outer: &Grant) -> Option<String> {
     ];
     let (_, what) = what.into_iter().find(|(is_more, _)| *is_more)?;
     Some(format!(
-        "This job needs more {what} than the job it runs in has: ask for all of it with the \
-         outer job"
+        "This job needs more {what} than the job it runs in has. Trying again will not help: ask \
+         for all of it with the outer job"
     ))
 }
 

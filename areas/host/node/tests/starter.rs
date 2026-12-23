@@ -23,7 +23,7 @@ use ahjo_host::admission::{
     Admission, Ages, Ask, Asker, CLAIM_VARIABLE, Card, Exit, Job, JobEnd, Ledger, Pool, Readings,
     Sccache, Scope, Scopes, Signals, Starter, Taken, clock_ms,
 };
-use ahjo_host_contract::claims::{self, ClaimEvent, ClaimLine, EndedBy, GpuNeed, Refusal};
+use ahjo_host_contract::claims::{self, Asked, ClaimEvent, ClaimLine, EndedBy, GpuNeed, Refusal};
 use ahjo_host_contract::record::{Measured, UserRef};
 use ahjo_testkit::warden::Warden;
 use inotify::{Inotify, WatchMask};
@@ -42,14 +42,13 @@ const GROUP: &str = "AHJO_STARTER_GROUP";
 const GROUP_PIPE: &str = "AHJO_STARTER_GROUP_PIPE";
 /// Set for a [`starter`] that leaves the group it is started in.
 const LEAVES: &str = "AHJO_STARTER_LEAVES";
-const HELD_OFF: &str = "AHJO_STARTER_HELD_OFF";
 
 /// What a job's script begins with. It never outlives its test's folder.
 const PRELUDE: &str = r#"
 D=$AHJO_STARTER_DIR
 begin() { cp "$D/state/ledger.json" "$D/ledger-at-start"; echo $$ > "$D/began"; }
 wait_for() { while [ ! -e "$D/$1" ] && [ ! -e "$D/over" ] && [ -d "$D/state" ]; do sleep 0.01; done; }
-run() { "$AHJO_STARTER_EXE" child --exact --ignored --nocapture -- starter "$@"; }
+run() { "$AHJO_STARTER_EXE" child starter "$@"; }
 "#;
 
 /// What a [`starter`] asks.
@@ -171,27 +170,39 @@ fn ask(asks: &Asks) -> Ask {
 /// This binary, to run one of its parts below with what is added after.
 fn part(name: &str) -> Vec<OsString> {
     let exe = std::env::current_exe().unwrap().into_os_string();
-    let args = ["child", "--exact", "--ignored", "--nocapture", "--", name];
-    std::iter::once(exe)
-        .chain(args.map(OsString::from))
-        .collect()
+    vec![exe, "child".into(), name.into()]
 }
 
-/// Not a test: what every process of these tests runs. It is one, whatever
-/// the part, since the harness takes a job's words for names of tests too.
-#[test]
-#[ignore = "the other tests run it as processes of their own"]
-fn child() {
-    if std::env::var_os(DIR).is_none() {
+/// What the processes of these tests run. The loader calls it before `main`:
+/// the test harness runs every test in a second thread, and a starter is to
+/// have one alone.
+#[used]
+#[unsafe(link_section = ".init_array")]
+static CHILD: extern "C" fn() = child;
+
+extern "C" fn child() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_none_or(|arg| arg != "child") || std::env::var_os(DIR).is_none() {
         return;
     }
-    let mut args = std::env::args_os().skip_while(|arg| arg != "--").skip(1);
+    // As Rust does before `main`.
+    // SAFETY: only this process's own settings change.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
     match args.next().unwrap().to_str() {
         Some("starter") => starter(args),
-        Some("gate") => std::process::exit(ahjo_host::admission::gate(args)),
+        Some("gate") => gate(args.collect()),
         Some("scope") => scope(args),
         part => panic!("{part:?}"),
     }
+    std::process::exit(0)
+}
+
+fn gate(args: Vec<OsString>) {
+    let pipe = Path::new("/proc/self/fd").join(&args[0]);
+    let pipe = std::fs::read_link(pipe).unwrap();
+    let dir = PathBuf::from(std::env::var_os(DIR).unwrap());
+    write_whole(&dir.join("gate"), pipe.to_str().unwrap());
+    std::process::exit(ahjo_host::admission::gate(args.into_iter()))
 }
 
 fn command(args: Vec<OsString>) -> Command {
@@ -220,31 +231,14 @@ impl Scopes for FakeScopes {
 
 /// The process that starts a job.
 fn starter(job: impl Iterator<Item = OsString>) {
-    // SAFETY: the set is set up by the call that is given it, and the pipe
-    // is this process's end of its group's.
+    // SAFETY: this process has no other thread.
     unsafe {
-        let mut held: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut held);
-        let all = [libc::SIGTERM, libc::SIGHUP, libc::SIGINT];
-        let stops = [libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU];
-        for signal in all.into_iter().chain(stops) {
-            libc::sigaddset(&mut held, signal);
-        }
-        // The test harness has a thread of its own already: begun again, it
-        // begins with the signals held off.
-        if std::env::var_os(HELD_OFF).is_none() {
-            libc::pthread_sigmask(libc::SIG_BLOCK, &held, std::ptr::null_mut());
-            let mut again = command(std::env::args_os().collect());
-            panic!("{}", again.env(HELD_OFF, "1").exec());
-        }
-        std::env::remove_var(HELD_OFF);
         if std::env::var_os(LEAVES).is_some() {
             std::env::remove_var(LEAVES);
             leave_group();
         }
         may_be_followed();
         std::env::remove_var(TRACED);
-        libc::pthread_sigmask(libc::SIG_UNBLOCK, &held, std::ptr::null_mut());
     }
     let signals = Signals::take().unwrap();
     let dir = PathBuf::from(std::env::var_os(DIR).unwrap());
@@ -471,6 +465,14 @@ impl Machine {
             .filter(|line| line.claim == claim)
             .map(|line| line.event)
             .collect()
+    }
+
+    #[track_caller]
+    fn asked(&self, claim: &str) -> Asked {
+        match self.events(claim).into_iter().next() {
+            Some(ClaimEvent::Asked(asked)) => *asked,
+            other => panic!("{other:?}"),
+        }
     }
 
     fn released(&self, claim: &str) -> Vec<(Option<i32>, Option<EndedBy>)> {
@@ -722,6 +724,9 @@ fn a_running_job_is_asked_what_its_starter_is_asked() {
     let script = r#"
         trap 'echo HUP >> "$D/heard"' HUP
         trap 'echo INT >> "$D/heard"' INT
+        trap 'echo QUIT >> "$D/heard"' QUIT
+        trap 'echo USR1 >> "$D/heard"' USR1
+        trap 'echo USR2 >> "$D/heard"' USR2
         trap 'echo TERM >> "$D/heard"; exit 42' TERM
         begin; wait_for never"#;
     let mut run = machine.start(&asks("job", 4), script);
@@ -730,6 +735,9 @@ fn a_running_job_is_asked_what_its_starter_is_asked() {
     for (signal, name) in [
         (libc::SIGHUP, "HUP\n"),
         (libc::SIGINT, "INT\n"),
+        (libc::SIGQUIT, "QUIT\n"),
+        (libc::SIGUSR1, "USR1\n"),
+        (libc::SIGUSR2, "USR2\n"),
         (libc::SIGTERM, "TERM\n"),
     ] {
         send(run.pid(), signal);
@@ -809,9 +817,11 @@ fn ctrl_c_is_the_terminals_to_send_and_not_passed_on() {
         trap "echo > \"$1/seen\"" INT; echo > "$1/looks"
         while [ ! -e "$1/heard" ] && [ -d "$1/state" ] && [ ! -e "$1/over" ]; do sleep 0.01; done
     ' sh "$D""#;
-    let job = r#"exec setsid sh -c 'trap "echo INT >> \"$D/heard\"; exit 9" INT
+    let job = r#"exec setsid sh -c 'trap "echo INT >> \"$D/heard\"" INT
+        trap "echo TERM >> \"$D/heard\"" TERM
         echo > "$D/began"
-        while [ -d "$D/state" ] && [ ! -e "$D/over" ]; do sleep 0.01; done'"#;
+        while [ -d "$D/state" ] && [ ! -e "$D/over" ] && [ ! -e "$D/end" ]; do sleep 0.01; done
+        exit 9'"#;
     let job = format!("export D; {job}");
     let (run, mut terminal) = in_terminal(&machine, foreground, &job);
     machine.until_has("began");
@@ -825,9 +835,14 @@ fn ctrl_c_is_the_terminals_to_send_and_not_passed_on() {
     // One more thing the starter does after it took the signal.
     let mut reads = reads_of(&machine.group("job").join("memory.stat"));
     reads.read_events_blocking(&mut [0; 4096]).unwrap();
-    assert!(!machine.has("heard"));
+    // Had the job been sent the INT, it would say so before this.
+    send(starter, libc::SIGTERM);
+    let heard = |all: &str| until(all, || machine.text("heard").ends_with(all));
+    heard("TERM\n");
     send(starter, libc::SIGINT);
-    until("what a process sends", || machine.text("heard") == "INT\n");
+    heard("INT\n");
+    assert_eq!(machine.text("heard"), "TERM\nINT\n");
+    machine.put("end", "");
     until("the job's end", || {
         machine.released("job") == [(Some(9), ENDED)]
     });
@@ -845,7 +860,9 @@ fn reads_of(file: &Path) -> Inotify {
 fn ctrl_z_stops_the_job_and_not_its_starter() {
     let machine = Machine::new("ctrl-z");
     let foreground = r#"run sh -c "$1"; echo $? > "$D/status""#;
-    let (run, mut terminal) = in_terminal(&machine, foreground, "begin; wait_for end; exit 5");
+    // It starts nothing: a shell stopped while it does is not seen as stopped.
+    let job = r#"mkfifo "$D/end"; begin; read -r _ < "$D/end"; exit 5"#;
+    let (run, mut terminal) = in_terminal(&machine, foreground, job);
     machine.until_has("began");
     let starter = machine.ledger().granted[0].starter.pid as i32;
     until("the job's number", || machine.text("began").ends_with('\n'));
@@ -860,12 +877,116 @@ fn ctrl_z_stops_the_job_and_not_its_starter() {
     reads.read_events_blocking(&mut [0; 4096]).unwrap();
     reads.read_events_blocking(&mut [0; 4096]).unwrap();
     assert_eq!(machine.granted(), ["job"]);
-    machine.put("end", "");
     // SAFETY: the job and what it runs are one process group.
     unsafe { libc::killpg(libc::getpgid(job), libc::SIGCONT) };
+    std::fs::write(machine.dir.join("end"), "\n").unwrap();
     until("the starter to end", || machine.text("status") == "5\n");
     drop(terminal);
     run.until_nothing_is_left();
+}
+
+/// The job's child is stopped with it, and has to go on to end.
+#[test]
+fn a_stopped_job_hears_what_ends_it() {
+    let job = r#"
+        begin; export D; sh -c '
+            echo $$ >> "$D/cgroup/$AHJO_STARTER_GROUP/cgroup.procs"; echo $$ > "$D/inner"
+            exec sleep 300'
+        exit 5"#;
+    for (label, signal) in [
+        ("stopped-int", libc::SIGINT),
+        ("stopped-term", libc::SIGTERM),
+    ] {
+        let machine = Machine::new(label);
+        let (run, mut terminal) = in_terminal(&machine, r#"run sh -c "$1""#, job);
+        until("the job's child", || machine.text("inner").ends_with('\n'));
+        let starter = machine.ledger().granted[0].starter.pid as i32;
+        terminal.write_all(b"\x1a").unwrap();
+        let [first, inner] =
+            ["began", "inner"].map(|file| machine.text(file).trim().parse().unwrap());
+        until("both to stop", || {
+            state(first) == 'T' && state(inner) == 'T'
+        });
+        if signal == libc::SIGINT {
+            terminal.write_all(b"\x03").unwrap();
+        } else {
+            send(starter, signal);
+            // The child is not sent this one, and goes on until the terminal
+            // closes.
+            let first = PathBuf::from(format!("/proc/{first}"));
+            until("the first to end", || !first.exists());
+            until("its child to go on", || state(inner) != 'T');
+            drop(terminal);
+        }
+        until("the job's end", || {
+            machine.released("job") == [(Some(128 + signal), ENDED)]
+        });
+        run.until_nothing_is_left();
+    }
+}
+
+#[test]
+fn ctrl_c_reaches_a_daemon_left_behind() {
+    let machine = Machine::new("ctrl-c-daemon");
+    // Not begun with `&`, for which a shell has it ignore INT.
+    let job = r#"
+        export D; setsid -f sh -c '
+            echo $$ > "$D/cgroup/$AHJO_STARTER_GROUP/cgroup.procs"
+            trap "echo > \"$D/told\"; exit" INT
+            echo > "$D/stays"
+            while [ -d "$D/state" ] && [ ! -e "$D/over" ]; do sleep 0.01; done'
+        wait_for stays; exit 3"#;
+    let foreground = r#"run sh -c "$1"; echo $? > "$D/status""#;
+    let (run, mut terminal) = in_terminal(&machine, foreground, job);
+    until("the starter to say so", || {
+        machine.text("said").contains("left something running")
+    });
+    terminal.write_all(b"\x03").unwrap();
+    until("the starter to end", || machine.text("status") == "3\n");
+    assert!(machine.has("told"));
+    drop(terminal);
+    run.until_nothing_is_left();
+}
+
+#[test]
+fn a_job_has_its_callers_input_output_and_folder_and_not_the_gates_pipe() {
+    let machine = Machine::new("given");
+    let folder = machine.dir.join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let script = r#"
+        read -r line; echo "$line in $(pwd -P)"
+        for open in /proc/$$/fd/*; do readlink "$open"; done > "$D/open""#;
+    let script = format!("{PRELUDE}{script}");
+    let mut command = machine.command(&asks("job", 4), &["sh", "-c", &script]);
+    command
+        .env(CLAIM_VARIABLE, "someone-elses")
+        .current_dir(&folder)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut run = machine.run(command);
+    let mut input = run.child.stdin.take().unwrap();
+    input.write_all(b"words\n").unwrap();
+    run.ends_with(0);
+    let said = std::io::read_to_string(run.child.stdout.take().unwrap()).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    assert_eq!(said, format!("words in {}\n", folder.display()));
+    let (gate, open) = (machine.text("gate"), machine.text("open"));
+    assert!(gate.starts_with("pipe:") && open.contains("pipe:"));
+    assert!(!open.lines().any(|open| open == gate), "{gate}: {open}");
+    assert_eq!(
+        machine.asked("job").within.as_deref(),
+        Some("someone-elses")
+    );
+}
+
+#[test]
+fn signals_are_not_taken_beside_another_thread() {
+    let (end, ends) = std::sync::mpsc::channel::<()>();
+    let other = std::thread::spawn(move || ends.recv());
+    let refused = Signals::take().err().expect("there is another thread");
+    assert!(refused.to_string().contains("another thread"), "{refused}");
+    drop(end);
+    let _ = other.join();
 }
 
 /// Scenario 9, as it was settled: the claim and its starter stay until the
@@ -904,7 +1025,7 @@ fn a_daemon_that_took_the_claims_id_out_of_the_scope_asks_for_itself() {
     machine.put("stray.json", &stray);
     let script = r#"
         AHJO_STARTER_LEAVES=1 AHJO_STARTER_ASK=$(cat "$D/stray.json") \
-            setsid "$AHJO_STARTER_EXE" child --exact --ignored --nocapture -- starter \
+            setsid "$AHJO_STARTER_EXE" child starter \
             sh -c 'echo "$HOST_CLAIM" > "$AHJO_STARTER_DIR/ran"' &
         wait_for end"#;
     let mut run = machine.start(&asks("job", 10), script);
@@ -913,10 +1034,7 @@ fn a_daemon_that_took_the_claims_id_out_of_the_scope_asks_for_itself() {
         ledger.waiting.iter().any(|w| w.claim == "stray") && ledger.unwritten.is_empty()
     });
     assert!(!machine.has("ran"));
-    let Some(ClaimEvent::Asked(asked)) = machine.events("stray").into_iter().next() else {
-        panic!("{:?}", machine.events("stray"));
-    };
-    assert_eq!(asked.within, None);
+    assert_eq!(machine.asked("stray").within.as_deref(), Some("job"));
     machine.put("end", "");
     run.ends_with(0);
     run.until_nothing_is_left();
@@ -946,22 +1064,22 @@ fn a_job_inside_a_job_uses_its_room() {
             export AHJO_STARTER_ASK="$(cat "$D/$claim.json")"
             run sh -c 'echo "$HOST_CLAIM $AHJO_STARTER_GROUP" >> "$AHJO_STARTER_DIR/ran"; exit 5'
             echo "$claim $?" >> "$D/codes"
-        done"#;
+        done
+        unset HOST_CLAIM
+        AHJO_STARTER_ASK="$(cat "$D/shares.json")" run sh -c 'exit 6'
+        echo "unnamed $?" >> "$D/codes""#;
     machine.start(&asks("job", 8), script).ends_with(0);
-    assert_eq!(machine.text("codes"), "shares 5\nfits 5\nmore 75\ncard 5\n");
+    assert_eq!(
+        machine.text("codes"),
+        "shares 5\nfits 5\nmore 75\ncard 75\nunnamed 6\n"
+    );
     let inside = "job jobs.slice/host-job.scope\n";
-    let card = "card jobs.slice/host-card.scope\n";
-    assert_eq!(machine.text("ran"), format!("{inside}{inside}{card}"));
-    for claim in ["shares", "fits", "more"] {
+    assert_eq!(machine.text("ran"), format!("{inside}{inside}"));
+    let said = machine.text("said");
+    assert!(said.contains("more of the graphics card than") && said.contains("will not help"));
+    for claim in ["shares", "fits", "more", "card"] {
         assert_eq!(machine.events(claim), [], "{claim} asked for nothing");
     }
-    let Some(ClaimEvent::Asked(asked)) = machine.events("card").into_iter().next() else {
-        panic!("{:?}", machine.events("card"));
-    };
-    assert_eq!(asked.within.as_deref(), Some("job"));
-    assert_eq!(asked.applied.wsl_memory, Some(0));
-    assert_eq!(asked.applied.wsl_ceiling, Some(8 * GIB));
-    assert_eq!(asked.applied.gpu, Some(GpuNeed::Memory(GIB)));
 }
 
 #[test]
