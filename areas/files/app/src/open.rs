@@ -272,10 +272,15 @@ impl Opened {
         self.base = version(sent.as_bytes());
     }
 
+    /// Its text is read and shown whole.
+    pub fn whole(&self) -> bool {
+        matches!(self.show, Show::Text { part: None, .. })
+    }
+
     /// Text small enough to edit here, and whole: a part saved would
     /// replace the file with it.
     pub fn editable(&self) -> bool {
-        matches!(self.show, Show::Text { part: None, .. }) && self.saved.len() <= MAX_EDIT
+        self.whole() && self.saved.len() <= MAX_EDIT
     }
 }
 

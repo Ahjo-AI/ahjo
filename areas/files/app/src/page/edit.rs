@@ -171,22 +171,25 @@ impl FilesPage {
     }
 
     pub fn write(&mut self, mode: open::Write, cx: &mut Context<Self>) {
-        let Some(opened) = self.opened.as_mut() else {
+        let Some(opened) = self.opened.as_mut().filter(|o| o.saving.is_none()) else {
             return;
         };
-        // Only a file read whole: until then the text is not its own.
-        if opened.saving.is_some() || !matches!(opened.show, Show::Text { part: None, .. }) {
+        // The text shown is the file's own once it is read whole; before,
+        // or when it cannot be shown, its edit is in its draft alone.
+        let (sent, base) = if opened.whole() {
+            (self.code.read(cx).text().to_owned(), opened.base.clone())
+        } else if let Some(d) = self.drafts.get(&opened.key()) {
+            (d.text.clone(), d.base.clone())
+        } else {
             return;
-        }
+        };
         opened.saving = Some(After::Nothing);
         // A save answers what was asked about the unsaved edit.
         opened.asks = None;
         let node = opened.node.clone();
         let path = opened.path.clone();
-        let base = opened.base.clone();
         let name = opened.name.clone();
         let folder = paths::parent(&path);
-        let sent = self.code.read(cx).text().to_owned();
         let taken: Vec<String> = self
             .tree
             .listings
@@ -224,9 +227,9 @@ impl FilesPage {
                         p.not_saved_away(&key, status, &body, cx);
                     } else {
                         let o = p.opened.as_mut().unwrap();
-                        o.saving = None;
+                        let after = o.saving.take();
                         // Back at the text the file still has.
-                        if p.code.read(cx).text() == o.saved {
+                        if o.whole() && p.drafts.get(&key).is_some_and(|d| d.text == o.saved) {
                             p.drafts.remove(&key);
                             p.drop_answered();
                         }
@@ -240,6 +243,10 @@ impl FilesPage {
                         } else if status == 409 && mode == open::Write::Copy {
                             p.copy_ordinal = ordinal + 1;
                             p.write(mode, cx);
+                            // The same save under another name.
+                            if let Some(o) = p.opened.as_mut().filter(|o| o.saving.is_some()) {
+                                o.saving = after;
+                            }
                         } else {
                             p.fail(message(status, &body), cx)
                         }
@@ -256,32 +263,34 @@ impl FilesPage {
                 }
                 let new_key = (node.clone(), target.clone());
                 let mut after = After::Nothing;
+                // What was typed since is in the draft, whatever is shown.
+                let typed = p.drafts.remove(&key);
+                if let Some(d) = typed.and_then(|d| open::acknowledged(&d.text, &sent)) {
+                    p.drafts.insert(new_key.clone(), d);
+                }
                 if here {
-                    let now = p.code.read(cx).text().to_owned();
                     let o = p.opened.as_mut().unwrap();
                     after = o.saving.unwrap_or(after);
                     o.wrote(&target, &sent);
-                    let pretty = o.pretty.clone();
+                    let (pretty, whole) = (o.pretty.clone(), o.whole());
                     p.pretty_code.update(cx, |code, cx| {
                         code.reload(pretty.as_deref().unwrap_or(&sent), cx)
                     });
-                    p.drafts.remove(&key);
-                    if let Some(d) = open::acknowledged(&now, &sent) {
-                        p.drafts.insert(new_key.clone(), d);
+                    if !whole {
+                        p.read(node.clone(), target.clone(), false, cx);
+                    } else if !p.drafts.contains_key(&new_key) && p.code.read(cx).text() != sent {
+                        // Opened again, and read, before this save landed.
+                        p.symbols = store::symbols::of(paths::base_name(&target), &sent);
+                        p.code.update(cx, |code, cx| code.reload(&sent, cx));
                     }
                 } else {
-                    // Saved while another file is shown: its tab and its
-                    // edit learn the new version, so it is neither unsaved
-                    // nor in conflict with this write when it comes back.
+                    // Saved while another file is shown: its tab learns the
+                    // new version too, so it is not in conflict with this
+                    // write when it comes back.
                     if let Some(mut kept) = p.tab_kept.remove(&key) {
                         after = kept.opened_mut().saving.unwrap_or(after);
                         kept.opened_mut().wrote(&target, &sent);
                         p.tab_kept.insert(new_key.clone(), kept);
-                    }
-                    if let Some(d) = p.drafts.remove(&key)
-                        && let Some(d) = open::acknowledged(&d.text, &sent)
-                    {
-                        p.drafts.insert(new_key.clone(), d);
                     }
                 }
                 p.tabs.moved(&key, new_key.clone());
@@ -384,8 +393,16 @@ impl FilesPage {
 
     pub fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(opened) = self.opened.as_mut() {
-            self.drafts.remove(&opened.key());
             let saved = opened.saved.clone();
+            opened.asks = None;
+            if opened.saving.is_some() {
+                // The save on its way will land: the text gone back to is
+                // unsaved then.
+                let (text, base) = (saved.clone(), opened.base.clone());
+                self.drafts.insert(opened.key(), Draft { text, base });
+            } else {
+                self.drafts.remove(&opened.key());
+            }
             let stale = std::mem::take(&mut opened.on_disk) != OnDisk::Same;
             opened.editing = false;
             let (node, path) = (opened.node.clone(), opened.path.clone());

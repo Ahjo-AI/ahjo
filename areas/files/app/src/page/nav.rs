@@ -358,12 +358,12 @@ impl FilesPage {
         let Some(key) = self.asked_to_close() else {
             return;
         };
-        self.close_cancel(cx);
         if save {
             // Or the save already on its way, asked for a moment ago.
             self.save(cx);
-            if let Some(after) = self.opened.as_mut().and_then(|o| o.saving.as_mut()) {
-                *after = After::CloseTab(window.window_handle());
+            if let Some(o) = self.opened.as_mut().filter(|o| o.saving.is_some()) {
+                o.saving = Some(After::CloseTab(window.window_handle()));
+                o.asks = None;
             }
         } else {
             self.drafts.remove(&key);
@@ -381,6 +381,12 @@ impl FilesPage {
 
     pub fn close_cancel(&mut self, cx: &mut Context<Self>) {
         self.take_question(Question::Close);
+        // Asked again while its save was on its way: that closes nothing now.
+        if let Some(o) = self.opened.as_mut()
+            && matches!(o.saving, Some(After::CloseTab(_)))
+        {
+            o.saving = Some(After::Nothing);
+        }
         cx.notify();
     }
 

@@ -2463,6 +2463,9 @@ impl FilesPage {
                     {
                         opened.path = format!("{to}{}", &opened.path[from.len()..]);
                         opened.name = paths::base_name(&opened.path).to_owned();
+                        // A save on its way answers for the old name: it
+                        // must not hold back the next.
+                        opened.saving = None;
                     }
                     if p.tree.open.remove(from) {
                         p.tree.open.insert(to.clone());

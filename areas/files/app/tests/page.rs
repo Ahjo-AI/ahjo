@@ -2882,7 +2882,9 @@ fn what_follows_a_save_stays_with_its_file(cx: &mut TestAppContext) {
     });
 
     // The other closes with its save, though this one is saved meanwhile.
-    begin_edit(cx, &page, "one.txt");
+    click(cx, "files-edit");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("again");
     page.update_in(cx, |p, w, cx| {
         p.close_tab(two.clone(), w, cx);
         p.close_saving(true, w, cx);
@@ -2894,9 +2896,86 @@ fn what_follows_a_save_stays_with_its_file(cx: &mut TestAppContext) {
     });
     page.read_with(cx, |p, _| {
         let open: Vec<_> = p.tabs.open.iter().map(|t| t.key.clone()).collect();
-        assert_eq!(open, [one.clone()]);
+        assert_eq!(open, std::slice::from_ref(&one));
         assert_eq!(p.opened.as_ref().unwrap().key(), one);
     });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A save's answer is about the edit it sent, whatever text is shown when
+/// it comes: a file opened again and not read yet loses no edit to a save
+/// that fails, and takes none of another file's text from one that lands
+/// (ahjo-yjuz).
+#[cfg(unix)]
+#[gpui::test]
+fn a_save_answered_before_its_file_is_read_again_keeps_the_edit(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let root = ahjo_testkit::fresh_dir("files-answer-early");
+    std::fs::write(root.join("note.txt"), "before").unwrap();
+    let running = start(root.clone());
+    let (page, cx) = with_edits(cx, &running, &["note.txt"]);
+    let note = key_of(&running, &root, "note.txt");
+    let lock = |mode| {
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // Left and opened again before the answer, an empty text in between.
+    let reopened = |cx: &mut VisualTestContext| {
+        page.update_in(cx, |p, w, cx| {
+            p.save(cx);
+            p.back_to_list(cx);
+            p.code.update(cx, |c, cx| c.set("", cx));
+            p.open(note.1.clone(), w, cx);
+        });
+    };
+    let settled = |cx: &mut VisualTestContext| {
+        until(cx, "read again", |cx| {
+            page.read_with(cx, |p, _| p.opened.as_ref().is_some_and(|o| o.whole()))
+        });
+    };
+    lock(0o555);
+    reopened(cx);
+    settled(cx);
+    lock(0o755);
+    assert_eq!(text_of(cx, &page), "edited");
+    assert_eq!(
+        page.read_with(cx, |p, _| p.drafts.get(&note).map(|d| d.text.clone())),
+        Some("edited".into())
+    );
+
+    reopened(cx);
+    until(cx, "saved, nothing left unsaved", |cx| {
+        page.read_with(cx, |p, _| p.drafts.is_empty())
+    });
+    settled(cx);
+    until(cx, "the text saved", |cx| text_of(cx, &page) == "edited");
+    assert_eq!(std::fs::read(root.join("note.txt")).unwrap(), b"edited");
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Discard while a save is on its way goes back to the text before it,
+/// which is unsaved once that save lands (ahjo-yjuz).
+#[gpui::test]
+fn discarding_during_a_save_keeps_the_text_gone_back_to(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-discard-saving");
+    std::fs::write(root.join("note.txt"), "before").unwrap();
+    let running = start(root.clone());
+    let (page, cx) = with_edits(cx, &running, &["note.txt"]);
+    page.update_in(cx, |p, w, cx| {
+        p.save(cx);
+        p.discard(w, cx);
+    });
+    until(cx, "the save landed", |cx| {
+        page.read_with(cx, |p, _| p.opened.as_ref().unwrap().saving.is_none())
+    });
+    assert_eq!(std::fs::read(root.join("note.txt")).unwrap(), b"edited");
+    assert_eq!(text_of(cx, &page), "before");
+    page.update(cx, |p, cx| p.save(cx));
+    until(cx, "saved as before", |cx| {
+        page.read_with(cx, |p, _| p.drafts.is_empty())
+    });
+    assert_eq!(std::fs::read(root.join("note.txt")).unwrap(), b"before");
     drop(running);
     std::fs::remove_dir_all(root).unwrap();
 }
