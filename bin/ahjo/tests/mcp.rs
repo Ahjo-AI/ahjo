@@ -1777,12 +1777,13 @@ files = {{ roots = [{root:?}] }}
 }
 
 /// Through the connectors' door a client whose model is known to read one
-/// copy of an answer is given that one: ChatGPT the structured value, Grok
-/// the text. An error keeps its text for both, an image all it came with,
+/// copy of an answer is given that one: ChatGPT and Muse the structured value,
+/// Grok the text. An error keeps its text for each, an image all it came with,
 /// and any other client gets both copies (ahjo-bb55).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_known_to_read_one_copy_of_an_answer_gets_that_one() {
     const CHATGPT: &str = "openai-mcp/1.0.0";
+    const MUSE: &str = "Muse/1.0";
     const GROK: &str = "grok-connectors-manager/0.1.0";
     let (bridge, _serving, _taken) = fake_bridge().await;
     let Some(tmux) = Server::start_in("ahjo-one-copy") else {
@@ -1813,9 +1814,15 @@ async fn a_client_known_to_read_one_copy_of_an_answer_gets_that_one() {
         let value: Value = serde_json::from_str(&text(&both)).unwrap();
         assert_eq!(both["structuredContent"], value, "{tool}: {both}");
 
-        let structured = ask(door, CHATGPT, tool, arguments.clone()).await;
-        assert_eq!(structured["structuredContent"], value, "{tool}");
-        assert_eq!(text(&structured), "See structuredContent.", "{tool}");
+        for agent in [CHATGPT, MUSE] {
+            let structured = ask(door, agent, tool, arguments.clone()).await;
+            assert_eq!(structured["structuredContent"], value, "{agent} {tool}");
+            assert_eq!(
+                text(&structured),
+                "See structuredContent.",
+                "{agent} {tool}"
+            );
+        }
 
         let texts = ask(door, GROK, tool, arguments.clone()).await;
         assert_eq!(
@@ -1830,7 +1837,7 @@ async fn a_client_known_to_read_one_copy_of_an_answer_gets_that_one() {
         assert_eq!(own["content"], both["content"], "{tool}");
     }
 
-    for agent in [CHATGPT, GROK] {
+    for agent in [CHATGPT, MUSE, GROK] {
         let missing = json!({ "path": root.join("not-there") });
         let failed = ask(door, agent, "file_read", missing).await;
         assert!(error_of(&failed)["code"].is_string(), "{agent}: {failed}");

@@ -77,13 +77,14 @@ const CONNECTOR_RENAMED: &[Renamed] = &[Renamed {
 }];
 
 /// The connectors' clients. ChatGPT's tool wrapper reads
-/// `structuredContent` (ahjo-x52); Grok acts on what comes as text alone, as
-/// every error does (ahjo-kxfr). What the others read has not been seen.
+/// `structuredContent` (ahjo-x52), and so do Muse's connector tool and the
+/// script Thor calls Ahjo with (ahjo-k1dq.2); Grok acts on what comes as text
+/// alone, as every error does (ahjo-kxfr). What Claude reads has not been seen.
 const CLIENTS: &[Client] = &[
     client("openai-mcp", "ChatGPT", Some(Reads::Structured)),
     client("grok-connectors-manager", "Grok", Some(Reads::Text)),
     client("Claude-User", "Claude", None),
-    client("Muse", "Muse", None),
+    client("Muse", "Muse", Some(Reads::Structured)),
 ];
 
 const fn client(product: &'static str, name: &'static str, reads: Option<Reads>) -> Client {
