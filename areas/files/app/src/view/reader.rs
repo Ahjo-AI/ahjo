@@ -4,7 +4,7 @@
 //! what changed grouped by where (Review) and a folder shown as a place.
 use super::*;
 use crate::store::{listing, who};
-use ahjo_app_kit::popup::OpensPopup;
+use ahjo_app_kit::popup::{OpensPopup, Popup, Spot};
 use ahjo_app_kit::theme::alpha;
 use ahjo_app_kit::widgets::markdown::{self, Block};
 use ahjo_app_kit::widgets::select;
@@ -130,6 +130,9 @@ pub(super) fn review_lines(p: &FilesPage) -> Vec<Line> {
     }
     out
 }
+
+/// Rows of a folder a breadcrumb menu holds before it counts the rest.
+const CRUMB_ROWS: usize = 40;
 
 impl FilesPage {
     /// A group's line in Review: the folder, who works there, its newest
@@ -267,23 +270,60 @@ impl FilesPage {
                     .hover(|s| s.text_color(t.text).bg(t.raised))
                     .tooltip(kit::tip(format!("{}: what is in it", crumb.path)))
                     .child(crumb.name.clone())
-                    .on_popup(
-                        MouseButton::Left,
-                        self.host.menu_from(self.me.clone(), move |p, _, cx| {
-                            p.crumb_menu(path.clone(), cx)
-                        }),
-                    ),
+                    .on_popup(MouseButton::Left, {
+                        let me = self.me.clone();
+                        move |spot, _, cx| {
+                            cx.stop_propagation();
+                            let _ = me.update(cx, |p, cx| p.open_crumb(path.clone(), spot, cx));
+                        }
+                    }),
             );
             row = row.child(div().flex_none().text_color(t.dim).child("/"));
         }
         row
     }
 
-    /// A step's menu: the folder itself, then what is in it.
+    /// Opens a step's menu; a folder not read yet is asked for, and the
+    /// menu fills when it answers.
+    fn open_crumb(&mut self, folder: String, spot: Spot, cx: &mut Context<Self>) {
+        self.crumb_due = None;
+        if self.tree.listings.contains_key(&folder) {
+            self.host.menu_on(self.crumb_menu(folder, None), spot, cx);
+            return;
+        }
+        let rows = self.crumb_menu(folder.clone(), Some("Reading\u{2026}".into()));
+        let menu = Popup::menu(spot, ahjo_app_kit::menu::Menu::new(rows));
+        self.crumb_due = self
+            .host
+            .popup(menu, cx)
+            .map(|id| (folder.clone(), spot, id));
+        self.list(folder, cx);
+    }
+
+    /// `folder` answered: its menu, if it still stands, says what is in it
+    /// or why it could not be read.
+    pub(crate) fn crumb_listed(&mut self, folder: &str, cx: &mut Context<Self>) {
+        let Some((folder, spot, id)) = self.crumb_due.take_if(|due| due.0 == folder) else {
+            return;
+        };
+        if !self.host.is_popup_top(id, cx) {
+            return;
+        }
+        let why = self.tree.failed.get(&folder).cloned();
+        let rows = self.crumb_menu(
+            folder,
+            Some(why.unwrap_or_else(|| "It could not be read".into())),
+        );
+        self.host.close_popup(id, cx);
+        self.host.menu_on(rows, spot, cx);
+    }
+
+    /// A step's rows: the folder itself, then what is in it, or `unread`
+    /// where it has no listing.
     fn crumb_menu(
-        &mut self,
+        &self,
         folder: String,
-        cx: &mut Context<Self>,
+        unread: Option<String>,
     ) -> Vec<ahjo_app_kit::menu::MenuRow> {
         use ahjo_app_kit::menu::MenuRow;
         let me = self.me.clone();
@@ -303,16 +343,14 @@ impl FilesPage {
             MenuRow::rule(),
         ];
         match self.tree.listings.get(&folder) {
-            None => {
-                self.list(folder.clone(), cx);
-                rows.push(MenuRow::note("Reading\u{2026}"));
-            }
+            None => rows.extend(unread.map(MenuRow::note)),
             Some(entries) => {
                 let shown = crate::store::listing::shown(entries);
                 if shown.is_empty() {
                     rows.push(MenuRow::note("Empty"));
                 }
-                for e in shown.into_iter().take(40) {
+                let more = shown.len().saturating_sub(CRUMB_ROWS);
+                for e in shown.into_iter().take(CRUMB_ROWS) {
                     let path = paths::join(&folder, &e.name);
                     let me = self.me.clone();
                     let is_folder = e.folder;
@@ -336,6 +374,9 @@ impl FilesPage {
                             }
                         });
                     }));
+                }
+                if more > 0 {
+                    rows.push(MenuRow::note(format!("{more} more in the folder")));
                 }
             }
         }

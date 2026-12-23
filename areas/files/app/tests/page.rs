@@ -1059,9 +1059,6 @@ fn a_breadcrumb_menu_shows_the_folder_and_opens_what_is_in_it(cx: &mut TestAppCo
     until(cx, "the panel's file and its breadcrumb", |cx| {
         cx.debug_bounds("file-view-a.txt").is_some() && cx.debug_bounds("crumb-iris").is_some()
     });
-    // The menu is a snapshot of the listing it had when it opened.
-    cx.executor().advance_clock(Duration::from_millis(300));
-    cx.run_until_parked();
     click(cx, "crumb-iris");
     until(cx, "the crumb menu, listed", |cx| {
         cx.debug_bounds("menu-label-Show in the list").is_some()
@@ -4283,6 +4280,45 @@ fn the_changes_view_opens_on_the_first_change_and_steps_through_them(cx: &mut Te
     until(cx, "N to the second", |cx| laid(cx).2 == 1);
     click(cx, "files-diff-fold");
     until(cx, "a fold opened shows its lines", |cx| laid(cx).0 > rows);
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A breadcrumb menu of a folder not read yet fills when it answers, and
+/// counts what it has no room for.
+#[gpui::test]
+fn a_breadcrumb_menu_fills_when_its_folder_answers(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-crumb-fills");
+    std::fs::create_dir(root.join("many")).unwrap();
+    for i in 0..43 {
+        std::fs::write(root.join(format!("many/{i:02}.txt")), "").unwrap();
+    }
+    let running = start(root.clone());
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[observed_files], Some(url), None, w, cx)
+    });
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    tree(cx, "file-row-many");
+    let folder = root.join("many").to_string_lossy().into_owned();
+    let path = root.join("many/00.txt").to_string_lossy().into_owned();
+    page.update_in(cx, |p, w, cx| p.open(path, w, cx));
+    until(cx, "the breadcrumb", |cx| {
+        cx.debug_bounds("file-view-00.txt").is_some() && cx.debug_bounds("crumb-many").is_some()
+    });
+    page.update(cx, |p, _| p.tree.listings.remove(&folder));
+    click(cx, "crumb-many");
+    until(cx, "its files, in the menu that was open", |cx| {
+        cx.debug_bounds("menu-label-00.txt").is_some()
+            && cx.debug_bounds("menu-label-39.txt").is_some()
+    });
+    assert!(cx.debug_bounds("menu-label-40.txt").is_none());
+    assert!(
+        cx.debug_bounds("menu-label-3 more in the folder").is_some(),
+        "the rest counted"
+    );
     drop(running);
     std::fs::remove_dir_all(root).unwrap();
 }

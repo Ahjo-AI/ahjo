@@ -220,6 +220,13 @@ pub struct FilesPage {
     /// What the side shows (or that it is hidden), and what it showed
     /// before it was hidden.
     pub side: Side,
+    /// The breadcrumb menu that waits for its folder's listing: the folder,
+    /// where the menu stands and which it is.
+    pub(crate) crumb_due: Option<(
+        String,
+        ahjo_app_kit::popup::Spot,
+        ahjo_app_kit::popup::PopupId,
+    )>,
     side_before: Side,
     /// Reader: the find lies open over the file.
     pub palette: bool,
@@ -791,6 +798,7 @@ impl FilesPage {
             watching: false,
             seen: HashMap::new(),
             side: kept.side,
+            crumb_due: None,
             side_before: if kept.side == Side::Hidden {
                 Side::Folders
             } else {
@@ -1365,6 +1373,7 @@ impl FilesPage {
                         p.tree.failed(path.clone(), error.message);
                     }
                 }
+                p.crumb_listed(&path, cx);
                 cx.notify()
             },
             cx,
