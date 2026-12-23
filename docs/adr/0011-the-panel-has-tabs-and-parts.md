@@ -31,9 +31,9 @@ duplicated features such as Files beside the Files page.
 
 Tabs came first (ahjo-blmw.1), then Send and a relay's card under them
 (ahjo-blmw.5) and a tab for each issue (ahjo-blmw.2) and each file
-(ahjo-blmw.6). Parts, named panels and coming back after a restart are built
-by the other Beads under ahjo-blmw; until each is closed, the panel has one
-part and no name.
+(ahjo-blmw.6), parts (ahjo-blmw.3) and named panels (ahjo-blmw.4). Coming
+back after a restart is ahjo-blmw.7; until it is closed, the panels start
+empty.
 
 ## Considered options
 
