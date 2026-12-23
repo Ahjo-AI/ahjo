@@ -174,7 +174,8 @@ async fn folder_trust_gates_the_project_together() {
     );
     let project_rules = instruction(&v, &w.project.join("AGENTS.md"));
     assert_eq!(project_rules["load"], "off");
-    assert_eq!(project_rules["basis"], "observed");
+    // Seen in a run, but no Grok is found here to be the same one.
+    assert_eq!(project_rules["basis"], "inferred");
     assert!(
         project_rules["why"]
             .as_str()

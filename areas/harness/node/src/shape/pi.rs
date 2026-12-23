@@ -99,6 +99,9 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+/// The version the rules here were checked with, as it gives it itself.
+pub const CHECKED: &str = "1.10.0";
+
 fn agent_dir(roots: &Roots) -> PathBuf {
     match roots.env.get("PI_CODING_AGENT_DIR") {
         Some(dir) if !dir.is_empty() => expand(roots, dir),

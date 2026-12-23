@@ -113,6 +113,9 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+/// The version the rules here were checked with, as it gives it itself.
+pub const CHECKED: &str = "2.0.25";
+
 /// The named instruction files, in the order Grok checks them in a folder
 /// (12-project-rules; `CLAUDE.md` before `AGENTS.md` seen in `inspect`).
 const NAMED: &[&str] = &[

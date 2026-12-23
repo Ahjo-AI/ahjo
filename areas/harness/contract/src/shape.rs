@@ -202,8 +202,8 @@ pub enum Basis {
     /// A run of the harness showed it act so. The reader says which
     /// version, and how.
     Observed,
-    /// It follows from the harness's documentation or source, and no run
-    /// showed it.
+    /// It follows from the harness's documentation or source, or from a run
+    /// of another version, and no run of the installed one showed it.
     Inferred,
     /// It cannot be told from the files: the state shown is not to be
     /// relied on, and `why` says what is missing.
@@ -236,7 +236,7 @@ impl Mode {
 /// of one: its model, its trust in the folder, what its MCP client can do.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, JsonSchema)]
 pub struct Fact {
-    /// `model`, `profile`, `trust`, `mcp`, `override`, `mode`, or a word
+    /// `model`, `profile`, `trust`, `mcp`, `override`, `mode`, `version`, or a word
     /// the harness uses itself.
     pub about: String,
     /// What it is; none when it cannot be known.

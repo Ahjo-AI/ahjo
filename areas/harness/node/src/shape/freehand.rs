@@ -73,6 +73,8 @@ const SETTINGS: &[&str] = &[
     "service_tier",
 ];
 
+/// The version the rules here were checked with, as it gives it itself.
+pub const CHECKED: &str = "0.1.5";
 const SOURCE: &str = "freehand-ai 0.1.5, session.py";
 
 /// What the user said of the project.

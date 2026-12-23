@@ -63,6 +63,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use text::{ASKED, commented, front, json, marked, strict};
 
+/// The version the rules here were checked with, as it gives it itself.
+pub const CHECKED: &str = "1.6.3";
 const SOURCE: &str = "agy 1.6.3";
 /// The names of a project's folder for `agy`, in the order they are read.
 const FOLDERS: &[&str] = &[".agent", ".agents", "_agent", "_agents"];

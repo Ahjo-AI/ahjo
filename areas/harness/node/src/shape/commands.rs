@@ -1,6 +1,6 @@
 //! Typed commands for reading and editing harness configuration.
 
-use super::{Roots, edit};
+use super::{Roots, checked, edit};
 use ahjo_core::{Error, TypedCommand};
 use ahjo_files_contract::{OUTSIDE_ROOTS, commands::FileStat};
 use ahjo_harness_contract::FAILED;
@@ -293,17 +293,20 @@ impl CommandContext {
     /// chat only what comes from files served to chats.
     fn shape(&self) -> Command {
         let (roots, node, files) = (self.roots.clone(), self.node.clone(), self.files.clone());
+        let versions = Arc::new(checked::Versions::default());
         Command::for_request(Effect::Reads, move |input: ShowShape| {
             let (roots, node, files) = (roots.clone(), node.clone(), files.clone());
+            let versions = versions.clone();
             async move {
                 let roots =
                     roots.ok_or_else(|| Error::new(FAILED, "this node has no home folder"))?;
                 served_to_this_call(&files, &roots, &input.dir).await?;
-                let mut result = blocking(move || {
-                    let harness = input.harness.as_deref().unwrap_or("claude");
-                    super::read(&roots, &input.dir, harness)
-                })
-                .await?;
+                let named = input.harness.unwrap_or_else(|| "claude".into());
+                let at = roots.clone();
+                let mut result = blocking(move || super::read(&at, &input.dir, &named)).await?;
+                if let Some(installed) = versions.installed(&roots.home, &result.harness).await {
+                    checked::tell(&mut result, &installed);
+                }
                 let from = sources(&mut result);
                 let kept = served(&files, from.clone()).await?;
                 let withheld = from

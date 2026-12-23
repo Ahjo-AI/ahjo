@@ -177,7 +177,7 @@ fn present(path: &Path) -> bool {
     path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
 }
 
-async fn version(home: &Home, path: &Path) -> Option<String> {
+pub async fn version(home: &Home, path: &Path) -> Option<String> {
     let mut command = run::command(home, path);
     command.arg("--version");
     parse_version(&run::stdout(command).await?)

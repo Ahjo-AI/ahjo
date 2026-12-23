@@ -456,7 +456,8 @@ async fn a_server_is_told_of_by_the_users_file_else_by_the_projects_last() {
     // The empty file that agy leaves is no fault.
     put(&shared, "");
     let v = shape(&w, &w.dir).await;
-    assert_eq!(v["notes"], json!([]));
+    let notes = v["notes"].to_string();
+    assert!(!notes.contains("mcp_config.json"), "{notes}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

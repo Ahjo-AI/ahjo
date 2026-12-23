@@ -4,8 +4,9 @@
 //! follows them.
 //!
 //! A reader takes everything from files, under [`Roots`]. It never starts
-//! the harness, since a chat can ask for a shape, and never opens the file
-//! its sign-in is in (`crate::tools`). It lists every settings,
+//! the harness, since a chat can ask for a shape (`checked` alone does, for
+//! its version), and never opens the file its sign-in is in
+//! (`crate::tools`). It lists every settings,
 //! hooks and servers file it read in [`Shape::files`], and what it could
 //! not read in [`Shape::notes`], without quoting it ([`unread`],
 //! [`json_file`], [`toml_file`]).
@@ -20,6 +21,7 @@
 //! [`Fact`]: ahjo_harness_contract::shape::Fact
 
 mod agy;
+mod checked;
 mod claude;
 mod codex;
 pub mod commands;
