@@ -120,8 +120,9 @@ missing. Windows apps are built by hand on Windows
 - tmux, Git and [Beads](https://github.com/gastownhall/beads#installation)
   (`bd`), the issue tracker Ahjo keeps its work in. On Debian or Ubuntu,
   `sudo apt-get install -y tmux git curl` gets the first two and curl; see
-  Beads' page for `bd`. The install also uses tar and sha256sum, which
-  nearly every Linux has.
+  Beads' page for `bd`. If Beads' install script ends with "not in PATH",
+  `bd` is installed: run `export PATH="$HOME/.local/bin:$PATH"` and go on.
+  The install also uses tar and sha256sum, which nearly every Linux has.
 - Optional: `gh`, signed in, for GitHub issues and to check the build's
   attestation at install; Claude Code and Codex, for the agents Ahjo starts.
 
@@ -160,8 +161,9 @@ your `PATH`, the script says how to add it.
 
 The node runs with defaults until you write `~/.config/ahjo/config.toml`.
 `ahjo config show` prints what it loaded, and the app's Settings page shows
-the same. The app opens its window through X11, or WSLg in WSL. If it lacks
-a library, the script names it; on Debian or Ubuntu,
+the same. The app opens its window through X11, or WSLg in WSL, so it needs
+a screen; the node and the `ahjo` command do not. A new Ubuntu lacks some of
+the app's libraries. The script names them; on Debian or Ubuntu, with sudo,
 `sudo apt-get install -y libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-xkb1`.
 It draws through your graphics driver. On a machine without one it draws in
 software, which needs Ubuntu 24.04 or newer: on 22.04 its window stays black.
