@@ -832,6 +832,9 @@ pub enum GripEdge {
     /// The top edge of what stands at the bottom (an answer under its
     /// question): dragged up, it grows taller.
     Top,
+    /// The bottom edge of what grows downward (a field among others in a
+    /// column): dragged down, it grows taller.
+    Bottom,
 }
 
 /// Where a drag of a grip is: under way, let go (the width to keep), or a
@@ -865,7 +868,7 @@ pub enum Phase {
 /// on the window it happens, as [`Phase::Kept`]; a double click hands
 /// [`Phase::Reset`]. The caller keeps the width. It stands absolutely at
 /// `edge` of the relative box it is put in: over what lies beyond a right
-/// edge, over the box's own content at a left or top edge. It is drawn
+/// or bottom edge, over the box's own content at a left or top edge. It is drawn
 /// after both (deferred). `name` names it and is its debug selector.
 #[allow(clippy::too_many_arguments)]
 pub fn grip(
@@ -878,7 +881,7 @@ pub fn grip(
     cx: &mut App,
     on: impl Fn(f32, Phase, &mut gpui::Window, &mut App) + 'static,
 ) -> gpui::Deferred {
-    grip_at(
+    gpui::deferred(grip_at(
         t,
         name,
         edge,
@@ -889,7 +892,7 @@ pub fn grip(
         window,
         cx,
         on,
-    )
+    ))
 }
 
 /// [`grip`] caught [`size::GRIP_HIT`] wide centred on its line, for a
@@ -906,12 +909,40 @@ pub fn grip_centred(
     cx: &mut App,
     on: impl Fn(f32, Phase, &mut gpui::Window, &mut App) + 'static,
 ) -> gpui::Deferred {
-    grip_at(
+    gpui::deferred(grip_at(
         t,
         name,
         edge,
         (size::GRIP_HIT / 2., size::GRIP_HIT / 2.),
         0.,
+        now,
+        range,
+        window,
+        cx,
+        on,
+    ))
+}
+
+/// [`grip`] on what scrolls with a page: it is drawn in its place among
+/// the rest and not over it, so that it is cut off where its scroll area
+/// ends and catches no press there. Put it last in its box.
+#[allow(clippy::too_many_arguments)]
+pub fn grip_within(
+    t: &Theme,
+    name: impl Into<SharedString>,
+    edge: GripEdge,
+    now: f32,
+    range: (f32, f32),
+    window: &mut gpui::Window,
+    cx: &mut App,
+    on: impl Fn(f32, Phase, &mut gpui::Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    grip_at(
+        t,
+        name,
+        edge,
+        (0., size::GRIP_HIT / 2.),
+        size::THUMB_HIT,
         now,
         range,
         window,
@@ -935,19 +966,19 @@ fn grip_at(
     window: &mut gpui::Window,
     cx: &mut App,
     on: impl Fn(f32, Phase, &mut gpui::Window, &mut App) + 'static,
-) -> gpui::Deferred {
+) -> gpui::Stateful<gpui::Div> {
     let name: SharedString = name.into();
     let id = ElementId::Name(name.clone());
     // Where the press was, and the width then, while held.
     let held = super::drag::held::<(f32, f32)>(id.clone(), window, cx);
     let is_held = held.is_held(cx);
     let on = std::rc::Rc::new(on);
-    // A side edge sizes a width along x; the top edge a height along y,
+    // A side edge sizes a width along x; a lying edge a height along y,
     // and everything below says width for both.
-    let across = edge == GripEdge::Top;
+    let across = matches!(edge, GripEdge::Top | GripEdge::Bottom);
     let along = move |p: gpui::Point<gpui::Pixels>| f32::from(if across { p.y } else { p.x });
     let width_at = move |from: f32, width: f32, x: f32| {
-        let moved = if edge == GripEdge::Right {
+        let moved = if matches!(edge, GripEdge::Right | GripEdge::Bottom) {
             x - from
         } else {
             from - x
@@ -974,18 +1005,15 @@ fn grip_at(
         })
         .group_hover("grip", |d| d.bg(t.accent_soft()))
         .when(is_held, |d| d.bg(t.accent_soft()));
-    let grip = div()
+    div()
         .id(id)
         .debug_selector(move || name.to_string())
         .group("grip")
         .absolute()
         .when(!across, |d| d.top_0().bottom(px(short)).w(px(back + past)))
-        .when(across, |d| {
-            d.left_0()
-                .right(px(short))
-                .h(px(back + past))
-                .top(px(-back))
-        })
+        .when(across, |d| d.left_0().right(px(short)).h(px(back + past)))
+        .when(edge == GripEdge::Top, |d| d.top(px(-back)))
+        .when(edge == GripEdge::Bottom, |d| d.bottom(px(-past)))
         .when(edge == GripEdge::Left, |d| d.left(px(-back)))
         .when(edge == GripEdge::Right, |d| d.right(px(-past)))
         .when(!across, |d| d.cursor_col_resize())
@@ -1024,8 +1052,7 @@ fn grip_at(
             )
             .absolute()
             .size_full(),
-        );
-    gpui::deferred(grip)
+        )
 }
 
 #[cfg(test)]
@@ -1133,6 +1160,9 @@ mod grip_beside_a_thumb {
                             .child(area(false).flex_1()),
                     )
                     .child(div().relative().w(px(w)).h_full().child(grip)),
+                GripEdge::Bottom => div()
+                    .size_full()
+                    .child(div().relative().h(px(w)).w_full().child(grip)),
                 // An answer under what scrolls both ways above it.
                 GripEdge::Top => div()
                     .size_full()
@@ -1265,6 +1295,16 @@ mod grip_beside_a_thumb {
         let on_grip = point(area.center().x, area.bottom() + px(4.));
         drag(cx, on_grip, on_grip - point(px(0.), px(40.)));
         assert_eq!(width.get(), 240., "the grip sized");
+    }
+
+    /// Under what it sizes, the grip is caught below the edge, and dragged
+    /// down makes it taller.
+    #[gpui::test]
+    fn a_bottom_edge_dragged_down_makes_it_taller(cx: &mut gpui::TestAppContext) {
+        let (width, _, cx) = open(GripEdge::Bottom, cx);
+        let on_grip = point(px(100.), px(200. + size::GRIP_HIT / 4.));
+        drag(cx, on_grip, on_grip + point(px(0.), px(40.)));
+        assert_eq!(width.get(), 240.);
     }
 
     /// A lying edge over an area: the area's thumb starts in the corner at

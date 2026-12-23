@@ -43,6 +43,12 @@ impl Render for DeskApp {
         let wide = f32::from(window.viewport_size().width) - tokens::RAIL;
         let (_, talk_w) = self.columns(wide);
         let (_, lines) = self.answer_split(window, &t);
+        // Under a question they scroll with it, so all of them show.
+        let lines = if self.draft().at.is_some() {
+            usize::MAX
+        } else {
+            lines
+        };
         self.words.update(cx, |f, _| f.set_max_lines(lines));
         let shown = self.current_ask().cloned();
         let looked = shown.is_some() && !self.items().is_empty();
@@ -1222,6 +1228,10 @@ impl DeskApp {
         let pics = self.sent_pictures(t, at, ask, cx);
         rounds.push(
             round()
+                // Room for the grip under the last question's field.
+                .when(open && !ask.questions.is_empty(), |d| {
+                    d.pb(px(ahjo_app_kit::theme::size::GRIP_HIT / 2.))
+                })
                 .child(self.agent_turn(t, ask, open, window, cx))
                 .children(ask.comments.iter().map(|c| self.comment_turn(t, c, cx)))
                 .children((!open).then(|| self.said_turn(t, ask, pics, cx))),

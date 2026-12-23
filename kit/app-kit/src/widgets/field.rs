@@ -416,6 +416,12 @@ impl TextField {
         cx.notify();
     }
 
+    /// Puts the caret after the text, as a press on the empty room under it
+    /// does.
+    pub fn caret_to_end(&mut self, cx: &mut Context<Self>) {
+        self.move_to(self.text.len(), cx);
+    }
+
     fn changed(&mut self, cx: &mut Context<Self>) {
         cx.emit(FieldEvent::Changed);
         cx.notify();

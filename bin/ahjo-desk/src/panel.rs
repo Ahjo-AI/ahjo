@@ -440,15 +440,35 @@ impl DeskApp {
         // His words on the question, in a field of its own on each one
         // (DESIGN: one free text field per question). The one he is on
         // takes the keyboard; the others hold what he wrote at the same
-        // size, so the words moving from one to the next moves nothing.
+        // size, so the words moving from one to the next moves nothing: each
+        // is as tall as all its words, or as he dragged it (desk-ow4,
+        // desk-6ml).
         let words: Option<AnyElement> =
             if now {
                 let focused = active && self.words.read(cx).is_focused(window);
                 let field = words_box(t, focused)
+                    .relative()
+                    .min_h(px(self.field_room(i, window)))
                     .id(("words", i))
                     .debug_selector(move || format!("words-{i}"));
                 Some(if active {
-                    field.child(self.words_measured()).into_any_element()
+                    field
+                        .cursor_text()
+                        .child(self.words_measured())
+                        // The room under his words is the field's too: the
+                        // caret goes after them.
+                        .on_click(cx.listener(|app, e: &ClickEvent, _, cx| {
+                            let ClickEvent::Mouse(press) = e else {
+                                return;
+                            };
+                            let words = app.places.borrow().words;
+                            if words.is_some_and(|at| press.down.position.y > at.bottom()) {
+                                app.words.update(cx, |f, cx| f.caret_to_end(cx));
+                                app.aim(crate::app::Aim::Words, cx);
+                            }
+                        }))
+                        .child(self.field_grip(t, i, window, cx))
+                        .into_any_element()
                 } else {
                     field
                         .cursor_text()
@@ -460,11 +480,12 @@ impl DeskApp {
                                 .line_height(px(line(t)))
                                 .min_h(px(line(t)))
                                 .text_color(t.text)
-                                .child(said.words.trim().to_string()),
+                                .child(said.words.clone()),
                         )
                         .on_click(cx.listener(move |app, _: &ClickEvent, _, cx| {
                             app.goto_question(Some(i), cx)
                         }))
+                        .child(self.field_grip(t, i, window, cx))
                         .into_any_element()
                 })
             } else if said.unclear {
@@ -879,6 +900,11 @@ fn words_box(t: &Theme, focused: bool) -> Div {
         .border_color(if focused { t.accent } else { t.divider })
 }
 
+/// The tallest a question's field is dragged.
+fn field_most(window: &Window) -> f32 {
+    f32::from(window.viewport_size().height) * tokens::ANSWER_MOST
+}
+
 /// A button at the answer's size, in the Desk's own face, whatever the
 /// world: what is done to the answer reads as the Desk's.
 fn big(b: Stateful<Div>, _: &Theme) -> Stateful<Div> {
@@ -1005,6 +1031,55 @@ impl DeskApp {
         let room = tokens::answer_room(tall, self.config.answer_h, t.ty.read);
         let marks = self.numbered().iter().any(|(_, m)| !m.on_text());
         tokens::answer_split(room, marks, t.ty.read)
+    }
+
+    /// How tall question `i`'s field stands at least: as he dragged it,
+    /// within what the window has room for now.
+    fn field_room(&self, i: usize, window: &Window) -> f32 {
+        let dragged = self
+            .draft_key()
+            .and_then(|at| self.fields_dragged.get(&(at, i)));
+        dragged.map_or(0., |tall| tall.min(field_most(window)))
+    }
+
+    /// The foot of question `i`'s field, dragged to make it taller; a double
+    /// click leaves it as tall as his words again.
+    fn field_grip(
+        &self,
+        t: &Theme,
+        i: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(at) = self.draft_key() else {
+            return div().into_any_element();
+        };
+        let me = cx.entity().downgrade();
+        let seen = self.fields_seen.clone();
+        let tall = seen.borrow().get(&i).copied().unwrap_or_default();
+        let least = line(t) + 2. * tokens::FIELD_PAD_Y;
+        let grip = kit::grip_within(
+            t,
+            format!("grip-words-{i}"),
+            GripEdge::Bottom,
+            tall,
+            (least, field_most(window).max(tall)),
+            window,
+            cx,
+            move |h, phase, _, cx| {
+                let h = (phase != Phase::Reset).then_some(h);
+                let _ = me.update(cx, |app, cx| app.size_field((at.clone(), i), h, cx));
+            },
+        );
+        div()
+            .absolute()
+            // Over the border too, which is part of the height.
+            .inset(px(-1.))
+            .child(crate::moving::measured(move |at| {
+                seen.borrow_mut().insert(i, f32::from(at.size.height));
+            }))
+            .child(grip)
+            .into_any_element()
     }
 
     /// The answer's top edge, dragged to make his marks and words taller
