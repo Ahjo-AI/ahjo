@@ -14,7 +14,9 @@ Then find out whether the user already runs an Ahjo node, the machine that
 runs their agents and Ahjo Swarm's `ahjo` service. `ahjo version` answers
 with a node when this machine is one or uses one; otherwise ask. If there is
 none, this machine becomes one: follow **Make this machine a node**. If there
-is, follow **Use an existing node from this machine**.
+is, follow **Use an existing node from this machine**. If the user wants
+only Ahjo Desk, where agents bring them questions, follow **Set up Ahjo Desk
+alone**: it needs no node.
 
 ## Make this machine a node
 
@@ -87,6 +89,33 @@ there yet (macOS has not been tried).
 The node listens only on this machine. Do not make it listen anywhere else
 without the user's agreement: it has no login, and anything that reaches it
 acts as the user (`SECURITY.md`).
+
+## Set up Ahjo Desk alone
+
+This works from the first release after 0.1.0. The machine is as for a node,
+Linux on x86_64 or WSL 2 with systemd user services, but tmux, git and Beads
+are not needed.
+
+1. **Codex's sandbox.** As in step 1 above: `desk` reaches its server on
+   this machine the same way.
+2. **Install.** Tell the user what the install does, then run it as the
+   user, without sudo:
+
+   ```sh
+   curl -fsSLO https://github.com/Ahjo-AI/ahjo/releases/latest/download/install.sh
+   sh install.sh desk
+   ```
+
+   It stops and names fixes as step 2 above says. It installs `desk`, the
+   app `ahjo-desk` and `ahjo` in `~/.local/bin`, starts the desk's server as
+   the systemd user service `ahjo-desk-main` and gives the app its address,
+   unless the app already opens other desks.
+3. **Check it.** `ahjo installed` lists the desk with its address and
+   health. Then the user opens the app with `ahjo-desk`. `desk --help` says
+   how an agent asks a question and reads the answer.
+4. **Staying current.** `ahjo upgrade --release latest` updates the server,
+   the command, the app and `ahjo` together, or puts them all back.
+   `ahjo uninstall desk` removes them and keeps the questions and answers.
 
 ## Use an existing node from this machine
 

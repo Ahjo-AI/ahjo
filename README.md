@@ -12,7 +12,8 @@ use it too. It runs the agent programs you already have, signed in as you.
 Ahjo is three apps with one look. Ahjo Swarm is where you run your agents.
 Ahjo Brain is for exploring what you know. Ahjo Desk is where agents bring
 you questions and pictures, and you answer. You can install Swarm today on
-Linux or WSL. Brain and Desk are not ready yet.
+Linux or WSL. Desk can be installed from the first release after 0.1.0.
+Brain is not ready yet.
 
 ![Ahjo Swarm: three agents at work side by side in one window](docs/images/swarm-agents-working.gif)
 
@@ -93,8 +94,19 @@ picture, a video or a rendered page. You compare the options side by side,
 mark what you see and answer in your own words. The answer goes back to the
 agent that asked.
 
-**Not yet available to install.** The app is in this repository, but the
-server it talks to isn't published yet.
+**From the first release after 0.1.0**, this installs Desk on Linux or WSL,
+with or without Swarm. It needs neither tmux, Git nor Beads:
+
+```sh
+curl -fsSL https://github.com/Ahjo-AI/ahjo/releases/latest/download/install.sh | sh -s -- desk
+ahjo-desk        # the app
+desk --help      # how an agent asks
+```
+
+It puts the `desk` command, the app and `ahjo` in `~/.local/bin` and starts
+the desk's server as a systemd user service on `127.0.0.1:7320`. `ahjo
+upgrade` updates it, and `ahjo uninstall desk` removes it and keeps your
+questions and answers.
 
 ![Ahjo Desk: an agent's question with two options side by side](docs/images/desk-compare.png)
 <sub>An agent's question in Ahjo Desk, with its two options side by side.</sub>

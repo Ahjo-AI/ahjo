@@ -57,8 +57,9 @@ builds themselves; you put them there once per build:
    The script comes in plain HTTP, which is why the network must be one you
    trust (Tailscale encrypts it). It needs no administrator rights. It puts
    the apps and `ahjo.exe` in `%LOCALAPPDATA%\Ahjo`, adds that folder to
-   your `PATH` and the apps to the Start menu. The Brain and Desk apps come along but need servers that are
-   not published yet. Update, in the app's top bar, brings everything to the
+   your `PATH` and the apps to the Start menu. The Brain and Desk apps come along and need
+   a server each: Desk's comes with `ahjo install desk` on your node, from the
+   first release after 0.1.0, and Brain's is not published yet. Update, in the app's top bar, brings everything to the
    node's build; running the line again repairs an install.
 
 ## Linux

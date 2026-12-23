@@ -1,6 +1,6 @@
 # Releases: the settings, the key and how to undo them
 
-A public release of Ahjo Swarm is a GitHub release of `Ahjo-AI/ahjo` made by
+A public release of Ahjo Swarm and Ahjo Desk is a GitHub release of `Ahjo-AI/ahjo` made by
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) when an
 admin pushes a tag `vX.Y.Z` equal to the workspace version (`Cargo.toml`).
 `install.sh` checks its download against the release's `SHA256SUMS`, and
