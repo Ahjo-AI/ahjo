@@ -48,10 +48,10 @@ async fn brain(home: &Path) -> Server {
     std::fs::create_dir_all(&folder).unwrap();
     let file = folder.join("main.toml");
     if !file.exists() {
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let at = free.local_addr().unwrap();
         let data = home.join("brain");
-        let text = format!("[server]\ndata = {data:?}\nlisten = \"{at}\"\n");
+        // A free port, taken as it listens: one chosen here and let go could
+        // be another test's by then.
+        let text = format!("[server]\ndata = {data:?}\nlisten = \"127.0.0.1:0\"\n");
         std::fs::write(&file, text).unwrap();
     }
     let main = Instance::find(BRAIN, Some("main")).expect("the brain's file");

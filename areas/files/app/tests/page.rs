@@ -1105,8 +1105,11 @@ fn a_breadcrumb_menu_shows_the_folder_and_opens_what_is_in_it(cx: &mut TestAppCo
         cx.debug_bounds("menu-label-sub/").is_some()
     });
     menu(cx, "sub/");
-    until(cx, "the folder from the menu, in the list", |cx| {
-        cx.debug_bounds("file-view-a.txt").is_none() && cx.debug_bounds("picked-sub").is_some()
+    // With what is in it: that moves the row of a.txt, which is clicked next.
+    until(cx, "the folder from the menu, open in the list", |cx| {
+        cx.debug_bounds("file-view-a.txt").is_none()
+            && cx.debug_bounds("picked-sub").is_some()
+            && cx.debug_bounds("file-row-c.txt").is_some()
     });
     click(cx, "file-row-a.txt");
     until(cx, "back on the file", |cx| {
