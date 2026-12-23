@@ -18,7 +18,7 @@ use super::product::folder;
 use super::{Identity, Unit, io, place, same_bytes, write_text};
 
 /// The record of one file install put in place.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Record(pub PathBuf);
 
 impl Record {

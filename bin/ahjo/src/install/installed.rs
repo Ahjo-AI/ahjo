@@ -17,7 +17,7 @@ use ahjo_node_kit::serve::followers;
 use serde::Serialize;
 
 use super::product::{files, folder, service};
-use super::{Unit, connect, follow, health_url, linux_only, state, unit_dir, version_of};
+use super::{Unit, connect, follow, halfway, health_url, linux_only, state, unit_dir, version_of};
 
 pub const USAGE: &str = "usage: ahjo installed [--unit name] [--unit-dir dir] [--json]";
 
@@ -28,7 +28,8 @@ answers at, its version and its health: ok, not answering, or stopped. An
 instance another machine serves says so, and its health is that machine's.
 Under them, each connection a server here has to another product: working,
 off, or why it does not work.
-On a machine that follows a node, the last line says which, whether it
+An upgrade that was stopped halfway is said, with what puts it right.
+On a machine that follows a node, a line says which, whether it
 updates by itself, and how its last update went. On the node, a table
 follows of each machine that installs from it, as that machine last
 reported: its products and versions, current or behind this node's build,
@@ -152,6 +153,10 @@ pub async fn list(args: &[String]) -> Result<Value, Error> {
     if let Some((line, _)) = &follows {
         summary.push_str(&format!("\n{line}"));
     }
+    let halfway = halfway::told();
+    if let Some(line) = &halfway {
+        summary.push_str(&format!("\n{line}"));
+    }
     // What this node runs is what it hands out to the machines that follow it.
     let runs = (rows.iter())
         .find(|row| row.product == "swarm")
@@ -168,6 +173,7 @@ pub async fn list(args: &[String]) -> Result<Value, Error> {
     }
     Ok(json!({
         "summary": summary,
+        "stopped_upgrade": halfway,
         "follows": follows.map(|(_, record)| record),
         "machines": machines,
         "connections": connections.iter().map(|(_, record)| record).collect::<Vec<_>>(),

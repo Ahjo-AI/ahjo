@@ -31,6 +31,9 @@ pub const RELEASES: &str = "https://github.com/Ahjo-AI/ahjo/releases";
 /// key, and `--release` refuses.
 const RELEASE_KEY: &str = include_str!("release-key.pub");
 
+/// What the folder a release is unpacked into is called first.
+pub(super) const FETCHED: &str = ".ahjo-release-";
+
 /// Which release `--release` names.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Wanted {
@@ -107,7 +110,7 @@ pub fn fetch(
 ) -> Result<Fetched, Error> {
     let key = trusted_key()?;
     let dir = tempfile::Builder::new()
-        .prefix(".ahjo-release-")
+        .prefix(FETCHED)
         .tempdir_in(beside)
         .map_err(|e| super::io("making a folder in", beside, e))?;
     let sums_url = match wanted {

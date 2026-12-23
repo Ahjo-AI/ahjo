@@ -115,6 +115,11 @@ pub async fn run(verb: &str, args: &[String]) -> Result<Value, Error> {
     }
 }
 
+/// Whether the command line reads.
+pub fn reads(verb: &str, args: &[String]) -> bool {
+    parse(verb, args).is_ok()
+}
+
 fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
     let usage = match verb {
         "install" => INSTALL_USAGE,

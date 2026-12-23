@@ -16,6 +16,7 @@ mod apps;
 mod connect;
 mod desk_app;
 mod follow;
+mod halfway;
 mod installed;
 mod placed;
 mod product;
@@ -96,7 +97,12 @@ Terminal sessions live on. Each restarted server must answer as its new
 build in time; if any step fails, every one is put back as it was and
 started again, and the upgrade fails with upgrade_failed. If putting one
 back fails too, it fails with upgrade_rollback_failed and says what state
-each is in. Where each listens and what it reads stay as ahjo install wrote
+each is in. Stopping the command (Ctrl+C, SIGTERM, SIGHUP) puts everything
+back too, until every server has answered as its new build; after that it
+finishes. After one that was killed outright, or a machine that went down,
+the next ahjo upgrade, install or uninstall first puts the old build back,
+or finishes one that had held, and says so; run from the installed ahjo with
+no build named, ahjo upgrade does only that. Where each listens and what it reads stay as ahjo install wrote
 them. A server with no connection yet to an app of its name here is
 connected, as ahjo install does; one there is, on or off, stays.
 
@@ -176,20 +182,38 @@ struct Flags {
     json: bool,
 }
 
+impl Flags {
+    /// Whether they say which build to put in.
+    fn names_build(&self) -> bool {
+        self.from.is_some()
+            || self.app.is_some()
+            || self.release.is_some()
+            || self.windows_apps.is_some()
+    }
+}
+
 /// Runs `ahjo install`, `upgrade` or `uninstall` (`verb`) with `args`, printing
 /// what it did, or its error as `{code, message}`. Answers the exit code.
 pub async fn run(verb: &str, args: &[String]) -> i32 {
     let json = args.iter().any(|a| a == "--json");
-    let names_product = args.first().is_some_and(|word| !word.starts_with("--"));
-    let done = match parse(verb, args) {
-        _ if verb == "installed" => installed::list(args).await,
-        _ if verb == "connect" => connect::run(args).await,
-        _ if names_product && verb != "upgrade" => product::run(verb, args).await,
-        _ if names_product => upgrade_one(args).await,
-        Ok(flags) if verb == "install" => install(&flags).await,
-        Ok(flags) if verb == "uninstall" => uninstall(&flags),
-        Ok(flags) => upgrade(&flags, upgrade::Scope::All).await,
+    let done = match put_right(verb, args, json).await {
         Err(error) => Err(error),
+        Ok(Some(report)) => Ok(report),
+        Ok(None) => named(verb, args).await,
+    };
+    let mended = halfway::mended();
+    let done = match (done, &mended) {
+        (Ok(mut report), Some(mended)) => {
+            let summary = report["summary"].as_str().unwrap_or_default();
+            report["summary"] = json!(format!("{mended}\n{summary}"));
+            report["mended"] = json!(mended);
+            Ok(report)
+        }
+        (Err(error), Some(mended)) => Err(Error::new(
+            error.code,
+            format!("{mended}\n{}", error.message),
+        )),
+        (done, None) => done,
     };
     match done {
         Ok(report) if json => {
@@ -208,6 +232,55 @@ pub async fn run(verb: &str, args: &[String]) -> i32 {
             // As every ahjo command: 2 when the command line was wrong.
             if error.code == "bad_arguments" { 2 } else { 1 }
         }
+    }
+}
+
+fn names_product(args: &[String]) -> bool {
+    args.first().is_some_and(|word| !word.starts_with("--"))
+}
+
+/// Runs the verb itself.
+async fn named(verb: &str, args: &[String]) -> Result<Value, Error> {
+    match verb {
+        "installed" => return installed::list(args).await,
+        "connect" => return connect::run(args).await,
+        "upgrade" if names_product(args) => return upgrade_one(args).await,
+        _ if names_product(args) => return product::run(verb, args).await,
+        _ => {}
+    }
+    let flags = parse(verb, args)?;
+    match verb {
+        "install" => install(&flags).await,
+        "uninstall" => uninstall(&flags),
+        _ => upgrade(&flags, upgrade::Scope::All).await,
+    }
+}
+
+/// Before a verb that changes what is installed: puts right an upgrade that
+/// was stopped halfway ([`halfway`]). A command line that does not read is
+/// refused as ever, with nothing done.
+async fn put_right(verb: &str, args: &[String], json: bool) -> Result<Option<Value>, Error> {
+    if !matches!(verb, "install" | "upgrade" | "uninstall") || !cfg!(target_os = "linux") {
+        return Ok(None);
+    }
+    if verb == "upgrade" {
+        let rest = if names_product(args) {
+            &args[1..]
+        } else {
+            args
+        };
+        let Ok(flags) = parse(verb, rest) else {
+            return Ok(None);
+        };
+        return halfway::first(Some(&flags), json).await;
+    }
+    let reads = match names_product(args) {
+        true => product::reads(verb, args),
+        false => parse(verb, args).is_ok(),
+    };
+    match reads {
+        true => halfway::first(None, json).await,
+        false => Ok(None),
     }
 }
 
@@ -310,11 +383,7 @@ fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
             "--follow installs the node's own build: give it without --from and --app".into(),
         ));
     }
-    let builds = flags.from.is_some()
-        || flags.app.is_some()
-        || flags.release.is_some()
-        || flags.windows_apps.is_some();
-    if (flags.automatic.is_some() || flags.watch) && builds {
+    if (flags.automatic.is_some() || flags.watch) && flags.names_build() {
         return Err(bad(
             "--automatic and --watch are about the node this machine follows: give them alone"
                 .into(),
@@ -374,15 +443,11 @@ async fn upgrade(flags: &Flags, scope: upgrade::Scope) -> Result<Value, Error> {
     if flags.watch {
         return follow::watch(flags).await;
     }
-    let names_build = flags.from.is_some()
-        || flags.app.is_some()
-        || flags.release.is_some()
-        || flags.windows_apps.is_some();
     match follow::load()? {
-        Some(record) if !names_build => follow::update(flags, scope, &record).await,
+        Some(record) if !flags.names_build() => follow::update(flags, scope, &record).await,
         _ => {
             let _held = follow::lock()?;
-            upgrade::upgrade(flags, scope, None).await
+            upgrade::upgrade(flags, scope, None, upgrade::Hears::Stops).await
         }
     }
 }
@@ -468,10 +533,15 @@ fn version_of_program(binary: &Path, program: &str) -> Result<String, Error> {
 
 /// `systemctl --user <args>`, the `systemctl` on PATH. Answers its stdout;
 /// a failure is `systemctl_failed` with what it said.
+///
+/// It runs in a process group of its own, so what ends this command from
+/// its terminal (a hangup, Ctrl+C) leaves the step under way to end.
 fn systemctl(args: &[&str]) -> Result<String, Error> {
-    let output = Command::new("systemctl")
-        .arg("--user")
-        .args(args)
+    let mut command = Command::new("systemctl");
+    command.arg("--user").args(args);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let output = command
         .output()
         .map_err(|e| Error::new("systemctl_failed", format!("running systemctl: {e}")))?;
     if !output.status.success() {
@@ -527,6 +597,12 @@ fn io(what: &str, path: &Path, error: std::io::Error) -> Error {
     Error::new("io", format!("{what} {}: {error}", path.display()))
 }
 
+/// Where process `pid` writes the file it is about to put at `to`.
+fn unplaced(to: &Path, pid: u32) -> PathBuf {
+    let name = to.file_name().unwrap_or_default().to_string_lossy();
+    to.with_file_name(format!(".{name}.{pid}.new"))
+}
+
 /// Puts `from`'s bytes at `to` whole: written beside it, then renamed over
 /// it, so `to` is never missing or partial and a node running the old file
 /// keeps running it. On a failure nothing of it is left beside `to`, or the
@@ -534,8 +610,7 @@ fn io(what: &str, path: &Path, error: std::io::Error) -> Error {
 fn place(from: &Path, to: &Path) -> Result<(), Error> {
     let dir = to.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| io("creating", dir, e))?;
-    let name = to.file_name().unwrap_or_default().to_string_lossy();
-    let next = dir.join(format!(".{name}.{}.new", std::process::id()));
+    let next = unplaced(to, std::process::id());
     let placed = (|| {
         std::fs::copy(from, &next)
             .map_err(|e| io(&format!("copying {} to", from.display()), &next, e))?;
@@ -545,6 +620,11 @@ fn place(from: &Path, to: &Path) -> Result<(), Error> {
             std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755))
                 .map_err(|e| io("making executable", &next, e))?;
         }
+        // On the disk before it is in place, so the machine going down
+        // leaves the old file or the whole new one.
+        std::fs::File::open(&next)
+            .and_then(|file| file.sync_all())
+            .map_err(|e| io("writing", &next, e))?;
         std::fs::rename(&next, to).map_err(|e| io("replacing", to, e))
     })();
     placed.map_err(|error| match std::fs::remove_file(&next) {

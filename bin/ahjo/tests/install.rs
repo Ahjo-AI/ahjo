@@ -3273,6 +3273,203 @@ async fn all_installed(name: &str) -> Option<AllInstalled> {
     })
 }
 
+/// Swarm, a Desk and a Brain, and a second build of all three whose `ahjo`
+/// differs in its bytes from the first.
+async fn all_to_stop(name: &str) -> Option<AllInstalled> {
+    let mut all = all_installed(name).await?;
+    let other = all.machine.dir.join("builds/other-ahjo");
+    let made = Command::new("sh")
+        .args([
+            "-c",
+            "cp \"$1\" \"$2\" && printf other >> \"$2\"",
+            "sh",
+            AHJO,
+        ])
+        .arg(&other)
+        .status();
+    assert!(made.unwrap().success());
+    all.second = all.machine.builds("other", Some(&other), 2);
+    Some(all)
+}
+
+impl AllInstalled {
+    /// `ahjo upgrade` to the second build, sent `stops` at its steps
+    /// (`<step>=<signal>`).
+    fn upgrade_stopped(&self, stops: &str) -> Output {
+        eprintln!("{:.1?} into the test: {stops}", begun().elapsed());
+        let mut command = self.machine.command(&self.second.ahjo);
+        command
+            .args(["upgrade", "--json", "--unit", UNIT, "--timeout"])
+            .args([HEALTHY_WITHIN, "--unit-dir"])
+            .arg(self.machine.dir.join("units"))
+            .env("AHJO_UPGRADE_STOPS", stops);
+        command.output().unwrap()
+    }
+
+    fn journal(&self) -> PathBuf {
+        self.machine.dir.join("xdg/ahjo/upgrade.json")
+    }
+
+    /// Everything is one build, nothing half-done is left, and each server
+    /// runs the program in place and answers.
+    async fn is_whole(&self, programs: &[String; 3], brain: u8, at: &str) {
+        let machine = &self.machine;
+        assert!(machine.programs() == *programs, "{at}: programs are mixed");
+        assert_eq!(machine.leftovers(), Vec::<String>::new(), "{at}");
+        assert!(!self.journal().exists(), "{at}: the journal is left");
+        assert_eq!(health(&self.desk_at).await["status"], "ok", "{at}");
+        let answered = health(&self.brain_at).await;
+        assert_eq!(answered["version"], brain_version(brain), "{at}");
+        assert_eq!(health(&machine.listen()).await["status"], "ok", "{at}");
+        // The node that runs is the build in place, also where it was never
+        // restarted and its own file has been replaced since.
+        let runs = format!("/proc/{}/exe", machine.node_pid().unwrap());
+        assert_eq!(digest(Path::new(&runs)), programs[0], "{at}: the node");
+    }
+}
+
+/// A stop the upgrade hears, at any step before every server has answered,
+/// puts everything back before the command ends; after that it finishes
+/// (ahjo-y461).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgrade_asked_to_stop_puts_everything_back_or_finishes() {
+    let Some(all) = all_to_stop("ahjo-upgrade-stop").await else {
+        return;
+    };
+    for stops in [
+        "kept=TERM",
+        "placed desk=HUP",
+        "placed ahjo=TERM",
+        "restarted ahjo-desk-main.service=INT",
+        "answered ahjo-brain-main.service=HUP",
+        "restarted ahjo-install-test.service=TERM",
+        "answered ahjo-install-test.service=HUP",
+    ] {
+        let out = all.upgrade_stopped(stops);
+        let said = all.machine.refused(&out, "upgrade_failed");
+        let signal = stops.split_once('=').unwrap().1;
+        assert!(said.contains(&format!("stopped (SIG{signal})")), "{said}");
+        all.is_whole(&all.old, 1, stops).await;
+    }
+    shows(&all.machine, "alpha", "kept-42").await;
+
+    let out = all.upgrade_stopped("held=TERM");
+    all.machine.succeeded(&out);
+    all.is_whole(&read_all(&all.second), 2, "held").await;
+    shows(&all.machine, "alpha", "kept-42").await;
+}
+
+/// Kills an upgrade at each of `steps`, and has the next `ahjo upgrade`,
+/// from the installed program and naming no build, put it right.
+async fn killed_then_put_back(name: &str, steps: &[&str]) {
+    let Some(all) = all_to_stop(name).await else {
+        return;
+    };
+    for stops in steps {
+        let out = all.upgrade_stopped(stops);
+        assert_eq!(out.status.code(), None, "{stops}: {out:?}");
+        assert!(all.journal().exists(), "{stops}");
+        let listed = all
+            .machine
+            .product(&all.second.ahjo, &["installed", "--unit", UNIT]);
+        let listed = all.machine.succeeded(&listed);
+        let told = listed["stopped_upgrade"].as_str().unwrap_or_default();
+        assert!(told.contains("stopped halfway"), "{stops}: {listed}");
+
+        let mended = all
+            .machine
+            .succeeded(&all.machine.upgrade(&all.machine.installed(), &[]));
+        let said = mended["summary"].as_str().unwrap();
+        assert!(said.contains("was stopped before it was over"), "{said}");
+        all.is_whole(&all.old, 1, stops).await;
+    }
+    shows(&all.machine, "alpha", "kept-42").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgrade_killed_among_its_files_is_put_back_by_the_next_command() {
+    let steps = [
+        "noted=KILL",
+        "kept=KILL",
+        "placing=KILL",
+        "placed desk=KILL",
+        "placed brain=KILL",
+        "placed ahjo=KILL",
+    ];
+    killed_then_put_back("ahjo-upgrade-kill-files", &steps).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgrade_killed_among_its_restarts_is_put_back_by_the_next_command() {
+    let steps = [
+        "restarted ahjo-desk-main.service=KILL",
+        "answered ahjo-brain-main.service=KILL",
+        "restarted ahjo-install-test.service=KILL",
+        "answered ahjo-install-test.service=KILL",
+    ];
+    killed_then_put_back("ahjo-upgrade-kill-restarts", &steps).await;
+}
+
+/// Stopped, and then killed while it puts everything back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_killed_midway_is_ended_by_the_next_command() {
+    let steps = [
+        "answered ahjo-install-test.service=TERM,stopped=KILL",
+        "answered ahjo-install-test.service=TERM,files back=KILL",
+        "answered ahjo-install-test.service=TERM,started ahjo-desk-main.service=KILL",
+        "answered ahjo-install-test.service=TERM,started ahjo-install-test.service=KILL",
+    ];
+    killed_then_put_back("ahjo-upgrade-kill-rollback", &steps).await;
+}
+
+/// Killed once everything had answered, the upgrade is finished by the next
+/// command, which then does its own work and tells both.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgrade_killed_once_it_held_is_finished_by_the_next_command() {
+    let Some(all) = all_to_stop("ahjo-upgrade-kill-held").await else {
+        return;
+    };
+    let machine = &all.machine;
+    let out = all.upgrade_stopped("held=KILL");
+    assert_eq!(out.status.code(), None, "{out:?}");
+    let new = read_all(&all.second);
+    let out = machine.product(&all.second.ahjo, &["uninstall", "desk", "main"]);
+    let said = machine.succeeded(&out);
+    let summary = said["summary"].as_str().unwrap();
+    assert!(summary.contains("it stays, and is finished"), "{summary}");
+    assert!(summary.contains("ahjo-desk-main.service"), "{summary}");
+    assert!(!machine.placed("desk").exists());
+    assert_eq!(digest(&machine.placed("ahjo")), new[0]);
+    assert_eq!(digest(&machine.placed("brain")), new[2]);
+    assert_eq!(machine.leftovers(), Vec::<String>::new());
+    assert!(!all.journal().exists());
+    assert_eq!(digest(&machine.handed_out("ahjo")), new[0]);
+}
+
+/// A program put in place since the upgrade was killed is of neither build:
+/// it stays, and the rest goes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_replaced_since_the_upgrade_was_killed_stays() {
+    let Some(all) = all_to_stop("ahjo-upgrade-kill-replaced").await else {
+        return;
+    };
+    let machine = &all.machine;
+    let out = all.upgrade_stopped("placed ahjo=KILL");
+    assert_eq!(out.status.code(), None, "{out:?}");
+    let desk = machine.placed("desk");
+    let mine = machine.dir.join("builds/mine");
+    write_script(&mine, "#!/bin/sh\necho mine\n");
+    std::fs::rename(&mine, &desk).unwrap();
+    let said = machine.succeeded(&machine.upgrade(&machine.installed(), &[]));
+    let summary = said["summary"].as_str().unwrap();
+    assert!(summary.contains("is of neither build"), "{summary}");
+    assert_eq!(std::fs::read(&desk).unwrap(), b"#!/bin/sh\necho mine\n");
+    let now = machine.programs();
+    assert_eq!((&now[0], &now[2]), (&all.old[0], &all.old[2]));
+    assert_eq!(health(&machine.listen()).await["status"], "ok");
+    assert_eq!(health(&all.brain_at).await["version"], brain_version(1));
+}
+
 /// The second of Swarm's files cannot go in after the Desk's, the Brain's
 /// and ahjo did: nothing restarted, all three files back.
 #[tokio::test(flavor = "multi_thread")]

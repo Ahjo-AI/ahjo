@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::release::{self, Fetched, Origin, Release};
-use super::upgrade::{self, Scope};
+use super::upgrade::{self, Hears, Scope};
 use super::{Flags, Identity, Unit, io, systemctl, unit_dir, write_text};
 
 /// The record's name in the config folder.
@@ -55,6 +55,9 @@ const TAKEN: &[&str] = &[
     "brain",
     "ahjo-brain",
 ];
+
+/// What the folder a node's build is fetched into is called first.
+pub(super) const FETCHED: &str = ".ahjo-follow-";
 
 /// How long a build that failed here waits before the watch tries it again,
 /// unless the node offers another first.
@@ -380,7 +383,7 @@ pub async fn fetch(
         }
     }
     let dir = tempfile::Builder::new()
-        .prefix(".ahjo-follow-")
+        .prefix(FETCHED)
         .tempdir_in(beside)
         .map_err(|e| io("making a folder in", beside, e))?;
     let client = NodeClient::new(Some(&format!("http://{at}")))
@@ -607,7 +610,7 @@ pub fn lock() -> Result<Lock, Error> {
 /// `ahjo upgrade` on a machine that follows a node, with no build named:
 /// the node's build, now. Its outcome is kept in the record.
 pub async fn update(flags: &Flags, scope: Scope, record: &Record) -> Result<Value, Error> {
-    update_keeping(flags, scope, record, true).await
+    update_keeping(flags, scope, record, true, Hears::Stops).await
 }
 
 /// [`update`], keeping a finding that the machine runs the node's build
@@ -618,10 +621,11 @@ async fn update_keeping(
     scope: Scope,
     record: &Record,
     keep_current: bool,
+    hears: Hears,
 ) -> Result<Value, Error> {
     let done = match lock() {
         Ok(_held) => {
-            let done = upgrade::upgrade(flags, scope, Some(record)).await;
+            let done = upgrade::upgrade(flags, scope, Some(record), hears).await;
             upgrade::settled();
             done
         }
@@ -817,7 +821,7 @@ pub async fn watch(flags: &Flags) -> Result<Value, Error> {
         // or roll back. The signal is taken here, not by the default that
         // would end the process.
         let mut asked_to_stop = false;
-        let running = update_keeping(flags, Scope::All, &record, !carried);
+        let running = update_keeping(flags, Scope::All, &record, !carried, Hears::Nothing);
         carried = false;
         tokio::pin!(running);
         let done = loop {
