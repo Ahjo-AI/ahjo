@@ -409,9 +409,7 @@ impl SettingsPage {
         matches: &dyn Fn(&str) -> bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.hub.read(cx).fleet.here().state != LinkState::Open {
-            return None;
-        }
+        let (node, listed) = self.connections.read(cx).listed(cx)?;
         let part = pane::section(
             t,
             if within {
@@ -420,7 +418,7 @@ impl SettingsPage {
                 "Connections"
             },
         );
-        let rows = match self.connections.read(cx).listed.as_ref()? {
+        let rows = match listed {
             Ok(rows) => rows.clone(),
             // A search shows what matches, not what did not answer.
             Err(_) if within => return None,
@@ -442,6 +440,7 @@ impl SettingsPage {
                 (_, true, false, None) => ("reaching", "Reaching it…".to_owned(), t.dim),
                 (_, true, false, Some(why)) => ("failing", format!("Not working: {why}"), t.error),
             };
+            let node = node.clone();
             let switch = row.instance.map(|instance| {
                 let change = ConnectionEdit {
                     product: row.product,
@@ -451,8 +450,8 @@ impl SettingsPage {
                 kit::toggle(t, ("connection", i), row.on)
                     .debug_selector(move || format!("connection-{i}"))
                     .on_click(cx.listener(move |page, _, _, cx| {
-                        let change = change.clone();
-                        page.connections.update(cx, |c, cx| c.set(change, cx));
+                        let (node, change) = (node.clone(), change.clone());
+                        page.connections.update(cx, |c, cx| c.set(node, change, cx));
                     }))
             });
             let selector = format!("connection-{i}-{state}");

@@ -2378,6 +2378,18 @@ async fn a_second_app_is_connected_once_and_an_undo_holds() {
         assert_eq!(users(&listed, "connections"), ["swarm", "desk"], "{listed}");
     };
     list("working");
+    // One that cannot say is not left out.
+    let file = machine.desk_data("main").join("connections.json");
+    let kept_text = std::fs::read(&file).unwrap();
+    std::fs::write(&file, "{").unwrap();
+    let listed = machine.product(&build, &["installed", "--unit", UNIT]);
+    let listed = machine.succeeded(&listed);
+    let said = "\nAhjo Desk \"main\": its connections did not read: ";
+    assert!(
+        listed["summary"].as_str().unwrap().contains(said),
+        "{listed}"
+    );
+    std::fs::write(&file, kept_text).unwrap();
 
     // Undone, every connection the line named is off, and says so.
     let off = machine.succeeded(&machine.connect(&build, &["brain", "off"]));

@@ -2,6 +2,7 @@
 //! switched in Settings: the shell against a testkit node, and a server of
 //! Ahjo Brain with nothing in it.
 
+use ahjo_app_kit::frame::Status;
 use ahjo_app_shell::Shell;
 use ahjo_node_kit::connection;
 use ahjo_node_kit::product::{BRAIN, Instance, Server, serve};
@@ -29,6 +30,16 @@ fn open(
     cx.add_window_view(move |window, cx| {
         ahjo_app_shell::start(&[], Some(url), Some(settings), window, cx)
     })
+}
+
+/// Another start says nothing of a connection that works.
+fn is_quiet(node: &Node, settings: PathBuf, cx: &mut TestAppContext) {
+    let (shell, cx) = open(node.url(), settings, cx);
+    click(cx, "settings-group-node");
+    until(cx, "it said to work", |cx| {
+        bounds(cx, "connection-0-working").is_some()
+    });
+    assert_eq!(status(&shell, cx), None, "said once");
 }
 
 /// A server of the brain `main` this machine's config folder names.
@@ -62,6 +73,32 @@ fn a_connection_is_said_once_with_an_undo_and_switched_in_settings(cx: &mut Test
     assert_eq!(made["connected"], true, "{made}");
     let is_on = || connection::read(node.dir(), BRAIN).unwrap().unwrap().on;
     cx.executor().allow_parking();
+    {
+        // Other words cover it, and it is said again when they go; closed
+        // then, it stays told.
+        let file = home.join("closed.json");
+        let (shell, cx) = open(node.url(), file.clone(), cx);
+        until(cx, "the notice", |cx| {
+            status(&shell, cx).as_deref() == Some(SAID)
+        });
+        let hub = shell.read_with(cx, |s, _| s.hub().clone());
+        let frame = hub.read_with(cx, |hub, _| hub.frame.clone());
+        let other = Status::failure("The lamp is out.");
+        let at = other.at;
+        frame.update(cx, |f, cx| f.report(other, cx));
+        cx.run_until_parked();
+        assert_eq!(status(&shell, cx).unwrap(), "The lamp is out.");
+        frame.update(cx, |f, cx| f.withdraw(at, cx));
+        cx.run_until_parked();
+        assert_eq!(status(&shell, cx).unwrap(), SAID, "said again");
+        let at = frame.read_with(cx, |f, _| f.status_shown().unwrap().at);
+        frame.update(cx, |f, cx| f.withdraw(at, cx));
+        cx.run_until_parked();
+        assert_eq!(status(&shell, cx), None);
+        hub.update(cx, |hub, _| hub.save_now()).unwrap();
+        is_quiet(&node, file, cx);
+        assert!(is_on());
+    }
     {
         let (shell, cx) = open(node.url(), settings.clone(), cx);
         until(cx, "the notice", |cx| status(&shell, cx).is_some());
@@ -104,12 +141,7 @@ fn a_connection_is_said_once_with_an_undo_and_switched_in_settings(cx: &mut Test
 
     // Another start says nothing: the user knows of it.
     let server = rt.block_on(brain(&home));
-    let (shell, cx) = open(node.url(), settings, cx);
-    click(cx, "settings-group-node");
-    until(cx, "it said to work", |cx| {
-        bounds(cx, "connection-0-working").is_some()
-    });
-    assert_eq!(status(&shell, cx), None, "said once");
+    is_quiet(&node, settings, cx);
     rt.block_on(server.stop()).unwrap();
     rt.block_on(node.stop());
     let _ = std::fs::remove_dir_all(&home);

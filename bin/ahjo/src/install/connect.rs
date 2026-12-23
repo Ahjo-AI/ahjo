@@ -348,12 +348,36 @@ fn announce(app: App, name: &str) -> String {
 
 /// The connections the servers here have, on or off, as each says itself:
 /// a line and a record of each. A server that does not answer has its own
-/// line in `ahjo installed`, and none here.
+/// line in `ahjo installed`, and none here. All are asked at once: each may
+/// wait for the server it uses.
 pub(super) async fn listed() -> Result<Vec<(String, Value)>, Error> {
+    let asked: Vec<_> = (pairs(false)?.pairs.into_iter())
+        .map(|pair| {
+            tokio::spawn(async move {
+                let said = pair.user.ask(&ConnectionList {}).await;
+                (pair, said)
+            })
+        })
+        .collect();
     let mut listed = Vec::new();
-    for pair in pairs(false)?.pairs {
-        let Ok(said) = pair.user.ask(&ConnectionList {}).await else {
-            continue;
+    for asked in asked {
+        let (pair, said) = asked
+            .await
+            .map_err(|e| Error::new("internal", format!("asking for connections: {e}")))?;
+        let said = match said {
+            Ok(said) => said,
+            Err(error) if error.code == "no_server" => continue,
+            Err(error) => {
+                let line = format!(
+                    "{}: its connections did not read: {}",
+                    pair.user.who(),
+                    error.message
+                );
+                let mut record = pair.json();
+                record["error"] = json!(error);
+                listed.push((line, record));
+                continue;
+            }
         };
         let row = (said.connections.into_iter()).find(|row| row.product == pair.product.name);
         let Some((row, to)) = row.and_then(|row| row.instance.clone().map(|to| (row, to))) else {
