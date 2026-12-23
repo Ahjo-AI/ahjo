@@ -536,6 +536,20 @@ impl FilesPage {
         cx.notify();
     }
 
+    /// What has the keyboard when the page is come back to: the name being
+    /// given, else the text being edited, else the list.
+    pub(crate) fn keyboard(&self, cx: &App) -> gpui::FocusHandle {
+        if self.naming_shown() {
+            return self.name_field.focus_handle(cx);
+        }
+        match &self.opened {
+            Some(o) if o.editing && self.place.is_none() && matches!(o.show, Show::Text { .. }) => {
+                self.code.focus_handle(cx)
+            }
+            _ => self.focus.clone(),
+        }
+    }
+
     /// The keyboard to the file shown.
     pub(crate) fn focus_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_file_due = false;

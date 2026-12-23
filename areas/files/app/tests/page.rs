@@ -162,6 +162,16 @@ fn status(shell: &gpui::Entity<ahjo_app_shell::Shell>, cx: &mut VisualTestContex
             .unwrap_or_default()
     })
 }
+/// When that was said: the same words said again are news.
+fn said_at(
+    shell: &gpui::Entity<ahjo_app_shell::Shell>,
+    cx: &mut VisualTestContext,
+) -> Option<std::time::SystemTime> {
+    shell.read_with(cx, |s, cx| {
+        let frame = s.hub().read(cx).frame.clone();
+        frame.read(cx).status.as_ref().map(|s| s.at)
+    })
+}
 /// The page's tree, read: its first root open.
 fn tree(cx: &mut VisualTestContext, row: &'static str) {
     until(cx, "the tree", |cx| cx.debug_bounds(row).is_some());
@@ -2848,6 +2858,155 @@ fn a_new_name_left_behind_gives_the_find_its_place_back(cx: &mut TestAppContext)
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The keyboard is where the work is: in the text after a look at another
+/// page, in a name that was refused, and in a file just made.
+#[gpui::test]
+fn the_keyboard_stays_with_the_text_and_the_name_being_written(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-keyboard");
+    std::fs::write(root.join("note.txt"), "").unwrap();
+    std::fs::write(root.join("taken.txt"), "").unwrap();
+    let running = start(root.clone());
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (shell, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[observed_files, toy], Some(url), None, w, cx)
+    });
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    let text =
+        |cx: &mut VisualTestContext| page.read_with(cx, |p, cx| p.code.read(cx).text().to_owned());
+    // A field hears that the keyboard left it only in the window in use.
+    cx.update(|window, _| window.activate_window());
+    tree(cx, "file-row-note.txt");
+    click(cx, "file-row-note.txt");
+    until(cx, "viewer", |cx| cx.debug_bounds("files-edit").is_some());
+    click(cx, "files-edit");
+    cx.simulate_input("one");
+    for id in ["toy", "files"] {
+        shell.update_in(cx, |s, window, cx| s.show_id(id, window, cx));
+        cx.run_until_parked();
+    }
+    cx.simulate_input("two");
+    assert_eq!(text(cx), "onetwo", "typing goes on after another page");
+    cx.simulate_keystrokes("ctrl-s");
+    until(cx, "saved", |_| {
+        std::fs::read(root.join("note.txt")).unwrap() == b"onetwo"
+    });
+
+    click(cx, "files-new");
+    menu(cx, "New file");
+    until(cx, "naming", |cx| cx.debug_bounds("files-name").is_some());
+    cx.simulate_input("taken.txt");
+    let before = said_at(&shell, cx);
+    cx.simulate_keystrokes("enter");
+    until(cx, "refused", |cx| said_at(&shell, cx) != before);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("made.txt");
+    cx.simulate_keystrokes("enter");
+    until(cx, "the file made, open to be written", |cx| {
+        page.read_with(cx, |p, _| {
+            p.opened
+                .as_ref()
+                .is_some_and(|o| o.name == "made.txt" && o.editing)
+        })
+    });
+    cx.simulate_input("words");
+    assert_eq!(text(cx), "words");
+    cx.simulate_keystrokes("ctrl-s");
+    until(cx, "written", |_| {
+        std::fs::read(root.join("made.txt")).unwrap() == b"words"
+    });
+
+    menu_on(cx, "file-row-note.txt");
+    menu(cx, "Rename");
+    until(cx, "renaming", |cx| cx.debug_bounds("files-name").is_some());
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("taken.txt");
+    let before = said_at(&shell, cx);
+    cx.simulate_keystrokes("enter");
+    until(cx, "refused", |cx| said_at(&shell, cx) != before);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("other.txt");
+    cx.simulate_keystrokes("enter");
+    until(cx, "renamed after the refusal", |_| {
+        root.join("other.txt").is_file()
+    });
+
+    // Refused after a click into the text: the keyboard stays there.
+    let written = text(cx);
+    tree(cx, "file-row-other.txt");
+    menu_on(cx, "file-row-other.txt");
+    menu(cx, "Rename");
+    until(cx, "renaming", |cx| cx.debug_bounds("files-name").is_some());
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("taken.txt");
+    let before = said_at(&shell, cx);
+    page.update_in(cx, |p, w, cx| {
+        ahjo_app_kit::widgets::code::Code::focus(&p.code, w, cx)
+    });
+    until(cx, "refused again", |cx| said_at(&shell, cx) != before);
+    page.update_in(cx, |p, w, cx| {
+        assert!(gpui::Focusable::focus_handle(&p.code, cx).is_focused(w));
+    });
+    assert_eq!(text(cx), written);
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Edit left with Escape, and a tab opened again and closed, leave the
+/// page's keys working: Ctrl+P still reaches the find.
+#[gpui::test]
+fn the_find_is_a_key_away_after_an_edit_or_a_tab_ends(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-keys-live");
+    std::fs::write(root.join("page.md"), "# Page\n").unwrap();
+    std::fs::write(root.join("note.txt"), "note").unwrap();
+    let running = start(root.clone());
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[observed_files], Some(url), None, w, cx)
+    });
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    let find_works = |cx: &mut VisualTestContext, words: &str| {
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-p ctrl-a");
+        cx.simulate_input(words);
+        assert_eq!(
+            page.read_with(cx, |p, cx| p.query.read(cx).text.clone()),
+            words
+        );
+        page.update_in(cx, |p, w, cx| w.focus(&p.focus, cx));
+        cx.run_until_parked();
+    };
+    let open = |cx: &mut VisualTestContext, name: &str| {
+        let path = root.join(name).to_string_lossy().into_owned();
+        page.update_in(cx, |p, w, cx| p.open(path, w, cx));
+        let name = name.to_owned();
+        until(cx, "open", |cx| {
+            cx.debug_bounds("files-edit").is_some()
+                && page.read_with(cx, |p, _| p.opened.as_ref().is_some_and(|o| o.name == name))
+        });
+    };
+    tree(cx, "file-row-page.md");
+    open(cx, "page.md");
+    click(cx, "files-edit");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    find_works(cx, "after");
+    open(cx, "note.txt");
+    page.update_in(cx, |p, w, cx| {
+        ahjo_app_kit::widgets::code::Code::focus(&p.code, w, cx)
+    });
+    for key in ["ctrl-w", "ctrl-shift-t", "ctrl-w"] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+    }
+    find_works(cx, "again");
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A save answered after another file was opened still lands on its own
 /// tab: coming back finds it saved, and the next save is not a conflict
 /// with the app's own write.
@@ -3858,9 +4017,8 @@ fn every_file_act_in_the_files_panel_reaches_the_disk(cx: &mut TestAppContext) {
     until(cx, "a new file, open in the panel", |cx| {
         root.join("sub/new.txt").is_file()
             && cx.debug_bounds("file-view-new.txt").is_some()
-            && cx.debug_bounds("files-edit").is_some()
+            && cx.debug_bounds("files-save").is_some()
     });
-    click(cx, "files-edit");
     cx.simulate_input("written");
     cx.simulate_keystrokes("ctrl-s");
     until(cx, "saved", |_| {

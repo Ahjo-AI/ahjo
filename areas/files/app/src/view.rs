@@ -1650,8 +1650,8 @@ impl ahjo_app_kit::panel::PanelView for FilesPage {
         cx.notify();
         false
     }
-    fn focus(&self, _: &gpui::App) -> Option<gpui::FocusHandle> {
-        Some(self.focus.clone())
+    fn focus(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
+        Some(self.keyboard(cx))
     }
 }
 
@@ -1674,6 +1674,19 @@ impl Render for FilesPage {
                     page.focus_file(window, cx);
                 }
                 page.focus_file_due = false;
+            });
+        }
+        if self.edit_due
+            && !self
+                .opened
+                .as_ref()
+                .is_some_and(|o| matches!(o.show, Show::Reading))
+        {
+            cx.defer_in(window, |page, window, cx| {
+                // Unless the keyboard went elsewhere meanwhile.
+                if std::mem::take(&mut page.edit_due) && page.focus.is_focused(window) {
+                    page.edit(window, cx);
+                }
             });
         }
         if self.find.as_ref().is_some_and(|f| f.open_first) {

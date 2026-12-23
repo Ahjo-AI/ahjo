@@ -28,8 +28,8 @@ use ahjo_files_contract::{
     },
 };
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, KeyDownEvent, UniformListScrollHandle,
-    WeakEntity, Window,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, KeyDownEvent,
+    UniformListScrollHandle, WeakEntity, Window,
 };
 pub use nav::{InFile, Jump, Spot};
 use std::collections::{HashMap, VecDeque};
@@ -185,6 +185,8 @@ pub struct FilesPage {
     pub(crate) newest_due: bool,
     /// The keyboard goes to the file once it has been read and shows.
     pub(crate) focus_file_due: bool,
+    /// A file just made opens to be written, once it is read.
+    pub(crate) edit_due: bool,
     /// The find looks inside the files as well as at their names
     /// (Ctrl+Shift+F), until it ends.
     pub(crate) search_inside: bool,
@@ -464,8 +466,8 @@ impl Page for FilesPage {
             .taken_by_page(),
         ]
     }
-    fn focus(&self, _: &App) -> Option<FocusHandle> {
-        Some(self.focus.clone())
+    fn focus(&self, cx: &App) -> Option<FocusHandle> {
+        Some(self.keyboard(cx))
     }
     fn settings_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let kept: store::Kept = self.host.setting(cx).unwrap_or_default();
@@ -757,6 +759,7 @@ impl FilesPage {
             pick_at_top: false,
             newest_due: false,
             focus_file_due: false,
+            edit_due: false,
             search_inside: false,
             shown_newest: false,
             before_find: None,
@@ -1746,6 +1749,7 @@ impl FilesPage {
         }
         self.jump = None;
         self.place = None;
+        self.edit_due = false;
         if same {
             // Asked for now, so it is the file to come back to.
             self.run_outside(cx);
@@ -2540,10 +2544,30 @@ impl FilesPage {
         self.naming_in = place;
         self.start_naming(Naming::Rename(path), window, cx);
     }
-    /// A rename the node or the name refused goes on as typed.
-    fn resume_rename(&mut self, naming: &Naming, cx: &mut Context<Self>) {
-        if matches!(naming, Naming::Rename(_)) && self.naming.as_ref() == Some(naming) {
+    /// The field the name is typed in.
+    fn naming_field(&self, naming: &Naming, cx: &App) -> FocusHandle {
+        match naming {
+            Naming::Rename(_) => self.name_edit.focus_handle(cx),
+            _ => self.name_field.focus_handle(cx),
+        }
+    }
+    /// A name that was refused goes on as typed. The keyboard returns to it
+    /// if it was `typing` there and has not gone elsewhere since.
+    fn resume_naming(
+        &mut self,
+        naming: &Naming,
+        typing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.naming.as_ref() != Some(naming) {
+            return;
+        }
+        if matches!(naming, Naming::Rename(_)) {
             self.name_edit.update(cx, |edit, cx| edit.resume(cx));
+        }
+        if typing && self.focus.is_focused(window) {
+            window.focus(&self.naming_field(naming, cx), cx);
         }
     }
     /// A new file's or folder's name is being given, in the find's place.
@@ -2592,6 +2616,9 @@ impl FilesPage {
             return;
         };
         let name = name.to_owned();
+        // A click elsewhere gives the name too, and keeps the keyboard.
+        let typing =
+            self.naming_field(&naming, cx).is_focused(window) || window.focused(cx).is_none();
         if let Naming::Rename(from) = &naming
             && (name.is_empty() || name == paths::base_name(from))
         {
@@ -2601,7 +2628,7 @@ impl FilesPage {
         }
         if let Some(reason) = paths::bad_name(&name) {
             self.fail(reason.into(), cx);
-            self.resume_rename(&naming, cx);
+            self.resume_naming(&naming, typing, window, cx);
             return;
         }
         let node = self.tree.node.clone();
@@ -2648,7 +2675,7 @@ impl FilesPage {
             let _ = this.update_in(cx, |p, window, cx| {
                 if let Err(error) = answer {
                     p.fail(error.message, cx);
-                    p.resume_rename(&naming, cx);
+                    p.resume_naming(&naming, typing, window, cx);
                     cx.notify();
                     return;
                 }
@@ -2693,12 +2720,15 @@ impl FilesPage {
                 // A new file opens, to be written.
                 if file {
                     p.open(made.clone(), window, cx);
+                    p.edit_due = true;
                 }
                 cx.notify();
             });
         })
         .detach();
-        window.focus(&self.focus, cx);
+        if typing {
+            window.focus(&self.focus, cx);
+        }
     }
     /// The names of the files at or under `path` with edits not saved: a
     /// delete takes the edits along.
