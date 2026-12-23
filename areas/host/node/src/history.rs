@@ -295,6 +295,10 @@ fn claims(file: &Path, from: u64) -> std::io::Result<Claims> {
             ClaimEvent::Released { exit, measured, .. } => {
                 claim.released = Some(Released { at, exit, measured });
             }
+            ClaimEvent::Changed { to, .. } => {
+                claim.asked.applied.wsl_memory = Some(to.wsl_memory);
+                claim.asked.applied.gpu = to.gpu;
+            }
             ClaimEvent::Asked(_) => {}
         }
     }

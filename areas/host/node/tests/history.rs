@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use ahjo_host::history;
 use ahjo_host::meter::hours::{self, PrivateList};
-use ahjo_host_contract::claims::WaitReason;
+use ahjo_host_contract::claims::{GpuNeed, WaitReason};
 use ahjo_host_contract::history::{HeavyList, HeavyListed, JobOutcome, PastJob};
 use ahjo_host_contract::record::Measured;
 use serde_json::{Value, json};
@@ -604,6 +604,34 @@ fn a_host_job_is_listed_as_the_others_are() {
     assert_eq!(a.waited_ms, Some(1000));
     assert_eq!(a.reserved_memory, Some(GIB));
     assert_eq!(a.held_at_least, Measured::Value(300 * MIB));
+}
+
+/// The lines of the two changes are not in the order they were made.
+#[test]
+fn a_job_that_changed_its_room_shows_what_it_had_last() {
+    let r = Records::new("history-changed");
+    let at = NOW - HOUR;
+    r.asked("a", at, "heavy", json!("/w/ahjo"));
+    r.granted("a", at + 1000, None);
+    let readings = json!({"heavy": {"pool_used": 0, "pool_pending": 0, "wsl_available": 0,
+        "windows_available": 0, "windows_ramping": 0}});
+    let room = |memory: u64, gpu: Value| json!({"wsl_memory": memory, "gpu": gpu});
+    let small = room(GIB, Value::Null);
+    let large = room(6 * GIB, json!({"memory": 2 * GIB}));
+    for (after, from, to) in [(3000, &small, &large), (2000, &large, &small)] {
+        r.claim(
+            "a",
+            at + after,
+            json!({"event": "changed", "from": from, "to": to, "waited_ms": 5,
+                   "readings": readings}),
+        );
+    }
+    let shown = r.show(HeavyList::default());
+    assert!(shown.not_read.is_empty(), "{:?}", shown.not_read);
+    let a = job(&shown, "a");
+    assert_eq!(a.reserved_memory, Some(6 * GIB));
+    assert_eq!(a.gpu, Some(GpuNeed::Memory(2 * GIB)));
+    assert_eq!(a.waited_ms, Some(1000));
 }
 
 #[test]

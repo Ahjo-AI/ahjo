@@ -209,7 +209,7 @@ pub fn load(folder: &Path, from: u64, until: u64) -> Result<Record> {
             ClaimEvent::Granted { unit, .. } => claim.granted = Some((line.at, unit)),
             ClaimEvent::Released { .. } => claim.released = Some(line.at),
             ClaimEvent::Refused { .. } => claim.refused = true,
-            ClaimEvent::Waited { .. } => {}
+            ClaimEvent::Waited { .. } | ClaimEvent::Changed { .. } => {}
         }
     }
     claims.retain(|_, claim| {

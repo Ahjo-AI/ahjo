@@ -296,11 +296,12 @@ struct Kept {
 
 impl Kept {
     fn read_claims(&mut self, file: &Path, from: u64) -> std::io::Result<()> {
-        // Waits and ends tell nothing here, so they are not parsed unless
+        // Waits, changes and ends tell nothing here, so they are not parsed unless
         // they are cut short.
         let (fresh, lines) = self.claims.read(file, from, |line| {
-            let is_passed_over =
-                line.contains("\"event\":\"waited\"") || line.contains("\"event\":\"released\"");
+            let is_passed_over = ["waited", "changed", "released"]
+                .iter()
+                .any(|event| line.contains(&format!("\"event\":\"{event}\"")));
             !line.is_empty() && !(is_passed_over && line.ends_with('}'))
         })?;
         if fresh {

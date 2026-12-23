@@ -524,6 +524,8 @@ fn hosts_claims_are_passed_over_and_unread_lines_counted() {
             concat!(
                 r#"{{"event":"asked","v":1,"boot_id":"{boot}","claim":"h","at":{at},"lost":0,"by":"host","how":"run","pid":1,"program":"p","user":{{"uid":1,"name":null}},"project_folder":"/p","session":{{"not_measured":"none"}},"within":null,"priority":null,"declared":{{"wsl_memory":null,"windows_memory":null,"gpu":null}},"applied":{{"wsl_memory":1,"windows_memory":0,"gpu":null}},"settings":{{"gpu_lock":{{"headroom":1,"passes_max":1}}}}}}"#,
                 "\n",
+                r#"{{"event":"changed","v":1,"boot_id":"{boot}","claim":"h","at":{at},"lost":0}}"#,
+                "\n",
                 r#"{{"event":"refused","v":1,"boot_id":"{boot}","claim":"h","at":{at},"lost":0,"why":"asker_gone"}}"#,
                 "\n",
                 r#"{{"event":"waited","v":1,"boot_id":"{boot}","cla"#,

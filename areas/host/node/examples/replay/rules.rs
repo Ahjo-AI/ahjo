@@ -364,6 +364,7 @@ impl<'a> Replay<'a> {
                     asked_at: job.asked_at,
                     repeated_at: self.now,
                     needs: self.needs(waiting.job, estimate),
+                    is_change: false,
                 }
             })
             .collect();
@@ -401,7 +402,7 @@ impl<'a> Replay<'a> {
                         waiting.remove(at);
                         continue 'again;
                     }
-                    Answer::Refuse(short) => {
+                    Answer::Refuse(short, _) => {
                         self.refuse(index, format!("{short:?}"));
                         waiting.remove(at);
                         continue 'again;

@@ -3,7 +3,8 @@
 //! process is in charge: whoever asks takes the lock, clears away what has
 //! ended, and decides for itself with [`ahjo_admission::decide`].
 //!
-//! `ahjo host run` ([`command`]) asks it, in a state folder it is given: heavy
+//! `ahjo host run` and `ahjo host change` ([`command`]) ask it, in a state
+//! folder they are given: heavy
 //! and gpu-lock still admit this machine's jobs. Every path, limit and time
 //! is given by the caller, so nothing here knows the machine's own.
 //!
@@ -16,6 +17,12 @@
 //!   on the group holds it, whatever becomes of the starter. A grant ends
 //!   when its holder is gone, and only then. What cannot be told stays, and
 //!   [`Admission::show`] says so.
+//! - **A change** ([`Admission::change_room`]) is asked from inside a job that
+//!   has room, by any process of it. While it waits the grant stays as it is
+//!   and the change stands among the waiting requests under the same claim,
+//!   one at a time; whoever ends the claim ends it, and whoever asked for it
+//!   takes back no more than it. The starter's part is the same with a change
+//!   waiting and without. The record has a line of a change once it is made.
 //! - **The record.** Each line for `claims.jsonl` is in the ledger before it
 //!   is in the record, and leaves the ledger after, so a crash loses none
 //!   and can write one twice.
@@ -58,7 +65,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ahjo_admission as engine;
-use ahjo_admission::{Answer, CardNeed, Class, Limit, Needs, Shortfall};
+use ahjo_admission::{Answer, CardNeed, Class, Limit, Needs, Refused, Shortfall};
 use ahjo_host_contract::claims::{
     self, AppliedFrom, Asked, AskedHow, AskedOf, AskingSession, CLAIMS_VERSION, ClaimClass,
     ClaimEvent, ClaimLine, EndedBy, GpuNeed, JobMeasured, Refusal, WaitNumbers, WaitReason,
@@ -134,6 +141,8 @@ pub enum Error {
     NotEmpty(String),
     /// What was asked does not fit the claim: nothing was changed.
     Claim(String),
+    /// The job may not have this whatever comes free: nothing was changed.
+    NotToHave(String),
     /// The machine did not do its part. The change may have been made.
     Failed(String),
 }
@@ -159,7 +168,7 @@ impl std::fmt::Display for Error {
                 file.display()
             ),
             Error::NotEmpty(why) => write!(f, "No new ledger is made: {why}"),
-            Error::Claim(why) | Error::Failed(why) => f.write_str(why),
+            Error::Claim(why) | Error::NotToHave(why) | Error::Failed(why) => f.write_str(why),
         }
     }
 }
@@ -178,6 +187,30 @@ pub struct Ask {
     /// The scope its job is to start in.
     pub unit: Option<String>,
     pub asker: Asker,
+}
+
+/// Other room for a job that has some. What it does not name stays.
+#[derive(Clone, Debug)]
+pub struct Change {
+    /// The job's claim.
+    pub claim: String,
+    pub hold: Option<u64>,
+    /// Memory of the graphics card; 0 gives it back.
+    pub card: Option<u64>,
+}
+
+impl Change {
+    fn needs(&self, had: &Needs) -> Needs {
+        Needs {
+            hold: self.hold.unwrap_or(had.hold),
+            card: match self.card {
+                None => had.card,
+                Some(0) => None,
+                Some(memory) => Some(CardNeed::Memory(memory)),
+            },
+            ..had.clone()
+        }
+    }
 }
 
 /// Who asks, for the record: nothing here changes the answer.
@@ -216,8 +249,6 @@ struct Answered {
     answer: Answer,
     /// Why, where the answer is to wait.
     reason: Option<WaitReason>,
-    /// The machine never has as much, where the answer is to refuse.
-    is_above_machine: bool,
     /// The answer is to wait, by readings of an earlier ledger: other ones
     /// may give another.
     is_to_look_again: bool,
@@ -303,12 +334,75 @@ impl Admission {
                 asked_at: here.now,
                 repeated_at: here.now,
                 needs: ask.needs,
+                is_change: false,
                 starter,
                 unit: ask.unit,
                 waited_for: Vec::new(),
             });
             let last = ledger.waiting.len() - 1;
             Ok(self.answer(ledger, last, true, readings, here))
+        })
+    }
+
+    /// Asks for other room for a job that has some, in this process's name.
+    /// Unless the change `waits`, "not yet" leaves nothing behind.
+    fn ask_change(
+        &self,
+        change: &Change,
+        waits: bool,
+        readings: &Readings,
+    ) -> Result<Done<Answered>, Error> {
+        self.transaction(|ledger, here| {
+            let claim = &change.claim;
+            let grant = ledger.grant(claim).filter(|grant| grant.group.is_some());
+            let grant =
+                grant.ok_or_else(|| Error::Claim(format!("The claim {claim} has no job")))?;
+            if ledger.waiting.iter().any(|asked| asked.claim == *claim) {
+                return Err(Error::NotToHave(words::ONE_CHANGE_AT_A_TIME.into()));
+            }
+            let needs = change.needs(&grant.needs);
+            if needs.hold > needs.ceiling {
+                return Err(Error::NotToHave(words::above_its_ceiling(&needs)));
+            }
+            if let Some(why) = ledger::too_large(&needs) {
+                return Err(Error::Claim(format!("The claim {claim} {why}")));
+            }
+            let class = grant.class;
+            ledger.waiting.push(Waiting {
+                claim: claim.clone(),
+                class,
+                asked_at: here.now,
+                repeated_at: here.now,
+                needs,
+                is_change: true,
+                starter: Process::this(&self.proc, &here.boot).map_err(Error::Failed)?,
+                unit: None,
+                waited_for: Vec::new(),
+            });
+            let last = ledger.waiting.len() - 1;
+            let answered = self.answer(ledger, last, true, readings, here);
+            if let Answer::Wait { .. } = answered.answer {
+                match waits {
+                    // Room kept on the belief that this job ends is open now.
+                    true => ledger.freed += 1,
+                    false => drop(ledger.waiting.remove(last)),
+                }
+            }
+            Ok(answered)
+        })
+    }
+
+    /// Takes back the change this process waits for, if it does.
+    fn withdraw(&self, claim: &str) -> Result<(), Error> {
+        self.change(|ledger, here| {
+            let this = Process::this(&self.proc, &here.boot).map_err(Error::Failed)?;
+            let is_own =
+                |asked: &Waiting| asked.is_change && asked.claim == claim && asked.starter == this;
+            if let Some(at) = ledger.waiting.iter().position(is_own) {
+                ledger.waiting.remove(at);
+                ledger.freed += 1;
+            }
+            Ok(())
         })
     }
 
@@ -391,8 +485,12 @@ impl Admission {
     /// Ends a request that waits for a graphics card that fails.
     fn refuse_card(&self, claim: &str) -> Result<(), Error> {
         self.change(|ledger, here| {
-            ledger.waiting.retain(|waiting| waiting.claim != claim);
+            let at = ledger.waiting.iter().position(|w| w.claim == claim);
+            let asked = at.map(|at| ledger.waiting.remove(at));
             ledger.freed += 1;
+            if asked.is_some_and(|asked| asked.is_change) {
+                return Ok(());
+            }
             let refused = ClaimEvent::Refused {
                 why: Refusal::Failed,
                 limit: Some(WaitReason::GpuSilent),
@@ -552,10 +650,16 @@ impl Admission {
             ledger.unwritten.push(line);
             ledger.unseen_end_at = here.at;
         }
-        for left in ledger.waiting.extract_if(.., |left| is_over(&left.starter)) {
-            let line = here.line(&left.claim, refused(Refusal::AskerGone, None));
-            ledger.unwritten.push(line);
+        let granted = &ledger.granted;
+        let has_room = |claim: &str| granted.iter().any(|grant| grant.claim == claim);
+        for left in ledger.waiting.extract_if(.., |left| {
+            is_over(&left.starter) || left.is_change && !has_room(&left.claim)
+        }) {
             ledger.freed += 1;
+            if !left.is_change {
+                let line = here.line(&left.claim, refused(Refusal::AskerGone, None));
+                ledger.unwritten.push(line);
+            }
         }
     }
 
@@ -580,32 +684,37 @@ impl Admission {
         let is_of_now = readings.is_of_now(ledger, &self.ages, now);
         let (readings, told) = readings.at(now, &self.ages, ledger);
         let request = ledger.waiting[at].for_decision();
-        let decide = |limits: &engine::Settings| {
-            engine::decide(&ledger.for_decision(), &readings, limits, &request, now)
-        };
-        let mut answer = decide(&self.limits);
-        // One that has not waited its time is refused only for what the
-        // machine has at all.
-        let is_above_machine = matches!(answer, Answer::Refuse(_)) && {
-            let never_old = engine::Settings {
-                front_after_ms: u64::MAX,
-                ..self.limits.clone()
-            };
-            matches!(decide(&never_old), Answer::Refuse(_))
-        };
+        let mut answer = engine::decide(
+            &ledger.for_decision(),
+            &readings,
+            &self.limits,
+            &request,
+            now,
+        );
+        // What it asks to be read for: a change, only what is more.
+        let mut asks = request.needs.clone();
+        let is_no_more = |needs: &Needs| request.is_change && ledger.is_no_more(&request.id, needs);
+        if is_no_more(&Needs {
+            hold: 0,
+            ..asks.clone()
+        }) {
+            asks.card = None;
+        }
         let is_to_look_again = match answer {
+            // It takes nothing from anyone.
+            Answer::Grant { .. } if is_no_more(&request.needs) => false,
             Answer::Grant { card_shared } => {
                 let mut cards = ledger.granted.iter().map(|grant| grant.needs.card);
                 let sets_shared = card_shared.is_some() && !cards.any(|card| card.is_some());
                 (sets_shared && !is_of_now.card)
                     || self.passes_one_at_the_front(ledger, &request, is_of_now, now)
             }
-            Answer::Wait { .. } => !is_of_now.covers(&request.needs),
-            Answer::Refuse(_) => !is_above_machine && !is_of_now.covers(&request.needs),
+            Answer::Refuse(_, Refused::AboveMachine) => false,
+            Answer::Wait { .. } | Answer::Refuse(..) => !is_of_now.covers(&asks),
         };
         if is_to_look_again {
             let short = match answer {
-                Answer::Wait { short, .. } | Answer::Refuse(short) => short,
+                Answer::Wait { short, .. } | Answer::Refuse(short, _) => short,
                 Answer::Grant { .. } => Shortfall {
                     limit: Limit::Card,
                     needed: 0,
@@ -623,6 +732,25 @@ impl Admission {
                 let asked = ledger.waiting.remove(at);
                 if let Some(shared) = card_shared {
                     ledger.card_shared = shared;
+                }
+                if asked.is_change {
+                    let to = room(&asked.needs);
+                    let had = ledger.has_changed(&asked.claim, asked.needs, now);
+                    // Repeated, it changes nothing.
+                    if let Some(from) = had.as_ref().map(room).filter(|from| *from != to) {
+                        let event = ClaimEvent::Changed {
+                            from,
+                            to,
+                            waited_ms: now.saturating_sub(asked.asked_at),
+                            readings: told,
+                        };
+                        ledger.unwritten.push(here.line(&asked.claim, event));
+                    }
+                    return Answered {
+                        answer,
+                        reason: None,
+                        is_to_look_again,
+                    };
                 }
                 let event = ClaimEvent::Granted {
                     unit: asked.unit.clone(),
@@ -654,24 +782,31 @@ impl Admission {
                 let is_told = asked.waited_for.contains(&(reason, behind_another));
                 if !is_to_look_again && !is_told {
                     asked.waited_for.push((reason, behind_another));
-                    let event = ClaimEvent::Waited {
-                        reason,
-                        numbers: numbers(&short),
-                        readings: told,
-                        behind_another,
-                    };
-                    ledger.unwritten.push(here.line(&request.id, event));
+                    // The claim itself has its answer.
+                    if !request.is_change {
+                        let event = ClaimEvent::Waited {
+                            reason,
+                            numbers: numbers(&short),
+                            readings: told,
+                            behind_another,
+                        };
+                        ledger.unwritten.push(here.line(&request.id, event));
+                    }
                 }
             }
-            Answer::Refuse(short) => {
-                let why = match is_above_machine {
-                    true => Refusal::AboveMachineLimit,
-                    false => Refusal::DoesNotFitAlone,
-                };
-                let reason = reason(&short, ledger, request.needs.card);
-                let event = refused(why, Some((reason, &short)));
+            Answer::Refuse(short, why) => {
                 ledger.waiting.remove(at);
-                ledger.unwritten.push(here.line(&request.id, event));
+                if !request.is_change {
+                    let why = match why {
+                        Refused::AboveMachine => Refusal::AboveMachineLimit,
+                        Refused::DoesNotFitAlone | Refused::WaitsForEachOther => {
+                            Refusal::DoesNotFitAlone
+                        }
+                    };
+                    let reason = reason(&short, ledger, request.needs.card);
+                    let event = refused(why, Some((reason, &short)));
+                    ledger.unwritten.push(here.line(&request.id, event));
+                }
                 // Nobody has waited behind one that is refused as it asks.
                 if !is_new {
                     ledger.freed += 1;
@@ -681,7 +816,6 @@ impl Admission {
         Answered {
             answer,
             reason: waits_for,
-            is_above_machine,
             is_to_look_again,
         }
     }
@@ -731,10 +865,7 @@ impl Admission {
                 wsl_memory: Some(ask.needs.hold),
                 wsl_ceiling: Some(ask.needs.ceiling),
                 windows_memory: Some(ask.needs.windows),
-                gpu: ask.needs.card.map(|card| match card {
-                    CardNeed::Whole => GpuNeed::Whole,
-                    CardNeed::Memory(memory) => GpuNeed::Memory(memory),
-                }),
+                gpu: ask.needs.card.map(gpu),
                 all_cores: ask.needs.all_cores,
             },
             applied_from: ask.from.clone(),
@@ -790,9 +921,26 @@ impl Here {
     }
 }
 
-/// Takes the claim's request or planned grant out of the ledger.
+fn gpu(card: CardNeed) -> GpuNeed {
+    match card {
+        CardNeed::Whole => GpuNeed::Whole,
+        CardNeed::Memory(memory) => GpuNeed::Memory(memory),
+    }
+}
+
+/// What a change can change of `needs`, in the record's words.
+fn room(needs: &Needs) -> claims::Room {
+    claims::Room {
+        wsl_memory: needs.hold,
+        gpu: needs.card.map(gpu),
+    }
+}
+
+/// Takes the claim's request or planned grant out of the ledger. A change is
+/// neither: its asker takes it back ([`Admission::withdraw`]).
 fn give_back(ledger: &mut Ledger, here: &Here, claim: &str) -> Result<(), Error> {
-    if let Some(at) = ledger.waiting.iter().position(|w| w.claim == claim) {
+    let is_request = |w: &Waiting| w.claim == claim && !w.is_change;
+    if let Some(at) = ledger.waiting.iter().position(is_request) {
         ledger.waiting.remove(at);
         let line = here.line(claim, refused(Refusal::AskerGaveUp, None));
         ledger.unwritten.push(line);

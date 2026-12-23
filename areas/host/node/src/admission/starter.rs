@@ -15,9 +15,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use ahjo_admission::CardNeed;
 use ahjo_admission::estimate::Ended;
-use ahjo_host_contract::claims::{FigureFrom, GpuNeed, JobMeasured, Refusal};
+use ahjo_admission::{CardNeed, Refused};
+use ahjo_host_contract::claims::{FigureFrom, GpuNeed, JobMeasured};
 
 use super::scope::{COULD_NOT_START, OPEN, READY, Scope, Scopes, become_it};
 use super::signals::{Heard, Signals, die_of, sleep};
@@ -171,7 +171,7 @@ impl<S: Scopes> Starter<S> {
         }
         match signals.stoppable(|| self.admission.wait(job.ask, read, stop)) {
             Ok(Outcome::Granted) => {}
-            Ok(Outcome::Refused(short, Refusal::DoesNotFitAlone)) => {
+            Ok(Outcome::Refused(short, Refused::DoesNotFitAlone)) => {
                 let limits = &self.admission.limits;
                 let why = words::does_not_fit_alone(&name, &short, &needs, limits);
                 return fails(NO_ROOM, &why);
@@ -179,6 +179,7 @@ impl<S: Scopes> Starter<S> {
             Ok(Outcome::Refused(short, _)) => {
                 return fails(NO_ROOM, &words::never_fits(&name, &short));
             }
+            Ok(Outcome::NotYet(why)) => return fails(NO_ROOM, &why),
             Ok(Outcome::CardFails(why)) => {
                 let why = format!("The graphics card does not answer: {why}");
                 return fails(NO_ROOM, &why);
@@ -548,6 +549,7 @@ impl Error {
             Error::NoLedger(_) | Error::Unreadable { .. } | Error::OtherVersion { .. } => {
                 LEDGER_UNREADABLE
             }
+            Error::NotToHave(_) => NO_ROOM,
             Error::NotEmpty(_) | Error::Claim(_) | Error::Failed(_) => COULD_NOT_START,
         }
     }

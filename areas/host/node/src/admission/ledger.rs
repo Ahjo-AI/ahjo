@@ -12,7 +12,7 @@ use super::identity::{Group, Process};
 /// The version of the file's shape. Any change of it is a new version, an
 /// added field too: a build that does not know a field would write the file
 /// back without it, so it refuses the file.
-pub const LEDGER_VERSION: u32 = 4;
+pub const LEDGER_VERSION: u32 = 5;
 
 /// More than any machine has, in bytes (a pebibyte), and more claims than
 /// one could hold: below them no sum the decision makes overflows.
@@ -30,9 +30,9 @@ pub struct Ledger {
     /// Raised by each change that may let a waiting request start: what the
     /// waiting processes watch, so that nobody wakes for a repeat.
     pub freed: u64,
-    /// When a grant last ended, one that was given Windows memory, and one
-    /// that used the graphics card. What
-    /// was read of the machine before then still counts that job's memory as
+    /// When a grant last ended or gave some of its room back, one that was
+    /// given Windows memory, and one that used the graphics card. What was
+    /// read of the machine before then still counts that job's memory as
     /// used, while nothing here says whose it is.
     pub ended_at: u64,
     pub windows_ended_at: u64,
@@ -82,8 +82,12 @@ pub struct Waiting {
     /// When its process last said it still waits.
     pub repeated_at: u64,
     pub needs: Needs,
+    /// The claim has room, and is to have `needs` instead
+    /// ([`engine::Request::is_change`]). `starter` is the process that asks
+    /// for the change: with it goes this, and never the grant.
+    pub is_change: bool,
     pub starter: Process,
-    /// The scope its job is to start in.
+    /// The scope its job is to start in; none for a change.
     pub unit: Option<String>,
     /// Each reason told so far, and whether it was behind another request.
     pub waited_for: Vec<(WaitReason, bool)>,
@@ -114,15 +118,45 @@ impl Ledger {
         }
     }
 
+    /// A change is no claim of its own.
     fn claims(&self) -> impl Iterator<Item = &str> {
         let granted = self.granted.iter().map(|grant| &grant.claim);
-        let waiting = self.waiting.iter().map(|waiting| &waiting.claim);
+        let requests = self.waiting.iter().filter(|waiting| !waiting.is_change);
+        let waiting = requests.map(|waiting| &waiting.claim);
         let ended = self.ended.iter().map(|ended| &ended.claim);
         granted.chain(waiting).chain(ended).map(String::as_str)
     }
 
     pub(super) fn has(&self, claim: &str) -> bool {
         self.claims().any(|known| known == claim)
+    }
+
+    pub(super) fn grant(&self, claim: &str) -> Option<&Grant> {
+        self.granted.iter().find(|grant| grant.claim == claim)
+    }
+
+    /// Whether `needs` are no more than the claim's job has: never so of one
+    /// with no room.
+    pub(super) fn is_no_more(&self, claim: &str, needs: &Needs) -> bool {
+        let grant = self.grant(claim);
+        grant.is_some_and(|grant| self.for_decision().is_no_more(&grant.needs, needs))
+    }
+
+    /// The claim's job has `needs` in place of what it had, from `now` on.
+    /// What it had, where it had room.
+    pub(super) fn has_changed(&mut self, claim: &str, needs: Needs, now: u64) -> Option<Needs> {
+        let grant = self.granted.iter_mut().find(|grant| grant.claim == claim)?;
+        let had = std::mem::replace(&mut grant.needs, needs);
+        let has = &grant.needs;
+        let gives_card = had.card.is_some() && had.card != has.card;
+        if has.hold < had.hold || gives_card {
+            self.freed += 1;
+            self.ended_at = now;
+        }
+        if gives_card {
+            self.card_ended_at = now;
+        }
+        Some(had)
     }
 
     /// `grant`, just taken out of `granted`, holds nothing from `now` on.
@@ -147,6 +181,15 @@ impl Ledger {
         }
         if seen.len() > MOST_CLAIMS {
             return Some(format!("it has {} claims", seen.len()));
+        }
+        let mut changing = HashSet::new();
+        for change in self.waiting.iter().filter(|waiting| waiting.is_change) {
+            let claim = change.claim.as_str();
+            if self.grant(claim).is_none() || !changing.insert(claim) {
+                return Some(format!(
+                    "the claim {claim} waits for a change with no room, or for two"
+                ));
+            }
         }
         if self.freed > MOST_FREED {
             return Some(format!("room came free {} times", self.freed));
@@ -212,6 +255,7 @@ impl Waiting {
             asked_at: self.asked_at,
             repeated_at: self.repeated_at,
             needs: self.needs.clone(),
+            is_change: self.is_change,
         }
     }
 }

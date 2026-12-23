@@ -59,6 +59,7 @@ fn asks(id: &str, minutes_ago: u64, needs: Needs) -> Request {
         asked_at: NOW - minutes_ago * MINUTE,
         repeated_at: NOW,
         needs,
+        is_change: false,
     }
 }
 
@@ -118,7 +119,7 @@ fn waits(ledger: &Ledger, readings: &Readings, request: &Request, limit: Limit, 
 #[track_caller]
 fn refuses(ledger: &Ledger, readings: &Readings, request: &Request, limit: Limit) {
     match answer(ledger, readings, request) {
-        Answer::Refuse(short) => assert_eq!(short.limit, limit),
+        Answer::Refuse(short, _) => assert_eq!(short.limit, limit),
         other => panic!("{other:?}"),
     }
 }

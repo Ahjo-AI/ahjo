@@ -4,8 +4,8 @@
 //! really ran.
 //!
 //! Host's lines (`by` is `host`) are written by its admission ledger
-//! (`areas/host/node/src/admission`), which `ahjo host run` asks. Heavy and
-//! gpu-lock still give out this machine's room.
+//! (`areas/host/node/src/admission`), which `ahjo host run` and
+//! `ahjo host change` ask. Heavy and gpu-lock still give out this machine's room.
 //! The other writers are `/srv`'s own tools, in Python: `/srv/tools/heavy/heavy`
 //! and `/srv/gpu-lock/gpu_claims.py`, through
 //! `/srv/tools/heavy/host_claims.py`. `tests/claims-sample.jsonl` in this
@@ -37,6 +37,9 @@
 //!   and `granted` names the scope the job was to start in. A crash can
 //!   make it write a line twice: a reader drops the second of the same
 //!   claim and event (for `waited`, of the same reason too).
+//! - Host writes `changed` each time a job that has room gets more or less,
+//!   between `granted` and `released`. A change that waited, or was refused,
+//!   has no line of its own.
 //! - The folder is its owner's alone, so another user's claims are not
 //!   recorded; the meter still measures the memory heavy's pool uses.
 //! - A line that could not be written is gone: the claim's next line
@@ -92,6 +95,14 @@ pub enum ClaimEvent {
         unit: Option<String>,
         readings: Readings,
     },
+    /// Host's: the job of a claim that has room has other room from here on.
+    Changed {
+        from: Room,
+        to: Room,
+        /// From the asking for the change to this.
+        waited_ms: u64,
+        readings: Readings,
+    },
     Refused {
         why: Refusal,
         /// Host's: the limit it does not fit under, and by how much.
@@ -113,6 +124,15 @@ pub enum ClaimEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         measured: Option<JobMeasured>,
     },
+}
+
+/// What a job may have changed of its room: the rest of [`Needs`] stays as it
+/// was granted. In bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Room {
+    /// What is reserved.
+    pub wsl_memory: u64,
+    pub gpu: Option<GpuNeed>,
 }
 
 /// The most a job was seen to have, in bytes; null where it was not read. Its
@@ -454,6 +474,9 @@ mod tests {
             line(
                 r#""asked","by":"host","how":"run","pid":7,"program":"cargo","user":{"uid":1000,"name":null},"project_folder":"/w/p","session":{"not_measured":"none"},"within":null,"priority":null,"class":"agent","kind":"build:app","declared":{"wsl_memory":null,"wsl_ceiling":2,"windows_memory":null,"gpu":null},"applied":{"wsl_memory":1,"wsl_ceiling":2,"windows_memory":0,"gpu":null},"applied_from":{"wsl_memory":{"estimated":{"estimator":"most_and_a_quarter","version":1}},"wsl_ceiling":"declared","windows_memory":"default","gpu":"default"},"settings":{"host":{"pool":1,"wsl_total":1,"wsl_floor":1,"windows_floor":1,"windows_ramp_ms":1,"all_core_jobs":2,"gpu_headroom":1,"front_after_ms":1,"repeated_within_ms":1}}"#,
             ),
+            line(&format!(
+                r#""changed","from":{{"wsl_memory":1,"gpu":null}},"to":{{"wsl_memory":2,"gpu":{{"memory":3}}}},"waited_ms":4,{readings}"#
+            )),
             line(r#""released","exit":0,"ended_by":"self""#),
             line(
                 r#""released","exit":137,"ended_by":"self","measured":{"held":1,"touched":null,"swap_and_mapped":2,"hit_ceiling":true,"killed_for_memory":true}"#,

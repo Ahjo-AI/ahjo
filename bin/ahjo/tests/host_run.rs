@@ -659,6 +659,110 @@ fn a_job_in_a_job_uses_its_room_and_asks_for_none() {
     assert_eq!(machine.asked().len(), 2);
 }
 
+/// Runs `ahjo host change <its words>` in the job's group, and says how each
+/// ended.
+const CHANGES: &str = r#"
+change() { sh -c "$ENTER" sh "$AHJO" host change "$@"; echo "$? $*" >> "$D/changes"; }
+"#;
+
+#[test]
+fn a_job_changes_its_room_from_inside_and_is_told_what_it_has() {
+    let machine = Machine::new("change");
+    let script = "begin; change --hold=3; change --wait --hold 0.5; change --hold 4.5
+        change --hold 4; wait_for end";
+    let mut job = machine.start(&["--hold=1", "--memory=4"], &format!("{CHANGES}{script}"));
+    until("four changes", || {
+        machine.text("changes").lines().count() == 4
+    });
+    assert_eq!(
+        machine.text("changes"),
+        "0 --hold=3\n0 --wait --hold 0.5\n75 --hold 4.5\n0 --hold 4\n"
+    );
+    let said = machine.said();
+    for words in [
+        "ahjo host: This job now has 3 GiB of memory reserved, and none of the graphics card\n",
+        "ahjo host: This job now has 0.5 GiB of memory reserved",
+        "ahjo host: This job may use 4 GiB at most, so 4.5 GiB cannot be reserved for it",
+    ] {
+        assert!(said.contains(words), "{said}");
+    }
+    assert_eq!(machine.asked().len(), 1, "it is one claim");
+    let past = machine.past_jobs();
+    assert_eq!(past[0].reserved_memory, Some(4 * GIB));
+    machine.put("end", "");
+    assert_eq!(job.ends().code(), Some(0));
+    assert_eq!(machine.released()[0].0, Some(0));
+}
+
+#[test]
+fn a_change_waits_only_when_it_is_told_to() {
+    let machine = Machine::new("change-waits");
+    let mut other = machine.start(&["--memory=2"], "begin; wait_for end");
+    machine.until_has("began");
+    let script = "change --hold 3; change --hold 3 --wait";
+    let options = ["--hold=2", "--memory=4"];
+    let mut job = machine.start(&options, &format!("{CHANGES}{script}"));
+    machine.until_said(
+        "ahjo host: The change waits: it needs 1 GiB more of the memory for jobs, which has 0 \
+         GiB free\n",
+    );
+    assert_eq!(machine.text("changes"), "75 --hold 3\n");
+    assert!(machine.said().contains(
+        "ahjo host: This job keeps the room it has: there is not more for it yet, it needs 1 \
+         GiB more of the memory for jobs, which has 0 GiB free. With --wait it waits for that\n"
+    ));
+    machine.put("end", "");
+    assert_eq!(other.ends().code(), Some(0));
+    assert_eq!(job.ends().code(), Some(0));
+    assert_eq!(machine.text("changes"), "75 --hold 3\n0 --hold 3 --wait\n");
+}
+
+#[test]
+fn a_change_outside_a_job_or_wrongly_written_changes_nothing() {
+    let machine = Machine::new("change-wrong");
+    let ahjo = Path::new(env!("CARGO_BIN_EXE_ahjo"));
+    let tells = |args: &[&str], state: Option<PathBuf>| {
+        let args: Vec<&OsStr> = ["change"].iter().chain(args).map(OsStr::new).collect();
+        let mut command = machine.bare(ahjo, &args);
+        command.envs(state.map(|state| ("HOST_STATE", state)));
+        let before = machine.said().len();
+        let status = Run(command.spawn().unwrap()).ends();
+        (status.code(), machine.said()[before..].to_owned())
+    };
+    for (args, words) in [
+        (
+            &[][..],
+            "Say what the job is to have, with --hold or --card",
+        ),
+        (&["--hold", "0"], "--hold 0 is not a size"),
+        (&["--card", "whole"], "--card whole is not a size"),
+        (&["--hold=1", "--wait=5"], "--wait takes no value"),
+        (&["--memory", "1"], "--memory is no option of it"),
+    ] {
+        let (code, said) = tells(args, None);
+        assert_eq!(code, Some(2), "{said}");
+        assert!(said.contains(words), "{said}");
+        assert!(said.contains("usage: ahjo host change"), "{said}");
+    }
+    let (code, said) = tells(&["--hold=1"], None);
+    assert_eq!(code, Some(69), "{said}");
+    assert!(said.contains("use heavy run"), "{said}");
+    let (code, said) = tells(&["--hold=1"], Some(machine.dir.join("state")));
+    assert_eq!(code, Some(69), "{said}");
+    assert!(said.contains("This runs in no job"), "{said}");
+    assert_eq!(machine.record(), []);
+}
+
+#[test]
+fn a_change_for_a_card_nobody_can_ask_is_refused() {
+    let machine = Machine::new("change-card");
+    let script = format!("{CHANGES}change --card 1; change --card 0");
+    let mut job = machine.start(&["--memory=1"], &script);
+    assert_eq!(job.ends().code(), Some(0));
+    assert_eq!(machine.text("changes"), "75 --card 1\n0 --card 0\n");
+    assert!(machine.said().contains("names no card,"));
+}
+
 /// As what a job starts through heavy: it has the variables and not the room.
 #[test]
 fn a_state_folder_from_the_environment_counts_only_inside_a_job() {

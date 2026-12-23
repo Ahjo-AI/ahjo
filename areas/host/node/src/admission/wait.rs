@@ -7,21 +7,20 @@ use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::time::{Duration, Instant};
 
-use ahjo_admission::{Answer, CardNeed, Limit, Shortfall};
-use ahjo_host_contract::claims::Refusal;
+use ahjo_admission::{Answer, CardNeed, Limit, Refused, Shortfall};
 use inotify::{Inotify, WatchMask};
 
-use super::{Admission, Answered, Ask, Done, Error, Ledger, Readings, files, words};
+use super::{Admission, Answered, Ask, Change, Done, Error, Ledger, Readings, files, words};
 
 /// How a request ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// It has room, planned: this process holds it until it confirms or
-    /// gives up the grant.
+    /// gives up the grant. A change is made, and is the job's.
     Granted,
-    /// Either the machine never has as much, or other programs leave too
-    /// little of it now ([`Refusal::DoesNotFitAlone`]).
-    Refused(Shortfall, Refusal),
+    Refused(Shortfall, Refused),
+    /// Of a change that was not to wait: why not now.
+    NotYet(String),
     /// It needs the graphics card, which has failed again and again: why.
     CardFails(String),
     /// `stop` was heard while it waited, and the request was taken back.
@@ -44,6 +43,14 @@ impl<F: FnMut(&Ledger) -> Readings> Reads for F {
     fn read(&mut self, ledger: &Ledger, _: bool) -> Readings {
         self(ledger)
     }
+}
+
+/// What waits, and what it is called when that is told.
+struct Waits<'a> {
+    claim: &'a str,
+    program: &'a str,
+    needs_card: bool,
+    is_change: bool,
 }
 
 enum Woken {
@@ -87,8 +94,13 @@ impl Admission {
             // Nothing was asked: a claim of this id is another request's.
             Err(error @ Error::Claim(_)) => return Err(error),
             asked => asked.and_then(|told| {
-                let names = (claim.as_str(), program.as_str());
-                self.answered(names, needs_card, told, read, stop, changes)
+                let waits = Waits {
+                    claim: &claim,
+                    program: &program,
+                    needs_card,
+                    is_change: false,
+                };
+                self.answered(waits, told, read, stop, changes)
             }),
         };
         if outcome.is_err()
@@ -101,15 +113,100 @@ impl Admission {
         outcome
     }
 
+    /// Gives a job that has room other room. One for no more is made at once.
+    /// For more, it `waits` like [`Admission::wait`], or else answers
+    /// [`Outcome::NotYet`]; the job goes on meanwhile with what it had, and
+    /// keeps that unless the outcome is [`Outcome::Granted`].
+    ///
+    /// After an error the change is taken back, or made: the figures are
+    /// whole ones, so it may be asked for again.
+    pub fn change_room(
+        &self,
+        change: Change,
+        waits: bool,
+        read: impl Reads,
+        stop: Option<BorrowedFd>,
+    ) -> Result<Outcome, Error> {
+        let outcome = self.changed(&change, waits, read, stop);
+        if outcome.is_err()
+            && let Err(why) = self.withdraw(&change.claim)
+        {
+            (self.tell)(&format!(
+                "The change of the claim {} could not be taken back: {why}",
+                change.claim
+            ));
+        }
+        outcome
+    }
+
+    fn changed(
+        &self,
+        change: &Change,
+        waits: bool,
+        mut read: impl Reads,
+        stop: Option<BorrowedFd>,
+    ) -> Result<Outcome, Error> {
+        let mut changes = Changes::of(self)?;
+        let needs_card = change.card.is_some_and(|card| card > 0);
+        let last = Instant::now() + self.look_every;
+        let mut pause = Duration::ZERO;
+        loop {
+            let ledger = files::read(&self.folder)?;
+            let is_no_more = ledger
+                .grant(&change.claim)
+                .is_some_and(|grant| ledger.is_no_more(&change.claim, &change.needs(&grant.needs)));
+            // What gives room back is not to wait for Windows or the card.
+            let readings = match is_no_more {
+                true => Readings::default(),
+                false => read.read(&ledger, needs_card || uses_card(&ledger)),
+            };
+            let told = self.ask_change(change, waits, &readings)?;
+            if waits {
+                let waits = Waits {
+                    claim: &change.claim,
+                    program: words::THE_CHANGE,
+                    needs_card,
+                    is_change: true,
+                };
+                return self.answered(waits, told, read, stop, changes);
+            }
+            let (short, behind_another) = match told.told.answer {
+                Answer::Grant { .. } => return Ok(Outcome::Granted),
+                Answer::Refuse(short, why) => return Ok(Outcome::Refused(short, why)),
+                Answer::Wait {
+                    short,
+                    behind_another,
+                } => (short, behind_another),
+            };
+            // By readings of an earlier ledger it is no answer yet.
+            let left = last.saturating_duration_since(Instant::now());
+            if !told.told.is_to_look_again || left.is_zero() {
+                let why = told.told.reason.map_or(String::new(), |reason| {
+                    words::why_it_waits(reason, &short, behind_another, true)
+                });
+                return Ok(Outcome::NotYet(why));
+            }
+            if let Woken::Stopped = changes.next(None, pause.min(left), stop)? {
+                return Ok(Outcome::Stopped);
+            }
+            pause = (pause * 2).max(FIRST_PAUSE);
+        }
+    }
+
     fn answered(
         &self,
-        (claim, program): (&str, &str),
-        needs_card: bool,
+        waits: Waits,
         mut told: Done<Answered>,
         mut read: impl Reads,
         stop: Option<BorrowedFd>,
         mut changes: Changes,
     ) -> Result<Outcome, Error> {
+        let Waits {
+            claim,
+            program,
+            needs_card,
+            is_change,
+        } = waits;
         let most = self.look_every.min(self.repeat_every);
         let mut pause = Duration::ZERO;
         let mut has_told = false;
@@ -117,13 +214,7 @@ impl Admission {
         loop {
             match told.told.answer {
                 Answer::Grant { .. } => return Ok(Outcome::Granted),
-                Answer::Refuse(short) => {
-                    let why = match told.told.is_above_machine {
-                        true => Refusal::AboveMachineLimit,
-                        false => Refusal::DoesNotFitAlone,
-                    };
-                    return Ok(Outcome::Refused(short, why));
-                }
+                Answer::Refuse(short, why) => return Ok(Outcome::Refused(short, why)),
                 Answer::Wait {
                     short,
                     behind_another,
@@ -137,7 +228,8 @@ impl Admission {
                         && !told.told.is_to_look_again
                         && why_told.is_to_tell(reason, behind_another, Instant::now())
                     {
-                        (self.tell)(&words::waits(program, reason, &short, behind_another));
+                        let why = words::why_it_waits(reason, &short, behind_another, is_change);
+                        (self.tell)(&format!("{program} waits: {why}"));
                     }
                 }
             }
@@ -150,7 +242,10 @@ impl Admission {
                 changes.next(Some(told.freed), most, stop)?
             };
             if let Woken::Stopped = woken {
-                self.give_up(claim)?;
+                match is_change {
+                    true => self.withdraw(claim)?,
+                    false => self.give_up(claim)?,
+                }
                 return Ok(Outcome::Stopped);
             }
             let ledger = files::read(&self.folder)?;

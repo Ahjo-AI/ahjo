@@ -1,9 +1,9 @@
-//! What a starter tells whoever asked for the job: the program's name and
+//! What is told whoever asked for a job, or for other room for one: the program's name and
 //! never its arguments, and sizes in GiB, as they are asked for.
 
 use std::time::{Duration, Instant};
 
-use ahjo_admission::{CardNeed, Limit, Needs, Settings, Shortfall};
+use ahjo_admission::{CardNeed, Limit, Needs, Refused, Settings, Shortfall};
 use ahjo_host_contract::claims::{self, FigureFrom, JobMeasured, WaitReason};
 
 /// At most so often is it told why a job waits.
@@ -38,20 +38,22 @@ impl Told {
     }
 }
 
-pub(super) fn waits(
-    program: &str,
+/// A change `is_more` than what its job has.
+pub(super) fn why_it_waits(
     reason: WaitReason,
     short: &Shortfall,
     behind_another: bool,
+    is_more: bool,
 ) -> String {
     if behind_another {
-        return format!("{program} waits: it fits, and room is kept for a request before it");
+        return "it fits, and room is kept for a request before it".into();
     }
+    let more = if is_more { " more" } else { "" };
     let needed = gib(short.needed);
     let available = gib(short.available.unwrap_or(0));
-    let why = match reason {
+    match reason {
         WaitReason::Pool => {
-            format!("it needs {needed} of the memory for jobs, which has {available} free")
+            format!("it needs {needed}{more} of the memory for jobs, which has {available} free")
         }
         WaitReason::PoolSilent => "what the running jobs hold could not be read".into(),
         WaitReason::WslFloor => format!(
@@ -67,12 +69,64 @@ pub(super) fn waits(
         WaitReason::GpuReservation => "the user keeps the graphics card".into(),
         WaitReason::GpuBusy => "the graphics card is in use".into(),
         WaitReason::GpuMemory => {
-            format!("it needs {needed} of the graphics card, which has {available} for it")
+            format!("it needs {needed}{more} of the graphics card, which has {available} for it")
         }
         WaitReason::GpuSilent => "the graphics card did not say how much memory it has free".into(),
         _ => "there is no room yet".into(),
+    }
+}
+
+pub(super) const THE_CHANGE: &str = "The change";
+
+pub(super) const ONE_CHANGE_AT_A_TIME: &str =
+    "This job waits for another change already, and only one is made at a time";
+
+pub(super) fn above_its_ceiling(needs: &Needs) -> String {
+    format!(
+        "This job may use {} at most, so {} cannot be reserved for it. Trying again will not \
+         help: start it with more --memory",
+        gib(needs.ceiling),
+        gib(needs.hold)
+    )
+}
+
+pub(super) fn not_yet(why: &str) -> String {
+    format!(
+        "This job keeps the room it has: there is not more for it yet, {why}. With --wait it \
+         waits for that"
+    )
+}
+
+/// Why a change is not made and does not wait.
+pub(super) fn no_change(short: &Shortfall, why: Refused) -> String {
+    let more = match short.limit {
+        Limit::Card => format!("{} more of the graphics card", gib(short.needed)),
+        _ => "that much more memory".into(),
     };
-    format!("{program} waits: {why}")
+    let why = match why {
+        Refused::AboveMachine => return never_fits(THE_CHANGE, short),
+        Refused::DoesNotFitAlone => format!(
+            "there would not be {more} even with every other job of Host's ended. Ask for less, \
+             or again once other programs are closed"
+        ),
+        Refused::WaitsForEachOther => format!(
+            "{more} would come free only once another job ends that waits for more itself, and \
+             the two would wait for each other. Ask for less, or again once that job has ended"
+        ),
+    };
+    format!("This job keeps the room it has: {why}")
+}
+
+pub(super) fn has_now(needs: &Needs) -> String {
+    let card = match needs.card {
+        Some(CardNeed::Whole) => "the whole graphics card".into(),
+        Some(CardNeed::Memory(memory)) => format!("{} of the graphics card", gib(memory)),
+        None => "none of the graphics card".into(),
+    };
+    format!(
+        "This job now has {} of memory reserved, and {card}",
+        gib(needs.hold)
+    )
 }
 
 pub(super) fn never_fits(program: &str, short: &Shortfall) -> String {
@@ -98,10 +152,8 @@ pub(super) fn never_fits(program: &str, short: &Shortfall) -> String {
     format!("{program} can never fit: {why}{there}. Trying again will not help: ask for less")
 }
 
-/// Of a request that waited its time ([`Refusal::DoesNotFitAlone`]): other
+/// Of a request that waited its time ([`Refused::DoesNotFitAlone`]): other
 /// programs use what it needs, and may not later.
-///
-/// [`Refusal::DoesNotFitAlone`]: claims::Refusal::DoesNotFitAlone
 pub(super) fn does_not_fit_alone(
     program: &str,
     short: &Shortfall,

@@ -4,6 +4,37 @@
 //! needs is kept free for it, so nothing of its class or a lower one can
 //! take that. While it is the graphics card such a request lacks, only its
 //! place for the card is kept: memory it cannot use yet stays open to builds.
+//!
+//! **A change** ([`Request::is_change`]) is asked by a job that has room, and
+//! is for other needs than it has. One for no more is granted whatever the
+//! machine says. Any other is a request like the rest for what it adds, while
+//! the job goes on with what it had. With `had` and `asked` for the two and
+//! `held` for the memory the job was read to hold:
+//!
+//! - **Memory.** The pool counts a job at the larger of its hold and what it
+//!   holds; WSL's free memory lacks what it holds, so there only the rest of
+//!   its hold counts. Both grow by the same: what `asked` is above `held`,
+//!   less what `had` was above it.
+//! - **The card.** What is shared out counts a job at what it was given, and
+//!   what is free lacks that already, as for every running job. Both are asked
+//!   for `asked - had`.
+//! - **Windows and cores.** A change adds none. The job's own count on as they
+//!   did, so the floor of Windows holds for a change too.
+//!
+//! So a change is granted when a new request for all of it would be, had the
+//! job just gone with what it held.
+//!
+//! **Who waits with room in hand** may wait for another who does the same, and
+//! then neither ends. Two rules keep one of them going:
+//!
+//! - A change waits only while it would fit with the jobs gone whose changes
+//!   were asked after it, and all that wait for nothing. Where it needs the
+//!   room of one that asked before it, it is refused at once. So the last to
+//!   ask needs none of the others to end, and once it has ended, neither does
+//!   the one before it.
+//! - Room is kept for an old request, a change or not, only where it would fit
+//!   with every job in place that waits for a change. Kept on the belief that
+//!   such a job ends, it could be the very room that job waits for.
 
 use std::collections::BTreeMap;
 
@@ -72,6 +103,10 @@ pub struct Request {
     /// When its process last repeated it.
     pub repeated_at: u64,
     pub needs: Needs,
+    /// The granted job of this id asks, and is to have `needs` in place of
+    /// those it has. Its ceiling, its Windows memory and its use of the cores
+    /// stay as they are, whatever `needs` says of them.
+    pub is_change: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,11 +178,38 @@ pub enum Answer {
         /// It fits on its own: room is kept for a request before it.
         behind_another: bool,
     },
-    /// It can never start, or could not even with every granted job gone.
-    /// The card the user reserved and main memory their Windows programs
-    /// use are waited for. Card memory those programs use is not: the
-    /// asker is told, and can ask for less.
-    Refuse(Shortfall),
+    Refuse(Shortfall, Refused),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The machine never has as much.
+    AboveMachine,
+    /// It would not fit even with every other granted job gone. A new request
+    /// is told so once it is old. The card the user reserved and main memory
+    /// their Windows programs use are waited for. Card memory those programs
+    /// use is not: the asker is told, and can ask for less.
+    ///
+    /// A change is told at once, since it keeps others from the room its job
+    /// has, and of a reserved card too. Only for Windows' memory it waits.
+    DoesNotFitAlone,
+    /// A change that needs the room of a job which waits for a change itself.
+    WaitsForEachOther,
+}
+
+impl Ledger {
+    /// Whether `needs` ask for no more than a job of this ledger `had`.
+    pub fn is_no_more(&self, had: &Needs, needs: &Needs) -> bool {
+        let is_card_no_more = match (had.card, needs.card) {
+            (_, None) | (Some(CardNeed::Whole), Some(CardNeed::Whole)) => true,
+            // What the card had when the job came, which can be less than
+            // the job believes.
+            (Some(CardNeed::Whole), Some(CardNeed::Memory(asked))) => asked <= self.card_shared,
+            (Some(CardNeed::Memory(had)), Some(CardNeed::Memory(asked))) => asked <= had,
+            (Some(CardNeed::Memory(_)), Some(CardNeed::Whole)) | (None, Some(_)) => false,
+        };
+        needs.hold <= had.hold && is_card_no_more
+    }
 }
 
 /// The answer to `request` now. It may or may not be in `ledger.waiting`.
@@ -158,36 +220,34 @@ pub fn decide(
     request: &Request,
     now: u64,
 ) -> Answer {
-    if let Some(short) = above_machine(settings, readings, &request.needs) {
-        return Answer::Refuse(short);
-    }
     let machine = Machine {
         ledger,
         readings,
         settings,
         now,
     };
+    if let Some(had) = machine.had(request)
+        && ledger.is_no_more(&had.needs, &request.needs)
+    {
+        return Answer::Grant { card_shared: None };
+    }
+    if let Some(short) = machine.above_machine(request) {
+        return Answer::Refuse(short, Refused::AboveMachine);
+    }
     let is_old = |r: &Request| now.saturating_sub(r.asked_at) >= settings.front_after_ms;
-    let alone = machine.shortfall(&[], &request.needs);
-    if let Some(short) = alone {
-        let unreserved = Ledger {
-            card_reserved: None,
-            ..ledger.clone()
+    let needs = machine.adds(request);
+    if let Some(short) = machine.shortfall(&[], &needs) {
+        let refused = match request.is_change {
+            true => machine.refuses_change(request, &needs),
+            false if is_old(request) => machine.refuses_old(&needs),
+            false => None,
         };
-        let unreserved = Machine {
-            ledger: &unreserved,
-            ..machine
-        };
-        if is_old(request)
-            && let Some(short) = unreserved.shortfall_if_empty(&request.needs)
-            && short.available.is_some()
-            && short.limit != Limit::WindowsFloor
-        {
-            return Answer::Refuse(short);
-        }
-        return Answer::Wait {
-            short,
-            behind_another: false,
+        return match refused {
+            Some((short, why)) => Answer::Refuse(short, why),
+            None => Answer::Wait {
+                short,
+                behind_another: false,
+            },
         };
     }
 
@@ -198,17 +258,22 @@ pub fn decide(
         .filter(|other| other.id != request.id)
         .filter(|other| now.saturating_sub(other.repeated_at) <= settings.repeated_within_ms)
         .filter(|other| rank(other) < rank(request))
-        .filter(|other| above_machine(settings, readings, &other.needs).is_none())
+        .filter(|other| machine.above_machine(other).is_none())
         .collect();
     before.sort_by_key(|other| rank(other));
+    let waits_for_a_change = |job: &Granted| {
+        let mut all = ledger.waiting.iter().chain([request]);
+        all.any(|other| other.is_change && other.id == job.id)
+    };
     let mut kept: Vec<Needs> = Vec::new();
     for other in before {
+        let needs = machine.adds(other);
         // Room is kept for one that starts now, and for an old one that
         // could start once running jobs end.
-        if machine.shortfall(&kept, &other.needs).is_none() {
-            kept.push(other.needs.clone());
-        } else if is_old(other) && machine.may_start_if_empty(&other.needs) {
-            let card = other.needs.card;
+        if machine.shortfall(&kept, &needs).is_none() {
+            kept.push(needs);
+        } else if is_old(other) && machine.may_start_beside(waits_for_a_change, &needs) {
+            let card = needs.card;
             let lacks_card = card
                 .and_then(|card| machine.card_shortfall(&kept, card))
                 .is_some_and(|short| short.available.is_some());
@@ -220,17 +285,17 @@ pub fn decide(
                     all_cores: false,
                     card,
                 },
-                false => other.needs.clone(),
+                false => needs,
             });
         }
     }
-    match machine.shortfall(&kept, &request.needs) {
+    match machine.shortfall(&kept, &needs) {
         Some(short) => Answer::Wait {
             short,
             behind_another: true,
         },
         None => Answer::Grant {
-            card_shared: request.needs.card.map(|_| machine.card_shared()),
+            card_shared: needs.card.map(|_| machine.card_shared()),
         },
     }
 }
@@ -274,6 +339,90 @@ struct Machine<'a> {
 }
 
 impl Machine<'_> {
+    /// The job whose needs `request` is to change.
+    fn had(&self, request: &Request) -> Option<&Granted> {
+        let mut jobs = self.ledger.granted.iter();
+        jobs.find(|job| request.is_change && job.id == request.id)
+    }
+
+    /// What `request` needs on top of what granted jobs have: of a change
+    /// only what it adds, by the arithmetic at the top of this file.
+    fn adds(&self, request: &Request) -> Needs {
+        let Some(had) = self.had(request) else {
+            return request.needs.clone();
+        };
+        let to_come = |hold: u64| hold.saturating_sub(self.held(had));
+        Needs {
+            hold: to_come(request.needs.hold).saturating_sub(to_come(had.needs.hold)),
+            ceiling: 0,
+            windows: 0,
+            card: match (had.needs.card, request.needs.card) {
+                (Some(CardNeed::Memory(had)), Some(CardNeed::Memory(asked))) => {
+                    (asked > had).then(|| CardNeed::Memory(asked - had))
+                }
+                (had, asked) if had == asked => None,
+                (Some(CardNeed::Whole), Some(CardNeed::Memory(asked)))
+                    if asked <= self.ledger.card_shared =>
+                {
+                    None
+                }
+                (_, asked) => asked,
+            },
+            all_cores: false,
+        }
+    }
+
+    fn above_machine(&self, request: &Request) -> Option<Shortfall> {
+        let needs = match request.is_change {
+            // The rest was granted before.
+            true => &Needs {
+                ceiling: 0,
+                windows: 0,
+                ..request.needs.clone()
+            },
+            false => &request.needs,
+        };
+        above_machine(self.settings, self.readings, needs)
+    }
+
+    /// Why a change that does not fit now, and adds `needs`, is not to wait.
+    fn refuses_change(&self, request: &Request, needs: &Needs) -> Option<(Shortfall, Refused)> {
+        let is_own = |job: &Granted| job.id == request.id;
+        let asked_before = |job: &Granted| {
+            self.ledger.waiting.iter().any(|other| {
+                other.is_change
+                    && other.id == job.id
+                    && (other.asked_at, &other.id) < (request.asked_at, &request.id)
+            })
+        };
+        let alone = self.shortfall_beside(is_own, needs);
+        if let Some(short) = alone
+            && short.available.is_some()
+            && short.limit != Limit::WindowsFloor
+        {
+            return Some((short, Refused::DoesNotFitAlone));
+        }
+        let short = self.shortfall_beside(|job| is_own(job) || asked_before(job), needs)?;
+        let is_for_windows_programs = short.limit == Limit::WindowsFloor && alone.is_some();
+        (short.available.is_some() && !is_for_windows_programs)
+            .then_some((short, Refused::WaitsForEachOther))
+    }
+
+    /// Why a new request that is old and does not fit now is not to wait on.
+    fn refuses_old(&self, needs: &Needs) -> Option<(Shortfall, Refused)> {
+        let unreserved = Ledger {
+            card_reserved: None,
+            ..self.ledger.clone()
+        };
+        let unreserved = Machine {
+            ledger: &unreserved,
+            ..*self
+        };
+        let short = unreserved.shortfall_beside(|_| false, needs)?;
+        (short.available.is_some() && short.limit != Limit::WindowsFloor)
+            .then_some((short, Refused::DoesNotFitAlone))
+    }
+
     fn held(&self, job: &Granted) -> u64 {
         self.readings.held.get(&job.id).copied().unwrap_or(0)
     }
@@ -416,44 +565,70 @@ impl Machine<'_> {
         })
     }
 
-    /// Whether `needs` would fit with every granted job gone, as far as the
-    /// readings tell: one that did not answer costs nobody their place.
-    fn may_start_if_empty(&self, needs: &Needs) -> bool {
-        let short = self.shortfall_if_empty(needs);
+    /// Whether `needs` would fit with only the jobs that `stay` left, as far
+    /// as the readings tell: one that did not answer costs nobody their
+    /// place.
+    fn may_start_beside(&self, stay: impl Fn(&Granted) -> bool, needs: &Needs) -> bool {
+        let short = self.shortfall_beside(stay, needs);
         short.is_none_or(|short| short.available.is_none())
     }
 
-    /// The limit `needs` would not fit under even with every granted job
-    /// gone and what they held given back.
-    fn shortfall_if_empty(&self, needs: &Needs) -> Option<Shortfall> {
-        let jobs = &self.ledger.granted;
-        let held: u64 = jobs.iter().map(|job| self.held(job)).sum();
-        let windows = jobs.iter().map(|job| job.needs.windows);
+    /// The limit `needs` would not fit under even with every granted job gone
+    /// but those that `stay`, and what the others held given back.
+    fn shortfall_beside(
+        &self,
+        stay: impl Fn(&Granted) -> bool,
+        needs: &Needs,
+    ) -> Option<Shortfall> {
+        let jobs = self.ledger.granted.iter();
+        let (stay, gone): (Vec<&Granted>, Vec<&Granted>) = jobs.partition(|job| stay(job));
+        let held: u64 = gone.iter().map(|job| self.held(job)).sum();
+        let windows = gone.iter().map(|job| job.needs.windows);
         let windows = windows.fold(0, u64::saturating_add);
         let mut readings = self.readings.clone();
-        if jobs.iter().any(|job| !readings.held.contains_key(&job.id)) {
+        if gone.iter().any(|job| !readings.held.contains_key(&job.id)) {
             readings.wsl_available = None; // what would come free is not known
         }
-        readings.held.clear();
+        readings
+            .held
+            .retain(|id, _| stay.iter().any(|job| job.id == *id));
         readings.pool_other = Some(0);
         readings.wsl_available = readings.wsl_available.map(|free| free + held);
         readings.windows_available = readings
             .windows_available
             .map(|free| free.saturating_add(windows));
         if self.uses_card() {
+            let claimed: u64 = stay
+                .iter()
+                .map(|job| match job.needs.card {
+                    Some(CardNeed::Memory(memory)) => memory,
+                    Some(CardNeed::Whole) | None => 0,
+                })
+                .sum();
             let shared = self.ledger.card_shared + self.settings.card_headroom;
-            readings.card_free = readings.card_free.map(|free| free.max(shared));
+            let left = shared.saturating_sub(claimed);
+            readings.card_free = readings.card_free.map(|free| free.max(left));
         }
         let ledger = Ledger {
-            granted: Vec::new(),
+            granted: stay
+                .into_iter()
+                .map(|job| Granted {
+                    needs: Needs {
+                        // By then they have taken it, and it is not free.
+                        windows: 0,
+                        ..job.needs.clone()
+                    },
+                    ..job.clone()
+                })
+                .collect(),
             ..self.ledger.clone()
         };
-        let empty = Machine {
+        let then = Machine {
             ledger: &ledger,
             readings: &readings,
             settings: self.settings,
             now: self.now,
         };
-        empty.shortfall(&[], needs)
+        then.shortfall(&[], needs)
     }
 }

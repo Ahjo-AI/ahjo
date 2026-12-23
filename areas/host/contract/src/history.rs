@@ -110,12 +110,13 @@ pub struct PastJob {
     /// Bytes it said it needs; none when it said nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared_memory: Option<u64>,
-    /// Bytes reserved for it. heavy's are its ceiling too.
+    /// Bytes reserved for it, the last figure where its job changed it.
+    /// heavy's are its ceiling too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserved_memory: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserved_windows_memory: Option<u64>,
-    /// What it had of the graphics card. What it used of it is not
+    /// What it had of the graphics card, at the last. What it used of it is not
     /// measured per job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<GpuNeed>,

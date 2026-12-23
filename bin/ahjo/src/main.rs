@@ -30,6 +30,7 @@ usage:
   ahjo installed [--json]                              what is installed here, and its health
   ahjo connect swarm|desk|brain [NAME] on|off          its connections to the apps installed here
   ahjo host run [--memory GiB] ... -- command          run a command once this machine has room for it
+  ahjo host change [--hold GiB] [--card GiB] [--wait]  more or less room for the job this runs in
   ahjo mcp [--area name]... [--node addr:port]         the node's commands as MCP tools on stdio
   ahjo kinds                                           who owns which frame kinds
   ahjo hook <url> [--then command...] [payload]        (run by a program's own hook)
@@ -198,7 +199,7 @@ fn host_verb(args: &[OsString]) -> Option<i32> {
 fn host_verb(args: &[OsString]) -> Option<i32> {
     let verb = format!("{} {}", args.first()?.to_str()?, args.get(1)?.to_str()?);
     ahjo::HOST_VERBS.contains(&verb.as_str()).then(|| {
-        let why = format!("ahjo {verb} is for Linux: it starts a job in a systemd scope");
+        let why = format!("ahjo {verb} is for Linux, where jobs run in systemd scopes");
         failed(&Error::new("not_here", why).into(), false)
     })
 }
@@ -209,6 +210,7 @@ async fn host_help(args: &[String]) -> Result<i32> {
     println!(
         "This machine's own verbs, for Linux, which need no node (--help says more):
   ahjo host run      wait until there is room for a command, and run it
+  ahjo host change   more or less room for the job this runs in
   ahjo host create   make the ledger of a new state folder"
     );
     println!("\nThe node's:");

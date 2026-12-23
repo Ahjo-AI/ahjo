@@ -239,11 +239,11 @@ defined in `areas/host/contract/src/record.rs`, with their version and file
 layout. `/srv`'s heavy and gpu-lock append what they were asked and answered
 to the same folder, as `areas/host/contract/src/claims.rs` defines it.
 
-**Host's claims need no node.** `ahjo host run` decides by itself, through
-`engine/admission`, under a lock on one state file that it and the node's
-Host area write through the same crate. It is the binary's own verb, for the
-command line only. No process is in charge, so stopping the node stops no job
-and no request.
+**Host's claims need no node.** `ahjo host run` and `ahjo host change` decide
+by themselves, through `engine/admission`, under a lock on one state file that
+they and the node's Host area write through the same crate. They are the
+binary's own verbs, for the command line only. No process is in charge, so
+stopping the node stops no job and no request.
 
 **What was said is added, never rewritten.** The desk keeps its records in
 one database file that only its server opens. Rounds, answers, marks and

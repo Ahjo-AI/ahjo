@@ -17,8 +17,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ahjo_admission::{CardNeed, Class, Needs, Settings, Shortfall};
 use ahjo_host::admission::{
-    Admission, Ages, Ask, Asker, Card, Error, Ledger, Outcome, Pool, Readings, Taken, Windows,
-    clock_ms,
+    Admission, Ages, Ask, Asker, Card, Change, Error, Ledger, Outcome, Pool, Readings, Taken,
+    Windows, clock_ms,
 };
 use ahjo_host_contract::claims::{self, ClaimEvent, ClaimLine, EndedBy, Refusal, WaitReason};
 use ahjo_host_contract::record::{Measured, UserRef};
@@ -196,6 +196,9 @@ enum Say {
     Confirm(String, PathBuf),
     Release(String, Option<i32>),
     GiveUp(String),
+    /// Other room for the claim's job, in GiB: the hold, the card, and
+    /// whether to wait for it.
+    Change(String, Option<u64>, Option<u64>, bool),
     /// Heard while it waits.
     Stop,
     /// Asks for `Needs`, runs in a group of its own and ends. With a number,
@@ -277,6 +280,10 @@ fn child() {
         };
         host.wait(ask(claim, class, needs), read, Some(stdin.as_fd()))
     };
+    let outcome = |outcome: Result<Outcome, Error>| match outcome {
+        Ok(outcome) => said(&outcome),
+        Err(error) => format!("error: {error}"),
+    };
     let done = |done: Result<(), Error>| match done {
         Ok(()) => "done".to_owned(),
         Err(error) => format!("error: {error}"),
@@ -288,13 +295,13 @@ fn child() {
             return;
         }
         let reply = match serde_json::from_str(&line).unwrap() {
-            Say::Wait(claim, class, needs) => match wait(&claim, class, needs) {
-                Ok(Outcome::Granted) => "granted".into(),
-                Ok(Outcome::Refused(short, _)) => format!("refused: {}", told(&short)),
-                Ok(Outcome::Stopped) => "stopped".into(),
-                Ok(Outcome::CardFails(why)) => format!("the card fails: {why}"),
-                Err(error) => format!("error: {error}"),
-            },
+            Say::Wait(claim, class, needs) => outcome(wait(&claim, class, needs)),
+            Say::Change(claim, hold, card, waits) => {
+                let stdin = std::io::stdin();
+                let change = change(&claim, hold, card);
+                let read = |ledger: &Ledger| readings(&dir, ledger);
+                outcome(host.change_room(change, waits, read, Some(stdin.as_fd())))
+            }
             Say::Confirm(claim, path) => done(host.confirm(&claim, &path)),
             Say::Release(claim, exit) => done(host.release(&claim, exit, None)),
             Say::GiveUp(claim) => done(host.give_up(&claim)),
@@ -316,6 +323,24 @@ fn child() {
             }
         };
         eprintln!("> {reply}");
+    }
+}
+
+fn said(outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Granted => "granted".into(),
+        Outcome::Refused(short, _) => format!("refused: {}", told(short)),
+        Outcome::NotYet(why) => format!("not yet: {why}"),
+        Outcome::Stopped => "stopped".into(),
+        Outcome::CardFails(why) => format!("the card fails: {why}"),
+    }
+}
+
+fn change(claim: &str, hold: Option<u64>, card: Option<u64>) -> Change {
+    Change {
+        claim: claim.into(),
+        hold: hold.map(|gib| gib * GIB),
+        card: card.map(|gib| gib * GIB),
     }
 }
 
@@ -411,6 +436,47 @@ impl Machine {
         let (stop, _) = std::os::unix::net::UnixStream::pair().unwrap();
         let ask = ask(claim, Class::Agent, needs);
         self.host.wait(ask, read, Some(stop.as_fd()))
+    }
+
+    /// A change this process asks for, which does not wait.
+    fn changes(&self, claim: &str, hold: Option<u64>, card: Option<u64>) -> String {
+        let read = |ledger: &Ledger| readings(&self.dir, ledger);
+        let outcome = self
+            .host
+            .change_room(change(claim, hold, card), false, read, None);
+        said(&outcome.unwrap())
+    }
+
+    /// A new process that waits for a change.
+    fn waits_to_change(&self, claim: &str, hold: Option<u64>, card: Option<u64>) -> Job {
+        let mut job = self.job();
+        job.say(&Say::Change(claim.into(), hold, card, true));
+        self.until_waiting(claim);
+        job
+    }
+
+    /// What the claim's job has now: the hold and the card, in GiB.
+    fn has(&self, claim: &str) -> (u64, Option<CardNeed>) {
+        let granted = self.ledger().granted;
+        let grant = granted.iter().find(|grant| grant.claim == claim).unwrap();
+        let card = grant.needs.card.map(|card| match card {
+            CardNeed::Memory(memory) => CardNeed::Memory(memory / GIB),
+            CardNeed::Whole => CardNeed::Whole,
+        });
+        (grant.needs.hold / GIB, card)
+    }
+
+    /// What the record says of a claim's changes: the holds, in GiB.
+    fn changed(&self, claim: &str) -> Vec<(u64, u64)> {
+        let events = self.events(claim).into_iter();
+        events
+            .filter_map(|event| match event {
+                ClaimEvent::Changed { from, to, .. } => {
+                    Some((from.wsl_memory / GIB, to.wsl_memory / GIB))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     fn takes(&self, claim: &str, needs: Needs) {
@@ -788,7 +854,7 @@ fn a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is() {
         change(&mut other);
         other.to_string().into_bytes()
     };
-    let newer = changed(&|ledger| ledger["version"] = 5.into());
+    let newer = changed(&|ledger| ledger["version"] = 6.into());
     let twice = changed(&|ledger| {
         let grant = ledger["granted"][0].clone();
         ledger["granted"].as_array_mut().unwrap().push(grant);
@@ -825,7 +891,7 @@ fn a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is() {
     }
     let error = refuses(&newer, "newer");
     assert!(
-        matches!(error, Error::OtherVersion { version: 5, .. }),
+        matches!(error, Error::OtherVersion { version: 6, .. }),
         "{error}"
     );
     std::fs::write(&file, &whole).unwrap();
@@ -839,7 +905,7 @@ fn a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is() {
     assert!(
         waits
             .reply()
-            .starts_with("error: Host's ledger is of version 5")
+            .starts_with("error: Host's ledger is of version 6")
     );
     std::fs::remove_file(&file).unwrap();
     let mut job = machine.job();
@@ -1236,14 +1302,14 @@ fn a_ledger_is_made_only_where_there_is_none_and_no_job_runs() {
     }
 }
 
-/// A file of version 3 is read for as long as that is the version: a change
+/// A file of version 5 is read for as long as that is the version: a change
 /// of its words, in the decision's types too, is a new one.
 #[test]
 fn the_ledgers_words_are_those_of_its_version() {
     let machine = Machine::new("words", RULE);
     let starter = r#"{"boot_id":"b","pid":7,"started":9}"#;
     let text = format!(
-        r#"{{"version":4,"freed":3,"ended_at":6,"windows_ended_at":4,"card_ended_at":5,"granted":[{{"claim":"a","class":"user","granted_at":5,"needs":{{"hold":1,"ceiling":2,"windows":3,"card":{{"memory":4}},"all_cores":true}},"starter":{starter},"unit":"host-a.scope","group":{{"boot_id":"b","path":"jobs.slice/host-a.scope","inode":8}}}}],"waiting":[{{"claim":"c","class":"can_wait","asked_at":1,"repeated_at":2,"needs":{{"hold":1,"ceiling":1,"windows":0,"card":"whole","all_cores":false}},"starter":{starter},"unit":null,"waited_for":[["gpu_busy",false]]}}],"ended":[{{"claim":"e","starter":{starter}}}],"unseen_end_at":7,"card_reserved":"whole","card_shared":4,"unwritten":[{{"v":1,"boot_id":"b","claim":"e","at":1,"lost":0,"event":"released","exit":0,"ended_by":"self"}}]}}"#
+        r#"{{"version":5,"freed":3,"ended_at":6,"windows_ended_at":4,"card_ended_at":5,"granted":[{{"claim":"a","class":"user","granted_at":5,"needs":{{"hold":1,"ceiling":2,"windows":3,"card":{{"memory":4}},"all_cores":true}},"starter":{starter},"unit":"host-a.scope","group":{{"boot_id":"b","path":"jobs.slice/host-a.scope","inode":8}}}}],"waiting":[{{"claim":"c","class":"can_wait","asked_at":1,"repeated_at":2,"needs":{{"hold":1,"ceiling":1,"windows":0,"card":"whole","all_cores":false}},"is_change":false,"starter":{starter},"unit":null,"waited_for":[["gpu_busy",false]]}},{{"claim":"a","class":"user","asked_at":1,"repeated_at":2,"needs":{{"hold":2,"ceiling":2,"windows":3,"card":null,"all_cores":true}},"is_change":true,"starter":{starter},"unit":null,"waited_for":[]}}],"ended":[{{"claim":"e","starter":{starter}}}],"unseen_end_at":7,"card_reserved":"whole","card_shared":4,"unwritten":[{{"v":1,"boot_id":"b","claim":"e","at":1,"lost":0,"event":"released","exit":0,"ended_by":"self"}}]}}"#
     );
     std::fs::write(machine.dir.join("state/ledger.json"), &text).unwrap();
     let read = serde_json::to_value(machine.ledger()).unwrap();
@@ -1385,20 +1451,18 @@ fn a_claim_is_asked_for_once() {
 
 // A process followed system call by system call.
 
-/// Runs a job from its asking to its release and kills the process before
-/// its `step`th system call. Whether it got that far, and whether the record
-/// had a line of it twice; what is left is checked.
-fn killed_at(step: usize) -> Option<Left> {
-    let machine = Machine::new("kill", RULE);
+/// Has a new process do what `say` says, and kills it before its `step`th
+/// system call: the number of that call, if it got that far.
+fn kills(machine: &Machine, say: &Say, step: usize) -> Option<i64> {
     let mut child = machine
         .command("rules.json")
         .env(processes::TRACED, "1")
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let run = Say::Run("job".into(), memory(16), None);
     let mut stdin = child.stdin.take().unwrap();
-    writeln!(stdin, "{}", serde_json::to_string(&run).unwrap()).unwrap();
+    writeln!(stdin, "{}", serde_json::to_string(say).unwrap()).unwrap();
+    // It ends once it has done that. Nothing it asks for has to wait.
     drop(stdin);
     let mut steps = 0;
     let mut call_killed_at = None;
@@ -1414,7 +1478,16 @@ fn killed_at(step: usize) -> Option<Left> {
     });
     // `follow` has seen it end already.
     let _ = child.wait();
+    call_killed_at
+}
 
+/// Runs a job from its asking to its release and kills the process before
+/// its `step`th system call. Whether it got that far, and whether the record
+/// had a line of it twice; what is left is checked.
+fn killed_at(step: usize) -> Option<Left> {
+    let machine = Machine::new("kill", RULE);
+    let run = Say::Run("job".into(), memory(16), None);
+    let call_killed_at = kills(&machine, &run, step);
     let at = format!("killed before call {step} ({call_killed_at:?})");
     let ledger = machine
         .host
@@ -1475,21 +1548,27 @@ struct Left {
     was_told_twice: bool,
 }
 
-#[test]
-fn killed_at_any_step_a_job_leaves_a_whole_ledger_and_loses_no_line() {
+/// What `killed_at` came to at each step there is.
+fn at_every_step<T: Send>(killed_at: impl Fn(usize) -> Option<T> + Sync) -> Vec<T> {
     const THREADS: usize = 8;
-    let left: Vec<Left> = std::thread::scope(|all| {
+    let killed_at = &killed_at;
+    std::thread::scope(|all| {
         let threads: Vec<_> = (0..THREADS)
             .map(|first| {
                 all.spawn(move || {
                     let steps = (first..).step_by(THREADS);
-                    steps.map_while(killed_at).collect::<Vec<Left>>()
+                    steps.map_while(killed_at).collect::<Vec<T>>()
                 })
             })
             .collect();
         let left = threads.into_iter().map(|thread| thread.join().unwrap());
         left.flatten().collect()
-    });
+    })
+}
+
+#[test]
+fn killed_at_any_step_a_job_leaves_a_whole_ledger_and_loses_no_line() {
+    let left = at_every_step(killed_at);
     let count = |is: fn(&Left) -> bool| left.iter().filter(|left| is(left)).count();
     // Before the first write, between ledger and record, and between the
     // record and the ledger that says it is there: each was met.
@@ -1900,4 +1979,250 @@ fn a_request_with_anothers_id_takes_nothing_back() {
     assert!(matches!(again, Err(Error::Claim(_))), "{again:?}");
     machine.host.give_up("all").unwrap();
     assert_eq!(waits.reply(), "granted");
+}
+
+// Other room for a job that has some.
+
+/// A job that holds `hold` and may touch all of the pool.
+fn room_to_grow(hold: u64) -> Needs {
+    Needs {
+        ceiling: 16 * GIB,
+        ..memory(hold)
+    }
+}
+
+#[test]
+fn less_room_is_given_back_at_once_and_wakes_who_waits() {
+    let machine = Machine::new("less", RULE);
+    runs(&machine, "service", room_to_grow(12));
+    let waits = machine.waits("waits", Class::Agent, memory(10));
+    let read = |_: &Ledger| -> Readings { panic!("nothing is read to give room back") };
+    let less = change("service", Some(6), None);
+    let outcome = machine.host.change_room(less, false, read, None);
+    assert_eq!(outcome, Ok(Outcome::Granted));
+    assert_eq!(waits.reply(), "granted");
+    assert_eq!(machine.has("service"), (6, None));
+    // To what it has, it is no change.
+    assert_eq!(machine.changes("service", Some(6), None), "granted");
+    assert_eq!(machine.changed("service"), [(12, 6)]);
+}
+
+#[test]
+fn more_room_is_given_when_there_is_and_not_yet_changes_nothing() {
+    let machine = Machine::new("more", RULE);
+    runs(&machine, "service", room_to_grow(6));
+    runs(&machine, "other", memory(6));
+    assert_eq!(machine.changes("service", Some(10), None), "granted");
+    let before = machine.ledger();
+    assert_eq!(
+        machine.changes("service", Some(11), None),
+        "not yet: it needs 1 GiB more of the memory for jobs, which has 0 GiB free"
+    );
+    assert_eq!(machine.ledger(), before);
+    let mut waits = machine.waits_to_change("service", Some(14), None);
+    assert_eq!(machine.has("service"), (10, None), "it keeps what it had");
+    remove_group(&machine.dir, "other");
+    machine.passes();
+    assert_eq!(waits.reply(), "granted");
+    assert_eq!(machine.has("service"), (14, None));
+    assert_eq!(machine.changed("service"), [(6, 10), (10, 14)]);
+    // The claim was answered once, and no change says otherwise.
+    assert_eq!(machine.waited_for("service"), []);
+
+    // Told to stop, it takes the change back and nothing else.
+    runs(&machine, "small", memory(1));
+    waits.say(&Say::Change("service".into(), Some(16), None, true));
+    machine.until_waiting("service");
+    waits.say(&Say::Stop);
+    assert_eq!(waits.reply(), "stopped");
+    assert!(machine.ledger().waiting.is_empty());
+    assert_eq!(machine.has("service"), (14, None));
+}
+
+/// 8 and 8 of 16, and both ask for 10.
+#[test]
+fn of_two_jobs_that_would_wait_for_each_other_the_second_is_refused() {
+    let machine = Machine::new("each-other", RULE);
+    runs(&machine, "first", room_to_grow(8));
+    runs(&machine, "second", room_to_grow(8));
+    let waits = machine.waits_to_change("first", Some(10), None);
+    let mut second = machine.job();
+    second.say(&Say::Change("second".into(), Some(10), None, true));
+    assert_eq!(second.reply(), "refused: Pool 2 of Some(0)");
+    assert_eq!(machine.has("second"), (8, None));
+    assert!(waits.has_no_reply());
+    remove_group(&machine.dir, "second");
+    machine.passes();
+    assert_eq!(waits.reply(), "granted");
+}
+
+/// A request for the whole pool has room kept for it while all jobs may end.
+#[test]
+fn a_job_that_begins_to_wait_for_more_opens_the_room_kept_on_its_end() {
+    // Nobody looks again of themselves.
+    let rules = Rules {
+        front_after_ms: since_the_start(),
+        ..RULE
+    };
+    let machine = Machine::new("change-opens", rules);
+    runs(&machine, "service", room_to_grow(4));
+    runs(&machine, "other", memory(6));
+    let whole = machine.waits("whole", Class::Agent, memory(16));
+    machine.comes_to_the_front("whole");
+    let small = machine.waits("small", Class::Agent, memory(2));
+    assert_eq!(machine.waited_for("small"), [(WaitReason::Pool, true)]);
+    let _waits = machine.waits_to_change("service", Some(12), None);
+    assert_eq!(small.reply(), "granted");
+    assert!(whole.has_no_reply());
+}
+
+#[test]
+fn a_killed_asker_takes_its_change_with_it_and_not_the_claim() {
+    let machine = Machine::new("change-asker", RULE);
+    runs(&machine, "service", room_to_grow(8));
+    runs(&machine, "other", memory(8));
+    let mut waits = machine.waits_to_change("service", Some(12), None);
+    waits.dies();
+    machine.passes();
+    assert!(machine.ledger().waiting.is_empty());
+    assert_eq!(machine.has("service"), (8, None));
+    assert_eq!(machine.changes("service", Some(4), None), "granted");
+}
+
+#[test]
+fn one_change_is_made_at_a_time() {
+    let machine = Machine::new("change-twice", RULE);
+    runs(&machine, "service", room_to_grow(8));
+    runs(&machine, "other", memory(8));
+    let waits = machine.waits_to_change("service", Some(12), None);
+    let before = machine.ledger();
+    let read = |ledger: &Ledger| readings(&machine.dir, ledger);
+    for hold in [4, 14] {
+        let again = change("service", Some(hold), None);
+        let again = machine.host.change_room(again, true, read, None);
+        assert!(matches!(again, Err(Error::NotToHave(_))), "{again:?}");
+    }
+    assert_eq!(machine.ledger(), before);
+    assert!(waits.has_no_reply());
+    let above = change("other", Some(9), None);
+    let above = machine.host.change_room(above, false, read, None);
+    assert!(matches!(above, Err(Error::NotToHave(_))), "{above:?}");
+    let nobody = change("nobody", Some(1), None);
+    let nobody = machine.host.change_room(nobody, false, read, None);
+    assert!(matches!(nobody, Err(Error::Claim(_))), "{nobody:?}");
+}
+
+/// Its starter does as it would without one, and the job's end is the end of
+/// the change too.
+#[test]
+fn a_waiting_change_is_nothing_to_its_starter() {
+    let machine = Machine::new("change-starter", RULE);
+    runs(&machine, "service", room_to_grow(8));
+    runs(&machine, "other", memory(8));
+    let waits = machine.waits_to_change("service", Some(12), None);
+    let host = &machine.host;
+    host.confirm("service", &group_path("service")).unwrap();
+    let early = host.release("service", Some(0), None).unwrap_err();
+    assert!(early.to_string().contains("still runs"), "{early}");
+    let given_up = host.give_up("service");
+    assert!(matches!(given_up, Err(Error::Claim(_))), "{given_up:?}");
+    assert_eq!(machine.ledger().waiting.len(), 1);
+    assert!(waits.has_no_reply());
+
+    remove_group(&machine.dir, "service");
+    host.release("service", Some(0), None).unwrap();
+    let ledger = machine.ledger();
+    assert!(ledger.waiting.is_empty() && ledger.ended.is_empty());
+    let itself = (Some(0), Some(EndedBy::Itself));
+    assert_eq!(machine.released("service"), [itself]);
+    assert_eq!(waits.reply(), "error: The claim service does not wait");
+}
+
+#[test]
+fn a_job_gives_the_card_back_and_asks_for_it_again() {
+    let machine = Machine::new("change-card", RULE);
+    let part = |gib| Some(CardNeed::Memory(gib));
+    runs(&machine, "service", on_card(2, CardNeed::Memory(10 * GIB)));
+    let render = on_card(2, CardNeed::Memory(8 * GIB));
+    let waits = machine.waits("render", Class::Agent, render);
+    assert_eq!(machine.changes("service", None, Some(5)), "granted");
+    assert_eq!(waits.reply(), "granted");
+    assert_eq!(machine.has("service"), (2, part(5)));
+    assert_eq!(
+        machine.changes("service", None, Some(9)),
+        "not yet: it needs 4 GiB more of the graphics card, which has 0.5 GiB for it"
+    );
+    assert_eq!(machine.changes("service", None, Some(0)), "granted");
+    assert_eq!(machine.has("service"), (2, None));
+    assert_eq!(machine.changes("service", Some(1), Some(5)), "granted");
+    assert_eq!(machine.has("service"), (1, part(5)));
+    assert_eq!(machine.changed("service"), [(2, 2), (2, 2), (2, 1)]);
+}
+
+/// WSL had 14 GiB free beside a job of 14; that ends before the look. One
+/// that does not wait looks again all the same: that was no answer.
+#[test]
+fn a_change_asked_as_another_job_ends_gets_its_room() {
+    for waits in [false, true] {
+        let machine = all_at_the_front(&format!("change-ends-{waits}"));
+        runs(&machine, "service", room_to_grow(2));
+        runs(&machine, "ends", memory(14));
+        let mut count = 0;
+        let read = |ledger: &Ledger| {
+            count += 1;
+            let read = readings(&machine.dir, ledger);
+            if count > 1 {
+                return with_wsl(read, "ends", 0, 28);
+            }
+            let read = with_wsl(read, "ends", 14, 14);
+            remove_group(&machine.dir, "ends");
+            read
+        };
+        let more = change("service", Some(12), None);
+        let outcome = machine.host.change_room(more, waits, read, None);
+        assert_eq!(outcome, Ok(Outcome::Granted));
+    }
+}
+
+/// Changes a job's hold from 4 to 8 and kills the process that asks before
+/// its `step`th system call. None once it had fewer; else whether the change
+/// was made, and whether its line was in the record twice.
+fn change_killed_at(step: usize) -> Option<(bool, bool)> {
+    let machine = Machine::new("kill-change", RULE);
+    runs(&machine, "service", room_to_grow(4));
+    let say = Say::Change("service".into(), Some(8), None, true);
+    let call = kills(&machine, &say, step);
+    let at = format!("killed before call {step} ({call:?})");
+    // Two that write: the first clears away what was left.
+    machine.host.reserve_card(Some(CardNeed::Whole)).unwrap();
+    machine.host.reserve_card(None).unwrap();
+    let ledger = machine.ledger();
+    assert!(ledger.waiting.is_empty(), "{at}");
+    assert!(ledger.unwritten.is_empty(), "{at}");
+    let has = machine.has("service").0;
+    let changed = machine.changed("service");
+    match has {
+        4 => assert_eq!(changed, [], "{at}"),
+        8 => assert!(
+            !changed.is_empty() && changed.iter().all(|change| *change == (4, 8)),
+            "{at}: {changed:?}"
+        ),
+        other => panic!("{at}: it has {other}"),
+    }
+    // Asked for again, it is made once.
+    assert_eq!(machine.changes("service", Some(8), None), "granted", "{at}");
+    assert_eq!(machine.has("service"), (8, None), "{at}");
+    machine.takes("next", memory(8));
+    remove_group(&machine.dir, "service");
+    machine.host.release("service", Some(0), None).unwrap();
+    call.map(|_| (has == 8, changed.len() > 1))
+}
+
+#[test]
+fn killed_at_any_step_a_change_is_made_or_not_and_the_claim_stays() {
+    let left = at_every_step(change_killed_at);
+    let count = |is: fn(&(bool, bool)) -> bool| left.iter().filter(|left| is(left)).count();
+    assert!(count(|(was_made, _)| !was_made) > 0);
+    assert!(count(|(was_made, _)| *was_made) > 0);
+    assert!(count(|(_, was_told_twice)| *was_told_twice) > 0);
 }

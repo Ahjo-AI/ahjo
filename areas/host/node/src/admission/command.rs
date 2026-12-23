@@ -1,4 +1,4 @@
-//! `ahjo host run` and `ahjo host create`: the binary's own verbs, which ask
+//! `ahjo host run`, `ahjo host change` and `ahjo host create`: the binary's own verbs, which ask
 //! no node. What they go by is in the state folder they are given; without
 //! one they refuse, since heavy and gpu-lock give out this machine's room.
 //!
@@ -21,8 +21,8 @@ use super::scope::COULD_NOT_START;
 use super::signals::can_write;
 use super::starter::{LEDGER_UNREADABLE, NO_ROOM};
 use super::{
-    Admission, Ages, Ask, Asker, CLAIM_VARIABLE, Job, Program, Programs, Reader, STATE_VARIABLE,
-    Sccache, Signals, Starter, SystemdRun, gate, own_group,
+    Admission, Ages, Ask, Asker, CLAIM_VARIABLE, Change, Exit, Job, Outcome, Program, Programs,
+    Reader, STATE_VARIABLE, Sccache, Signals, Starter, SystemdRun, gate, own_group, words,
 };
 use crate::meter::machine;
 
@@ -31,6 +31,7 @@ const GATE: &str = "gate";
 
 const RUN_USAGE: &str =
     "usage: ahjo host run [--memory GiB] [--hold GiB] [options] -- command [args]";
+const CHANGE_USAGE: &str = "usage: ahjo host change [--hold GiB] [--card GiB] [--wait]";
 const CREATE_USAGE: &str = "usage: ahjo host create --state folder";
 
 const RUN_HELP: &str = "
@@ -57,6 +58,28 @@ for jobs. Exit codes: the command's own; 75 there is no room for it, 69 the
 state cannot be read, 125 the command could not be started, 2 the command
 line was wrong.";
 
+const CHANGE_HELP: &str = "
+Change the room of the job this runs in, which ahjo host run started: a
+service that is to load a model asks for more first, and gives it back after.
+Each figure is what the job is to have from now on, not what is added; what
+is not named stays.
+
+  --hold  GiB: the memory to reserve, at most what the job may use (the
+          --memory it was started with)
+  --card  GiB: what it needs of the graphics card; 0 gives it back
+  --wait  wait until there is room for more; without it, no room now is 75
+
+Less is given back at once: let go of the memory first. More is asked for like
+a new request of the job's class, and the job keeps what it has until then. It
+is refused at once, with --wait too, where it would not fit with every other
+job ended, or where it would wait for a job that waits for more itself. One
+change is made at a time, and one whose ahjo host change has ended is dropped.
+
+Start such a job with --hold: without it, what is reserved at the start is
+what such jobs held at their most. Exit codes: 0 the job has it; 75 there is
+no room for it, and the job keeps what it had; 69 this runs in no job of
+Host's, or the state cannot be read; 2 the command line was wrong.";
+
 const CREATE_HELP: &str = "
 Make the ledger of a state folder in which no job has room yet. It is not
 made over one that is there, or while a job runs in the folder's slice.
@@ -74,6 +97,9 @@ made over one that is there, or while a job runs in the folder's slice.
 
 const NOT_HERE_YET: &str = "Host does not give out room on this machine yet: use heavy run, or \
                             run_gpu_job.sh for the graphics card";
+
+const IN_NO_JOB: &str = "This runs in no job that ahjo host run started, and only such a job has room \
+                         to change";
 
 const SETTINGS: &str = "settings.toml";
 
@@ -100,8 +126,10 @@ pub fn run(verb: &OsStr, args: Vec<OsString>) -> Option<i32> {
     let verb = verb.to_str()?;
     Some(match verb {
         "run" if asks_help => print(RUN_USAGE, RUN_HELP),
+        "change" if asks_help => print(CHANGE_USAGE, CHANGE_HELP),
         "create" if asks_help => print(CREATE_USAGE, CREATE_HELP),
         "run" => run_job(args),
+        "change" => change(args),
         "create" => create(args),
         GATE => gate(args.into_iter()),
         _ => return None,
@@ -158,6 +186,115 @@ fn create(args: Vec<OsString>) -> i32 {
     }
 }
 
+/// What is told of an option for which the state folder names no program.
+fn names_no(option: &str, setting: &str, state: &OsStr) -> String {
+    format!(
+        "{option} cannot be given: {} names no {setting}, the program that tells how much there is",
+        Path::new(state).join(SETTINGS).display()
+    )
+}
+
+fn change(args: Vec<OsString>) -> i32 {
+    let wants = match WantsChanged::read(args) {
+        Ok(wants) => wants,
+        Err(why) => return ends(2, &format!("{why}\n{CHANGE_USAGE}")),
+    };
+    let state = std::env::var_os(STATE_VARIABLE).filter(|state| !state.is_empty());
+    let Some(state) = state else {
+        return ends(LEDGER_UNREADABLE, NOT_HERE_YET);
+    };
+    let Settings {
+        admission,
+        programs,
+        ..
+    } = match Settings::read(Path::new(&state)) {
+        Ok(settings) => settings,
+        Err(why) => return ends(LEDGER_UNREADABLE, &why),
+    };
+    let own_group = own_group(&admission.proc);
+    let around = own_group.as_deref().map(|own| admission.around(own));
+    let grant = match around.transpose() {
+        Ok(Some(Some(grant))) => grant,
+        Ok(_) => return ends(LEDGER_UNREADABLE, IN_NO_JOB),
+        Err(error) => return ends(error.exit_code(), &error.to_string()),
+    };
+    if wants.card.is_some_and(|card| card > 0) && programs.card.is_none() {
+        return ends(NO_ROOM, &names_no("--card", "card", &state));
+    }
+    let signals = match Signals::take() {
+        Ok(signals) => signals,
+        Err(error) => return ends(COULD_NOT_START, &format!("Nothing was changed: {error}")),
+    };
+    let change = Change {
+        claim: grant.claim,
+        hold: wants.hold,
+        card: wants.card,
+    };
+    let has = change.needs(&grant.needs);
+    let reader = Reader::new(&admission, programs, Some(signals.as_fd()));
+    let stop = Some(signals.as_fd());
+    match signals.stoppable(|| admission.change_room(change, wants.waits, reader, stop)) {
+        Ok(Outcome::Granted) => ends(0, &words::has_now(&has)),
+        Ok(Outcome::NotYet(why)) => ends(NO_ROOM, &words::not_yet(&why)),
+        Ok(Outcome::Refused(short, why)) => ends(NO_ROOM, &words::no_change(&short, why)),
+        Ok(Outcome::CardFails(why)) => {
+            let why =
+                format!("This job keeps the room it has: the graphics card does not answer: {why}");
+            ends(NO_ROOM, &why)
+        }
+        Ok(Outcome::Stopped) => {
+            let signal = signals.next().map_or(libc::SIGTERM, |heard| heard.number);
+            Exit::Signal(signal).leave()
+        }
+        Err(error) => ends(error.exit_code(), &error.to_string()),
+    }
+}
+
+/// What `ahjo host change` asks for, in bytes.
+struct WantsChanged {
+    hold: Option<u64>,
+    card: Option<u64>,
+    waits: bool,
+}
+
+impl WantsChanged {
+    fn read(args: Vec<OsString>) -> Result<WantsChanged, String> {
+        let mut wants = WantsChanged {
+            hold: None,
+            card: None,
+            waits: false,
+        };
+        let mut args = Args(args.into_iter());
+        while let Some(option) = args.next_option() {
+            let option = option?;
+            match option.name.as_str() {
+                "--hold" => wants.hold = Some(args.bytes(option)?),
+                "--card" => {
+                    let value = args.value(option)?;
+                    let gib = value.to_str().and_then(|value| value.parse().ok());
+                    let why = || {
+                        format!(
+                            "--card {} is not a size: write how many GiB, like 6 or 0.5, or 0 to \
+                             give it back",
+                            value.display()
+                        )
+                    };
+                    wants.card = Some(gib.and_then(in_bytes).ok_or_else(why)?);
+                }
+                "--wait" => match option.value {
+                    None => wants.waits = true,
+                    Some(_) => return Err("--wait takes no value".into()),
+                },
+                name => return Err(format!("{name} is no option of it")),
+            }
+        }
+        if wants.hold.is_none() && wants.card.is_none() {
+            return Err("Say what the job is to have, with --hold or --card".into());
+        }
+        Ok(wants)
+    }
+}
+
 fn run_job(args: Vec<OsString>) -> i32 {
     let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
     let wants = match Wants::read(args, is_an_agents(&var)) {
@@ -199,12 +336,7 @@ fn run_job(args: Vec<OsString>) -> i32 {
         ),
     ] {
         if lacks {
-            let why = format!(
-                "{option} cannot be given: {} names no {setting}, the program that tells how much \
-                 there is",
-                Path::new(&state).join(SETTINGS).display()
-            );
-            return ends(NO_ROOM, &why);
+            return ends(NO_ROOM, &names_no(option, setting, &state));
         }
     }
     let claim = match new_claim() {
