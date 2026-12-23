@@ -20,10 +20,24 @@ test-group = "brain-kills"
 filter = "package(ahjo) and binary(install)"
 test-group = "install-machines"
 
+# It indexes 30,000 pages from nothing in an unoptimized build: 58 s on a busy
+# machine of 24 threads, and it says itself what took too long. Before a release
+# the same test makes, commits and indexes 300,000.
+[[profile.default.overrides]]
+filter = "package(brain) and test(a_large_brain)"
+slow-timeout = { period = "120s", terminate-after = 10 }
+
+# Twenty processes, a server that is killed over and over, and an index made
+# again: 18 s alone, 74 s on a busy machine. It waits up to 60 s for a step.
+[[profile.default.overrides]]
+filter = "package(brain) and test(/mixed::/)"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
 [profile.default]
 # A flake is fixed where it lives, never retried into a pass.
 retries = 0
-# Said slow at 30 s, stopped at 2 min: the slowest test takes under 30 s.
+# Said slow at 30 s, stopped at 2 min: the slowest test takes under 30 s
+# but for those above.
 slow-timeout = { period = "30s", terminate-after = 4 }
 
 [profile.ci]

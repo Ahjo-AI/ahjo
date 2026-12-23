@@ -21,9 +21,6 @@ const LONGEST: Duration = Duration::from_millis(500);
 const LOOK: Duration = Duration::from_secs(600);
 const LOOK_UNWATCHED: Duration = Duration::from_secs(60);
 
-/// How soon a page that did not read is tried again.
-const AGAIN: Duration = Duration::from_secs(1);
-
 enum Wake {
     Changed,
     /// This index could not be used.
@@ -111,10 +108,10 @@ fn run(
 ) {
     let mut waiting: Vec<Sender<()>> = Vec::new();
     loop {
-        let mut is_all = true;
+        let mut again = None;
         match folder.now() {
             Ok(now) => {
-                is_all = writer.follow(&folder.root, &now);
+                again = writer.follow(&folder.root, &now);
                 tell(&now);
             }
             Err(error) => eprintln!("ahjo: {}", error.message),
@@ -123,10 +120,12 @@ fn run(
             let _ = done.send(());
         }
         writer.refresh_words();
-        let mut next = match woken.recv_timeout(if is_all { look } else { AGAIN }) {
+        let mut next = match woken.recv_timeout(again.unwrap_or(look)) {
             Ok(wake) => Some(wake),
             Err(RecvTimeoutError::Timeout) => {
-                if is_all && let Err(error) = folder.look() {
+                if again.is_none()
+                    && let Err(error) = folder.look()
+                {
                     eprintln!("ahjo: {}", error.message);
                 }
                 None

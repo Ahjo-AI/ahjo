@@ -6,6 +6,8 @@ mod apps;
 mod ask;
 mod connector;
 mod corpus;
+mod limits;
+mod mixed;
 mod tend;
 mod writes;
 
@@ -112,11 +114,18 @@ impl Home {
     }
 
     fn serve_by(&self, mut command: Command) -> Serving {
-        let child = command.stderr(Stdio::null()).spawn().unwrap();
-        let serving = Serving(child);
+        let said = self.dir.path().join("server-said");
+        let log = std::fs::File::create(&said).unwrap();
+        let child = command.stderr(log).spawn().unwrap();
+        let mut serving = Serving(child);
         let started = Instant::now();
         while self.run(&["map"]).2 != 0 {
-            assert!(started.elapsed() < PATIENCE, "the server never answered");
+            let ended = serving.0.try_wait().unwrap();
+            assert!(
+                ended.is_none() && started.elapsed() < PATIENCE,
+                "the server never answered ({ended:?}):\n{}",
+                std::fs::read_to_string(&said).unwrap()
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         serving

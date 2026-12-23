@@ -16,7 +16,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ahjo_core::Error;
 use imbl::HashMap as Shared;
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, ffi, params};
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, ffi, params,
+};
 
 use crate::folder::{Known, Moment};
 use crate::front::split;
@@ -30,6 +32,9 @@ const FILE: &str = "words.sqlite";
 /// any change to what is in the index, [`Page`] and how one is read included:
 /// the old one is then made again.
 const FORMAT: i64 = 4;
+/// How soon a page that did not read is tried again, and an index that failed.
+const AGAIN: Duration = Duration::from_secs(1);
+const AFTER_FAILURE: Duration = Duration::from_secs(10);
 /// How many pages are written before searches see them.
 const BATCH: usize = 500;
 /// A section's row is its page's number, then its place in the page.
@@ -219,6 +224,12 @@ impl Words {
     }
 }
 
+/// Has the transactions of `db` wait for another writer. One that reads
+/// before it writes would fail at once when the other has written since.
+fn waits(db: &mut Connection) {
+    db.set_transaction_behavior(TransactionBehavior::Immediate);
+}
+
 fn made_again() -> rusqlite::Error {
     rusqlite::Error::SqliteFailure(
         ffi::Error::new(ffi::SQLITE_BUSY),
@@ -307,6 +318,7 @@ impl Db {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let mut db = Connection::open_with_flags(&self.file, flags)?;
         db.busy_timeout(Duration::from_secs(5))?;
+        waits(&mut db);
         words.leave(&mut db)
     }
 
@@ -355,6 +367,9 @@ impl Index {
             is_stopped: Arc::default(),
             open: None,
             was_damaged: false,
+            told: None,
+            #[cfg(test)]
+            said: Vec::new(),
         };
         let known = writer.reopen().unwrap_or_else(|error| {
             writer.failed(&error);
@@ -423,6 +438,11 @@ pub struct Writer {
     open: Option<Open>,
     /// The index is being made again because it was damaged.
     was_damaged: bool,
+    /// The failure that was told last, until the index holds the pages again.
+    told: Option<String>,
+    /// What went to the log.
+    #[cfg(test)]
+    said: Vec<String>,
     /// Set to leave the rest for the next start.
     pub is_stopped: Arc<AtomicBool>,
 }
@@ -465,12 +485,12 @@ impl Writer {
     }
 
     /// Makes the index hold the pages of `now`. A file of the index that
-    /// turns out to be damaged or gone is made again. False when some of it has to be
-    /// tried again.
-    pub fn follow(&mut self, root: &Path, now: &Arc<Moment>) -> bool {
+    /// turns out to be damaged or gone is made again. Says how soon it has to be
+    /// tried again, if some of it has.
+    pub fn follow(&mut self, root: &Path, now: &Arc<Moment>) -> Option<Duration> {
         let mut done = self.write(root, now);
         // Writing to a deleted file does not fail while it is open.
-        let is_gone = !self.folder.join(FILE).exists();
+        let is_gone = self.open.is_some() && !self.folder.join(FILE).exists();
         if is_gone || done.as_ref().is_err_and(is_damage) {
             self.damaged();
             done = self.write(root, now);
@@ -478,11 +498,12 @@ impl Writer {
         match done {
             Ok(is_all) => {
                 self.was_damaged = false;
-                is_all
+                self.told = None;
+                (!is_all).then_some(AGAIN)
             }
             Err(error) => {
                 self.failed(&error);
-                true
+                Some(AFTER_FAILURE)
             }
         }
     }
@@ -496,10 +517,13 @@ impl Writer {
     }
 
     fn damaged(&mut self) {
-        eprintln!(
-            "ahjo: the brain's search index {} was damaged or deleted; it is being made again",
-            self.folder.join(FILE).display()
-        );
+        // One that fails is damaged at each try, and has been told of.
+        if self.told.is_none() {
+            self.say(format!(
+                "ahjo: the brain's search index {} was damaged or deleted; it is being made again",
+                self.folder.join(FILE).display()
+            ));
+        }
         self.forget();
         self.was_damaged = true;
     }
@@ -520,9 +544,19 @@ impl Writer {
 
     fn failed(&mut self, error: &rusqlite::Error) {
         let why = format!("{}: {error}", self.folder.join(FILE).display());
-        eprintln!("ahjo: the brain's search index failed: {why}");
+        // Told once, however often it is tried.
+        if self.told.as_ref() != Some(&why) {
+            self.say(format!("ahjo: the brain's search index failed: {why}"));
+            self.told = Some(why.clone());
+        }
         self.index.set(Err(why));
         self.close();
+    }
+
+    fn say(&mut self, line: String) {
+        eprintln!("{line}");
+        #[cfg(test)]
+        self.said.push(line);
     }
 
     /// False when a page could not be read.
@@ -607,6 +641,7 @@ impl Open {
         db.execute_batch(
             "PRAGMA busy_timeout = 60000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;",
         )?;
+        waits(&mut db);
         let format: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if format != FORMAT {
             let tx = db.transaction()?;
@@ -1044,5 +1079,90 @@ mod tests {
             (4, KEPT),
             "raise FORMAT, then set both here"
         );
+    }
+
+    /// A folder with one page, and where its index goes.
+    fn made() -> (tempfile::TempDir, Places) {
+        let dir = tempfile::tempdir().unwrap();
+        let places = Places {
+            pages: dir.path().join("pages"),
+            index: dir.path().join("index"),
+            sources: dir.path().join("sources"),
+            model: None,
+            policy: String::new(),
+        };
+        std::fs::create_dir_all(&places.pages).unwrap();
+        (dir, places)
+    }
+
+    /// Else another's commit between what it reads and what it writes would
+    /// fail it, however long it is ready to wait.
+    #[test]
+    fn nobody_else_writes_between_what_the_writer_reads_and_writes() {
+        let (_dir, places) = made();
+        let (_index, mut writer, _) = Index::open(&places);
+        // Such as the thread that leaves the words for the next start.
+        let other = Connection::open(places.index.join(FILE)).unwrap();
+        other.busy_timeout(Duration::ZERO).unwrap();
+        let leaves = || other.execute("DELETE FROM word", []);
+
+        let tx = writer.open.as_mut().unwrap().db.transaction().unwrap();
+        let count = |tx: &Connection| {
+            tx.query_row("SELECT count(*) FROM item", [], |row| row.get::<_, i64>(0))
+        };
+        assert_eq!(count(&tx).unwrap(), 0);
+        assert!(leaves().is_err());
+        tx.execute("DELETE FROM item", []).unwrap();
+        tx.commit().unwrap();
+        leaves().unwrap();
+    }
+
+    /// Such as on a full disk: the index opens each time, and takes nothing.
+    #[test]
+    fn a_failure_that_lasts_is_told_once() {
+        let (_dir, places) = made();
+        std::fs::write(places.pages.join("keel.md"), "# Keel\n").unwrap();
+        let (index, mut writer, known) = Index::open(&places);
+        let folder = crate::folder::Folder::new(&places.pages, "", known);
+        let now = folder.now().unwrap();
+        let does = |what: &str| {
+            let db = Connection::open(places.index.join(FILE)).unwrap();
+            db.execute_batch(what).unwrap();
+        };
+        does("CREATE TRIGGER full BEFORE INSERT ON item BEGIN SELECT RAISE(ABORT, 'full'); END");
+        for _ in 0..3 {
+            assert_eq!(writer.follow(&places.pages, &now), Some(AFTER_FAILURE));
+        }
+        assert_eq!(writer.said.len(), 1, "{:?}", writer.said);
+        assert!(writer.said[0].ends_with("full"), "{:?}", writer.said);
+        does("DROP TRIGGER full");
+        assert_eq!(writer.follow(&places.pages, &now), None);
+        assert!(index.view().is_ok());
+
+        // Once it has worked, the same failure is news.
+        does("CREATE TRIGGER full BEFORE INSERT ON item BEGIN SELECT RAISE(ABORT, 'full'); END");
+        std::fs::write(places.pages.join("oar.md"), "# Oar\n").unwrap();
+        let now = folder.now().unwrap();
+        assert_eq!(writer.follow(&places.pages, &now), Some(AFTER_FAILURE));
+        assert_eq!(writer.said.len(), 2, "{:?}", writer.said);
+    }
+
+    #[test]
+    fn an_index_that_failed_is_tried_again() {
+        let (_dir, places) = made();
+        std::fs::write(places.pages.join("keel.md"), "# Keel\n").unwrap();
+        std::fs::write(&places.index, "in the way").unwrap();
+        let (index, mut writer, known) = Index::open(&places);
+        let folder = crate::folder::Folder::new(&places.pages, "", known);
+        let now = folder.now().unwrap();
+        for _ in 0..3 {
+            assert_eq!(writer.follow(&places.pages, &now), Some(AFTER_FAILURE));
+        }
+        assert!(index.view().is_err());
+        // It was never there, so nothing is said to be damaged.
+        assert_eq!(writer.said.len(), 1, "{:?}", writer.said);
+        std::fs::remove_file(&places.index).unwrap();
+        assert_eq!(writer.follow(&places.pages, &now), None);
+        assert!(index.view().is_ok());
     }
 }

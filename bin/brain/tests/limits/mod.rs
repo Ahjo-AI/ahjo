@@ -1,0 +1,228 @@
+//! What Ahjo Brain promises of a large brain, measured through its command:
+//! each time below holds the start of the command too. Every run of the
+//! tests measures 30,000 pages against limits that a busy machine and an
+//! unoptimized build keep, and that a step which reads the whole brain
+//! again does not. Before a release the promise itself is measured, at a
+//! hundred times the size of the first real brain:
+//!
+//! ```sh
+//! BRAIN_LIMITS=300000 heavy run --memory 8 -- \
+//!   cargo nextest run --release -p brain -E 'test(a_large_brain)' --no-capture
+//! ```
+#![cfg(target_os = "linux")]
+
+pub mod made;
+
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use super::{Home, Serving, holds};
+use made::{Dice, path, word};
+
+struct Limits {
+    pages: usize,
+    /// How long a page is, on average.
+    bytes: usize,
+    word_search: Duration,
+    commit: Duration,
+    start: Duration,
+    /// All words indexed, from nothing.
+    indexed: Duration,
+    /// Somebody's edit of a file is found.
+    edit_found: Duration,
+    /// The server's memory at its most, in MB.
+    memory: u64,
+}
+
+const EVERY_RUN: Limits = Limits {
+    pages: 30_000,
+    bytes: 900,
+    word_search: Duration::from_millis(300),
+    commit: Duration::from_millis(3000),
+    start: Duration::from_millis(5000),
+    indexed: Duration::from_secs(180),
+    edit_found: Duration::from_secs(5),
+    memory: 1000,
+};
+
+const PROMISED: Limits = Limits {
+    pages: 300_000,
+    bytes: 3600,
+    word_search: Duration::from_millis(100),
+    commit: Duration::from_millis(1000),
+    start: Duration::from_millis(2000),
+    indexed: Duration::from_secs(300),
+    edit_found: Duration::from_secs(2),
+    memory: 1000,
+};
+
+/// What was measured, told as it goes, and what was over its limit.
+#[derive(Default)]
+struct Measured {
+    over: Vec<String>,
+}
+
+impl Measured {
+    fn is(&mut self, what: &str, value: Duration, limit: Duration) {
+        let line = format!("{what}: {value:.1?}, limit {limit:.0?}");
+        println!("{line}");
+        if value > limit {
+            self.over.push(line);
+        }
+    }
+
+    /// All but the slowest one in twenty are within `limit`.
+    fn are(&mut self, what: &str, mut times: Vec<Duration>, limit: Duration) {
+        times.sort_unstable();
+        let (median, most) = (times[times.len() / 2], times[times.len() - 1]);
+        let p95 = times[(times.len() * 95).div_ceil(100) - 1];
+        let what = format!(
+            "{what} (n {}, median {median:.1?}, max {most:.1?}), p95",
+            times.len()
+        );
+        self.is(&what, p95, limit);
+    }
+}
+
+fn timed<T>(does: impl FnOnce() -> T) -> (Duration, T) {
+    let started = Instant::now();
+    let done = does();
+    (started.elapsed(), done)
+}
+
+/// The server's memory at its most, in MB.
+fn memory(serving: &Serving) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{}/status", serving.0.id())).unwrap();
+    let line = status.lines().find(|line| line.starts_with("VmHWM:"));
+    let kilobytes = line.unwrap().split_whitespace().nth(1).unwrap();
+    kilobytes.parse::<u64>().unwrap() / 1000
+}
+
+/// Asks it to end, as a service manager does, so that it keeps what it has
+/// worked out.
+fn stop(mut serving: Serving) {
+    let ended = Command::new("kill")
+        .arg(serving.0.id().to_string())
+        .status();
+    assert!(ended.unwrap().success());
+    assert!(serving.0.wait().unwrap().success());
+}
+
+fn found(home: &Home, words: &str) -> bool {
+    let found = home.json(&["search", words, "--limit", "1"]);
+    !found["found"].as_array().unwrap().is_empty()
+}
+
+fn is_partial(home: &Home) -> bool {
+    !home.json(&["search", "zzqx"])["partial"].is_null()
+}
+
+#[test]
+fn a_large_brain_answers_within_its_limits() {
+    let limits = match std::env::var("BRAIN_LIMITS").as_deref() {
+        Err(_) => EVERY_RUN,
+        Ok("300000") => PROMISED,
+        Ok(other) => panic!("BRAIN_LIMITS is 300000 or not set, not {other}"),
+    };
+    let mut measured = Measured::default();
+    let home = Home::new();
+    let (took, ()) = timed(|| made::brain(&home.pages(), limits.pages, limits.bytes));
+    println!("{} pages made in {took:.1?}", limits.pages);
+    home.git(&["init", "-q", "-b", "main"]);
+    home.git(&["config", "user.name", "Robin"]);
+    home.git(&["config", "user.email", "robin@example.invalid"]);
+    home.git(&["add", "-A"]);
+    home.git(&["commit", "-q", "-m", "first"]);
+
+    let started = Instant::now();
+    let serving = home.serve();
+    // It answers from what it has, and says that this is not all.
+    let mut meanwhile = 0;
+    while is_partial(&home) {
+        meanwhile += 1;
+        assert!(started.elapsed() < 4 * limits.indexed, "never indexed");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    measured.is("all words indexed", started.elapsed(), limits.indexed);
+    println!("{meanwhile} searches answered meanwhile");
+    // What it works out in the background is kept when it stops.
+    std::thread::sleep(Duration::from_secs(2));
+    stop(serving);
+
+    let (took, serving) = timed(|| {
+        let serving = home.serve();
+        assert!(!is_partial(&home), "a whole index was made again");
+        serving
+    });
+    measured.is(
+        "start on that index, to the first answer",
+        took,
+        limits.start,
+    );
+
+    let mut dice = Dice::new();
+    for (what, ranges) in [
+        ("three common words", &[100..400, 100..400, 100..400][..]),
+        (
+            "one common word and two rarer",
+            &[100..400, 2000..9000, 2000..9000],
+        ),
+        (
+            "six words",
+            &[
+                100..400,
+                100..400,
+                400..2000,
+                400..2000,
+                2000..9000,
+                2000..9000,
+            ],
+        ),
+    ] {
+        let asked: Vec<String> = (0..100)
+            .map(|_| {
+                let words = ranges
+                    .iter()
+                    .map(|of| word(of.start + dice.below(of.len())));
+                words.collect::<Vec<_>>().join(" ")
+            })
+            .collect();
+        let times = asked.iter().map(|words| {
+            let (took, is_found) = timed(|| found(&home, words));
+            assert!(is_found, "{words}");
+            took
+        });
+        measured.are(what, times.collect(), limits.word_search);
+    }
+
+    let mut commits = Vec::new();
+    let mut edits = Vec::new();
+    for at in 0..40 {
+        let (page, new) = (path(at * limits.pages / 40), format!("quokka{at}x"));
+        let file = home.pages().join(&page);
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("{text}\n{new}\n")).unwrap();
+        if at % 2 == 0 {
+            let (took, said) = timed(|| home.brain(&["commit", "-m", "a change", &page]));
+            holds(&said, &["committed 1 file(s)"]);
+            assert!(found(&home, &new), "not found when the commit was done");
+            commits.push(took);
+        } else {
+            let (took, ()) = timed(|| {
+                while !found(&home, &new) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            });
+            edits.push(took);
+        }
+    }
+    measured.are("commit of one page", commits, limits.commit);
+    measured.are("an edit found", edits, limits.edit_found);
+
+    let memory = memory(&serving);
+    println!("memory at most: {memory} MB, limit {} MB", limits.memory);
+    if memory > limits.memory {
+        measured.over.push(format!("memory: {memory} MB"));
+    }
+    assert!(measured.over.is_empty(), "over: {:#?}", measured.over);
+}
