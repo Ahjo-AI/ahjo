@@ -23,6 +23,9 @@ pub struct Dispatch {
     pub harness: String,
     pub model: String,
     pub effort: String,
+    /// The saved agent the seat is staffed by; blank for a plain agent.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent: String,
     pub cwd: PathBuf,
     pub brief: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -143,7 +146,12 @@ impl SeatRecords {
                 let path = dir.join("dispatch.json");
                 match read(&path) {
                     Ok(existing) => {
-                        let existing: Record = existing;
+                        let mut existing: Record = existing;
+                        if existing.dispatch.agent.is_empty() {
+                            // One recorded before dispatches named their
+                            // agent is still the same dispatch.
+                            existing.dispatch.agent.clone_from(&dispatch.agent);
+                        }
                         if existing.dispatch == *dispatch {
                             Ok(())
                         } else {
@@ -610,6 +618,7 @@ mod tests {
             harness: "pi".into(),
             model: "model".into(),
             effort: "medium".into(),
+            agent: String::new(),
             cwd: "/tmp".into(),
             brief: "private brief".into(),
             reuse_dispatch: None,
@@ -618,6 +627,18 @@ mod tests {
             environment: String::new(),
             turn: None,
         }
+    }
+    /// A run resumed after an upgrade asks for its dispatch again, now with
+    /// the saved agent the older record does not name.
+    #[test]
+    fn a_dispatch_recorded_without_its_agent_is_still_the_same() {
+        let store = SeatRecords::new(scratch());
+        store.create(&request()).unwrap();
+        let mut again = request();
+        again.agent = "writer".into();
+        store.create(&again).unwrap();
+        again.brief = "another".into();
+        store.create(&again).unwrap_err();
     }
     #[test]
     fn an_old_dispatch_keeps_its_identity_and_result_after_upgrade() {

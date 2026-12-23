@@ -158,13 +158,16 @@ impl LocalSeats {
                     "false".into(),
                 );
             }
+            if !request.agent.is_empty() {
+                env.insert(SAVED_AGENT.into(), request.agent.clone());
+            }
             let session = self
                 .engine
                 .create(SessionSpec {
                     name: name.clone(),
                     cwd: request.cwd.clone(),
                     env,
-                    command: command(launch),
+                    command: command(launch, &request.agent),
                     cols: 160,
                     rows: 48,
                 })
@@ -415,11 +418,17 @@ fn standing(path: &str) -> PathBuf {
 /// its own child processes: a node started from inside an agent's session
 /// would otherwise hand them to every seat, and a Claude seat that believes
 /// it is a child keeps no transcript, so its turn could never be seen to end.
-fn command(launch: crate::Launch) -> Vec<String> {
+///
+/// There a seat of no saved agent (`agent` blank) runs without
+/// `AHJO_SAVED_AGENT` too: a node started from a seat would otherwise hand its own agent on.
+fn command(launch: crate::Launch, agent: &str) -> Vec<String> {
     if !cfg!(windows) {
         let mut argv = vec!["env".to_owned()];
         for name in INHERITED_MARKERS {
             argv.extend(["-u".to_owned(), (*name).to_owned()]);
+        }
+        if agent.is_empty() {
+            argv.extend(["-u".to_owned(), SAVED_AGENT.to_owned()]);
         }
         argv.push("--".into());
         argv.extend(launch.argv);
@@ -440,6 +449,9 @@ fn command(launch: crate::Launch) -> Vec<String> {
         base64(&utf16),
     ]
 }
+/// The saved agent a seat is staffed by, for what runs in its shell: Beads'
+/// `bd-identity` signs with it.
+const SAVED_AGENT: &str = "AHJO_SAVED_AGENT";
 const INHERITED_MARKERS: &[&str] = &[
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
@@ -527,24 +539,30 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_seat_does_not_inherit_the_markers_of_the_agent_that_started_its_node() {
-        let argv = super::command(crate::Launch {
-            command: String::new(),
-            argv: vec![
-                "sh".into(),
-                "-c".into(),
-                "echo ${CLAUDECODE:-none} ${CLAUDE_CODE_CHILD_SESSION:-none} $KEPT".into(),
-            ],
-        });
+        let argv = super::command(
+            crate::Launch {
+                command: String::new(),
+                argv: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "echo ${CLAUDECODE:-none} ${CLAUDE_CODE_CHILD_SESSION:-none} \
+${AHJO_SAVED_AGENT:-none} $KEPT"
+                        .into(),
+                ],
+            },
+            "",
+        );
         let out = std::process::Command::new(&argv[0])
             .args(&argv[1..])
             .env("CLAUDECODE", "1")
             .env("CLAUDE_CODE_CHILD_SESSION", "1")
+            .env("AHJO_SAVED_AGENT", "another")
             .env("KEPT", "kept")
             .output()
             .unwrap();
         assert_eq!(
             String::from_utf8_lossy(&out.stdout).trim(),
-            "none none kept"
+            "none none none kept"
         );
     }
 }

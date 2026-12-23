@@ -1,8 +1,11 @@
 //! A relay seat on Freehand: the seat starts it, waits at its composer,
 //! sends the brief, and ends the step when Freehand's journal shows a reply
-//! with the done line and the session idle.
-use ahjo_relay_engine::{Coordinator, LocalSeats, RunSettings, SeatExecutor, TranscriptRoots};
-use ahjo_relay_model::{AttemptTokens, RunStart};
+//! with the done line and the session idle. The seat is staffed by a saved
+//! agent, which its shell names.
+use ahjo_relay_engine::{
+    Coordinator, LocalSeats, RunSettings, SeatExecutor, Store, TranscriptRoots,
+};
+use ahjo_relay_model::{AttemptTokens, Effort, Harness, RunStart, SAVED_AGENT_SCHEMA, SavedAgent};
 use ahjo_testkit::{
     node::Node,
     tmux::{Server, stubbed_path, write_script},
@@ -31,6 +34,7 @@ composer() {{
 # For good, before anything can be typed: a read that changes the terminal
 # for itself, or gives up after a time, can lose a letter that comes just then.
 stty -icanon -echo
+printf '%s' "$AHJO_SAVED_AGENT" > "{dir}.agent"
 composer ""
 line=""
 shown=""
@@ -96,6 +100,7 @@ label = "Result"
 [[step.seat]]
 id = "seat_work"
 label = "Worker"
+agent = "writer"
 harness = "freehand"
 model = "default"
 effort = "high"
@@ -124,6 +129,7 @@ async fn a_freehand_seat_runs_a_step_to_its_done_line() {
     let sessions = server.dir().join("freehand-sessions");
     let fakes = server.dir().join("fakes");
     std::fs::create_dir(&fakes).unwrap();
+    std::fs::create_dir(&sessions).unwrap();
     write_script(&fakes.join("freehand"), fake_freehand(&sessions));
     // A session takes the PATH of the node that starts it, which is this
     // process: the fake must come first or the real harness would run.
@@ -135,7 +141,7 @@ async fn a_freehand_seat_runs_a_step_to_its_done_line() {
         .await
         .unwrap();
     let roots = TranscriptRoots {
-        freehand: sessions,
+        freehand: sessions.clone(),
         ..TranscriptRoots::default()
     };
     let seats = LocalSeats::new(
@@ -147,6 +153,19 @@ async fn a_freehand_seat_runs_a_step_to_its_done_line() {
     let root = server.dir().join("relays-root");
     std::fs::create_dir_all(root.join("relays")).unwrap();
     std::fs::write(root.join("relays/free.relay.toml"), RELAY).unwrap();
+    Store::new(&root)
+        .saved_agents()
+        .create(SavedAgent {
+            schema: SAVED_AGENT_SCHEMA,
+            id: "writer".into(),
+            name: "Writer".into(),
+            instructions: "Write.".into(),
+            harness: Harness::OpenAiCodex,
+            model: "gpt-6".into(),
+            effort: Effort::Medium,
+            ..SavedAgent::default()
+        })
+        .unwrap();
     let coordinator = Coordinator::open(
         &root,
         RunSettings::default(),
@@ -187,6 +206,9 @@ async fn a_freehand_seat_runs_a_step_to_its_done_line() {
         panic!("the run did not end:\n{}", screens.join("\n"))
     });
     assert_eq!(projection.status, "succeeded", "{projection:?}");
+
+    let agent = std::fs::read_to_string(sessions.join("20261210-120000-fake01.agent"));
+    assert_eq!(agent.unwrap(), "writer", "the agent the seat's shell names");
 
     let attempts = coordinator.attempts(&run, None).unwrap();
     let [seat] = attempts.steps[0].attempts[0].seats.as_slice() else {

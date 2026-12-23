@@ -70,6 +70,7 @@ impl SeatSide for Kept {
                 harness: "claude-code".into(),
                 model: "haiku".into(),
                 effort: "low".into(),
+                agent: String::new(),
                 cwd: PathBuf::from("/w"),
                 brief: "Answer.".into(),
                 reuse_dispatch: None,

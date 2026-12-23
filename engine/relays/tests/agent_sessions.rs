@@ -22,6 +22,7 @@ fn dispatch_in(id: &str, name: &str, keep: bool, cwd: impl Into<std::path::PathB
         harness: "pi".into(),
         model: String::new(),
         effort: String::new(),
+        agent: String::new(),
         cwd: cwd.into(),
         brief: "Write.".into(),
         reuse_dispatch: None,
@@ -49,7 +50,15 @@ async fn an_agents_session_is_used_again_and_a_namesake_is_left_alone() {
     // A fake harness that just stays, found before anything real.
     let fakes = server.dir().join("fakes");
     std::fs::create_dir(&fakes).unwrap();
-    write_script(&fakes.join("pi"), "#!/bin/sh\nexec /bin/sleep 600\n");
+    // It notes the saved agent its shell names.
+    let signs = server.dir().join("signs");
+    write_script(
+        &fakes.join("pi"),
+        format!(
+            "#!/bin/sh\necho \"${{AHJO_SAVED_AGENT-none}}\" >>'{}'\nexec /bin/sleep 600\n",
+            signs.display()
+        ),
+    );
     // The launcher starts it through a wrapper, which notes its words and
     // then runs what follows its `--`.
     let through = server.dir().join("through");
@@ -73,7 +82,11 @@ async fn an_agents_session_is_used_again_and_a_namesake_is_left_alone() {
     // A session takes the PATH of the node that starts it, which is this
     // process: the fake must come first or the real harness would run.
     // SAFETY: this file's only test, before anything reads the environment.
-    unsafe { std::env::set_var("PATH", stubbed_path(&fakes)) };
+    // The node itself was started from a saved agent's seat.
+    unsafe {
+        std::env::set_var("PATH", stubbed_path(&fakes));
+        std::env::set_var("AHJO_SAVED_AGENT", "of-the-node");
+    }
     // The user's own session, started for something else, happens to
     // have the name the writer's session would get.
     let home = server.dir().join("home");
@@ -146,6 +159,26 @@ async fn an_agents_session_is_used_again_and_a_namesake_is_left_alone() {
         (server.display("demo-reviewer", "#{pane_current_command}") == "sleep").then_some(())
     })
     .await;
+    // Its shell names no saved agent, not even the node's own; a seat
+    // staffed by one names that.
+    let signed = || std::fs::read_to_string(&signs).unwrap_or_default();
+    assert!(
+        signed().lines().all(|agent| agent == "none"),
+        "{}",
+        signed()
+    );
+    let mut staffed = dispatch("dsp_staffed", "demo-staffed", false);
+    staffed.agent = "writer".into();
+    seats.dispatch(staffed).await.unwrap();
+    eventually("the staffed seat's shell to name its agent", || {
+        signed()
+            .lines()
+            .any(|agent| agent == "writer")
+            .then_some(())
+    })
+    .await;
+    let ended = seats.end_seat("dsp_staffed", "run_final").await.unwrap();
+    assert_eq!(ended, "ended");
     let noted = std::fs::read_to_string(&through).unwrap();
     assert!(noted.lines().all(|line| line == "auto -- pi"), "{noted:?}");
 

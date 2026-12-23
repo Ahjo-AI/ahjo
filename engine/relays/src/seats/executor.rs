@@ -198,6 +198,7 @@ impl SeatExecutor {
             harness: definition.harness.as_str().to_owned(),
             model: definition.model.clone(),
             effort: definition.effort.as_str().to_owned(),
+            agent: definition.agent.clone(),
             cwd: request.cwd.clone(),
             brief: prompt.into(),
             reuse_dispatch: original.map(str::to_owned),
