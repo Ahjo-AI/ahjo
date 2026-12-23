@@ -2,7 +2,8 @@
 //! workspace: ten desks of 2,000 asks. A release build is held to the limits
 //! themselves, as `cargo nextest run --release -p desk --test limits`; a
 //! debug build, on any machine, to ten times them, which a change of order
-//! does not pass.
+//! does not pass. What else runs there slows a call now and then, a desk that
+//! has become slow every one, so a debug build tries a slow call again.
 #![cfg(unix)]
 
 mod home;
@@ -26,6 +27,9 @@ const ASKS: usize = 2_000;
 
 /// How much longer than its limit a thing may take here.
 const MARGIN: u32 = if cfg!(debug_assertions) { 10 } else { 1 };
+
+/// How often a call that took longer than that is tried, for its best time.
+const TRIES: usize = if cfg!(debug_assertions) { 5 } else { 1 };
 
 const WORDS: &str = "The lamp by the gate burns low after dusk, and who comes late walks the \
                      last of the path by feel. ";
@@ -172,33 +176,43 @@ fn create(desk: &str, n: usize) -> AskCreate {
     }
 }
 
-/// Holds the times `what` took to its `limit`: 95 of 100 are under it.
-fn hold(what: &str, limit: Duration, mut took: Vec<Duration>) {
-    took.sort();
-    let p95 = took[(took.len() * 95).div_ceil(100) - 1];
-    let (middle, most) = (took[took.len() / 2], took[took.len() - 1]);
-    println!("{what}: p50 {middle:.1?}, p95 {p95:.1?}, most {most:.1?}, limit {limit:?}");
-    assert!(p95 < limit * MARGIN, "{what}: p95 is {p95:.1?}");
-}
-
-/// How long each of `times` calls took.
-async fn timed<C: TypedCommand>(
-    instance: &Instance,
-    times: usize,
-    request: impl Fn(usize) -> C,
-) -> Vec<(Duration, C::Output)> {
-    let mut took = Vec::new();
-    for n in 0..times {
-        let request = request(n);
-        let started = Instant::now();
-        let done = instance.call(&request).await.unwrap();
-        took.push((started.elapsed(), done));
+/// Holds `what` to its `limit`: of `calls` calls, 95 of 100 are under it.
+/// `took` makes the call with that number and says how long it took.
+async fn hold(what: &str, limit: Duration, calls: usize, took: impl AsyncFn(usize) -> Duration) {
+    let most = limit * MARGIN;
+    let may_pass = calls - (calls * 95).div_ceil(100);
+    let (mut best, mut again, mut slow) = (Vec::new(), 0, 0);
+    for n in 0..calls {
+        let mut time = took(n).await;
+        for _ in 1..TRIES {
+            if time < most {
+                break;
+            }
+            again += 1;
+            time = time.min(took(n).await);
+        }
+        slow += usize::from(time >= most);
+        assert!(
+            slow <= may_pass,
+            "{what}: {slow} of {} calls took over {most:?} each time, the last {time:.1?}",
+            n + 1
+        );
+        best.push(time);
     }
-    took
+    best.sort();
+    let p95 = best[(calls * 95).div_ceil(100) - 1];
+    let (middle, last) = (best[calls / 2], best[calls - 1]);
+    println!(
+        "{what}: p50 {middle:.1?}, p95 {p95:.1?}, most {last:.1?}, limit {limit:?}, {again} tried again"
+    );
+    assert!(p95 < most, "{what}: p95 is {p95:.1?}");
 }
 
-fn times<T>(took: &[(Duration, T)]) -> Vec<Duration> {
-    took.iter().map(|(time, _)| *time).collect()
+/// The answer to `request`, and how long it took.
+async fn timed<C: TypedCommand>(instance: &Instance, request: C) -> (Duration, C::Output) {
+    let started = Instant::now();
+    let done = instance.call(&request).await.unwrap();
+    (started.elapsed(), done)
 }
 
 #[test]
@@ -206,38 +220,42 @@ fn ten_desks_of_two_thousand_asks_answer_within_the_limits() {
     let home = filled(DESKS, ASKS);
     let (fast, second) = (Duration::from_millis(50), Duration::from_secs(1));
 
-    let mut ready = Vec::new();
-    for _ in 0..5 {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(hold("the server is ready", second, 5, async |_| {
         let _ = std::fs::remove_file(home.config().join("data/listen"));
         let started = Instant::now();
         let _server = home.until_it_answers(&["show", "YA1", "--project", "yard-0"]);
-        ready.push(started.elapsed());
-    }
-    hold("the server is ready", second, ready);
+        started.elapsed()
+    }));
 
     let _server = home.serve_on("yard-0");
     let instance = instance(&home);
-    let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
-        let listed = timed(&instance, 40, |n| AskList {
-            desk: Some(key(n % DESKS)),
-            ..AskList::default()
+        hold("a desk is listed", fast, 40, async |n| {
+            let list = AskList {
+                desk: Some(key(n % DESKS)),
+                ..AskList::default()
+            };
+            let (time, listed) = timed(&instance, list).await;
+            assert_eq!(listed.asks.len(), ASKS);
+            time
         })
         .await;
-        assert!(listed.iter().all(|(_, listed)| listed.asks.len() == ASKS));
-        hold("a desk is listed", fast, times(&listed));
 
-        let posted = timed(&instance, 200, |n| create(&key(n % DESKS), n)).await;
-        hold("an ask is posted", fast, times(&posted));
-        let ids: Vec<&str> = posted.iter().map(|(_, made)| &*made.ask.id).collect();
-        let answered = timed(&instance, 200, |n| {
-            answer(&key(n % DESKS), ids[n], n, "Oak, then.")
+        hold("an ask is posted", fast, 200, async |n| {
+            timed(&instance, create(&key(n % DESKS), n)).await.0
         })
         .await;
-        hold("an ask is answered", fast, times(&answered));
+        hold("an ask is answered", fast, 200, async |n| {
+            let desk = key(n % DESKS);
+            let id = instance.call(&create(&desk, n)).await.unwrap().ask.id;
+            timed(&instance, answer(&desk, &id, n, "Oak, then."))
+                .await
+                .0
+        })
+        .await;
 
-        let mut woke = Vec::new();
-        for n in 0..20 {
+        hold("a waiting agent wakes", second, 20, async |n| {
             let desk = key(n % DESKS);
             let id = instance.call(&create(&desk, n)).await.unwrap().ask.id;
             let wait = AskWait {
@@ -259,9 +277,9 @@ fn ten_desks_of_two_thousand_asks_answer_within_the_limits() {
             let answered = Instant::now();
             let (at, ask) = waiter.await.unwrap();
             assert!(ask.now.answer.is_some());
-            woke.push(at.saturating_duration_since(answered));
-        }
-        hold("a waiting agent wakes", second, woke);
+            at.saturating_duration_since(answered)
+        })
+        .await;
     });
 }
 
