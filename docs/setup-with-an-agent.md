@@ -171,7 +171,9 @@ Beads are not.
    tools** below gives it to an agent as MCP tools.
 5. **Staying current.** `ahjo upgrade --release latest` updates the server,
    the command, the app, the model and `ahjo` together, or puts them all
-   back. `ahjo uninstall brain` removes them and keeps the pages.
+   back. `ahjo uninstall brain` removes them and keeps the pages. Where
+   Swarm is installed, its `ahjo` does this, and must be as new as Brain:
+   the install says when it is older and how to upgrade it.
 
 ## Use an existing node from this machine
 

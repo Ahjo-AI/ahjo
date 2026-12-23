@@ -15,7 +15,7 @@
 # The release's archive holds ahjo-<version>-x86_64-linux/ with ahjo,
 # ahjo-swarm, desk, ahjo-desk, brain, ahjo-brain and brain-model/, what Brain
 # searches by meaning with; SHA256SUMS lists every asset (ahjo-ssz1.2.1).
-# ahjo install puts Swarm's or Desk's in ~/.local/bin and starts Swarm's node
+# ahjo install puts Swarm's, Desk's or Brain's in ~/.local/bin and starts Swarm's node
 # or Desk's server as a systemd user unit.
 #
 # For a trial against a release of one's own, AHJO_RELEASES names another
@@ -47,7 +47,7 @@ and sha256sum; gh, claude and codex are used when present.
               that is already here is never written over
 
   brain       install Ahjo Brain instead: the brain command, the ahjo-brain app,
-              what it searches by meaning with (about 60 MB) and a brain
+              what it searches by meaning with (about 59 MB) and a brain
               server as a systemd user unit (ahjo install brain), with ahjo to
               upgrade and remove them. It needs git, but no Swarm, tmux or bd.
               NAME: the brain server's (default main)
@@ -272,6 +272,9 @@ unpack() {
 		[ -x "$dir/$program" ] || die 7 "$archive holds no ${archive%.tar.gz}/$program; nothing was installed" \
 			"$([ "$product" = swarm ] || echo "Ahjo $version may be from before $title was released: leave out --version; otherwise ")report it at https://github.com/$repo/issues"
 	done
+	[ "$product" != brain ] || [ -f "$dir/brain-model/model.onnx" ] ||
+		die 7 "$archive holds no ${archive%.tar.gz}/brain-model, which Ahjo Brain searches by meaning with; nothing was installed" \
+			"report it at https://github.com/$repo/issues"
 	if have ldd; then
 		libraries=$(ldd "$app" 2>/dev/null | awk '/not found/ { printf "%s ", $1 }')
 		[ -z "$libraries" ] ||

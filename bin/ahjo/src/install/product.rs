@@ -18,9 +18,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ahjo_core::Error;
-use ahjo_node_kit::NodeClient;
 use ahjo_node_kit::identity::Identity;
 use ahjo_node_kit::product::{Instance, PRODUCTS, Product, SECTION};
+use ahjo_node_kit::{NodeClient, VERSION};
 use axum::http::Method;
 use serde_json::{Value, json};
 
@@ -70,7 +70,8 @@ not put is left as it is.
               name (unless NAME is given), asks and settings, but not its
               [server], and then started
   --from      file: the program to put in place (default: the one beside
-              this ahjo)
+              this ahjo). What a brain searches by meaning with comes from
+              the folder brain-model beside it
   --app       file: the app to put beside it (default: ahjo-desk or
               ahjo-brain beside that program, when there)
   --root      dir: the program goes in <root>/bin (default ~/.local)
@@ -608,7 +609,15 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     };
     // Only a brain served here is searched here.
     let model = match product.name == "brain" && away.is_none() {
-        true => Some(model::beside(&from)?),
+        true => {
+            if let Err(e) = std::process::Command::new("git").arg("--version").output() {
+                return Err(Error::new(
+                    "no_git",
+                    format!("Ahjo Brain keeps its pages' history in Git, and git did not run: {e}"),
+                ));
+            }
+            Some(model::beside(&from)?)
+        }
         false => None,
     };
     let root = match &flags.root {
@@ -817,11 +826,15 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     };
 
     let mut environment = Vec::new();
-    // `XDG_DATA_HOME` too: a brain's model is where this install put it.
-    for variable in ["PATH", "AHJO_TMUX", "XDG_DATA_HOME"] {
+    for variable in ["PATH", "AHJO_TMUX"] {
         if let Some(value) = std::env::var_os(variable).filter(|v| !v.is_empty()) {
             environment.push((variable.to_owned(), value.to_string_lossy().into_owned()));
         }
+    }
+    // Its model is where install put it, whoever upgrades it later.
+    if model.is_some() {
+        let home = model::found_from()?.to_string_lossy().into_owned();
+        environment.push(("XDG_DATA_HOME".into(), home));
     }
     let unit = ServerUnit {
         description: format!("{} \"{name}\"", product.title),
@@ -946,6 +959,14 @@ fn beside(
             .map_err(|e| Error::new("io", format!("finding the running ahjo: {e}")))?;
         let (record, to) = placed::ahjo_for(program)?;
         offer(record, &running, &to)?;
+    } else if let Some(old) = placed::older_ahjo(units) {
+        let release = VERSION.split('+').next().unwrap_or(VERSION);
+        notes.push(format!(
+            "The ahjo of Ahjo Swarm here is {old}, older than this {title}, and may leave parts of \
+             it behind when it upgrades or removes it. Upgrade it first: ahjo upgrade --release \
+             {release}",
+            title = product.title
+        ));
     }
     Ok(())
 }

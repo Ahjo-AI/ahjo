@@ -2413,6 +2413,82 @@ async fn a_model_goes_only_where_a_brain_is_served_and_the_users_own_stays() {
     assert_eq!(machine.model_says(), left);
 }
 
+/// The model stays where install put it when the upgrade runs with another
+/// `XDG_DATA_HOME`, and the server's unit says where that is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_brains_model_stays_where_its_server_looks() {
+    let Some(tmux) = Server::start_in("ahjo-brain-model-place") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.brain_build("first", 1);
+    machine.succeeded(&machine.install_brain_build(&first, &["--listen", &another_address()]));
+    let unit = machine.dir.join("units/ahjo-brain-main.service");
+    let unit = std::fs::read_to_string(unit).unwrap();
+    let home = machine.dir.join("home/.local/share");
+    let says = format!("XDG_DATA_HOME={}", home.display());
+    assert!(unit.contains(&says), "{unit}");
+
+    let second = machine.brain_build("second", 2);
+    let elsewhere = machine.dir.join("elsewhere");
+    let mut upgrade = machine.command(&second.ahjo);
+    upgrade.args(["upgrade", "brain", "--json", "--timeout", HEALTHY_WITHIN]);
+    upgrade.arg("--unit-dir").arg(machine.dir.join("units"));
+    upgrade.env("XDG_DATA_HOME", &elsewhere);
+    machine.succeeded(&upgrade.output().unwrap());
+    assert_eq!(machine.model_says(), model_of("second"));
+    assert!(!elsewhere.exists());
+}
+
+/// A second brain leaves the app with the first, and says how to open the
+/// new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_brain_does_not_take_the_app() {
+    let Some(tmux) = Server::start_in("ahjo-two-brains") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let build = machine.brain_build("first", 1);
+    // The first is where the app looks by itself, so it is told nothing.
+    let folder = machine.dir.join("xdg/ahjo/brain");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("first.toml"),
+        "[server]\nhome = \"elsewhere:7330\"\n",
+    )
+    .unwrap();
+    let at = another_address();
+    let done = machine.succeeded(&machine.install_brain_build(&build, &["--listen", &at]));
+    assert!(!machine.dir.join("xdg/ahjo/brain.json").exists());
+    let says = format!("set \"from\" to http://{at} in");
+    let summary = done["summary"].as_str().unwrap();
+    assert!(summary.contains(&says), "{summary}");
+}
+
+/// Beside a Swarm whose `ahjo` is older, the install says to upgrade it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_ahjo_of_swarms_is_named() {
+    let Some(tmux) = Server::start_in("ahjo-older-swarm") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let build = machine.brain_build("first", 1);
+    machine.succeeded(&machine.install(&build.ahjo));
+    let at = another_address();
+    let done = machine.succeeded(&machine.install_brain_build(&build, &["--listen", &at]));
+    let summary = done["summary"].as_str().unwrap();
+    assert!(!summary.contains("older than"), "{summary}");
+
+    std::fs::remove_file(machine.installed()).unwrap();
+    write_script(&machine.installed(), "#!/bin/sh\necho ahjo 0.0.0+0000000\n");
+    let done = machine.succeeded(&machine.install_brain_build(&build, &[]));
+    let summary = done["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("is 0.0.0+0000000, older than this Ahjo Brain"),
+        "{summary}"
+    );
+}
+
 /// `--from` that names another program than `ahjo` is refused, with
 /// nothing changed.
 #[tokio::test(flavor = "multi_thread")]

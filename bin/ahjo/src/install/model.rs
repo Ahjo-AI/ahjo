@@ -37,9 +37,23 @@ pub(super) struct File {
     pub record: Record,
 }
 
-/// Where install puts it.
+/// Where install puts it: where it already did, whatever `XDG_DATA_HOME`
+/// says by now, or the data folder.
 fn installed() -> Result<PathBuf, Error> {
-    Ok(data_home()?.join("ahjo").join(FOLDER))
+    let there = (records()?.iter())
+        .filter_map(Record::file)
+        .find_map(|file| Some(file.parent()?.to_owned()));
+    match there {
+        Some(folder) => Ok(folder),
+        None => Ok(data_home()?.join("ahjo").join(FOLDER)),
+    }
+}
+
+/// The `XDG_DATA_HOME` with which a server finds it there.
+pub(super) fn found_from() -> Result<PathBuf, Error> {
+    let folder = installed()?;
+    let home = folder.parent().and_then(Path::parent);
+    Ok(home.unwrap_or(&folder).to_owned())
 }
 
 /// The records of its files, whether or not they are there.
@@ -101,7 +115,8 @@ pub(super) fn put(
     } else if files.is_empty() && !to.is_dir() {
         notes.push(format!(
             "This build carries no {FOLDER} folder, so the brain is searched by its words alone. \
-             A release carries it; from a checkout, scripts/brain-model {} fetches it.",
+             install.sh brain of a release brings it; in a checkout, scripts/brain-model {} \
+             fetches it.",
             to.display()
         ));
     }
@@ -122,12 +137,14 @@ pub(super) fn remove() -> Result<Vec<String>, Error> {
     }
     let to = installed()?;
     for dir in [&to, &folder(BRAIN)?.join("installed-model")] {
-        // Not empty: something of the user's is in it.
+        // Not empty, or a link: something of the user's is there.
         match std::fs::remove_dir(dir) {
             Err(e)
                 if !matches!(
                     e.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+                    std::io::ErrorKind::NotFound
+                        | std::io::ErrorKind::DirectoryNotEmpty
+                        | std::io::ErrorKind::NotADirectory
                 ) =>
             {
                 return Err(io("removing", dir, e));

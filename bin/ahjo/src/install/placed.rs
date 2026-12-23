@@ -215,6 +215,17 @@ pub(super) fn a_node_runs(units: &Path, file: &Path) -> bool {
     (nodes(units).iter()).any(|binary| (binary.as_deref()).is_none_or(|it| same_file(it, file)))
 }
 
+/// The version of the `ahjo` a node here runs, when it is older than this
+/// build's.
+pub(super) fn older_ahjo(units: &Path) -> Option<String> {
+    (nodes(units).into_iter().flatten())
+        .filter_map(|binary| super::version_of(&binary).ok())
+        .find(|version| {
+            let order = ahjo_core::versions::compare(version, ahjo_node_kit::VERSION);
+            order == Some(std::cmp::Ordering::Less)
+        })
+}
+
 /// The `ahjo` each node's unit in `units` runs; none for a unit too old to
 /// say.
 fn nodes(units: &Path) -> Vec<Option<PathBuf>> {

@@ -4,7 +4,7 @@
 //! A Desk app that names no desk yet gets the address of the server `ahjo
 //! install` set up, and every desk of that server with it. A Brain app looks
 //! at this machine's own port by itself, so it is told only of a server
-//! elsewhere. What an app already names is the user's to change.
+//! elsewhere, and only of the first. What an app already names is the user's to change.
 //!
 //! Settings that cannot be read or written stop no install or uninstall:
 //! what was not done is said instead.
@@ -15,6 +15,7 @@ use ahjo_core::Error;
 use ahjo_node_kit::product::{BRAIN, Product};
 use serde_json::{Map, Value, json};
 
+use super::product::{files, folder};
 use super::{Identity, io, write_text};
 
 /// What came of a change to an app's settings.
@@ -30,7 +31,12 @@ pub(super) fn point_at(product: Product, address: &str) -> Said {
     let title = product.title;
     let url = format!("http://{address}");
     let changed = match product.name {
-        "brain" => change(product, |settings| point_brain(settings, &url)),
+        "brain" => change(product, |settings| {
+            // With another brain here, the app opens that one by itself.
+            let others = folder(product).and_then(|folder| files(&folder));
+            let is_only = others.is_ok_and(|files| files.len() < 2);
+            point_brain(settings, &url, is_only)
+        }),
         _ => change(product, |settings| {
             let desks = settings.entry("desks").or_insert_with(|| json!([]));
             Some(point_desks(desks.as_array_mut()?, &url))
@@ -113,7 +119,7 @@ fn forget_desk(desks: &mut Vec<Value>, url: &str) -> Change {
     }
 }
 
-fn point_brain(settings: &mut Map<String, Value>, url: &str) -> Option<Change> {
+fn point_brain(settings: &mut Map<String, Value>, url: &str, is_only: bool) -> Option<Change> {
     let own = format!("http://127.0.0.1:{}", BRAIN.port);
     let from = match settings.get("from") {
         None | Some(Value::Null) => None,
@@ -121,6 +127,7 @@ fn point_brain(settings: &mut Map<String, Value>, url: &str) -> Option<Change> {
     };
     Some(match from {
         None if url == own => Change::None,
+        None if !is_only => Change::Theirs,
         None => {
             settings.insert("from".into(), url.into());
             Change::Made

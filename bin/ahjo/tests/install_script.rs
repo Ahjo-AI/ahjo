@@ -282,6 +282,8 @@ impl Trial {
         for program in ["ahjo-swarm", "desk", "ahjo-desk", "brain", "ahjo-brain"] {
             write_script(&inside.join(program), PRESENT);
         }
+        std::fs::create_dir_all(inside.join("brain-model")).unwrap();
+        std::fs::write(inside.join("brain-model/model.onnx"), "a model").unwrap();
         let out = self.release_dir(version);
         std::fs::create_dir_all(&out).unwrap();
         let archive = format!("{stem}.tar.gz");

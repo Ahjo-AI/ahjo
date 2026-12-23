@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs Ahjo Brain alone on a machine that has never seen Ahjo, and checks
 # that an agent there can write pages and find them (ahjo-ssz1.5.6). As
-# scripts/fresh-brain-check does for Ahjo Brain, it builds a release of this
+# scripts/fresh-desk-check does for Ahjo Desk, it builds a release of this
 # checkout in the release workflow's format, boots a throwaway Ubuntu 24.04
 # cloud image under QEMU, and there, as a user without sudo on a machine
 # with git but without tmux and bd, runs the release's install.sh brain and

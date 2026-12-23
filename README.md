@@ -103,7 +103,8 @@ pages = "~/notes"
 ```
 
 `ahjo upgrade --release latest` updates it, and `ahjo uninstall brain`
-removes it and keeps your pages.
+removes it and keeps your pages. If Swarm 0.1.0 is installed here, upgrade it
+first, since its `ahjo` does not know all of Brain or Desk.
 
 ![Ahjo Brain: a map of 79 pages as stars grouped by subject](docs/images/brain-map.png)
 <sub>Ahjo Brain's map of a made-up set of 79 pages.</sub>
