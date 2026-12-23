@@ -607,8 +607,9 @@ impl Hub {
 
     /// Shows `panel` in a tab, and the panel with it.
     pub fn show_panel(&mut self, panel: crate::panel::Panel, cx: &mut Context<Self>) {
-        let passing = panel.passing;
-        self.change_panel(cx, |h| h.panel.show(panel, passing));
+        // What a page shows of its own opens nothing beside other pages.
+        let alone = panel.passing || panel.on == SideOn::OwnPage;
+        self.change_panel(cx, |h| h.panel.show(panel, alone));
     }
 
     /// Shows the tab of content `name`, if it is open.

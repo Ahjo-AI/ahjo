@@ -1234,10 +1234,11 @@ fn the_panels_tabs_hold_together_across_pages_and_keys(cx: &mut TestAppContext) 
         cx.update(|_, cx| host.show_panel(Panel::new(name, note.clone()), cx));
     }
     cx.run_until_parked();
-    click(cx, "panel-tab-toy-a/two");
+    ahjo_testkit::app::click(cx, "panel-tab-toy-a/two");
     cx.simulate_keystrokes("ctrl-w");
     cx.run_until_parked();
-    assert!(cx.debug_bounds("one").is_some() && cx.debug_bounds("two").is_none());
+    assert!(is_open(cx) && cx.debug_bounds("one").is_some());
+    assert!(cx.debug_bounds("panel-tab-toy-a/two").is_none());
     cx.simulate_keystrokes("ctrl-w");
     cx.run_until_parked();
     assert!(!is_open(cx), "the last tab closed");
@@ -1263,7 +1264,7 @@ fn the_panels_tabs_hold_together_across_pages_and_keys(cx: &mut TestAppContext) 
 
     // Close others on the tab behind it leaves that tab showing.
     ahjo_testkit::app::right_click(cx, "panel-tab-toy-a/one");
-    click(cx, "menu-label-Close others");
+    ahjo_testkit::app::click(cx, "menu-label-Close others");
     cx.run_until_parked();
     assert!(is_open(cx) && cx.debug_bounds("one").is_some());
     assert!(cx.debug_bounds("panel-tab-toy-a/two").is_none());
@@ -1273,7 +1274,7 @@ fn the_panels_tabs_hold_together_across_pages_and_keys(cx: &mut TestAppContext) 
     let card = Panel::new("three", three.clone()).on_its_page().passing();
     cx.update(|_, cx| host.show_panel(card, cx));
     cx.run_until_parked();
-    click(cx, "panel-tab-toy-a/one");
+    ahjo_testkit::app::click(cx, "panel-tab-toy-a/one");
     cx.update(|_, cx| host.put_panel_away(cx));
     cx.run_until_parked();
     assert!(is_open(cx) && cx.debug_bounds("three").is_some());

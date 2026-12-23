@@ -314,6 +314,15 @@ fn the_files_panel_browses_sends_and_remembers_on_any_page(cx: &mut TestAppConte
     tree(cx, "panel-to-files");
     click(cx, "file-row-note.txt");
     tree(cx, "file-view-note.txt");
+    // Ctrl+W closes the panel's tab, not the file in it.
+    cx.simulate_keystrokes("ctrl-w");
+    slid(cx);
+    until(cx, "its tab closed", |cx| {
+        cx.debug_bounds("panel-right").is_none()
+    });
+    cx.simulate_keystrokes("ctrl-shift-i");
+    slid(cx);
+    tree(cx, "file-view-note.txt");
     // An edit stays in the panel until it is done: only saved contents cross.
     click(cx, "files-edit");
     until(cx, "editing, no hop", |cx| {
@@ -328,6 +337,12 @@ fn the_files_panel_browses_sends_and_remembers_on_any_page(cx: &mut TestAppConte
             && cx.debug_bounds("file-view-note.txt").is_some()
             && cx.debug_bounds("file-row-next.txt").is_some()
     });
+    // On Files' own page its panel's key opens no panel.
+    shell.update(cx, |s, cx| {
+        s.hub().update(cx, |h, cx| h.set_panel_open(false, cx));
+    });
+    cx.simulate_keystrokes("ctrl-shift-i");
+    assert!(!panel_open(cx));
     click(cx, "file-row-next.txt");
     tree(cx, "file-view-next.txt");
     drop(running);
@@ -3244,6 +3259,8 @@ fn the_panels_file_follows_the_disk_after_it_was_out_of_sight(cx: &mut TestAppCo
     let (shell, cx) = cx.add_window_view(move |w, cx| {
         ahjo_app_shell::start(&[toy, observed_files_panel], Some(url), None, w, cx)
     });
+    // Files looks only while its window is the one in use.
+    cx.update(|window, _| window.activate_window());
     cx.simulate_keystrokes("ctrl-shift-i");
     slid(cx);
     let panel = FILES_PANEL.with(|p| p.borrow().as_ref().unwrap().clone());

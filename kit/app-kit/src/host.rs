@@ -725,7 +725,8 @@ impl Host {
                         .panel_on(h.shown().unwrap_or_default())
                         .map(|p| p.name.clone())
                         .collect(),
-                    panel_is_open: h.panel.open,
+                    panel_is_open: h.panel.open
+                        && h.panel_on(h.shown().unwrap_or_default()).next().is_some(),
                     side_is_open: h.settings.side_open,
                     ..WindowState::default()
                 }

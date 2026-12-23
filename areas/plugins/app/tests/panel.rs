@@ -80,6 +80,7 @@ fn a_plugin_shows_in_the_panel_and_one_that_does_not_answer_says_so(cx: &mut Tes
     // Selectors live as long as the test.
     let opened_alpha: &'static str =
         format!("empty-alpha opened in the browser: {alive_page}").leak();
+    let alpha_silent: &'static str = format!("empty-alpha does not answer at {alive_page}.").leak();
     let beta_silent: &'static str = format!("empty-beta does not answer at {silent_page}.").leak();
     let settings = fresh_dir("plugins-panel-settings");
     cx.executor().allow_parking();
@@ -131,7 +132,17 @@ fn a_plugin_shows_in_the_panel_and_one_that_does_not_answer_says_so(cx: &mut Tes
     until(cx, "alpha again", |cx| {
         cx.debug_bounds("panel-right").is_some() && cx.debug_bounds(opened_alpha).is_some()
     });
+    // Its program stopped meanwhile: the key takes the keyboard there and
+    // asks again, and pressed once more it hides the panel.
     drop(alive);
+    cx.simulate_keystrokes("ctrl-shift-u");
+    until(cx, "alpha no longer answers", |cx| {
+        cx.debug_bounds(alpha_silent).is_some()
+    });
+    cx.simulate_keystrokes("ctrl-shift-u");
+    until(cx, "the panel put away again", |cx| {
+        cx.debug_bounds("panel-right").is_none()
+    });
     drop(running);
     let _ = std::fs::remove_dir_all(settings);
 }

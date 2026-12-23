@@ -54,12 +54,9 @@ impl Page for PluginsPage {
         // Each plugin by its name, for the panel's plus.
         chords.extend(self.panel.read(cx).names().map(|name| {
             let (panel, open) = (self.panel.downgrade(), name.to_owned());
-            Chord::new(
-                format!("Open {}", panel::heading(name)),
-                move |window, cx| {
-                    let _ = panel.update(cx, |panel, cx| panel.open(Some(open.clone()), true, cx));
-                },
-            )
+            Chord::new(format!("Open {}", panel::heading(name)), move |_, cx| {
+                let _ = panel.update(cx, |panel, cx| panel.open(Some(open.clone()), true, cx));
+            })
             .opens(
                 format!("{}/{}", Self::ID, panel::content(name)),
                 panel::heading(name),

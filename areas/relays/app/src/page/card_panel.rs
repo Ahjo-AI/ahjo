@@ -34,10 +34,11 @@ impl ahjo_app_kit::panel::PanelView for CardPanel {
             .flatten()
             .unwrap_or_else(|| div().into_any_element())
     }
-    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn may_close(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
         self.page
             .update(cx, |page, cx| {
-                page.close_editor(window, cx);
+                // The panel says where the keyboard goes next.
+                page.close_card(cx);
                 !page.is_card_panel_open()
             })
             .unwrap_or(true)

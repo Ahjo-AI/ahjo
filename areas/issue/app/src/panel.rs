@@ -10,8 +10,8 @@ use ahjo_app_kit::theme::{FAMILY, Theme, size, theme};
 use ahjo_app_kit::widgets::field::{self, FieldEvent};
 use ahjo_app_kit::widgets::{kit, pane};
 use gpui::{
-    AnyElement, AppContext, Context, Div, Entity, KeyDownEvent, Render, SharedString, Window, div,
-    prelude::*, px,
+    AnyElement, AppContext, Context, Div, Entity, Focusable, KeyDownEvent, Render, SharedString,
+    Window, div, prelude::*, px,
 };
 
 /// Issues' work in the window's panel.

@@ -292,7 +292,12 @@ impl Shell {
 
     /// The keyboard goes to panel content `content`: where it says, or to
     /// the panel, whose keys then work over it.
-    pub(crate) fn focus_panel(&self, content: &Panel, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_panel(
+        &self,
+        content: &ahjo_app_kit::panel::Panel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let focus = content.focus(cx).unwrap_or(self.panel_focus.clone());
         window.focus(&focus, cx);
     }
@@ -311,7 +316,13 @@ impl Shell {
             .iter()
             .all(|name| self.close_panel_tab(name, window, cx))
         {
-            self.hub.update(cx, |h, cx| h.set_panel_open(false, cx));
+            self.hub.update(cx, |h, cx| {
+                // Hidden here already once those closed, it may still show
+                // what another page has open.
+                if h.panel_on(page).next().is_some() {
+                    h.set_panel_open(false, cx);
+                }
+            });
         }
     }
 

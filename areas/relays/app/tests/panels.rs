@@ -4,10 +4,14 @@
 //! is on; an end's says how a run ends there; an input's starts a run; a
 //! wire's names its two cards and takes it off the board. On a run's
 //! board each reads what the card did and is, and takes only answers.
+use ahjo_app_kit::Host;
 use ahjo_node_kit::{Built, Listing, Setup};
 use ahjo_testkit::app::{Served, Started, bounds, click, serve, until};
 use ahjo_testkit::{node::Node, sessions};
-use gpui::{TestAppContext, VisualTestContext, px, size};
+use gpui::{
+    AnyElement, App, Context, Render, SharedString, TestAppContext, VisualTestContext, Window, div,
+    prelude::*, px, size,
+};
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -293,6 +297,22 @@ fn a_click_outside_the_panel_closes_it(cx: &mut TestAppContext) {
     });
 }
 
+/// Something else open in the panel, over the card.
+struct Cover;
+impl Render for Cover {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().debug_selector(|| "cover".into()).size_full()
+    }
+}
+impl ahjo_app_kit::panel::PanelView for Cover {
+    fn label(&self, _: &App) -> SharedString {
+        "Cover".into()
+    }
+    fn head(&mut self, _: &mut Window, _: &mut Context<Self>) -> AnyElement {
+        div().into_any_element()
+    }
+}
+
 /// What a click elsewhere has no way to save keeps the panel open, which
 /// says why.
 #[gpui::test]
@@ -325,10 +345,46 @@ fn a_click_outside_keeps_what_was_not_saved(cx: &mut TestAppContext) {
         )
     });
     assert!(has(cx, "card-panel"));
+    // Behind another tab, it comes forward when another card is clicked,
+    // which waits for it.
+    let cover = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let shell = window
+                .root::<ahjo_app_shell::Shell>()
+                .flatten()
+                .expect("the shell");
+            let host = Host::new(shell.read(cx).hub()).for_page("relays", &[]);
+            let cover = cx.new(|_| Cover);
+            host.show_panel(ahjo_app_kit::panel::Panel::new("cover", cover), cx);
+        });
+    };
+    cover(cx);
+    until(cx, "covered", |cx| {
+        has(cx, "cover") && !has(cx, "card-panel")
+    });
+    click(cx, "relay-card-gate_review");
+    until(cx, "the unsaved card in front", |cx| has(cx, "port-label"));
+    click(cx, "panel-tab-close-relays/cover");
+    until(cx, "alone again", |cx| !has(cx, "panel-tab-relays/cover"));
     click(cx, "port-label");
     cx.simulate_keystrokes("ctrl-a backspace");
     beside(cx);
     until(cx, "closed once it is cleared", |cx| !has(cx, "card-panel"));
+    // A card closed over another tab leaves the keyboard in the panel: the
+    // same key closes that tab next.
+    cover(cx);
+    until(cx, "something else open", |cx| has(cx, "cover"));
+    click(cx, "relay-card-fmn_fix");
+    until(cx, "the card over it", |cx| has(cx, "card-panel"));
+    click(cx, "panel-tab-relays/card");
+    cx.simulate_keystrokes("ctrl-w");
+    until(cx, "the card closed", |cx| {
+        has(cx, "cover") && !has(cx, "card-panel")
+    });
+    cx.simulate_keystrokes("ctrl-w");
+    until(cx, "the other closed too", |cx| {
+        !has(cx, "panel-tab-relays/cover")
+    });
 }
 
 #[gpui::test]

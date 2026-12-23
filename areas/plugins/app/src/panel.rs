@@ -298,14 +298,14 @@ impl Panel {
         if wanted.with_keys {
             self.takes_keys = Some(plugin.name.clone());
         }
-        // One whose program answered shows as it was left.
-        let answers = |(reach, _): &(Reach, _)| *reach == Reach::Answers;
-        if self.opened.get(&plugin.name).is_some_and(answers) {
-            self.show_tab(&plugin.name, Reach::Answers, cx);
-        } else {
-            self.show_tab(&plugin.name, Reach::Checking, cx);
-            self.reach(plugin, cx);
-        }
+        // One whose program answered shows as it was left while it is
+        // checked again.
+        let reach = match self.opened.get(&plugin.name) {
+            Some((Reach::Answers, _)) => Reach::Answers,
+            _ => Reach::Checking,
+        };
+        self.show_tab(&plugin.name, reach, cx);
+        self.reach(plugin, cx);
     }
 
     /// Plugin `name`'s tab comes forward, opened when it has none.
@@ -335,14 +335,17 @@ impl Panel {
                 if panel.checks.get(&plugin.name) != Some(&check) {
                     return;
                 }
+                let mut was_open = false;
                 if let Some((reach, _)) = panel.opened.get_mut(&plugin.name) {
+                    was_open = *reach == Reach::Answers;
                     *reach = if answers {
                         Reach::Answers
                     } else {
                         Reach::Silent
                     };
                 }
-                if answers && !web_view::SHOWS_INSIDE {
+                // The browser has the page of one that answered before.
+                if answers && !was_open && !web_view::SHOWS_INSIDE {
                     cx.open_url(&plugin.page);
                 }
                 cx.notify();

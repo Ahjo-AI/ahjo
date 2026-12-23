@@ -998,8 +998,13 @@ impl FilesPage {
         let Some(panel) = self.panel.clone() else {
             return;
         };
-        if find && self.host.shown_page(cx) == Some(<Self as Page>::ID) {
-            ahjo_app_kit::widgets::field::focus(&self.query, window, cx);
+        // On its own page Files is what shows: the keyboard goes there.
+        if self.host.shown_page(cx) == Some(<Self as Page>::ID) {
+            if find {
+                ahjo_app_kit::widgets::field::focus(&self.query, window, cx);
+            } else {
+                window.focus(&self.focus, cx);
+            }
             return;
         }
         if !find && self.host.panel_has_keys(PANEL, window, cx) {

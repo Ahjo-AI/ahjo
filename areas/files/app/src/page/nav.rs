@@ -723,10 +723,13 @@ impl FilesPage {
             "pageup" | "pagedown" if ctrl && !alt && !shift => {
                 self.step_tab(if k.key == "pageup" { -1 } else { 1 }, window, cx)
             }
-            "w" if ctrl && !alt && !shift => match self.opened.as_ref().map(|o| o.key()) {
-                Some(key) => self.close_tab(key, window, cx),
-                None => return false,
-            },
+            // In the panel it closes the panel's tab, which keeps the file.
+            "w" if ctrl && !alt && !shift && !self.is_panel => {
+                match self.opened.as_ref().map(|o| o.key()) {
+                    Some(key) => self.close_tab(key, window, cx),
+                    None => return false,
+                }
+            }
             "left" | "right" if alt && !ctrl && !shift => self.travel(k.key == "left", window, cx),
             "up" if alt && !ctrl && !shift => self.up(window, cx),
             "p" | "e" if ctrl && !alt && !shift => {
