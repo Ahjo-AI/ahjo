@@ -194,11 +194,32 @@ pub(crate) enum About {
     Told,
 }
 
-/// What the board said before a save, and what stands in its place until
-/// the board says something else.
+/// What the board may still say, and what stands in its place until the
+/// board says something else.
 struct Landed {
-    was: String,
+    /// Oldest first. More than one after a save over another's change: the
+    /// board may have been read before that change or after it.
+    was: Vec<String>,
     now: String,
+}
+
+impl Landed {
+    /// `now` in place of `was`, and of what `before` stood in place of when
+    /// it led to `was`.
+    fn new(before: Option<Self>, was: String, now: String) -> Self {
+        let before = before.filter(|before| before.now == was);
+        let mut all = before.map_or_else(Vec::new, |before| before.was);
+        all.push(was);
+        Self { was: all, now }
+    }
+    /// Whether it stands in place of `read`.
+    fn covers(&self, read: &str) -> bool {
+        self.was.iter().any(|was| was.trim() == read.trim())
+    }
+    /// The board was read again and says `read`: whether this still stands.
+    fn outlasts(&self, read: &str) -> bool {
+        self.now.trim() != read.trim() && self.covers(read)
+    }
 }
 
 pub(crate) enum Said {
@@ -473,15 +494,12 @@ impl Drafts {
         }
     }
 
-    /// The board still says `was` where `now` stands: the text shown until
-    /// it is read again.
+    /// The board may still say `was` where `now` stands: the text shown
+    /// until it is read again.
     fn land(&mut self, reference: &str, part: TextPart, was: String, now: String) {
         let key = (reference.to_owned(), part);
-        let was = match self.texts.remove(&key) {
-            Some(before) if before.now == was => before.was,
-            _ => was,
-        };
-        self.texts.insert(key, Landed { was, now });
+        let landed = Landed::new(self.texts.remove(&key), was, now);
+        self.texts.insert(key, landed);
     }
 
     /// Takes `side` where both changed the same lines.
@@ -735,7 +753,7 @@ impl Drafts {
                 draft.asks_discard = false;
                 draft.text.clone()
             });
-        self.facts.insert(key.clone(), Landed { was, now });
+        self.facts.insert(key.clone(), Landed::new(None, was, now));
         let answer = host.call(NodeId(target.node.clone()), edit, cx);
         let target = target.clone();
         cx.spawn(async move |this, cx| {
@@ -800,7 +818,7 @@ impl Drafts {
     /// `read`, or what was saved in its place since it was read.
     pub fn text(&self, reference: &str, part: TextPart, read: &str) -> String {
         match self.texts.get(&(reference.to_owned(), part)) {
-            Some(landed) if landed.was.trim() == read.trim() => landed.now.clone(),
+            Some(landed) if landed.covers(read) => landed.now.clone(),
             _ => read.to_owned(),
         }
     }
@@ -809,7 +827,7 @@ impl Drafts {
     pub fn fact(&self, reference: &str, fact: Fact, read: &str) -> Option<&str> {
         self.facts
             .get(&(reference.to_owned(), fact))
-            .filter(|landed| landed.was == read)
+            .filter(|landed| landed.covers(read))
             .map(|landed| landed.now.as_str())
     }
 
@@ -818,19 +836,19 @@ impl Drafts {
         self.facts.retain(|(reference, fact), landed| {
             board
                 .find(reference)
-                .is_none_or(|row| fact_of(&board.rows[row], *fact) == landed.was)
+                .is_none_or(|row| landed.outlasts(&fact_of(&board.rows[row], *fact)))
         });
         self.texts.retain(|(reference, part), landed| {
             *part != TextPart::Title
                 || board
                     .find(reference)
-                    .is_none_or(|row| board.rows[row].title == landed.was)
+                    .is_none_or(|row| landed.outlasts(&board.rows[row].title))
         });
     }
     /// The item's text was read again: what it says now stands.
     pub fn text_read(&mut self, reference: &str, read: impl Fn(TextPart) -> String) {
         self.texts.retain(|(r, part), landed| {
-            r != reference || *part == TextPart::Title || read(*part).trim() == landed.was.trim()
+            r != reference || *part == TextPart::Title || landed.outlasts(&read(*part))
         });
     }
 
@@ -883,5 +901,28 @@ fn not_saved(error: &Error, then: &str) -> String {
         format!("It may have been saved, but no answer came. {then}")
     } else {
         format!("Not saved: {}", error.message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_saved_over_anothers_shows_wherever_the_board_was_read() {
+        let landed = |before, was: &str, now: &str| Landed::new(before, was.into(), now.into());
+        let theirs = landed(None, "First.", "Theirs.");
+        let both = landed(Some(theirs), "Theirs.", "Both.");
+        for read in ["First.", "Theirs.\n"] {
+            assert!(both.covers(read) && both.outlasts(read), "{read}");
+        }
+        for read in ["Both.", "Later."] {
+            assert!(!both.outlasts(read), "{read}");
+        }
+        // Set back to what it was, it is as the board says.
+        let back = landed(Some(both), "Both.", "First.");
+        assert!(back.covers("Both.") && !back.outlasts("First."));
+        // One that does not follow on forgets what was before.
+        assert!(!landed(Some(back), "Later.", "Mine.").covers("Theirs."));
     }
 }
