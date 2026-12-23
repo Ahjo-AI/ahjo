@@ -4,7 +4,7 @@
 //! time it opens, and said with the address when it does not.
 
 use crate::fact::{self, Fact, READY, READY_SCRIPT};
-use crate::look;
+use crate::{icon, look};
 use ahjo_app_kit::Host;
 use ahjo_app_kit::frame::Status;
 use ahjo_app_kit::panel::PanelView;
@@ -16,10 +16,11 @@ use ahjo_plugins_contract::{Plugin, PluginList};
 use ahjo_terminals_contract::SessionList;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Render,
-    Styled, Window, div, prelude::*, px,
+    RenderImage, Styled, Window, div, prelude::*, px,
 };
 use std::collections::HashMap;
 use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The plugin's content in the window's panel.
@@ -28,12 +29,35 @@ const PANEL: &str = "plugin";
 /// How long its program has to take the connection.
 const REACH: Duration = Duration::from_secs(2);
 
+/// How many icons wait to be read, at most. They wait apart from the rest,
+/// so a page that sends them without end delays no page's facts.
+const ICONS: usize = 8;
+
 /// Whether the shown plugin's program answers at its address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reach {
     Checking,
     Answers,
     Silent,
+}
+
+/// What a plugin's page says to the panel.
+enum Said {
+    /// Its document is read: it can be told the facts.
+    Ready,
+    /// Its icon, as [`icon::read`] takes it.
+    Icon(String),
+}
+
+impl Said {
+    fn of(message: &str) -> Option<Self> {
+        if message == READY {
+            return Some(Said::Ready);
+        }
+        // A longer one is no icon, and is not kept to find that out.
+        let icon = message.strip_prefix(icon::MESSAGE)?;
+        (icon.len() <= icon::MOST).then(|| Said::Icon(icon.into()))
+    }
 }
 
 pub struct Panel {
@@ -48,6 +72,8 @@ pub struct Panel {
     /// Each plugin's web view, kept while the app runs so switching back
     /// finds its page as it was.
     surfaces: HashMap<String, WebSurface>,
+    /// Each plugin's icon, once its page brought one.
+    icons: HashMap<String, Arc<RenderImage>>,
     /// The session every page was last told. The theme needs no such
     /// memory: it is told whenever it is set.
     told: Option<Fact>,
@@ -59,7 +85,10 @@ pub struct Panel {
     focus: FocusHandle,
     /// Which reach check is the latest.
     check: u64,
+    /// A plugin whose page is ready to be told, by name.
     heard: async_channel::Sender<String>,
+    /// The icon a plugin's page brought, by the plugin's name.
+    icons_heard: async_channel::Sender<(String, String)>,
 }
 
 impl Panel {
@@ -80,12 +109,29 @@ impl Panel {
             }
         })
         .detach();
+        let (icons, bringing) = async_channel::bounded::<(String, String)>(ICONS);
+        cx.spawn(async move |this, cx| {
+            while let Ok((name, said)) = bringing.recv().await {
+                let svg = cx.update(|cx| cx.svg_renderer());
+                let icon = cx
+                    .background_spawn(async move { icon::read(&said, svg) })
+                    .await;
+                if this
+                    .update(cx, |panel, cx| panel.keep_icon(name, icon, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
         Self {
             host,
             plugins: None,
             shown: None,
             pending: None,
             surfaces: HashMap::new(),
+            icons: HashMap::new(),
             told: None,
             #[cfg(test)]
             ran: vec![],
@@ -93,6 +139,7 @@ impl Panel {
             focus: cx.focus_handle(),
             check: 0,
             heard,
+            icons_heard: icons,
         }
     }
 
@@ -138,6 +185,19 @@ impl Panel {
     fn tell(&mut self, name: &str, cx: &mut Context<Self>) {
         self.run(name, &look::told(theme(cx)));
         self.run(name, &fact::told(self.told.as_ref()));
+    }
+
+    /// Plugin `name`'s page brought `icon`; with none, or one that does not
+    /// read, its name stands alone in the head.
+    fn keep_icon(&mut self, name: String, icon: Option<Arc<RenderImage>>, cx: &mut Context<Self>) {
+        let old = match icon {
+            Some(icon) => self.icons.insert(name, icon),
+            None => self.icons.remove(&name),
+        };
+        if let Some(old) = old {
+            cx.drop_image(old, None);
+        }
+        cx.notify();
     }
 
     /// Reads the plugins the serving node's config names, then shows one
@@ -314,6 +374,7 @@ impl Panel {
             .into_any_element();
         }
         let heard = self.heard.clone();
+        let icons = self.icons_heard.clone();
         let name = plugin.name.clone();
         let focus = self.focus.clone();
         div()
@@ -323,11 +384,15 @@ impl Panel {
                 WebViewSetup {
                     data_dir: std::env::var_os("LOCALAPPDATA")
                         .map(|d| std::path::PathBuf::from(d).join("Ahjo").join("plugins-web")),
-                    script: Some(READY_SCRIPT.into()),
-                    on_message: Some(Box::new(move |message| {
-                        if message == READY {
+                    script: Some(format!("{READY_SCRIPT}\n{}", icon::SCRIPT)),
+                    on_message: Some(Box::new(move |message| match Said::of(&message) {
+                        Some(Said::Ready) => {
                             let _ = heard.try_send(name.clone());
                         }
+                        Some(Said::Icon(icon)) => {
+                            let _ = icons.try_send((name.clone(), icon));
+                        }
+                        None => {}
                     })),
                     focus: Some(focus),
                     ..WebViewSetup::default()
@@ -335,6 +400,16 @@ impl Panel {
             }))
             .into_any_element()
     }
+}
+
+/// A plugin's name as the head draws it: a name's first letter is a
+/// capital there, as every other head's is.
+fn heading(name: &str) -> String {
+    let mut letters = name.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
 }
 
 /// Whether something takes a connection at `page`'s host and port.
@@ -370,14 +445,20 @@ impl PanelView for Panel {
         let mut head = div().flex().items_center().gap(px(6.)).min_w_0().flex_1();
         // One plugin is named; several are a switch, the shown one chosen.
         if plugins.len() <= 1 {
-            head = head.child(pane::title(&t, shown.clone().unwrap_or("Plugin".into())));
+            let name = shown.unwrap_or("Plugin".into());
+            let icon = self.icons.get(&name).cloned();
+            head = head
+                .children(icon.map(|icon| icon::drawn(&name, icon)))
+                .child(pane::title(&t, heading(&name)));
         } else {
             for plugin in plugins {
                 let name = plugin.name.clone();
                 let chosen = shown.as_ref() == Some(&name);
                 let selector = format!("plugin-{name}");
+                let icon = self.icons.get(&name).cloned();
+                head = head.children(icon.map(|icon| icon::drawn(&name, icon)));
                 head = head.child(
-                    kit::option(&t, selector.clone(), name.clone(), chosen)
+                    kit::option(&t, selector.clone(), heading(&name), chosen)
                         .debug_selector(move || selector)
                         .on_click(
                             cx.listener(move |panel, _, _, cx| panel.show(Some(name.clone()), cx)),
@@ -466,6 +547,48 @@ mod tests {
         // A page that loads afterwards hears the theme chosen since.
         panel.read_with(cx, |panel, _| panel.heard.try_send("beta".into()).unwrap());
         assert_eq!(ran(cx), [said("beta", &saga), said("beta", &no_session)]);
+    }
+
+    #[gpui::test]
+    fn the_head_draws_the_icon_a_page_brings_before_its_name(cx: &mut TestAppContext) {
+        cx.update(ahjo_app_shell::prepare);
+        let (shell, cx) =
+            cx.add_window_view(|window, cx| ahjo_app_shell::start(&[toy], None, None, window, cx));
+        let hub = shell.read_with(cx, |s, _| s.hub().clone());
+        let host = Host::new(&hub).for_page("plugins", &[]);
+        let panel = cx.update(|window, cx| cx.new(|cx| Panel::new(host.clone(), window, cx)));
+        panel.update(cx, |panel, _| {
+            panel.plugins = Some(Ok(vec![Plugin {
+                name: "alpha".into(),
+                page: "http://127.0.0.1:1/".into(),
+            }]));
+            panel.shown = Some(("alpha".into(), Reach::Silent));
+        });
+        let shown = panel.clone();
+        cx.update(|_, cx| host.show_panel(ahjo_app_kit::panel::Panel::new(PANEL, shown), cx));
+        let mut say = |message: &str| {
+            let Some(Said::Icon(icon)) = Said::of(message) else {
+                panic!("{message} brings no icon");
+            };
+            let sent = ("alpha".to_string(), icon);
+            panel.read_with(cx, |p, _| p.icons_heard.try_send(sent).unwrap());
+            cx.run_until_parked();
+            (
+                cx.debug_bounds("plugin-icon-alpha"),
+                cx.debug_bounds("pane-title-Alpha").expect("the name"),
+            )
+        };
+
+        let (icon, name) = say(&format!("{}{}", icon::MESSAGE, icon::tests::SQUARE));
+        let icon = icon.expect("the icon");
+        assert!(icon.right() <= name.left(), "{icon:?} is before {name:?}");
+        // Loaded again without one, it has none.
+        let (icon, _) = say(icon::MESSAGE);
+        assert!(icon.is_none());
+        assert!(matches!(Said::of(READY), Some(Said::Ready)));
+        assert!(Said::of("something of the page's own").is_none());
+        let long = "A".repeat(icon::MOST + 1);
+        assert!(Said::of(&format!("{}{long}", icon::MESSAGE)).is_none());
     }
 
     #[test]

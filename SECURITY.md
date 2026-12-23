@@ -203,7 +203,8 @@ tests are in `kit/node-kit/tests/areas.rs`.
   app's own scheme, one site per folder, confined to the folder it was opened
   in ([ADR 0006](docs/adr/0006-web-pages-run-in-a-web-view.md)).
 - **A plugin's page has no authority over Ahjo.** It runs at its own
-  program's origin and is told only the session in focus and the theme
+  program's origin and is told only the session in focus and the theme.
+  All it hands back is its icon, read as a PNG of one small size
   ([ADR 0007](docs/adr/0007-a-plugin-is-a-page-in-the-panel.md)).
 
 ## Credentials and builds

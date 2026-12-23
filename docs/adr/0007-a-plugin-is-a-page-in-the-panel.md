@@ -30,6 +30,11 @@ area.
 - The theme is told because a page that guesses the five meaning colours
   breaks the one rule colour has (`DESIGN.md`). Its names are the theme's own
   token names, so a token renamed in the kit is renamed here.
-- On Linux the page opens in the browser and is told neither fact.
+- The page brings one thing back: its icon, for the panel's head. It is the
+  icon the page links for a browser, or its program's `/icon.svg`, handed
+  over as one small PNG (`areas/plugins/app/src/icon.rs`), so a plugin needs
+  no setting for it and the page gets no way to call Ahjo.
+- On Linux the page opens in the browser, is told neither fact and brings no
+  icon.
 - When nothing accepts a connection at a plugin's address, the panel says so
   with the address.

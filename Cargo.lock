@@ -824,6 +824,7 @@ dependencies = [
  "ahjo-terminals-contract",
  "ahjo-testkit",
  "async-channel",
+ "base64 0.22.1",
  "gpui-pre",
  "log",
  "serde",

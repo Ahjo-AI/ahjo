@@ -3,6 +3,7 @@
 //! session in focus and the theme.
 
 mod fact;
+mod icon;
 mod look;
 mod panel;
 
