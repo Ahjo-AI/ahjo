@@ -569,9 +569,10 @@ impl Relays {
             .filter(|tool| !self.every.iter().any(|c| tool["name"] == c.name))
             .filter_map(|tool| Entry::forwarded(tool, area, self.runs));
         let every: Vec<Entry> = own.chain(forwarded).collect();
-        let mut found = find(&every, self.vocabulary, args)?;
-        if let Some(area) = silent {
-            let missing = format!("The {area} tools could not be searched now.");
+        let missing = silent.map(|area| format!("The {area} tools could not be searched now."));
+        let most = MOST_BYTES - missing.as_ref().map_or(0, |said| said.len() + 20);
+        let mut found = find(&every, self.vocabulary, args, most)?;
+        if let Some(missing) = missing {
             found.hint = Some(match found.hint {
                 Some(hint) => format!("{hint} {missing}"),
                 None => missing,
@@ -638,6 +639,9 @@ const SEARCH_WAITS: Duration = Duration::from_secs(2);
 /// The most bytes an answer of `command_search` takes, a schema aside.
 const MOST_BYTES: usize = 1_000;
 
+/// The longest name a forwarded tool is found by, in bytes, as MCP has it.
+const LONGEST_NAME: usize = 128;
+
 /// The most bytes of a match's description, arguments and reason, so that one
 /// match always fits.
 const MOST_OF_ONE: [usize; 3] = [200, 200, 100];
@@ -703,9 +707,13 @@ impl<'a> Entry<'a> {
         }
     }
 
-    /// `tool`, as the server of `area` lists it; none when it has no name.
+    /// `tool`, as the server of `area` lists it; none when it has no name
+    /// that can be given back ([`LONGEST_NAME`]).
     fn forwarded(tool: &'a Value, area: &'a str, runs: Runs) -> Option<Entry<'a>> {
         let name = tool["name"].as_str()?;
+        if name.is_empty() || escaped(name) > LONGEST_NAME {
+            return None;
+        }
         let effect = effect(tool);
         // `search` of the brain is found as `brain_search` would be.
         let own = name.split('_').filter(|word| *word != area);
@@ -762,22 +770,39 @@ impl<'a> Entry<'a> {
     }
 }
 
-/// `text` in at most `most` bytes: whole, to the end of a sentence, or cut
-/// at a word with an ellipsis.
+/// How many bytes `text` takes inside a JSON string.
+fn escaped(text: &str) -> usize {
+    text.chars().map(escaped_char).sum()
+}
+
+fn escaped_char(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        c if c < ' ' => 6,
+        c => c.len_utf8(),
+    }
+}
+
+/// `text` in at most `most` bytes of JSON: whole, to the end of a sentence,
+/// or cut at a word with an ellipsis.
 fn short(text: &str, most: usize) -> String {
-    if text.len() <= most {
+    if escaped(text) <= most {
         return text.to_owned();
     }
-    let mut end = most - '…'.len_utf8();
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let kept = &text[..end];
+    let mut left = most - " …".len();
+    let end = text.char_indices().find_map(|(at, c)| {
+        let takes = escaped_char(c);
+        (takes > left).then_some(at).or_else(|| {
+            left -= takes;
+            None
+        })
+    });
+    let kept = &text[..end.unwrap_or(text.len())];
     // A sentence that takes up half the room says enough.
     if let Some(at) = kept.rfind(". ").filter(|at| *at >= most / 2) {
         return format!("{} …", &kept[..=at]);
     }
-    let word = kept.rfind(' ').filter(|at| *at > 0).unwrap_or(end);
+    let word = kept.rfind(' ').filter(|at| *at > 0).unwrap_or(kept.len());
     format!("{}…", kept[..word].trim_end_matches([',', ';', ':']))
 }
 
@@ -791,6 +816,7 @@ fn find(
     every: &[Entry],
     vocabulary: Vocabulary,
     args: SearchCommands,
+    most: usize,
 ) -> Result<CommandsFound, Error> {
     let offset = match args.cursor.as_deref() {
         None => 0,
@@ -899,7 +925,7 @@ fn find(
             }
             _ => String::new(),
         };
-        return Ok(CommandsFound {
+        let mut found = CommandsFound {
             near: nearest(every, &query),
             areas: areas(every),
             hint: Some(format!(
@@ -908,7 +934,9 @@ fn find(
                 short(&query, MOST_SAID)
             )),
             ..CommandsFound::default()
-        });
+        };
+        while bytes(&found) > most && found.near.pop().is_some() {}
+        return Ok(found);
     }
     let total = ranked.len();
     if offset > total {
@@ -939,8 +967,7 @@ fn find(
             commands,
             ..CommandsFound::default()
         };
-        let bytes = serde_json::to_string(&found).map_or(0, |text| text.len());
-        if bytes <= MOST_BYTES || found.commands.len() < 2 {
+        if bytes(&found) <= most || found.commands.len() < 2 {
             if let Some(schema) = schema.flatten() {
                 found.commands[0].input_schema = schema;
             }
@@ -949,6 +976,11 @@ fn find(
         commands = found.commands;
         commands.pop();
     }
+}
+
+/// How many bytes `found` is as it is sent.
+fn bytes(found: &CommandsFound) -> usize {
+    serde_json::to_string(found).map_or(0, |text| text.len())
 }
 
 /// The areas of `every`, in the node's order.
@@ -1222,7 +1254,15 @@ mod tests {
 
     fn search(every: &[Command], args: Value) -> Value {
         let every: Vec<Entry> = Entry::commands(every, ALL).collect();
-        json!(find(&every, WORDS, serde_json::from_value(args).unwrap()).unwrap())
+        json!(
+            find(
+                &every,
+                WORDS,
+                serde_json::from_value(args).unwrap(),
+                MOST_BYTES
+            )
+            .unwrap()
+        )
     }
 
     fn names(found: &Value) -> Vec<&str> {
@@ -1346,6 +1386,44 @@ mod tests {
         assert_eq!(one["input_schema"]["description"], long);
     }
 
+    /// A forwarded server's list is not Ahjo's: odd names, words and schemas
+    /// neither break a search nor make its answer long.
+    #[test]
+    fn odd_forwarded_tools_are_searched_safely() {
+        let odd = "\u{1}\"ä".repeat(400);
+        let name = "n".repeat(LONGEST_NAME);
+        let writes = json!({ "readOnlyHint": false, "destructiveHint": false });
+        let mut tools = vec![
+            json!({ "name": "", "description": "lamp" }),
+            json!({ "name": "n".repeat(LONGEST_NAME + 1), "description": "lamp" }),
+            json!({ "description": "lamp" }),
+        ];
+        for (at, properties) in [json!(null), json!("x"), json!([1]), json!({ &odd: {} })]
+            .into_iter()
+            .enumerate()
+        {
+            tools.push(json!({
+                "name": format!("{at}{}", &name[1..]),
+                "description": format!("lamp {odd}"),
+                "inputSchema": { "type": "object", "properties": properties },
+                "annotations": writes,
+            }));
+        }
+        let theirs = |tool| Entry::forwarded(tool, "lamps", ALL);
+        let every: Vec<Entry> = tools.iter().filter_map(theirs).collect();
+        assert_eq!(every.len(), 4);
+        let exact = every[3].name;
+        for query in ["lamp", exact, &name, &odd] {
+            let args = serde_json::from_value(json!({ "query": query })).unwrap();
+            let mut found = json!(find(&every, &[], args, MOST_BYTES).unwrap());
+            for one in found["commands"].as_array_mut().unwrap() {
+                one.as_object_mut().unwrap().remove("input_schema");
+            }
+            let bytes = found.to_string().len();
+            assert!(bytes <= MOST_BYTES, "{bytes}: {found}");
+        }
+    }
+
     #[test]
     fn a_text_is_cut_at_a_sentence_or_a_word() {
         assert_eq!(short("Read it.", 20), "Read it.");
@@ -1433,6 +1511,7 @@ mod tests {
             &every,
             WORDS,
             serde_json::from_value(json!({ "query": "lamps", "cursor": "x" })).unwrap(),
+            MOST_BYTES,
         );
         assert_eq!(wrong.err().unwrap().code, "invalid_argument");
     }

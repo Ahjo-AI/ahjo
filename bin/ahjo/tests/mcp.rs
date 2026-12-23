@@ -1830,7 +1830,7 @@ files = {{ roots = [{root:?}], withheld = [{hidden:?}] }}
 }
 
 /// A configured set with a `base` serves the compiled set's whole surface
-/// (its tools, `swarm_*` reach, media and marks) while its files stay in its
+/// (its tools, `command_*` reach, media and marks) while its files stay in its
 /// own roots, through its own tools and its relays alike, and it reaches no
 /// brain command (Perttu, 2026-12-21: the Retreat connector has broad Swarm
 /// access; retreat-23v).
@@ -1890,6 +1890,12 @@ files = {{ roots = [{root:?}] }}
     )
     .await;
     assert!(!found.to_string().contains("\"brain_"), "{found}");
+    let edit = json!({ "query": "edit_page" });
+    let found = call(door, "/mcp/based-set", "command_search", edit).await;
+    assert!(!found.to_string().contains("\"edit_page\""), "{found}");
+    let read = json!({ "command": "search", "arguments": { "query": "lake" } });
+    let refused = error_of(&call(door, "/mcp/based-set", "command_read", read).await);
+    assert_eq!(refused["code"], "unknown_command", "{refused}");
     let written = call(
         door,
         "/mcp/based-set",
@@ -1949,6 +1955,103 @@ files = {{ roots = [{root:?}] }}
     let copied = change(door, set, "file_copy", inside).await;
     assert_eq!(copied["isError"], false, "{copied}");
     assert!(holds(&into, "kept"));
+}
+
+/// A configured set on a base with a server of its own to forward finds and
+/// runs that server's tools through the base's search and relays, never the
+/// brain's, and the base never that server's. A key makes a forwarded change
+/// happen once, in each connector for itself, and one that failed can be sent
+/// again. Nothing of the set's calls is in the shared record.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_configured_sets_relays_reach_its_own_forward_alone() {
+    use axum::{Json, Router, routing::post as on_post};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let token = "fixture-token-that-is-at-least-thirty-two-characters";
+    let writes = std::sync::Arc::new(AtomicUsize::new(0));
+    let counted = writes.clone();
+    let answers = move |Json(asked): Json<Value>| {
+        let counted = counted.clone();
+        async move {
+            let result = if asked["method"] == "tools/list" {
+                json!({ "tools": [
+                    { "name": "notes_find", "description": "Find a private note.",
+                      "inputSchema": { "type": "object" },
+                      "annotations": { "readOnlyHint": true } },
+                    { "name": "notes_add", "description": "Add a private note.",
+                      "inputSchema": { "type": "object" },
+                      "annotations": { "readOnlyHint": false, "destructiveHint": false } },
+                ] })
+            } else {
+                let n = counted.fetch_add(1, Ordering::SeqCst) + 1;
+                let failed = asked["params"]["arguments"]["fail"] == true;
+                json!({ "content": [{ "type": "text", "text": format!("note {n}") }],
+                        "isError": failed })
+            };
+            Json(json!({ "jsonrpc": "2.0", "id": 1, "result": result }))
+        }
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let notes = listener.local_addr().unwrap();
+    let app = Router::new().route("/mcp", on_post(answers));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let (bridge, _serving, _taken) = fake_bridge().await;
+    let Some(tmux) = Server::start_in("ahjo-own-forward") else {
+        return;
+    };
+    let dir = tmux.dir().to_path_buf();
+    std::fs::write(dir.join("instructions"), "Fixture instructions.").unwrap();
+    std::fs::write(dir.join("token"), token).unwrap();
+    let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(dir.join("token"), private).unwrap();
+    let mut more = format!(
+        "[brain]\nbridge = \"http://{bridge}/mcp\"\n\
+         [node]\nconnectors = {{ listen = \"127.0.0.1:0\" }}\n"
+    );
+    for name in ["one", "two"] {
+        more += &format!(
+            "[[node.connector_sets]]\nname = {name:?}\nbase = \"muse\"\n\
+             instructions = {:?}\nfiles = {{ roots = [{dir:?}] }}\n\
+             forward = \"http://{notes}/mcp\"\nforward_token_file = {:?}\n",
+            dir.join("instructions"),
+            dir.join("token"),
+        );
+    }
+    let (_tmux, node) = node_on(tmux, &more);
+    let door = node.door();
+    let first = async |set: &str, query: &str| {
+        let query = json!({ "query": query });
+        let found = call(door, set, "command_search", query).await;
+        found["structuredContent"]["commands"][0].clone()
+    };
+    let found = first("/mcp/one", "find a private note").await;
+    assert_eq!(found["name"], "notes_find", "{found}");
+    assert_eq!(found["run_with"], "command_read", "{found}");
+    assert_ne!(first("/mcp/one", "edit_page").await["name"], "edit_page");
+    assert_eq!(first("/mcp/muse", "edit_page").await["name"], "edit_page");
+    assert_ne!(first("/mcp/muse", "notes_find").await["name"], "notes_find");
+    for (set, theirs) in [("/mcp/one", "search"), ("/mcp/muse", "notes_find")] {
+        let refused = call(door, set, "command_read", json!({ "command": theirs })).await;
+        let refused = error_of(&refused);
+        assert_eq!(refused["code"], "unknown_command", "{set}: {refused}");
+    }
+
+    let add = async |set: &str, key: &str, fail: bool| {
+        let arguments = json!({ "fail": fail });
+        let add = json!({ "command": "notes_add", "arguments": arguments, "idempotency_key": key });
+        let added = call(door, set, "command_change", add).await;
+        added["content"][0]["text"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(add("/mcp/one", "k1", false).await, "note 1");
+    assert_eq!(add("/mcp/one", "k1", false).await, "note 1");
+    assert_eq!(add("/mcp/two", "k1", false).await, "note 2");
+    assert_eq!(add("/mcp/one", "k2", true).await, "note 3");
+    assert_eq!(add("/mcp/one", "k2", true).await, "note 4");
+    assert_eq!(writes.load(Ordering::SeqCst), 4);
+    for record in files_named(node.home(), "connector-calls.jsonl") {
+        let kept = std::fs::read_to_string(record).unwrap();
+        assert!(!kept.contains("notes_add"), "{kept}");
+    }
 }
 
 /// Through the connectors' door a client whose model is known to read one

@@ -204,8 +204,10 @@ pub(crate) fn offer(command: &Command, schema: &mut Value) {
 
 /// Adds the key to `schema`.
 pub(crate) fn offer_key(schema: &mut Value) {
-    // A command of no arguments may have no properties yet.
-    if schema.is_object() {
+    // A command of no arguments may have no properties yet; a forwarded
+    // tool's may be no schema at all.
+    let properties = &schema["properties"];
+    if schema.is_object() && (properties.is_null() || properties.is_object()) {
         schema["properties"][KEY] = property();
     }
 }
