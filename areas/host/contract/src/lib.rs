@@ -7,6 +7,7 @@ pub mod claims;
 pub mod commands;
 pub mod events;
 pub mod heavy;
+pub mod history;
 pub mod process;
 pub mod record;
 pub mod software;

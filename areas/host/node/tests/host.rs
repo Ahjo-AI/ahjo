@@ -399,6 +399,7 @@ async fn processes_and_services_read_one_machine_with_coded_errors() {
             "software_show",
             "event_list",
             "heavy_show",
+            "heavy_list",
         ]
     );
     // `node` is taken by every tool but listed by none: an MCP client names

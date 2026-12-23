@@ -128,7 +128,7 @@ fn start_ticks(stat: &str) -> Option<u64> {
 
 /// One file read on from where it was left.
 #[derive(Default)]
-struct Tail {
+pub(crate) struct Tail {
     /// The file's identity (device, inode), to tell a new file from the
     /// one read.
     id: Option<(u64, u64)>,
@@ -141,11 +141,16 @@ struct Tail {
 }
 
 impl Tail {
+    /// The time of the file's first line, once read.
+    pub(crate) fn began(&self) -> Option<u64> {
+        self.began
+    }
+
     /// The whole lines added since the last call that `keep` wants, and
     /// whether the file was read afresh: one that is new, shorter than was
     /// read or begins with another line is read again from the first line
     /// at or after `from`.
-    fn read(
+    pub(crate) fn read(
         &mut self,
         file: &Path,
         from: u64,
@@ -244,7 +249,7 @@ fn at_of(line: &str) -> Option<u64> {
 }
 
 /// A record line's string field `key`, read without parsing it: for ids.
-fn text_of<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn text_of<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let pattern = format!("\"{key}\":\"");
     let rest = &line[line.find(&pattern)? + pattern.len()..];
     rest.split('"').next()
@@ -470,7 +475,7 @@ impl Kept {
 /// An ending with no result is done too: the journal held no line on the
 /// end, which is how a clean end that used little reads (see
 /// `meter::journal`).
-fn end_of(end: &GroupEnding) -> HeavyEnd {
+pub(crate) fn end_of(end: &GroupEnding) -> HeavyEnd {
     let for_memory = end.kernel_oom_kills > 0
         || end.oomd_killed.is_some_and(|n| n > 0)
         || end.result.as_deref() == Some("oom-kill");

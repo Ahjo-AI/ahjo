@@ -131,7 +131,13 @@ rules and no tokens, as before.
   description and run times only, never its command or a path, and while
   the list cannot be read it shows every timer that way. `heavy_show` gives
   heavy's jobs as counts and durations only, so a private workspace's
-  jobs show as numbers among the rest. What is heavy on the machine
+  jobs show as numbers among the rest. `heavy_list` lists heavy and GPU
+  jobs one by one with their project, program and session. A job in a
+  private workspace, in a folder above one or in a folder that is not known
+  tells its times and sizes only, and so does every job while the list, or
+  the record of which folders jobs ran in, cannot be read. No session is
+  named, by name or id, that the meter saw under a name holding a private
+  root's folder name as a word. What is heavy on the machine
   (`host_show`, the Machine page) gives no working folder for a process
   in a private workspace, nor for any while the list cannot be read. An
   error about the list names only its file, never a root.

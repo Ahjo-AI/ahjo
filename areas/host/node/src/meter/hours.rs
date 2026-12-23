@@ -94,6 +94,28 @@ impl Privacy {
         }
     }
 
+    /// Whether a job in `folder` may be named: the list reads, and the
+    /// folder is neither under a private root nor above one. A folder
+    /// above one may be all that was found of a job inside the root.
+    pub fn may_name(&self, folder: &str) -> bool {
+        let folder = Path::new(folder);
+        match self {
+            Privacy::Roots(roots) => !roots
+                .iter()
+                .any(|root| folder.starts_with(root) || root.starts_with(folder)),
+            Privacy::Unread(_) => false,
+        }
+    }
+
+    /// Whether a session's name holds a private root's folder name as a
+    /// word, or may, while the list does not read.
+    pub fn in_session_name(&self, name: &str) -> bool {
+        match self {
+            Privacy::Roots(roots) => crate::host::processes::private::holds(roots, None, name, ""),
+            Privacy::Unread(_) => true,
+        }
+    }
+
     /// The name a heavy job in `folder` is told by: its folder's own name
     /// when no private root holds it, compared component by component
     /// and never by looking at the disk.
@@ -720,28 +742,42 @@ pub fn day(t: u64) -> String {
 
 /// The lines of a file, plain or as its `.gz`; none when it is not there.
 fn lines(path: &Path) -> io::Result<Vec<String>> {
+    let mut out = vec![];
+    each_line(path, |line| out.push(line.to_owned()))?;
+    Ok(out)
+}
+
+/// Gives `take` each line of a file, plain or as its `.gz`, and says
+/// whether it was read to its end: not when it is not there or breaks off.
+pub(crate) fn each_line(path: &Path, mut take: impl FnMut(&str)) -> io::Result<bool> {
     let reader: Box<dyn Read> = match std::fs::File::open(path) {
         Ok(file) => Box::new(file),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let packed = path.with_extension("jsonl.gz");
             match std::fs::File::open(&packed) {
                 Ok(file) => Box::new(flate2::read::GzDecoder::new(file)),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
                 Err(error) => return Err(error),
             }
         }
         Err(error) => return Err(error),
     };
-    let mut out = vec![];
-    for line in BufReader::new(reader).split(b'\n') {
-        match line {
+    let mut reader = BufReader::with_capacity(256 * 1024, reader);
+    let mut line = vec![];
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) => return Ok(true),
             // A line cut within a character is skipped; the rest are read.
-            Ok(bytes) => out.extend(String::from_utf8(bytes).ok()),
+            Ok(_) => {
+                if let Ok(text) = std::str::from_utf8(line.strip_suffix(b"\n").unwrap_or(&line)) {
+                    take(text);
+                }
+            }
             // A file that cannot be read on (a broken packed day) ends.
-            Err(_) => break,
+            Err(_) => return Ok(false),
         }
     }
-    Ok(out)
 }
 
 /// A line's `t`, read without parsing the whole line.

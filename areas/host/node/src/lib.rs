@@ -29,6 +29,8 @@ mod commands;
 mod events;
 #[cfg(target_os = "linux")]
 pub mod heavy;
+#[cfg(target_os = "linux")]
+pub mod history;
 pub mod host;
 #[cfg(target_os = "linux")]
 pub mod load;
@@ -48,7 +50,8 @@ pub const LISTING: Listing = Listing {
         ahjo_host_contract::commands::NAMES,
         ahjo_host_contract::software::NAMES,
         ahjo_host_contract::events::NAMES,
-        ahjo_host_contract::heavy::NAMES
+        ahjo_host_contract::heavy::NAMES,
+        ahjo_host_contract::history::NAMES
     ),
     build: &build,
 };
@@ -266,6 +269,36 @@ impl Area for HostArea {
                 },
             )
         });
+        #[cfg(target_os = "linux")]
+        commands.push({
+            let (load, node) = (self.load.clone(), self.node.clone());
+            Command::for_request(
+                ahjo_node_kit::Effect::Reads,
+                move |args: ahjo_host_contract::history::HeavyList| {
+                    let (load, node) = (load.clone(), node.clone());
+                    async move {
+                        let now = host::units::now_ms();
+                        tokio::task::spawn_blocking(move || {
+                            history::show(load.records.as_deref(), &load.private, args, node, now)
+                        })
+                        .await
+                        .map_err(|e| {
+                            ahjo_core::Error::new(ahjo_host_contract::UNAVAILABLE, e.to_string())
+                        })?
+                    }
+                },
+            )
+        });
+        #[cfg(not(target_os = "linux"))]
+        commands.push(Command::for_request(
+            ahjo_node_kit::Effect::Reads,
+            |_: ahjo_host_contract::history::HeavyList| async {
+                Err::<ahjo_host_contract::history::HeavyListed, _>(ahjo_core::Error::new(
+                    ahjo_host_contract::UNAVAILABLE,
+                    "past jobs are read from the meter's records, on Linux only",
+                ))
+            },
+        ));
         #[cfg(not(target_os = "linux"))]
         commands.push(Command::for_request(
             ahjo_node_kit::Effect::Reads,
