@@ -8,8 +8,6 @@
 //!   users' units to show, and whose `windows/` holds the Windows Task
 //!   Scheduler jobs it records. Not named, or `""`, there is none, and
 //!   the processes are then systemd's word alone.
-//! - `catalog`: the retired service catalog. Still accepted, so a config
-//!   that names it keeps its node starting, and ignored with a warning.
 //! - `records`: the folder the meter writes its records to. Without it
 //!   there is no
 //!   meter. Linux only: the meter reads cgroups. What it writes is
@@ -58,8 +56,6 @@ pub const LISTING: Listing = Listing {
 #[serde(default, deny_unknown_fields)]
 struct Section {
     setup: Option<PathBuf>,
-    /// Retired: read the processes from the machine instead.
-    catalog: Option<serde::de::IgnoredAny>,
     records: Option<PathBuf>,
     #[cfg_attr(not(unix), allow(dead_code))]
     boot_check: Option<PathBuf>,
@@ -115,12 +111,6 @@ pub fn build_timed(setup: &Setup, timings: HostTimings) -> anyhow::Result<Built>
         .as_ref()
         .filter(|p| !p.as_os_str().is_empty())
         .map(|p| setup.config.path(p));
-    if section.catalog.is_some() {
-        let words = "[host] catalog is retired and ignored: the processes are read \
-                     from the machine; remove the key from config.toml";
-        eprintln!("ahjo: {words}");
-        setup.events.record("host", true, words);
-    }
     let private_list = section
         .private_workspaces
         .as_ref()

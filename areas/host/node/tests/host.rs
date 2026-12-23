@@ -950,26 +950,6 @@ async fn a_named_list_that_does_not_read_hides_every_log() {
     node.stop().await;
 }
 
-/// A config written before the catalog was retired still starts its
-/// node: the key is ignored, and the node says so in its events.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_config_naming_the_retired_catalog_starts_with_a_warning() {
-    let node = Node::start(
-        &[ahjo_host::LISTING],
-        "[host]\nsetup = \"\"\ncatalog = \"/home/u/.config/chrote-service-control/catalog.json\"\n",
-    )
-    .await
-    .unwrap();
-    let full = node.call("host_show", json!({"full": true})).await.unwrap();
-    let said = full["events"].as_array().unwrap().iter().any(|e| {
-        e["text"]
-            .as_str()
-            .is_some_and(|t| t.contains("catalog is retired"))
-    });
-    assert!(said, "{full}");
-    node.stop().await;
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn disabled_host_has_no_routes_or_tools() {
     let node = Node::start(&[ahjo_host::LISTING], "[host]\nenabled = false\n")
