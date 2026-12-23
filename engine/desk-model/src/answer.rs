@@ -183,13 +183,13 @@ fn has_own_label(name: &str) -> bool {
     (1..=2).contains(&label) && name[label..].starts_with([':', '.', ')'])
 }
 
-/// `5 pins`, or `3 marks` when not all are pins: an answer's line names
-/// them, so that no reader misses them.
-fn counted<'a>(marks: impl Iterator<Item = &'a Mark>) -> Option<String> {
+/// `5 pins`, or `3 marks` when not all are pins, given for each mark whether
+/// it is one: an answer's line names them, so that no reader misses them.
+pub fn marks_counted(marks: impl Iterator<Item = bool>) -> Option<String> {
     let (mut count, mut are_pins) = (0, true);
-    for mark in marks {
+    for is_pin in marks {
         count += 1;
-        are_pins &= mark.kind == MarkKind::Pin;
+        are_pins &= is_pin;
     }
     let word = if are_pins { "pin" } else { "mark" };
     match count {
@@ -197,6 +197,10 @@ fn counted<'a>(marks: impl Iterator<Item = &'a Mark>) -> Option<String> {
         1 => Some(format!("1 {word}")),
         _ => Some(format!("{count} {word}s")),
     }
+}
+
+fn counted<'a>(marks: impl Iterator<Item = &'a Mark>) -> Option<String> {
+    marks_counted(marks.map(|mark| mark.kind == MarkKind::Pin))
 }
 
 fn added<'a>(marks: impl Iterator<Item = &'a Mark>) -> String {

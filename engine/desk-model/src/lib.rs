@@ -14,7 +14,7 @@ mod found;
 mod mark;
 mod text;
 
-pub use answer::{Answer, GrillAnswer, Verdict, option_text};
+pub use answer::{Answer, GrillAnswer, Verdict, marks_counted, option_text};
 pub use ask::{
     Ask, AskLine, CheckLine, Choice, Comment, Compare, Copied, Doc, Dropped, Ending, JobCheck,
     KINDS, Links, Media, Notice, Posted, Question, Reply, Round, Status, Tmux,

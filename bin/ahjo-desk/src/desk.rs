@@ -11,7 +11,7 @@ mod before;
 use ahjo::At;
 pub use ahjo::{attached_name, forget, keep, kept};
 
-use crate::model::Ask;
+use crate::model::{Answer, Ask};
 use ahjo_app_kit::Error;
 use ahjo_app_kit::connection::{ConnectionEdit, ConnectionListed};
 use ahjo_app_kit::link::http;
@@ -1060,8 +1060,18 @@ pub fn handover_note(config: &Config, ask: &Ask, gone: &str) -> String {
         .join(" ")
 }
 
-/// His answer in a few words.
+/// His answer in a few words, with how many marks he made on the media: his
+/// words may be only there.
 fn said(ask: &Ask) -> String {
+    let on_media = ask.marks.iter().filter(|mark| !mark.on_text());
+    let marks = ahjo_desk_contract::marks_counted(on_media.map(|mark| mark.kind == "pin"));
+    let is_wordless = |a: &Answer| a.verdict == "marks" && a.comment.trim().is_empty();
+    if let Some(marks) = &marks
+        && ask.answer.as_ref().is_some_and(is_wordless)
+    {
+        return format!("marks only ({marks})");
+    }
+    let marks = marks.map_or_else(String::new, |marks| format!(" + {marks}"));
     ask.answer
         .as_ref()
         .map(|a| match a.verdict.as_str() {
@@ -1078,6 +1088,7 @@ fn said(ask: &Ask) -> String {
             _ => "answered in words".into(),
         })
         .unwrap_or_else(|| "answered".into())
+        + &marks
 }
 
 // ---- A desk, whichever server keeps it ----
@@ -1758,6 +1769,34 @@ mod handover_tests {
             .unwrap(),
         );
         a
+    }
+
+    #[test]
+    fn the_note_says_how_many_pins_came_with_the_answer() {
+        let mut a = answered();
+        let mark = |kind: &str| crate::model::Mark {
+            kind: kind.into(),
+            ..Default::default()
+        };
+        let mut says = |verdict: &str, comment: &str, kinds: &[&str]| {
+            let answer = a.answer.as_mut().unwrap();
+            (answer.verdict, answer.comment) = (verdict.into(), comment.into());
+            a.marks = kinds.iter().map(|kind| mark(kind)).collect();
+            let c = landmass();
+            let (note, over) = (note(&c, &a), handover(&c, &a, "s"));
+            let words = said(&a);
+            assert!(note.contains(&format!("({words})")), "{note}");
+            assert!(over.contains(&format!("({words})")), "{over}");
+            words
+        };
+        assert_eq!(says("pick", "", &[]), "picked B");
+        assert_eq!(says("pick", "", &["pin"]), "picked B + 1 pin");
+        assert_eq!(says("pick", "", &["pin", "pin"]), "picked B + 2 pins");
+        assert_eq!(says("accept", "", &["pin", "pen"]), "looks good + 2 marks");
+        // Those on the document's words are not on the media.
+        assert_eq!(says("pick", "", &["tick", "note"]), "picked B");
+        assert_eq!(says("marks", "", &["pin", "tick"]), "marks only (1 pin)");
+        assert_eq!(says("marks", "See", &["pin"]), "answered in words + 1 pin");
     }
 
     /// With no name or command set, what Desk types into a session names
