@@ -940,7 +940,7 @@ brain_checks() {
 	if [[ -s $model/model.onnx && -s $model/libonnxruntime.so && -s $model/onnxruntime-LICENSE ]]; then
 		pass brain-model "$model: $(du -sh "$model" | cut -f1)"
 	else
-		fail brain-model "in $model: $(ls "$model" 2>&1 | tr '\n' ' ')"
+		fail brain-model "in $model: $(find "$model" -type f 2>&1 | tr '\n' ' ')"
 	fi
 }
 
