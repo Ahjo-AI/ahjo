@@ -3258,9 +3258,7 @@ impl FilesPage {
             return;
         };
         o.source = !o.source;
-        if o.source {
-            self.focus_file(window, cx);
-        }
+        self.focus_file(window, cx);
         cx.notify();
     }
     /// Opens the file at `path` on `node` in this computer's own program

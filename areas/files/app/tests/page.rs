@@ -4258,6 +4258,36 @@ fn the_changes_view_opens_on_the_first_change_and_steps_through_them(cx: &mut Te
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Markdown opened at a line shows its text, and a press shows the page.
+#[gpui::test]
+fn markdown_opened_at_a_line_goes_back_to_its_page(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-md-line");
+    std::fs::write(root.join("guide.md"), "# Guide\n\nwords\n").unwrap();
+    let running = start(root.clone());
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let url = running.url.clone();
+    let (_, cx) = cx.add_window_view(move |w, cx| {
+        ahjo_app_shell::start(&[observed_files], Some(url), None, w, cx)
+    });
+    let page = SEARCH_PAGE.with(|p| p.borrow().as_ref().unwrap().clone());
+    tree(cx, "file-row-guide.md");
+    let path = root.join("guide.md").to_string_lossy().into_owned();
+    page.update_in(cx, |p, w, cx| p.open_at(path, Some(3), None, w, cx));
+    let source = |cx: &mut VisualTestContext| {
+        page.read_with(cx, |p, _| p.opened.as_ref().is_some_and(|o| o.source))
+    };
+    until(cx, "its text, at the line", |cx| {
+        source(cx) && cx.debug_bounds("files-source").is_some()
+    });
+    click(cx, "files-source");
+    until(cx, "the page", |cx| {
+        !source(cx) && cx.debug_bounds("files-source").is_none()
+    });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Changes that all fit on the screen are stepped through too.
 #[gpui::test]
 fn changes_that_fit_whole_are_stepped_one_at_a_time(cx: &mut TestAppContext) {

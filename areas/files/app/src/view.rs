@@ -1211,6 +1211,33 @@ impl FilesPage {
                     .on_click(cx.listener(|p, _, w, cx| p.toggle_source(w, cx))),
             );
         }
+        // Opened at a line, Markdown and JSON show their own text: the way
+        // back to how they read.
+        let laid_out = o.pretty.is_some();
+        let read = laid_out
+            || matches!(
+                o.show,
+                Show::Text {
+                    markdown: Some(_),
+                    ..
+                }
+            );
+        if o.source && read && !dirty && !o.diff_open {
+            head = head.child(
+                pane::act(
+                    t,
+                    "files-source",
+                    if laid_out { "Formatted" } else { "Page" },
+                )
+                .debug_selector(|| "files-source".into())
+                .tooltip(kit::tip(if laid_out {
+                    "Laid out for reading"
+                } else {
+                    "The page, as it reads"
+                }))
+                .on_click(cx.listener(|p, _, w, cx| p.toggle_source(w, cx))),
+            );
+        }
         if o.editable() {
             head = head.child(
                 pane::act(t, "files-edit", "Edit")
