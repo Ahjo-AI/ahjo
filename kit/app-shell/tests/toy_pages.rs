@@ -1622,8 +1622,9 @@ fn send_covers_the_part_it_was_opened_from_until_it_closes(cx: &mut TestAppConte
     }
     assert_eq!(drawn(cx), ["one", "two", "three"]);
 
-    // With the lowest at its least height, the line above the middle one
-    // goes as far as it is dragged, and the lowest keeps its height.
+    // They stand one, three, two. With the lowest at its least height, the
+    // line above the middle one goes as far as it is dragged, and the lowest
+    // keeps its height.
     let height = |cx: &mut VisualTestContext, name: &'static str| {
         f32::from(cx.debug_bounds(name).expect("drawn").size.height)
     };
@@ -1640,11 +1641,11 @@ fn send_covers_the_part_it_was_opened_from_until_it_closes(cx: &mut TestAppConte
         cx.simulate_mouse_up(to, left, none);
         cx.run_until_parked();
     };
-    drag(cx, "three", 400.);
-    let (one_was, least) = (height(cx, "one"), height(cx, "three"));
-    drag(cx, "two", 30.);
+    drag(cx, "two", 400.);
+    let (one_was, least) = (height(cx, "one"), height(cx, "two"));
+    drag(cx, "three", 30.);
     assert!((height(cx, "one") - one_was - 30.).abs() < 2.);
-    assert!((height(cx, "three") - least).abs() < 2.);
+    assert!((height(cx, "two") - least).abs() < 2.);
 
     press(cx, "two");
     show(cx, &send, true);
