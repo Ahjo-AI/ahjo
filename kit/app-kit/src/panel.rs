@@ -19,8 +19,8 @@ use crate::theme::{Theme, motion};
 use crate::widgets::kit::{self, GripEdge, Phase};
 use crate::widgets::pane;
 use gpui::{
-    AnyElement, AnyView, App, Context, Entity, FocusHandle, KeyDownEvent, Render, SharedString,
-    Window, div, ease_out_quint, prelude::*, px,
+    AnyElement, AnyView, App, Context, Div, Entity, FocusHandle, KeyDownEvent, Render,
+    SharedString, Window, div, ease_out_quint, prelude::*, px,
 };
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -254,8 +254,7 @@ type Sized = Rc<dyn Fn(f32, bool, &mut Window, &mut App)>;
 
 /// A column at the window's edge, as the kit draws it everywhere: Swarm's
 /// panel, and a standalone app's own column (Desk's list of asks). One
-/// header (Back where it applies, the content's head, its close control), the content
-/// under it, sized by the grip on its inner edge ([`kit::grip`]), sliding
+/// [`Section`] or more one above another, sized by the grip on its inner edge ([`kit::grip`]), sliding
 /// in and out ([`Slide`]). Escape with the keyboard in it closes it, or
 /// does what [`EdgeColumn::escape`] says. It
 /// takes the place it is put in a row; the page beside gives way.
@@ -269,26 +268,116 @@ pub struct EdgeColumn {
     pub range: (f32, f32),
     /// The width a double click on its grip puts back.
     pub first_width: f32,
-    /// Its tabs, over the head: Close then stands at their row's end.
-    pub tabs: Option<AnyElement>,
-    pub head: AnyElement,
-    pub content: AnyElement,
-    /// What stands under that, and how high it is.
-    pub under: Option<(AnyElement, f32)>,
+    /// What stands in it from the top ([`Section::render`]), and how high
+    /// each is; one without a height takes the room the others leave.
+    pub body: Vec<(AnyElement, Option<f32>)>,
     /// What has the keyboard while it is within.
     pub focus: FocusHandle,
-    /// Back, when it applies.
-    pub back: Option<Act>,
     pub close: Act,
     /// What Ctrl+W does, where it closes what shows.
     pub close_shown: Option<Act>,
     /// What Escape does where it is not Close: Swarm's panel closes content
     /// there for one act alone.
     pub escape: Option<Act>,
-    /// The keys that close it, in Close's tip.
-    pub close_keys: &'static str,
     /// The width dragged, and whether to keep it (the grip let go).
     pub sized: Sized,
+}
+
+/// One content of a column as the kit draws it everywhere: a header (Back
+/// where it applies, the content's head, Close) and the content under it,
+/// with its tabs over both where it has some.
+pub struct Section {
+    /// Names its elements: `<id>-back`, `<id>-close`.
+    pub id: &'static str,
+    /// Its tabs, over the head: Close then stands at their row's end.
+    pub tabs: Option<AnyElement>,
+    pub head: AnyElement,
+    pub content: AnyElement,
+    /// Back, when it applies.
+    pub back: Option<Act>,
+    /// Close, with the keys its tip names.
+    pub close: Option<(Act, &'static str)>,
+}
+
+impl Section {
+    pub fn render(self, t: &Theme) -> Div {
+        let id = self.id;
+        let shut = self.close.map(|(close, keys)| {
+            kit::close(t, format!("{id}-close"), Some(keys))
+                .on_click(move |_, window, cx| close(window, cx))
+        });
+        let (over, beside) = match self.tabs {
+            Some(row) => {
+                let shut = shut.map(|shut| div().flex_none().flex().items_center().child(shut));
+                let row = kit::tab_bar(t)
+                    .flex_none()
+                    .h(px(crate::theme::size::TAB_BAR))
+                    .child(row)
+                    .children(shut);
+                (Some(row), None)
+            }
+            None => (None, shut),
+        };
+        let head = pane::head(t)
+            .when_some(self.back, |d, back| {
+                let selector = format!("{id}-back");
+                d.child(
+                    pane::act(t, format!("{id}-back"), "Back")
+                        .debug_selector(move || selector)
+                        .on_click(move |_, window, cx| back(window, cx)),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(crate::theme::size::HEAD_GAP))
+                    .child(self.head),
+            )
+            .children(beside);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(over)
+            .child(head)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.content),
+            )
+    }
+}
+
+/// The heights of parts that share `room` by `shares`, none under `least`
+/// where there is room for that.
+pub fn heights(shares: &[f32], room: f32, least: f32) -> Vec<f32> {
+    let least = least.min(room / shares.len().max(1) as f32);
+    let mut low = vec![false; shares.len()];
+    loop {
+        let sum = |of: bool| -> f32 {
+            let pairs = shares.iter().zip(&low);
+            pairs.filter(|(_, l)| **l == of).map(|(s, _)| s).sum()
+        };
+        let left = room - least * low.iter().filter(|l| **l).count() as f32;
+        let each = left / sum(false).max(f32::EPSILON);
+        let more: Vec<usize> = (0..shares.len())
+            .filter(|i| !low[*i] && shares[*i] * each < least - 0.01)
+            .collect();
+        if more.is_empty() {
+            let at = |i: usize| if low[i] { least } else { shares[i] * each };
+            return (0..shares.len()).map(at).collect();
+        }
+        for i in more {
+            low[i] = true;
+        }
+    }
 }
 
 impl EdgeColumn {
@@ -300,32 +389,14 @@ impl EdgeColumn {
             width,
             range,
             first_width,
-            tabs,
-            head,
-            content,
-            under,
+            body,
             focus,
-            back,
             close,
             close_shown,
             escape,
-            close_keys,
             sized,
         } = self;
-        let on_escape = escape.unwrap_or_else(|| close.clone());
-        let shut = kit::close(t, format!("{id}-close"), Some(close_keys))
-            .on_click(move |_, window, cx| close(window, cx));
-        let (over, beside) = match tabs {
-            Some(row) => {
-                let row = kit::tab_bar(t)
-                    .flex_none()
-                    .h(px(crate::theme::size::TAB_BAR))
-                    .child(row)
-                    .child(div().flex_none().flex().items_center().child(shut));
-                (Some(row), None)
-            }
-            None => (None, Some(shut)),
-        };
+        let on_escape = escape.unwrap_or(close);
         let column = div()
             .id(format!("{id}-content"))
             .track_focus(&focus)
@@ -352,37 +423,14 @@ impl EdgeColumn {
                     close_shown(window, cx);
                 }
             })
-            .children(over)
-            .child(
-                pane::head(t)
-                    .when_some(back, |d, back| {
-                        let selector = format!("{id}-back");
-                        d.child(
-                            pane::act(t, format!("{id}-back"), "Back")
-                                .debug_selector(move || selector)
-                                .on_click(move |_, window, cx| back(window, cx)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .gap(px(crate::theme::size::HEAD_GAP))
-                            .child(head),
-                    )
-                    .children(beside),
-            )
-            .child(div().flex_1().min_h_0().flex().flex_col().child(content))
-            .children(under.map(|(under, height)| {
+            .children(body.into_iter().enumerate().map(|(i, (section, height))| {
                 div()
-                    .flex_none()
-                    .h(px(height))
-                    .border_t_1()
-                    .border_color(t.divider)
-                    .child(under)
+                    .map(|d| match height {
+                        Some(height) => d.flex_none().h(px(height)),
+                        None => d.flex_1().min_h_0(),
+                    })
+                    .when(i > 0, |d| d.border_t_1().border_color(t.divider))
+                    .child(section)
             }));
         // The grip lies outside the frame, which clips its column as it
         // slides, and is drawn over the page beside.
@@ -608,6 +656,47 @@ impl<T: Named> Parts<T> {
         self.parts.iter().position(|p| p.id == id)
     }
 
+    pub fn part(&self, id: PartId) -> Option<&Part<T>> {
+        self.at(id).map(|at| &self.parts[at])
+    }
+
+    /// The part holding content `name`'s tab.
+    pub fn holding(&self, name: &str) -> Option<PartId> {
+        self.part_of(name).map(|at| self.parts[at].id)
+    }
+
+    /// The part the user acts in now, if any.
+    pub fn acting(&self) -> Option<PartId> {
+        self.acting
+    }
+
+    /// Of the parts standing on page `page`, those there is height for in
+    /// `room`, from the top. Without room for all, the one last used stands
+    /// alone; over what is there for one act (`over`), as many stay as fit,
+    /// and the one that was opened from gives way first.
+    pub fn fitting(&self, page: &str, room: f32, least: f32, over: bool) -> Vec<PartId> {
+        let mut ids: Vec<PartId> = self.standing_on(page).map(|p| p.id).collect();
+        let fits = |n: usize| n <= 1 || n as f32 * least <= room;
+        if fits(ids.len()) {
+            return ids;
+        }
+        let used: Vec<PartId> = (self.used.iter().copied())
+            .filter(|id| ids.contains(id))
+            .collect();
+        let keep = match (over, self.tabs_last) {
+            (false, _) => &used[..1.min(used.len())],
+            (true, last) => {
+                let n = (1..used.len()).rev().find(|n| fits(*n)).unwrap_or(1);
+                match last {
+                    true => &used[..n],
+                    false => &used[used.len() - n..],
+                }
+            }
+        };
+        ids.retain(|id| keep.contains(id));
+        ids
+    }
+
     fn part_of(&self, name: &str) -> Option<usize> {
         self.parts.iter().position(|p| p.content(name).is_some())
     }
@@ -743,6 +832,21 @@ impl<T: Named> Parts<T> {
     /// drawn while the panel slides out.
     pub fn kept_on(&self, page: &str) -> impl Iterator<Item = &T> {
         self.parts.iter().filter_map(move |p| p.shown_on(page))
+    }
+
+    /// The content of the tab showing in each part beside page `page`, with
+    /// its part.
+    pub fn tabs_shown_on(&self, page: &str) -> impl Iterator<Item = (PartId, &T)> {
+        self.parts
+            .iter()
+            .filter_map(move |p| p.shown_on(page).map(|c| (p.id, c)))
+            .filter(|_| self.tabs_open(page))
+    }
+
+    /// The content of the tab showing in the part last used.
+    pub fn last_shown_on(&self, page: &str) -> Option<&T> {
+        let part = self.last_used_on(page).filter(|_| self.tabs_open(page))?;
+        part.shown_on(page)
     }
 
     /// The content there for one act that shows beside page `page`.
@@ -952,6 +1056,19 @@ mod tests {
     }
 
     #[test]
+    fn parts_share_the_height_and_none_is_under_the_least() {
+        assert_eq!(heights(&[1., 1.], 800., 200.), [400., 400.]);
+        assert_eq!(heights(&[0.9, 0.1], 800., 200.), [600., 200.]);
+        assert_eq!(
+            heights(&[0.5, 0.4, 0.1], 900., 200.),
+            [700. * 0.5 / 0.9, 700. * 0.4 / 0.9, 200.]
+        );
+        // No room for the least of each: they share what there is.
+        assert_eq!(heights(&[0.9, 0.1], 300., 200.), [150., 150.]);
+        assert_eq!(heights(&[], 300., 200.), Vec::<f32>::new());
+    }
+
+    #[test]
     fn a_tab_is_put_above_or_below_and_what_is_clicked_opens_in_the_other_part() {
         const ONE: Content = Content("files/one", None, false);
         const TWO: Content = Content("files/two", None, false);
@@ -985,6 +1102,13 @@ mod tests {
         assert_eq!(parts.parts[1].share(), parts.parts[2].share() * 3.);
         let whole: f32 = parts.parts.iter().map(Part::share).sum();
         assert_eq!(whole, 1.);
+        // Too low a window has the part last used alone; Send opened from
+        // it takes its place among the three.
+        assert_eq!(parts.fitting("", 600., 200., false).len(), 3);
+        assert_eq!(parts.fitting("", 599., 200., false), [mid]);
+        parts.show(SEND, false);
+        assert_eq!(parts.fitting("", 500., 200., true), [top, low]);
+        parts.remove("sessions/send");
         // Moved into another part it shows there, and its own part goes.
         parts.move_to("files/one", top);
         assert_eq!(parts.parts.len(), 2);

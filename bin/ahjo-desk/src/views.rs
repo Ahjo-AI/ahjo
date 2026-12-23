@@ -19,7 +19,7 @@ use crate::moving::{Moment, fade};
 use crate::panel::{BLOCK, LINE, readable};
 use crate::tokens::{self, CAP_TEXT, GAP, GAP_SMALL, META};
 use ahjo_app_kit::frame::{self, Cover};
-use ahjo_app_kit::panel::EdgeColumn;
+use ahjo_app_kit::panel::{Act, EdgeColumn, Section};
 use ahjo_app_kit::popup::{self, OpensPopup, OpensPopupOnClick};
 use ahjo_app_kit::theme::{FAMILY, Theme, alpha, rgb, theme, ty};
 use ahjo_app_kit::widgets::kit::{self, GripEdge, Kind, Phase};
@@ -342,24 +342,29 @@ impl DeskApp {
         let width = tokens::columns(wide, true, self.config.list_w, self.config.talk_w).0;
         let range = self.column_range(Grip::List, wide);
         let first = tokens::columns(wide, true, None, self.config.talk_w).0;
-        let (close, sized) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (folds, sized) = (cx.entity().downgrade(), cx.entity().downgrade());
         let let_go = cx.entity().downgrade();
+        let close: Act = Rc::new(move |_, cx| {
+            let _ = folds.update(cx, |app, cx| app.toggle_fold(cx));
+        });
+        let list = Section {
+            id: "list",
+            tabs: None,
+            head: self.lists(t, cx).into_any_element(),
+            content: self.side_panel(t, width, moment, window, cx),
+            back: None,
+            close: Some((close.clone(), "Esc, Ctrl+B")),
+        };
         let column = EdgeColumn {
             id: "list",
             left: true,
             width,
             range,
             first_width: first,
-            tabs: None,
-            head: self.lists(t, cx).into_any_element(),
-            content: self.side_panel(t, width, moment, window, cx),
-            under: None,
+            body: vec![(list.render(t).into_any_element(), None)],
             close_shown: None,
             focus: self.list_focus.clone(),
-            back: None,
-            close: Rc::new(move |_, cx| {
-                let _ = close.update(cx, |app, cx| app.toggle_fold(cx));
-            }),
+            close,
             // Escape lets go of Find first, then puts the list away.
             escape: Some(Rc::new(move |_, cx| {
                 let _ = let_go.update(cx, |app, cx| {
@@ -372,7 +377,6 @@ impl DeskApp {
                     }
                 });
             })),
-            close_keys: "Esc, Ctrl+B",
             sized: Rc::new(move |width, keep, _, cx| {
                 let _ = sized.update(cx, |app, cx| {
                     // A double click puts it back at its share of the

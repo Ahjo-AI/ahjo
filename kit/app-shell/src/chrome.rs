@@ -8,10 +8,11 @@ use ahjo_app_kit::hub::{Edge, SideOn};
 use ahjo_app_kit::keys_file;
 use ahjo_app_kit::link::client::LinkState;
 use ahjo_app_kit::menu::MenuRow;
-use ahjo_app_kit::panel::{Act, EdgeColumn, Panel};
+use ahjo_app_kit::panel::{self, Act, EdgeColumn, Panel, PartId, Section};
 use ahjo_app_kit::popup::OpensPopup;
 use ahjo_app_kit::theme::{self, Theme, size, theme};
-use ahjo_app_kit::widgets::{boundary, kit, pane};
+use ahjo_app_kit::widgets::kit::{GripEdge, Phase};
+use ahjo_app_kit::widgets::{boundary, kit};
 use ahjo_app_kit::zoom::Zoom;
 use gpui::{AnyElement, Context, KeyDownEvent, MouseButton, Window, deferred, div, prelude::*, px};
 use std::rc::Rc;
@@ -29,6 +30,15 @@ const MORE_MARK: &str = " …";
 /// The keys a chord was typed with draw over everything, the frame's
 /// notices and stack ([`frame::NOTICES`], [`frame::STACK`]) too.
 const ECHO: usize = 1000;
+
+/// Where a part of the panel is drawn.
+struct PartPlace {
+    id: PartId,
+    width: f32,
+    height: f32,
+    /// The part above it, and how high that is.
+    over: Option<(PartId, f32)>,
+}
 
 /// Which pages' tabs stand on the bar and which wait under More.
 struct Fit {
@@ -487,21 +497,31 @@ impl Shell {
                 m.meta.id == p.page && m.meta.area.is_some_and(|a| off.iter().any(|o| o == a))
             })
         };
-        let mut tab = hub.panel.tabbed_on(page).find(is_on).cloned();
-        let mut passing = hub.panel.all_passing_on(page).find(is_on).cloned();
-        let kept = hub.panel.kept_on(page).find(is_on).cloned();
+        let model = &hub.panel;
+        // Each part's content, from the top: hidden ones too, as they are
+        // drawn while the panel slides out.
+        let kept: Vec<(PartId, Panel, f32)> = (model.standing_on(page))
+            .filter_map(|p| Some((p.id(), p.shown_on(page)?.clone(), p.share())))
+            .filter(|(_, content, _)| is_on(&content))
+            .collect();
+        let mut parts = match model.tabbed_on(page).next() {
+            Some(_) => kept.clone(),
+            None => Vec::new(),
+        };
+        let mut passing = model.all_passing_on(page).find(is_on).cloned();
         let tabs_last = hub.panel.tabs_last();
         let side = hub.side_room();
         let widths = (hub.settings.panel_width, hub.settings.wide_panel_width);
-        let open = tab.is_some() || passing.is_some();
+        let open = !parts.is_empty() || passing.is_some();
         let share = self.panel_slide.share(open, window);
         if open {
-            self.panel_drew_tabs = tab.is_some();
+            self.panel_drew_tabs = !parts.is_empty();
         } else if self.panel_drew_tabs {
-            tab = kept;
+            parts = kept;
         }
         let share = share?;
-        let wide = tab.iter().chain(&passing).any(|p| p.wide);
+        let shown = parts.iter().map(|(_, content, _)| content);
+        let wide = shown.chain(&passing).any(|p| p.wide);
         let view = window.viewport_size();
         let most = size::PANEL_MAX.min(view.width / px(1.) - side - size::PANEL_PAGE_MIN);
         // A window too narrow for the width kept still leaves the page its
@@ -510,34 +530,59 @@ impl Shell {
         let height = view.height / px(1.) - size::TAB_BAR;
         let low = (height * size::PASSING_SHARE).max(size::PASSING_MIN);
         self.is_passing_covered = false;
-        if tab.is_some() && passing.is_some() && height - low < size::PART_MIN {
+        if !parts.is_empty() && passing.is_some() && height - low < size::PART_MIN {
             self.is_passing_covered = tabs_last;
             if tabs_last {
                 passing = None;
             } else {
-                tab = None;
+                parts.clear();
             }
         }
-        // The content on top, and what stands under it.
-        let (shown, under) = match tab {
-            Some(tab) => (tab, passing),
-            None => (passing?, None),
-        };
-        self.is_passing_on_top = shown.passing;
-        let tabs = (!shown.passing).then(|| self.panel_tabs(&shown, width, t, cx));
-        let content = shown.view.clone().into_any_element();
-        let content = if shown.passing {
-            self.passing_area(&shown, content, cx)
-        } else {
-            content
-        };
-        let under = under.map(|p| (self.render_under(&p, t, window, cx), low));
+        let room = height - passing.as_ref().map_or(0., |_| low);
+        let fit = (self.hub.read(cx).panel).fitting(page, room, size::PART_MIN, passing.is_some());
+        if parts.iter().any(|(id, ..)| fit.contains(id)) {
+            parts.retain(|(id, ..)| fit.contains(id));
+        }
+        if parts.is_empty() && passing.is_none() {
+            return None;
+        }
+        self.is_passing_on_top = parts.is_empty();
         let (close, escape, me) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
-        let name = shown.name.clone();
-        let close_shown: Act = Rc::new(move |window, cx| {
-            let _ = me.update(cx, |s, cx| s.close_panel_tab(&name, window, cx));
+        // Alone, what is there for one act closes; what it covers or stands
+        // over comes back.
+        let alone = passing.as_ref().filter(|_| parts.is_empty());
+        let alone = alone.map(|p| p.name.clone());
+        let close: Act = Rc::new(move |window, cx| {
+            let _ = close.update(cx, |s, cx| match &alone {
+                Some(name) => {
+                    s.close_panel_tab(name, window, cx);
+                }
+                None => s.put_panel_away(window, cx),
+            });
         });
-        let alone = shown.passing.then(|| shown.name.clone());
+        let shares: Vec<f32> = parts.iter().map(|(_, _, share)| *share).collect();
+        let heights = panel::heights(&shares, room, size::PART_MIN);
+        let ids: Vec<PartId> = parts.iter().map(|(id, ..)| *id).collect();
+        let mut body = Vec::new();
+        for (i, (id, content, _)) in parts.iter().enumerate() {
+            // The first takes what the others leave.
+            let drawn = PartPlace {
+                id: *id,
+                width,
+                height: heights[i],
+                over: (i > 0).then(|| (ids[i - 1], heights[i - 1])),
+            };
+            let shut = (i == 0).then(|| close.clone());
+            let part = self.render_part(content, drawn, shut, t, window, cx);
+            body.push((part, (i > 0).then_some(heights[i])));
+        }
+        if let Some(p) = &passing {
+            let under = self.render_under(p, parts.is_empty(), close.clone(), t, window, cx);
+            body.push((under, (!parts.is_empty()).then_some(low)));
+        }
+        let close_shown: Act = Rc::new(move |window, cx| {
+            let _ = me.update(cx, |s, cx| s.close_shown_tab(window, cx));
+        });
         let hub = self.hub.clone();
         let column = EdgeColumn {
             id: "panel",
@@ -545,29 +590,13 @@ impl Shell {
             width,
             range: (size::PANEL_MIN.min(most), most),
             first_width: if wide { size::PANEL_WIDE } else { size::PANEL },
-            tabs,
-            head: shown.head(window, cx),
-            content,
-            under,
+            body,
             focus: self.panel_focus.clone(),
-            back: shown.can_go_back(cx).then(|| {
-                let back: Act = Rc::new(move |window, cx| shown.go_back(window, cx));
-                back
-            }),
-            close: Rc::new(move |window, cx| {
-                let _ = close.update(cx, |s, cx| match &alone {
-                    // What it covers or stands over comes back.
-                    Some(name) => {
-                        s.close_panel_tab(name, window, cx);
-                    }
-                    None => s.put_panel_away(window, cx),
-                });
-            }),
+            close,
             close_shown: Some(close_shown),
             escape: Some(Rc::new(move |window, cx| {
                 let _ = escape.update(cx, |s, cx| s.panel_escape(window, cx));
             })),
-            close_keys: "Esc",
             sized: Rc::new(move |width, keep, _, cx| {
                 hub.update(cx, |h, cx| {
                     if wide {
@@ -581,48 +610,101 @@ impl Shell {
         Some(column.render(t, share, window, cx))
     }
 
-    /// What is there for one act, under the tabs: its head with its own
-    /// Close, and its content.
-    fn render_under(
-        &self,
-        panel: &Panel,
+    /// One part of the panel: its tabs, the head of the one showing and its
+    /// content. Pressed or typed in, it is the part the user acts in.
+    fn render_part(
+        &mut self,
+        content: &Panel,
+        place: PartPlace,
+        close: Option<Act>,
         t: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let name = panel.name.clone();
-        let close = kit::close(t, "panel-under-close", Some("Esc")).on_click(cx.listener(
-            move |s, _, window, cx| {
-                s.close_panel_tab(&name, window, cx);
-            },
-        ));
-        let head = pane::head(t)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(size::HEAD_GAP))
-                    .child(panel.head(window, cx)),
+        let id = place.id;
+        let tabs = self.panel_tabs(id, content, place.width, t, cx);
+        let back = content.can_go_back(cx).then(|| {
+            let shown = content.clone();
+            let back: Act = Rc::new(move |window, cx| shown.go_back(window, cx));
+            back
+        });
+        let section = Section {
+            id: "panel",
+            tabs: Some(tabs),
+            head: content.head(window, cx),
+            content: content.view.clone().into_any_element(),
+            back,
+            close: close.map(|close| (close, "Esc")),
+        };
+        // The line above it shares the height with the part there.
+        let grip = place.over.map(|(upper, above)| {
+            let hub = self.hub.clone();
+            let both = above + place.height;
+            let least = size::PART_MIN.min(both / 2.);
+            kit::grip(
+                t,
+                format!("panel-line-{id}"),
+                GripEdge::Top,
+                place.height,
+                (least, both - least),
+                window,
+                cx,
+                move |height, phase, _, cx| {
+                    let share = match phase {
+                        Phase::Reset => 0.5,
+                        Phase::Moving | Phase::Kept => 1. - height / both,
+                    };
+                    hub.update(cx, |h, cx| h.share_panel(upper, id, share, cx));
+                },
             )
-            .child(close);
-        let content = div()
+        });
+        let focus = self.panel_parts[&id].focus.clone();
+        div()
+            .id(("panel-part", id))
+            .debug_selector(move || format!("panel-part-{id}"))
+            .track_focus(&focus)
             .size_full()
-            .flex()
-            .flex_col()
-            .child(head)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .child(panel.view.clone()),
-            )
-            .into_any_element();
-        self.passing_area(panel, content, cx)
+            .relative()
+            .capture_any_mouse_down(cx.listener(move |s, _, _, cx| {
+                s.hub.update(cx, |h, _| h.act_in_panel(Some(id)));
+            }))
+            .capture_key_down(cx.listener(move |s, _, _, cx| {
+                s.hub.update(cx, |h, _| h.act_in_panel(Some(id)));
+            }))
+            .child(section.render(t))
+            .children(self.drop_places(id, place.height, t, cx))
+            .children(grip)
+            .into_any_element()
+    }
+
+    /// What is there for one act, under the tabs or `alone`: its head with
+    /// its own Close, and its content.
+    fn render_under(
+        &self,
+        panel: &Panel,
+        alone: bool,
+        close: Act,
+        t: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (me, name) = (cx.weak_entity(), panel.name.clone());
+        let closes: Act = Rc::new(move |window, cx| {
+            let _ = me.update(cx, |s, cx| s.close_panel_tab(&name, window, cx));
+        });
+        let shown = panel.clone();
+        let section = Section {
+            id: if alone { "panel" } else { "panel-under" },
+            tabs: None,
+            head: panel.head(window, cx),
+            content: panel.view.clone().into_any_element(),
+            back: (alone && panel.can_go_back(cx)).then(|| {
+                let back: Act = Rc::new(move |window, cx| shown.go_back(window, cx));
+                back
+            }),
+            close: Some((if alone { close } else { closes }, "Esc")),
+        };
+        self.passing_area(panel, section.render(t).into_any_element(), cx)
     }
 
     /// The part of the panel that holds what is there for one act: Escape

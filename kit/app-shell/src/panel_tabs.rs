@@ -4,54 +4,100 @@
 
 use crate::shell::Shell;
 use ahjo_app_kit::menu::MenuRow;
-use ahjo_app_kit::panel::Panel;
+use ahjo_app_kit::panel::{Beside, Panel, PartId};
 use ahjo_app_kit::popup::OpensPopup;
-use ahjo_app_kit::theme::{Theme, size};
+use ahjo_app_kit::theme::{Theme, size, theme};
 use ahjo_app_kit::widgets::{kit, pane};
 use gpui::{
-    AnyElement, ClickEvent, Context, MouseButton, SharedString, Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, FocusHandle, MouseButton, ScrollHandle, SharedString, Window,
+    div, prelude::*, px,
 };
 
 /// A tab's words give way in the middle past this many letters.
 const LABEL: usize = 24;
 
+/// One part of the panel as the shell last drew it.
+pub(crate) struct PartDrawn {
+    /// The row of its tabs, and the tab it was last brought to with the
+    /// panel's width then, and whether the row gave way to the list of
+    /// those that do not fit.
+    scroll: ScrollHandle,
+    tab_was: Option<(String, f32, bool)>,
+    /// The keyboard is in the part while it is within.
+    pub(crate) focus: FocusHandle,
+    height: f32,
+}
+
+/// Where a tab is put: in a part, or in one of its own beside a part.
+#[derive(Clone, Copy)]
+enum Place {
+    In(PartId),
+    Beside(PartId, Beside),
+}
+
+/// A tab of the panel being dragged.
+#[derive(Clone)]
+struct DraggedTab {
+    name: String,
+    label: SharedString,
+}
+
+/// What follows the pointer meanwhile: its words.
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        kit::panel(theme(cx))
+            .px(px(size::HEAD_GAP))
+            .child(pane::middle(&self.label, LABEL))
+    }
+}
+
 impl Shell {
-    /// The contents open in the panel that stand on the page shown, in the
-    /// order of their tabs.
-    fn panel_contents(&self, cx: &Context<Self>) -> Vec<Panel> {
+    /// The contents open in part `part` of the panel that stand on the page
+    /// shown, in the order of their tabs.
+    fn part_contents(&self, part: PartId, cx: &Context<Self>) -> Vec<Panel> {
         let page = self.shown_page().unwrap_or_default();
-        let parts = self.hub.read(cx).panel.parts();
-        parts
-            .iter()
-            .flat_map(|p| p.tabs_on(page).cloned())
-            .collect()
+        let part = self.hub.read(cx).panel.part(part);
+        part.map(|p| p.tabs_on(page).cloned().collect())
+            .unwrap_or_default()
     }
 
+    /// The row of part `part`'s tabs, brought to the one shown.
     pub(crate) fn panel_tabs(
         &mut self,
+        part: PartId,
         shown: &Panel,
         width: f32,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let open = self.panel_contents(cx);
+        let open = self.part_contents(part, cx);
+        {
+            let parts = self.hub.read(cx).panel.parts();
+            self.panel_parts
+                .retain(|id, _| parts.iter().any(|p| p.id() == *id));
+        }
+        let drawn = self.panel_parts.entry(part).or_insert_with(|| PartDrawn {
+            scroll: Default::default(),
+            tab_was: None,
+            focus: cx.focus_handle(),
+            height: 0.,
+        });
+        let scroll = drawn.scroll.clone();
         let at = open.iter().position(|p| p.name == shown.name);
-        let past = self.tabs_out_of_sight(open.len());
+        let past = tabs_out_of_sight(&scroll, open.len());
         // The tab shown is brought into sight when it or the row's width
         // changes, not held there: the row can be scrolled.
         let now = Some((shown.name.clone(), width, past > 0));
-        if self.panel_tab_was != now {
-            self.panel_tab_was = now;
+        if drawn.tab_was != now {
+            drawn.tab_was = now;
             if let Some(at) = at {
-                self.panel_scroll.scroll_to_item(at);
+                scroll.scroll_to_item(at);
                 // That goes by the row as last drawn: once more when it is
                 // drawn at its new width.
-                let me = cx.weak_entity();
+                let (me, scroll) = (cx.weak_entity(), scroll.clone());
                 cx.defer(move |cx| {
-                    let _ = me.update(cx, |s, cx| {
-                        s.panel_scroll.scroll_to_item(at);
-                        cx.notify();
-                    });
+                    scroll.scroll_to_item(at);
+                    let _ = me.update(cx, |_, cx| cx.notify());
                 });
             }
         }
@@ -59,9 +105,9 @@ impl Shell {
             .debug_selector(|| "panel-tabs".into())
             .flex_1()
             .items_stretch()
-            .track_scroll(&self.panel_scroll);
+            .track_scroll(&scroll);
         for panel in &open {
-            row = row.child(self.panel_tab(panel, panel.name == shown.name, t, cx));
+            row = row.child(self.panel_tab(part, panel, panel.name == shown.name, t, cx));
         }
         let me = cx.weak_entity();
         let acts = div()
@@ -75,7 +121,8 @@ impl Shell {
                         .tooltip(kit::tip("Every tab"))
                         .on_popup(
                             MouseButton::Left,
-                            self.host.menu_from(me.clone(), |s, _, cx| s.panel_list(cx)),
+                            self.host
+                                .menu_from(me.clone(), move |s, _, cx| s.panel_list(part, cx)),
                         ),
                 )
             })
@@ -86,7 +133,7 @@ impl Shell {
                     .on_popup(
                         MouseButton::Left,
                         self.host
-                            .menu_from(me.clone(), |s, _, cx| s.panel_offers(cx)),
+                            .menu_from(me.clone(), move |s, _, cx| s.panel_offers(part, cx)),
                     ),
             );
         div()
@@ -99,21 +146,9 @@ impl Shell {
             .into_any_element()
     }
 
-    /// How many of the `n` tabs the row did not wholly show when it was
-    /// last drawn.
-    fn tabs_out_of_sight(&self, n: usize) -> usize {
-        let row = self.panel_scroll.bounds();
-        // Where each tab lies before the row is scrolled.
-        let scrolled = self.panel_scroll.offset().x;
-        (0..n)
-            .filter_map(|i| self.panel_scroll.bounds_for_item(i))
-            .map(|tab| (tab.left() + scrolled, tab.right() + scrolled))
-            .filter(|(left, right)| *left < row.left() - px(1.) || *right > row.right() + px(1.))
-            .count()
-    }
-
     fn panel_tab(
         &self,
+        part: PartId,
         panel: &Panel,
         active: bool,
         t: &Theme,
@@ -124,6 +159,10 @@ impl Shell {
         let preview = self.hub.read(cx).panel.is_preview(&name);
         let group = SharedString::from(format!("panel-tab-{name}"));
         let selector = group.to_string();
+        let dragged = DraggedTab {
+            name: name.clone(),
+            label: label.clone(),
+        };
         let (show, close, middle, menu) = (name.clone(), name.clone(), name.clone(), name.clone());
         kit::tab(t, group.clone(), active, cx)
             .group(group.clone())
@@ -155,10 +194,11 @@ impl Shell {
                     s.close_panel_tab(&middle, window, cx);
                 }),
             )
+            .on_drag(dragged, |tab, _, _, cx| cx.new(|_| tab.clone()))
             .on_popup(
                 MouseButton::Right,
                 self.host.menu_from(cx.weak_entity(), move |s, _, cx| {
-                    s.panel_tab_menu(&menu, cx)
+                    s.panel_tab_menu(part, &menu, cx)
                 }),
             )
             .on_click(cx.listener(move |s, e: &ClickEvent, window, cx| {
@@ -204,10 +244,10 @@ impl Shell {
         closes
     }
 
-    fn panel_tab_menu(&mut self, name: &str, cx: &mut Context<Self>) -> Vec<MenuRow> {
+    fn panel_tab_menu(&mut self, part: PartId, name: &str, cx: &mut Context<Self>) -> Vec<MenuRow> {
         let me = cx.weak_entity();
         let (one, rest) = (name.to_owned(), name.to_owned());
-        let others: Vec<String> = (self.panel_contents(cx).into_iter())
+        let others: Vec<String> = (self.part_contents(part, cx).into_iter())
             .map(|p| p.name)
             .filter(|n| *n != rest)
             .collect();
@@ -229,6 +269,15 @@ impl Shell {
                 });
             }));
         }
+        for (beside, words) in [(Beside::Above, "Put above"), (Beside::Below, "Put below")] {
+            let Some(place) = self.place_beside(part, name, beside, cx) else {
+                continue;
+            };
+            let (me, name) = (me.clone(), name.to_owned());
+            rows.push(MenuRow::new(words, move |window, cx| {
+                let _ = me.update(cx, |s, cx| s.put_tab(&name, place, window, cx));
+            }));
+        }
         if !others.is_empty() {
             rows.push(MenuRow::new("Close others", move |window, cx| {
                 let _ = me.update(cx, |s, cx| {
@@ -244,10 +293,10 @@ impl Shell {
         rows
     }
 
-    /// Every tab, the one shown checked.
-    fn panel_list(&mut self, cx: &mut Context<Self>) -> Vec<MenuRow> {
+    /// Every tab of a part, the one shown checked.
+    fn panel_list(&mut self, part: PartId, cx: &mut Context<Self>) -> Vec<MenuRow> {
         let page = self.shown_page().unwrap_or_default();
-        let open = self.panel_contents(cx);
+        let open = self.part_contents(part, cx);
         open.into_iter()
             .map(|p| {
                 let me = cx.weak_entity();
@@ -262,7 +311,7 @@ impl Shell {
 
     /// What can be opened in the panel, with its keys. What is open already
     /// comes forward as it was left.
-    fn panel_offers(&mut self, cx: &mut Context<Self>) -> Vec<MenuRow> {
+    fn panel_offers(&mut self, part: PartId, cx: &mut Context<Self>) -> Vec<MenuRow> {
         let chords = self.chords(cx);
         (chords.into_iter())
             .filter_map(|chord| {
@@ -274,6 +323,12 @@ impl Shell {
                         let is_open = s.hub.read(cx).panel.get(&name).is_some();
                         if is_open {
                             s.show_panel_tab(&name, window, cx);
+                        } else {
+                            // In the part whose plus it is.
+                            s.hub.update(cx, |h, _| {
+                                h.act_in_panel(Some(part));
+                                h.act_in_panel(None);
+                            });
                         }
                         is_open
                     });
@@ -288,4 +343,127 @@ impl Shell {
             })
             .collect()
     }
+
+    /// Where Put above and Put below take the tab of `name` in part `part`:
+    /// into a part of its own, or, alone in its part, into the next one.
+    fn place_beside(
+        &self,
+        part: PartId,
+        name: &str,
+        beside: Beside,
+        cx: &Context<Self>,
+    ) -> Option<Place> {
+        let panel = &self.hub.read(cx).panel;
+        if panel.can_split(name, part) {
+            let height = self.panel_parts.get(&part)?.height;
+            return has_room(height).then_some(Place::Beside(part, beside));
+        }
+        let page = self.shown_page().unwrap_or_default();
+        let ids: Vec<PartId> = panel.standing_on(page).map(|p| p.id()).collect();
+        let at = ids.iter().position(|id| *id == part)?;
+        let next = match beside {
+            Beside::Above => at.checked_sub(1)?,
+            Beside::Below => at + 1,
+        };
+        ids.get(next).map(|id| Place::In(*id))
+    }
+
+    /// Puts the tab of `name` at `place`, the keyboard in it.
+    fn put_tab(&mut self, name: &str, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.hub.update(cx, |h, cx| match place {
+            Place::In(part) => h.move_panel(name, part, cx),
+            Place::Beside(part, beside) => h.split_panel(name, part, beside, cx),
+        });
+        self.show_panel_tab(name, window, cx);
+    }
+
+    /// While a tab is dragged: where it can be let go on part `part`, each
+    /// place outlined under the pointer. Its tab row takes it in; its upper
+    /// and lower half make a part of its own there.
+    pub(crate) fn drop_places(
+        &mut self,
+        part: PartId,
+        height: f32,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if let Some(drawn) = self.panel_parts.get_mut(&part) {
+            drawn.height = height;
+        }
+        if !cx.has_active_drag() {
+            return Vec::new();
+        }
+        let rest = height - size::TAB_BAR;
+        let place = |to: Place, top: f32, height: f32, name: &'static str| {
+            let hub = self.hub.downgrade();
+            let takes = move |name: &str, cx: &gpui::App| {
+                hub.upgrade().is_some_and(|hub| {
+                    let panel = &hub.read(cx).panel;
+                    match to {
+                        Place::In(part) => panel.holding(name).is_some_and(|p| p != part),
+                        Place::Beside(part, _) => panel.can_split(name, part),
+                    }
+                })
+            };
+            let shows = takes.clone();
+            let accent = t.accent;
+            div()
+                .id((name, part))
+                .debug_selector(move || format!("{name}-{part}"))
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(top))
+                .h(px(height))
+                .drag_over::<DraggedTab>(move |d, tab, _, cx| match shows(&tab.name, cx) {
+                    true => d.border_2().border_color(accent),
+                    false => d,
+                })
+                .on_drop(cx.listener(move |s, tab: &DraggedTab, window, cx| {
+                    cx.stop_propagation();
+                    if takes(&tab.name, cx) {
+                        s.put_tab(&tab.name, to, window, cx);
+                    }
+                }))
+                .into_any_element()
+        };
+        let mut places = vec![place(Place::In(part), 0., size::TAB_BAR, "panel-drop-in")];
+        if has_room(height) {
+            let (above, below) = (Beside::Above, Beside::Below);
+            let half = rest / 2.;
+            places.extend([
+                place(
+                    Place::Beside(part, above),
+                    size::TAB_BAR,
+                    half,
+                    "panel-drop-above",
+                ),
+                place(
+                    Place::Beside(part, below),
+                    size::TAB_BAR + half,
+                    half,
+                    "panel-drop-below",
+                ),
+            ]);
+        }
+        places
+    }
+}
+
+/// Whether a part this high can be two.
+fn has_room(height: f32) -> bool {
+    height >= 2. * size::PART_MIN
+}
+
+/// How many of the `n` tabs a row did not wholly show when it was last
+/// drawn.
+fn tabs_out_of_sight(scroll: &ScrollHandle, n: usize) -> usize {
+    let row = scroll.bounds();
+    // Where each tab lies before the row is scrolled.
+    let scrolled = scroll.offset().x;
+    (0..n)
+        .filter_map(|i| scroll.bounds_for_item(i))
+        .map(|tab| (tab.left() + scrolled, tab.right() + scrolled))
+        .filter(|(left, right)| *left < row.left() - px(1.) || *right > row.right() + px(1.))
+        .count()
 }

@@ -5,6 +5,7 @@
 
 use crate::close::{self, CloseGuard};
 use crate::keys::KeysPanel;
+use crate::panel_tabs::PartDrawn;
 use crate::settings_page::SettingsPage;
 use crate::view_control::ViewControl;
 use ahjo_app_kit::chords::{self, Chord, KeyLike, Keyboard, Run, Verdict};
@@ -13,7 +14,7 @@ use ahjo_app_kit::hub::HubEvent;
 use ahjo_app_kit::keymap;
 use ahjo_app_kit::keys_file::{self, Trouble};
 use ahjo_app_kit::page::Meta;
-use ahjo_app_kit::panel::Panel;
+use ahjo_app_kit::panel::{Panel, PartId};
 use ahjo_app_kit::theme::size;
 use ahjo_app_kit::zoom::{self, Zoom};
 use ahjo_app_kit::{Build, Error, Host, Hub, Mounted, declared, mount as mount_page};
@@ -56,10 +57,10 @@ pub struct Shell {
     pub(crate) app_wheel: std::rc::Rc<std::cell::Cell<ahjo_app_kit::zoom::Wheel>>,
     /// How the panel slides as it opens and goes.
     pub(crate) panel_slide: ahjo_app_kit::panel::Slide,
-    /// What the panel showed when the hub last said so, in its tab and
+    /// What the panel showed when the hub last said so, in its parts and
     /// under it: when that goes with the keyboard in it, the keyboard goes
     /// where it can be used.
-    panel_was: (Option<String>, Option<String>),
+    panel_was: (Vec<(PartId, String)>, Option<String>),
     /// The panel drew its tabs when it last showed: they slide out with it.
     pub(crate) panel_drew_tabs: bool,
     /// The tabs cover what is there for one act, for want of room.
@@ -67,11 +68,8 @@ pub struct Shell {
     /// The panel as last drawn holds only what is there for one act, the
     /// tabs hidden or covered: a keyboard anywhere in it is in that.
     pub(crate) is_passing_on_top: bool,
-    /// The row of the panel's tabs, and the tab it was last brought to
-    /// with the panel's width then, and whether the row gave way to the
-    /// list of those that do not fit.
-    pub(crate) panel_scroll: gpui::ScrollHandle,
-    pub(crate) panel_tab_was: Option<(String, f32, bool)>,
+    /// The parts of the panel as the shell draws them.
+    pub(crate) panel_parts: HashMap<PartId, PartDrawn>,
     /// The panel's area: the keyboard is in the panel while it is within.
     pub(crate) panel_focus: FocusHandle,
     /// The part of it that holds what is there for one act.
@@ -244,8 +242,7 @@ impl Shell {
             panel_drew_tabs: false,
             is_passing_covered: false,
             is_passing_on_top: false,
-            panel_scroll: Default::default(),
-            panel_tab_was: None,
+            panel_parts: HashMap::new(),
             panel_focus,
             passing_focus,
             page_press: None,
@@ -311,13 +308,34 @@ impl Shell {
     /// The keyboard goes to panel content `content`: where it says, or to
     /// its part of the panel, whose keys then work over it.
     pub(crate) fn focus_panel(&self, content: &Panel, window: &mut Window, cx: &mut Context<Self>) {
-        let area = if content.passing {
-            &self.passing_focus
-        } else {
-            &self.panel_focus
+        let part = self.hub.read(cx).panel.holding(&content.name);
+        let area = match part.and_then(|id| self.panel_parts.get(&id)) {
+            _ if content.passing => &self.passing_focus,
+            Some(part) => &part.focus,
+            // Not drawn yet.
+            None => &self.panel_focus,
         };
         let focus = content.focus(cx).unwrap_or(area.clone());
         window.focus(&focus, cx);
+    }
+
+    /// The part of the panel the keyboard is in.
+    pub(crate) fn focused_part(&self, window: &Window, cx: &gpui::App) -> Option<PartId> {
+        let mut parts = self.panel_parts.iter();
+        parts
+            .find(|(_, part)| part.focus.contains_focused(window, cx))
+            .map(|(id, _)| *id)
+    }
+
+    /// Ctrl+W in the panel: closes the tab showing where the keyboard is.
+    pub(crate) fn close_shown_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.shown_page().unwrap_or_default();
+        let panel = &self.hub.read(cx).panel;
+        let held = self.focused_part(window, cx);
+        let held = held.and_then(|id| panel.part(id)?.shown_on(page));
+        if let Some(name) = held.or(panel.last_shown_on(page)).map(|p| p.name.clone()) {
+            self.close_panel_tab(&name, window, cx);
+        }
     }
 
     /// The panel hides with its tabs kept, by its Close or a key. Content
@@ -367,6 +385,7 @@ impl Shell {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.hub.update(cx, |h, _| h.act_in_panel(None));
         let hub = self.hub.read(cx);
         let is_beside = hub.panel_is_open() && hub.frame.read(cx).stack.top().is_none();
         self.page_press = (is_beside && e.button == MouseButton::Left).then_some(e.position);
@@ -497,7 +516,7 @@ impl Shell {
             HubEvent::HidePanel => {
                 let hub = self.hub.read(cx);
                 let page = self.shown_page().unwrap_or_default();
-                let covered = hub.panel.tabbed_on(page).next();
+                let covered = hub.panel.last_shown_on(page);
                 // A page hides its tab, which the user does not see: they
                 // asked for it.
                 match covered.filter(|_| self.is_passing_on_top) {
@@ -518,18 +537,30 @@ impl Shell {
                 // there now, else back to the page or the layer on top.
                 let hub = self.hub.read(cx);
                 let page = self.shown_page().unwrap_or_default();
-                let tab = hub.panel.tabbed_on(page).next().cloned();
+                let parts: Vec<(PartId, String)> = (hub.panel.tabs_shown_on(page))
+                    .map(|(id, p)| (id, p.name.clone()))
+                    .collect();
+                let tab = hub.panel.last_shown_on(page).cloned();
                 let passing = hub.panel.passing_on(page).cloned();
-                let name = |p: &Option<Panel>| p.as_ref().map(|p| p.name.clone());
-                let now = (name(&tab), name(&passing));
+                let now = (parts, passing.as_ref().map(|p| p.name.clone()));
                 let was = std::mem::replace(&mut self.panel_was, now.clone());
-                // What the keyboard is in, and what is there first now.
+                // What the keyboard is in, and what is there now.
                 let in_passing =
                     self.is_passing_on_top || self.passing_focus.contains_focused(window, cx);
                 let (is_same, now) = if in_passing {
                     (was.1 == now.1, passing.or(tab))
                 } else {
-                    (was.0 == now.0, tab.or(passing))
+                    let held = self.focused_part(window, cx);
+                    let of = |parts: &[(PartId, String)]| {
+                        let mut parts = parts.iter();
+                        parts
+                            .find(|(id, _)| Some(*id) == held)
+                            .map(|(_, name)| name.clone())
+                    };
+                    let after = of(&now.0);
+                    let there = after.as_deref().and_then(|name| hub.panel.get(name));
+                    let there = there.cloned().or(tab).or(passing);
+                    (held.is_some() && of(&was.0) == after, there)
                 };
                 if !is_same && self.panel_focus.contains_focused(window, cx) {
                     match now {

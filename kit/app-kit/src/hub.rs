@@ -626,6 +626,39 @@ impl Hub {
         self.change_panel(cx, |h| h.panel.select(name));
     }
 
+    /// The user pressed or typed in part `part` of the panel, or elsewhere.
+    pub fn act_in_panel(&mut self, part: Option<crate::panel::PartId>) {
+        self.panel.act_in(part);
+    }
+
+    /// Puts the tab of `name` in a part of its own above or below `part`.
+    pub fn split_panel(
+        &mut self,
+        name: &str,
+        part: crate::panel::PartId,
+        beside: crate::panel::Beside,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_panel(cx, |h| h.panel.split(name, part, beside));
+    }
+
+    /// Moves the tab of `name` to `part`.
+    pub fn move_panel(&mut self, name: &str, part: crate::panel::PartId, cx: &mut Context<Self>) {
+        self.change_panel(cx, |h| h.panel.move_to(name, part));
+    }
+
+    /// Shares the height of two parts anew, `share` of it to the upper one.
+    pub fn share_panel(
+        &mut self,
+        upper: crate::panel::PartId,
+        lower: crate::panel::PartId,
+        share: f32,
+        cx: &mut Context<Self>,
+    ) {
+        self.panel.share_out(upper, lower, share);
+        cx.notify();
+    }
+
     /// Keeps the tab of content `name`, merely clicked until now.
     pub fn keep_panel(&mut self, name: &str, cx: &mut Context<Self>) {
         if self.panel.keep(name) {

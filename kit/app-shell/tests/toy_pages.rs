@@ -1401,6 +1401,136 @@ fn what_is_there_for_one_act_stands_under_the_tabs(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 
+/// A tab put below from its menu stands in a part of its own, and what is
+/// clicked in one part opens in the other. The line between them is dragged
+/// and set even again; Ctrl+W closes the tab the keyboard is in; a part goes
+/// with its last tab; and a low window has the part last used alone.
+#[gpui::test]
+fn a_panel_in_two_parts_keeps_one_in_view_while_the_other_changes(cx: &mut TestAppContext) {
+    use ahjo_app_kit::panel::Panel;
+    let node = fake_node(Arc::new(Mutex::new(vec![])));
+    let settings = settings_path("panel-parts");
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let path = settings.clone();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(PAGES, Some(node), Some(path), window, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.activate_window());
+    let host = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy-a", &[]));
+    let high = gpui::size(px(1400.), px(900.));
+    cx.simulate_resize(high);
+    let [issue, file, other] =
+        ["issue", "file", "other"].map(|name| cx.new(|cx| Note::new(name, cx)));
+    let show = |cx: &mut VisualTestContext, note: &Entity<Note>| {
+        cx.update(|window, cx| {
+            host.show_panel(Panel::new(note.read(cx).name, note.clone()), cx);
+            let focus = note.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+    };
+    let focused = |cx: &mut VisualTestContext, note: &Entity<Note>| {
+        cx.update(|window, cx| note.read(cx).focus.is_focused(window))
+    };
+    let drawn = |cx: &mut VisualTestContext, name: &'static str| cx.debug_bounds(name).is_some();
+    let place = |cx: &mut VisualTestContext, name: &'static str| {
+        cx.debug_bounds(name)
+            .unwrap_or_else(|| panic!("{name} drawn"))
+    };
+    show(cx, &issue);
+    show(cx, &file);
+    assert!(!drawn(cx, "issue"), "in one part the new tab covers it");
+
+    // Put below: both in view, the file with the keyboard.
+    ahjo_testkit::app::right_click(cx, "panel-tab-toy-a/file");
+    ahjo_testkit::app::click(cx, "menu-label-Put below");
+    cx.run_until_parked();
+    let (above, below) = (place(cx, "issue"), place(cx, "file"));
+    assert!(above.bottom() <= below.top(), "one under the other");
+    assert!(focused(cx, &file));
+
+    // Opened from the issue, another stands in the file's part.
+    let at = ahjo_testkit::app::held_still(cx, "issue").center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    show(cx, &other);
+    assert!(drawn(cx, "issue") && drawn(cx, "other") && !drawn(cx, "file"));
+
+    // The line between them is dragged, and a double click sets it even.
+    let line = shell.read_with(cx, |s, cx| {
+        let panel = &s.hub().read(cx).panel;
+        format!(
+            "panel-line-{}",
+            panel.holding("toy-a/other").expect("its part")
+        )
+    });
+    let even = place(cx, "issue").size.height;
+    let from = ahjo_testkit::app::held_still(cx, &line).center();
+    let to = gpui::point(from.x, from.y + px(120.));
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_down(from, left, none);
+    cx.simulate_mouse_move(to, left, none);
+    cx.simulate_mouse_up(to, left, none);
+    cx.run_until_parked();
+    let taller = place(cx, "issue").size.height - even;
+    assert!((f32::from(taller) - 120.).abs() < 2., "{taller}");
+
+    // Too low for two, the part last used stands alone; both are back as
+    // they were with the room.
+    let shared = place(cx, "issue").size.height;
+    cx.simulate_resize(gpui::size(high.width, px(400.)));
+    cx.run_until_parked();
+    assert!(drawn(cx, "other") && !drawn(cx, "issue"));
+    cx.simulate_resize(high);
+    cx.run_until_parked();
+    assert_eq!(place(cx, "issue").size.height, shared);
+
+    // Ctrl+W closes the tab the keyboard is in, and the one before it in
+    // that part shows with the keyboard; the last takes the part with it.
+    cx.update(|window, cx| window.focus(&other.read(cx).focus.clone(), cx));
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(drawn(cx, "issue") && drawn(cx, "file") && !drawn(cx, "other"));
+    assert!(focused(cx, &file));
+    cx.simulate_keystrokes("ctrl-w");
+    cx.run_until_parked();
+    assert!(drawn(cx, "issue") && !drawn(cx, "file") && focused(cx, &issue));
+    assert!(place(cx, "issue").size.height > shared, "it has the height");
+
+    // Alone in its part, a tab is put into the next one.
+    show(cx, &file);
+    ahjo_testkit::app::right_click(cx, "panel-tab-toy-a/file");
+    ahjo_testkit::app::click(cx, "menu-label-Put above");
+    cx.run_until_parked();
+    assert!(place(cx, "file").bottom() <= place(cx, "issue").top());
+    ahjo_testkit::app::right_click(cx, "panel-tab-toy-a/file");
+    ahjo_testkit::app::click(cx, "menu-label-Put below");
+    cx.run_until_parked();
+    assert!(drawn(cx, "file") && !drawn(cx, "issue") && focused(cx, &file));
+    assert!(drawn(cx, "panel-tab-toy-a/issue"), "in one part again");
+
+    // Dragged to the lower half, it has a part of its own there.
+    let from = ahjo_testkit::app::held_still(cx, "panel-tab-toy-a/file").center();
+    let low = place(cx, "panel-right");
+    let to = gpui::point(low.center().x, low.bottom() - px(40.));
+    cx.simulate_mouse_down(from, left, none);
+    cx.simulate_mouse_move(from + gpui::point(px(12.), px(12.)), left, none);
+    cx.simulate_mouse_move(to, left, none);
+    cx.simulate_mouse_up(to, left, none);
+    cx.run_until_parked();
+    assert!(place(cx, "issue").bottom() <= place(cx, "file").top());
+    assert!(focused(cx, &file));
+
+    // Hidden and shown, both parts are back.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!shell.read_with(cx, |s, cx| s.hub().read(cx).panel_is_open()));
+    show(cx, &file);
+    assert!(drawn(cx, "issue") && drawn(cx, "file"));
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
 /// The list of tabs stands at the row's end from the first tab that does
 /// not fit, not one later, and not while all of them do.
 #[gpui::test]
