@@ -19,7 +19,6 @@ pub struct RunSettings {
     pub claude_transcripts: Option<PathBuf>,
     pub codex_transcripts: Option<PathBuf>,
     pub pi_transcripts: Option<PathBuf>,
-    pub notify_command: Option<PathBuf>,
     /// This node's environment as a step's `node` names it,
     /// `<node>/<environment>`; a step naming another runs there.
     pub environment: String,

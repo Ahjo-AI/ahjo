@@ -121,7 +121,6 @@ pub fn build_with_executor(
             environment,
             repositories,
             run_workspace_root,
-            notify_command: notify_command.clone(),
             on_block: Some(ahjo_relay_engine::OnBlock(Arc::new(move |run, reason| {
                 blocked_events.record(
                     "relay",
