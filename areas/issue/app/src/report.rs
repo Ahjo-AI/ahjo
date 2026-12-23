@@ -31,8 +31,8 @@ use ahjo_core::NodeId;
 use ahjo_issue_contract::commands::{EditIssue, FileReport, IssueKind, ListIssues, Report as Kept};
 use ahjo_terminals_contract::drawn::{Drawn, SeatsDrawn, SessionsDrawn, Showing};
 use gpui::{
-    App, AppContext, ClipboardItem, Context, Div, Entity, Focusable, FontWeight, Image,
-    ImageFormat, Render, SharedString, Stateful, Window, div, prelude::*, px,
+    App, AppContext, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
+    Image, ImageFormat, Render, SharedString, Stateful, Window, div, prelude::*, px,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -102,6 +102,8 @@ pub(crate) struct Report {
     /// The text gets the keyboard back when next drawn: a choice made as
     /// the projects came, where no window was at hand.
     refocus: bool,
+    /// Has the keyboard while it is sent, when nothing in it changes.
+    still: FocusHandle,
     /// Filing was asked for with no project: the list opens when next
     /// drawn, where the search can take the keyboard.
     choose: bool,
@@ -174,6 +176,7 @@ impl Report {
             pending_projects: 0,
             submitted: false,
             refocus: false,
+            still: cx.focus_handle(),
             choose: false,
             evidence: None,
             layer: None,
@@ -500,6 +503,7 @@ impl Report {
             let mut lost = Vec::new();
             // Small ones of those that did.
             let mut sent = Vec::new();
+            let mut areas = 0;
             if let Some(evidence) = evidence {
                 let areas_only = matches!(sends, Sends::Areas(_));
                 let kept = match &evidence.picture {
@@ -516,7 +520,9 @@ impl Report {
                         kept
                     }
                 };
-                attached = evidence_text(&evidence, kept.as_ref().err(), areas_only);
+                // Session names go only with a picture he saw them on.
+                let names = !areas_only && evidence.picture.is_ok();
+                attached = evidence_text(&evidence, kept.as_ref().err(), names);
                 picture = kept.ok();
                 if let Ok(whole) = &evidence.picture
                     && (picture.is_some() || areas_only)
@@ -527,8 +533,11 @@ impl Report {
                             Some(close) => {
                                 let close = Arc::new(close);
                                 let one = keep_picture(&this, &node, &close, cx).await;
-                                if areas_only && one.is_ok() && sent.len() < SHOWN {
-                                    sent.extend(small(&close));
+                                if areas_only && one.is_ok() {
+                                    areas += 1;
+                                    if sent.len() < SHOWN {
+                                        sent.extend(small(&close));
+                                    }
                                 }
                                 Some(one)
                             }
@@ -566,8 +575,11 @@ impl Report {
                                 .update(cx, |field, cx| field.set("", false, cx));
                             report.close(cx);
                         }
+                        // The pictures shown are not all that went.
+                        let more = (areas > SHOWN).then(|| format!("{areas} areas sent"));
                         let and = |said: String| -> String {
                             std::iter::once(said)
+                                .chain(more)
                                 .chain(lost)
                                 .collect::<Vec<_>>()
                                 .join(", ")
@@ -845,9 +857,9 @@ async fn keep_picture(
 
 /// What the filed issue says of what went with it: where the picture is
 /// kept (`picture`, its path on the project's node or why there is none)
-/// and what the window showed. With `areas_only` it names no session: one
-/// may stand outside what the user marked.
-fn evidence_text(evidence: &Evidence, no_picture: Option<&String>, areas_only: bool) -> String {
+/// and what the window showed. It names the sessions only with `names`:
+/// one may stand outside what the user marked, or saw.
+fn evidence_text(evidence: &Evidence, no_picture: Option<&String>, names: bool) -> String {
     let state = &evidence.state;
     let or = |text: &str, none: &str| {
         if text.is_empty() {
@@ -893,7 +905,7 @@ fn evidence_text(evidence: &Evidence, no_picture: Option<&String>, areas_only: b
     } else {
         format!("Popups and layers: {}", state.surfaces.join(", "))
     });
-    if areas_only {
+    if !names {
         return lines.join("\n");
     }
     // Which session had the keyboard says nothing of what the report is
@@ -913,6 +925,12 @@ impl Render for Report {
         if std::mem::take(&mut self.refocus) {
             field::focus(&self.field, window, cx);
         }
+        // What goes was read when it was sent: nothing here changes until
+        // the node answers. Escape still puts it away.
+        let sending = self.filing;
+        if sending && !self.still.is_focused(window) {
+            window.focus(&self.still, cx);
+        }
         if std::mem::take(&mut self.choose) && !self.choosing {
             self.start_choosing(window, cx);
         }
@@ -929,6 +947,8 @@ impl Render for Report {
             div()
                 .id("report-box")
                 .debug_selector(|| "report-box".into())
+                .track_focus(&self.still)
+                .relative()
                 // Escape puts the list away before it closes the report.
                 // The layer leaves Escape to it; on the frozen screen it
                 // comes here before the screen's.
@@ -994,7 +1014,8 @@ impl Render for Report {
                 .children(projects)
                 .when_some(self.error.clone(), |d, error| {
                     d.child(kit::note(&t, error, Some(t.error)))
-                }),
+                })
+                .when(sending, |d| d.child(div().absolute().inset_0().occlude())),
         )
     }
 }
@@ -1172,7 +1193,15 @@ impl Issue {
                     report.update(cx, |r, _| r.layer = Some(layer));
                     return;
                 }
-                Err(e) => log::warn!("the report opens over the page: {}", e.message),
+                Err(e) => {
+                    log::warn!("the report opens over the page: {}", e.message);
+                    // Nobody has seen this picture, so it does not go.
+                    report.update(cx, |r, _| {
+                        if let Some(evidence) = &mut r.evidence {
+                            evidence.picture = Err(format!("it could not be shown: {}", e.message));
+                        }
+                    });
+                }
             }
         }
         let opener = window.focused(cx);

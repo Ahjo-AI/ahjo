@@ -330,7 +330,7 @@ Paths are under `kit/app-kit/src` (`ahjo_app_kit`). `kit::` means
 | Tokens | every colour, size, corner, type size and motion | `theme` (`size`, `ty`, `board`, `fade`, `motion`), and a page's own tokens beside the page |
 | Web view | a web page inside the window, on Windows | `web_view::WebSurface`, `WebViewSetup`, `Scheme` |
 | Window evidence | what a report attaches: pixels, pins and the app's state | `Host::capture`, `Host::capture_screen`, `Host::window_state` |
-| Pin layer | pointing at what a report is about, over a frozen picture | `pin_layer::open`, `PinLayer::set_report`, `PinLayerEvent`, `pin_layer::close` |
+| Pin layer | choosing what of the screen a report sends, by marking it on a frozen picture | `pin_layer::open`, `PinLayer::set_report`, `PinLayer::sends`, `Sends`, `PinLayerEvent`, `pin_layer::close` |
 | Own window | content in its own window, with the kit frame | `own_window::open` |
 | App zoom | the whole app's size, the window's own scale | `zoom::app` |
 | Shortcuts | which keys run which action: a page declares a chord with its name, group and default keys, and the user's `keys.toml` beside `app.json` changes a group or one action. What runs a key and every hint of it read the same map, so a hint is never written by hand | `chords::Chord`, `keymap`, `keys_file::keys`, `keys_file::hint`, `MenuRow::runs_on`, `zoom::from_key` |

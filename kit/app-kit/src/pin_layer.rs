@@ -244,10 +244,19 @@ impl Mark {
         }
     }
 
-    fn moved(self, by: Point<Pixels>) -> Mark {
+    /// Moved `by`, and kept whole on a layer of size `screen`: what is
+    /// marked is always there to see, and to send.
+    fn moved(self, by: Point<Pixels>, screen: Size<Pixels>) -> Mark {
+        let on = |at: Point<Pixels>, size: Size<Pixels>| {
+            let most = |long: Pixels, size: Pixels| (long - size).max(px(0.));
+            point(
+                at.x.clamp(px(0.), most(screen.width, size.width)),
+                at.y.clamp(px(0.), most(screen.height, size.height)),
+            )
+        };
         match self {
-            Mark::Spot(at) => Mark::Spot(at + by),
-            Mark::Area(b) => Mark::Area(Bounds::new(b.origin + by, b.size)),
+            Mark::Spot(at) => Mark::Spot(on(at + by, sz(px(0.), px(0.)))),
+            Mark::Area(b) => Mark::Area(Bounds::new(on(b.origin + by, b.size), b.size)),
         }
     }
 
@@ -316,9 +325,10 @@ pub enum PinLayerEvent {
 /// What a press held down is doing.
 #[derive(Clone, Copy)]
 enum Press {
-    /// Pressed on the picture: a spot when let go where it was, else an
-    /// area from here.
-    Pointing(Point<Pixels>),
+    /// Pressed on the picture at `from`: a spot when let go without having
+    /// `drawn` an area. One drawn and taken back to where it began marks
+    /// nothing.
+    Pointing { from: Point<Pixels>, drawn: bool },
     /// Moving pin `index`, which stood at `was` when pressed at `from`.
     Moving {
         index: usize,
@@ -461,7 +471,8 @@ pub fn close(layer: &Entity<PinLayer>, cx: &mut App) {
 }
 
 impl PinLayer {
-    /// The report box, shown beside the first pin; `focus` is its text,
+    /// The report box, shown beside the first pin, or in the middle when
+    /// what goes has none; `focus` is its text,
     /// where the keyboard goes back after every pin.
     pub fn set_report(&mut self, view: AnyView, focus: FocusHandle, cx: &mut Context<Self>) {
         self.report = Some(view);
@@ -543,12 +554,11 @@ impl PinLayer {
     }
 
     /// After any change to the pins: the owner hears, and the keyboard
-    /// goes back to the report's text.
+    /// goes back to the report's text, or stays here while the box is away.
     fn marked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.emit(PinLayerEvent::Marked);
-        if let Some(focus) = &self.report_focus {
-            window.focus(focus, cx);
-        }
+        let text = (self.report_focus.as_ref()).filter(|_| self.sends().is_some());
+        window.focus(text.unwrap_or(&self.focus), cx);
         cx.notify();
     }
 
@@ -565,27 +575,38 @@ impl PinLayer {
             window.prevent_default();
             return;
         }
-        self.press = Some(Press::Pointing(e.position));
+        self.press = Some(Press::Pointing {
+            from: e.position,
+            drawn: false,
+        });
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
     fn moved_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.pointer = Some(at);
-        if let Some(Press::Moving { index, from, was }) = self.press
-            && let Some(mark) = self.marks.get_mut(index)
-        {
-            *mark = was.moved(at - from);
+        match &mut self.press {
+            Some(Press::Moving { index, from, was }) => {
+                if let Some(mark) = self.marks.get_mut(*index) {
+                    *mark = was.moved(at - *from, self.screen);
+                }
+            }
+            Some(Press::Pointing { from, drawn }) => {
+                *drawn |= dragged(*from, at, self.screen).is_some();
+            }
+            None => {}
         }
         cx.notify();
     }
 
     fn released(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         match self.press.take() {
-            Some(Press::Pointing(from)) => {
-                let area = dragged(from, at, window.viewport_size());
-                let mark = area.map_or(Mark::Spot(from), Mark::Area);
-                self.mark(mark, window, cx);
+            Some(Press::Pointing { from, drawn }) => {
+                match dragged(from, at, window.viewport_size()) {
+                    Some(area) => self.mark(Mark::Area(area), window, cx),
+                    None if drawn => self.marked(window, cx),
+                    None => self.mark(Mark::Spot(from), window, cx),
+                }
             }
             Some(Press::Moving { .. }) => self.marked(window, cx),
             None => {}
@@ -595,20 +616,22 @@ impl PinLayer {
     fn take_away(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index < self.marks.len() && !self.carrying {
             self.marks.remove(index);
-            self.marked(window, cx);
+            // A mark held at the same time is let go: its place in the list
+            // may be another's now.
+            self.press = None;
             if self.marks.is_empty() {
                 // Nothing goes until the user chooses again, not even what
                 // was chosen before the marks.
                 self.chosen = None;
-                window.focus(&self.focus, cx);
             }
+            self.marked(window, cx);
         }
     }
 
     /// The area a held drag would mark, once it is long enough for one.
     fn dragging(&self, screen: Size<Pixels>) -> Option<Bounds<Pixels>> {
         match (self.press, self.pointer) {
-            (Some(Press::Pointing(from)), Some(at)) => dragged(from, at, screen),
+            (Some(Press::Pointing { from, .. }), Some(at)) => dragged(from, at, screen),
             _ => None,
         }
     }
@@ -670,7 +693,7 @@ fn bird(image: &Arc<Image>, size: f32, middle: Point<Pixels>, opacity: f32) -> g
 }
 
 /// The middle of the raven perched at a pin: up and to the left of it, or
-/// under it near the top edge, never over what it marks.
+/// under it near the top edge. On an area he stands on its edge.
 fn perch(mark: Mark) -> Point<Pixels> {
     let b = mark.bounds();
     let (x, y) = if b.top() < px(RAVEN + EDGE) {
@@ -1002,7 +1025,17 @@ impl PinLayer {
                         format!("Whole {}", self.whole),
                         Sends::Whole,
                     ))
-                    .children(way("send-note", "Only a note".into(), Sends::Note)),
+                    .children(way("send-note", "Only a note".into(), Sends::Note))
+                    // The box has one of its own once it is there.
+                    .when(self.chosen.is_none(), |d| {
+                        d.child(
+                            kit::close(t, "pin-leave", Some("Esc"))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(
+                                    cx.listener(|layer, _, window, cx| layer.leave(window, cx)),
+                                ),
+                        )
+                    }),
             )
     }
 }
@@ -1050,6 +1083,7 @@ impl Render for PinLayer {
                 ))
                 .into_any_element(),
         };
+        let shade_name = if dark { "pin-dark" } else { "pin-light" };
         let hint = (self.marks.is_empty() && !self.carrying && self.press.is_none())
             .then(|| self.hint(&t, cx));
         let area = dragging.map(|b| lit(&t, &self.picture, screen, b, b));
@@ -1145,7 +1179,7 @@ impl Render for PinLayer {
                     .size_full()
                     .object_fit(ObjectFit::Fill),
             )
-            .child(shade)
+            .child(div().debug_selector(move || shade_name.into()).child(shade))
             .children(hint)
             .children(area)
             .children(pins)
@@ -1193,6 +1227,23 @@ mod tests {
         // picture's start.
         let area = Mark::Area(Bounds::new(point(px(-3.), px(0.3)), sz(px(10.), px(1.))));
         assert_eq!(area.in_picture(point(1.5, 1.5)), (0, 0, 11, 2));
+    }
+
+    #[test]
+    fn a_moved_mark_stays_whole_on_the_screen() {
+        let screen = sz(px(800.), px(600.));
+        let at = |x: f32, y: f32| point(px(x), px(y));
+        let area = |x, y| Mark::Area(Bounds::new(at(x, y), sz(px(100.), px(50.))));
+        assert_eq!(area(10., 10.).moved(at(5., 5.), screen), area(15., 15.));
+        assert_eq!(area(10., 10.).moved(at(-900., 0.), screen), area(0., 10.));
+        assert_eq!(
+            area(10., 10.).moved(at(2000., 2000.), screen),
+            area(700., 550.)
+        );
+        assert_eq!(
+            Mark::Spot(at(10., 10.)).moved(at(2000., -20.), screen),
+            Mark::Spot(at(800., 0.))
+        );
     }
 
     #[test]

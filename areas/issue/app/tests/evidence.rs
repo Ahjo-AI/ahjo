@@ -201,7 +201,7 @@ fn drag(layer: &mut gpui::VisualTestContext, from: (f32, f32), to: (f32, f32)) {
     layer.simulate_mouse_move(at(to), left, none);
     layer.simulate_mouse_up(at(to), left, none);
     until(layer, "the report box beside the area", |cx| {
-        cx.debug_bounds("report-goes").is_some()
+        cx.debug_bounds("report-goes").is_some() && cx.debug_bounds("pin-dark").is_some()
     });
 }
 
@@ -283,19 +283,19 @@ fn file_report(
     input_cx: &mut gpui::VisualTestContext,
     shell: &gpui::Entity<ahjo_app_shell::Shell>,
     input: &str,
-) -> usize {
+) -> Vec<(u32, u32)> {
     input_cx.simulate_input(input);
     input_cx.simulate_keystrokes("ctrl-enter");
     said(cx, shell, "Filed evidence-")
 }
 
 /// Waits for the status line to say what starts with `words`, and clears it:
-/// how many pictures it showed.
+/// the width and height of each picture it showed.
 fn said(
     cx: &mut gpui::VisualTestContext,
     shell: &gpui::Entity<ahjo_app_shell::Shell>,
     words: &str,
-) -> usize {
+) -> Vec<(u32, u32)> {
     until(cx, words, |cx| {
         shell.read_with(cx, |s, cx| {
             s.hub()
@@ -311,7 +311,14 @@ fn said(
         s.hub().update(cx, |h, cx| {
             h.frame.update(cx, |f, cx| {
                 cx.notify();
-                f.status.take().map_or(0, |s| s.pictures.len())
+                let shown = f.status.take().map_or(Vec::new(), |s| s.pictures);
+                (shown.iter())
+                    .map(|p| {
+                        let png = png::Decoder::new(std::io::Cursor::new(p.bytes()));
+                        let reader = png.read_info().unwrap();
+                        (reader.info().width, reader.info().height)
+                    })
+                    .collect()
             })
         })
     })
@@ -667,7 +674,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     assert!(frozen.debug_bounds("report-sends-areas").is_some());
     to_project(&mut frozen);
     let shown = file_report(cx, &mut frozen, &shell, "Only this part");
-    assert_eq!(shown, 1, "what was sent is shown");
+    assert_eq!(shown, [(168, 112)], "the area that was sent is shown");
     gone(cx);
     assert_eq!(sent_since(&before), [marked], "only the area is sent");
     let report = kept_report(&running.store, 11);
@@ -732,7 +739,8 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
         cx.debug_bounds("report-sends-note").is_some()
     });
     to_project(&mut plain);
-    assert_eq!(file_report(cx, &mut plain, &shell, "Words alone"), 0);
+    assert!(plain.debug_bounds("pin-dark").is_some());
+    assert!(file_report(cx, &mut plain, &shell, "Words alone").is_empty());
     gone(cx);
     assert!(sent_since(&before).is_empty());
     let report = kept_report(&running.store, 14);
@@ -777,7 +785,14 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     pin_at(&mut frozen, (120., 200.));
     drag(&mut frozen, (100., 30.), (400., 34.));
     frozen.simulate_input("Three places");
+    // What is typed while it is sent would not go, so it is not taken.
+    std::fs::write(&held, "").unwrap();
     frozen.simulate_keystrokes("ctrl-enter");
+    until(&mut frozen, "filing", |cx| {
+        cx.debug_bounds("pin-raven-carrying").is_some()
+    });
+    frozen.simulate_input(" and more");
+    std::fs::remove_file(&held).unwrap();
     until(&mut frozen, "the refusal", |cx| {
         cx.debug_bounds("pin-raven-carrying").is_none() && cx.debug_bounds("pin-raven").is_some()
     });
@@ -786,6 +801,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     let before = dropped();
     file_report(cx, &mut frozen, &shell, "");
     gone(cx);
+    assert_eq!(filed_title(&running.store, 16), "Three places");
     let (flat, tall): (Cut, Cut) = (((200, 44), (600, 40)), ((1544, 200), (40, 400)));
     assert_eq!(sent_since(&before), [flat, marked, tall]);
     let report = kept_report(&running.store, 16);
@@ -817,6 +833,16 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
         cx.debug_bounds("pin-report").is_none() && cx.debug_bounds("pin-hint").is_some()
     });
     frozen.simulate_keystrokes("enter");
+    // A drag taken back to where it began chooses nothing either.
+    let at = |x: f32| gpui::point(gpui::px(x), gpui::px(300.));
+    let left = gpui::MouseButton::Left;
+    frozen.simulate_mouse_down(at(300.), left, none);
+    frozen.simulate_mouse_move(at(500.), left, none);
+    assert!(frozen.debug_bounds("pin-dark").is_some());
+    frozen.simulate_mouse_move(at(302.), left, none);
+    frozen.simulate_mouse_up(at(302.), left, none);
+    assert!(frozen.debug_bounds("pin-report").is_none());
+    assert!(frozen.debug_bounds("pin-light").is_some());
     let button = frozen.debug_bounds("send-note").unwrap().center();
     frozen.simulate_click(button, none);
     until(&mut frozen, "only the note", |cx| {
@@ -830,6 +856,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     until(&mut frozen, "the whole screen", |cx| {
         cx.debug_bounds("report-sends-whole").is_some()
     });
+    assert!(frozen.debug_bounds("pin-light").is_some());
     assert!(sent_since(&before).is_empty(), "nothing went meanwhile");
     frozen.simulate_input("All of it");
     let button = frozen.debug_bounds("report-sends-whole").unwrap().center();
@@ -838,6 +865,30 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     gone(cx);
     assert_eq!(sent_since(&before), [((0, 0), (1600, 1200))]);
     assert!(kept_report(&running.store, 17).pins.is_empty());
+
+    // A mark taken away while it is held stays away, and leaves the others
+    // as they are; with the last one gone, Escape still leaves.
+    cx.simulate_keystrokes("ctrl-shift-f12");
+    let mut frozen = layer(cx);
+    mark_area(&mut frozen);
+    drag(&mut frozen, (100., 30.), (400., 60.));
+    let other = frozen.debug_bounds("pin-1").unwrap();
+    for left_after in [1, 0] {
+        let held = frozen.debug_bounds("pin-0").unwrap().center();
+        frozen.simulate_mouse_down(held, left, none);
+        frozen.simulate_mouse_down(held, right, none);
+        frozen.simulate_mouse_up(held, right, none);
+        let away = held + gpui::point(gpui::px(30.), gpui::px(30.));
+        frozen.simulate_mouse_move(away, left, none);
+        frozen.simulate_mouse_up(away, left, none);
+        if left_after == 1 {
+            assert_eq!(frozen.debug_bounds("pin-0"), Some(other));
+        }
+        assert!(frozen.debug_bounds("pin-1").is_none());
+    }
+    assert!(frozen.debug_bounds("pin-0").is_none());
+    frozen.simulate_keystrokes("escape");
+    gone(cx);
 
     // The system gave the layer another size than the screen's: what is cut
     // is what the user saw under the mark.

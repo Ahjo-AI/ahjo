@@ -40,10 +40,11 @@ marks a spot. A spot stands on a screen that goes whole and bright, and each
 pin names the window under it. "Whole screen" sends it with no spot, and "Only
 a note" darkens all of it and sends his words alone. Areas and spots never
 mix: an area takes the place of spots, and a click in the dark does nothing,
-so only a drag or a button ever sends more. Taking the last mark away chooses
-nothing. The button that files names what goes ("Send this area"), the raven
-flies off with that picture itself, and the status line shows a small copy of
-what was sent. Perttu picked this on 2026-12-23 (AH225) over a letter the
+so only a drag or a button ever sends more. Taking the last mark away, or a
+drag taken back to where it began, chooses nothing. A picture that could not
+be shown to him does not go. The button that files names what goes ("Send this area"), the raven
+flies off with that picture itself, and the status line shows small copies of
+what was sent, and how many areas when it cannot show them all. Perttu picked this on 2026-12-23 (AH225) over a letter the
 pieces are put into and a bar of three choices. When an area's picture
 cannot be kept, the report and the status line say so and the whole screen
 does not go in its place. Perttu, on 2026-12-23: "In the raven filing system I choose the area of
