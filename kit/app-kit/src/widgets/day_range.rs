@@ -393,13 +393,14 @@ mod tests {
 
     #[test]
     fn an_edge_moves_alone_and_past_the_other() {
-        // Days 103 to 105 have their edges at 110 and 170.
-        assert_eq!(after(days(103, 105), &[108., mid(101)]), days(101, 105));
-        assert_eq!(after(days(103, 105), &[172., mid(108)]), days(103, 108));
-        assert_eq!(after(days(103, 105), &[108., mid(107)]), days(105, 107));
+        // Days 103 to 105 have their edges at 110 and 170. Each edge
+        // is drawn to a line between two days.
+        assert_eq!(after(days(103, 105), &[108., 68.]), days(101, 105));
+        assert_eq!(after(days(103, 105), &[172., 232.]), days(103, 108));
+        assert_eq!(after(days(103, 105), &[108., 208.]), days(105, 107));
         // One day is widened by either edge.
-        assert_eq!(after(days(103, 103), &[111., mid(101)]), days(101, 103));
-        assert_eq!(after(days(103, 103), &[129., mid(106)]), days(103, 106));
+        assert_eq!(after(days(103, 103), &[111., 71.]), days(101, 103));
+        assert_eq!(after(days(103, 103), &[129., 189.]), days(103, 106));
     }
 
     #[test]
