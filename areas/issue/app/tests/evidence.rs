@@ -583,12 +583,13 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     until(&mut frozen, "the raven has the pin", |cx| {
         cx.debug_bounds("pin-raven-carrying").is_some() && cx.debug_bounds("pin-0").is_none()
     });
-    // A click on the picture meanwhile leaves the keyboard in the text.
+    // A click on the picture and typing meanwhile change nothing of what
+    // was sent, and the text has the keyboard again after.
     frozen.simulate_click(
         gpui::point(gpui::px(700.), gpui::px(550.)),
         gpui::Modifiers::none(),
     );
-    frozen.simulate_input(", twice sent");
+    frozen.simulate_input(" and lost");
     std::fs::remove_file(&held).unwrap();
     until(&mut frozen, "the pin is back", |cx| {
         cx.debug_bounds("pin-raven").is_some()
@@ -596,7 +597,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
             && cx.debug_bounds("pin-raven-carrying").is_none()
     });
     std::fs::remove_file(&refuses).unwrap();
-    file_report(cx, &mut frozen, &shell, "");
+    file_report(cx, &mut frozen, &shell, ", twice sent");
     gone(cx);
     assert_eq!(filed_title(&running.store, 8), "Said once, twice sent");
 
@@ -785,14 +786,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     pin_at(&mut frozen, (120., 200.));
     drag(&mut frozen, (100., 30.), (400., 34.));
     frozen.simulate_input("Three places");
-    // What is typed while it is sent would not go, so it is not taken.
-    std::fs::write(&held, "").unwrap();
     frozen.simulate_keystrokes("ctrl-enter");
-    until(&mut frozen, "filing", |cx| {
-        cx.debug_bounds("pin-raven-carrying").is_some()
-    });
-    frozen.simulate_input(" and more");
-    std::fs::remove_file(&held).unwrap();
     until(&mut frozen, "the refusal", |cx| {
         cx.debug_bounds("pin-raven-carrying").is_none() && cx.debug_bounds("pin-raven").is_some()
     });
@@ -801,7 +795,6 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     let before = dropped();
     file_report(cx, &mut frozen, &shell, "");
     gone(cx);
-    assert_eq!(filed_title(&running.store, 16), "Three places");
     let (flat, tall): (Cut, Cut) = (((200, 44), (600, 40)), ((1544, 200), (40, 400)));
     assert_eq!(sent_since(&before), [flat, marked, tall]);
     let report = kept_report(&running.store, 16);
