@@ -45,9 +45,16 @@ use super::{Flags, Identity, Unit, io, systemctl, unit_dir, write_text};
 /// The record's name in the config folder.
 pub const RECORD: &str = "follow.json";
 
-/// The programs a follower takes from its node. The apps the node hands
-/// out besides (`ahjo-brain`, `ahjo-desk`) are not installed here.
-const TAKEN: &[&str] = &["ahjo", "ahjo-swarm", "desk", "brain"];
+/// The programs a follower takes from its node: a product's and its app's
+/// only where that product is installed.
+const TAKEN: &[&str] = &[
+    "ahjo",
+    "ahjo-swarm",
+    "desk",
+    "ahjo-desk",
+    "brain",
+    "ahjo-brain",
+];
 
 /// How long a build that failed here waits before the watch tries it again,
 /// unless the node offers another first.
@@ -356,8 +363,8 @@ pub async fn fetch(
         for (name, path) in installed {
             let Some((_, file)) = wanted.iter().find(|(wanted, _)| wanted == name) else {
                 // A product here the node does not hand out: the upgrade
-                // refuses it whole and says so.
-                if path.exists() && *name != "ahjo-swarm" {
+                // refuses it whole and says so. An app may be lacking.
+                if path.exists() && !name.starts_with("ahjo-") {
                     current = false;
                 }
                 continue;

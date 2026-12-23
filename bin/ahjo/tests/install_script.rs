@@ -279,7 +279,9 @@ impl Trial {
             ),
             None => write_script(&inside.join("ahjo"), FAKE_AHJO),
         }
-        write_script(&inside.join("ahjo-swarm"), PRESENT);
+        for program in ["ahjo-swarm", "desk", "ahjo-desk"] {
+            write_script(&inside.join(program), PRESENT);
+        }
         let out = self.release_dir(version);
         std::fs::create_dir_all(&out).unwrap();
         let archive = format!("{stem}.tar.gz");
@@ -517,32 +519,67 @@ fn a_changed_sums_file_is_refused_and_nothing_is_installed() {
 }
 
 #[test]
-fn an_archive_without_both_programs_is_refused() {
-    let trial = Trial::new();
-    trial.release("0.2.0", None, true);
-    let stem = "ahjo-0.2.0-x86_64-linux";
-    let inside = trial.dir.join("build/0.2.0").join(stem);
-    std::fs::remove_file(inside.join("ahjo-swarm")).unwrap();
-    // Packed again without the app, with sums that match.
-    let latest = trial.dir.join("releases/latest/download");
-    let packed = Command::new("tar")
-        .arg("-czf")
-        .arg(trial.release_dir("0.2.0").join(format!("{stem}.tar.gz")))
-        .arg("-C")
-        .arg(trial.dir.join("build/0.2.0"))
-        .arg(stem)
-        .status()
-        .unwrap();
-    assert!(packed.success());
-    let bytes = std::fs::read(trial.release_dir("0.2.0").join(format!("{stem}.tar.gz"))).unwrap();
-    std::fs::write(latest.join(format!("{stem}.tar.gz")), &bytes).unwrap();
-    let hex = sha256(&bytes);
-    std::fs::write(latest.join("SHA256SUMS"), format!("{hex}  {stem}.tar.gz\n")).unwrap();
+fn an_archive_without_a_program_it_installs_is_refused() {
+    for (lacking, args) in [
+        ("ahjo-swarm", &[][..]),
+        ("desk", &["desk"][..]),
+        ("ahjo-desk", &["desk"][..]),
+    ] {
+        let trial = Trial::new();
+        trial.release("0.2.0", None, true);
+        let stem = "ahjo-0.2.0-x86_64-linux";
+        let inside = trial.dir.join("build/0.2.0").join(stem);
+        std::fs::remove_file(inside.join(lacking)).unwrap();
+        // Packed again without it, with sums that match.
+        let latest = trial.dir.join("releases/latest/download");
+        let archive = trial.release_dir("0.2.0").join(format!("{stem}.tar.gz"));
+        let packed = Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(trial.dir.join("build/0.2.0"))
+            .arg(stem)
+            .status()
+            .unwrap();
+        assert!(packed.success());
+        let bytes = std::fs::read(&archive).unwrap();
+        std::fs::write(latest.join(format!("{stem}.tar.gz")), &bytes).unwrap();
+        let hex = sha256(&bytes);
+        std::fs::write(latest.join("SHA256SUMS"), format!("{hex}  {stem}.tar.gz\n")).unwrap();
+        trial
+            .run(args)
+            .exits(7)
+            .says(&format!("holds no ahjo-0.2.0-x86_64-linux/{lacking};"));
+        assert_eq!(trial.ahjo_runs(), "");
+    }
+}
+
+/// `install.sh desk` needs nothing of Swarm's, and runs `ahjo install desk`
+/// with the release's app.
+#[test]
+fn desk_alone_installs_without_what_only_swarm_needs() {
+    let trial = Trial::new().with_releases();
+    for program in ["tmux", "git", "bd", "claude", "codex"] {
+        trial.remove(program);
+    }
+    let ran = trial.run(&["desk"]);
+    ran.exits(0)
+        .says("required programs: tar, sha256sum and curl found")
+        .says("warning: ffmpeg is not on PATH")
+        .says("done: Ahjo Desk 0.2.0 is installed");
+    assert!(!ran.said().contains("Ahjo Swarm"), "{}", ran.said());
+    let runs = trial.ahjo_runs();
+    assert_eq!(runs.lines().count(), 1, "{runs}");
+    assert!(runs.starts_with("install desk --app "), "{runs}");
+    assert!(runs.trim_end().ends_with("/ahjo-desk"), "{runs}");
+
+    let trial = Trial::new().with_releases();
+    trial.set("ahjo-fails", "");
     trial
-        .run(&[])
-        .exits(7)
-        .says("holds no ahjo-0.2.0-x86_64-linux/ahjo-swarm");
-    assert_eq!(trial.ahjo_runs(), "");
+        .run(&["desk", "--version", "0.1.0"])
+        .exits(8)
+        .says("ahjo install desk failed")
+        .says("ahjo upgrade desk replaces it");
 }
 
 #[test]

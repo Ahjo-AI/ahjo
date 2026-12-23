@@ -8,7 +8,10 @@
 #
 # The build takes its folders out of the binaries: panic messages and debug
 # paths name a source file by where it was compiled, so a crate from the
-# registry would otherwise carry the builder's home.
+# registry would otherwise carry the builder's home. An assembler where there
+# is one (nasm, for the Desk app's video codec) names its sources by full path
+# in the symbol table and takes no such mapping, so those entries are removed;
+# the functions' names stay, for backtraces.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -40,6 +43,7 @@ if [[ ${1:-} != --check ]]; then
   for package in "${packages[@]}"; do args+=(-p "$package"); done
   RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }${remap[*]}" \
     cargo build --release --locked "${args[@]}"
+  for binary in "${binaries[@]}"; do strip --strip-debug "$target/release/$binary"; done
 fi
 
 target=${CARGO_TARGET_DIR:-$root/target}/release

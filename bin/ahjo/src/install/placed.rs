@@ -1,0 +1,202 @@
+//! What `ahjo install` put in place, told from what the user has there: a
+//! record beside the settings names each file and the SHA-256 of its bytes,
+//! so one the user put there, or changed since, is never replaced or
+//! removed.
+//!
+//! Each product has a record for its program and one for its app, in its
+//! folder. `ahjo` itself has one for the whole machine, and only where no
+//! node runs: a node's unit names the `ahjo` it runs, and `ahjo install`
+//! owns that one.
+
+use std::path::{Path, PathBuf};
+
+use ahjo_core::Error;
+use ahjo_node_kit::product::{PRODUCTS, Product};
+use serde_json::{Value, json};
+
+use super::product::folder;
+use super::{Identity, Unit, io, place, same_bytes, write_text};
+
+/// The record of one file install put in place.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Record(pub PathBuf);
+
+impl Record {
+    /// Of the product's program.
+    pub fn program(product: Product) -> Result<Record, Error> {
+        Ok(Record(folder(product)?.join("installed.json")))
+    }
+
+    /// Of the product's app.
+    pub fn app(product: Product) -> Result<Record, Error> {
+        Ok(Record(folder(product)?.join("installed-app.json")))
+    }
+
+    /// Of `ahjo` itself, on a machine without a node.
+    pub fn ahjo() -> Result<Record, Error> {
+        let dir = Identity::config_dir().map_err(|e| Error::new("no_home", format!("{e:#}")))?;
+        Ok(Record(dir.join("installed-ahjo.json")))
+    }
+
+    fn read(&self) -> Option<Value> {
+        serde_json::from_str(&std::fs::read_to_string(&self.0).ok()?).ok()
+    }
+
+    /// The file install put in place, whatever is there now.
+    pub fn file(&self) -> Option<PathBuf> {
+        Some(self.read()?["program"].as_str()?.into())
+    }
+
+    /// Whether `file` is still what install put there: the record names it
+    /// and its bytes are the ones recorded, or the ones about to be put
+    /// there when that was cut short.
+    pub fn is_ours(&self, file: &Path) -> bool {
+        let Some(record) = self.read() else {
+            return false;
+        };
+        let now = sha256(file);
+        let is = |key: &str| now.is_some() && record[key].as_str() == now.as_deref();
+        record["program"].as_str().map(Path::new) == Some(file) && (is("sha256") || is("next"))
+    }
+
+    /// Whether install may put a file at `file`: nothing is there, or its
+    /// own.
+    pub fn may_replace(&self, file: &Path) -> bool {
+        std::fs::symlink_metadata(file).is_err() || self.is_ours(file)
+    }
+
+    /// Records that `from` is about to be put in `file`'s place, so that one
+    /// cut off before [`Record::keep`] is known as install's own, whichever
+    /// is there.
+    pub fn expect(&self, file: &Path, from: &Path) -> Result<(), Error> {
+        let next = sha256(from);
+        let now = sha256(file).or_else(|| next.clone());
+        self.write(json!({ "program": file, "sha256": now, "next": next }))
+    }
+
+    /// Records that install, or an upgrade, put `file` in place with the
+    /// bytes it has now.
+    pub fn keep(&self, file: &Path) -> Result<(), Error> {
+        self.write(json!({ "program": file, "sha256": sha256(file) }))
+    }
+
+    fn write(&self, record: Value) -> Result<(), Error> {
+        write_text(&self.0, &format!("{record:#}\n"))
+    }
+
+    /// Puts `from` at `to` and records it.
+    pub fn put(&self, from: &Path, to: &Path) -> Result<(), Error> {
+        self.expect(to, from)?;
+        place(from, to)?;
+        self.keep(to)
+    }
+
+    /// As [`Record::put`], where `to` differs and is install's to replace,
+    /// and says so; one of the user's own is left, and that is said.
+    pub fn offer(&self, from: &Path, to: &Path) -> Result<Offered, Error> {
+        if same_bytes(from, to) {
+            return Ok(Offered::Same);
+        }
+        if !self.may_replace(to) {
+            return Ok(Offered::Left(format!(
+                "Left {}: ahjo install did not put it there. The new one is {}.",
+                to.display(),
+                from.display()
+            )));
+        }
+        self.put(from, to)?;
+        Ok(Offered::Put(format!(
+            "put {} at {}",
+            from.display(),
+            to.display()
+        )))
+    }
+
+    /// Removes the file and its record, unless it changed since it was put
+    /// there: then only the record goes. Says which; none when there was
+    /// no record, or no file.
+    pub fn remove(&self) -> Result<Option<Removed>, Error> {
+        let Some(file) = self.file() else {
+            return Ok(None);
+        };
+        let removed = if self.is_ours(&file) {
+            std::fs::remove_file(&file).map_err(|e| io("removing", &file, e))?;
+            Some(Removed::Gone(file))
+        } else {
+            file.exists().then_some(Removed::Changed(file))
+        };
+        self.forget()?;
+        Ok(removed)
+    }
+
+    /// Takes the record away; the file stays.
+    pub fn forget(&self) -> Result<(), Error> {
+        match std::fs::remove_file(&self.0) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io("removing", &self.0, e)),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// What came of [`Record::offer`].
+pub(super) enum Offered {
+    Same,
+    /// What was done.
+    Put(String),
+    /// Why it was not.
+    Left(String),
+}
+
+/// What came of [`Record::remove`].
+pub(super) enum Removed {
+    Gone(PathBuf),
+    /// It changed since install put it there, and stays.
+    Changed(PathBuf),
+}
+
+impl Removed {
+    pub fn said(&self) -> String {
+        match self {
+            Removed::Gone(file) => format!("removed {}", file.display()),
+            Removed::Changed(file) => format!(
+                "left {}: it changed since ahjo install put it there",
+                file.display()
+            ),
+        }
+    }
+}
+
+/// The product's app, beside its program.
+pub(super) fn app_beside(product: Product, program: &Path) -> PathBuf {
+    program.with_file_name(product.app)
+}
+
+/// Whether a node is installed here: some unit in `units` runs
+/// `ahjo serve`.
+pub(super) fn has_node(units: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(units) else {
+        return false;
+    };
+    (entries.flatten().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|end| end == "service"))
+        .any(|path| {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            match Unit::parse(&text, &path) {
+                Ok(unit) => unit.binary.file_name().is_some_and(|name| name == "ahjo"),
+                Err(error) => error.code == "unit_kills_sessions" && text.contains("/ahjo"),
+            }
+        })
+}
+
+/// Whether an instance of any product is set up here.
+pub(super) fn has_product() -> bool {
+    (PRODUCTS.iter()).any(|product| folder(*product).is_ok_and(|dir| has_instance(&dir)))
+}
+
+fn has_instance(folder: &Path) -> bool {
+    super::product::files(folder).is_ok_and(|files| !files.is_empty())
+}
+
+fn sha256(path: &Path) -> Option<String> {
+    super::release::sha256(path).ok()
+}

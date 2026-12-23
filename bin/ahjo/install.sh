@@ -1,17 +1,20 @@
 #!/bin/sh
-# Install Ahjo Swarm on this Linux machine from a GitHub release. Attached to
-# every release; run it as the user who will use Ahjo:
+# Install Ahjo Swarm, or Ahjo Desk alone, on this Linux machine from a GitHub
+# release. Attached to every release; run it as the user who will use Ahjo:
 #
 #   curl -fsSL https://github.com/Ahjo-AI/ahjo/releases/latest/download/install.sh | sh
 #   wget -qO- https://github.com/Ahjo-AI/ahjo/releases/latest/download/install.sh | sh
+#
+# and for Ahjo Desk alone, with "| sh -s -- desk" at the end.
 #
 # A person or their coding agent runs it unchanged: it asks nothing, prints
 # one line per step and stops at the first problem with the fix named. The
 # exit codes and options are in usage() below (sh install.sh --help).
 #
-# The release's archive holds ahjo-<version>-x86_64-linux/ with ahjo and
-# ahjo-swarm; SHA256SUMS lists every asset (ahjo-ssz1.2.1). ahjo install puts
-# them in ~/.local/bin and starts the node as a systemd user unit.
+# The release's archive holds ahjo-<version>-x86_64-linux/ with ahjo,
+# ahjo-swarm, desk and ahjo-desk; SHA256SUMS lists every asset (ahjo-ssz1.2.1).
+# ahjo install puts Swarm's or Desk's in ~/.local/bin and starts Swarm's node
+# or Desk's server as a systemd user unit.
 #
 # For a trial against a release of one's own, AHJO_RELEASES names another
 # releases folder laid out as GitHub's (<base>/download/v<version>/<file> and
@@ -20,16 +23,21 @@
 set -eu
 
 # The repository whose releases this installs; moving it changes this line
-# (and the two example lines above).
+# (and the example lines above).
 repo=Ahjo-AI/ahjo
 
 usage() {
 	cat <<'EOF'
-usage: install.sh [--version X.Y.Z]
+usage: install.sh [desk] [--version X.Y.Z]
 Install Ahjo Swarm (ahjo and the ahjo-swarm app) into ~/.local/bin from a
 release, and start this machine's node as a systemd user unit (ahjo install).
 Linux on x86_64, WSL included. Needs tmux, git, bd (Beads), curl or wget, tar
 and sha256sum; gh, claude and codex are used when present.
+
+  desk        install Ahjo Desk instead: the desk command, the ahjo-desk app
+              and a desk server as a systemd user unit (ahjo install desk),
+              with ahjo to upgrade and remove them. It needs no Swarm, tmux,
+              git or bd; it goes beside Swarm where that is installed.
 
 The archive is checked against the SHA256SUMS of the same release, both
 fetched over HTTPS from GitHub, so this first install trusts HTTPS and GitHub.
@@ -45,6 +53,7 @@ Exit codes:
   2  the command line was wrong
   3  this machine or account cannot run Ahjo: not Linux, not x86_64, or root
   4  a required program is missing: tmux, git, bd, curl or wget, tar, sha256sum
+     (for desk: curl or wget, tar, sha256sum)
   5  systemd user services are not available: WSL without systemd, no user
      manager, or lingering off
   6  the download failed: no network, or no such release
@@ -78,7 +87,7 @@ fetch() {
 
 check_machine() {
 	system=$(uname -s)
-	[ "$system" = Linux ] || die 3 "Ahjo Swarm installs on Linux (and WSL); this is $system" \
+	[ "$system" = Linux ] || die 3 "$title installs on Linux (and WSL); this is $system" \
 		"on Windows, set up WSL and run this inside it"
 	kernel=$(uname -r)
 	case $kernel in
@@ -89,10 +98,10 @@ check_machine() {
 	case $machine in
 	x86_64 | amd64) ;;
 	aarch64 | arm64 | armv*)
-		die 3 "Ahjo Swarm is built for x86_64 only, and this $where machine is $machine" \
+		die 3 "$title is built for x86_64 only, and this $where machine is $machine" \
 			"use an x86_64 machine (on Windows on ARM, WSL is ARM as well); there is no ARM build"
 		;;
-	*) die 3 "Ahjo Swarm is built for x86_64 only, and this $where machine is $machine" \
+	*) die 3 "$title is built for x86_64 only, and this $where machine is $machine" \
 		"use an x86_64 machine" ;;
 	esac
 	user=$(id -un)
@@ -104,12 +113,14 @@ check_machine() {
 
 check_programs() {
 	missing=
-	for program in tmux git bd tar sha256sum; do
+	required='tar sha256sum'
+	[ "$product" = desk ] || required="tmux git bd $required"
+	for program in $required; do
 		have "$program" || missing="$missing $program"
 	done
 	have curl || have wget || missing="$missing curl"
 	[ -n "$missing" ] || {
-		say "required programs: tmux, git, bd, tar, sha256sum and $(have curl && echo curl || echo wget) found"
+		say "required programs: $(echo "$required" | sed 's/ /, /g') and $(have curl && echo curl || echo wget) found"
 		return
 	}
 	for program in $missing; do
@@ -122,14 +133,14 @@ check_programs() {
 	die 4 "required programs are missing:$missing; nothing was installed"
 }
 
-# The node runs as a systemd user unit, so the user's systemd must answer,
+# The node, or Desk's server, runs as a systemd user unit, so the user's systemd must answer,
 # and off WSL it must outlive the user's logins (lingering).
 check_systemd() {
 	if ! have systemctl || ! systemctl --user show-environment >/dev/null 2>&1; then
 		booted=$(systemctl is-system-running 2>/dev/null || true)
 		if [ "$wsl" = yes ] && { ! have systemctl || [ "$booted" = offline ] || [ -z "$booted" ]; }; then
 			printf '%s\n' \
-				"install.sh: error: systemd is off in this WSL distribution, and Ahjo's node runs as a systemd user unit" \
+				"install.sh: error: systemd is off in this WSL distribution, and $title runs as a systemd user unit" \
 				"install.sh: fix: turn systemd on, then run this again (step 1 needs root):" \
 				"  1. in WSL, add these two lines to /etc/wsl.conf: sudo nano /etc/wsl.conf" \
 				"       [boot]" \
@@ -138,18 +149,23 @@ check_systemd() {
 				"  3. open your WSL terminal again" >&2
 			exit 5
 		fi
-		die 5 "systemctl --user does not reach $user's systemd, where Ahjo's node runs" \
+		die 5 "systemctl --user does not reach $user's systemd, where $title runs" \
 			"log in as $user directly (a desktop, ssh or, from root, machinectl shell $user@), not through su or sudo, and run this again"
 	fi
 	if [ "$wsl" = no ]; then
 		linger=$(loginctl show-user "$user" --property=Linger --value 2>/dev/null || true)
-		[ "$linger" = yes ] || die 5 "lingering is off for $user, so the node would stop when $user logs out" \
+		[ "$linger" = yes ] || die 5 "lingering is off for $user, so $title would stop when $user logs out" \
 			"loginctl enable-linger $user (as $user; some machines want it from root), then run this again"
 	fi
 	say "systemd: $user's user manager answers$([ "$wsl" = no ] && echo ", lingering on")"
 }
 
 check_optional() {
+	if [ "$product" = desk ]; then
+		have ffmpeg && have ffprobe ||
+			warn "ffmpeg is not on PATH; Ahjo Desk works without it, but does not prepare clips for the phone. On Ubuntu or Debian: sudo apt-get install -y ffmpeg"
+		return
+	fi
 	for program in gh claude codex; do
 		have "$program" || warn "$program is not on PATH; Ahjo works without it and uses it once it is (then run this again so the node's PATH has it)"
 	done
@@ -220,47 +236,70 @@ unpack() {
 	dir="$work/x/${archive%.tar.gz}"
 	[ -x "$dir/ahjo" ] || die 7 "$archive holds no ${archive%.tar.gz}/ahjo; nothing was installed" \
 		"report it at https://github.com/$repo/issues"
-	app=$dir/ahjo-swarm
-	[ -x "$app" ] || die 7 "$archive holds no ${archive%.tar.gz}/ahjo-swarm; nothing was installed" \
-		"report it at https://github.com/$repo/issues"
+	case $product in
+	desk) app=$dir/ahjo-desk programs='desk ahjo-desk' ;;
+	*) app=$dir/ahjo-swarm programs=ahjo-swarm ;;
+	esac
+	for program in $programs; do
+		[ -x "$dir/$program" ] || die 7 "$archive holds no ${archive%.tar.gz}/$program; nothing was installed" \
+			"$([ "$product" = desk ] && echo "Ahjo $version may be from before Ahjo Desk was released: leave out --version; otherwise ")report it at https://github.com/$repo/issues"
+	done
 	if have ldd; then
 		libraries=$(ldd "$app" 2>/dev/null | awk '/not found/ { printf "%s ", $1 }')
 		[ -z "$libraries" ] ||
-			warn "the app (ahjo-swarm) lacks ${libraries}to open a window; the node works without it. On Ubuntu or Debian: sudo apt-get install -y libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-xkb1"
+			warn "the app (${app##*/}) lacks ${libraries}to open a window; the rest works without it. On Ubuntu or Debian: sudo apt-get install -y libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-xkb1"
 	fi
 }
 
-install_node() {
+install_product() {
 	# The unit keeps this PATH, so the node finds tmux, bd, the agent programs
-	# and ahjo itself where this shell does.
+	# and ahjo itself where this shell does, and Desk's server ffmpeg.
 	case ":$PATH:" in
 	*":$HOME/.local/bin:"*) on_path=yes ;;
 	*) on_path=no PATH="$HOME/.local/bin:$PATH" ;;
 	esac
 	export PATH
+	if [ "$product" = desk ]; then
+		say "installing: ahjo install desk, into $HOME/.local/bin as a systemd user unit"
+		"$dir/ahjo" install desk --app "$app" </dev/null || die 8 "ahjo install desk failed (above)" \
+			"if Ahjo Desk already runs here, ahjo upgrade desk replaces it"
+		say "done: Ahjo Desk $version is installed; open the app with ahjo-desk, and an agent asks with desk ask (desk --help)"
+	else
+		install_swarm
+	fi
+	[ "$on_path" = yes ] ||
+		say "add $HOME/.local/bin to your shell's PATH to run ahjo by name: echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.profile"
+	# Codex's workspace-write sandbox (--full-auto) refuses every connection,
+	# those to 127.0.0.1 too, unless network_access is on (ahjo-ssz1.2.6).
+	case $product in
+	desk) server="Ahjo Desk" command=desk ;;
+	*) server="the node" command=ahjo ;;
+	esac
+	! have codex || printf '%s\n' \
+		"install.sh: Codex in its workspace-write sandbox (--full-auto) cannot reach $server, so $command fails there. To let it, set network_access in ~/.codex/config.toml (add the table if it is not there):" \
+		"  [sandbox_workspace_write]" \
+		"  network_access = true" \
+		"  Commands Codex runs in that sandbox can then reach the network too, not only $server."
+}
+
+install_swarm() {
 	say "installing: ahjo install, into $HOME/.local/bin as the systemd user unit ahjo.service"
 	"$dir/ahjo" install --app "$app" </dev/null || die 8 "ahjo install failed (above)" \
 		"if another Ahjo already runs here, ahjo upgrade replaces it"
 	say "done: Ahjo $version is installed; open the app with ahjo-swarm, or see ahjo help; ahjo area list says what else you can set up"
-	[ "$on_path" = yes ] ||
-		say "add $HOME/.local/bin to your shell's PATH to run ahjo by name: echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.profile"
-	# Codex's workspace-write sandbox (--full-auto) refuses every connection,
-	# the node's on 127.0.0.1 too, unless network_access is on (ahjo-ssz1.2.6).
-	! have codex || printf '%s\n' \
-		"install.sh: Codex in its workspace-write sandbox (--full-auto) cannot reach the node, so ahjo fails there. To let it, set network_access in ~/.codex/config.toml (add the table if it is not there):" \
-		"  [sandbox_workspace_write]" \
-		"  network_access = true" \
-		"  Commands Codex runs in that sandbox can then reach the network too, not only the node."
 }
 
 main() {
 	wanted=
+	product=swarm title="Ahjo Swarm"
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--version) [ $# -ge 2 ] || die 2 "--version needs a version, such as 0.1.0"
 			wanted=$2
 			shift 2 ;;
 		--version=*) wanted=${1#--version=}
+			shift ;;
+		desk) product=desk title="Ahjo Desk"
 			shift ;;
 		-h | --help) usage
 			exit 0 ;;
@@ -294,7 +333,7 @@ main() {
 	download
 	attest
 	unpack
-	install_node
+	install_product
 }
 
 # Called last, so a download cut short runs nothing.

@@ -1,7 +1,7 @@
 //! A signed release as `ahjo upgrade`'s source (`--release`).
 //!
 //! A release carries `ahjo-<version>-<arch>-linux.tar.gz` (holding `ahjo`,
-//! and `ahjo-swarm`, `desk` and `brain` when they ship), `SHA256SUMS` over its assets and
+//! and `ahjo-swarm`, `desk`, `brain` and their apps when they ship), `SHA256SUMS` over its assets and
 //! `SHA256SUMS.minisig`, Minisign's signature over the sums (ahjo-ssz1.2.1).
 //! The sums are checked against the key this build carries, the archive
 //! against the sums, and only then is anything in it run or put in place.
@@ -65,7 +65,7 @@ pub struct Release {
     pub version: String,
     pub ahjo: PathBuf,
     pub app: Option<PathBuf>,
-    /// Each product's program it carries, by the product's name.
+    /// Each product's program and app it carries, by name.
     pub programs: Vec<(String, PathBuf)>,
     pub origin: Origin,
 }
@@ -342,7 +342,7 @@ pub(super) fn sha256(path: &Path) -> Result<String, Error> {
         .collect())
 }
 
-/// Takes `ahjo`, `ahjo-swarm` and each product's program out of `archive`
+/// Takes `ahjo`, `ahjo-swarm` and each product's program and app out of `archive`
 /// into `into`: regular files at its top or in one folder there, by name.
 /// Anything else in it is left.
 fn unpack(archive: &Path, into: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
@@ -351,7 +351,11 @@ fn unpack(archive: &Path, into: &Path) -> Result<Vec<(String, PathBuf)>, Error> 
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
     let wanted: Vec<&str> = ["ahjo", "ahjo-swarm"]
         .into_iter()
-        .chain(PRODUCTS.iter().map(|product| product.name))
+        .chain(
+            PRODUCTS
+                .iter()
+                .flat_map(|product| [product.name, product.app]),
+        )
         .collect();
     let mut found: Vec<(String, PathBuf)> = Vec::new();
     for entry in tar.entries().map_err(bad)? {
@@ -405,7 +409,7 @@ mod tests {
             Vec::new(),
             flate2::Compression::fast(),
         ));
-        for name in ["ahjo", "ahjo-swarm", "desk", "notes.txt"] {
+        for name in ["ahjo", "ahjo-swarm", "desk", "ahjo-desk", "notes.txt"] {
             let mut header = tar::Header::new_gnu();
             header.set_size(name.len() as u64);
             header.set_mode(0o755);
@@ -419,7 +423,7 @@ mod tests {
         let names: Vec<String> = (unpack(&archive, &out).unwrap().into_iter())
             .map(|(name, _)| name)
             .collect();
-        assert_eq!(names, ["ahjo", "ahjo-swarm", "desk"]);
+        assert_eq!(names, ["ahjo", "ahjo-swarm", "desk", "ahjo-desk"]);
     }
 
     #[test]

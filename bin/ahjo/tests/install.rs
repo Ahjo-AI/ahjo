@@ -1782,7 +1782,15 @@ impl Machine {
         args.extend(["--root", root.to_str().unwrap()]);
         args.extend(["--timeout", HEALTHY_WITHIN]);
         args.extend(extra);
-        let desk = desk_program();
+        // Linked beside nothing: another test run may have built the app
+        // beside the program itself, and install would take it along.
+        let alone = self.dir.join("desk-program");
+        std::fs::create_dir_all(&alone).unwrap();
+        let desk = alone.join("desk");
+        if !desk.exists() && std::fs::hard_link(desk_program(), &desk).is_err() {
+            let copied = Command::new("cp").arg(desk_program()).arg(&desk).status();
+            assert!(copied.unwrap().success());
+        }
         args.extend(["--from", desk.to_str().unwrap()]);
         self.product(build, &args)
     }
@@ -1951,6 +1959,224 @@ async fn swarm_and_two_desks_install_list_and_one_desk_goes_alone() {
     assert!(!program.exists());
     assert!(machine.installed().exists());
     assert_eq!(machine.node_pid(), Some(node));
+}
+
+impl Machine {
+    /// `builds/<name>/` as a release's archive is laid out for Desk: an
+    /// `ahjo` and an `ahjo-desk` that say `name` in their bytes, and `desk`.
+    /// Answers its `ahjo`.
+    fn desk_build(&self, name: &str) -> PathBuf {
+        let dir = self.dir.join("builds").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (from, to) in [(PathBuf::from(AHJO), "ahjo"), (desk_program(), "desk")] {
+            let copied = Command::new("cp").arg(from).arg(dir.join(to)).status();
+            assert!(copied.unwrap().success());
+        }
+        // A program runs the same with more bytes after its end.
+        let ahjo = dir.join("ahjo");
+        let more = format!("printf {name} >> '{}'", ahjo.display());
+        assert!(
+            Command::new("sh")
+                .args(["-c", &more])
+                .status()
+                .unwrap()
+                .success()
+        );
+        write_script(
+            &dir.join("ahjo-desk"),
+            format!("#!/bin/sh\necho the app of {name}\n"),
+        );
+        ahjo
+    }
+
+    /// `ahjo install desk main` from a [`Machine::desk_build`].
+    fn install_desk_build(&self, build: &Path, extra: &[&str]) -> Output {
+        let root = self.dir.join("root");
+        let mut args = vec!["install", "desk", "main", "--root", root.to_str().unwrap()];
+        args.extend(["--timeout", HEALTHY_WITHIN]);
+        args.extend(extra);
+        self.product(build, &args)
+    }
+
+    fn placed(&self, name: &str) -> PathBuf {
+        self.dir.join("root/bin").join(name)
+    }
+
+    /// Whether `ahjo`, `desk` and `ahjo-desk` in place are those of the
+    /// build whose `ahjo` is `build`.
+    fn has_all_of(&self, build: &Path) -> [bool; 3] {
+        ["ahjo", "desk", "ahjo-desk"]
+            .map(|name| same_bytes(&self.placed(name), &build.with_file_name(name)))
+    }
+
+    fn desk_app_settings(&self) -> Value {
+        let text = std::fs::read_to_string(self.dir.join("xdg/ahjo/desk.json"));
+        serde_json::from_str(&text.unwrap()).unwrap()
+    }
+}
+
+/// On a machine without Swarm, Desk's install brings the app, which opens
+/// it, and `ahjo`; an upgrade replaces all three together or none; and the
+/// uninstall leaves nothing of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn desk_alone_brings_its_app_and_ahjo_and_takes_them_away() {
+    let Some(tmux) = Server::start_in("ahjo-desk-alone") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.desk_build("first");
+    let at = another_address();
+    let url = format!("http://{at}");
+    // What the app already keeps there stays.
+    let settings = machine.dir.join("xdg/ahjo/desk.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "{\"sound\": false, \"desks\": []}").unwrap();
+    machine.succeeded(&machine.install_desk_build(&first, &["--listen", &at]));
+    assert_eq!(machine.has_all_of(&first), [true; 3]);
+    assert_eq!(
+        machine.desk_app_settings(),
+        serde_json::json!({ "sound": false, "desks": [{ "url": url }] })
+    );
+    let again = machine.succeeded(&machine.install_desk_build(&first, &[]));
+    assert_eq!(again["changed"], false, "{again}");
+
+    // The new server fails: the app and `ahjo` go back with it.
+    let second = machine.desk_build("second");
+    let fails = machine
+        .dir
+        .join("systemd/ahjo-desk-main.service.restart-fails");
+    std::fs::write(&fails, "").unwrap();
+    machine.refused(&machine.ahjo(&second, "upgrade", &[]), "upgrade_failed");
+    std::fs::remove_file(&fails).unwrap();
+    assert_eq!(machine.has_all_of(&first), [true; 3]);
+
+    machine.succeeded(&machine.ahjo(&second, "upgrade", &[]));
+    assert_eq!(machine.has_all_of(&second), [true; 3]);
+    assert_eq!(health(&at).await["instance"], "main");
+
+    // The installed `ahjo` itself takes everything away, itself too.
+    let gone = machine.product(&machine.placed("ahjo"), &["uninstall", "desk", "main"]);
+    machine.succeeded(&gone);
+    for name in ["ahjo", "desk", "ahjo-desk"] {
+        assert!(!machine.placed(name).exists(), "{name} is left");
+    }
+    assert_eq!(
+        machine.desk_app_settings(),
+        serde_json::json!({ "sound": false, "desks": [] })
+    );
+}
+
+/// An upgrade brings the app to a Desk installed without one, and takes it
+/// away again when it fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgrade_that_adds_the_desk_app_takes_it_back_when_it_fails() {
+    let Some(tmux) = Server::start_in("ahjo-desk-app-added") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.desk_build("first");
+    std::fs::remove_file(first.with_file_name("ahjo-desk")).unwrap();
+    machine.succeeded(&machine.install_desk_build(&first, &["--listen", &another_address()]));
+    let app = machine.placed("ahjo-desk");
+    assert!(!app.exists());
+
+    let second = machine.desk_build("second");
+    let fails = machine
+        .dir
+        .join("systemd/ahjo-desk-main.service.restart-fails");
+    std::fs::write(&fails, "").unwrap();
+    machine.refused(&machine.ahjo(&second, "upgrade", &[]), "upgrade_failed");
+    std::fs::remove_file(&fails).unwrap();
+    assert!(!app.exists());
+    assert!(same_bytes(&machine.placed("ahjo"), &first));
+
+    machine.succeeded(&machine.ahjo(&second, "upgrade", &[]));
+    assert_eq!(machine.has_all_of(&second), [true; 3]);
+}
+
+/// An app, an `ahjo` and desks of the user's own stay as they are through
+/// install, upgrade and uninstall, and the install says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_and_an_ahjo_of_the_users_own_stay() {
+    let Some(tmux) = Server::start_in("ahjo-desk-app-theirs") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    std::fs::create_dir_all(machine.dir.join("root/bin")).unwrap();
+    let theirs = "#!/bin/sh\necho theirs\n";
+    for name in ["ahjo", "ahjo-desk"] {
+        write_script(&machine.placed(name), theirs);
+    }
+    let settings = "{\"desks\": [{\"url\": \"http://elsewhere:7320\"}]}";
+    std::fs::create_dir_all(machine.dir.join("xdg/ahjo")).unwrap();
+    std::fs::write(machine.dir.join("xdg/ahjo/desk.json"), settings).unwrap();
+    let stay = || {
+        for name in ["ahjo", "ahjo-desk"] {
+            let text = std::fs::read_to_string(machine.placed(name)).unwrap();
+            assert_eq!(text, theirs, "{name}");
+        }
+        let kept = std::fs::read_to_string(machine.dir.join("xdg/ahjo/desk.json"));
+        assert_eq!(kept.unwrap(), settings);
+    };
+
+    let first = machine.desk_build("first");
+    let at = another_address();
+    let done = machine.succeeded(&machine.install_desk_build(&first, &["--listen", &at]));
+    let summary = done["summary"].as_str().unwrap();
+    for name in ["ahjo", "ahjo-desk"] {
+        let left = format!("Left {}: ", machine.placed(name).display());
+        assert!(summary.contains(&left), "{summary}");
+    }
+    assert!(
+        summary.contains(&format!("add http://{at} in")),
+        "{summary}"
+    );
+    stay();
+    let second = machine.desk_build("second");
+    machine.succeeded(&machine.ahjo(&second, "upgrade", &[]));
+    stay();
+    machine.succeeded(&machine.product(&second, &["uninstall", "desk", "main"]));
+    stay();
+}
+
+/// Where Swarm's node runs, `ahjo` is Swarm's: Desk's upgrade alone leaves
+/// it, Swarm's uninstall leaves it to Desk, and Desk's takes it away. The
+/// node hands the Desk app to the machines that follow it.
+#[tokio::test(flavor = "multi_thread")]
+async fn ahjo_is_swarms_while_its_node_is_here_and_desks_after() {
+    let Some(tmux) = Server::start_in("ahjo-desk-and-swarm") else {
+        return;
+    };
+    let machine = Machine::new(&tmux);
+    let first = machine.desk_build("first");
+    // Desk came first, so `ahjo` was its own until Swarm's install.
+    machine.succeeded(&machine.install_desk_build(&first, &["--listen", &another_address()]));
+    let record = machine.dir.join("xdg/ahjo/installed-ahjo.json");
+    assert!(record.exists());
+    machine.succeeded(&machine.install(&first));
+    assert!(!record.exists());
+    assert!(same_bytes(
+        &machine.handed_out("ahjo-desk"),
+        &first.with_file_name("ahjo-desk")
+    ));
+
+    let second = machine.desk_build("second");
+    let mut alone = machine.command(&second);
+    alone.args(["upgrade", "desk", "--json", "--timeout", HEALTHY_WITHIN]);
+    alone.arg("--unit-dir").arg(machine.dir.join("units"));
+    machine.succeeded(&alone.output().unwrap());
+    assert!(same_bytes(&machine.placed("ahjo"), &first));
+    assert!(same_bytes(
+        &machine.placed("ahjo-desk"),
+        &second.with_file_name("ahjo-desk")
+    ));
+
+    machine.succeeded(&machine.ahjo(&second, "uninstall", &[]));
+    assert!(same_bytes(&machine.placed("ahjo"), &first));
+    machine.succeeded(&machine.product(&second, &["uninstall", "desk", "main"]));
+    for name in ["ahjo", "desk", "ahjo-desk"] {
+        assert!(!machine.placed(name).exists(), "{name} is left");
+    }
 }
 
 /// A new machine gets the desk of another in one command, and one that

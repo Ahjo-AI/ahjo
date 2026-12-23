@@ -43,7 +43,8 @@ use ahjo_core::Error;
 use ahjo_node_kit::product::{Instance, PRODUCTS, Place, Product};
 use serde_json::{Value, json};
 
-use super::product::{files, folder, is_ours, record, recorded, service};
+use super::placed::{Record, app_beside, has_node};
+use super::product::{files, folder, service};
 use super::{
     Answered, Flags, Identity, Unit, WAIT, answers, app_path, apps, follow, io, linux_only, place,
     previous, release, served, source, state, systemctl, unit_dir, version_of, version_of_program,
@@ -74,6 +75,10 @@ impl Scope {
 
 /// One file the upgrade replaces, and how far it got.
 struct Swap {
+    /// What the machines that follow this one ask for it by.
+    name: &'static str,
+    /// Where it is recorded as install's own, once the upgrade held.
+    record: Option<Record>,
     from: PathBuf,
     to: PathBuf,
     /// Its old bytes are kept at `previous(to)`.
@@ -85,8 +90,10 @@ struct Swap {
 }
 
 impl Swap {
-    fn new(from: PathBuf, to: PathBuf) -> Swap {
+    fn new(name: &'static str, from: PathBuf, to: PathBuf, record: Option<Record>) -> Swap {
         Swap {
+            name,
+            record,
             from,
             to,
             kept: false,
@@ -177,8 +184,8 @@ struct Part {
     old: Option<String>,
     swaps: Vec<Swap>,
     servers: Vec<Server>,
-    /// The product's folder, whose `installed.json` names the program.
-    record: Option<PathBuf>,
+    /// Files of the user's own that were left as they are.
+    left: Vec<String>,
     /// The stored relay files Swarm's node had upgraded, put back with it.
     relays: Result<usize, String>,
     /// Any of its files was replaced before the upgrade failed.
@@ -202,14 +209,13 @@ impl Part {
     }
 
     fn is_swarm(&self) -> bool {
-        self.record.is_none()
+        self.name == "swarm"
     }
 }
 
 /// A product installed here: its program and instances.
 struct Installed {
     product: Product,
-    folder: PathBuf,
     program: PathBuf,
     instances: Vec<Instance>,
 }
@@ -310,6 +316,10 @@ pub(super) async fn upgrade(
                     }
                     for found in &products {
                         installed.push((found.product.name, found.program.clone()));
+                        let app = app_beside(found.product, &found.program);
+                        if Record::app(found.product)?.may_replace(&app) {
+                            installed.push((found.product.app, app));
+                        }
                     }
                     follow::fetch(follows, &installed, &beside, false).await?
                 }
@@ -404,9 +414,9 @@ pub(super) async fn upgrade(
         // The build it replaces, which a failed upgrade puts back. It need
         // not run: then a put-back node is healthy at any version.
         let old = version_of(&binary).ok();
-        let mut swaps = vec![Swap::new(from, binary.clone())];
+        let mut swaps = vec![Swap::new("ahjo", from, binary.clone(), None)];
         if let Some(app) = app {
-            swaps.push(Swap::new(app, app_path(&binary)));
+            swaps.push(Swap::new("ahjo-swarm", app, app_path(&binary), None));
         }
         swarm = Some(Part {
             title: "Swarm".into(),
@@ -425,7 +435,7 @@ pub(super) async fn upgrade(
                 still_down: None,
                 back: Back::Untouched,
             }],
-            record: None,
+            left: Vec::new(),
             relays: Ok(0),
             touched: false,
         });
@@ -449,22 +459,15 @@ pub(super) async fn upgrade(
         Some(dir) if follow::load().is_ok_and(|follows| follows.is_none()) => {
             let mut programs = Vec::new();
             for part in &parts {
-                for (n, swap) in part.swaps.iter().enumerate() {
-                    let name = match (part.is_swarm(), n) {
-                        (true, 0) => "ahjo",
-                        (true, _) => "ahjo-swarm",
-                        (false, _) => part.name,
-                    };
-                    programs.push((name.to_owned(), swap.to.clone()));
+                for swap in &part.swaps {
+                    programs.push((swap.name.to_owned(), swap.to.clone()));
                 }
             }
             // Swarm alone: the products here stay as they are, and are
             // handed out as they are.
             if matches!(scope, Scope::Swarm) {
                 for product in PRODUCTS {
-                    if let Ok(Some(found)) = installed(*product) {
-                        programs.push((product.name.to_owned(), found.program));
-                    }
+                    programs.extend(in_place(*product));
                 }
             }
             let version = parts.last().expect("Swarm's part").version.clone();
@@ -524,9 +527,7 @@ pub(super) fn hand_out_installed(
         programs.push(("ahjo-swarm".to_owned(), app));
     }
     for product in PRODUCTS {
-        if let Ok(Some(found)) = installed(*product) {
-            programs.push((product.name.to_owned(), found.program));
-        }
+        programs.extend(in_place(*product));
     }
     let left = match apps::hand_out(&programs, dir, version, true)? {
         apps::Handed::Already => return Ok(None),
@@ -559,11 +560,24 @@ pub fn settled() {
     PLACING.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// The product's program and app as they are in place, for the machines
+/// that follow this one; none when it is not installed here.
+fn in_place(product: Product) -> Vec<(String, PathBuf)> {
+    let Ok(Some(found)) = installed(product) else {
+        return Vec::new();
+    };
+    let app = app_beside(product, &found.program);
+    let ours = Record::app(product).is_ok_and(|record| record.is_ours(&app));
+    let mut programs = vec![(product.name.to_owned(), found.program)];
+    programs.extend(ours.then(|| (product.app.to_owned(), app)));
+    programs
+}
+
 /// The product's program and instances, when `ahjo install` put it here.
 fn installed(product: Product) -> Result<Option<Installed>, Error> {
     let folder = folder(product)?;
     let instances = files(&folder)?;
-    let Some((program, _)) = recorded(&folder) else {
+    let Some(program) = Record::program(product)?.file() else {
         return Ok(None);
     };
     if instances.is_empty() {
@@ -585,7 +599,6 @@ fn installed(product: Product) -> Result<Option<Installed>, Error> {
     }
     Ok(Some(Installed {
         product,
-        folder,
         program,
         instances: loaded,
     }))
@@ -602,10 +615,10 @@ fn product_part(
 ) -> Result<Part, Error> {
     let Installed {
         product,
-        folder,
         program,
         instances,
     } = installed;
+    let record = Record::program(product)?;
     let lacking = |where_: String| {
         Error::new(
             "no_binary",
@@ -669,7 +682,7 @@ fn product_part(
             ),
         ));
     }
-    if std::fs::symlink_metadata(&program).is_ok() && !is_ours(&folder, &program) {
+    if !record.may_replace(&program) {
         return Err(Error::new(
             "not_ours",
             format!(
@@ -679,6 +692,47 @@ fn product_part(
                 product.name
             ),
         ));
+    }
+    // Its app goes along, and `ahjo` where no node has its own: the user's
+    // own files stay.
+    let mut left = Vec::new();
+    let beside = |name: &str, from: &Path| match release {
+        Some(release) if name == "ahjo" => Some(release.ahjo.clone()),
+        Some(release) => (release.programs.iter())
+            .find(|(named, _)| named == name)
+            .map(|(_, path)| path.clone()),
+        None => std::fs::canonicalize(from).ok(),
+    };
+    let mut also = vec![(
+        product.app,
+        beside(product.app, &app_beside(product, &from)),
+        app_beside(product, &program),
+        Record::app(product)?,
+    )];
+    if !has_node(units) {
+        let running = std::env::current_exe()
+            .map_err(|e| Error::new("io", format!("finding the running ahjo: {e}")))?;
+        let record = Record::ahjo()?;
+        let to = record.file().unwrap_or(program.with_file_name("ahjo"));
+        also.push(("ahjo", beside("ahjo", &running), to, record));
+    }
+    let mut swaps = vec![Swap::new(
+        product.name,
+        from.clone(),
+        program.clone(),
+        Some(record),
+    )];
+    for (name, new, to, record) in also {
+        let Some(new) = new.filter(|new| !super::same_bytes(new, &to)) else {
+            continue;
+        };
+        match record.may_replace(&to) {
+            true => swaps.push(Swap::new(name, new, to, Some(record))),
+            false => left.push(format!(
+                "Left {}: ahjo install did not put it there.",
+                to.display()
+            )),
+        }
     }
     let version = version_of_program(&from, product.name)?;
     let old = version_of_program(&program, product.name).ok();
@@ -714,9 +768,9 @@ fn product_part(
         program: program.clone(),
         version,
         old,
-        swaps: vec![Swap::new(from, program)],
+        swaps,
         servers,
-        record: Some(folder),
+        left,
         relays: Ok(0),
         touched: false,
     })
@@ -824,10 +878,12 @@ async fn finish(
     // behind would have the next install refuse the program as not its own.
     let mut unrecorded = Vec::new();
     for part in &parts {
-        if let Some(folder) = &part.record
-            && let Err(error) = record(folder, &part.program)
-        {
-            unrecorded.push(format!("{}: {}", part.title, error.message));
+        for swap in &part.swaps {
+            if let Some(record) = &swap.record
+                && let Err(error) = record.keep(&swap.to)
+            {
+                unrecorded.push(format!("{}: {}", part.title, error.message));
+            }
         }
     }
     let mut left = Vec::new();
@@ -865,6 +921,7 @@ async fn finish(
                 serving.join("; ")
             ),
         });
+        lines.extend(part.left.iter().cloned());
         for server in &part.servers {
             if let Some(why) = &server.still_down {
                 lines.push(format!(

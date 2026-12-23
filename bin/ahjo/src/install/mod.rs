@@ -14,8 +14,10 @@
 
 mod apps;
 mod connect;
+mod desk_app;
 mod follow;
 mod installed;
+mod placed;
 mod product;
 mod release;
 mod unit;
@@ -99,13 +101,14 @@ them. A server with no connection yet to an app of its name here is
 connected, as ahjo install does; one there is, on or off, stays.
 
 The new desk and brain are the programs beside the new ahjo, or with desk
-or brain named, --from. A product installed here whose new program is
+or brain named, --from, and their apps are ahjo-desk and ahjo-brain beside
+those. Without Swarm's node here, ahjo itself is replaced with them. A product installed here whose new program is
 missing is refused before anything changes. A server that cannot read the
 data the new build wrote is not counted as put back: its data is left as
 it is, and the error names the build that reads it.
 
 With --release the new build is a published release instead: ahjo,
-ahjo-swarm, and desk and brain where it carries them. Upgrading refuses a
+ahjo-swarm, and desk and brain with their apps where it carries them. Upgrading refuses a
 file whose signature does not match the key this build carries, and changes
 nothing then. latest never goes back to the installed version or an older
 one; name a version to do that.
@@ -848,6 +851,11 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
                 ),
             )
         })?;
+    // The `ahjo` a product alone had here is the node's from now on.
+    let alone = placed::Record::ahjo()?;
+    if alone.file().as_ref() == Some(&binary) {
+        alone.forget()?;
+    }
     // Only once its build serves does the machine follow the node.
     if let Some(record) = &follows {
         follow::enrolled(record)?;
@@ -925,6 +933,7 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
 fn uninstall(flags: &Flags) -> Result<Value, Error> {
     linux_only()?;
     let unit_file = unit_file(flags)?;
+    let units = unit_dir(flags.unit_dir.as_deref())?;
     let service = format!("{}.service", flags.unit);
     let text = std::fs::read_to_string(&unit_file).map_err(|e| {
         Error::new(
@@ -957,12 +966,19 @@ fn uninstall(flags: &Flags) -> Result<Value, Error> {
     let mut removed = Vec::new();
     if let Ok(unit) = &unit {
         let app = app_path(&unit.binary);
-        for path in [
-            unit.binary.clone(),
-            previous(&unit.binary),
-            app.clone(),
-            previous(&app),
-        ] {
+        let mut paths = vec![previous(&unit.binary), app.clone(), previous(&app)];
+        // Ahjo Desk or Ahjo Brain here still needs `ahjo`, to be upgraded
+        // and removed: it goes with the last of them.
+        if placed::has_product() && !placed::has_node(&units) {
+            placed::Record::ahjo()?.keep(&unit.binary)?;
+            did.push(format!(
+                "left {}, for what else is installed here",
+                unit.binary.display()
+            ));
+        } else {
+            paths.insert(0, unit.binary.clone());
+        }
+        for path in paths {
             match std::fs::remove_file(&path) {
                 Ok(()) => removed.push(path),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

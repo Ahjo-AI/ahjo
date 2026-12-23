@@ -9,8 +9,8 @@
 //! `<program> serve <file>`. One served by another machine, its home, gets
 //! only `[server] home`: no unit, no data, no server here. The product's
 //! program, shared by its instances, goes in `<root>/bin/<product>`, and
-//! `installed.json` in the product's folder records that it was put there,
-//! so a command of that name the user already has is never replaced.
+//! what is there and not install's own is never replaced ([`placed`]). Its
+//! app goes beside it, and `ahjo` itself where Swarm's node is not here.
 
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -24,14 +24,17 @@ use axum::http::Method;
 use serde_json::{Value, json};
 
 use super::connect::{self, App};
+use super::desk_app::{self, Said};
+use super::placed::{self, Offered, Record, app_beside};
 use super::unit::ServerUnit;
 use super::{
-    answers, home, io, linux_only, place, same_bytes, state, systemctl, unit_dir,
-    version_of_program, write_text,
+    answers, home, io, linux_only, same_bytes, state, systemctl, unit_dir, version_of_program,
+    write_text,
 };
 
 pub const INSTALL_USAGE: &str = "usage: ahjo install desk|brain [NAME] [--data dir] \
-[--listen addr:port] [--host name] [--home host[:port]] [--backup folder] [--from file] [--root dir] [--unit-dir dir] \
+[--listen addr:port] [--host name] [--home host[:port]] [--backup folder] [--from file] [--app file] \
+[--root dir] [--unit-dir dir] \
 [--timeout seconds] [--json]";
 
 pub const UNINSTALL_USAGE: &str =
@@ -45,6 +48,11 @@ that). Its file is <config dir>/<product>/NAME.toml, and only [server] in it
 is written: what else it says stays. With an app of the same NAME here
 that it uses or that uses it (Swarm counts as main), it connects them
 once, and says so with how to undo it (ahjo connect).
+
+Its app goes beside the program, and a Desk app that names no desk yet is
+given this one's address. Without Swarm's node here, ahjo itself goes there
+too, for ahjo upgrade and ahjo uninstall. A file there that ahjo install did
+not put is left as it is.
 
   --data      dir: where it keeps everything (default
               ~/.local/share/ahjo/<product>/NAME)
@@ -61,14 +69,17 @@ once, and says so with how to undo it (ahjo connect).
               [server], and then started
   --from      file: the program to put in place (default: the one beside
               this ahjo)
+  --app       file: the app to put beside it (default: ahjo-desk or
+              ahjo-brain beside that program, when there)
   --root      dir: the program goes in <root>/bin (default ~/.local)
   --unit-dir  dir: where units live (default ~/.config/systemd/user)
   --timeout   seconds to wait for it to answer (default 30)";
 
 pub const UNINSTALL_HELP: &str = "Stop and remove one instance's unit.
 Its data folder stays, and its file moves aside to NAME.toml.removed, which
-ahjo install of the same NAME takes back. The program goes with the
-product's last instance. Other instances are not touched.
+ahjo install of the same NAME takes back. The program and the app go with
+the product's last instance, and ahjo itself with the last of all where
+Swarm's node is not installed. Other instances are not touched.
 
   --unit-dir  dir: where units live (default ~/.config/systemd/user)";
 
@@ -83,6 +94,7 @@ struct Flags {
     home: Option<String>,
     backup: Option<PathBuf>,
     from: Option<PathBuf>,
+    app: Option<PathBuf>,
     root: Option<PathBuf>,
     unit_dir: Option<PathBuf>,
     timeout: Duration,
@@ -125,6 +137,7 @@ fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
         home: None,
         backup: None,
         from: None,
+        app: None,
         root: None,
         unit_dir: None,
         timeout: Duration::from_secs(30),
@@ -171,6 +184,7 @@ fn parse(verb: &str, args: &[String]) -> Result<Flags, Error> {
             "--home" => flags.home = Some(value.clone()),
             "--backup" => flags.backup = Some(value.into()),
             "--from" => flags.from = Some(value.into()),
+            "--app" => flags.app = Some(value.into()),
             "--root" => flags.root = Some(value.into()),
             "--unit-dir" => flags.unit_dir = Some(value.into()),
             "--timeout" => {
@@ -233,56 +247,6 @@ pub fn files(folder: &Path) -> Result<Vec<PathBuf>, Error> {
     Ok(files)
 }
 
-/// The record of the program `ahjo install` put in place for a product.
-pub(super) const RECORD: &str = "installed.json";
-
-/// The program install put in place for the product, and its bytes' SHA-256.
-pub(super) fn recorded(folder: &Path) -> Option<(PathBuf, String)> {
-    let text = std::fs::read_to_string(folder.join(RECORD)).ok()?;
-    let record: Value = serde_json::from_str(&text).ok()?;
-    let program = record["program"].as_str().map(PathBuf::from)?;
-    Some((program, record["sha256"].as_str()?.to_owned()))
-}
-
-/// Whether `program` is still what install put there: the record names it
-/// and its bytes are the ones recorded, or the ones about to be put there.
-pub(super) fn is_ours(folder: &Path, program: &Path) -> bool {
-    recorded(folder).is_some_and(|(path, sum)| {
-        let now = sha256(program);
-        path == program && now.is_some() && (now == Some(sum) || now == next(folder))
-    })
-}
-
-/// The SHA-256 of what was about to be put in the program's place, when
-/// that was cut short.
-fn next(folder: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(folder.join(RECORD)).ok()?;
-    let record: Value = serde_json::from_str(&text).ok()?;
-    record["next"].as_str().map(str::to_owned)
-}
-
-/// Records that `from` is about to be put in `program`'s place, so that one
-/// cut off before [`record`] is known as install's own, whichever is there.
-fn expect(folder: &Path, program: &Path, from: &Path) -> Result<(), Error> {
-    let next = sha256(from);
-    let now = sha256(program).or_else(|| next.clone());
-    let record = json!({ "program": program, "sha256": now, "next": next });
-    write_text(&folder.join(RECORD), &format!("{record:#}\n"))
-}
-
-/// Records that install, or an upgrade, put `program` in place with the
-/// bytes it has now.
-pub(super) fn record(folder: &Path, program: &Path) -> Result<(), Error> {
-    let record = json!({ "program": program, "sha256": sha256(program) });
-    write_text(&folder.join(RECORD), &format!("{record:#}\n"))
-}
-
-fn sha256(path: &Path) -> Option<String> {
-    use sha2::{Digest, Sha256};
-    let bytes = std::fs::read(path).ok()?;
-    Some(format!("{:x}", Sha256::digest(bytes)))
-}
-
 /// The `[server]` table of an instance file's text, as written.
 fn server_of(text: &str) -> toml_edit::Table {
     let document: toml_edit::DocumentMut = text.parse().unwrap_or_default();
@@ -324,9 +288,10 @@ async fn from_backup(flags: &Flags, folder: &Path) -> Result<Value, Error> {
         ));
     }
     let had_data = data.exists();
-    let record_file = self::folder(product)?.join(RECORD);
+    let record = Record::program(product)?;
+    let record_file = record.0.clone();
     let record_before = std::fs::read_to_string(&record_file).ok();
-    let shared = recorded(&self::folder(product)?).map(|(program, _)| program);
+    let shared = record.file();
     // The program the desks here share, by a second name until this is done:
     // install puts another in its place with a rename.
     let kept = match &shared {
@@ -440,10 +405,9 @@ async fn from_backup(flags: &Flags, folder: &Path) -> Result<Value, Error> {
     }
     // A program put where there was none, or in another --root, goes.
     // One the user has put there since, such as a link, is theirs.
-    let folder = self::folder(product)?;
-    let put = recorded(&folder).map(|(program, _)| program);
+    let put = record.file();
     let put = put.filter(|put| kept.as_ref().is_none_or(|(program, _)| program != put));
-    if let Some(put) = put.filter(|put| is_ours(&folder, put)) {
+    if let Some(put) = put.filter(|put| record.is_ours(put)) {
         gone(std::fs::remove_file(&put), &put);
     }
     let mut is_back = true;
@@ -452,7 +416,7 @@ async fn from_backup(flags: &Flags, folder: &Path) -> Result<Value, Error> {
             gone(std::fs::remove_file(kept), kept);
         } else {
             // The record knows both programs until this is done.
-            if let Err(e) = expect(&self::folder(product)?, program, kept) {
+            if let Err(e) = record.expect(program, kept) {
                 gone(Err(std::io::Error::other(e.message)), &record_file);
             }
             let back = std::fs::rename(kept, program).map_err(|e| {
@@ -544,11 +508,10 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     // that name.
     let mut away = None;
     if let Some(given) = &flags.home {
-        let at = match given.rsplit_once(':') {
-            Some((_, port)) if port.parse::<u16>().is_ok() => given.clone(),
-            _ => format!("{given}:{}", product.port),
-        };
-        away = Some((given.clone(), asked(&at, product).await));
+        away = Some((
+            given.clone(),
+            asked(&at_home(given, product), product).await,
+        ));
     }
     let name = match (&flags.name, &away) {
         (Some(name), _) => name.clone(),
@@ -622,7 +585,8 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     };
     let program = root.join("bin").join(product.name);
     // The product's instances share one program.
-    if let Some((shared, _)) = recorded(&folder)
+    let record = Record::program(product)?;
+    if let Some(shared) = record.file()
         && shared != program
         && !files(&folder)?.is_empty()
     {
@@ -637,7 +601,7 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     }
     let program_changed = !same_bytes(&from, &program);
     if program_changed && std::fs::symlink_metadata(&program).is_ok() {
-        if !is_ours(&folder, &program) {
+        if !record.is_ours(&program) {
             return Err(Error::new(
                 "not_ours",
                 format!(
@@ -760,9 +724,7 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
         did.push(format!("wrote {}", file.display()));
     }
     if program_changed {
-        expect(&folder, &program, &from)?;
-        place(&from, &program)?;
-        record(&folder, &program)?;
+        record.put(&from, &program)?;
         did.push(format!("put {} at {}", from.display(), program.display()));
     }
 
@@ -779,19 +741,22 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
 
     let Some(listen) = listen else {
         let (given, answered) = away.expect("an instance served elsewhere has its home");
+        let home_at = at_home(&given, product);
         let reach = match answered {
             Ok(_) => format!("It answers at {given}."),
             Err(why) => format!("It does not answer at {given} now: {why}."),
         };
+        let notes = beside(flags, &from, &program, &units, &home_at, &mut did)?;
         let offered = connect::offer(App::Product(product), &name).await;
         let summary = format!(
             "{}\n{} \"{name}\" is served by {given}; nothing of it runs here. {reach}\n\
-             Command: {}\nConfig: {}{}",
+             Command: {}\nConfig: {}{}{}",
             said(&did),
             product.title,
             program.display(),
             file.display(),
-            lines(&offered)
+            lines(&notes),
+            lines(&offered.lines)
         );
         return Ok(json!({
             "summary": summary,
@@ -862,17 +827,26 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
             port = listen.port()
         ),
     };
+    let notes = beside(
+        flags,
+        &from,
+        &program,
+        &units,
+        &listen.to_string(),
+        &mut did,
+    )?;
     // Beside the instances of the same name it uses or that use it, once.
     let offered = connect::offer(App::Product(product), &name).await;
     let summary = format!(
         "{}\n{} {version} \"{name}\" serves on {listen} as {unit_name}. {reach}\n\
-         Program: {}\nConfig: {}\nData: {}{}",
+         Program: {}\nConfig: {}\nData: {}{}{}",
         said(&did),
         product.title,
         program.display(),
         file.display(),
         here.data.display(),
-        lines(&offered)
+        lines(&notes),
+        lines(&offered.lines)
     );
     Ok(json!({
         "summary": summary,
@@ -892,11 +866,63 @@ async fn install(flags: &Flags) -> Result<Value, Error> {
     }))
 }
 
-/// What offering the connections said, each line after a line break.
-fn lines(offered: &connect::Offered) -> String {
-    (offered.lines.iter())
-        .map(|line| format!("\n{line}"))
-        .collect()
+/// Each line after a line break.
+fn lines(said: &[String]) -> String {
+    said.iter().map(|line| format!("\n{line}")).collect()
+}
+
+/// The home's address, with the product's port when it names none.
+fn at_home(given: &str, product: Product) -> String {
+    match given.rsplit_once(':') {
+        Some((_, port)) if port.parse::<u16>().is_ok() => given.to_owned(),
+        _ => format!("{given}:{}", product.port),
+    }
+}
+
+/// Once the instance is in place: its app beside `program`, with the
+/// address `at`, and `ahjo` itself where no node has put it. Adds what it
+/// did to `did`, and answers what the user should know besides.
+fn beside(
+    flags: &Flags,
+    from: &Path,
+    program: &Path,
+    units: &Path,
+    at: &str,
+    did: &mut Vec<String>,
+) -> Result<Vec<String>, Error> {
+    let product = flags.product;
+    let mut notes = Vec::new();
+    let mut offer = |record: Record, from: &Path, to: &Path| {
+        match record.offer(from, to)? {
+            Offered::Same => {}
+            Offered::Put(done) => did.push(done),
+            Offered::Left(why) => notes.push(why),
+        }
+        Ok::<(), Error>(())
+    };
+    let app = match &flags.app {
+        Some(app) => Some(
+            std::fs::canonicalize(app)
+                .map_err(|e| Error::new("no_binary", format!("--app {}: {e}", app.display())))?,
+        ),
+        None => Some(app_beside(product, from)).filter(|app| app.is_file()),
+    };
+    if let Some(app) = app {
+        offer(Record::app(product)?, &app, &app_beside(product, program))?;
+    }
+    if !placed::has_node(units) {
+        let running = std::env::current_exe()
+            .map_err(|e| Error::new("io", format!("finding the running ahjo: {e}")))?;
+        offer(Record::ahjo()?, &running, &program.with_file_name("ahjo"))?;
+    }
+    if product.name == "desk" {
+        match desk_app::point_at(at)? {
+            Said::Nothing => {}
+            Said::Did(done) => did.push(done),
+            Said::Note(note) => notes.push(note),
+        }
+    }
+    Ok(notes)
 }
 
 fn said(did: &[String]) -> String {
@@ -987,10 +1013,21 @@ fn uninstall(flags: &Flags) -> Result<Value, Error> {
             ),
         ));
     }
-    let data = (Instance::load(product, &file).ok())
-        .and_then(|instance| Some(instance.here().ok()?.data.clone()));
+    let instance = Instance::load(product, &file).ok();
+    let here = instance.as_ref().and_then(|instance| instance.here().ok());
+    let data = here.map(|here| here.data.clone());
+    let address = match here {
+        Some(here) => Some(here.listen.to_string()),
+        None => {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            let home = server_of(&text);
+            let home = home.get("home").and_then(|item| item.as_str());
+            home.map(|home| at_home(home, product))
+        }
+    };
     let unit_name = service(product, &name);
-    let unit_file = unit_dir(flags.unit_dir.as_deref())?.join(&unit_name);
+    let units = unit_dir(flags.unit_dir.as_deref())?;
+    let unit_file = units.join(&unit_name);
     let mut did = Vec::new();
     if unit_file.exists() {
         if super::stop(&unit_name)? {
@@ -1004,24 +1041,28 @@ fn uninstall(flags: &Flags) -> Result<Value, Error> {
     let removed = file.with_extension("toml.removed");
     std::fs::rename(&file, &removed).map_err(|e| io("moving aside", &file, e))?;
     did.push(format!("moved {} to {}", file.display(), removed.display()));
-    // The program goes with the last instance, and only what install put
-    // there: the record says what that is.
-    let mut removed_program = None;
-    if files(&folder)?.is_empty()
-        && let Some((program, _)) = recorded(&folder)
+    if product.name == "desk"
+        && let Some(address) = &address
     {
-        if is_ours(&folder, &program) {
-            std::fs::remove_file(&program).map_err(|e| io("removing", &program, e))?;
-            did.push(format!("removed {}", program.display()));
-            removed_program = Some(program);
-        } else if program.exists() {
-            did.push(format!(
-                "left {}: it changed since ahjo install put it there",
-                program.display()
-            ));
+        did.extend(desk_app::forget(address)?);
+    }
+    // The program and the app go with the last instance, and `ahjo` with
+    // the last of all where no node runs it: only what install put there.
+    let mut removed_program = None;
+    if files(&folder)?.is_empty() {
+        let mut records = vec![Record::program(product)?, Record::app(product)?];
+        if !placed::has_node(&units) && !placed::has_product() {
+            records.push(Record::ahjo()?);
         }
-        let record = folder.join(RECORD);
-        std::fs::remove_file(&record).map_err(|e| io("removing", &record, e))?;
+        for (n, record) in records.iter().enumerate() {
+            let Some(removed) = record.remove()? else {
+                continue;
+            };
+            did.push(removed.said());
+            if let (0, placed::Removed::Gone(program)) = (n, removed) {
+                removed_program = Some(program);
+            }
+        }
     }
     let kept = match &data {
         Some(data) => {

@@ -40,6 +40,8 @@ pub struct Product {
     pub name: &'static str,
     /// What the user calls it.
     pub title: &'static str,
+    /// Its app, which `ahjo install` puts beside the command.
+    pub app: &'static str,
     /// The port of an instance whose file names none.
     pub port: u16,
     pub release: Release,
@@ -71,6 +73,7 @@ impl Release {
 pub const DESK: Product = Product {
     name: "desk",
     title: "Ahjo Desk",
+    app: "ahjo-desk",
     port: 7320,
     release: Release::THIS,
     uses: &[BRAIN],
@@ -81,6 +84,7 @@ pub const DESK: Product = Product {
 pub const BRAIN: Product = Product {
     name: "brain",
     title: "Ahjo Brain",
+    app: "ahjo-brain",
     port: 7330,
     release: Release::THIS,
     uses: &[],

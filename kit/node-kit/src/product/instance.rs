@@ -429,6 +429,7 @@ mod tests {
     const LAMPS: Product = Product {
         name: "lamps",
         title: "Ahjo Lamps",
+        app: "ahjo-lamps",
         port: 7399,
         release: crate::product::Release::THIS,
         uses: &[],

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 pub const LAMPS: Product = Product {
     name: "lamps",
     title: "Ahjo Lamps",
+    app: "ahjo-lamps",
     port: 7399,
     release: Release {
         version: "1.0.0",
