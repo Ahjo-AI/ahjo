@@ -350,6 +350,7 @@ public static class Win {
             $vk = @{ enter = 0x0D; escape = 0x1B; tab = 0x09; backspace = 0x08; space = 0x20;
                      pageup = 0x21; pagedown = 0x22; end = 0x23; home = 0x24;
                      left = 0x25; up = 0x26; right = 0x27; down = 0x28 }[$name]
+            if ($name -match '^f([1-9]|1[0-2])$') { $vk = 0x6F + [int]$Matches[1] }
             if (-not $vk) { throw "no key '$name'" }
             $h = Focus-Of (Window-Of ([int]((Get-Content -LiteralPath (Join-Path $Run "$app.pid"))[0])))
             Write-Utf8 "result.txt" (Class-Of $h)

@@ -38,7 +38,7 @@ usage: try-windows [<commit>] [--page <page>]... [--step <step>]... [--app swarm
                                  (negative zooms in)
               type <text>        typed into what has the keyboard
               key <key>          enter, escape, tab, backspace, up, down,
-                                 left or right
+                                 left, right or f1 to f12
               eval <script>      the script's value in the app's web page
                                  (the shown one, when it has several),
                                  printed and kept in eval.txt
