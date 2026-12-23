@@ -5595,6 +5595,125 @@ fn a_later_change_on_disk_is_never_overwritten_unseen(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Undone while it is being saved, and saved twice over: whatever undo and
+/// redo go back to, their lines are never taken out unasked.
+#[gpui::test]
+fn undo_over_save_both_never_takes_theirs_out_unasked(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let root = ahjo_testkit::fresh_dir("files-both-undone");
+    let put = |text: &str| std::fs::write(root.join("note.txt"), text).unwrap();
+    put(NOTE);
+    let running = start(root.clone());
+    let (page, cx) = with_mine(cx, &running);
+    let base_is = |cx: &mut VisualTestContext, text: &str| {
+        let base = page.read_with(cx, |p, _| p.opened.as_ref().unwrap().base.clone());
+        base == ahjo_files_app::open::version(text.as_bytes())
+    };
+    let first = "one\ntwo\nfirst\n";
+    put(first);
+    cx.simulate_keystrokes("ctrl-s");
+    shows(cx, "conflict-both");
+    // The save fails after its Save both was undone.
+    let lock = |mode| {
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    lock(0o555);
+    page.update_in(cx, |p, w, cx| p.save_both(w, cx));
+    press(cx, "ctrl-z");
+    assert_eq!(text_of(cx, &page), format!("my {NOTE}"));
+    until(cx, "the save refused", |cx| {
+        page.read_with(cx, |p, _| p.opened.as_ref().unwrap().saving.is_none())
+    });
+    lock(0o755);
+    assert!(base_is(cx, NOTE));
+    cx.simulate_keystrokes("ctrl-s");
+    shows(cx, "conflict-both");
+    assert_eq!(on_disk(&root), first);
+    click(cx, "conflict-both");
+    let once = "my one\ntwo\nfirst\n";
+    until(cx, "saved", |_| on_disk(&root) == once);
+    until(cx, "and answered", |cx| {
+        page.read_with(cx, |p, _| p.drafts.is_empty())
+    });
+    // A second change, a second Save both.
+    let second = "my one\nsecond\nfirst\n";
+    put(second);
+    cx.simulate_input("own ");
+    cx.simulate_keystrokes("ctrl-s");
+    shows(cx, "conflict-both");
+    click(cx, "conflict-both");
+    let twice = "my own one\nsecond\nfirst\n";
+    until(cx, "saved again", |_| on_disk(&root) == twice);
+    until(cx, "and answered again", |cx| {
+        page.read_with(cx, |p, _| p.drafts.is_empty())
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(text_of(cx, &page), "my own one\ntwo\nfirst\n");
+    assert!(base_is(cx, once));
+    while text_of(cx, &page) != format!("my {NOTE}") {
+        let before = text_of(cx, &page);
+        cx.simulate_keystrokes("ctrl-z");
+        assert_ne!(text_of(cx, &page), before, "nothing more to undo");
+    }
+    assert!(base_is(cx, NOTE));
+    // All the way forward again: as it was saved, with nothing to ask.
+    for _ in 0..12 {
+        cx.simulate_keystrokes("ctrl-y");
+    }
+    assert_eq!(text_of(cx, &page), twice);
+    assert!(base_is(cx, twice));
+    assert!(page.read_with(cx, |p, _| p.drafts.is_empty()));
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Another tab, or the question about closing this one, puts the view away:
+/// the text is back with the keyboard, and what is saved after is held
+/// against the file as it is now, line endings kept.
+#[gpui::test]
+fn leaving_the_view_leaves_nothing_out_of_date_behind(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-both-left");
+    let put = |text: &str| std::fs::write(root.join("note.txt"), text).unwrap();
+    put(NOTE);
+    std::fs::write(root.join("other.txt"), "other").unwrap();
+    let running = start(root.clone());
+    let (page, cx) = with_mine(cx, &running);
+    put("one\r\ntwo\r\nfirst\r\n");
+    cx.simulate_keystrokes("ctrl-s");
+    shows(cx, "keep-theirs-0");
+    let path = |name: &str| root.join(name).to_string_lossy().into_owned();
+    page.update_in(cx, |p, w, cx| p.open(path("other.txt"), w, cx));
+    until(cx, "the other", |cx| text_of(cx, &page) == "other");
+    put("one\ntwo\nthree\r\nlater\r\n");
+    page.update_in(cx, |p, w, cx| p.open(path("note.txt"), w, cx));
+    until(cx, "the edit", |cx| {
+        text_of(cx, &page) == format!("my {NOTE}")
+    });
+    assert!(cx.debug_bounds("files-theirs").is_none());
+    shows(cx, "files-changed-on-disk");
+    click(cx, "files-changed-on-disk");
+    shows(cx, "conflict-both");
+    // Asked to close, then not: the text again, and it takes the keys.
+    page.update_in(cx, |p, w, cx| {
+        let key = p.opened.as_ref().unwrap().key();
+        p.close_tab(key, w, cx);
+    });
+    shows(cx, "files-closing");
+    assert!(cx.debug_bounds("files-theirs").is_none());
+    page.update(cx, |p, cx| p.close_cancel(cx));
+    cx.simulate_input("x");
+    assert!(text_of(cx, &page).contains('x'));
+    cx.simulate_keystrokes("ctrl-s");
+    shows(cx, "conflict-both");
+    click(cx, "conflict-both");
+    until(cx, "both saved", |_| {
+        let now = on_disk(&root);
+        now.contains("my ") && now.contains('x') && now.ends_with("three\r\nlater\r\n")
+    });
+    drop(running);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Typing goes on while a save is refused: the editor stays, and what
 /// changed waits behind "Changed on disk".
 #[gpui::test]

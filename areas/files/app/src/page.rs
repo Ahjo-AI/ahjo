@@ -130,6 +130,8 @@ pub struct FilesPage {
     pub media_focus: FocusHandle,
     /// What changed on disk under an edit, shown in place of the editor.
     pub theirs_focus: FocusHandle,
+    /// The width that view has, beside the outline.
+    pub(crate) theirs_room: crate::view::Width,
     /// That view was just opened: it takes the keyboard from the editor.
     pub(crate) theirs_focus_due: bool,
     pub tree: Tree,
@@ -770,6 +772,7 @@ impl FilesPage {
             focus: cx.focus_handle().tab_stop(true),
             media_focus: cx.focus_handle(),
             theirs_focus: cx.focus_handle(),
+            theirs_room: Default::default(),
             theirs_focus_due: false,
             host,
             tree: Tree::from_kept(&kept.tree),
@@ -1924,9 +1927,7 @@ impl FilesPage {
                 let (mut show, mut text, mut pretty) = open::show(&name, &b);
                 let version = open::version(&b);
                 let key = (node.clone(), path.clone());
-                if again {
-                    p.keep_composed(cx);
-                }
+                let composing = again && p.composing(cx);
                 let o = p.opened.as_mut().unwrap();
                 if again && o.base == version && !matches!(o.show, Show::Failed(_) | Show::Gone) {
                     // As the edit began from, or so again.
@@ -1942,7 +1943,7 @@ impl FilesPage {
                         .then(|| text.clone()),
                     version: version.clone(),
                 };
-                if again && draft.is_some() && o.whole() {
+                if again && (draft.is_some() || composing) && o.whole() {
                     // Theirs changed under an edit: Save will ask.
                     p.theirs_read(theirs, cx);
                     return;
@@ -1959,6 +1960,7 @@ impl FilesPage {
                 o.base = draft.as_ref().map_or(version, |d| d.base.clone());
                 o.pretty = pretty.clone();
                 o.same_on_disk();
+                o.asks.take_if(|q| *q == open::Question::Conflict);
                 if earlier.is_some() {
                     o.on_disk = OnDisk::Changed;
                     o.theirs = Some(theirs);

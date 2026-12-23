@@ -145,8 +145,12 @@ pub struct Opened {
     /// The text a save was refused with: the view opens once theirs is
     /// read, unless something was typed since.
     pub see_due: Option<String>,
-    /// What Save both put theirs into, to go back to when it is undone.
-    pub joined: Option<Joined>,
+    /// Each Save both since it was opened, for undo and redo to follow.
+    pub joins: Vec<Joined>,
+    /// How many of them the text holds, and how many what it begins from
+    /// does: they differ while a save is on its way.
+    joined: usize,
+    based: usize,
     /// This open of a web page was dealt with outside the app (ADR 0006):
     /// run in the system's browser, or the user told why it could not.
     pub outside_done: bool,
@@ -248,7 +252,9 @@ impl Opened {
             theirs: None,
             seeing: None,
             see_due: None,
-            joined: None,
+            joins: vec![],
+            joined: 0,
+            based: 0,
             outside_done: false,
             cannot_show: None,
             open_id: {
@@ -271,7 +277,11 @@ impl Opened {
             self.path = target.to_owned();
             self.name = super::store::paths::base_name(target).to_owned();
         }
-        self.begins_from(sent, version(sent.as_bytes()));
+        let base = version(sent.as_bytes());
+        if let Some(j) = self.based.checked_sub(1) {
+            self.joins[j].after = (sent.to_owned(), base.clone());
+        }
+        self.begins_from(sent, base);
     }
 
     /// The edit begins from `text`, which is version `base` on the device:
@@ -303,25 +313,55 @@ impl Opened {
         self.see_due = None;
     }
 
-    /// Follows undo and redo over a Save both; once it is undone and no
-    /// save is on its way, the edit begins again from what it began from
-    /// before, so saving it asks instead of taking their lines out.
-    /// Whether it did.
-    pub fn undone(&mut self, text: &str) -> bool {
-        let Some(j) = self.joined.as_mut() else {
+    /// Their changes shown in place of the editor: only while it is asked
+    /// how to save over them.
+    pub fn sees(&self) -> Option<&std::rc::Rc<Seeing>> {
+        self.seeing
+            .as_ref()
+            .filter(|_| self.asks == Some(Question::Conflict))
+    }
+
+    /// Theirs is about to be put into the edit: `mine` becomes `both`,
+    /// which begins from `theirs`.
+    pub fn join(&mut self, mine: String, both: String, theirs: &str, version: String) {
+        self.joins.truncate(self.joined);
+        self.joins.push(Joined {
+            mine,
+            both,
+            before: (self.saved.clone(), self.base.clone()),
+            after: (theirs.to_owned(), version.clone()),
+        });
+        self.joined += 1;
+        self.based = self.joined;
+        self.begins_from(theirs, version);
+    }
+
+    /// Follows undo and redo over each Save both: with theirs taken out
+    /// again the edit begins from what it began from before, so saving it
+    /// asks, and does not take their lines out unasked. Whether what it
+    /// begins from changed; not before the save on its way is answered.
+    pub fn follow(&mut self, text: &str) -> bool {
+        if self.joined > 0 && self.joins[self.joined - 1].mine == text {
+            self.joined -= 1;
+        } else if self.joins.get(self.joined).is_some_and(|j| j.both == text) {
+            self.joined += 1;
+        }
+        if self.saving.is_some() || self.joined == self.based {
             return false;
+        }
+        let redone = self.joined > self.based;
+        self.based = self.joined;
+        let (from, base) = if redone {
+            self.joins[self.joined - 1].after.clone()
+        } else {
+            self.joins[self.joined].before.clone()
         };
-        if text == j.mine {
-            j.undone = true;
-        } else if text == j.both {
-            j.undone = false;
-        }
-        if !j.undone || self.saving.is_some() {
-            return false;
-        }
-        let j = self.joined.take().unwrap();
-        self.begins_from(&j.from, j.base);
-        self.on_disk = OnDisk::Changed;
+        self.begins_from(&from, base);
+        self.on_disk = if redone {
+            OnDisk::Same
+        } else {
+            OnDisk::Changed
+        };
         true
     }
 
@@ -357,19 +397,21 @@ pub struct Theirs {
 }
 
 /// An edit theirs was put into: its text before and after, and what it
-/// began from before.
+/// began from before and after, with that text's version.
 #[derive(Clone, Debug)]
 pub struct Joined {
-    pub mine: String,
-    pub both: String,
-    pub from: String,
-    pub base: String,
-    pub undone: bool,
+    mine: String,
+    both: String,
+    before: (String, String),
+    after: (String, String),
 }
 
 /// An edit and a change on disk put together, as the view shows them.
 pub struct Seeing {
     pub merge: Merge,
+    /// The version of the file on disk it was made from: what Save both
+    /// may write over.
+    pub version: String,
     pub rows: Vec<merge::Row>,
     /// The rows a change to look at starts on.
     pub stops: Vec<usize>,
@@ -380,7 +422,7 @@ pub struct Seeing {
 
 impl Seeing {
     /// The file called `name`.
-    pub fn of(name: &str, merge: Merge) -> Self {
+    pub fn of(name: &str, merge: Merge, version: String) -> Self {
         let rows = merge.rows();
         let stops = merge.stops(&rows);
         let size: usize = rows.iter().map(|r| r.text.len()).sum();
@@ -400,6 +442,7 @@ impl Seeing {
         }
         Seeing {
             merge,
+            version,
             rows,
             stops,
             lang,

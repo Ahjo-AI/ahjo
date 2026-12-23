@@ -565,7 +565,7 @@ impl FilesPage {
             return self.name_field.focus_handle(cx);
         }
         match &self.opened {
-            Some(o) if o.seeing.is_some() && self.place.is_none() => self.theirs_focus.clone(),
+            Some(o) if o.sees().is_some() && self.place.is_none() => self.theirs_focus.clone(),
             Some(o) if o.editing && self.place.is_none() && matches!(o.show, Show::Text { .. }) => {
                 self.code.focus_handle(cx)
             }
@@ -576,6 +576,10 @@ impl FilesPage {
     /// The keyboard to the file shown.
     pub(crate) fn focus_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_file_due = false;
+        if self.sees_theirs() && self.place.is_none() {
+            window.focus(&self.theirs_focus, cx);
+            return;
+        }
         if self.place.is_some() || self.reading() || self.runs_page() {
             window.focus(&self.focus, cx);
             return;
@@ -808,6 +812,10 @@ impl FilesPage {
         cx: &mut Context<Self>,
     ) {
         if self.opened.is_none() {
+            return;
+        }
+        if self.sees_theirs() && self.place.is_none() {
+            self.show_mine(n, cx);
             return;
         }
         if self.place.is_none() {

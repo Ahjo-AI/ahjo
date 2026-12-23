@@ -60,6 +60,8 @@ pub struct Row {
     pub number: Option<usize>,
     pub text: String,
     pub piece: usize,
+    /// The line of the edit it is or stands at (from 0).
+    pub mine: Option<usize>,
     /// The first line of a side to pick.
     pub offers: Option<Side>,
 }
@@ -123,9 +125,13 @@ fn side_of(
     }
 }
 
-fn resembles(line: &str, was: &str) -> bool {
+fn resembles(line: &str, was: &str, until: Instant) -> bool {
     let (line, was) = (words(line).trim(), words(was).trim());
-    line == was || TextDiff::from_chars(was, line).ratio() >= RESEMBLES
+    let close = || {
+        let compared = TextDiff::configure().deadline(until).diff_chars(was, line);
+        compared.ratio() >= RESEMBLES
+    };
+    line == was || Instant::now() < until && close()
 }
 
 impl Merge {
@@ -185,6 +191,7 @@ impl Merge {
     /// line it was, else as one.
     fn changed(&mut self, was: Range<usize>, mine: Range<usize>, theirs: Range<usize>) {
         let n = was.len();
+        let until = Instant::now() + PATIENCE;
         let paired = n > 1
             && n <= ONE_BY_ONE
             && self.kind(&was, &mine, &theirs) == Kind::Both
@@ -192,8 +199,8 @@ impl Merge {
             && theirs.len() == n
             && (0..n).all(|k| {
                 let line = &self.was[was.start + k];
-                resembles(&self.mine[mine.start + k], line)
-                    && resembles(&self.theirs[theirs.start + k], line)
+                resembles(&self.mine[mine.start + k], line, until)
+                    && resembles(&self.theirs[theirs.start + k], line, until)
             });
         if !paired {
             return self.piece(was, mine, theirs);
@@ -263,6 +270,11 @@ impl Merge {
             .all(|p| p.kind != Kind::Both || p.pick.is_some())
     }
 
+    /// The file on disk it was worked out from.
+    pub fn theirs(&self) -> String {
+        self.theirs.concat()
+    }
+
     /// The edit it was worked out from.
     pub fn mine(&self) -> String {
         self.mine.concat()
@@ -293,7 +305,11 @@ impl Merge {
     pub fn says(&self) -> String {
         let (mut all, mut both) = (0, 0);
         for p in &self.pieces {
-            let n = p.theirs.len().max(p.was.len());
+            // A place picked as one may hold lines that did not change.
+            let n: usize = changes(&self.was[p.was.clone()], &self.theirs[p.theirs.clone()])
+                .iter()
+                .map(|(was, theirs)| was.len().max(theirs.len()))
+                .sum();
             match p.kind {
                 Kind::Theirs => all += n,
                 Kind::Both => {
@@ -327,6 +343,8 @@ impl Merge {
                             number: from.map(|n| n + k),
                             text: words(line).to_owned(),
                             piece,
+                            mine: (sign != Sign::Came && side != Some(Side::Theirs))
+                                .then_some(p.mine.start + k),
                             offers: side.filter(|_| k == 0),
                         });
                     }
@@ -336,6 +354,7 @@ impl Merge {
                             number: None,
                             text: String::new(),
                             piece,
+                            mine: None,
                             offers: Some(side),
                         });
                     }
@@ -433,6 +452,7 @@ mod tests {
     fn lines_that_are_not_the_ones_they_were_are_picked_as_one() {
         let m = Merge::of("a\nb\nc\n", "n\na2\nb2\n", "a3\nb\nc\n");
         assert_eq!(kinds(&m), [Kind::Both]);
+        assert_eq!(m.says(), "1 line changed on disk, and you changed it too.");
         assert_eq!(picked(m.clone(), Side::Theirs), "a3\nb\nc\n");
         assert_eq!(picked(m, Side::Mine), "n\na2\nb2\n");
     }
@@ -459,9 +479,8 @@ mod tests {
         assert_eq!(m.moved(mine.len()), both.len());
     }
 
-    /// Whatever the texts, one side alone comes out as it is, picking a
-    /// side everywhere drops nothing that side changed, and every piece's
-    /// lines are each text's, in order and once.
+    /// Whatever the texts, one side alone comes out as it is, every line of
+    /// each text is in one piece, in order, and no two lines run together.
     #[test]
     fn nothing_is_lost_or_made_up_in_any_texts() {
         let mut dice = 7u64;

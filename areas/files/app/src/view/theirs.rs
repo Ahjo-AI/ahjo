@@ -63,7 +63,8 @@ impl FilesPage {
             .map(|r| r.text.chars().count() + 3 * r.text.matches('\t').count())
             .max()
             .unwrap_or(0) as f32;
-        let room = self.body_room.get().unwrap_or(0.) - number_width(digits, text) - size::HEAD_PAD;
+        let room =
+            self.theirs_room.get().unwrap_or(0.) - number_width(digits, text) - size::HEAD_PAD;
         let most_left = (longest * ADVANCE * text + size::PAD - room).max(0.);
         let left = self.diff_left.get().min(most_left);
         self.diff_left.set(left);
@@ -95,7 +96,7 @@ impl FilesPage {
             .flex_col()
             .font_family(FAMILY)
             .text_size(px(text))
-            .child(measure(self.body_room.clone()))
+            .child(measure(self.theirs_room.clone()))
             .child(self.sideways(text, most_left, cx))
             .child(div().flex_1().min_h_0().child(list))
             .into_any_element()

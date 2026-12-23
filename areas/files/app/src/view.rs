@@ -1123,7 +1123,7 @@ impl FilesPage {
                         .text_color(t.error)
                         .text_size(px(size::SMALL))
                         .tooltip(kit::tip("Show what changed"))
-                        .on_click(cx.listener(|p, _, _, cx| p.see_theirs(cx))),
+                        .on_click(cx.listener(|p, _, w, cx| p.see_theirs(w, cx))),
                 );
             }
             OnDisk::Deleted if o.editing || dirty => {
@@ -1167,6 +1167,10 @@ impl FilesPage {
                         if p.sees_theirs() {
                             p.save_both(w, cx)
                         } else {
+                            // A press on the head took the keyboard.
+                            if p.focus.is_focused(w) {
+                                ahjo_app_kit::widgets::code::Code::focus(&p.code, w, cx);
+                            }
                             p.save(cx)
                         }
                     })),
@@ -1332,7 +1336,7 @@ impl FilesPage {
         }
         if asks == Some(Question::Conflict) {
             let o = self.opened.as_ref()?;
-            let seeing = o.seeing.as_ref();
+            let seeing = o.sees();
             let ready = seeing.is_some_and(|s| s.merge.is_settled());
             let words = seeing.map_or_else(
                 || "It changed on disk since you began. Your edit is kept.".into(),
@@ -1439,8 +1443,9 @@ impl FilesPage {
             )
             .into_any_element();
         };
-        if let Some(seeing) = o.seeing.clone() {
-            return self.theirs_view(seeing, cx);
+        if let Some(seeing) = o.sees().cloned() {
+            let view = self.theirs_view(seeing, cx);
+            return self.with_outline(t, view, cx);
         }
         if o.diff_open
             && let Some(sides) = o.sides.clone()
@@ -1788,17 +1793,15 @@ impl Render for FilesPage {
             });
         }
         if self.theirs_focus_due {
-            cx.defer_in(window, |page, window, cx| {
-                // From the editor it stands in for, never from elsewhere.
-                if std::mem::take(&mut page.theirs_focus_due)
-                    && page.sees_theirs()
-                    && (page.code.read(cx).is_focused(window)
-                        || page.focus.is_focused(window)
-                        || window.focused(cx).is_none())
-                {
-                    window.focus(&page.theirs_focus, cx);
-                }
-            });
+            self.theirs_focus_due = false;
+            // From the editor it stands in for, never from elsewhere.
+            if self.code.read(cx).is_focused(window) {
+                cx.defer_in(window, |page, window, cx| {
+                    if page.sees_theirs() {
+                        window.focus(&page.theirs_focus, cx);
+                    }
+                });
+            }
         }
         if self.edit_due
             && !self

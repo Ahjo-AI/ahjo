@@ -4,6 +4,16 @@
 use super::*;
 use crate::open::{After, Question};
 
+/// A save was answered: an edit whose Save both was undone or redone
+/// meanwhile begins from what it now holds.
+fn follow(o: &mut open::Opened, drafts: &mut HashMap<store::tabs::Key, Draft>) {
+    if let Some(d) = drafts.get_mut(&o.key())
+        && o.follow(&d.text)
+    {
+        (d.base, d.from) = (o.base.clone(), o.saved.clone());
+    }
+}
+
 impl FilesPage {
     /// Esc and Ctrl+Shift+I in the panel: put away, its unsaved edits asked
     /// about first.
@@ -35,7 +45,7 @@ impl FilesPage {
         if self.infile.is_some() {
             self.refind(false, cx);
         }
-        let undone = self.opened.as_mut().is_some_and(|o| o.undone(&text));
+        let rebased = self.opened.as_mut().is_some_and(|o| o.follow(&text));
         let Some(o) = self.opened.as_ref() else {
             return;
         };
@@ -43,7 +53,7 @@ impl FilesPage {
         // file will hold, so going back to it is an edit too.
         if text != o.saved || o.saving.is_some() {
             match self.drafts.get_mut(&key) {
-                Some(d) if d.base == o.base && !undone => d.text = text,
+                Some(d) if d.base == o.base && !rebased => d.text = text,
                 _ => {
                     let (base, from) = (o.base.clone(), o.saved.clone());
                     self.drafts.insert(key, Draft { text, base, from });
@@ -253,6 +263,8 @@ impl FilesPage {
                     } else {
                         let o = p.opened.as_mut().unwrap();
                         let after = o.saving.take();
+                        follow(o, &mut p.drafts);
+                        let o = p.opened.as_ref().unwrap();
                         // Back at the text the file still has.
                         if o.whole() && p.drafts.get(&key).is_some_and(|d| d.text == o.saved) {
                             p.drafts.remove(&key);
@@ -289,14 +301,6 @@ impl FilesPage {
                 }
                 let new_key = (node.clone(), target.clone());
                 let mut after = After::Nothing;
-                let sent_from = |o: &mut open::Opened, d: Option<&mut Draft>| {
-                    // Save both undone while it was being saved.
-                    if let Some(d) = d
-                        && o.undone(&d.text)
-                    {
-                        (d.base, d.from) = (o.base.clone(), o.saved.clone());
-                    }
-                };
                 // What was typed since is in the draft, whatever is shown.
                 let typed = p.drafts.remove(&key);
                 if let Some(d) = typed.and_then(|d| open::acknowledged(&d.text, &sent)) {
@@ -306,7 +310,7 @@ impl FilesPage {
                     let o = p.opened.as_mut().unwrap();
                     after = o.saving.unwrap_or(after);
                     o.wrote(&target, &sent);
-                    sent_from(o, p.drafts.get_mut(&new_key));
+                    follow(o, &mut p.drafts);
                     let (pretty, whole, editing) = (o.pretty.clone(), o.whole(), o.editing);
                     let saved = o.saved.clone();
                     p.pretty_code.update(cx, |code, cx| {
@@ -337,7 +341,7 @@ impl FilesPage {
                     if let Some(mut kept) = p.tab_kept.remove(&key) {
                         after = kept.opened_mut().saving.unwrap_or(after);
                         kept.opened_mut().wrote(&target, &sent);
-                        sent_from(kept.opened_mut(), p.drafts.get_mut(&new_key));
+                        follow(kept.opened_mut(), &mut p.drafts);
                         p.tab_kept.insert(new_key.clone(), kept);
                     }
                 }
@@ -417,6 +421,7 @@ impl FilesPage {
         if let Some(kept) = self.tab_kept.get_mut(key) {
             let o = kept.opened_mut();
             o.saving = None;
+            follow(o, &mut self.drafts);
             // Back at the text the file still has.
             if self.drafts.get(key).is_some_and(|d| d.text == o.saved) {
                 self.drafts.remove(key);
@@ -454,7 +459,6 @@ impl FilesPage {
             }
             let stale = opened.on_disk != OnDisk::Same;
             opened.same_on_disk();
-            opened.joined = None;
             opened.editing = false;
             let (node, path) = (opened.node.clone(), opened.path.clone());
             self.symbols = store::symbols::of(&opened.name, &saved);

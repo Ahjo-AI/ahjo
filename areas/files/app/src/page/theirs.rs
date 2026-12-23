@@ -1,14 +1,14 @@
 //! A file changed on disk under an unsaved edit: what changed is shown in
 //! the file, places both changed are picked, and both are saved together.
 use super::*;
-use crate::open::{Joined, Question, Seeing, Theirs};
+use crate::open::{Question, Seeing, Theirs};
 use crate::store::merge::{Kind, Merge, Side};
 use std::rc::Rc;
 
 impl FilesPage {
     /// Whether what changed on disk shows in place of the editor.
     pub fn sees_theirs(&self) -> bool {
-        self.opened.as_ref().is_some_and(|o| o.seeing.is_some())
+        self.opened.as_ref().is_some_and(|o| o.sees().is_some())
     }
 
     /// Asks how to save over a file that changed or went, and reads it to
@@ -29,28 +29,20 @@ impl FilesPage {
     }
 
     /// "Changed on disk" pressed: what changed.
-    pub fn see_theirs(&mut self, cx: &mut Context<Self>) {
+    pub fn see_theirs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.opened.as_ref().is_some_and(|o| o.saving.is_none()) {
+            Code::focus(&self.code, window, cx);
             let mine = self.code.read(cx).text().to_owned();
             self.ask_conflict(mine, cx);
         }
     }
 
-    /// Text still being composed is not told of until it is whole, but it
-    /// is an edit: a change on disk does not replace it.
-    pub(super) fn keep_composed(&mut self, cx: &App) {
-        let Some(o) = self.opened.as_ref().filter(|o| o.editing && o.whole()) else {
-            return;
-        };
-        let text = self.code.read(cx).text();
-        if text != o.saved && !self.drafts.contains_key(&o.key()) {
-            let draft = Draft {
-                text: text.to_owned(),
-                base: o.base.clone(),
-                from: o.saved.clone(),
-            };
-            self.drafts.insert(o.key(), draft);
-        }
+    /// Text is being composed: it is not told of until it is whole, but a
+    /// change on disk does not replace it.
+    pub(super) fn composing(&self, cx: &App) -> bool {
+        self.opened
+            .as_ref()
+            .is_some_and(|o| o.editing && o.whole() && self.code.read(cx).text() != o.saved)
     }
 
     /// The file under the edit was read, and it changed.
@@ -62,7 +54,7 @@ impl FilesPage {
         o.theirs = Some(theirs);
         let text = self.code.read(cx).text();
         let due = o.see_due.take().is_some_and(|mine| mine == text);
-        if o.asks == Some(Question::Conflict) && (due || o.seeing.is_some()) {
+        if o.asks == Some(Question::Conflict) && (due || o.sees().is_some()) {
             self.put_together(cx);
         }
         cx.notify();
@@ -80,16 +72,19 @@ impl FilesPage {
             return;
         };
         let before = o.seeing.take();
-        let Some(theirs) = o.theirs.as_ref().and_then(|t| t.text.as_deref()) else {
+        let Some(theirs) = o.theirs.as_ref() else {
             return;
         };
-        let merge = Merge::of(&o.saved, self.code.read(cx).text(), theirs);
+        let Some(text) = theirs.text.as_deref() else {
+            return;
+        };
+        let merge = Merge::of(&o.saved, self.code.read(cx).text(), text);
         if let Some(same) = before.as_ref().filter(|b| b.merge.same(&merge)) {
             // As it was: what was picked stays picked.
             o.seeing = Some(same.clone());
             return;
         }
-        let seeing = Seeing::of(&o.name, merge);
+        let seeing = Seeing::of(&o.name, merge, theirs.version.clone());
         o.diff_at = 0;
         let first = seeing.stops.first().map_or(0, |s| s.saturating_sub(3));
         o.seeing = Some(Rc::new(seeing));
@@ -108,10 +103,10 @@ impl FilesPage {
         let Some(seeing) = o.seeing.as_ref() else {
             return;
         };
-        let mut merge = seeing.merge.clone();
+        let (mut merge, version) = (seeing.merge.clone(), seeing.version.clone());
         if let Some(p) = merge.pieces.get_mut(piece).filter(|p| p.kind == Kind::Both) {
             p.pick = Some(side);
-            o.seeing = Some(Rc::new(Seeing::of(&o.name, merge)));
+            o.seeing = Some(Rc::new(Seeing::of(&o.name, merge, version)));
         }
         cx.notify();
     }
@@ -120,11 +115,10 @@ impl FilesPage {
     /// With a place still to pick it looks again at what is on disk.
     pub fn save_both(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ready = self.opened.as_ref().and_then(|o| {
-            let seeing = o.seeing.clone().filter(|_| o.saving.is_none())?;
-            let theirs = o.theirs.clone()?;
-            Some((seeing.merge.text()?, seeing, theirs.text?, theirs.version))
+            let seeing = o.sees().filter(|_| o.saving.is_none())?;
+            Some((seeing.merge.text()?, seeing.clone()))
         });
-        let Some((both, seeing, theirs, version)) = ready else {
+        let Some((both, seeing)) = ready else {
             if let Some(o) = self.opened.as_ref().filter(|o| o.saving.is_none()) {
                 let (node, path) = o.key();
                 self.read(node, path, true, cx);
@@ -159,14 +153,12 @@ impl FilesPage {
         let Some(o) = self.opened.as_mut() else {
             return;
         };
-        o.joined = (mine != both).then(|| Joined {
-            mine,
-            both: both.clone(),
-            from: o.saved.clone(),
-            base: o.base.clone(),
-            undone: false,
-        });
-        o.begins_from(&theirs, version.clone());
+        let (theirs, version) = (seeing.merge.theirs(), seeing.version.clone());
+        if mine == both {
+            o.begins_from(&theirs, version.clone());
+        } else {
+            o.join(mine, both.clone(), &theirs, version.clone());
+        }
         o.same_on_disk();
         o.asks = None;
         let draft = Draft {
@@ -194,6 +186,16 @@ impl FilesPage {
             self.step_theirs(!m.shift, cx);
         }
         cx.stop_propagation();
+    }
+
+    /// Shows line `n` of the edit (0-based), as the outline names it.
+    pub(super) fn show_mine(&mut self, n: usize, cx: &mut Context<Self>) {
+        let seeing = self.opened.as_ref().and_then(|o| o.sees());
+        if let Some(at) = seeing.and_then(|s| s.rows.iter().position(|r| r.mine == Some(n))) {
+            self.diff_scroll
+                .scroll_to_item_strict(at.saturating_sub(3), gpui::ScrollStrategy::Top);
+            cx.notify();
+        }
     }
 
     /// To the next change on disk, or the one before.
