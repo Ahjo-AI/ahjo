@@ -2438,6 +2438,13 @@ async fn a_brains_model_stays_where_its_server_looks() {
     machine.succeeded(&upgrade.output().unwrap());
     assert_eq!(machine.model_says(), model_of("second"));
     assert!(!elsewhere.exists());
+
+    let mut uninstall = machine.command(&second.ahjo);
+    uninstall.args(["uninstall", "brain", "--json"]);
+    uninstall.arg("--unit-dir").arg(machine.dir.join("units"));
+    uninstall.env("XDG_DATA_HOME", &elsewhere);
+    machine.succeeded(&uninstall.output().unwrap());
+    assert!(!home.join("ahjo/brain-model").exists());
 }
 
 /// A second brain leaves the app with the first, and says how to open the

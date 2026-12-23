@@ -712,6 +712,15 @@ desk_ask() {
 
 # The app finds the server by the address install wrote for it, with no
 # argument here.
+# Desk's app holds a connection open. Brain's asks and hangs up, and only it
+# asks for the pages' changes, which the server logs.
+app_reached() {
+	case $product in
+	brain) journalctl --user -u "$unit" --no-pager | grep ' page_sync .*ok$' >/dev/null ;;
+	*) ss -tnpH dst "127.0.0.1:$its_port" | grep "pid=$1," >/dev/null ;;
+	esac
+}
+
 product_app() {
 	local shot=$HOME/app/shot.xwd icd app_pid reached=no
 	mkdir -p "$HOME/app"
@@ -723,7 +732,7 @@ product_app() {
 	app_pid=$!
 	for _ in $(seq 1 1200); do
 		kill -0 "$app_pid" 2>/dev/null || break
-		if ss -tnpH dst "127.0.0.1:$its_port" | grep -q "pid=$app_pid,"; then
+		if app_reached "$app_pid"; then
 			reached=yes
 			break
 		fi
@@ -969,10 +978,12 @@ brain_write() {
 	else
 		fail brain-search "$(head -c 500 "$answers/brain-search.txt")"
 	fi
-	# No word of it is on the page; the model reads the pages in its own time.
+	# A question goes by meaning too, and says so when it could not. The page
+	# holds none of its telling words; the model reads pages in its own time.
 	for _ in $(seq 1 60); do
-		brain search timber pillar replaced outdoors >"$answers/brain-meaning.txt" 2>&1
-		if grep -q 'The lamp by the gate' "$answers/brain-meaning.txt"; then
+		brain search "Which decayed timber pillar was replaced outdoors?" >"$answers/brain-meaning.txt" 2>&1
+		if grep -q 'The lamp by the gate' "$answers/brain-meaning.txt" &&
+			! grep -qi 'by meaning\|words alone' "$answers/brain-meaning.txt"; then
 			found=yes
 			break
 		fi

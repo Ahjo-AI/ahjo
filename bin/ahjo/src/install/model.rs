@@ -126,6 +126,8 @@ pub(super) fn put(
 /// Removes what install put there, and the folders that leaves empty.
 /// Answers what to say.
 pub(super) fn remove() -> Result<Vec<String>, Error> {
+    // Before the records go, which say where it is.
+    let to = installed()?;
     let mut said = Vec::new();
     let mut gone = false;
     for record in records()? {
@@ -135,7 +137,6 @@ pub(super) fn remove() -> Result<Vec<String>, Error> {
             None => {}
         }
     }
-    let to = installed()?;
     for dir in [&to, &folder(BRAIN)?.join("installed-model")] {
         // Not empty, or a link: something of the user's is there.
         match std::fs::remove_dir(dir) {
