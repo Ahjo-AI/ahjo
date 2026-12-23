@@ -805,6 +805,25 @@ mod tests {
             [0, 1],
             "the first, nothing between, the second"
         );
+        // A quick tap: pressed and let go before anything is drawn again.
+        let position = gpui::point(prose.left() + px(2.), y);
+        cx.update(|window, cx| {
+            let down = gpui::MouseDownEvent {
+                position,
+                button: gpui::MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            };
+            let up = gpui::MouseUpEvent {
+                position,
+                button: gpui::MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            };
+            window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+            window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+        });
+        assert_eq!(*clicked.borrow(), [0, 1, 0]);
     }
 
     #[gpui::test]

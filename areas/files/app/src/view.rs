@@ -988,7 +988,7 @@ impl FilesPage {
     /// The list column: its head ([`Self::list_head`]); under it the
     /// lines, where a rename is made.
     fn list_column(&self, t: &Theme, cx: &mut Context<Self>) -> Div {
-        let head = if self.is_panel {
+        let head = if self.is_panel && !self.palette {
             div()
         } else {
             self.list_head(t, cx)
@@ -1750,6 +1750,7 @@ impl Render for FilesPage {
         if self.is_panel {
             self.watch(window, cx);
         }
+        self.hand_folder_over(window, cx);
         self.release_pictures(window);
         self.no_node = self.tree.node.is_empty() && self.host.offline(cx);
         if self.newest_due {
@@ -1827,6 +1828,7 @@ impl Render for FilesPage {
         if self.is_panel {
             // In the panel it is one column: the list, or one file, under
             // what the page waits on.
+            let palette = self.palette.then(|| self.palette(&t, cx));
             return root
                 .flex()
                 .flex_col()
@@ -1841,7 +1843,8 @@ impl Render for FilesPage {
                         } else {
                             self.list_column(&t, cx)
                         }),
-                );
+                )
+                .children(palette);
         }
         let page = match self.side {
             Side::Hidden => self.reader_page(&t, cx),

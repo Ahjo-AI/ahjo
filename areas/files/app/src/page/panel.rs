@@ -98,14 +98,14 @@ impl FilesPage {
             p.watch(window, cx);
         });
         if to.focus {
-            let view = view.read(cx);
-            // A picture's arrows go to the next one.
+            // A picture's arrows go to the next one; a file opened to stay
+            // has the keyboard in its text.
             let is_picture = crate::store::kinds::browsable(&key.1);
-            let keys = match is_picture {
-                true => view.media_focus.clone(),
-                false => view.keyboard(cx),
-            };
-            window.focus(&keys, cx);
+            view.update(cx, |p, cx| match (is_picture, to.keep && !to.edit) {
+                (true, _) => window.focus(&p.media_focus, cx),
+                (false, true) => p.focus_file(window, cx),
+                (false, false) => window.focus(&p.keyboard(cx), cx),
+            });
         }
         self.tell_panel_tabs_apart(cx);
     }
@@ -145,8 +145,14 @@ impl FilesPage {
             p
         });
         self.file_tabs.push(view.downgrade());
-        cx.observe_release(&view, |page, _, cx| page.tell_panel_tabs_apart(cx))
-            .detach();
+        cx.observe_release_in(&view, window, |page, view, window, cx| {
+            // The window keeps a decoded picture until told.
+            for picture in view.drawn.drain(..) {
+                let _ = window.drop_image(picture);
+            }
+            page.tell_panel_tabs_apart(cx);
+        })
+        .detach();
         let content = ahjo_app_kit::panel::Panel::new(&name, view.clone()).preview(!to.keep);
         self.host.show_panel(content, cx);
         view
@@ -220,7 +226,7 @@ impl FilesPage {
                 self.read(node.to_owned(), path, false, cx);
             }
         }
-        if self.tree.open.remove(from) {
+        if self.tree.node == node && self.tree.open.remove(from) {
             self.tree.open.insert(to.to_owned());
         }
         cx.notify();
@@ -236,7 +242,9 @@ impl FilesPage {
         if self.opened.as_ref().is_some_and(is_gone) {
             self.opened = None;
         }
-        self.tree.open.remove(path);
+        if self.tree.node == node {
+            self.tree.open.remove(path);
+        }
         cx.notify();
     }
 
@@ -276,7 +284,10 @@ impl FilesPage {
             let views = [Some(page.clone()), split, panel].into_iter().flatten();
             for view in views.chain(tabs) {
                 if view.downgrade() != me {
-                    view.update(cx, |p, cx| tell(p, cx));
+                    view.update(cx, |p, cx| {
+                        tell(p, cx);
+                        p.keep(cx);
+                    });
                 }
             }
             page.update(cx, |p, cx| p.tell_panel_tabs_apart(cx));
@@ -295,9 +306,30 @@ impl FilesPage {
         false
     }
 
-    /// A folder over the file shown, in the panel's list, or on the page
-    /// while that is what shows.
+    /// A file's tab asked for a folder: the list shows it, and the tab,
+    /// which has no file, closes.
+    pub(crate) fn hand_folder_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = self.folder_due.take() else {
+            return;
+        };
+        self.show_in_list(folder, window, cx);
+        let (host, name) = (self.host.clone(), self.panel_name());
+        window.defer(cx, move |_, cx| host.close_panel(&name, cx));
+    }
+
+    /// Shows a folder in the list a file's tab goes with.
     pub(super) fn show_in_list(&self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.in_list(move |p, _, cx| p.show_folder(folder, cx), window, cx);
+    }
+
+    /// Does `act` in the list a file's tab goes with, shown and with the
+    /// keyboard: the panel's, or the page's while that is what shows.
+    pub(super) fn in_list(
+        &self,
+        act: impl FnOnce(&mut FilesPage, &mut Window, &mut Context<FilesPage>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (owner, node) = (self.owner.clone(), self.tree.node.clone());
         window.defer(cx, move |window, cx| {
             let Some(owner) = owner.as_ref().and_then(WeakEntity::upgrade) else {
@@ -307,17 +339,16 @@ impl FilesPage {
                 let is_page = page.host.shown_page(cx) == Some(<Self as ahjo_app_kit::Page>::ID);
                 if is_page {
                     page.on_node(&node, cx);
-                    page.show_folder(folder, cx);
                     window.focus(&page.focus, cx);
+                    act(page, window, cx);
                 } else if let Some(list) = page.panel.clone() {
+                    page.show_panel(cx);
                     list.update(cx, |p, cx| {
                         p.on_node(&node, cx);
-                        p.show_folder(folder, cx);
+                        window.focus(&p.focus, cx);
+                        act(p, window, cx);
                         p.watch(window, cx);
                     });
-                    page.show_panel(cx);
-                    let keys = list.read(cx).focus.clone();
-                    window.focus(&keys, cx);
                 }
             });
         });

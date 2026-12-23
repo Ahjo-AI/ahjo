@@ -1191,14 +1191,20 @@ impl Element for InteractiveText {
 
                     let text_layout = text_layout.clone();
                     let mouse_down = interactive_state.mouse_down_index.clone();
-                    if let Some(mouse_down_index) = mouse_down.get() {
-                        let hitbox = hitbox.clone();
+                    // Ahjo: the release is listened for from the start, not
+                    // from the frame after the press: a quick tap has no
+                    // frame between the two, and its click was lost.
+                    {
+                        let under = (hitbox.clone(), text_layout.clone());
                         let clickable_ranges = mem::take(&mut self.clickable_ranges);
                         window.on_mouse_event(
                             move |event: &MouseUpEvent, phase, window: &mut Window, cx| {
-                                if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
+                                if phase == DispatchPhase::Bubble
+                                    && under.0.is_hovered(window)
+                                    && let Some(mouse_down_index) = mouse_down.get()
+                                {
                                     if let Ok(mouse_up_index) =
-                                        text_layout.index_for_position(event.position)
+                                        under.1.index_for_position(event.position)
                                     {
                                         click_listener(
                                             &clickable_ranges,
@@ -1216,8 +1222,8 @@ impl Element for InteractiveText {
                                 }
                             },
                         );
-                    } else {
                         let hitbox = hitbox.clone();
+                        let mouse_down = interactive_state.mouse_down_index.clone();
                         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
                             if phase == DispatchPhase::Bubble
                                 && hitbox.is_hovered(window)

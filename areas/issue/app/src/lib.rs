@@ -22,6 +22,7 @@ mod words;
 mod writing;
 
 use ahjo_app_kit::ask::{Answers, Ask, LaunchIssue};
+use ahjo_app_kit::text::paths;
 use ahjo_app_kit::widgets::cursor::{self, Step};
 use ahjo_app_kit::widgets::day_range::{End, Press};
 use ahjo_app_kit::widgets::drag::Held;
@@ -1527,10 +1528,8 @@ impl Issue {
                     }
                 }
             }
-        } else if let Some(path) = link.strip_prefix(prose::FILE_LINK) {
-            self.open_file(path, project, cx);
-        } else if !link.contains(':') && !link.starts_with('#') {
-            self.open_file(link, project, cx);
+        } else if let Some(file) = prose::linked_file(link) {
+            self.open_file(file, project, cx);
         } else {
             cx.open_url(link);
         }
@@ -1538,13 +1537,18 @@ impl Issue {
 
     /// Opens the file an item's text names, in the panel: whole from the
     /// top, or from the folder of the item's project.
-    fn open_file(&mut self, named: &str, project: usize, cx: &mut Context<Self>) {
-        let (path, part) = prose::split_place(named);
+    fn open_file(&mut self, file: paths::Found, project: usize, cx: &mut Context<Self>) {
+        let path = file.path.as_str();
+        let part = file.line.map(|line| match file.column {
+            Some(column) => format!("{line}:{column}"),
+            None => line.to_string(),
+        });
         let Some(node) = self.node_for_project(project).map(NodeId) else {
             return;
         };
         let path = match (&self.board.projects[project].checkout, path) {
-            (_, path) if path.starts_with('/') => path.to_owned(),
+            // The node reads `~` as its own home.
+            (_, path) if path.starts_with(['/', '~']) => path.to_owned(),
             (Some(folder), path) => {
                 let path = path.strip_prefix("./").unwrap_or(path);
                 format!("{}/{path}", folder.trim_end_matches('/'))
@@ -1560,7 +1564,7 @@ impl Issue {
                 what: "path".into(),
                 id: path,
                 node: Some(node),
-                part: Some(part.to_owned()),
+                part: Some(part),
                 beside: true,
             },
             None => Ask::OpenPath {

@@ -243,6 +243,9 @@ pub struct FilesPage {
     side_before: Side,
     /// Reader: the find lies open over the file.
     pub palette: bool,
+    /// A file's tab in the panel was given a folder: the list shows it once
+    /// this is drawn.
+    pub(crate) folder_due: Option<String>,
     /// Where the reader was before and after now, to go back and forth.
     back: Vec<Spot>,
     forward: Vec<Spot>,
@@ -553,7 +556,7 @@ impl Page for FilesPage {
             cx.notify();
             return;
         }
-        if let Some(view) = &self.panel {
+        for view in self.panel.iter().cloned().chain(self.panel_tabs()) {
             view.update(cx, |page, cx| {
                 page.start(cx);
                 page.refresh_recent(cx);
@@ -855,6 +858,7 @@ impl FilesPage {
                 kept.side
             },
             palette: false,
+            folder_due: None,
             back: vec![],
             forward: vec![],
             travelling: false,
@@ -1015,8 +1019,14 @@ impl FilesPage {
             return;
         }
         // A session outside the roots leaves the panel where it was.
+        // So does coming back to it from a file's tab.
+        let is_from_file = self.panel_tabs().iter().any(|t| {
+            self.host
+                .panel_has_keys(&t.read(cx).panel_name(), window, cx)
+        });
         let folder = self.session_folder(cx).filter(|(_, f)| {
-            self.tree.roots.is_empty() || paths::root_of(&self.tree.roots, f).is_some()
+            !is_from_file
+                && (self.tree.roots.is_empty() || paths::root_of(&self.tree.roots, f).is_some())
         });
         panel.update(cx, |p, cx| {
             if let Some((node, folder)) = folder {
@@ -1918,7 +1928,12 @@ impl FilesPage {
                     }
                     if code_of(&b).as_deref() == Some(ahjo_files_contract::NOT_FILE) {
                         p.opened = None;
-                        p.show_folder(path, cx);
+                        if p.panel_tab.is_some() {
+                            p.folder_due = Some(path);
+                            cx.notify();
+                        } else {
+                            p.show_folder(path, cx);
+                        }
                         return;
                     }
                     let size = p.tree.row(&path).map(|r| r.size);
@@ -2136,6 +2151,7 @@ impl FilesPage {
         // In the panel, Esc in an empty find puts the panel away.
         if e.keystroke.key == "escape"
             && self.is_panel
+            && !self.palette
             && self.query.read(cx).is_focused(window)
             && self.query.read(cx).text.is_empty()
         {
@@ -2219,6 +2235,10 @@ impl FilesPage {
             return;
         }
         if m.alt || m.platform || m.control {
+            return;
+        }
+        // The rest are the list's, which a file's tab does not show.
+        if self.panel_tab.is_some() && key.key != "escape" {
             return;
         }
         match key.key.as_str() {
@@ -2820,8 +2840,10 @@ impl FilesPage {
             })
             .key("cp"),
             MenuRow::new("Show in tree", {
-                with(|p, path, _, cx| {
-                    if p.tree.row(&path).is_some_and(|r| r.folder) {
+                with(|p, path, window, cx| {
+                    if p.panel_tab.is_some() {
+                        p.in_list(move |p, _, cx| p.show_in_tree(&path, cx), window, cx)
+                    } else if p.tree.row(&path).is_some_and(|r| r.folder) {
                         p.show_folder(path, cx)
                     } else {
                         p.show_in_tree(&path, cx);
@@ -2893,7 +2915,12 @@ impl FilesPage {
             let me = me.clone();
             let folder = folder.clone();
             move |window: &mut Window, cx: &mut App| {
-                let _ = me.update(cx, |p, cx| f(p, folder.clone(), window, cx));
+                let folder = folder.clone();
+                let _ = me.update(cx, |p, cx| match p.panel_tab.is_some() {
+                    // The list has the name's field, and outlives the tab.
+                    true => p.in_list(move |p, w, cx| f(p, folder, w, cx), window, cx),
+                    false => f(p, folder, window, cx),
+                });
             }
         };
         vec![
@@ -3088,6 +3115,10 @@ impl FilesPage {
         if !self.tree.roots.is_empty() && paths::root_of(&self.tree.roots, &at).is_none() {
             self.fail("That link is outside the roots.".into(), cx);
             return;
+        }
+        // What the link stands in stays, as an issue does.
+        if self.panel_tab.is_some() {
+            self.host.keep_panel(&self.panel_name(), cx);
         }
         self.show_in_tree(&at, cx);
         self.open(at, window, cx);
@@ -3300,7 +3331,8 @@ impl FilesPage {
         if self.naming_new() {
             self.stop_naming(window, cx);
         }
-        if self.side == Side::Hidden && !self.is_panel {
+        // So does a file's tab in the panel: its find is drawn over it.
+        if self.panel_tab.is_some() || self.side == Side::Hidden && !self.is_panel {
             self.palette = true;
         }
         ahjo_app_kit::widgets::field::focus(&self.query, window, cx);

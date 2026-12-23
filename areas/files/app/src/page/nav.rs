@@ -176,6 +176,10 @@ impl FilesPage {
         if folder.is_empty() || paths::root_of(&self.tree.roots, &folder).is_none() {
             return;
         }
+        if self.panel_tab.is_some() {
+            self.show_in_list(folder, window, cx);
+            return;
+        }
         self.remember(cx);
         if std::mem::take(&mut self.palette) {
             window.focus(&self.focus, cx);
@@ -694,8 +698,11 @@ impl FilesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // A file's tab in the panel has no other files to go to.
+        let is_alone = self.panel_tab.is_some();
         if let Some(id) = self.own_key(e, window, cx) {
             match id.as_ref() {
+                "files.next" | "files.previous" | "files.reopen" if is_alone => return false,
                 "files.next" => self.switch_step(true, holds(&e.keystroke.modifiers), window, cx),
                 "files.previous" => {
                     self.switch_step(false, holds(&e.keystroke.modifiers), window, cx)
@@ -727,7 +734,7 @@ impl FilesPage {
             {
                 self.save(cx)
             }
-            "pageup" | "pagedown" if ctrl && !alt && !shift => {
+            "pageup" | "pagedown" if ctrl && !alt && !shift && !is_alone => {
                 self.step_tab(if k.key == "pageup" { -1 } else { 1 }, window, cx)
             }
             // In the panel it closes the panel's tab, which keeps the file.
@@ -737,7 +744,9 @@ impl FilesPage {
                     None => return false,
                 }
             }
-            "left" | "right" if alt && !ctrl && !shift => self.travel(k.key == "left", window, cx),
+            "left" | "right" if alt && !ctrl && !shift && !is_alone => {
+                self.travel(k.key == "left", window, cx)
+            }
             "up" if alt && !ctrl && !shift => self.up(window, cx),
             "p" | "e" if ctrl && !alt && !shift => {
                 self.search_inside = false;

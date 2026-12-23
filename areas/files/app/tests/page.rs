@@ -3270,6 +3270,62 @@ fn open_in_tab(
     })
 }
 
+/// The Files list is a tab of its own: a folder asked for as a file, and
+/// what a file's tab makes in its folder, are the list's (ahjo-blmw.6).
+#[gpui::test]
+fn a_files_tab_leaves_folders_and_new_files_to_the_list(cx: &mut TestAppContext) {
+    let root = ahjo_testkit::fresh_dir("files-panel-folders");
+    std::fs::create_dir(root.join("inner")).unwrap();
+    std::fs::write(root.join("inner/deep.txt"), "deep").unwrap();
+    std::fs::write(root.join("read.md"), "# Read\n\n[more](inner/deep.txt)").unwrap();
+    let running = start(root.clone());
+    let (shell, page, cx) = in_panel(cx, &running);
+    let host = shell.read_with(cx, |s, _| {
+        ahjo_app_kit::Host::new(s.hub()).for_page("toy", &[])
+    });
+    let ask = ahjo_app_kit::Ask::OpenPath {
+        node: ahjo_core::NodeId(running.id.clone()),
+        path: root.join("inner").to_string_lossy().into_owned(),
+        beside: true,
+    };
+    cx.update(|_, cx| host.ask(ask, cx).unwrap());
+    until(cx, "the list alone", |cx| {
+        panel_labels(&shell, cx) == ["Files"]
+    });
+    tree(cx, "file-row-deep.txt");
+
+    // A document stays when a link in it is followed.
+    let read = open_in_tab(cx, &page, "read.md");
+    let (node, folder) = (running.id.clone(), root.to_string_lossy().into_owned());
+    read.update_in(cx, |p, window, cx| {
+        p.follow_link(&node, &folder, "inner/deep.txt", window, cx)
+    });
+    tree(cx, "file-view-deep.txt");
+    assert_eq!(panel_labels(&shell, cx), ["Files", "read.md", "deep.txt"]);
+
+    // A find is drawn over the file.
+    cx.simulate_keystrokes("ctrl-p");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("files-palette").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("files-palette").is_none());
+    assert!(cx.debug_bounds("file-view-deep.txt").is_some());
+
+    let deep = page.read_with(cx, |p, _| p.panel_tabs()[1].clone());
+    let new_file = deep.read_with(cx, |p, _| {
+        let rows = p.new_menu(root.join("inner").to_string_lossy().into_owned());
+        rows.into_iter().next().expect("New file")
+    });
+    cx.update(|window, cx| new_file.run.clone().unwrap()(window, cx));
+    cx.run_until_parked();
+    tree(cx, "files-name-apply");
+    cx.simulate_input("made.txt");
+    cx.simulate_keystrokes("enter");
+    tree(cx, "file-view-made.txt");
+    assert!(root.join("inner/made.txt").exists());
+}
+
 /// A file merely clicked gives its tab to the next; one written in keeps
 /// it, and asks about what is not saved when its tab closes (ahjo-blmw.6).
 #[gpui::test]
