@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 
 use crate::copies::{read as hash, synced, written};
 use crate::store::{Desk, Record, Store, Taken, content, failed, next_number, stopped_check};
-use crate::{Copies, Lack};
+use crate::{Copies, Lack, Patient};
 
 const STATE: &str = "state.json";
 const ATTACHED: &str = "attachments";
@@ -162,9 +162,9 @@ impl Old {
                         false => path.into(),
                     };
                     match File::open(from) {
-                        Ok(mut from) => {
+                        Ok(from) => {
                             let mut coming = copies.receive(None)?;
-                            let size = io::copy(&mut from, &mut coming).map_err(failed)?;
+                            let size = io::copy(&mut Patient(from), &mut coming).map_err(failed)?;
                             let hash = coming.finish()?;
                             let copied = Copied { name, hash, size };
                             ask.came.files.insert(id.to_owned(), copied.clone());
@@ -836,9 +836,9 @@ impl Writing<'_> {
             return Ok(());
         }
         match self.copies.find(&file.hash) {
-            Ok((_, mut from)) => File::create(to)
+            Ok((_, from)) => File::create(to)
                 .and_then(|mut to| {
-                    io::copy(&mut from, &mut to)?;
+                    io::copy(&mut Patient(from), &mut to)?;
                     to.sync_all()
                 })
                 .and_then(|()| synced(within))

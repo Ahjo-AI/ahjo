@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use ahjo_core::Error;
 use ahjo_desk_contract::{CLIPS, DrawnPicture, Mark, MarkKind, Media, Round, Stamp};
-use ahjo_desk_engine::Copies;
+use ahjo_desk_engine::{Copies, Patient};
 use ahjo_node_kit::program;
 use image::{Rgba, RgbaImage};
 use resvg::tiny_skia::{Pixmap, Transform};
@@ -132,7 +132,8 @@ fn written(file: &Path, write: impl FnOnce(&mut File) -> Result<(), Error>) -> R
 /// Makes `file`, a JPEG of the picture in `from` no more than `wide` across.
 pub(crate) fn small(from: File, wide: u32, file: &Path) -> Result<(), Error> {
     let _turn = DRAWING.blocking_lock();
-    let picture = decoded(std::io::BufReader::new(from)).ok_or_else(|| failed("no picture"))?;
+    let picture =
+        decoded(std::io::BufReader::new(Patient(from))).ok_or_else(|| failed("no picture"))?;
     let picture = match picture.width() > wide {
         true => picture.thumbnail(wide, wide * 4),
         false => picture,
@@ -248,7 +249,7 @@ fn decoded(from: impl std::io::BufRead + std::io::Seek) -> Option<image::Dynamic
 fn panel(marks: &[Mark], frame: Frame) -> Result<Pixmap, Error> {
     let picture = match frame.picture {
         Ok(frame) => decoded(std::io::Cursor::new(frame)),
-        Err(file) => file.and_then(|file| decoded(std::io::BufReader::new(file))),
+        Err(file) => file.and_then(|file| decoded(std::io::BufReader::new(Patient(file)))),
     };
     let is_there = picture.is_some();
     let picture = match picture {

@@ -42,6 +42,7 @@ async fn shown(
     State(paintings): State<Paintings>,
     At((desk, place)): At<(String, String)>,
 ) -> Response {
+    let name = format!("{desk}'s painting for {place}");
     let found = blocking(move || paintings.find(&desk, &place)).await;
     match found {
         Ok(jpeg) => {
@@ -52,7 +53,7 @@ async fn shown(
             .into_iter()
             .collect();
             let length = jpeg.1;
-            bytes::answer(jpeg.0, length, None, headers)
+            bytes::answer(jpeg.0, &name, length, None, headers)
         }
         Err(error) => Failure(StatusCode::NOT_FOUND, error).into_response(),
     }

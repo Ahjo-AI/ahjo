@@ -15,6 +15,7 @@ mod draft;
 mod feedback;
 mod old;
 mod page;
+mod patient;
 mod store;
 
 pub use backup::{Backed, Lack, Source};
@@ -23,4 +24,5 @@ pub use deliveries::Delivery;
 pub use feedback::{DraftAnswer, DraftComment, Seen};
 pub use old::{Imported, Old};
 pub use page::{About, page};
+pub use patient::Patient;
 pub use store::{Desk, End, Jobs, Store};

@@ -99,7 +99,7 @@ impl Instance {
         let (client, at) = self.client()?;
         let (mut connection, _) = self.greet(&client, &at).await?;
         let (moved, mut moves) = tokio::sync::watch::channel(());
-        let pieces = bytes::stream(file, 0, length).inspect(move |_| {
+        let pieces = bytes::stream(file, path, 0, length).inspect(move |_| {
             moved.send_replace(());
         });
         let request = client.sending(path, Body::from_stream(pieces), length);

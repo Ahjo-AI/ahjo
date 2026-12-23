@@ -61,6 +61,7 @@ async fn read(State(files): Shared, Query(at): Query<At>) -> Result<Response, Fi
 /// size serves: for a copy of it to be made elsewhere. Plain bytes, never
 /// run.
 async fn read_whole(State(files): Shared, Query(at): Query<At>) -> Result<Response, FilesError> {
+    let name = at.path.clone();
     let (file, length) = blocking(&files, &at.node, move |f| {
         let (file, _) = f.roots.open(&at.path)?;
         let meta = file.metadata()?;
@@ -80,7 +81,7 @@ async fn read_whole(State(files): Shared, Query(at): Query<At>) -> Result<Respon
         (X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
         (CONTENT_LENGTH, HeaderValue::from(length)),
     ];
-    let body = axum::body::Body::from_stream(bytes::stream(file, 0, length));
+    let body = axum::body::Body::from_stream(bytes::stream(file, &name, 0, length));
     Ok((headers, body).into_response())
 }
 
@@ -96,6 +97,7 @@ async fn read_in_folder(
     headers: HeaderMap,
 ) -> Result<Response, FilesError> {
     let kind = bytes::served_type(&at.path);
+    let name = at.path.clone();
     let (file, length) = blocking(&files, &at.node, move |f| {
         let (file, _) = f.roots.open_in_folder(&at.folder, &at.path)?;
         let meta = file.metadata()?;
@@ -109,7 +111,7 @@ async fn read_in_folder(
     out.insert(CONTENT_TYPE, HeaderValue::from_static(kind));
     out.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     out.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
-    Ok(bytes::answer(file, length, headers.get(RANGE), out))
+    Ok(bytes::answer(file, &name, length, headers.get(RANGE), out))
 }
 
 async fn save(

@@ -2,6 +2,8 @@
 //! command cannot carry: whole or one byte range, streamed from the disk as
 //! it is sent, and the type a browser needs to be told.
 
+use std::time::Duration;
+
 use ahjo_core::Error;
 use axum::body::Body;
 use axum::http::StatusCode;
@@ -9,13 +11,16 @@ use axum::http::header::{
     ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, HeaderMap, HeaderValue, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::response::{IntoResponse, Response};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt};
 
 use crate::serve::Failure;
 
 /// `file`, `length` bytes long: whole, or the part `asked` (a `Range`
-/// header) names. `headers` say what it is and what it may do.
+/// header) names. `headers` say what it is and what it may do; `name` is
+/// what stderr calls it if it cannot all be sent.
 pub fn answer(
     file: std::fs::File,
+    name: &str,
     length: u64,
     asked: Option<&HeaderValue>,
     mut headers: HeaderMap,
@@ -40,7 +45,7 @@ pub fn answer(
         }
     };
     headers.insert(CONTENT_LENGTH, HeaderValue::from(end - start));
-    let body = Body::from_stream(stream(file, start, end - start));
+    let body = Body::from_stream(stream(file, name, start, end - start));
     (status, headers, body).into_response()
 }
 
@@ -103,44 +108,97 @@ fn byte_range(asked: &str, length: u64) -> Range {
 }
 
 /// `count` bytes of `file` from `start`, read a piece at a time as the
-/// body is sent.
+/// body is sent. A body that ends short is said on stderr under `name`: who
+/// asked sees only that it did.
 pub fn stream(
     file: std::fs::File,
+    name: &str,
     start: u64,
     count: u64,
 ) -> impl futures_util::Stream<Item = std::io::Result<Vec<u8>>> + Send + use<> {
-    use tokio::io::{AsyncReadExt, AsyncSeekExt};
-    const PIECE: u64 = 256 << 10;
     let file = tokio::fs::File::from_std(file);
+    pieces(file, name.to_owned(), start, count, |said| {
+        eprintln!("{said}")
+    })
+}
+
+/// `stream`, with what is said of a body that ends short given to `say`.
+fn pieces<R: AsyncRead + AsyncSeek + Unpin + Send>(
+    file: R,
+    name: String,
+    start: u64,
+    count: u64,
+    say: impl Fn(String) + Send,
+) -> impl futures_util::Stream<Item = std::io::Result<Vec<u8>>> + Send {
+    let cut = move |left: u64, error: &std::io::Error| {
+        let sent = count - left;
+        say(format!(
+            "{name:?} was sent cut short, {sent} of {count} bytes: {error}"
+        ));
+    };
+    const PIECE: u64 = 256 << 10;
     futures_util::stream::unfold(
-        (file, count, false),
-        move |(mut file, left, sought)| async move {
+        (file, cut, count, false),
+        move |(mut file, cut, left, sought)| async move {
             if left == 0 {
                 return None;
             }
-            if !sought && let Err(e) = file.seek(std::io::SeekFrom::Start(start)).await {
-                return Some((Err(e), (file, 0, true)));
-            }
-            let mut piece = vec![0; PIECE.min(left) as usize];
-            match file.read(&mut piece).await {
-                // The file shrank since it was measured: what was promised
-                // cannot be sent, so the body ends short and the client
-                // sees it fail.
-                Ok(0) => Some((
-                    Err(std::io::Error::new(
+            let read = async {
+                if !sought {
+                    file.seek(std::io::SeekFrom::Start(start)).await?;
+                }
+                let mut piece = vec![0; PIECE.min(left) as usize];
+                let read = read_patiently(&mut file, &mut piece).await?;
+                if read == 0 {
+                    // What was promised cannot be sent.
+                    return Err(std::io::Error::new(
                         std::io::ErrorKind::UnexpectedEof,
                         "the file shrank while it was read",
-                    )),
-                    (file, 0, true),
-                )),
-                Ok(n) => {
-                    piece.truncate(n);
-                    Some((Ok(piece), (file, left - n as u64, true)))
+                    ));
                 }
-                Err(e) => Some((Err(e), (file, 0, true))),
+                piece.truncate(read);
+                Ok(piece)
+            };
+            match read.await {
+                Ok(piece) => {
+                    let left = left - piece.len() as u64;
+                    Some((Ok(piece), (file, cut, left, true)))
+                }
+                // The body ends short, and the client sees it fail.
+                Err(error) => {
+                    cut(left, &error);
+                    Some((Err(error), (file, cut, 0, true)))
+                }
             }
         },
     )
+}
+
+/// How long to wait before each new try of a read that failed for memory:
+/// less in all than a browser waits.
+const WAITS: [Duration; 4] = [
+    Duration::from_millis(50),
+    Duration::from_millis(200),
+    Duration::from_millis(500),
+    Duration::from_millis(1000),
+];
+
+/// Reads, and tries again when the drive had no memory to answer with: WSL
+/// reads a Windows drive in pieces that each need an unbroken run of the
+/// kernel's memory, and on a busy machine there may be none at that moment.
+async fn read_patiently(
+    file: &mut (impl AsyncRead + Unpin),
+    into: &mut [u8],
+) -> std::io::Result<usize> {
+    for wait in WAITS {
+        match file.read(into).await {
+            Err(error) if error.kind() == std::io::ErrorKind::OutOfMemory => {
+                tokio::time::sleep(wait).await
+            }
+            read => return read,
+        }
+    }
+    file.read(into).await
 }
 
 /// What a browser needs to know a file of a page as: a page, a script
@@ -193,7 +251,78 @@ pub fn picture_type(path: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Range, byte_range};
+    use std::io::{ErrorKind, SeekFrom};
+    use std::pin::Pin;
+    use std::sync::Mutex;
+    use std::task::{Context, Poll};
+
+    use futures_util::StreamExt;
+    use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
+
+    use super::{Range, byte_range, pieces};
+
+    /// A file that fails for memory `fails` times once `good` bytes are read.
+    struct Busy {
+        text: &'static [u8],
+        good: usize,
+        fails: usize,
+        at: usize,
+    }
+
+    impl AsyncRead for Busy {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            into: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            if self.at >= self.good && self.fails > 0 {
+                self.fails -= 1;
+                return Poll::Ready(Err(ErrorKind::OutOfMemory.into()));
+            }
+            let end = match self.at < self.good {
+                true => self.good,
+                false => self.text.len(),
+            };
+            into.put_slice(&self.text[self.at..end]);
+            self.at = end;
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncSeek for Busy {
+        fn start_seek(mut self: Pin<&mut Self>, to: SeekFrom) -> std::io::Result<()> {
+            let SeekFrom::Start(at) = to else {
+                panic!("only from the start");
+            };
+            self.at = at as usize;
+            Ok(())
+        }
+
+        fn poll_complete(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<u64>> {
+            Poll::Ready(Ok(self.at as u64))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_drive_does_not_cut_a_file_short_and_one_that_stays_so_is_told_of() {
+        let sent = |fails| async move {
+            let busy = Busy {
+                text: b"a picture",
+                good: 4,
+                fails,
+                at: 0,
+            };
+            let told = Mutex::new(Vec::new());
+            let say = |said| told.lock().unwrap().push(said);
+            let read: Vec<_> = pieces(busy, "a.png".into(), 2, 7, say).collect().await;
+            let failed = read.iter().any(Result::is_err);
+            let sent: Vec<u8> = read.into_iter().flatten().flatten().collect();
+            (sent, failed, told.into_inner().unwrap())
+        };
+        assert_eq!(sent(1).await, (b"picture".to_vec(), false, vec![]));
+        let told = vec!["\"a.png\" was sent cut short, 2 of 7 bytes: out of memory".to_owned()];
+        assert_eq!(sent(usize::MAX).await, (b"pi".to_vec(), true, told));
+    }
 
     #[test]
     fn a_range_header_reads_as_one_range_or_the_whole() {

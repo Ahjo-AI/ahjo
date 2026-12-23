@@ -29,7 +29,7 @@ use tempfile::NamedTempFile;
 use crate::copies::{NEAR, PART, is_hash, place, put, read, synced, written};
 use crate::old::Came;
 use crate::store::{FILE, SCHEMA, Store, failed};
-use crate::{Copies, store};
+use crate::{Copies, Patient, store};
 
 const OWNER: &str = "ahjo-desk";
 const WHOLE: &str = "backup.json";
@@ -238,14 +238,15 @@ impl Backed {
         let mut held: HashMap<String, Result<(), String>> = HashMap::new();
         for (ask, file) in named(&db)? {
             let copy = || {
-                let mut from = File::open(place(&folder.join(NEAR), &file.hash)).map_err(
-                    |error| match error.kind() {
-                        io::ErrorKind::NotFound => "the backup does not hold it".to_owned(),
-                        _ => error.to_string(),
-                    },
-                )?;
+                let from =
+                    File::open(place(&folder.join(NEAR), &file.hash)).map_err(
+                        |error| match error.kind() {
+                            io::ErrorKind::NotFound => "the backup does not hold it".to_owned(),
+                            _ => error.to_string(),
+                        },
+                    )?;
                 let mut coming = (copies.receive(Some(&file.hash))).map_err(|e| e.message)?;
-                io::copy(&mut from, &mut coming).map_err(|error| error.to_string())?;
+                io::copy(&mut Patient(from), &mut coming).map_err(|error| error.to_string())?;
                 coming.finish().map(drop).map_err(|error| error.message)
             };
             if let Err(why) = held.entry(file.hash.clone()).or_insert_with(copy) {

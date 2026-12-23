@@ -22,6 +22,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
+use crate::Patient;
+
 /// The folder in the data folder, and the file beside it that says which
 /// folder elsewhere is this desk's.
 pub(crate) const NEAR: &str = "media";
@@ -403,6 +405,7 @@ pub(crate) fn put(from: &mut File, hash: &str, folder: &Path) -> io::Result<bool
 
 /// The SHA-256 of what `from` holds, written to `to` as it is read.
 pub fn read(from: &mut impl Read, to: &mut impl Write) -> io::Result<String> {
+    let mut from = Patient(from);
     let mut hash = Sha256::new();
     let mut piece = vec![0; 256 << 10];
     loop {

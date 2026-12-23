@@ -11,7 +11,7 @@ use ahjo_core::Error;
 use ahjo_desk_contract::{
     ATTACHED_PATH, Attachment, Copied, Draft, LARGEST_ATTACHED, MEDIA_PATH, SHOWN_PATH,
 };
-use ahjo_desk_engine::{Copies, Store, Waiting, hash};
+use ahjo_desk_engine::{Copies, Patient, Store, Waiting, hash};
 use ahjo_node_kit::{Failure, bytes};
 use axum::body::{Body, Bytes};
 use axum::extract::{Path as At, Query, State};
@@ -214,10 +214,10 @@ async fn attached(
         let file = answer.and_then(|answer| answer.attachments.iter().find(|it| it.hash == hash));
         let none = || Error::new("no_copy", format!("{id} round {number} has no such file"));
         let file = file.ok_or_else(none)?;
-        Ok((bytes::picture_type(&file.name), copies.find(&hash)?.1))
+        Ok((file.name.clone(), copies.find(&hash)?.1))
     };
-    let (kind, copy) = blocking(find).await?;
-    to_whom_attached_it(kind, copy, &headers)
+    let (name, copy) = blocking(find).await?;
+    to_whom_attached_it(&name, copy, &headers)
 }
 
 /// A file that was sent to go with an answer, by its hash alone: whoever
@@ -230,15 +230,12 @@ async fn attachable(
 ) -> Result<Response, Refused> {
     let copies = media.copies.clone();
     let (_, copy) = blocking(move || copies.find(&hash)).await?;
-    to_whom_attached_it(bytes::picture_type(&name), copy, &headers)
+    to_whom_attached_it(&name, copy, &headers)
 }
 
-fn to_whom_attached_it(
-    kind: &'static str,
-    copy: File,
-    headers: &HeaderMap,
-) -> Result<Response, Refused> {
-    let mut shown = shown(copy, kind, STILL, headers.get(RANGE))?;
+fn to_whom_attached_it(name: &str, copy: File, headers: &HeaderMap) -> Result<Response, Refused> {
+    let kind = bytes::picture_type(name);
+    let mut shown = shown(copy, name, kind, STILL, headers.get(RANGE))?;
     if kind == ANY {
         let saved = HeaderValue::from_static("attachment");
         shown.headers_mut().insert(CONTENT_DISPOSITION, saved);
@@ -261,13 +258,13 @@ pub(crate) fn lay_out(
     let lay_out = |file: &Copied| {
         let folder = folder.join(&file.hash);
         let path = folder.join(&file.name);
-        let (_, mut copy) = copies.find(&file.hash)?;
+        let (_, copy) = copies.find(&file.hash)?;
         let laid = File::open(&path).and_then(|mut laid| hash(&mut laid, &mut std::io::sink()));
         // Whoever was told of it may have changed it.
         if laid.ok().as_ref() != Some(&file.hash) {
             std::fs::create_dir_all(&folder).map_err(failed)?;
             let mut part = tempfile::NamedTempFile::new_in(&folder).map_err(failed)?;
-            std::io::copy(&mut copy, &mut part).map_err(failed)?;
+            std::io::copy(&mut Patient(copy), &mut part).map_err(failed)?;
             part.persist(&path).map_err(|error| failed(error.error))?;
         }
         Ok(Attachment {
@@ -394,7 +391,7 @@ async fn first(
         if made.await.is_ok()
             && let Ok(small) = File::open(small)
         {
-            return shown(small, "image/jpeg", STILL, None);
+            return shown(small, &file.name, "image/jpeg", STILL, None);
         }
     }
     let at = format!("{at}/{}", in_path(&file.name));
@@ -420,6 +417,7 @@ async fn one(
     }
     shown(
         copy,
+        &file.name,
         kind,
         if is_page { PAGE } else { STILL },
         headers.get(RANGE),
@@ -438,6 +436,7 @@ fn said(kind: &'static str, may: &'static str) -> HeaderMap {
 
 fn shown(
     file: File,
+    name: &str,
     kind: &'static str,
     may: &'static str,
     asked: Option<&HeaderValue>,
@@ -445,7 +444,13 @@ fn shown(
     let about = file
         .metadata()
         .map_err(|error| Error::new("store_failed", error.to_string()))?;
-    Ok(bytes::answer(file, about.len(), asked, said(kind, may)))
+    Ok(bytes::answer(
+        file,
+        name,
+        about.len(),
+        asked,
+        said(kind, may),
+    ))
 }
 
 /// A file's name as it stands in an address.
@@ -510,9 +515,9 @@ fn with_fonts(copy: File, name: &str, files: &[Copied], copies: &Copies) -> Resu
     Ok(written.into_bytes())
 }
 
-fn whole(mut file: File) -> std::io::Result<Vec<u8>> {
+fn whole(file: File) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    Patient(file).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 

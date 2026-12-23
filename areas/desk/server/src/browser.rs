@@ -143,6 +143,7 @@ async fn theme(
 ) -> Response {
     let folder = settings.theme_of(&desk).map(Path::to_owned);
     let missing = format!("The theme of {desk} has no {name}");
+    let named = format!("{desk}'s theme: {name}");
     let found = crate::blocking(move || {
         let kind = bytes::served_type(&name);
         let is_look = ["text/css", "font/", "image/"];
@@ -155,7 +156,9 @@ async fn theme(
         Ok(open().map(|(file, length)| (file, length, kind)))
     });
     match found.await {
-        Ok(Some((file, length, kind))) => bytes::answer(file, length, None, said(kind, "no-cache")),
+        Ok(Some((file, length, kind))) => {
+            bytes::answer(file, &named, length, None, said(kind, "no-cache"))
+        }
         _ => none(missing),
     }
 }
