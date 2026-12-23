@@ -797,7 +797,33 @@ fn a_need_whose_program_is_not_named_is_refused_at_once() {
         let words = format!("state/settings.toml names no {setting},");
         assert!(said.contains(&words), "{said}");
     }
+    let (code, said) = machine.told(&["run", "--memory=1", "--", "/c/bin/cargo.exe"]);
+    assert_eq!(code, Some(75), "{said}");
+    let words = "Windows' memory for cargo.exe cannot be given";
+    assert!(said.contains(words), "{said}");
     assert_eq!(machine.asked(), []);
+}
+
+#[test]
+fn a_windows_program_inside_a_job_needs_that_the_job_has_as_much_of_windows() {
+    let machine = Machine::new("exe");
+    machine.script("windows", "#!/bin/sh\necho '33554432 16777216'\n");
+    machine.script("tool.exe", "#!/bin/sh\nexit 7\n");
+    let dir = machine.dir.display();
+    machine.settings(&format!("windows = \"{dir}/bin/windows\"\n"));
+    let inside = r#"cd /; sh -c "$ENTER" sh "$AHJO" host run --memory 1 -- "$D/bin/tool.exe""#;
+    for (options, code) in [
+        (&["--memory=1"][..], 75),
+        (&["--memory=1", "--windows-memory=1"], 7),
+    ] {
+        let mut job = machine.start(options, inside);
+        assert_eq!(job.ends().code(), Some(code), "{}", machine.said());
+    }
+    machine.until_said("needs more Windows memory than the job it runs in has");
+    let alone = format!("{dir}/bin/tool.exe");
+    let status = machine.ends(&["run", "--memory=1", "--", &alone]);
+    assert_eq!(status.code(), Some(7));
+    machine.until_said("1 GiB of Windows' memory");
 }
 
 #[test]

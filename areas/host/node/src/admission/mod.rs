@@ -243,6 +243,25 @@ impl Asker {
     fn program_name(&self) -> &str {
         self.program.value().map_or("The job", String::as_str)
     }
+
+    fn is_windows_program(&self) -> bool {
+        self.program.value().is_some_and(|name| is_of_windows(name))
+    }
+
+    /// What it said it needs of Windows' memory. The memory a Windows program
+    /// declares is that, unless it said another figure.
+    fn declared_of_windows(&self) -> Option<u64> {
+        let declared = &self.declared;
+        let memory = declared.wsl_ceiling.or(declared.wsl_memory);
+        let of_windows = memory.filter(|_| self.is_windows_program());
+        declared.windows_memory.or(of_windows)
+    }
+}
+
+/// Whether a program's memory is in Windows, where its scope neither measures
+/// nor limits it. One that another program starts is not seen by this.
+fn is_of_windows(program: &str) -> bool {
+    program.to_ascii_lowercase().ends_with(".exe")
 }
 
 /// What is in the ledger, and which of it cannot be told to be over or not.

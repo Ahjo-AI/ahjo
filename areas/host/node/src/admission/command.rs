@@ -23,8 +23,8 @@ use super::signals::can_write;
 use super::starter::{LEDGER_UNREADABLE, NO_ROOM};
 use super::{
     Admission, Ages, Ask, Asker, CLAIM_VARIABLE, Change, Error, Exit, Job, Outcome, Program,
-    Programs, Reader, STATE_VARIABLE, Sccache, Signals, Starter, SystemdRun, gate, own_group,
-    words,
+    Programs, Reader, STATE_VARIABLE, Sccache, Signals, Starter, SystemdRun, gate, is_of_windows,
+    own_group, words,
 };
 use crate::meter::machine;
 
@@ -48,7 +48,9 @@ that job's room. Host does not give out this machine's room yet: without
   --memory          GiB: the most memory it may use, enforced. What is
                     reserved is what such jobs held before, or else all of it
   --hold            GiB: reserve this much instead; alone, it is the most too
-  --windows-memory  GiB: what it needs of Windows' memory
+  --windows-memory  GiB: what it needs of Windows' memory. For a command that
+                    is a Windows program (.exe) it is --memory, unless said;
+                    say it for a script that starts one
   --card            whole, or GiB: what it needs of the graphics card
   --all-cores       it uses every core for minutes
   --class           user, agent or can-wait: whose work it is, first served
@@ -392,6 +394,11 @@ fn run_job(args: Vec<OsString>) -> i32 {
             return ends(NO_ROOM, &names_no(option, setting, &state));
         }
     }
+    let program = name_of(&wants.command[0]);
+    if is_of_windows(&program) && programs.windows.is_none() {
+        let of_it = format!("Windows' memory for {program}");
+        return ends(NO_ROOM, &names_no(&of_it, "windows", &state));
+    }
     let claim = match new_claim() {
         Ok(claim) => claim,
         Err(error) => {
@@ -416,7 +423,7 @@ fn run_job(args: Vec<OsString>) -> i32 {
         sample_every,
     } = settings;
     let asker = Asker {
-        program: Measured::Value(name_of(&wants.command[0])),
+        program: Measured::Value(program),
         user: user(),
         project_folder: project_folder(),
         session: session(&var),

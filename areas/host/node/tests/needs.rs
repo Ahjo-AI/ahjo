@@ -192,6 +192,53 @@ fn asker(folder: Option<&str>, declared: claims::Needs) -> Asker {
 }
 
 #[test]
+fn a_windows_program_needs_of_windows_what_it_declares_or_the_cautious_most() {
+    let machine = Machine::new("windows");
+    let gives = |program: &str, declared| {
+        let asker = Asker {
+            program: Measured::Value(program.into()),
+            ..asker(Some("/w/x"), declared)
+        };
+        machine.host.needs(&asker).0.windows / GIB
+    };
+    let memory = claims::Needs {
+        wsl_ceiling: Some(8 * GIB),
+        ..NOTHING
+    };
+    let hold = claims::Needs {
+        wsl_memory: Some(3 * GIB),
+        ..NOTHING
+    };
+    let both = claims::Needs {
+        windows_memory: Some(5 * GIB),
+        ..memory.clone()
+    };
+    for program in ["cargo.exe", "CARGO.EXE"] {
+        assert_eq!(gives(program, NOTHING), 16);
+        assert_eq!(gives(program, memory.clone()), 8);
+        assert_eq!(gives(program, hold.clone()), 3);
+        assert_eq!(gives(program, both.clone()), 5);
+    }
+    assert_eq!(gives("cargo", NOTHING), 0);
+    assert_eq!(gives("cargo", memory), 0);
+    assert_eq!(gives("cargo", both), 5);
+
+    // Past ones held almost nothing in WSL, which tells nothing of Windows.
+    for n in 0..5 {
+        machine.ran(
+            &format!("past-{n}"),
+            Past {
+                program: "cargo.exe",
+                held: 0,
+                ..PAST
+            },
+        );
+    }
+    machine.host.make_estimates().unwrap();
+    assert_eq!(gives("cargo.exe", NOTHING), 16);
+}
+
+#[test]
 fn a_job_nobody_knows_is_given_what_it_declares_or_the_cautious_most() {
     let machine = Machine::new("declared");
     let memory = |needs: Needs| (needs.hold / GIB, needs.ceiling / GIB);

@@ -84,10 +84,14 @@ impl Admission {
                 None => (ceiling, ceiling_from.clone()),
             },
         };
+        let unknown_of_windows = match asker.is_windows_program() {
+            true => ceiling,
+            false => 0,
+        };
         let needs = Needs {
             hold,
             ceiling: ceiling.max(hold),
-            windows: declared.windows_memory.unwrap_or(0),
+            windows: asker.declared_of_windows().unwrap_or(unknown_of_windows),
             card,
             all_cores: declared.all_cores,
         };

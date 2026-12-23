@@ -530,7 +530,7 @@ fn needs_more(ask: &Ask, outer: &Grant) -> Option<String> {
         (declared.wsl_memory > Some(has.hold), "memory"),
         (declared.wsl_ceiling > Some(has.ceiling), "memory at most"),
         (
-            declared.windows_memory > Some(has.windows),
+            ask.asker.declared_of_windows() > Some(has.windows),
             "Windows memory",
         ),
         (card, "of the graphics card"),
