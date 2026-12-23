@@ -528,6 +528,25 @@ fn day(date: &str) -> crate::Day {
     crate::Clock::utc().day(ms)
 }
 
+/// The mouse pressed on one day of the strip and let go on another.
+fn drag_days(work: &Entity<Issue>, from: &str, to: &str, cx: &mut VisualTestContext) {
+    let plot = crate::chart::plot_of(cx.debug_bounds("issue-strip").unwrap());
+    let strip = work.read_with(cx, |w, _| crate::chart::strip_of(&w.timeline));
+    let at = |date: &str| {
+        gpui::point(
+            strip.x_of(plot, day(date)) + strip.day_width(plot) / 2.,
+            plot.center().y,
+        )
+    };
+    let none = gpui::Modifiers::none();
+    cx.simulate_mouse_down(at(from), gpui::MouseButton::Left, none);
+    if from != to {
+        cx.simulate_mouse_move(at(to), gpui::MouseButton::Left, none);
+    }
+    cx.simulate_mouse_up(at(to), gpui::MouseButton::Left, none);
+    cx.run_until_parked();
+}
+
 fn ids(work: &Entity<Issue>, cx: &mut VisualTestContext) -> Vec<String> {
     listed(work, cx).into_iter().map(|(id, _)| id).collect()
 }
@@ -567,13 +586,7 @@ fn a_drag_on_the_strip_lists_what_moved_and_a_click_on_the_day_lets_it_go(cx: &m
     cx.update(|_, cx| work.update(cx, |w, cx| w.show_every(true, cx)));
     // Pressed on Oct 19 and dragged to Oct 20: only what moved then, from
     // every project; the facets count it.
-    cx.update(|_, cx| {
-        work.update(cx, |w, cx| {
-            w.range_press(day("2026-10-19"), cx);
-            w.range_move(None, Some(day("2026-10-20")), cx);
-            w.range_release(cx);
-        })
-    });
+    drag_days(&work, "2026-10-19", "2026-10-20", cx);
     let mut moved = ids(&work, cx);
     moved.sort();
     // The issue was touched and its pull request opened in those days too.
@@ -593,14 +606,28 @@ fn a_drag_on_the_strip_lists_what_moved_and_a_click_on_the_day_lets_it_go(cx: &m
     cx.update(|_, cx| work.update(cx, |w, cx| w.show_state(None, cx)));
     // A press on one day takes it; a press on it again lets it go, and the
     // trees of every project come back under their names.
-    cx.update(|_, cx| work.update(cx, |w, cx| w.range_press(day("2026-10-20"), cx)));
+    drag_days(&work, "2026-10-20", "2026-10-20", cx);
     let mut moved = ids(&work, cx);
     moved.sort();
     assert_eq!(moved, ["#10", "ctx-xvl"]);
-    cx.update(|_, cx| work.update(cx, |w, cx| w.range_press(day("2026-10-20"), cx)));
+    drag_days(&work, "2026-10-20", "2026-10-20", cx);
     let listed = ids(&work, cx);
     assert!(listed.contains(&"library-zvi.1".to_string()), "{listed:?}");
     assert!(listed.contains(&"ctx-old".to_string()), "{listed:?}");
+}
+
+#[gpui::test]
+fn the_arrow_keys_move_the_ends_of_the_days_chosen(cx: &mut TestAppContext) {
+    let (work, cx) = on(crate::Layout::Strip, cx);
+    let range = |cx: &mut VisualTestContext| work.read_with(cx, |w, _| w.range);
+    cx.simulate_keystrokes("left");
+    assert_eq!(range(cx), None, "with no days chosen a key chooses none");
+    drag_days(&work, "2026-10-18", "2026-10-19", cx);
+    cx.simulate_keystrokes("right shift-left");
+    assert_eq!(
+        range(cx),
+        Some(crate::Range::between(day("2026-10-17"), day("2026-10-20")))
+    );
 }
 
 #[gpui::test]

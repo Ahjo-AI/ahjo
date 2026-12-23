@@ -1,7 +1,7 @@
 //! Issue over time, drawn: each day's opened and closed bars with the work
-//! open at each day's end, and the range of days chosen. A drag across it
-//! chooses a range and the page answers as the mouse moves; a click takes
-//! one day, and a click on the one day taken lets it go.
+//! open at each day's end, and the range of days chosen, with the kit's
+//! gesture for choosing it (`widgets::day_range`); the page answers as the
+//! mouse moves.
 //!
 //! Two shapes of one picture. The strip, over a list: the day's two bars
 //! side by side, the open level faint behind them. The chart, as the page:
@@ -14,10 +14,11 @@ use crate::store::issue::timeline::{Day, Range, Timeline, day_label};
 use crate::tokens::{self, *};
 use ahjo_app_kit::theme::{FAMILY, Theme, alpha, size as kit};
 use ahjo_app_kit::widgets::boundary;
+use ahjo_app_kit::widgets::day_range::{self, Press, Strip};
+use ahjo_app_kit::widgets::drag::Held;
 use gpui::{
-    App, Bounds, DispatchPhase, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PathBuilder, Pixels, Point, TextAlign, WeakEntity, Window, canvas, fill, point, prelude::*, px,
-    size,
+    App, Bounds, DispatchPhase, Hsla, MouseMoveEvent, PathBuilder, Pixels, Point, TextAlign,
+    WeakEntity, Window, canvas, fill, point, prelude::*, px, size,
 };
 use std::rc::Rc;
 
@@ -39,21 +40,26 @@ pub struct Picture {
 
 /// The chart, filling its parent; the mouse over it moves `page`'s range
 /// and hover.
-pub fn chart(t: &Theme, picture: Picture, page: WeakEntity<Issue>) -> impl IntoElement {
+pub fn chart(
+    t: &Theme,
+    picture: Picture,
+    held: Held<Press>,
+    page: WeakEntity<Issue>,
+) -> impl IntoElement {
     let t = t.clone();
     canvas(
         |_, _, _| (),
         boundary::paint(move |b: Bounds<Pixels>, _: (), window, cx| {
             let plot = plot_of(b);
             draw(&t, &picture, b, plot, window, cx);
-            follow(&picture.timeline, plot, page.clone(), window);
+            follow(&picture, &held, plot, page.clone(), window);
         }),
     )
     .size_full()
 }
 
 /// Where the bars go: the bounds less the axes' room.
-fn plot_of(b: Bounds<Pixels>) -> Bounds<Pixels> {
+pub(crate) fn plot_of(b: Bounds<Pixels>) -> Bounds<Pixels> {
     Bounds::new(
         point(b.origin.x + px(AXIS_LEFT), b.origin.y + px(AXIS_TOP)),
         size(
@@ -63,11 +69,12 @@ fn plot_of(b: Bounds<Pixels>) -> Bounds<Pixels> {
     )
 }
 
-/// The day under `x`, held to the timeline's days.
-fn day_at(t: &Timeline, plot: Bounds<Pixels>, x: Pixels) -> Day {
-    let n = t.opened.len().max(1) as f32;
-    let share = ((x - plot.origin.x) / plot.size.width).clamp(0., 0.9999);
-    t.first + (share * n) as i64
+/// The timeline's days as the kit's strip.
+pub fn strip_of(t: &Timeline) -> Strip {
+    Strip {
+        first: t.first,
+        count: t.opened.len(),
+    }
 }
 
 /// A round top for an axis and the step between its gridlines, so the
@@ -103,7 +110,6 @@ fn draw(
     }
     let n = tl.opened.len();
     let day_w = plot.size.width / n as f32;
-    let x_of = |day: Day| plot.origin.x + day_w * (day - tl.first) as f32;
     let grid = alpha(t.divider, t.divider.a * GRID);
     // With days chosen, the days outside them step back.
     let held = |d: usize| p.range.is_none_or(|r| r.holds(tl.first + d as i64));
@@ -112,25 +118,10 @@ fn draw(
     };
     let opened_ink = tokens::opened(t);
 
-    // The range: a wash under everything, its edges ruled in the accent.
+    // The range: a wash under everything, its edges over it at the end.
+    let strip = strip_of(tl);
     if let Some(r) = p.range {
-        let from = r.from.max(tl.first);
-        let to = r.to.min(tl.last());
-        if from <= to {
-            let (x0, x1) = (x_of(from), x_of(to + 1));
-            let top = plot.origin.y - px(BRUSH_RISE);
-            let high = plot.size.height + px(BRUSH_RISE);
-            window.paint_quad(fill(
-                Bounds::new(point(x0, top), size(x1 - x0, high)),
-                alpha(t.accent, BRUSH_WASH),
-            ));
-            for x in [x0, x1 - px(EDGE)] {
-                window.paint_quad(fill(
-                    Bounds::new(point(x, top), size(px(EDGE), high)),
-                    alpha(t.accent, EDGE_INK),
-                ));
-            }
-        }
+        day_range::paint_wash(t, strip, plot, px(BRUSH_RISE), r, window);
     }
 
     let (level, flow) = match p.shape {
@@ -345,6 +336,10 @@ fn draw(
         d -= every as i64;
     }
 
+    if let Some(r) = p.range {
+        day_range::paint_edges(t, strip, plot, px(BRUSH_RISE), r, window);
+    }
+
     // The day under the mouse: a guide through it, a mark on the open
     // line, and a plate saying the day's numbers beside it.
     if let Some(d) = p.hover.and_then(|day| tl.index(day)) {
@@ -509,10 +504,15 @@ fn text(
     );
 }
 
-/// The mouse over the plot: a press starts a range, a drag stretches it
-/// (beyond the plot too, held to its days), a release ends it; moving
+/// The mouse over the plot: the kit's gesture chooses the range; moving
 /// names the day under it.
-fn follow(tl: &Rc<Timeline>, plot: Bounds<Pixels>, page: WeakEntity<Issue>, window: &mut Window) {
+fn follow(
+    picture: &Picture,
+    held: &Held<Press>,
+    plot: Bounds<Pixels>,
+    page: WeakEntity<Issue>,
+    window: &mut Window,
+) {
     let hit = Bounds::new(
         point(plot.origin.x, plot.origin.y - px(AXIS_TOP)),
         size(
@@ -520,32 +520,29 @@ fn follow(tl: &Rc<Timeline>, plot: Bounds<Pixels>, page: WeakEntity<Issue>, wind
             plot.size.height + px(AXIS_TOP + AXIS_BOTTOM),
         ),
     );
-    let (down, moving, up) = (tl.clone(), tl.clone(), page.clone());
-    let pressed = page.clone();
-    window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
-        if phase != DispatchPhase::Bubble || e.button != MouseButton::Left {
-            return;
-        }
-        if hit.contains(&e.position) && !down.opened.is_empty() {
-            let day = day_at(&down, plot, e.position.x);
-            let _ = pressed.update(cx, |w, cx| w.range_press(day, cx));
-        }
-    });
+    let strip = strip_of(&picture.timeline);
+    let hovered = page.clone();
+    // Heard before the drag, which keeps its moves to itself.
     window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
-        if phase != DispatchPhase::Bubble {
+        if phase != DispatchPhase::Capture {
             return;
         }
-        let day = day_at(&moving, plot, e.position.x);
-        let over = hit.contains(&e.position).then_some(day);
-        let held = e.pressed_button == Some(MouseButton::Left);
-        let _ = page.update(cx, |w, cx| w.range_move(over, held.then_some(day), cx));
+        let over = hit
+            .contains(&e.position)
+            .then(|| strip.day_at(plot, e.position.x));
+        let _ = hovered.update(cx, |w, cx| w.hover_day(over, cx));
     });
-    window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
-        if phase != DispatchPhase::Bubble || e.button != MouseButton::Left {
-            return;
-        }
-        let _ = up.update(cx, |w, cx| w.range_release(cx));
-    });
+    day_range::follow(
+        held,
+        strip,
+        plot,
+        hit,
+        picture.range,
+        window,
+        move |range, _, cx| {
+            let _ = page.update(cx, |w, cx| w.choose_range(range, cx));
+        },
+    );
 }
 
 #[cfg(test)]

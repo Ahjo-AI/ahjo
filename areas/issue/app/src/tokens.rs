@@ -70,11 +70,7 @@ pub const LABEL_EVERY: f32 = 64.;
 /// The open line, and the wash under it.
 pub const STROKE: f32 = 1.5;
 pub const LEVEL_WASH: f32 = 0.10;
-/// The selected range's wash, its edges' width and ink, and how far the
-/// days outside it step back.
-pub const BRUSH_WASH: f32 = 0.12;
-pub const EDGE: f32 = 1.5;
-pub const EDGE_INK: f32 = 0.85;
+/// How far the days outside the selected range step back.
 pub const OUTSIDE: f32 = 0.35;
 /// The hovered day: its guide's ink, the mark on the open line, and the
 /// plate of its numbers (padding, and gap from the guide).

@@ -1,8 +1,8 @@
 //! A drag: the pointer held from a press until it is let go, followed
 //! across the whole window. The kit's drag for every drag that holds the
 //! pointer: a scroll area's thumb, a grip, the terminals' divider and
-//! selection and the Relays board hold it here; the pin layer and the
-//! issue chart still catch their own moves and release. How a drag goes on
+//! selection, the Relays board and a range of days hold it here; the pin
+//! layer still catches its own moves and release. How a drag goes on
 //! and ends is decided once: it follows the pointer wherever it goes, a
 //! move is the drag's alone, and it ends one way, where the button came up
 //! or, when that release never arrived (focus taken away during the drag),

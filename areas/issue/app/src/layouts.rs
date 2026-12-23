@@ -122,6 +122,7 @@ impl Issue {
                 range: self.range,
                 hover: self.hover,
             },
+            self.choosing.clone(),
             cx.weak_entity(),
         )
     }

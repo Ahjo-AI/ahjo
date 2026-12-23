@@ -3,6 +3,7 @@ pub mod calendar;
 pub mod chart;
 pub mod code;
 pub mod cursor;
+pub mod day_range;
 pub mod dial;
 pub mod drag;
 pub mod field;

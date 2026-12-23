@@ -9,8 +9,8 @@
 
 use super::{Board, Row, Status};
 
-/// Days since the Unix epoch, in local time.
-pub type Day = i64;
+/// Days since the Unix epoch, in local time; a range of them is the kit's.
+pub use ahjo_app_kit::widgets::day_range::{Day, Range};
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -73,29 +73,6 @@ pub fn dated(board: &Board, clock: &Clock) -> Vec<Dated> {
             }
         })
         .collect()
-}
-
-/// Days `from` to `to`, both included.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Range {
-    pub from: Day,
-    pub to: Day,
-}
-
-impl Range {
-    /// The range between two days, in either order.
-    pub fn between(a: Day, b: Day) -> Range {
-        Range {
-            from: a.min(b),
-            to: a.max(b),
-        }
-    }
-    pub fn holds(self, day: Day) -> bool {
-        (self.from..=self.to).contains(&day)
-    }
-    pub fn days(self) -> i64 {
-        self.to - self.from + 1
-    }
 }
 
 /// When a row was finished: its closed time, else (a tracker that keeps

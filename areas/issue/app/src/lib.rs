@@ -21,6 +21,8 @@ mod words;
 
 use ahjo_app_kit::ask::{Answers, Ask, LaunchIssue};
 use ahjo_app_kit::widgets::cursor::{self, Step};
+use ahjo_app_kit::widgets::day_range::{End, Press};
+use ahjo_app_kit::widgets::drag::Held;
 use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
 use ahjo_app_kit::widgets::select::Selectable;
 use ahjo_app_kit::{Host, Mounted, Page, mount};
@@ -201,7 +203,8 @@ pub struct Issue {
     /// The days chosen on the chart, and the day a drag started from
     /// while the mouse is held.
     range: Option<Range>,
-    anchor: Option<Day>,
+    /// The press on the chart that chooses days.
+    choosing: Held<Press>,
     /// The day under the mouse on the chart.
     hover: Option<Day>,
     clock: Clock,
@@ -452,7 +455,7 @@ impl Issue {
             text_hits: Default::default(),
             layout,
             range: opening_range(layout, today),
-            anchor: None,
+            choosing: Held::new(cx),
             hover: None,
             clock,
             today,
@@ -939,42 +942,35 @@ impl Issue {
         cx.notify();
     }
 
-    /// A press on the chart: the range starts at that day. A press on the
-    /// one day already chosen lets the range go.
-    pub fn range_press(&mut self, day: Day, cx: &mut Context<Self>) {
-        if self.range == Some(Range::between(day, day)) {
-            self.range = None;
-            self.anchor = None;
-        } else {
-            self.anchor = Some(day);
-            self.range = Some(Range::between(day, day));
+    /// The days chosen on the chart, or let go.
+    pub fn choose_range(&mut self, range: Option<Range>, cx: &mut Context<Self>) {
+        if range != self.range {
+            self.range = range;
+            self.range_changed(cx);
         }
-        self.range_changed(cx);
     }
 
-    /// The mouse moved: over the chart at `over`, or dragging at `held`.
-    pub fn range_move(&mut self, over: Option<Day>, held: Option<Day>, cx: &mut Context<Self>) {
-        let mut changed = false;
-        if let (Some(anchor), Some(day)) = (self.anchor, held) {
-            let range = Some(Range::between(anchor, day));
-            if range != self.range {
-                self.range = range;
-                self.range_changed(cx);
-                changed = true;
-            }
-        }
+    /// The day the mouse is over on the chart.
+    pub fn hover_day(&mut self, over: Option<Day>, cx: &mut Context<Self>) {
         if over != self.hover {
             self.hover = over;
-            if !changed {
-                cx.notify();
-            }
+            cx.notify();
         }
     }
 
-    pub fn range_release(&mut self, cx: &mut Context<Self>) {
-        if self.anchor.take().is_some() {
-            cx.notify();
-        }
+    /// Moves one end of the chosen days by a day. Whether days are chosen
+    /// on a chart in view.
+    fn nudge_range(&mut self, end: End, by: i64, cx: &mut Context<Self>) -> bool {
+        let is_folded = self.layout == Layout::Strip && self.chart_folded;
+        let Some(range) = self
+            .range
+            .filter(|_| self.layout != Layout::Tree && !is_folded)
+        else {
+            return false;
+        };
+        let strip = chart::strip_of(&self.timeline);
+        self.choose_range(Some(range.nudged(end, by, strip)), cx);
+        true
     }
 
     pub fn clear_range(&mut self, cx: &mut Context<Self>) {
@@ -1222,7 +1218,8 @@ impl Issue {
     }
 
     /// The list's keys: ↑↓ or j/k walk it, `/` searches, `p` chooses the
-    /// project, Esc clears the search; Alt+Left goes back along the trail,
+    /// project, Esc clears the search; ←→ move the last day chosen on the
+    /// chart and Shift+←→ the first; Alt+Left goes back along the trail,
     /// as in a browser (Send, Ctrl+Shift+Enter, is the page's chord).
     pub fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
@@ -1262,6 +1259,11 @@ impl Issue {
             "escape" if self.range.is_some() && self.layout != Layout::Tree => {
                 self.clear_range(cx);
                 true
+            }
+            // The last day chosen, or with Shift the first, a day at a time.
+            key @ ("left" | "right") => {
+                let end = if m.shift { End::From } else { End::To };
+                self.nudge_range(end, if key == "left" { -1 } else { 1 }, cx)
             }
             "v" => {
                 self.set_layout(self.layout.next(), true, cx);
