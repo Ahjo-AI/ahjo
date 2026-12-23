@@ -345,6 +345,9 @@ pub struct View {
     pub pages: Shared<i64, Arc<Page>>,
     /// The number of the last change that this holds.
     pub change: i64,
+    /// Whether all that `moment` changed is in it, removed pages too. A start
+    /// shows what the index held before it looks.
+    pub is_followed: bool,
     pub partial: Option<Partial>,
 }
 
@@ -480,7 +483,7 @@ impl Writer {
         if let Some(open) = &mut self.open {
             let work = open.work(now);
             open.show(&work, now);
-            self.show(now, work.write.len());
+            self.show(now, work.write.len(), false);
         }
     }
 
@@ -583,10 +586,10 @@ impl Writer {
             let batch: Vec<_> = waiting.drain(..BATCH.min(waiting.len())).collect();
             unread.extend(open.put(root, &self.sources, batch)?);
             if !waiting.is_empty() {
-                self.show(now, unread.len() + waiting.len());
+                self.show(now, unread.len() + waiting.len(), false);
             }
         }
-        self.show(now, unread.len());
+        self.show(now, unread.len(), true);
         let is_all = unread.is_empty();
         if let Some(open) = &mut self.open {
             open.unread = unread;
@@ -598,7 +601,7 @@ impl Writer {
     }
 
     /// Lets searches see what is written: all but `left` pages of `now`.
-    fn show(&self, now: &Arc<Moment>, left: usize) {
+    fn show(&self, now: &Arc<Moment>, left: usize, is_followed: bool) {
         let Some(open) = &self.open else {
             return;
         };
@@ -608,6 +611,7 @@ impl Writer {
             moment: now.clone(),
             pages: open.shown.clone(),
             change: open.change,
+            is_followed,
             partial: (left > 0).then_some(Partial {
                 done: of - left,
                 of,

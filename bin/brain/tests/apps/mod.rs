@@ -49,7 +49,7 @@ fn an_app_keeps_the_pages_by_asking_for_what_changed() {
         ("knowledge/drinks/tea.md", TEA),
         ("knowledge/drinks/water.md", NOTE),
     ]);
-    let _serving = home.serve();
+    let serving = home.serve();
     let nothing = json!({"index": "", "change": 0});
     let first = home.synced(&nothing, |said| {
         said["pages"].as_array().unwrap().len() == 2 && said["partial"].is_null()
@@ -66,9 +66,12 @@ fn an_app_keeps_the_pages_by_asking_for_what_changed() {
     assert_eq!(tea["links"], json!(["knowledge/drinks/water.md"]));
     assert!(tea["modified"].as_u64().unwrap() > 0);
 
-    // The page that links to it changed too: its link leads nowhere now.
+    // The page that links to it changed too: its link leads nowhere now. Asked
+    // at once, as an app does, which asks again only for the rest of a
+    // partial answer.
+    let is_all = |said: &Value| said["partial"].is_null();
     home.remove("knowledge/drinks/water.md");
-    let next = home.synced(&first["mark"], |said| said["gone"] != json!([]));
+    let next = home.synced(&first["mark"], is_all);
     assert_eq!(
         (&next["is_whole"], &next["gone"]),
         (&json!(false), &json!(["knowledge/drinks/water.md"]))
@@ -92,4 +95,11 @@ fn an_app_keeps_the_pages_by_asking_for_what_changed() {
         json!(["knowledge/drinks/tea.md", "knowledge/drinks/water.md"])
     );
     assert_eq!(home.call("filed_list", &json!({})), json!({"filed": []}));
+
+    // One removed while no server ran is told by the first answer, too.
+    drop(serving);
+    home.remove("knowledge/drinks/tea.md");
+    let _serving = home.serve_at_once();
+    let last = home.synced(&after["mark"], is_all);
+    assert_eq!(last["gone"], json!(["knowledge/drinks/tea.md"]));
 }

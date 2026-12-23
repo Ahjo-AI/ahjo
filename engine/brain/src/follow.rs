@@ -70,10 +70,20 @@ impl Follower {
     }
 
     pub fn catch_up(&self) {
+        let _ = self.follow_now().recv();
+    }
+
+    /// The same, but waits no longer than `most`; false when that was not
+    /// enough.
+    pub fn catch_up_within(&self, most: Duration) -> bool {
+        self.follow_now().recv_timeout(most).is_ok()
+    }
+
+    /// Told of once the files were followed, or that failed.
+    fn follow_now(&self) -> Receiver<()> {
         let (done, wait) = mpsc::channel();
-        if self.wake.send(Wake::Now(done)).is_ok() {
-            let _ = wait.recv();
-        }
+        let _ = self.wake.send(Wake::Now(done));
+        wait
     }
 
     /// The failure of a search in `db`, as its caller hears it. An index that
@@ -138,15 +148,17 @@ fn run(
                 Wake::Stop => return,
                 Wake::Lost(db) => writer.lost(&db),
                 Wake::Changed => {}
-                Wake::Now(done) => {
-                    waiting.push(done);
-                    break;
-                }
+                Wake::Now(done) => waiting.push(done),
             }
             if began.elapsed() > LONGEST {
                 break;
             }
-            next = woken.recv_timeout(SETTLE).ok();
+            // Who asks for it now waits for no more changes; those who asked
+            // already are all answered by the one pass.
+            next = match waiting.is_empty() {
+                true => woken.recv_timeout(SETTLE).ok(),
+                false => woken.try_recv().ok(),
+            };
         }
     }
 }

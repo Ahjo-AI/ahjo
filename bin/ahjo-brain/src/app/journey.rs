@@ -612,6 +612,10 @@ fn a_note_taken_out_meanwhile_is_not_made_again_by_closing_it(cx: &mut TestAppCo
     let (app, cx) = open((&made, &server.url), 1440., None, cx);
     // The list kept from before may still have it.
     until(cx, "the page to be known as gone", |cx| {
+        // The wait before the rest is asked for is on the test's clock.
+        if app.read_with(cx, |a, _| a.news.partial.is_some()) {
+            cx.executor().advance_clock(STILL_READING);
+        }
         app.read_with(cx, |a, _| {
             let data = a.data.as_ref();
             a.news.partial.is_none() && data.is_some_and(|d| d.corpus.by_path(&path).is_none())

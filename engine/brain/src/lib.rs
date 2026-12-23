@@ -222,6 +222,9 @@ pub struct Committed {
 /// and how long a start does.
 const WAIT: Duration = Duration::from_secs(30);
 const WAIT_AT_START: Duration = Duration::from_secs(2);
+/// How long an app's question for what changed waits for the index, once the
+/// files are looked at.
+const WAIT_FOR_INDEX: Duration = Duration::from_secs(2);
 /// How much is said of what commits made past the brain brought.
 const TOLD: usize = 20;
 
@@ -424,11 +427,31 @@ impl Brain {
     }
 
     /// What changed in the pages after `mark`, for an app that keeps them:
-    /// everything when the mark is of another index. A change is told once
-    /// searches find it.
+    /// everything when the mark is of another index. An app that has just
+    /// been told that a page is gone asks at once, and nothing makes it ask
+    /// again for what came a moment too late. So the index follows the files
+    /// first, and where that takes too long the answer is partial.
     pub fn since(&self, mark: &Mark) -> Result<Changes, Error> {
-        let view = self.index.view()?;
-        (view.since(mark)).map_err(|failed| self.follower.told(&view.db, failed))
+        let mut view = self.index.view()?;
+        let mut is_late = false;
+        if view.partial.is_none()
+            && !(view.is_followed && Arc::ptr_eq(&view.moment, &self.folder.now()?))
+        {
+            let is_in_time = self.follower.catch_up_within(WAIT_FOR_INDEX);
+            view = self.index.view()?;
+            is_late = !(is_in_time && view.is_followed);
+        }
+        let mut changes =
+            (view.since(mark)).map_err(|failed| self.follower.told(&view.db, failed))?;
+        if is_late && changes.partial.is_none() {
+            let of = view.moment.pages.count();
+            changes.partial = Some(Partial {
+                done: of,
+                of,
+                was_damaged: false,
+            });
+        }
+        Ok(changes)
     }
 
     /// Why questions are answered by word alone, when something is wrong.
