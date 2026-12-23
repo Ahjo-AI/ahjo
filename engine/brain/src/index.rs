@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,10 +22,14 @@ use rusqlite::{
 
 use crate::folder::{Known, Moment};
 use crate::front::split;
+use crate::memory::Busy;
 use crate::page::Page;
 use crate::pages::{self, Files, Pages, Stamp};
 use crate::search::Partial;
 use crate::{Places, sources};
+
+/// How long a search waits for the words of a large brain.
+const PATIENCE: Duration = Duration::from_millis(100);
 
 const FILE: &str = "words.sqlite";
 /// What `PRAGMA user_version` says of a file this code made. Raise it with
@@ -102,12 +106,16 @@ pub struct Db {
     is_over: RwLock<bool>,
     /// Set before that: whoever reads the words stops.
     is_ending: AtomicBool,
-    /// Once they were read. Held while they are, so whoever needs them waits.
+    /// Once they were read.
     words: Mutex<Option<Words>>,
+    /// How many pages it held when it was opened.
+    kept: u64,
     /// How many pages were written to the index, and at least one for each
     /// time it was written to.
     writes: AtomicU64,
-    /// Whether the words are being read again.
+    /// Why a thread could not read them, for the search that needs them.
+    not_read: Mutex<Option<rusqlite::Error>>,
+    /// Whether a thread of its own is reading the words.
     is_reading: AtomicBool,
 }
 
@@ -266,47 +274,102 @@ impl Db {
     }
 
     /// The words of a table, for what is misspelt. Read again by `db` after
-    /// each write, or in a large brain now and then.
-    pub fn words(&self, db: &Connection, is_archive: bool) -> rusqlite::Result<Arc<WordList>> {
-        let mut words = self.words.lock().unwrap_or_else(PoisonError::into_inner);
-        let writes = self.writes.load(Ordering::SeqCst);
-        let words = match &mut *words {
-            Some(words) if !words.is_quick || words.writes == writes => words,
-            old => old.insert(Words::read(db, writes, &self.is_ending)?),
-        };
-        Ok(words.all[usize::from(is_archive)].clone())
+    /// each write; in a large brain by a thread, now and then. None when that
+    /// one has none yet that will do: a search does not wait for it.
+    pub fn words(
+        self: &Arc<Db>,
+        db: &Connection,
+        is_archive: bool,
+    ) -> rusqlite::Result<Option<Arc<WordList>>> {
+        let asked = Instant::now();
+        let mut has_waited = false;
+        loop {
+            // The thread cannot begin once this is to end, which waits for
+            // the search.
+            if self.is_ending.load(Ordering::Relaxed) {
+                return Err(made_again());
+            }
+            let is_reading = self.is_reading.load(Ordering::SeqCst);
+            let writes = self.writes.load(Ordering::SeqCst);
+            let is_large = self.kept + writes >= MANY;
+            {
+                let mut words = self.words.lock().unwrap_or_else(PoisonError::into_inner);
+                let of = |words: &Words| Ok(Some(words.all[usize::from(is_archive)].clone()));
+                match &mut *words {
+                    Some(words) if !words.is_quick || words.writes == writes => return of(words),
+                    old if !is_large && !is_reading => {
+                        return of(old.insert(Words::read(db, writes, &self.is_ending)?));
+                    }
+                    _ => {}
+                }
+            }
+            if is_large {
+                let is_over = asked.elapsed() >= PATIENCE;
+                if !is_reading {
+                    // One from before says nothing of now.
+                    if has_waited && let Some(error) = lock(&self.not_read).take() {
+                        return Err(error);
+                    }
+                    if !is_over {
+                        self.read_words(writes);
+                    }
+                }
+                has_waited = true;
+                if is_over {
+                    let held = lock(&self.words);
+                    let held = held
+                        .as_ref()
+                        .filter(|held| writes.saturating_sub(held.writes) < MANY);
+                    return Ok(held.map(|held| held.all[usize::from(is_archive)].clone()));
+                }
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
-    /// Reads the words again where that takes long and they are old, in a
-    /// thread of its own, as nobody should wait for it.
+    /// Reads the words again where that takes long and they are old, as
+    /// nobody should wait for it.
     fn refresh_words(self: &Arc<Db>) {
         let writes = self.writes.load(Ordering::SeqCst);
         let is_due = match self.words.try_lock() {
             Ok(words) => words.as_ref().is_none_or(|words| {
                 let is_old = words.read.is_none_or(|read| read.elapsed() >= OLD_WORDS);
                 let since = writes - words.writes;
-                !words.is_quick && since > 0 && (is_old || since >= MANY)
+                since >= MANY || (!words.is_quick && since > 0 && is_old)
             }),
             // Somebody is reading them.
             Err(_) => false,
         };
-        if !is_due || self.is_reading.swap(true, Ordering::SeqCst) {
+        if is_due {
+            self.read_words(writes);
+        }
+    }
+
+    /// Reads the words in a thread of its own, unless one does, and leaves
+    /// them for the next start.
+    fn read_words(self: &Arc<Db>, writes: u64) {
+        if self.is_reading.swap(true, Ordering::SeqCst) {
             return;
         }
-        let all = self.clone();
+        *lock(&self.not_read) = None;
+        let reading = Reading(self.clone());
         thread::spawn(move || {
-            // What is wrong with the index, the next write tells.
-            let _ = all.read(|db| {
+            let _busy = Busy;
+            let all = &reading.0;
+            let read = all.read(|db| {
                 let words = Words::read(db, writes, &all.is_ending)?;
-                let left = all.leave(&words);
-                let mut held = all.words.lock().unwrap_or_else(PoisonError::into_inner);
-                // A search may have read newer ones meanwhile.
-                if (held.as_ref()).is_none_or(|held| held.writes <= words.writes) {
-                    *held = Some(words);
+                {
+                    let mut held = all.words.lock().unwrap_or_else(PoisonError::into_inner);
+                    // A search may have read newer ones meanwhile.
+                    if (held.as_ref()).is_none_or(|held| held.writes <= words.writes) {
+                        *held = Some(words.clone());
+                    }
                 }
-                left
+                // What is wrong with writing, the next write tells.
+                let _ = all.leave(&words);
+                Ok(())
             });
-            all.is_reading.store(false, Ordering::SeqCst);
+            *lock(&all.not_read) = read.err();
         });
     }
 
@@ -334,6 +397,19 @@ impl Db {
         self.is_ending.store(true, Ordering::Relaxed);
         *self.is_over.write().unwrap_or_else(PoisonError::into_inner) = true;
         (self.free.lock().unwrap_or_else(PoisonError::into_inner)).clear();
+    }
+}
+
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// While it is there, a thread reads the words.
+struct Reading(Arc<Db>);
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        self.0.is_reading.store(false, Ordering::SeqCst);
     }
 }
 
@@ -655,13 +731,21 @@ impl Open {
         }
         let policy_text: Option<String> =
             (db.query_row("SELECT policy FROM made", [], |row| row.get(0))).optional()?;
-        let (held, pages, old_names) = kept(&db)?;
+        let Kept {
+            held,
+            pages,
+            mut unread,
+            old_names,
+        } = kept(&db)?;
         let known = match &policy_text {
             Some(policy_text) => Known {
                 policy_text: policy_text.clone(),
                 files: Files::kept(pages),
             },
-            None => Known::default(),
+            None => {
+                unread = held.keys().cloned().collect();
+                Known::default()
+            }
         };
         let words = Words::left(&db)?;
         let is_waited_for = words.is_none() && !held.is_empty();
@@ -681,31 +765,20 @@ impl Open {
             is_over: RwLock::default(),
             is_ending: AtomicBool::new(false),
             words: Mutex::new(words),
+            kept: held.len() as u64,
             // Others may have come since those that were left.
             writes: AtomicU64::new(1),
+            not_read: Mutex::default(),
             is_reading: AtomicBool::new(false),
         });
         if is_waited_for {
             // Long in a large brain, and only a misspelt word waits for it.
-            let readers = readers.clone();
-            thread::spawn(move || {
-                let _ = readers.read(|db| readers.words(db, false));
-                // Copied, so that no search waits while they are written.
-                let words = (readers.words.lock())
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone();
-                if let Some(words) = words {
-                    let _ = readers.read(|_| readers.leave(&words));
-                }
-            });
+            readers.read_words(1);
         }
         let open = Open {
             db,
             readers,
-            unread: (held.keys())
-                .filter(|path| known.files.read(path).is_none())
-                .cloned()
-                .collect(),
+            unread,
             old_names,
             faulty,
             followed: known.files.clone(),
@@ -984,10 +1057,18 @@ fn front(page: &Page) -> String {
     serde_json::to_string(page).unwrap_or_default()
 }
 
-/// What the index holds, by path, and the pages it keeps. One whose front does
-/// not read, or whose file may have changed unseen, is read from its file: of
-/// those, the names that links had for them.
-type Kept = (HashMap<String, Held>, Vec<(Stamp, Arc<Page>)>, Vec<String>);
+/// What the index holds.
+#[derive(Default)]
+struct Kept {
+    /// By path.
+    held: HashMap<String, Held>,
+    pages: Vec<(Stamp, Arc<Page>)>,
+    /// Those of `held` that are not in `pages`: the front does not read, or
+    /// the file may have changed unseen. They are read from their files.
+    unread: HashSet<String>,
+    /// The names that links had for those.
+    old_names: Vec<String>,
+}
 
 fn kept(db: &Connection) -> rusqlite::Result<Kept> {
     /// How many rows are read at once by several threads: all of a large
@@ -997,20 +1078,24 @@ fn kept(db: &Connection) -> rusqlite::Result<Kept> {
     let (send, receive) = mpsc::sync_channel::<Vec<(String, Held, String)>>(threads);
     let receive = Mutex::new(receive);
     let parse = || {
-        let (mut held, mut pages, mut names) = (Vec::new(), Vec::new(), Vec::new());
+        let mut held = Vec::new();
+        let mut kept = Kept::default();
         loop {
             let next = (receive.lock().unwrap_or_else(PoisonError::into_inner)).recv();
             let Ok(rows) = next else {
-                return (held, pages, names);
+                return (held, kept);
             };
             for (path, row, front) in rows {
                 let page = serde_json::from_str::<Page>(&front).ok();
                 match (row.stamp, page) {
                     (Some(stamp), Some(page)) if page.path == path => {
-                        pages.push((stamp, Arc::new(page)));
+                        kept.pages.push((stamp, Arc::new(page)));
                     }
-                    (_, Some(page)) => names.extend(Pages::link_names(&page)),
-                    (_, None) => {}
+                    (_, page) => {
+                        kept.unread.insert(path.clone());
+                        let names = page.iter().flat_map(Pages::link_names);
+                        kept.old_names.extend(names);
+                    }
                 }
                 held.push((path, row));
             }
@@ -1037,14 +1122,15 @@ fn kept(db: &Connection) -> rusqlite::Result<Kept> {
             rusqlite::Result::Ok(())
         })();
         drop(send);
-        let (mut held, mut pages, mut names) = Kept::default();
+        let mut all = Kept::default();
         for one in running {
-            let (more, kept, named) = one.join().unwrap_or_else(|panic| resume_unwind(panic));
-            held.extend(more);
-            pages.extend(kept);
-            names.extend(named);
+            let (held, kept) = one.join().unwrap_or_else(|panic| resume_unwind(panic));
+            all.held.extend(held);
+            all.pages.extend(kept.pages);
+            all.unread.extend(kept.unread);
+            all.old_names.extend(kept.old_names);
         }
-        sent.map(|()| (held, pages, names))
+        sent.map(|()| all)
     })
 }
 
@@ -1149,6 +1235,105 @@ mod tests {
         let now = folder.now().unwrap();
         assert_eq!(writer.follow(&places.pages, &now), Some(AFTER_FAILURE));
         assert_eq!(writer.said.len(), 2, "{:?}", writer.said);
+    }
+
+    #[test]
+    fn a_search_does_not_wait_out_a_long_reading_of_the_words() {
+        let (_dir, places) = made();
+        std::fs::write(places.pages.join("keel.md"), "# Keel\n").unwrap();
+        let (index, mut writer, known) = Index::open(&places);
+        let folder = crate::folder::Folder::new(&places.pages, "", known);
+        assert_eq!(writer.follow(&places.pages, &folder.now().unwrap()), None);
+        let db = index.view().unwrap().db.clone();
+        let asked = crate::Search {
+            words: "keell of".into(),
+            ..Default::default()
+        };
+        let search = || {
+            let view = index.view().unwrap();
+            view.search(&places.pages, &asked, None).unwrap()
+        };
+        assert_eq!(search().found.len(), 1);
+        // Many pages came since the words were read, and a thread reads them.
+        while db.is_reading.swap(true, Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        db.writes.fetch_add(MANY, Ordering::SeqCst);
+        let answer = search();
+        assert_eq!(answer.found.len(), 0);
+        assert_eq!(answer.unmended, ["keell"]);
+        db.is_reading.store(false, Ordering::SeqCst);
+        let until = Instant::now() + Duration::from_secs(20);
+        while !search().unmended.is_empty() {
+            assert!(Instant::now() < until, "never read");
+        }
+        assert_eq!(search().found.len(), 1);
+    }
+
+    #[test]
+    fn an_index_that_ends_does_not_wait_for_a_search_that_waits_for_words() {
+        let (_dir, places) = made();
+        std::fs::write(places.pages.join("keel.md"), "# Keel\n").unwrap();
+        let (index, mut writer, known) = Index::open(&places);
+        let folder = crate::folder::Folder::new(&places.pages, "", known);
+        assert_eq!(writer.follow(&places.pages, &folder.now().unwrap()), None);
+        let db = index.view().unwrap().db.clone();
+        while db.is_reading.swap(true, Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        *lock(&db.words) = None;
+        let (begun, begins) = mpsc::channel();
+        thread::scope(|scope| {
+            let search = scope.spawn(|| {
+                db.read(|read| {
+                    begun.send(()).unwrap();
+                    db.words(read, false)
+                })
+            });
+            begins.recv().unwrap();
+            db.end();
+            assert!(search.join().unwrap().is_err());
+        });
+    }
+
+    #[test]
+    fn damage_met_while_the_words_are_read_reaches_the_search() {
+        let (_dir, places) = made();
+        std::fs::write(places.pages.join("keel.md"), "# Keel\n").unwrap();
+        let (index, mut writer, known) = Index::open(&places);
+        let folder = crate::folder::Folder::new(&places.pages, "", known);
+        assert_eq!(writer.follow(&places.pages, &folder.now().unwrap()), None);
+        let db = index.view().unwrap().db.clone();
+        while db.is_reading.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        *lock(&db.words) = None;
+        db.writes.fetch_add(MANY, Ordering::SeqCst);
+        Connection::open(places.index.join(FILE))
+            .unwrap()
+            .execute_batch("DROP TABLE page_word")
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        while db.read(|read| db.words(read, false)).is_ok() {
+            assert!(Instant::now() < until, "never told");
+        }
+    }
+
+    #[test]
+    fn a_start_that_finds_no_words_reads_them_before_they_are_asked_for() {
+        let (_dir, places) = made();
+        std::fs::write(places.pages.join("keel.md"), "# Keel\n").unwrap();
+        let (index, mut writer, known) = Index::open(&places);
+        let folder = crate::folder::Folder::new(&places.pages, "", known);
+        assert_eq!(writer.follow(&places.pages, &folder.now().unwrap()), None);
+        drop((index, writer));
+        let (_index, writer, _) = Index::open(&places);
+        let db = writer.open.as_ref().unwrap().readers.clone();
+        let until = Instant::now() + Duration::from_secs(20);
+        while db.words.lock().unwrap().is_none() || db.is_reading.load(Ordering::SeqCst) {
+            assert!(Instant::now() < until, "never read");
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]

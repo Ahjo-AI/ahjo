@@ -91,6 +91,12 @@ pub fn of_search(asked: &str, found: &PagesFound) -> Vec<String> {
         ));
     }
     notes.extend((found.not_by_meaning.iter()).map(|why| why.text.clone()));
+    if !found.unmended.is_empty() {
+        notes.push(format!(
+            "The spelling of {} could not be checked yet; search again in a moment.",
+            found.unmended.join(", ")
+        ));
+    }
     for renamed in &found.renamed {
         let (word, term) = (&renamed.word, &renamed.term);
         notes.push(format!("{word} is now {term}; searching both."));

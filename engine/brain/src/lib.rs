@@ -26,6 +26,7 @@ mod index;
 mod instructions;
 mod links;
 mod meaning;
+mod memory;
 mod model;
 mod page;
 mod pages;
@@ -60,6 +61,7 @@ use index::Index;
 pub use instructions::{Act, Given, Instruction, Proposal, Standing, one_line};
 use meaning::Meaning;
 pub use meaning::NotReady;
+use memory::Busy;
 use model::Model;
 pub use page::Page;
 use pages::Edge;
@@ -256,6 +258,7 @@ impl Brain {
         let meaning = model.map(|open| Meaning::start(&places.pages, &places.index, open));
         let tell = meaning.as_ref().map(Meaning::teller);
         let follower = Follower::start(folder.clone(), writer, move |now| {
+            let _busy = Busy;
             if let Some(tell) = &tell {
                 tell(now);
             }
@@ -422,6 +425,7 @@ impl Brain {
                 return Err(Error::new("bad_request", message));
             }
         }
+        let _busy = Busy;
         let found = view.search(&self.folder.root, asked, self.meaning.as_ref());
         found.map_err(|failed| self.follower.told(&view.db, failed))
     }
@@ -701,6 +705,7 @@ impl Brain {
     /// named; and the facets the brain lists, or its pages have where it lists
     /// none.
     pub fn topics(&self, facet: Option<&str>) -> Result<(Vec<String>, Vec<Arc<Page>>), Error> {
+        let _busy = Busy;
         let now = self.folder.now()?;
         let mut facets = now.check(&self.folder.root).facets();
         if facets.is_empty() {
@@ -717,6 +722,7 @@ impl Brain {
     /// The brain's pages by facet, with their summaries, as Markdown; those
     /// of one `facet` if one is named.
     pub fn map(&self, facet: Option<&str>) -> Result<String, Error> {
+        let _busy = Busy;
         let now = self.folder.now()?;
         let mut groups: BTreeMap<&str, Vec<&Page>> = BTreeMap::new();
         for page in mapped(&now) {
@@ -771,6 +777,7 @@ impl Brain {
     /// What is wrong in the brain; with `paths`, what involves those pages,
     /// deleted ones included.
     pub fn check(&self, paths: Option<&[String]>) -> Result<Checked, Error> {
+        let _busy = Busy;
         Ok(self.folder.now()?.check(&self.folder.root).run(paths))
     }
 }

@@ -1,8 +1,10 @@
 //! The brain's folder, read again wherever its files changed.
 
 use std::collections::BTreeSet;
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
 
 use ahjo_core::Error;
 
@@ -103,11 +105,25 @@ impl Folder {
         if is_other || !held.is_looked {
             changed = Changed::All;
         }
+        let mut named = None;
         let files = match changed {
             Changed::All => {
                 held.missed.clear();
                 held.is_looked = false;
-                let files = known.look(&self.root, &policy, Some(&mut held.watch))?;
+                // At a start the pages that the index kept have no names yet.
+                // Most stand as they were, so the names are worked out while
+                // the files are looked at, and what changed is followed.
+                let is_named = is_other || before.pages.count() == before.files.count();
+                let (files, pages) = thread::scope(|scope| {
+                    let naming = (!is_named)
+                        .then(|| scope.spawn(|| Pages::of(&before.files, &before.policy)));
+                    let files = known.look(&self.root, &policy, Some(&mut held.watch));
+                    let pages =
+                        naming.map(|one| one.join().unwrap_or_else(|panic| resume_unwind(panic)));
+                    (files, pages)
+                });
+                named = pages;
+                let files = files?;
                 held.is_looked = true;
                 files
             }
@@ -130,7 +146,7 @@ impl Folder {
         }
         let pages = match is_other {
             true => Pages::of(&files, &policy),
-            false => before.pages.follow(&files, &policy),
+            false => (named.as_ref().unwrap_or(&before.pages)).follow(&files, &policy),
         };
         held.moment = Arc::new(Moment {
             pages,

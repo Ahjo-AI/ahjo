@@ -59,6 +59,9 @@ pub struct Results {
     /// Retired words of the query, each with the term it is now, which was
     /// searched too.
     pub renamed: Renamed,
+    /// Words that no page holds, in a large brain that has not read yet which
+    /// words come near them.
+    pub unmended: Vec<String>,
     pub partial: Option<Partial>,
     /// Why a question was answered by its words alone, or by the meaning of
     /// some pages only.
@@ -134,10 +137,11 @@ impl View {
         // A glossary that does not read is `check`'s to tell of.
         let retired = retired_words(root, &policy.glossaries).unwrap_or_default();
         let words = words(&asked.words);
-        let (terms, renamed) =
+        let (terms, renamed, unmended) =
             (self.db).read(|db| self.terms(db, names.pages, &words, &retired, asked.is_archive))?;
         let mut answer = Results {
             renamed,
+            unmended,
             partial: self.partial.clone(),
             ..Results::default()
         };
@@ -319,14 +323,15 @@ impl View {
         words: &[String],
         retired: &BTreeMap<String, String>,
         is_archive: bool,
-    ) -> Result<(Vec<Term>, Renamed)> {
+    ) -> Result<(Vec<Term>, Renamed, Vec<String>)> {
         let holds = |what: &str| {
             db.prepare_cached(&format!(
                 "SELECT 1 FROM {table} WHERE {table} MATCH ? LIMIT 1"
             ))?
             .exists([what])
         };
-        let (mut terms, mut renamed) = (Vec::new(), Vec::new());
+        let (mut terms, mut renamed, mut unmended) = (Vec::new(), Vec::new(), Vec::new());
+        let mut held = None;
         for word in words {
             let exact = format!("\"{word}\"");
             let mut term = Term {
@@ -340,8 +345,18 @@ impl View {
                 // Still being typed.
                 term.any = format!("{exact}*");
             } else {
-                let held = self.db.words(db, is_archive)?;
-                let near = near(word, &held);
+                // Once for all of them, as it may wait.
+                let held = match &held {
+                    Some(held) => held,
+                    None => held.insert(self.db.words(db, is_archive)?),
+                };
+                let near = match held {
+                    Some(held) => near(word, held),
+                    None => {
+                        unmended.push(word.clone());
+                        Vec::new()
+                    }
+                };
                 if !near.is_empty() {
                     let near: Vec<String> = near.iter().map(|word| format!("\"{word}\"")).collect();
                     term.any = format!("({})", near.join(" OR "));
@@ -355,11 +370,12 @@ impl View {
                     term.any = format!("({} OR {phrase})", term.any);
                     term.exact.push(phrase);
                     renamed.push((word.clone(), now.clone()));
+                    unmended.retain(|one| one != word);
                 }
             }
             terms.push(term);
         }
-        Ok((terms, renamed))
+        Ok((terms, renamed, unmended))
     }
 }
 

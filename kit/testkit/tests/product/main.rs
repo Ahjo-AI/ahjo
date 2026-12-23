@@ -310,7 +310,8 @@ async fn a_server_waits_for_what_a_killed_one_was_starting() {
     )
     .unwrap();
     let left = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        // Longer than an answer is waited for.
+        std::thread::sleep(std::time::Duration::from_millis(700));
         drop((socket, lock));
     });
     serve(&hall, AREAS).await.unwrap().stop().await.unwrap();

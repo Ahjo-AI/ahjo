@@ -43,7 +43,8 @@ const EVERY_RUN: Limits = Limits {
     start: Duration::from_millis(5000),
     indexed: Duration::from_secs(180),
     edit_found: Duration::from_secs(5),
-    memory: 1000,
+    // Some 210 were seen.
+    memory: 300,
 };
 
 const PROMISED: Limits = Limits {

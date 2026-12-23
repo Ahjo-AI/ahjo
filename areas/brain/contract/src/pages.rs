@@ -451,6 +451,10 @@ pub struct PagesFound {
     pub found: Vec<FoundPage>,
     /// Words that were searched as the term they are now, too.
     pub renamed: Vec<RenamedWord>,
+    /// Words that no page holds and whose spelling could not be checked yet,
+    /// so more may be found in a moment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmended: Vec<String>,
     /// The index does not hold every page yet, so more may be found later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial: Option<PartialIndex>,

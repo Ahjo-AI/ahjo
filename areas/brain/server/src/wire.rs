@@ -160,6 +160,7 @@ pub fn found(results: Results) -> wire::PagesFound {
         renamed: (results.renamed.into_iter())
             .map(|(word, term)| wire::RenamedWord { word, term })
             .collect(),
+        unmended: results.unmended,
         partial: results.partial.map(partial),
         not_by_meaning: results.not_by_meaning.map(|why| {
             let text = why.told();

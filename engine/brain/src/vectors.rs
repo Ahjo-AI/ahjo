@@ -125,22 +125,27 @@ impl Vectors {
             free: Vec::new(),
             held: HashMap::new(),
         };
-        let found = all.each(|at, record| Part::read(record).map(|part| (at, part)))?;
-        let mut parts: HashMap<Key, Vec<(u32, Part)>> = HashMap::new();
-        for (at, part) in found.into_iter().flatten() {
-            all.pages[at as usize] = part.page;
-            parts.entry(part.page).or_default().push((at, part));
+        // As little of each as will do: a large brain has a million.
+        let whose = |at, record: &[u8; RECORD]| {
+            Part::read(record).map(|part| (part.page, part.at, at, part.of, part.stamp))
+        };
+        let mut parts = Vec::with_capacity(many);
+        for found in all.each(whose)? {
+            parts.extend(found.into_iter().flatten());
         }
-        for (page, mut parts) in parts {
-            parts.sort_by_key(|(_, part)| part.at);
-            let stamp = parts[0].1.stamp;
-            let is_whole = (parts.iter().enumerate()).all(|(at, (_, part))| {
-                (part.at as usize, part.of as usize, part.stamp) == (at, parts.len(), stamp)
+        parts.sort_unstable_by_key(|(page, place, at, ..)| (*page, *place, *at));
+        for parts in parts.chunk_by(|a, b| a.0 == b.0) {
+            let (page, .., stamp) = parts[0];
+            let is_whole = (parts.iter().zip(0..)).all(|((_, place, _, of, its), at)| {
+                (*place, *of as usize, *its) == (at, parts.len(), stamp)
             });
             let held = Held {
                 stamp: if is_whole { stamp } else { 0 },
-                records: parts.iter().map(|(at, _)| *at).collect(),
+                records: parts.iter().map(|(_, _, at, ..)| *at).collect(),
             };
+            for at in &held.records {
+                all.pages[*at as usize] = page;
+            }
             all.held.insert(page, held);
         }
         all.free = (all.pages.iter().zip(0..))
@@ -244,7 +249,7 @@ impl Vectors {
             let page = self.pages[at as usize];
             (page != 0).then(|| (dot(asked, &record[HEAD..]), at))
         })?;
-        let mut near: Vec<(i32, u32)> = near.into_iter().flatten().collect();
+        let mut near: Vec<(i32, u32)> = near.into_iter().flatten().flatten().collect();
         let by = |a: &(i32, u32), b: &(i32, u32)| b.0.cmp(&a.0).then(a.1.cmp(&b.1));
         // A page has several parts and some are not asked for, so more than
         // `most` are put in order, and the rest only when those do not do.
@@ -273,8 +278,12 @@ impl Vectors {
         Ok(found)
     }
 
-    /// Reads every record, on several threads when there are many.
-    fn each<T: Send>(&self, of: impl Fn(u32, &[u8; RECORD]) -> T + Sync) -> io::Result<Vec<T>> {
+    /// Reads every record, on several threads when there are many: what each
+    /// thread found, in order.
+    fn each<T: Send>(
+        &self,
+        of: impl Fn(u32, &[u8; RECORD]) -> T + Sync,
+    ) -> io::Result<Vec<Vec<T>>> {
         let many = self.pages.len();
         let threads = thread::available_parallelism().map_or(1, |cores| cores.get());
         let threads = (many / WORTH_A_THREAD + 1).min(threads).min(MOST_THREADS);
@@ -293,7 +302,7 @@ impl Vectors {
             Ok(found)
         };
         if threads == 1 {
-            return read(0, many);
+            return Ok(vec![read(0, many)?]);
         }
         thread::scope(|scope| {
             let running: Vec<_> = (0..threads)
@@ -302,14 +311,12 @@ impl Vectors {
                     scope.spawn(move || read(many * one / threads, many * (one + 1) / threads))
                 })
                 .collect();
-            let mut found = Vec::with_capacity(many);
-            for one in running {
-                found.extend(
+            (running.into_iter())
+                .map(|one| {
                     one.join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?,
-                );
-            }
-            Ok(found)
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .collect()
         })
     }
 }

@@ -723,6 +723,8 @@ enum By {
     Entity,
 }
 
+const BYS: [By; 5] = [By::Slug, By::Alias, By::Link, By::Target, By::Entity];
+
 /// The pages of one moment, by each name they go by. What a link means is
 /// worked out when it is asked, so a page that changes changes nothing of
 /// the others here.
@@ -747,16 +749,46 @@ impl Pages {
             policy: policy.clone(),
             names: Default::default(),
         };
-        let bys = [By::Slug, By::Alias, By::Link, By::Target, By::Entity];
+        // In the order of [`Named`], so that a page's place in it stands for
+        // the page: paths take long to compare where many pages have one name.
+        let mut order: Vec<&Arc<Page>> = pages.iter().collect();
+        order.sort_by_key(|page| page.is_archived);
+        let threads = thread::available_parallelism().map_or(1, |many| many.get().min(8));
+        let part = order.len().div_ceil(threads).max(1);
         let names = thread::scope(|scope| {
-            let all = &pages;
-            let running = bys.map(|by| {
+            let (all, order) = (&pages, &order);
+            let running: Vec<_> = (order.chunks(part).enumerate())
+                .map(|(at, some)| {
+                    scope.spawn(move || {
+                        BYS.map(|by| {
+                            let mut named: Vec<(u64, u32)> = Vec::new();
+                            for (page, at) in some.iter().zip(at * part..) {
+                                let names = all.names_of(page, by);
+                                named.extend(names.iter().map(|name| (hash(name), at as u32)));
+                            }
+                            named.sort_unstable();
+                            named.dedup();
+                            named
+                        })
+                    })
+                })
+                .collect();
+            let mut found: [Vec<(u64, u32)>; 5] = Default::default();
+            for one in running {
+                let one = one.join().unwrap_or_else(|panic| resume_unwind(panic));
+                for (all, some) in found.iter_mut().zip(one) {
+                    all.extend(some);
+                }
+            }
+            let running = found.map(|mut named| {
                 scope.spawn(move || {
-                    let mut named: Vec<Named> = (all.iter())
-                        .flat_map(|page| all.named_by(page, by))
-                        .collect();
-                    named.sort_unstable();
-                    named.into_iter().collect::<OrdSet<Named>>()
+                    // Each part is in order, which this sort makes use of.
+                    named.sort();
+                    let named = named.into_iter().map(|(name, at)| Named {
+                        name,
+                        page: Some(order[at as usize].clone()),
+                    });
+                    named.collect::<OrdSet<Named>>()
                 })
             });
             running.map(|one| one.join().unwrap_or_else(|panic| resume_unwind(panic)))
@@ -774,7 +806,7 @@ impl Pages {
         let mut pages = self.clone();
         pages.files = files.clone();
         for Change { old, new } in changes {
-            for by in [By::Slug, By::Alias, By::Link, By::Target, By::Entity] {
+            for by in BYS {
                 for named in old.iter().flat_map(|old| self.named_by(&old.page, by)) {
                     pages.names[by as usize].remove(&named);
                 }

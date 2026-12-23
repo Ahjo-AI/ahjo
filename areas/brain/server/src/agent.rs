@@ -601,6 +601,7 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
     let Results {
         found,
         renamed,
+        unmended,
         partial,
         not_by_meaning,
     } = brain.search(&Asked {
@@ -617,6 +618,12 @@ fn search(brain: &Brain, asked: Search) -> Result<SearchResults, Error> {
     let mut told: Vec<String> = (renamed.iter())
         .map(|(word, term)| format!("{word} is called {term} now, which was searched too."))
         .collect();
+    if !unmended.is_empty() {
+        told.push(format!(
+            "The spelling of {} could not be checked yet. Search again in a moment.",
+            unmended.join(", ")
+        ));
+    }
     if let Some(partial) = partial {
         told.push(format!(
             "The index holds {} of {} pages so far, so more may be found later.",

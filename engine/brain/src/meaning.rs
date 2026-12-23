@@ -16,6 +16,7 @@ use regex::Regex;
 
 use crate::folder::Moment;
 use crate::front::split;
+use crate::memory::{self, Busy};
 use crate::model::{Embed, Vector};
 use crate::page::{Page, sections};
 use crate::pages::{self, Files, Read};
@@ -129,7 +130,7 @@ impl Meaning {
             shared: shared.clone(),
             is_stopped: is_stopped.clone(),
             followed: Files::default(),
-            waiting: HashMap::new(),
+            waiting: HashSet::new(),
             order: Vec::new(),
             fault: None,
         };
@@ -251,10 +252,12 @@ struct Keeper {
     is_stopped: Arc<AtomicBool>,
     /// The files that the vectors are of, but for those `waiting`.
     followed: Files,
-    /// Pages whose vectors are to be made, or looked at, by path.
-    waiting: HashMap<String, Read>,
-    /// Their paths, the last changed last. Some may wait no more.
-    order: Vec<String>,
+    /// Pages of those whose vectors are to be made, or looked at. In a large
+    /// brain all wait for long, or for good when there is no model, so no
+    /// more than this is kept of each.
+    waiting: HashSet<Key>,
+    /// The same, the last changed last.
+    order: Vec<Key>,
     fault: Option<String>,
 }
 
@@ -283,6 +286,7 @@ impl Keeper {
                     Told::Stop => return,
                 }
             }
+            let _busy = Busy;
             let done = match &now {
                 Some(now) => self.follow(now),
                 None => self.one(),
@@ -330,11 +334,15 @@ impl Keeper {
 
     /// Takes in what changed, and leaves the vectors of it to be made.
     fn follow(&mut self, now: &Moment) -> Result<(), String> {
+        // First, as opening it takes memory that the vectors then can have.
+        let model = self.model();
         if self.held().is_none() || !self.file.exists() {
             *(self.shared.vectors.write()).unwrap_or_else(PoisonError::into_inner) = None;
             self.followed = Files::default();
             self.waiting.clear();
             self.order.clear();
+            // What reading the pages left would come on top of them.
+            memory::hand_back();
             let vectors = Vectors::open(&self.file)
                 .map_err(|error| format!("{}: {error}", self.file.display()))?;
             let mut held = (self.shared.vectors.write()).unwrap_or_else(PoisonError::into_inner);
@@ -343,7 +351,7 @@ impl Keeper {
                 pages: HashMap::new(),
             });
         }
-        let (mut later, mut changed) = (Vec::new(), Vec::new());
+        let (mut later, mut changed) = (Vec::new(), HashSet::new());
         let is_first = self
             .held()
             .as_ref()
@@ -353,7 +361,7 @@ impl Keeper {
             for change in changes {
                 let path = change.path();
                 let page = key(path);
-                changed.push(path.to_owned());
+                changed.insert(page);
                 let new = (change.new).filter(|new| !new.page.is_archived && new.page.is_read());
                 let Some(new) = new else {
                     held.pages.remove(&page);
@@ -362,7 +370,7 @@ impl Keeper {
                 };
                 held.pages.insert(page, new.page.clone());
                 if !held.vectors.is_held(page, stamp(new)) {
-                    later.push((new.modified(), path.to_owned(), new.clone()));
+                    later.push((new.modified(), page));
                 }
             }
             if is_first {
@@ -376,17 +384,19 @@ impl Keeper {
             }
             Ok(())
         })?;
-        for path in changed {
-            self.waiting.remove(&path);
+        // Taken out of both: without a model nothing else empties `order`.
+        if !changed.is_empty() {
+            self.waiting.retain(|page| !changed.contains(page));
+            self.order.retain(|page| !changed.contains(page));
         }
         self.followed = now.files.clone();
         // What was changed last is asked for first.
-        later.sort_by_key(|(modified, ..)| *modified);
-        for (_, path, new) in later {
-            self.order.push(path.clone());
-            self.waiting.insert(path, new);
+        later.sort_by_key(|(modified, _)| *modified);
+        for (_, page) in later {
+            self.order.push(page);
+            self.waiting.insert(page);
         }
-        self.model()
+        model
     }
 
     fn model(&self) -> Result<(), String> {
@@ -402,16 +412,17 @@ impl Keeper {
     fn one(&mut self) -> Result<(), String> {
         self.model()?;
         if self.order.is_empty() {
-            self.order.extend(self.waiting.keys().cloned());
+            self.order.extend(&self.waiting);
         }
-        let Some(path) = self.order.pop() else {
+        let Some(id) = self.order.pop().filter(|id| self.waiting.contains(id)) else {
             return Ok(());
         };
-        let Some(read) = self.waiting.get(&path) else {
+        let page = (self.held().as_ref()).and_then(|held| held.pages.get(&id).cloned());
+        let Some(read) = page.and_then(|page| self.followed.read(&page.path)) else {
             return Ok(());
         };
         let (page, stamp) = (read.page.clone(), stamp(read));
-        let Ok((_, bytes)) = pages::read(&self.root.join(&path)) else {
+        let Ok((_, bytes)) = pages::read(&self.root.join(&page.path)) else {
             // Deleted, which is told next, or tried again.
             return Ok(());
         };
@@ -419,7 +430,6 @@ impl Keeper {
         let parts: Vec<(Key, String)> = (parts(&page, split(&text).body).into_iter())
             .map(|text| (key(&text), text))
             .collect();
-        let id = key(&path);
         let mut known: HashMap<Key, Vector> = self.write(|held| held.vectors.of(id))?;
         for (text, words) in &parts {
             if known.contains_key(text) {
@@ -437,7 +447,7 @@ impl Keeper {
         let parts: Vec<(Key, Vector)> =
             (parts.iter().map(|(text, _)| (*text, known[text]))).collect();
         self.write(|held| held.vectors.put(id, stamp, &parts))?;
-        self.waiting.remove(&path);
+        self.waiting.remove(&id);
         Ok(())
     }
 }

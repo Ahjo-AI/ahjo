@@ -243,6 +243,70 @@ fn while_vectors_are_made_words_answer_and_it_says_how_far_it_is() {
 }
 
 #[test]
+fn a_page_that_changes_while_it_waits_gets_the_vectors_of_what_it_says_last() {
+    let home = Home::new(&[
+        ("hull.md", "# Hull\n\nThe first text.\n"),
+        ("mast.md", "# Mast\n\nThe first text.\n"),
+        ("pay.md", "# Pay\n\nThe first text.\n"),
+        ("rope.md", "# Rope\n\nThe first text.\n"),
+    ]);
+    // The model is held with one page, and the others wait.
+    home.told.left.store(0, Ordering::SeqCst);
+    let brain = home.open();
+    until("the model has a page", || {
+        !lock(&home.told.texts).is_empty()
+    });
+    for text in ["The second text.", "A vessel, at last."] {
+        home.write("hull.md", &format!("# Hull\n\n{text}\n"));
+        home.write("mast.md", &format!("# Mast\n\n{text}\n"));
+        brain.caught_up();
+    }
+    std::fs::remove_file(home.places().pages.join("pay.md")).unwrap();
+    brain.caught_up();
+    let first = home.embedded();
+    home.told.left.store(PLENTY, Ordering::SeqCst);
+    ready(&brain);
+
+    let made = home.embedded();
+    assert!(!made.iter().any(|text| text.contains("second")), "{made:?}");
+    let of_pay = made.iter().any(|text| text.contains("Pay"));
+    assert!(!of_pay, "deleted while it waited, or was made: {made:?}");
+    let mut found = ask(&brain, ASKED).0;
+    found.truncate(2);
+    found.sort();
+    assert_eq!(found, ["hull", "mast"], "{first:?}, then {made:?}");
+    // The next start finds all of them made as they are now.
+    drop(brain);
+    let brain = home.open();
+    ready(&brain);
+    assert_eq!(home.embedded(), Vec::<String>::new());
+}
+
+#[test]
+fn without_a_model_a_page_that_changes_often_waits_once() {
+    let home = Home::new(&[("hull.md", "# Hull\n"), ("mast.md", "# Mast\n")]);
+    let places = home.places();
+    let folder = crate::folder::Folder::new(&places.pages, "", Default::default());
+    let mut keeper = Keeper {
+        root: places.pages,
+        file: home.dir.path().join(FILE),
+        open: Box::new(|| Err("the model is missing".into())),
+        shared: Arc::default(),
+        is_stopped: Arc::default(),
+        followed: Files::default(),
+        waiting: HashSet::new(),
+        order: Vec::new(),
+        fault: None,
+    };
+    for text in ["one", "one and two", "one, two and three"] {
+        home.write("hull.md", &format!("# Hull\n\n{text}\n"));
+        folder.look().unwrap();
+        assert!(keeper.follow(&folder.now().unwrap()).is_err());
+        assert_eq!((keeper.order.len(), keeper.waiting.len()), (2, 2));
+    }
+}
+
+#[test]
 fn without_its_model_it_finds_by_word_and_says_what_is_wrong() {
     let home = Home::new(&[("hull.md", "# Hull\n\nLook after a vessel.\n")]);
     home.told.is_missing.store(true, Ordering::SeqCst);
