@@ -373,6 +373,10 @@ fn with_the_list_away_what_is_said_moves_nothing(cx: &mut gpui::TestAppContext) 
     let (desk, Opened { app, mut cx }) = three(&dir, cx);
     let cx = &mut cx;
     app.update(cx, |a, cx| a.toggle_fold(cx));
+    // It slides by the clock on the wall, which `settle` does not move.
+    until(cx, "the list to slide away", |cx| {
+        cx.debug_bounds("list-left").is_none()
+    });
     settle(cx);
     let at = |cx: &mut VisualTestContext| cx.debug_bounds("turns").unwrap().origin;
     let before = at(cx);
