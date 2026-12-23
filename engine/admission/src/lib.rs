@@ -4,8 +4,8 @@
 //! no clock: the caller brings the ledger, the readings and the time.
 //!
 //! Host's ledger (`areas/host/node/src/admission`) calls it under its lock.
-//! Nothing that runs on the machine calls that yet: heavy and gpu-lock
-//! admit jobs. The replay (`areas/host/node/examples/replay`) tries it on
+//! `ahjo host run` asks that, and only in a state folder it is given: heavy
+//! and gpu-lock still admit this machine's jobs. The replay (`areas/host/node/examples/replay`) tries it on
 //! what they recorded. What Host is for is in `areas/host/README.md`.
 
 mod decide;

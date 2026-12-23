@@ -15,11 +15,11 @@ use serde::{Deserialize, Serialize};
 use crate::claims::{AskedHow, AskedOf, GpuNeed, Refusal, WaitReason};
 use crate::record::Measured;
 
-/// List past jobs that asked heavy or gpu-lock for room, newest first: the
+/// List past jobs that asked heavy, gpu-lock or Host for room, newest first: the
 /// project, program and session that asked, how long each waited and why,
 /// what it declared, what it held and touched, and how it ended. A
 /// private workspace's job tells its times and sizes only. Read from
-/// Host's records; services ask for no room, so none is listed.
+/// Host's records; a service that asks for no room is not listed.
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HeavyList {

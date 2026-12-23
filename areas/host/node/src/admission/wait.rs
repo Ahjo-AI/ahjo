@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use ahjo_admission::{Answer, CardNeed, Limit, Shortfall};
 use inotify::{Inotify, WatchMask};
 
-use super::{Admission, Answered, Ask, Done, Error, Ledger, Readings, files};
+use super::{Admission, Answered, Ask, Done, Error, Ledger, Readings, files, words};
 
 /// How a request ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,15 +76,17 @@ impl Admission {
         // Watched before the first look, so no change after it is missed.
         let changes = Changes::of(self)?;
         let claim = ask.claim.clone();
+        let program = ask.asker.program_name().to_owned();
         let needs_card = ask.needs.card.is_some();
         let ledger = files::read(&self.folder)?;
         let readings = read.read(&ledger, needs_card || uses_card(&ledger));
         let outcome = match self.ask(ask, &readings) {
             // Nothing was asked: a claim of this id is another request's.
             Err(error @ Error::Claim(_)) => return Err(error),
-            asked => {
-                asked.and_then(|told| self.answered(&claim, needs_card, told, read, stop, changes))
-            }
+            asked => asked.and_then(|told| {
+                let names = (claim.as_str(), program.as_str());
+                self.answered(names, needs_card, told, read, stop, changes)
+            }),
         };
         if outcome.is_err()
             && let Err(why) = self.take_back(&claim)
@@ -98,7 +100,7 @@ impl Admission {
 
     fn answered(
         &self,
-        claim: &str,
+        (claim, program): (&str, &str),
         needs_card: bool,
         mut told: Done<Answered>,
         mut read: impl Reads,
@@ -108,15 +110,25 @@ impl Admission {
         let most = self.look_every.min(self.repeat_every);
         let mut pause = Duration::ZERO;
         let mut has_told = false;
+        let mut why_told = words::Told::default();
         loop {
             match told.told.answer {
                 Answer::Grant { .. } => return Ok(Outcome::Granted),
                 Answer::Refuse(short) => return Ok(Outcome::Refused(short)),
-                Answer::Wait { short, .. } => {
+                Answer::Wait {
+                    short,
+                    behind_another,
+                } => {
                     let is_short = short.limit == Limit::WindowsFloor && short.available.is_some();
                     if is_short && !told.told.is_to_look_again && !has_told {
                         has_told = true;
                         read.windows_is_short();
+                    }
+                    if let Some(reason) = told.told.reason
+                        && !told.told.is_to_look_again
+                        && why_told.is_to_tell(reason, behind_another, Instant::now())
+                    {
+                        (self.tell)(&words::waits(program, reason, &short, behind_another));
                     }
                 }
             }

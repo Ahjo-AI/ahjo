@@ -477,6 +477,10 @@ pub const VERBS: &[&str] = &[
     "version",
 ];
 
+/// The binary's own verbs below a noun of the node's: they ask no node, so
+/// no command of an area may have the name.
+pub const HOST_VERBS: &[&str] = &["host run", "host create"];
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3,9 +3,9 @@
 //! process is in charge: whoever asks takes the lock, clears away what has
 //! ended, and decides for itself with [`ahjo_admission::decide`].
 //!
-//! Nothing installed calls this yet: heavy and gpu-lock admit jobs. Every
-//! path, limit and time is given by the caller, so nothing here knows the
-//! machine's own.
+//! `ahjo host run` ([`command`]) asks it, in a state folder it is given: heavy
+//! and gpu-lock still admit this machine's jobs. Every path, limit and time
+//! is given by the caller, so nothing here knows the machine's own.
 //!
 //! - **The file** is replaced whole, on the disk before anyone acts on it.
 //!   One that is missing, cut short, of another version or that cannot be
@@ -39,6 +39,7 @@
 //!
 //! A process and those that judge it must share a pid namespace and `/proc`.
 
+pub mod command;
 mod files;
 mod identity;
 mod ledger;
@@ -51,6 +52,7 @@ mod scope;
 mod signals;
 mod starter;
 mod wait;
+mod words;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -58,8 +60,8 @@ use std::time::Duration;
 use ahjo_admission as engine;
 use ahjo_admission::{Answer, CardNeed, Class, Limit, Needs, Shortfall};
 use ahjo_host_contract::claims::{
-    self, Asked, AskedHow, AskedOf, AskingSession, CLAIMS_VERSION, ClaimClass, ClaimEvent,
-    ClaimLine, EndedBy, GpuNeed, Refusal, WaitNumbers, WaitReason,
+    self, AppliedFrom, Asked, AskedHow, AskedOf, AskingSession, CLAIMS_VERSION, ClaimClass,
+    ClaimEvent, ClaimLine, EndedBy, GpuNeed, JobMeasured, Refusal, WaitNumbers, WaitReason,
 };
 use ahjo_host_contract::record::{Measured, UserRef};
 
@@ -75,7 +77,7 @@ pub use readings::{Ages, Card, Pool, Readings, Taken, Windows};
 pub use sccache::Sccache;
 pub use scope::{Scope, Scopes, SystemdRun, gate};
 pub use signals::Signals;
-pub use starter::{CLAIM_VARIABLE, Exit, Job, JobEnd, Peak, Starter, own_group};
+pub use starter::{CLAIM_VARIABLE, Exit, Job, JobEnd, Peak, STATE_VARIABLE, Starter, own_group};
 pub use wait::{Outcome, Reads};
 
 /// Milliseconds on the clock the ledger's times and the readings' are on:
@@ -109,8 +111,9 @@ pub struct Admission {
     /// How often it says it still waits: well inside
     /// [`engine::Settings::repeated_within_ms`].
     pub repeat_every: Duration,
-    /// Told what could not be written, where the answer holds all the same.
-    /// It is called with no lock held.
+    /// Told what whoever asked is to know: why a job waits, how it starts and
+    /// ends, and what could not be written, where the answer holds all the
+    /// same. It is called with no lock held.
     pub tell: fn(&str),
 }
 
@@ -140,7 +143,8 @@ impl std::fmt::Display for Error {
         match self {
             Error::NoLedger(file) => write!(
                 f,
-                "Host's ledger is not there ({}), so no job is given room",
+                "Host's ledger is not there ({}), so no job is given room. ahjo host create makes \
+                 a new one",
                 file.display()
             ),
             Error::Unreadable { file, why } => write!(
@@ -169,6 +173,8 @@ pub struct Ask {
     pub claim: String,
     pub class: Class,
     pub needs: Needs,
+    /// Where the figures in `needs` came from; none where nobody says.
+    pub from: Option<AppliedFrom>,
     /// The scope its job is to start in.
     pub unit: Option<String>,
     pub asker: Asker,
@@ -185,8 +191,17 @@ pub struct Asker {
     /// The claim its environment names, Host's or not: the job it runs in or
     /// came from.
     pub within: Option<String>,
+    /// What kind of work it said the job is.
+    pub kind: Option<String>,
     /// What it said it needs, before anything was filled in.
     pub declared: claims::Needs,
+}
+
+impl Asker {
+    /// For what is told of the job.
+    fn program_name(&self) -> &str {
+        self.program.value().map_or("The job", String::as_str)
+    }
 }
 
 /// What is in the ledger, and which of it cannot be told to be over or not.
@@ -199,6 +214,8 @@ pub struct Shown {
 
 struct Answered {
     answer: Answer,
+    /// Why, where the answer is to wait.
+    reason: Option<WaitReason>,
     /// The answer is to wait, by readings of an earlier ledger: other ones
     /// may give another.
     is_to_look_again: bool,
@@ -330,10 +347,15 @@ impl Admission {
         })
     }
 
-    /// The claim's job is over, and `exit` is what its starter saw of it, none
-    /// when it never let the job begin. An error while a process of the job
-    /// still runs: its room is taken.
-    pub fn release(&self, claim: &str, exit: Option<i32>) -> Result<(), Error> {
+    /// The claim's job is over, and `exit` and `measured` are what its starter
+    /// saw of it, none when it never let the job begin. An error while a
+    /// process of the job still runs: its room is taken.
+    pub fn release(
+        &self,
+        claim: &str,
+        exit: Option<i32>,
+        measured: Option<JobMeasured>,
+    ) -> Result<(), Error> {
         self.change(|ledger, here| {
             if let Some(at) = ledger.ended.iter().position(|ended| ended.claim == claim) {
                 ledger.ended.remove(at);
@@ -341,7 +363,7 @@ impl Admission {
                     Some(_) => EndedBy::Itself,
                     None => EndedBy::NotStarted,
                 };
-                let line = here.released(claim, exit, ended_by);
+                let line = here.released(claim, exit, ended_by, measured);
                 ledger.unwritten.push(line);
                 return Ok(());
             }
@@ -524,7 +546,7 @@ impl Admission {
             starter: grant.starter,
         }));
         for ended in ledger.ended.extract_if(.., |ended| is_over(&ended.starter)) {
-            let line = here.released(&ended.claim, None, EndedBy::Unknown);
+            let line = here.released(&ended.claim, None, EndedBy::Unknown, None);
             ledger.unwritten.push(line);
             ledger.unseen_end_at = here.at;
         }
@@ -593,6 +615,7 @@ impl Admission {
                 behind_another: false,
             };
         }
+        let mut waits_for = None;
         match answer {
             Answer::Grant { card_shared } => {
                 let asked = ledger.waiting.remove(at);
@@ -619,6 +642,7 @@ impl Admission {
                 behind_another,
             } => {
                 let reason = reason(&short, ledger, request.needs.card);
+                waits_for = Some(reason);
                 let asked = &mut ledger.waiting[at];
                 let repeat_every = self.repeat_every.as_millis() as u64;
                 if now.saturating_sub(asked.repeated_at) >= repeat_every {
@@ -654,6 +678,7 @@ impl Admission {
         }
         Answered {
             answer,
+            reason: waits_for,
             is_to_look_again,
         }
     }
@@ -697,6 +722,7 @@ impl Admission {
                 Class::Agent => ClaimClass::Agent,
                 Class::CanWait => ClaimClass::CanWait,
             }),
+            kind: ask.asker.kind.clone(),
             declared: ask.asker.declared.clone(),
             applied: claims::Needs {
                 wsl_memory: Some(ask.needs.hold),
@@ -708,6 +734,7 @@ impl Admission {
                 }),
                 all_cores: ask.needs.all_cores,
             },
+            applied_from: ask.from.clone(),
             settings: claims::Settings::Host {
                 pool: limits.pool,
                 wsl_total: limits.wsl_total,
@@ -744,9 +771,19 @@ impl Here {
         }
     }
 
-    fn released(&self, claim: &str, exit: Option<i32>, ended_by: EndedBy) -> ClaimLine {
-        let ended_by = Some(ended_by);
-        self.line(claim, ClaimEvent::Released { exit, ended_by })
+    fn released(
+        &self,
+        claim: &str,
+        exit: Option<i32>,
+        ended_by: EndedBy,
+        measured: Option<JobMeasured>,
+    ) -> ClaimLine {
+        let released = ClaimEvent::Released {
+            exit,
+            ended_by: Some(ended_by),
+            measured,
+        };
+        self.line(claim, released)
     }
 }
 
@@ -764,7 +801,7 @@ fn give_back(ledger: &mut Ledger, here: &Here, claim: &str) -> Result<(), Error>
     let at = at.ok_or_else(|| Error::Claim(format!("The claim {claim} has nothing to give up")))?;
     let grant = ledger.granted.remove(at);
     ledger.has_ended(&grant, here.now);
-    let line = here.released(claim, None, EndedBy::NotStarted);
+    let line = here.released(claim, None, EndedBy::NotStarted, None);
     ledger.unwritten.push(line);
     Ok(())
 }

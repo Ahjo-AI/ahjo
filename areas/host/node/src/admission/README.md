@@ -6,8 +6,9 @@ that holds Host to the same, or the reason there is none.
 
 - **Carried** names the tests. They are in `engine/admission/tests/decide.rs`
   (D), `areas/host/node/tests/admission.rs` (A), `starter.rs` (S),
-  `readings.rs` (R) and `needs.rs` (N) beside it; (u) is a unit test in this
-  folder.
+  `readings.rs` (R) and `needs.rs` (N) beside it, and
+  `bin/ahjo/tests/host_run.rs` (B), which runs `ahjo host run` itself; (u) is
+  a unit test in this folder.
 - **Dropped** says why Host does not do it.
 - **Open** is neither: Host needs it, and no test holds it to it yet.
 
@@ -35,11 +36,11 @@ it again.
 | `simultaneous_scopes_cannot_overbook` | Carried. A `twenty_asking_at_once_never_pass_the_limits` |
 | `pending_reservations_reduce_host_headroom` | Carried. A `promises_not_yet_used_count_against_the_floor` |
 | `actual_use_and_unallocated_reservations_are_not_double_counted` | Carried. D `what_running_jobs_were_promised_counts_before_they_take_it` |
-| `impossible_requests_fail_immediately` | Carried for too much: A `a_request_above_the_machine_is_refused_with_the_numbers_and_delays_nobody`. Open for what is no number: the command that reads it is ahjo-1hw9's |
+| `impossible_requests_fail_immediately` | Carried for too much: A `a_request_above_the_machine_is_refused_with_the_numbers_and_delays_nobody`. What is no number: B `a_wrong_command_line_is_refused_in_words_and_asks_for_nothing` |
 | `crash_releases_reservation_and_slot` | Changed. A killed starter's job goes on and keeps its room. A `a_killed_starter_leaves_its_grant_to_the_group_and_its_plan_to_nobody` |
 | `nested_call_reuses_scope_and_rejects_larger_reservation` | Carried. S `a_job_inside_a_job_uses_its_room` |
 | `live_cgroup_retains_slot_after_all_descriptors_close` | Carried. S `a_daemon_left_behind_keeps_the_room_and_hears_the_signals` |
-| `unspecified_or_zero_memory_reserves_full_budget` | Carried for a job of an unknown kind: N `a_job_nobody_knows_is_given_what_it_declares_or_the_cautious_most`. A known kind has its estimate. Open for a declared 0: ahjo-1hw9's command |
+| `unspecified_or_zero_memory_reserves_full_budget` | Carried for a job of an unknown kind: N `a_job_nobody_knows_is_given_what_it_declares_or_the_cautious_most`. A known kind has its estimate. Changed for a declared 0, which is refused: B `a_wrong_command_line_is_refused_in_words_and_asks_for_nothing` |
 | `imported_windows_acquire_api_returns_one_retained_fd` | Dropped. Host has no Python import; what still uses it is ahjo-n292's |
 | `imported_windows_positive_reservation_releases_before_slot_reuse` | Dropped, as the one above |
 | `runtime_cap_allows_larger_request_and_status_matches` | Dropped. The pool's size is a setting its caller gives, not read from the slice. Lowered under running jobs: A `limits_lowered_under_running_grants_only_hold_back_new_ones` |
@@ -47,16 +48,16 @@ it again.
 | `larger_runtime_cap_still_counts_other_user_reservations` | Dropped. One user asks |
 | `inactive_slice_uses_loaded_runtime_property_and_finite_fallback` | Dropped. The pool's size is a setting |
 | `crash_while_creating_reservation_does_not_block_future_work` | Carried. A `killed_at_any_step_a_job_leaves_a_whole_ledger_and_loses_no_line` |
-| `heavy_leaves_the_callers_stdin_to_the_caller_and_the_job` | Carried for the job: S `a_job_has_its_callers_input_output_and_folder_and_not_the_gates_pipe`. Open for the programs Host asks: they are given no input, and no test shows it |
-| `a_job_that_fits_passes_one_waiting_for_memory_and_status_says_so` | Carried for the order: A `small_jobs_pass_a_large_one_that_starts_once_it_fits`. Open for the words: the ledger has each reason, and the command that shows it is ahjo-1hw9's |
+| `heavy_leaves_the_callers_stdin_to_the_caller_and_the_job` | Carried for the job: S `a_job_has_its_callers_input_output_and_folder_and_not_the_gates_socket`. For the programs Host asks: B `the_programs_host_asks_leave_the_callers_input_to_the_job` |
+| `a_job_that_fits_passes_one_waiting_for_memory_and_status_says_so` | Carried for the order: A `small_jobs_pass_a_large_one_that_starts_once_it_fits`. For the words: B `a_job_that_waits_says_why_and_one_that_takes_the_whole_pool_says_so` |
 | `an_old_waiter_goes_to_the_front_and_is_no_longer_passed` | Carried. A `a_request_that_waited_long_starts_before_later_ones_of_its_class`, D `room_is_kept_for_an_old_request_until_its_process_is_gone` |
 | `a_job_that_cannot_start_on_an_empty_pool_is_told_and_never_holds_the_front` | Changed. It is refused in time. A `a_request_agents_leave_no_room_for_holds_nobody_up_and_is_refused_in_time` |
 | `status_shows_a_live_waiter_whose_record_is_mid_update_or_unreadable` | Dropped. There is one file, replaced whole; one that cannot be read refuses everyone: A `a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is` |
-| `run_warns_when_it_reserves_the_whole_slice` | Open. The command's words are ahjo-1hw9's |
+| `run_warns_when_it_reserves_the_whole_slice` | Carried. B `a_job_that_waits_says_why_and_one_that_takes_the_whole_pool_says_so` |
 | `sccache_starts_before_the_job_and_outside_its_slot` | Carried. S `sccache_is_started_before_the_job_and_outside_it` |
 | `a_wrapper_that_is_not_sccache_is_left_alone` | Carried. (u) `it_is_the_wrapper_cargo_would_start` |
 | `the_scope_names_only_the_program_so_the_journal_keeps_no_arguments` | Carried. (u) `systemd_is_told_the_limits_and_the_programs_name` |
-| `unavailable_manager_fails_without_running` | Carried. S `the_exit_codes_are_the_ones_callers_know`, `a_scope_that_never_appears_is_given_up_with_its_room` |
+| `unavailable_manager_fails_without_running` | Carried. S `the_exit_codes_are_the_ones_callers_know`, `a_scope_that_never_appears_is_given_up_with_its_room`; and before the wait: B `a_systemd_that_starts_nothing_is_found_before_the_wait` |
 
 ## heavy: `test_host_claims.py` (9)
 
@@ -68,7 +69,7 @@ it again.
 | `ctrl_c_while_the_grant_is_written_gives_the_slot_back` | Carried. S `a_signal_before_the_gate_opens_prevents_the_start`, `killed_at_any_step_a_starter_leaves_no_job_or_a_job_with_its_grant` |
 | `the_next_line_says_how_many_were_lost` | Changed. None is lost: lines wait in the ledger. A `a_record_that_cannot_be_written_loses_no_line_and_holds_nobody_up` |
 | `a_line_cut_short_by_a_full_disk_does_not_swallow_the_next` | Carried. A `a_record_that_cannot_be_written_loses_no_line_and_holds_nobody_up` |
-| `writers_at_once_tear_no_line` | Carried among Host's own, which write under the lock: A `twenty_asking_at_once_never_pass_the_limits` reads every line back. Open for Host beside heavy in one record |
+| `writers_at_once_tear_no_line` | Carried among Host's own, which write under the lock: A `twenty_asking_at_once_never_pass_the_limits` reads every line back. Open for Host beside heavy in one record: until the cutover (ahjo-dfmr) each has its own |
 | `only_this_machines_own_queues_are_recorded` | Dropped. The record's path is given by the caller, and a test gives its own |
 | `every_reason_a_tool_gives_has_a_kind` | Dropped. The reasons are one type, which the compiler checks |
 
@@ -77,7 +78,7 @@ it again.
 | Test there | Here |
 | --- | --- |
 | `00_static_target_contract` | Dropped. It looks for words in gpu-lock's own source |
-| `wrapper_usage_success_failure_custom_and_missing_lock` | Carried. S `the_exit_codes_are_the_ones_callers_know` (no ledger ends with 69, not 66). Open for the usage text: ahjo-1hw9's |
+| `wrapper_usage_success_failure_custom_and_missing_lock` | Carried. S `the_exit_codes_are_the_ones_callers_know` (no ledger ends with 69, not 66). The usage text: B `a_wrong_command_line_is_refused_in_words_and_asks_for_nothing` |
 | `same_user_serialization` | Carried. D `a_card_one_job_has_whole_goes_to_no_other` |
 | `true_cross_user_serialization` | Dropped. One user asks |
 | `direct_exit_waits_and_keeps_lock_until_owned_group_is_empty` | Carried. S `a_daemon_left_behind_keeps_the_room_and_hears_the_signals` |
@@ -110,7 +111,7 @@ the card. Host holds a grant the same way whatever it needs.
 | `under_a_slice_a_job_keeps_its_turn_while_memory_comes_back` | Changed. A request that does not fit is passed until it is old: D `room_is_kept_for_an_old_request_until_its_process_is_gone`, `a_reserved_card_takes_no_new_job_and_leaves_memory_work_alone` |
 | `failing_telemetry_does_not_refuse_a_job_that_waits_for_the_operator` | Carried while all of the card is reserved: R `a_failing_card_that_the_user_keeps_refuses_nobody` |
 | `more_than_the_card_is_refused_when_asked_not_at_its_turn` | Carried. D `a_request_above_the_machine_is_refused_at_once_and_delays_nobody` |
-| `invalid_impossible_and_unavailable_fail_before_payload` | Carried. R `a_card_that_fails_again_and_again_refuses_who_needs_it_with_its_words` (garbled, and two cards), S `the_exit_codes_are_the_ones_callers_know` (no ledger). Open for a declared 0: ahjo-1hw9's |
+| `invalid_impossible_and_unavailable_fail_before_payload` | Carried. R `a_card_that_fails_again_and_again_refuses_who_needs_it_with_its_words` (garbled, and two cards), S `the_exit_codes_are_the_ones_callers_know` (no ledger). A declared 0: B `a_wrong_command_line_is_refused_in_words_and_asks_for_nothing` |
 | `shared_status_missing_command_and_close_fds_child` | Carried. S `the_exit_codes_are_the_ones_callers_know`, `a_daemon_left_behind_keeps_the_room_and_hears_the_signals` |
 | `canonical_exclusive_and_shared_both_directions` | Carried. D `jobs_share_the_card_the_first_of_them_found_free` (whole after shared), `a_card_one_job_has_whole_goes_to_no_other` (shared after whole) |
 | `stale_guardian_and_corrupt_ledger_fail_closed` | Carried for a broken ledger: A `a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is`. Changed for a starter that is gone, whose grant ends: A `a_pid_given_again_and_another_boot_hold_nothing` |
@@ -151,10 +152,10 @@ tool to another.
 | --- | --- |
 | `unavailable_and_empty_admission_fail_closed` | Dropped. There is no second tool to be missing |
 | `unknown_host_budget_reserves_11_gib` | Carried. N `a_job_nobody_knows_is_given_what_it_declares_or_the_cautious_most` |
-| `invalid_budget_releases_gpu_claim` | Open. The command that reads the number is ahjo-1hw9's |
+| `invalid_budget_releases_gpu_claim` | Changed. The number is read before anything is asked for: B `a_wrong_command_line_is_refused_in_words_and_asks_for_nothing` |
 | `real_heavy_timeout_releases_gpu_claim_without_launch` | Carried. A `a_card_job_that_waits_for_memory_leaves_the_card_to_others` |
 | `real_scope_preserves_gpu_ownership_through_close_fds_child` | Carried with a scope that is made up. S `a_daemon_left_behind_keeps_the_room_and_hears_the_signals` |
-| `real_scope_oom_releases_gpu_claim` | Open. No test has the kernel kill a job; a job killed in any way ends its claim: S `the_exit_codes_are_the_ones_callers_know` |
+| `real_scope_oom_releases_gpu_claim` | Open. No test has the kernel kill a job. One killed in any way ends its claim: S `the_exit_codes_are_the_ones_callers_know`; one whose group says that the kernel did is said and listed as that: B `a_job_the_kernel_killed_for_memory_is_said_and_listed_as_that` |
 | `real_scope_cancellation_releases_gpu_claim` | Carried with a scope that is made up. S `a_running_job_is_asked_what_its_starter_is_asked` |
 
 ## gpu-lock: `test_activate.py` (2), `test_persistence.py` (3), `test_sessions.py` (2)

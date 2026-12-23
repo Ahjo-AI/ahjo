@@ -14,9 +14,9 @@ use std::fs::{OpenOptions, TryLockError};
 use std::os::unix::fs::OpenOptionsExt;
 use std::time::Duration;
 
-use ahjo_admission::estimate::{Ended, Kind};
+use ahjo_admission::estimate::{ESTIMATOR, ESTIMATOR_VERSION, Ended, Kind};
 use ahjo_admission::{CardNeed, Needs};
-use ahjo_host_contract::claims::GpuNeed;
+use ahjo_host_contract::claims::{AppliedFrom, FigureFrom, GpuNeed};
 use ahjo_host_contract::record::Measured;
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +25,7 @@ use super::{Admission, Asker, Error, files, now_ms, past};
 const ESTIMATES: &str = "estimates.json";
 /// Held while the file is made again, which reads all of the record.
 const MAKING: &str = "estimates.lock";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// WSL memory for a job on the graphics card that nobody knows more of.
 const CARD_JOB: u64 = 11 << 30;
@@ -42,13 +42,16 @@ struct Estimates {
     is_whole: bool,
     /// The ledger's as they were made: with another there, they are stale.
     unseen_end_at: u64,
+    /// The parts of the record that could not be read the last time, which
+    /// is told once.
+    not_read: Vec<String>,
     kinds: Kinds,
 }
 
 impl Admission {
-    /// What `asker`'s job is given of each. What it may touch is what it said
-    /// it may, or what it said it holds.
-    pub fn needs(&self, asker: &Asker) -> Needs {
+    /// What `asker`'s job is given of each, and where each figure came from.
+    /// What it may touch is what it said it may, or what it said it holds.
+    pub fn needs(&self, asker: &Asker) -> (Needs, AppliedFrom) {
         let declared = &asker.declared;
         let card = declared.gpu.map(|need| match need {
             GpuNeed::Whole => CardNeed::Whole,
@@ -65,15 +68,36 @@ impl Admission {
             let estimates = self.estimates().filter(|estimates| estimates.is_whole)?;
             estimates.kinds.get(&project)?.get(&program)?.hold(ceiling)
         };
-        let hold = declared.wsl_memory.or_else(estimate);
-        let hold = hold.unwrap_or(unknown.min(ceiling));
-        Needs {
+        let of = |is_declared| match is_declared {
+            true => FigureFrom::Declared,
+            false => FigureFrom::Default,
+        };
+        let ceiling_from = of(declared.wsl_ceiling.or(declared.wsl_memory).is_some());
+        let estimated = || FigureFrom::Estimated {
+            estimator: ESTIMATOR.into(),
+            version: ESTIMATOR_VERSION,
+        };
+        let (hold, hold_from) = match declared.wsl_memory {
+            Some(hold) => (hold, FigureFrom::Declared),
+            None => match estimate() {
+                Some(hold) => (hold, estimated()),
+                None => (ceiling, ceiling_from.clone()),
+            },
+        };
+        let needs = Needs {
             hold,
             ceiling: ceiling.max(hold),
             windows: declared.windows_memory.unwrap_or(0),
             card,
             all_cores: declared.all_cores,
-        }
+        };
+        let from = AppliedFrom {
+            wsl_memory: hold_from,
+            wsl_ceiling: ceiling_from,
+            windows_memory: of(declared.windows_memory.is_some()),
+            gpu: of(card.is_some()),
+        };
+        (needs, from)
     }
 
     /// None where they are lost, broken or of another version.
@@ -141,12 +165,10 @@ impl Admission {
         let since = Duration::from_millis(now_ms().saturating_sub(unseen_end_at));
         std::thread::sleep(self.meter_tells_within.saturating_sub(since));
         let past = past::kinds(&self.record).map_err(Error::Failed)?;
-        for file in past.not_read {
-            (self.tell)(&format!(
-                "Host's estimates lack a part of the record that cannot be read: {file}"
-            ));
-        }
+        let mut untold = past.not_read.clone();
         self.change_estimates(|estimates| {
+            untold.retain(|file| !estimates.not_read.contains(file));
+            estimates.not_read = past.not_read;
             for (project, programs) in past.kinds {
                 let known = estimates.kinds.entry(project).or_default();
                 for (program, kind) in programs {
@@ -157,7 +179,13 @@ impl Admission {
                 estimates.is_whole = true;
                 estimates.unseen_end_at = unseen_end_at;
             }
-        })
+        })?;
+        for file in untold {
+            (self.tell)(&format!(
+                "Host's estimates lack a part of the record that cannot be read: {file}"
+            ));
+        }
+        Ok(())
     }
 
     fn change_estimates(&self, change: impl FnOnce(&mut Estimates)) -> Result<(), Error> {
@@ -166,6 +194,7 @@ impl Admission {
             version: VERSION,
             is_whole: false,
             unseen_end_at: 0,
+            not_read: Vec::new(),
             kinds: Kinds::new(),
         });
         change(&mut estimates);

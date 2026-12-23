@@ -201,6 +201,7 @@ fn ask(claim: &str, needs: Needs) -> Ask {
         claim: claim.into(),
         class: Class::Agent,
         needs,
+        from: None,
         unit: None,
         asker: Asker {
             program: Measured::Value("cargo".into()),
@@ -211,6 +212,7 @@ fn ask(claim: &str, needs: Needs) -> Ask {
             project_folder: Measured::not("a test"),
             session: Measured::not("a test"),
             within: None,
+            kind: None,
             declared: claims::Needs {
                 wsl_memory: None,
                 wsl_ceiling: None,

@@ -1,0 +1,653 @@
+//! `ahjo host run` and `ahjo host create`: the binary's own verbs, which ask
+//! no node. What they go by is in the state folder they are given; without
+//! one they refuse, since heavy and gpu-lock give out this machine's room.
+//!
+//! What is wrong with a command line is said with exit code 2, before
+//! anything else is looked at.
+
+use std::ffi::{OsStr, OsString};
+use std::io::Write as _;
+use std::os::fd::AsFd as _;
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+use ahjo_admission as engine;
+use ahjo_admission::Class;
+use ahjo_host_contract::claims::{self, AskingSession, GpuNeed};
+use ahjo_host_contract::record::{Measured, UserRef};
+use serde::Deserialize;
+
+use super::scope::COULD_NOT_START;
+use super::starter::LEDGER_UNREADABLE;
+use super::{
+    Admission, Ages, Ask, Asker, CLAIM_VARIABLE, Job, Program, Programs, Reader, STATE_VARIABLE,
+    Sccache, Signals, Starter, SystemdRun, gate, own_group,
+};
+use crate::meter::machine;
+
+/// A starter starts itself again as this, in the job's scope.
+const GATE: &str = "gate";
+
+const RUN_USAGE: &str =
+    "usage: ahjo host run [--memory GiB] [--hold GiB] [options] -- command [args]";
+const CREATE_USAGE: &str = "usage: ahjo host create --state folder";
+
+const RUN_HELP: &str = "
+Wait until this machine has room for a command, run it, and say at the end
+what it held. It runs in a systemd scope of its own, and its room is kept
+until every process of it has ended. A command run inside such a job uses
+that job's room. Host does not give out this machine's room yet: without
+--state it refuses, and heavy run is the one to use.
+
+  --memory          GiB: the most memory it may use, enforced. What is
+                    reserved is what such jobs held before, or else all of it
+  --hold            GiB: reserve this much instead; alone, it is the most too
+  --windows-memory  GiB: what it needs of Windows' memory
+  --card            whole, or GiB: what it needs of the graphics card
+  --all-cores       it uses every core for minutes
+  --class           user, agent or can-wait: whose work it is, first served
+                    first (default agent); an agent's job is never user
+  --kind            what kind of work it is, for the record: letters a to z,
+                    digits and ._:- , at most 64
+  --state           folder: the state folder to ask in
+
+Without --memory and --hold a job nobody knows reserves all of the memory
+for jobs. Exit codes: the command's own; 75 there can never be room, 69 the
+state cannot be read, 125 the command could not be started, 2 the command
+line was wrong.";
+
+const CREATE_HELP: &str = "
+Make the ledger of a state folder in which no job has room yet. It is not
+made over one that is there, or while a job runs in the folder's slice.
+
+  --state  folder: it has a settings.toml, which says at least
+             slice = \"user.slice/.../jobs.slice\"  the jobs' slice, as a path
+                                                  below the cgroup root
+             pool_gib = 16                        what all jobs may hold
+           and may say windows, card and hand_back (the programs that tell of
+           Windows' memory and the graphics card, and the command that gives
+           WSL's file cache back; what is not named is taken not to be there),
+           swap_gib, wsl_floor_gib, windows_floor_gib, card_headroom_gib,
+           all_core_jobs, windows_ramp_s, front_after_s, repeated_within_s,
+           repeat_every_s, look_every_s, sample_every_s, starts_within_s";
+
+const NOT_HERE_YET: &str = "Host does not give out room on this machine yet: use heavy run, or \
+                            run_gpu_job.sh for the graphics card";
+
+const GIB: f64 = (1_u64 << 30) as f64;
+/// In GiB; more than any machine has.
+const MOST_GIB: f64 = (1_u64 << 20) as f64;
+/// In seconds; a year.
+const MOST_SECONDS: f64 = 366. * 86_400.;
+
+/// For how long Windows or the card fails before its errors are the answer.
+const FAILS_AFTER: Duration = Duration::from_secs(60);
+const PROGRAM_WITHIN: Duration = Duration::from_secs(20);
+/// The meter asks the journal how a job ended before it tells.
+const METER_TELLS_WITHIN: Duration = Duration::from_secs(30);
+
+/// Runs one of these verbs, given what came after it, and returns the exit
+/// code to end with; none when `verb` is not one of them. A process that
+/// starts a job must have done nothing in a second thread before.
+pub fn run(verb: &OsStr, args: Vec<OsString>) -> Option<i32> {
+    let options = args.iter().take_while(|arg| *arg != "--");
+    let asks_help = options
+        .into_iter()
+        .any(|arg| arg == "--help" || arg == "-h");
+    let verb = verb.to_str()?;
+    Some(match verb {
+        "run" if asks_help => print(RUN_USAGE, RUN_HELP),
+        "create" if asks_help => print(CREATE_USAGE, CREATE_HELP),
+        "run" => run_job(args),
+        "create" => create(args),
+        GATE => gate(args.into_iter()),
+        _ => return None,
+    })
+}
+
+fn print(usage: &str, help: &str) -> i32 {
+    println!("{usage}{help}");
+    0
+}
+
+/// A terminal or a pipe that has gone is no reason to leave a job alone.
+fn tell(words: &str) {
+    let _ = writeln!(std::io::stderr(), "ahjo host: {words}");
+}
+
+fn ends(code: i32, why: &str) -> i32 {
+    tell(why);
+    code
+}
+
+fn create(args: Vec<OsString>) -> i32 {
+    let mut state = None;
+    let mut args = Args(args.into_iter());
+    while let Some(option) = args.next_option() {
+        let given = option.and_then(|option| match option.name.as_str() {
+            "--state" => args.value(option),
+            name => Err(format!("{name} is no option of it")),
+        });
+        match given {
+            Ok(folder) => state = Some(folder),
+            Err(why) => return ends(2, &format!("{why}\n{CREATE_USAGE}")),
+        }
+    }
+    let Some(state) = state.filter(|state| !state.is_empty()) else {
+        return ends(2, &format!("Say which folder with --state\n{CREATE_USAGE}"));
+    };
+    let made = Settings::read(Path::new(&state)).and_then(|settings| {
+        settings
+            .admission
+            .create()
+            .map_err(|error| error.to_string())
+    });
+    match made {
+        Ok(()) => 0,
+        Err(why) => ends(1, &why),
+    }
+}
+
+fn run_job(args: Vec<OsString>) -> i32 {
+    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let wants = match Wants::read(args, is_an_agents(&var)) {
+        Ok(wants) => wants,
+        Err(why) => return ends(2, &format!("{why}\n{RUN_USAGE}")),
+    };
+    let Some(state) = wants.state.or_else(|| var(STATE_VARIABLE)) else {
+        return ends(LEDGER_UNREADABLE, NOT_HERE_YET);
+    };
+    let settings = match Settings::read(Path::new(&state)) {
+        Ok(settings) => settings,
+        Err(why) => return ends(LEDGER_UNREADABLE, &why),
+    };
+    let claim = match new_claim() {
+        Ok(claim) => claim,
+        Err(error) => {
+            let why = format!("The job was not started: no id for it could be made: {error}");
+            return ends(COULD_NOT_START, &why);
+        }
+    };
+    let signals = match Signals::take() {
+        Ok(signals) => signals,
+        Err(error) => {
+            return ends(
+                COULD_NOT_START,
+                &format!("The job was not started: {error}"),
+            );
+        }
+    };
+    let Settings {
+        admission,
+        swap,
+        programs,
+        appears_within,
+        sample_every,
+    } = settings;
+    let asker = Asker {
+        program: Measured::Value(name_of(&wants.command[0])),
+        user: user(),
+        project_folder: project_folder(),
+        session: session(&var),
+        within: var(CLAIM_VARIABLE).and_then(token),
+        kind: wants.kind,
+        declared: wants.declared,
+    };
+    let (needs, from) = admission.needs(&asker);
+    let job = Job {
+        ask: Ask {
+            claim,
+            class: wants.class,
+            needs,
+            from: Some(from),
+            unit: None,
+            asker,
+        },
+        command: wants.command,
+        own_group: own_group(&admission.proc),
+    };
+    // This very program, though another has been put in its place since.
+    let own = format!("/proc/{}/exe", std::process::id());
+    let starter = Starter {
+        admission,
+        scopes: SystemdRun { swap },
+        gate: vec![own.into(), "host".into(), GATE.into()],
+        appears_within,
+        sample_every,
+        // One set to nothing is cargo told to use none.
+        sccache: Sccache::of(|name| std::env::var_os(name)),
+    };
+    let reader = Reader::new(&starter.admission, programs, Some(signals.as_fd()));
+    starter.run(job, reader, &signals).exit.leave()
+}
+
+/// What a command line asks for.
+struct Wants {
+    state: Option<OsString>,
+    declared: claims::Needs,
+    class: Class,
+    kind: Option<String>,
+    /// Never empty.
+    command: Vec<OsString>,
+}
+
+impl Wants {
+    fn read(args: Vec<OsString>, is_an_agents: bool) -> Result<Wants, String> {
+        let mut wants = Wants {
+            state: None,
+            declared: claims::Needs {
+                wsl_memory: None,
+                wsl_ceiling: None,
+                windows_memory: None,
+                gpu: None,
+                all_cores: false,
+            },
+            class: Class::Agent,
+            kind: None,
+            command: Vec::new(),
+        };
+        let mut args = Args(args.into_iter());
+        while let Some(option) = args.next_option() {
+            let option = option?;
+            let name = option.name.clone();
+            let declared = &mut wants.declared;
+            match name.as_str() {
+                "--memory" => declared.wsl_ceiling = Some(args.bytes(option)?),
+                "--hold" => declared.wsl_memory = Some(args.bytes(option)?),
+                "--windows-memory" => declared.windows_memory = Some(args.bytes(option)?),
+                "--card" => {
+                    let value = args.value(option)?;
+                    declared.gpu = Some(match value.to_str() {
+                        Some("whole") => GpuNeed::Whole,
+                        _ => GpuNeed::Memory(bytes(&value).ok_or_else(|| {
+                            format!(
+                                "--card {} is not a size: write whole, or the GiB it needs, \
+                                 like 6 or 0.5",
+                                value.display()
+                            )
+                        })?),
+                    });
+                }
+                "--all-cores" => match option.value {
+                    None => declared.all_cores = true,
+                    Some(_) => return Err("--all-cores takes no value".into()),
+                },
+                "--class" => {
+                    let value = args.value(option)?;
+                    wants.class = match value.to_str() {
+                        Some("user") => Class::User,
+                        Some("agent") => Class::Agent,
+                        Some("can-wait") => Class::CanWait,
+                        _ => {
+                            return Err(format!(
+                                "--class {} is none: write user, agent or can-wait",
+                                value.display()
+                            ));
+                        }
+                    };
+                }
+                "--kind" => {
+                    let value = args.value(option)?;
+                    let kind = value.to_str().filter(|kind| is_a_kind(kind));
+                    let why = || {
+                        format!(
+                            "--kind {} is none: write at most 64 of a to z, 0 to 9 and ._:-",
+                            value.display()
+                        )
+                    };
+                    wants.kind = Some(kind.ok_or_else(why)?.to_owned());
+                }
+                "--state" => wants.state = Some(args.value(option)?),
+                _ => return Err(format!("{name} is no option of it")),
+            }
+        }
+        wants.command = args.0.collect();
+        if wants.command.is_empty() {
+            return Err("There is no command: write it after --".into());
+        }
+        let declared = &wants.declared;
+        if let (Some(hold), Some(most)) = (declared.wsl_memory, declared.wsl_ceiling)
+            && hold > most
+        {
+            return Err("--hold is more than --memory, which is the most it may use".into());
+        }
+        if wants.class == Class::User && is_an_agents {
+            return Err(
+                "--class user is for what the user starts: from an agent's session write agent \
+                 or can-wait"
+                    .into(),
+            );
+        }
+        Ok(wants)
+    }
+}
+
+fn is_a_kind(kind: &str) -> bool {
+    let is_known = |b: u8| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b':' | b'-');
+    (1..=64).contains(&kind.len()) && kind.bytes().all(is_known)
+}
+
+/// The words of a command line, up to its `--`.
+struct Args<I>(I);
+
+struct Given {
+    name: String,
+    /// Of `--name=value`.
+    value: Option<OsString>,
+}
+
+impl<I: Iterator<Item = OsString>> Args<I> {
+    /// None at the end or after `--`: what is left is the command.
+    fn next_option(&mut self) -> Option<Result<Given, String>> {
+        let word = self.0.next().filter(|word| word != "--")?;
+        let Some(text) = word.to_str().filter(|text| text.starts_with("--")) else {
+            let why = format!(
+                "{} is no option: write -- before the command",
+                word.display()
+            );
+            return Some(Err(why));
+        };
+        let (name, value) = match text.split_once('=') {
+            Some((name, value)) => (name, Some(value.into())),
+            None => (text, None),
+        };
+        let name = name.to_owned();
+        Some(Ok(Given { name, value }))
+    }
+
+    fn value(&mut self, option: Given) -> Result<OsString, String> {
+        let value = option
+            .value
+            .or_else(|| self.0.next().filter(|word| word != "--"));
+        value.ok_or_else(|| format!("{} needs a value", option.name))
+    }
+
+    fn bytes(&mut self, option: Given) -> Result<u64, String> {
+        let name = option.name.clone();
+        let value = self.value(option)?;
+        bytes(&value).ok_or_else(|| {
+            format!(
+                "{name} {} is not a size: write how many GiB, more than 0, like 4 or 0.5",
+                value.display()
+            )
+        })
+    }
+}
+
+/// GiB as they are written, in bytes; none unless it is some.
+fn bytes(gib: &OsStr) -> Option<u64> {
+    let gib: f64 = gib.to_str()?.parse().ok()?;
+    let bytes = in_bytes(gib)?;
+    (bytes > 0).then_some(bytes)
+}
+
+fn in_bytes(gib: f64) -> Option<u64> {
+    (0. ..=MOST_GIB)
+        .contains(&gib)
+        .then_some((gib * GIB) as u64)
+}
+
+/// What the state folder's `settings.toml` says.
+struct Settings {
+    admission: Admission,
+    swap: u64,
+    programs: Programs,
+    appears_within: Duration,
+    sample_every: Duration,
+}
+
+/// Each time in seconds. What is not said is as heavy and gpu-lock have it,
+/// where they have it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Written {
+    slice: PathBuf,
+    pool_gib: f64,
+    swap_gib: Option<f64>,
+    wsl_floor_gib: Option<f64>,
+    windows_floor_gib: Option<f64>,
+    card_headroom_gib: Option<f64>,
+    all_core_jobs: Option<usize>,
+    windows_ramp_s: Option<f64>,
+    front_after_s: Option<f64>,
+    repeated_within_s: Option<f64>,
+    repeat_every_s: Option<f64>,
+    look_every_s: Option<f64>,
+    sample_every_s: Option<f64>,
+    starts_within_s: Option<f64>,
+    windows: Option<PathBuf>,
+    card: Option<PathBuf>,
+    #[serde(default)]
+    hand_back: Vec<String>,
+    /// Other trees than the kernel's, which tests have.
+    cgroups: Option<PathBuf>,
+    proc: Option<PathBuf>,
+}
+
+impl Settings {
+    fn read(folder: &Path) -> Result<Settings, String> {
+        let file = folder.join("settings.toml");
+        let read = || -> Result<Settings, String> {
+            // A job is told of it, and may be in another folder.
+            let folder = std::path::absolute(folder).map_err(|error| error.to_string())?;
+            let text = std::fs::read_to_string(&file).map_err(|error| error.to_string())?;
+            let written: Written = toml::from_str(&text).map_err(|error| error.to_string())?;
+            Settings::of(folder, written)
+        };
+        read().map_err(|why| {
+            let why = why.trim_end();
+            format!("Host's settings cannot be read ({}: {why})", file.display())
+        })
+    }
+
+    fn of(folder: PathBuf, written: Written) -> Result<Settings, String> {
+        let size = |name: &str, given: Option<f64>, default: f64| {
+            in_bytes(given.unwrap_or(default)).ok_or_else(|| format!("{name} is not a size in GiB"))
+        };
+        let time = |name: &str, given: Option<f64>, default: f64| {
+            let seconds = given.unwrap_or(default);
+            let is_one = seconds > 0. && seconds <= MOST_SECONDS;
+            is_one
+                .then(|| Duration::from_secs_f64(seconds))
+                .ok_or_else(|| format!("{name} is not a time in seconds"))
+        };
+        let ms = |time: Duration| time.as_millis() as u64;
+        may_be_ours(&written.slice)?;
+        let pool = size("pool_gib", Some(written.pool_gib), 0.)?;
+        if pool == 0 {
+            return Err("pool_gib is 0, so no job could ever start".into());
+        }
+        let proc = written.proc.unwrap_or_else(|| "/proc".into());
+        let meminfo = proc.join("meminfo");
+        let memory = std::fs::read_to_string(&meminfo)
+            .map_err(|error| error.to_string())
+            .and_then(|text| machine::meminfo(&text))
+            .map_err(|why| format!("{}: {why}", meminfo.display()))?;
+        let program = |path: PathBuf| Program {
+            path,
+            // One of Windows' starts in no folder of WSL's.
+            folder: Some("/".into()),
+            within: PROGRAM_WITHIN,
+        };
+        Ok(Settings {
+            swap: size("swap_gib", written.swap_gib, 2.)?,
+            programs: Programs {
+                windows: written.windows.map(program),
+                card: written.card.map(program),
+                fails_after: FAILS_AFTER,
+                hand_back: written.hand_back.into_iter().map(Into::into).collect(),
+            },
+            appears_within: time("starts_within_s", written.starts_within_s, 60.)?,
+            sample_every: time("sample_every_s", written.sample_every_s, 0.2)?,
+            admission: Admission {
+                record: folder.join("claims.jsonl"),
+                folder,
+                cgroups: written.cgroups.unwrap_or_else(|| "/sys/fs/cgroup".into()),
+                job_slice: written.slice,
+                proc,
+                limits: engine::Settings {
+                    pool,
+                    wsl_total: memory.total,
+                    wsl_floor: size("wsl_floor_gib", written.wsl_floor_gib, 8.)?,
+                    windows_floor: size("windows_floor_gib", written.windows_floor_gib, 4.)?,
+                    windows_ramp_ms: ms(time("windows_ramp_s", written.windows_ramp_s, 180.)?),
+                    all_core_jobs: written.all_core_jobs.unwrap_or(2),
+                    card_headroom: size("card_headroom_gib", written.card_headroom_gib, 0.5)?,
+                    front_after_ms: ms(time("front_after_s", written.front_after_s, 600.)?),
+                    repeated_within_ms: ms(time(
+                        "repeated_within_s",
+                        written.repeated_within_s,
+                        30.,
+                    )?),
+                },
+                ages: Ages::default(),
+                meter_tells_within: METER_TELLS_WITHIN,
+                look_every: time("look_every_s", written.look_every_s, 5.)?,
+                repeat_every: time("repeat_every_s", written.repeat_every_s, 10.)?,
+                tell,
+            },
+        })
+    }
+}
+
+/// Whether Host may start jobs in the slice: a path below the cgroup root,
+/// and never heavy's.
+fn may_be_ours(slice: &Path) -> Result<(), String> {
+    let mut parts = Vec::new();
+    for part in slice.components() {
+        match part {
+            Component::Normal(part) => parts.push(part.to_string_lossy()),
+            _ => return Err("slice is not a path below the cgroup root".into()),
+        }
+    }
+    if !parts.last().is_some_and(|last| last.ends_with(".slice")) {
+        return Err("slice does not name a .slice".into());
+    }
+    let is_heavys = |part: &str| {
+        part == "heavyjobs.slice" || part.starts_with("heavyjobs-") && part.ends_with(".slice")
+    };
+    if parts.iter().any(|part| is_heavys(part)) {
+        return Err("slice is heavy's, whose jobs Host does not know: name another".into());
+    }
+    Ok(())
+}
+
+/// The name each harness gives its conversation's id in the environment.
+const HARNESSES: [(&str, &str); 3] = [
+    ("CLAUDE_CODE_SESSION_ID", "claude-code"),
+    ("CODEX_THREAD_ID", "codex"),
+    ("FREEHAND_SESSION", "freehand"),
+];
+
+fn is_an_agents(var: &impl Fn(&str) -> Option<OsString>) -> bool {
+    HARNESSES.iter().any(|(name, _)| var(name).is_some())
+}
+
+/// As heavy tells it, from the environment.
+fn session(var: &impl Fn(&str) -> Option<OsString>) -> Measured<AskingSession> {
+    let tmux_pane = var("TMUX_PANE").and_then(token);
+    let of = HARNESSES.iter().find_map(|(name, harness)| {
+        let value = var(name)?;
+        // Freehand's is a folder.
+        let key = Path::new(&value).file_name().map(OsStr::to_owned);
+        Some(((*harness).to_owned(), key.and_then(token)))
+    });
+    let (harness, key) = of.map_or((None, None), |(harness, key)| (Some(harness), key));
+    if tmux_pane.is_none() && harness.is_none() {
+        return Measured::not("its environment names no session");
+    }
+    Measured::Value(AskingSession {
+        tmux_pane,
+        harness,
+        key,
+    })
+}
+
+/// A plain short word, and no text that could carry anything.
+fn token(value: OsString) -> Option<String> {
+    let value = value.into_string().ok()?;
+    let is_plain = |b: u8| b.is_ascii_alphanumeric() || b"_.:%-".contains(&b);
+    ((1..=128).contains(&value.len()) && value.bytes().all(is_plain)).then_some(value)
+}
+
+/// The program's name alone.
+fn name_of(program: &OsStr) -> String {
+    let name = Path::new(program).file_name().unwrap_or(program);
+    name.to_string_lossy().chars().take(128).collect()
+}
+
+/// As the meter finds it: the nearest folder that holds a Beads store.
+fn project_folder() -> Measured<String> {
+    let here = match std::env::current_dir() {
+        Ok(here) => here,
+        Err(error) => return Measured::not(format!("its working folder: {error}")),
+    };
+    let mut above = here.ancestors();
+    match above.find(|folder| folder.join(".beads/metadata.json").is_file()) {
+        Some(folder) => Measured::Value(folder.to_string_lossy().into_owned()),
+        None => Measured::not("its working folder is in no project"),
+    }
+}
+
+fn user() -> UserRef {
+    // SAFETY: it only reads.
+    let uid = unsafe { libc::getuid() };
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    let name = passwd.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        (fields.get(2)?.parse() == Ok(uid)).then(|| fields[0].to_owned())
+    });
+    UserRef { uid, name }
+}
+
+/// As long and as plain as heavy's.
+fn new_claim() -> std::io::Result<String> {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/uuid")?;
+    Ok(id.trim().replace('-', ""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heavys_slices_are_never_hosts() {
+        let user = "user.slice/user-1000.slice/user@1000.service";
+        for slice in [
+            format!("{user}/heavyjobs.slice"),
+            format!("{user}/heavyjobs.slice/heavyjobs-host.slice"),
+            "heavyjobs-host.slice".into(),
+        ] {
+            let why = may_be_ours(Path::new(&slice)).unwrap_err();
+            assert!(why.contains("heavy's"), "{why}");
+        }
+        for slice in ["", "/jobs.slice", "../jobs.slice", "jobs.slice/a.scope"] {
+            assert!(may_be_ours(Path::new(slice)).is_err(), "{slice}");
+        }
+        may_be_ours(Path::new(&format!("{user}/hostjobs.slice"))).unwrap();
+    }
+
+    #[test]
+    fn a_session_is_told_as_heavy_tells_it() {
+        let of = |variables: &'static [(&str, &str)]| {
+            move |name: &str| {
+                let found = variables.iter().find(|(known, _)| *known == name);
+                found.map(|(_, value)| OsString::from(value))
+            }
+        };
+        let none = of(&[]);
+        assert!(session(&none).value().is_none() && !is_an_agents(&none));
+        let pane = of(&[("TMUX_PANE", "%4")]);
+        assert!(!is_an_agents(&pane));
+        let told = session(&pane);
+        assert_eq!(told.value().unwrap().tmux_pane.as_deref(), Some("%4"));
+        let freehand = of(&[("FREEHAND_SESSION", "/state/a-1")]);
+        assert!(is_an_agents(&freehand));
+        let told = session(&freehand);
+        let told = told.value().unwrap();
+        assert_eq!(told.harness.as_deref(), Some("freehand"));
+        assert_eq!(told.key.as_deref(), Some("a-1"));
+        let odd = session(&of(&[("CODEX_THREAD_ID", "some words")]));
+        assert_eq!(odd.value().unwrap().key, None);
+    }
+}

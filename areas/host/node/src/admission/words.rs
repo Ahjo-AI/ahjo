@@ -1,0 +1,226 @@
+//! What a starter tells whoever asked for the job: the program's name and
+//! never its arguments, and sizes in GiB, as they are asked for.
+
+use std::time::{Duration, Instant};
+
+use ahjo_admission::{CardNeed, Limit, Needs, Shortfall};
+use ahjo_host_contract::claims::{self, FigureFrom, JobMeasured, WaitReason};
+
+/// At most so often is it told why a job waits.
+const BETWEEN: Duration = Duration::from_secs(60);
+
+/// What is less is not told apart from nothing.
+const SMALLEST: u64 = (1 << 30) / 200;
+
+pub(super) fn gib(bytes: u64) -> String {
+    let text = format!("{:.2}", bytes as f64 / (1_u64 << 30) as f64);
+    match text.trim_end_matches('0').trim_end_matches('.') {
+        "0" if bytes > 0 => "under 0.01 GiB".into(),
+        text => format!("{text} GiB"),
+    }
+}
+
+/// Which reason to wait was told last, and when.
+#[derive(Default)]
+pub(super) struct Told(Option<(WaitReason, bool, Instant)>);
+
+impl Told {
+    /// Whether to tell this reason `now`: another one than the last.
+    pub fn is_to_tell(&mut self, reason: WaitReason, behind_another: bool, now: Instant) -> bool {
+        if let Some((last, was_behind, at)) = self.0
+            && ((last, was_behind) == (reason, behind_another)
+                || now.saturating_duration_since(at) < BETWEEN)
+        {
+            return false;
+        }
+        self.0 = Some((reason, behind_another, now));
+        true
+    }
+}
+
+pub(super) fn waits(
+    program: &str,
+    reason: WaitReason,
+    short: &Shortfall,
+    behind_another: bool,
+) -> String {
+    if behind_another {
+        return format!("{program} waits: it fits, and room is kept for a request before it");
+    }
+    let needed = gib(short.needed);
+    let available = gib(short.available.unwrap_or(0));
+    let why = match reason {
+        WaitReason::Pool => {
+            format!("it needs {needed} of the memory for jobs, which has {available} free")
+        }
+        WaitReason::PoolSilent => "what the running jobs hold could not be read".into(),
+        WaitReason::WslFloor => format!(
+            "WSL needs {needed} free, with what stays free and what running jobs may still take, \
+             and has {available}"
+        ),
+        WaitReason::WslSilent => "WSL's free memory could not be read".into(),
+        WaitReason::WindowsFloor => {
+            format!("Windows needs {needed} free, with what stays free, and has {available}")
+        }
+        WaitReason::WindowsSilent => "Windows did not say how much memory it has free".into(),
+        WaitReason::Cores => "as many jobs that use every core run as may".into(),
+        WaitReason::GpuReservation => "the user keeps the graphics card".into(),
+        WaitReason::GpuBusy => "the graphics card is in use".into(),
+        WaitReason::GpuMemory => {
+            format!("it needs {needed} of the graphics card, which has {available} for it")
+        }
+        WaitReason::GpuSilent => "the graphics card did not say how much memory it has free".into(),
+        _ => "there is no room yet".into(),
+    };
+    format!("{program} waits: {why}")
+}
+
+pub(super) fn never_fits(program: &str, short: &Shortfall) -> String {
+    let needed = gib(short.needed);
+    let available = short.available.map_or("an unknown amount".into(), gib);
+    let why = match short.limit {
+        Limit::Pool => {
+            format!("it may use {needed} of memory, and all jobs together have {available}")
+        }
+        Limit::WslFloor => format!("it needs {needed} of WSL's memory, and at most {available} is"),
+        Limit::WindowsFloor => {
+            format!("it needs {needed} of Windows' memory, and at most {available} is")
+        }
+        Limit::Card => {
+            format!("it needs {needed} of the graphics card, and at most {available} is")
+        }
+        Limit::Cores => "no job that uses every core may run".into(),
+    };
+    let there = match short.limit {
+        Limit::Pool | Limit::Cores => "",
+        _ => " there for it",
+    };
+    format!("{program} can never fit: {why}{there}. Trying again will not help: ask for less")
+}
+
+pub(super) fn takes_the_pool(program: &str, from: &FigureFrom) -> String {
+    let instead = match from {
+        FigureFrom::Declared => "",
+        _ => ". Give --memory the GiB it needs at most, and others can",
+    };
+    format!(
+        "{program} reserves all of the memory for jobs, so no other job starts beside it{instead}"
+    )
+}
+
+pub(super) fn starts(program: &str, needs: &Needs, from: &FigureFrom) -> String {
+    let from = match from {
+        FigureFrom::Declared => "as asked for",
+        FigureFrom::Estimated { .. } => "from what such jobs held before",
+        FigureFrom::Default => "as nothing is known of such jobs",
+    };
+    let mut also = String::new();
+    if needs.windows > 0 {
+        also += &format!(", {} of Windows' memory", gib(needs.windows));
+    }
+    match needs.card {
+        Some(CardNeed::Whole) => also += ", the whole graphics card",
+        Some(CardNeed::Memory(memory)) => {
+            also += &format!(", {} of the graphics card", gib(memory))
+        }
+        None => {}
+    }
+    format!(
+        "{program} starts: {} of memory is reserved for it, {from}, and it may use {} at most{also}",
+        gib(needs.hold),
+        gib(needs.ceiling)
+    )
+}
+
+pub(super) fn ended(program: &str, declared: &claims::Needs, measured: &JobMeasured) -> String {
+    let declared = match (declared.wsl_memory, declared.wsl_ceiling) {
+        (None, None) => "nothing".into(),
+        (Some(hold), Some(ceiling)) if hold != ceiling => {
+            format!("{} and at most {}", gib(hold), gib(ceiling))
+        }
+        (Some(memory), _) | (None, Some(memory)) => gib(memory),
+    };
+    let at_least = if measured.hit_ceiling {
+        "at least "
+    } else {
+        ""
+    };
+    let most = |bytes: Option<u64>| match bytes {
+        // "At least under" that would say nothing.
+        Some(bytes) if bytes < SMALLEST => gib(bytes),
+        Some(bytes) => format!("{at_least}{}", gib(bytes)),
+        None => "an unknown amount".into(),
+    };
+    let killed = match measured.killed_for_memory {
+        true => ". The kernel ended a process of it that wanted more memory than it may use",
+        false => "",
+    };
+    format!(
+        "{program} ended: declared {declared}, held {}, touched {}{killed}",
+        most(measured.held),
+        most(measured.touched)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GIB: u64 = 1 << 30;
+
+    #[test]
+    fn sizes_are_said_in_gib() {
+        let said = [0, 1, GIB / 4, GIB, 3 * GIB + GIB / 5, 10 * GIB].map(gib);
+        let expected = [
+            "0 GiB",
+            "under 0.01 GiB",
+            "0.25 GiB",
+            "1 GiB",
+            "3.2 GiB",
+            "10 GiB",
+        ];
+        assert_eq!(said, expected);
+    }
+
+    #[test]
+    fn a_reason_is_told_when_it_changes_and_at_most_once_a_minute() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut told = Told::default();
+        assert!(told.is_to_tell(WaitReason::Pool, false, at(0)));
+        assert!(!told.is_to_tell(WaitReason::Cores, false, at(59)));
+        assert!(
+            !told.is_to_tell(WaitReason::Pool, false, at(61)),
+            "the same"
+        );
+        assert!(told.is_to_tell(WaitReason::Pool, true, at(62)));
+        assert!(!told.is_to_tell(WaitReason::Cores, false, at(121)));
+        assert!(told.is_to_tell(WaitReason::Cores, false, at(122)));
+    }
+
+    #[test]
+    fn a_job_at_its_ceiling_held_at_least_what_was_seen() {
+        let declared = claims::Needs {
+            wsl_memory: None,
+            wsl_ceiling: Some(4 * GIB),
+            windows_memory: None,
+            gpu: None,
+            all_cores: false,
+        };
+        let mut measured = JobMeasured {
+            held: Some(GIB),
+            touched: Some(4 * GIB),
+            hit_ceiling: false,
+            killed_for_memory: false,
+        };
+        assert_eq!(
+            ended("cargo", &declared, &measured),
+            "cargo ended: declared 4 GiB, held 1 GiB, touched 4 GiB"
+        );
+        measured.hit_ceiling = true;
+        assert_eq!(
+            ended("cargo", &declared, &measured),
+            "cargo ended: declared 4 GiB, held at least 1 GiB, touched at least 4 GiB"
+        );
+    }
+}

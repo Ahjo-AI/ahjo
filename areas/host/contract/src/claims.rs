@@ -4,7 +4,8 @@
 //! really ran.
 //!
 //! Host's lines (`by` is `host`) are written by its admission ledger
-//! (`areas/host/node/src/admission`), which nothing installed calls yet.
+//! (`areas/host/node/src/admission`), which `ahjo host run` asks. Heavy and
+//! gpu-lock still give out this machine's room.
 //! The other writers are `/srv`'s own tools, in Python: `/srv/tools/heavy/heavy`
 //! and `/srv/gpu-lock/gpu_claims.py`, through
 //! `/srv/tools/heavy/host_claims.py`. `tests/claims-sample.jsonl` in this
@@ -107,7 +108,26 @@ pub enum ClaimEvent {
         /// On each of Host's, and on none of gpu-lock's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ended_by: Option<EndedBy>,
+        /// Host's: what the process that started the job saw of it, where it
+        /// saw it end.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        measured: Option<JobMeasured>,
     },
+}
+
+/// The most a job was seen to have, in bytes; null where it was not read. Its
+/// last moment may have had more: its group goes as it ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct JobMeasured {
+    /// Memory that could not be dropped.
+    pub held: Option<u64>,
+    /// All memory, file cache included.
+    pub touched: Option<u64>,
+    /// It reached its ceiling, if only with file cache, so it may have wanted
+    /// more than it held and touched.
+    pub hit_ceiling: bool,
+    /// The kernel ended a process of it for memory.
+    pub killed_for_memory: bool,
 }
 
 /// How a claim of Host's came to its end.
@@ -170,11 +190,37 @@ pub struct Asked {
     /// Host's: whose work it is, which is its place in the order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<ClaimClass>,
+    /// Host's: what kind of work the asker said it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     /// What the asker said, null where it said nothing.
     pub declared: Needs,
     /// What the tool went by: what was declared, or its own default.
     pub applied: Needs,
+    /// Host's: where each figure of `applied` came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_from: Option<AppliedFrom>,
     pub settings: Settings,
+}
+
+/// Where each figure in a claim's `applied` came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AppliedFrom {
+    pub wsl_memory: FigureFrom,
+    pub wsl_ceiling: FigureFrom,
+    pub windows_memory: FigureFrom,
+    pub gpu: FigureFrom,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FigureFrom {
+    /// The asker said it, or said another figure that it follows from.
+    Declared,
+    /// Worked out from ended jobs of its kind.
+    Estimated { estimator: String, version: u32 },
+    /// Nobody knew more.
+    Default,
 }
 
 /// The session the asker's environment names. Its tmux session's name is
@@ -402,7 +448,13 @@ mod tests {
                 r#""refused","why":"does_not_fit_alone","limit":"wsl_floor","numbers":{"needed":3,"available":2}"#,
             ),
             line(r#""refused","why":"asker_gone""#),
+            line(
+                r#""asked","by":"host","how":"run","pid":7,"program":"cargo","user":{"uid":1000,"name":null},"project_folder":"/w/p","session":{"not_measured":"none"},"within":null,"priority":null,"class":"agent","kind":"build:app","declared":{"wsl_memory":null,"wsl_ceiling":2,"windows_memory":null,"gpu":null},"applied":{"wsl_memory":1,"wsl_ceiling":2,"windows_memory":0,"gpu":null},"applied_from":{"wsl_memory":{"estimated":{"estimator":"most_and_a_quarter","version":1}},"wsl_ceiling":"declared","windows_memory":"default","gpu":"default"},"settings":{"host":{"pool":1,"wsl_total":1,"wsl_floor":1,"windows_floor":1,"windows_ramp_ms":1,"all_core_jobs":2,"gpu_headroom":1,"front_after_ms":1,"repeated_within_ms":1}}"#,
+            ),
             line(r#""released","exit":0,"ended_by":"self""#),
+            line(
+                r#""released","exit":137,"ended_by":"self","measured":{"held":1,"touched":null,"hit_ceiling":true,"killed_for_memory":true}"#,
+            ),
             line(r#""released","exit":null,"ended_by":"unknown""#),
         ] {
             let raw: serde_json::Value = serde_json::from_str(&text).unwrap();

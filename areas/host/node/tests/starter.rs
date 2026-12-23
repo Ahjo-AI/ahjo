@@ -12,7 +12,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{PipeReader, Write as _};
 use std::ops::ControlFlow;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -146,7 +146,7 @@ const NO_PROGRAMS: Programs = Programs {
 fn ask(host: &Admission, asks: &Asks) -> Ask {
     let asker = asker(asks);
     let needs = match asks.declares {
-        Some(_) => host.needs(&asker),
+        Some(_) => host.needs(&asker).0,
         None => Needs {
             hold: asks.memory * GIB,
             ceiling: asks.memory * GIB,
@@ -159,6 +159,7 @@ fn ask(host: &Admission, asks: &Asks) -> Ask {
         claim: asks.claim.clone(),
         class: Class::Agent,
         needs,
+        from: None,
         unit: None,
         asker,
     }
@@ -178,6 +179,7 @@ fn asker(asks: &Asks) -> Asker {
         },
         session: Measured::not("a test"),
         within: std::env::var(CLAIM_VARIABLE).ok(),
+        kind: None,
         declared: claims::Needs {
             wsl_memory: hold.or(asks.declared.map(|gib| gib * GIB)),
             wsl_ceiling: ceiling,
@@ -250,6 +252,10 @@ impl Scopes for FakeScopes {
         let mut command = Command::new("env");
         command.arg(format!("UNIT={unit}"));
         command
+    }
+
+    fn fail(&self, _: BorrowedFd) -> Option<String> {
+        None
     }
 }
 
@@ -557,7 +563,7 @@ impl Machine {
         let events = self.events(claim).into_iter();
         events
             .filter_map(|event| match event {
-                ClaimEvent::Released { exit, ended_by } => Some((exit, ended_by)),
+                ClaimEvent::Released { exit, ended_by, .. } => Some((exit, ended_by)),
                 _ => None,
             })
             .collect()
@@ -933,6 +939,61 @@ fn ctrl_c_is_the_terminals_to_send_and_not_passed_on() {
     run.until_nothing_is_left();
 }
 
+/// Its starter is not told to stop before it has taken what came before.
+fn hears_only_the_term(machine: &Machine, starter: i32) {
+    until("the starter to take the hangup", || {
+        !is_pending(starter, libc::SIGHUP)
+    });
+    // One more thing the starter does after it took the signal.
+    let mut reads = reads_of(&machine.group("job").join("memory.stat"));
+    reads.read_events_blocking(&mut [0; 4096]).unwrap();
+    send(starter, libc::SIGTERM);
+    until("TERM", || machine.text("heard").ends_with("TERM\n"));
+    assert_eq!(machine.text("heard"), "TERM\n");
+}
+
+/// Away from the terminal, so what it hears is from the starter alone.
+const AWAY: &str = r#"export D; exec setsid sh -c 'trap "echo HUP >> \"$D/heard\"" HUP
+    trap "echo TERM >> \"$D/heard\"" TERM
+    echo > "$D/began"
+    while [ -d "$D/state" ] && [ ! -e "$D/over" ] && [ ! -e "$D/end" ]; do sleep 0.01; done
+    exit 9'"#;
+
+/// Once the shell that led the session is gone, its whole foreground is
+/// sent the hangup.
+#[test]
+fn a_hangup_the_terminal_sent_the_job_too_is_not_passed_on() {
+    let machine = Machine::new("hangup");
+    let foreground = r#"run sh -c "$1" | sh -c '
+        trap "echo > \"$1/seen\"" HUP; echo > "$1/looks"
+        while [ ! -e "$1/heard" ] && [ -d "$1/state" ] && [ ! -e "$1/over" ]; do sleep 0.01; done
+    ' sh "$D""#;
+    let (mut run, terminal) = in_terminal(&machine, foreground, AWAY);
+    machine.until_has("began");
+    machine.until_has("looks");
+    let starter = machine.ledger().granted[0].starter.pid as i32;
+    run.child.kill().unwrap();
+    machine.until_has("seen");
+    hears_only_the_term(&machine, starter);
+    machine.put("end", "");
+    run.until_nothing_is_left();
+    assert_eq!(machine.released("job"), [(Some(9), ENDED)]);
+    drop(terminal);
+}
+
+/// A terminal that closes tells only the process that leads its session.
+#[test]
+fn a_hangup_the_starter_alone_was_sent_is_passed_on() {
+    let machine = Machine::new("leads");
+    let leads = r#"exec "$AHJO_STARTER_EXE" child starter sh -c "$1""#;
+    let (mut run, terminal) = in_terminal(&machine, leads, AWAY);
+    machine.until_has("began");
+    drop(terminal);
+    until("the hangup", || machine.text("heard") == "HUP\n");
+    machine.put("end", "");
+    run.ends_with(9);
+}
+
 fn reads_of(file: &Path) -> Inotify {
     let reads = Inotify::init().unwrap();
     reads.watches().add(file, WatchMask::CLOSE_NOWRITE).unwrap();
@@ -1032,7 +1093,7 @@ fn ctrl_c_reaches_a_daemon_left_behind() {
 }
 
 #[test]
-fn a_job_has_its_callers_input_output_and_folder_and_not_the_gates_pipe() {
+fn a_job_has_its_callers_input_output_and_folder_and_not_the_gates_socket() {
     let machine = Machine::new("given");
     let folder = machine.dir.join("folder");
     std::fs::create_dir(&folder).unwrap();
@@ -1054,7 +1115,7 @@ fn a_job_has_its_callers_input_output_and_folder_and_not_the_gates_pipe() {
     let folder = folder.canonicalize().unwrap();
     assert_eq!(said, format!("words in {}\n", folder.display()));
     let (gate, open) = (machine.text("gate"), machine.text("open"));
-    assert!(gate.starts_with("pipe:") && open.contains("pipe:"));
+    assert!(gate.starts_with("socket:") && open.contains("pipe:"));
     assert!(!open.lines().any(|open| open == gate), "{gate}: {open}");
     assert_eq!(
         machine.asked("job").within.as_deref(),
@@ -1101,6 +1162,26 @@ fn a_daemon_left_behind_keeps_the_room_and_hears_the_signals() {
     assert!(machine.has("told"));
     assert_eq!(machine.released("job"), [(Some(3), ENDED)]);
     assert_eq!(machine.ledger().granted, []);
+}
+
+#[test]
+fn what_is_left_in_a_group_below_the_jobs_hears_the_signals() {
+    let machine = Machine::new("below");
+    let script = r#"
+        export D; setsid sh -c '
+            G="$AHJO_STARTER_DIR/cgroup/$AHJO_STARTER_GROUP"
+            mkdir -p "$G/a/b"; echo $$ > "$G/a/b/cgroup.procs"; : > "$G/cgroup.procs"
+            trap "echo > \"$D/told\"; exit" TERM
+            echo > "$D/stays"
+            while [ -d "$D/state" ] && [ ! -e "$D/over" ]; do sleep 0.01; done' &
+        wait_for stays; begin; exit 3"#;
+    let mut run = machine.start(&asks("job", 16), script);
+    until("the starter to say so", || {
+        machine.text("said").contains("left something running")
+    });
+    send(run.pid(), libc::SIGTERM);
+    run.ends_with(3);
+    assert!(machine.has("told"));
 }
 
 /// It names the claim of the job it came from, and has none of its room.
@@ -1246,7 +1327,7 @@ fn a_model_that_touches_far_more_than_it_holds_delays_no_build() {
 }
 
 fn hold_of(machine: &Machine, asks: &Asks) -> u64 {
-    machine.host.needs(&asker(asks)).hold
+    machine.host.needs(&asker(asks)).0.hold
 }
 
 /// Scenario 13, without the installed command. The test is the meter.
@@ -1296,10 +1377,11 @@ fn a_second_job_of_a_measured_kind_is_given_what_its_kind_held() {
         assert_eq!(job.program.as_deref(), Some("sh"));
         assert!(job.waited_ms.is_some() && job.started_at.is_some() && job.ended_at.is_some());
     }
-    assert!(past("a").held_at_least.value().is_none());
-    assert!(past("a").touched.value().is_none());
-    assert_eq!(past("b").held_at_least, Measured::Value(GIB));
-    assert_eq!(past("b").touched, Measured::Value(2 * GIB));
+    // Their starters read more of them than the meter did.
+    for claim in ["a", "b"] {
+        assert_eq!(past(claim).held_at_least, Measured::Value(2 * GIB));
+        assert_eq!(past(claim).touched, Measured::Value(2 * GIB));
+    }
     assert_eq!(past("b").outcome, JobOutcome::Done);
     assert_eq!(past("killed").outcome, JobOutcome::NoEnd);
     assert_eq!(past("killed").held_at_least, Measured::Value(GIB));

@@ -1,7 +1,7 @@
 //! `heavy_list`: past jobs one by one, from Host's records. The claims
 //! say who asked, the wait and the answer; the meter's groups say when a
 //! job ran and how it ended; its attribution names the session, and its
-//! samples what it held.
+//! samples what it held, as its starter does for a job of Host's.
 //!
 //! The claims, groups and attribution are read from the span's start on,
 //! found by halving. The samples are far larger, so only the days the
@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use ahjo_core::Error;
-use ahjo_host_contract::claims::{Asked, AskedOf, ClaimEvent, ClaimLine, Refusal, WaitReason};
+use ahjo_host_contract::claims::{
+    Asked, AskedOf, ClaimEvent, ClaimLine, JobMeasured, Refusal, WaitReason,
+};
 use ahjo_host_contract::heavy::HeavyEnd;
 use ahjo_host_contract::history::{HeavyList, HeavyListed, JobOutcome, PastJob};
 use ahjo_host_contract::record::{
@@ -37,7 +39,15 @@ struct Claim {
     /// When it was answered, and what: the scope it was given, if any.
     answer: Option<(u64, Result<Option<String>, Refusal>)>,
     /// gpu-lock's or Host's end.
-    released: Option<(u64, Option<i32>)>,
+    released: Option<Released>,
+}
+
+#[derive(Clone, Copy)]
+struct Released {
+    at: u64,
+    exit: Option<i32>,
+    /// What Host's starter saw of the job, where it saw it end.
+    measured: Option<JobMeasured>,
 }
 
 /// A job's scope, as the meter saw it.
@@ -146,7 +156,7 @@ pub fn show(
         })
         .collect();
     let sessions = Sessions::of(claims.iter().map(|(id, claim)| (claim, ran_in(id, claim))));
-    let mut jobs: Vec<(PastJob, Option<&Scope>)> = claims
+    let mut jobs: Vec<(PastJob, Option<&Scope>, Option<JobMeasured>)> = claims
         .iter()
         .filter(|(_, claim)| from <= claim.at && claim.at <= now)
         .map(|(id, claim)| {
@@ -162,9 +172,10 @@ pub fn show(
                 job.within =
                     (claim.asked.within.clone()).filter(|outer| named.contains_key(outer.as_str()));
             }
-            (job, scope)
+            let measured = claim.released.and_then(|released| released.measured);
+            (job, scope, measured)
         })
-        .filter(|(job, _)| {
+        .filter(|(job, ..)| {
             let project = args.project.as_deref();
             let session = args.session.as_deref();
             project.is_none_or(|p| job.project.as_deref() == Some(p))
@@ -173,21 +184,33 @@ pub fn show(
                 })
         })
         .collect();
-    jobs.sort_by(|(a, _), (b, _)| (b.asked_at, &b.claim).cmp(&(a.asked_at, &a.claim)));
+    jobs.sort_by(|(a, ..), (b, ..)| (b.asked_at, &b.claim).cmp(&(a.asked_at, &a.claim)));
     let left_out = jobs.len().saturating_sub(limit as usize) as u32;
     jobs.truncate(limit as usize);
 
     let most = samples(
         dir,
         now,
-        jobs.iter().filter_map(|(_, scope)| *scope),
+        jobs.iter().filter_map(|(_, scope, _)| *scope),
         &mut tell,
     );
     let jobs = jobs
         .into_iter()
-        .map(|(mut job, scope)| {
+        .map(|(mut job, scope, measured)| {
             if let Some(scope) = scope {
                 measure(&mut job, scope, most.get(&scope.group));
+            }
+            // Its starter read it too, while no meter ran as well. Neither
+            // saw more than there was, so the larger is nearer.
+            if let Some(measured) = measured {
+                for (told, seen) in [
+                    (&mut job.held_at_least, measured.held),
+                    (&mut job.touched, measured.touched),
+                ] {
+                    if let Some(most) = told.value().copied().max(seen) {
+                        *told = Measured::Value(most);
+                    }
+                }
             }
             job
         })
@@ -269,7 +292,9 @@ fn claims(file: &Path, from: u64) -> std::io::Result<Claims> {
             ClaimEvent::Waited { reason, .. } => claim.waited_for.push(reason),
             ClaimEvent::Granted { unit, .. } => claim.answer = Some((at, Ok(unit))),
             ClaimEvent::Refused { why, .. } => claim.answer = Some((at, Err(why))),
-            ClaimEvent::Released { exit, .. } => claim.released = Some((at, exit)),
+            ClaimEvent::Released { exit, measured, .. } => {
+                claim.released = Some(Released { at, exit, measured });
+            }
             ClaimEvent::Asked(_) => {}
         }
     }
@@ -355,11 +380,14 @@ fn attribute(file: &Path, from: u64, scopes: &mut HashMap<String, Scope>) -> std
 fn job(id: &str, claim: &Claim, ran_in: &[&Scope]) -> PastJob {
     let asked = &claim.asked;
     let scope = claim.unit().and_then(|_| ran_in.first().copied());
+    let measured = claim.released.and_then(|released| released.measured);
     let runs = |scope: &&Scope| scope.ended.is_none() && !scope.gone;
     let (outcome, refused, ended_at) = match (claim.released, &claim.answer, scope) {
-        (Some((at, exit)), ..) => {
+        (Some(Released { at, exit, measured }), ..) => {
+            let was_killed = measured.is_some_and(|measured| measured.killed_for_memory);
             let outcome = match exit {
                 Some(0) => JobOutcome::Done,
+                Some(_) if was_killed => JobOutcome::StoppedForMemory,
                 Some(_) => JobOutcome::Failed,
                 None => JobOutcome::NoEnd,
             };
@@ -409,13 +437,15 @@ fn job(id: &str, claim: &Claim, ran_in: &[&Scope]) -> PastJob {
         started_at: match (&claim.answer, scope) {
             (_, Some(scope)) => Some(scope.at),
             (Some((at, Ok(None))), None) => Some(*at),
+            // The meter was down, and the job's starter was there.
+            (Some((at, Ok(_))), None) if measured.is_some() => Some(*at),
             _ => None,
         },
         ended_at,
         outcome,
         refused,
-        exit: claim.released.and_then(|(_, exit)| exit),
-        declared_memory: asked.declared.wsl_memory,
+        exit: claim.released.and_then(|released| released.exit),
+        declared_memory: asked.declared.wsl_memory.or(asked.declared.wsl_ceiling),
         reserved_memory: asked.applied.wsl_memory,
         reserved_windows_memory: asked.applied.windows_memory.filter(|bytes| *bytes > 0),
         gpu: asked.applied.gpu,

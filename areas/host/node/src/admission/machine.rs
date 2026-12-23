@@ -13,7 +13,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use super::starter::First;
@@ -86,6 +86,25 @@ pub struct Reader<'a> {
     handing_back: Option<Child>,
     /// Something to read on it ends a reading early.
     stop: Option<BorrowedFd<'a>>,
+}
+
+impl Program {
+    /// All it printed, however it ended; none when it did not in its time.
+    pub(super) fn says(&self, args: &[&str], stop: BorrowedFd) -> Option<String> {
+        let mut asking = Asking {
+            program: self.clone(),
+            left: None,
+        };
+        let ended = asking.run(args, Some(stop)).ok()?;
+        Some(ended.said)
+    }
+}
+
+/// How a program ended, and what it printed.
+struct Ended {
+    status: ExitStatus,
+    said: String,
+    errors: String,
 }
 
 struct Asking {
@@ -324,16 +343,37 @@ impl Reads for Reader<'_> {
 }
 
 impl Asking {
+    fn name(&self) -> String {
+        let name = self.program.path.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    }
+
     /// What the program says, asked with `args`.
     fn ask(&mut self, args: &[&str], stop: Option<BorrowedFd>) -> Result<String, NoAnswer> {
+        let Ended {
+            status,
+            said,
+            errors,
+        } = self.run(args, stop)?;
+        if status.success() {
+            return Ok(said);
+        }
+        let name = self.name();
+        let why = errors + &said;
+        let why = why.lines().map(str::trim).find(|line| !line.is_empty());
+        Err(NoAnswer::Failed(match why {
+            Some(why) => format!("{name}: {status}: {why}"),
+            None => format!("{name}: {status}"),
+        }))
+    }
+
+    fn run(&mut self, args: &[&str], stop: Option<BorrowedFd>) -> Result<Ended, NoAnswer> {
         if let Some(left) = &mut self.left {
             if left.ended().is_none() {
                 return Err(NoAnswer::Silent);
             }
             self.left = None;
         }
-        let name = self.program.path.file_name().unwrap_or_default();
-        let name = name.to_string_lossy().into_owned();
         let (mut first, mut out, mut errors) = match self.start(args) {
             Ok(started) => started,
             Err(error) => {
@@ -341,7 +381,7 @@ impl Asking {
                     Some(libc::EAGAIN | libc::ENOMEM | libc::EMFILE | libc::ENFILE) => {
                         NoAnswer::Silent
                     }
-                    _ => NoAnswer::NotThere(format!("{name}: {error}")),
+                    _ => NoAnswer::NotThere(format!("{}: {error}", self.name())),
                 });
             }
         };
@@ -359,15 +399,11 @@ impl Asking {
         if !is_in_time {
             return Err(NoAnswer::Silent);
         }
-        if status.success() {
-            return Ok(said(&mut out));
-        }
-        let why = said(&mut errors) + &said(&mut out);
-        let why = why.lines().map(str::trim).find(|line| !line.is_empty());
-        Err(NoAnswer::Failed(match why {
-            Some(why) => format!("{name}: {status}: {why}"),
-            None => format!("{name}: {status}"),
-        }))
+        Ok(Ended {
+            status,
+            said: said(&mut out),
+            errors: said(&mut errors),
+        })
     }
 
     fn start(&self, args: &[&str]) -> io::Result<(First, PipeReader, PipeReader)> {

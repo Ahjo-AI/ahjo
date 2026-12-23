@@ -166,6 +166,7 @@ fn ask(claim: &str, class: Class, needs: Needs) -> Ask {
         claim: claim.into(),
         class,
         needs,
+        from: None,
         unit: Some(format!("host-{claim}.scope")),
         asker: Asker {
             program: Measured::Value("cargo".into()),
@@ -176,6 +177,7 @@ fn ask(claim: &str, class: Class, needs: Needs) -> Ask {
             project_folder: Measured::not("a test"),
             session: Measured::not("a test"),
             within: None,
+            kind: None,
             declared: claims::Needs {
                 wsl_memory: None,
                 wsl_ceiling: None,
@@ -294,7 +296,7 @@ fn child() {
                 Err(error) => format!("error: {error}"),
             },
             Say::Confirm(claim, path) => done(host.confirm(&claim, &path)),
-            Say::Release(claim, exit) => done(host.release(&claim, exit)),
+            Say::Release(claim, exit) => done(host.release(&claim, exit, None)),
             Say::GiveUp(claim) => done(host.give_up(&claim)),
             Say::Stop => continue,
             Say::Run(claim, needs, together) => {
@@ -310,7 +312,7 @@ fn child() {
                 }
                 count_running(&dir, -1);
                 remove_group(&dir, &claim);
-                done(host.release(&claim, Some(0)))
+                done(host.release(&claim, Some(0), None))
             }
         };
         eprintln!("> {reply}");
@@ -499,7 +501,7 @@ impl Machine {
         let events = self.events(claim).into_iter();
         events
             .filter_map(|event| match event {
-                ClaimEvent::Released { exit, ended_by } => Some((exit, ended_by)),
+                ClaimEvent::Released { exit, ended_by, .. } => Some((exit, ended_by)),
                 _ => None,
             })
             .collect()
@@ -786,7 +788,7 @@ fn a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is() {
         change(&mut other);
         other.to_string().into_bytes()
     };
-    let newer = changed(&|ledger| ledger["version"] = 4.into());
+    let newer = changed(&|ledger| ledger["version"] = 5.into());
     let twice = changed(&|ledger| {
         let grant = ledger["granted"][0].clone();
         ledger["granted"].as_array_mut().unwrap().push(grant);
@@ -823,7 +825,7 @@ fn a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is() {
     }
     let error = refuses(&newer, "newer");
     assert!(
-        matches!(error, Error::OtherVersion { version: 4, .. }),
+        matches!(error, Error::OtherVersion { version: 5, .. }),
         "{error}"
     );
     std::fs::write(&file, &whole).unwrap();
@@ -837,7 +839,7 @@ fn a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is() {
     assert!(
         waits
             .reply()
-            .starts_with("error: Host's ledger is of version 4")
+            .starts_with("error: Host's ledger is of version 5")
     );
     std::fs::remove_file(&file).unwrap();
     let mut job = machine.job();
@@ -1241,7 +1243,7 @@ fn the_ledgers_words_are_those_of_its_version() {
     let machine = Machine::new("words", RULE);
     let starter = r#"{"boot_id":"b","pid":7,"started":9}"#;
     let text = format!(
-        r#"{{"version":3,"freed":3,"ended_at":6,"windows_ended_at":4,"card_ended_at":5,"granted":[{{"claim":"a","class":"user","granted_at":5,"needs":{{"hold":1,"ceiling":2,"windows":3,"card":{{"memory":4}},"all_cores":true}},"starter":{starter},"unit":"host-a.scope","group":{{"boot_id":"b","path":"jobs.slice/host-a.scope","inode":8}}}}],"waiting":[{{"claim":"c","class":"can_wait","asked_at":1,"repeated_at":2,"needs":{{"hold":1,"ceiling":1,"windows":0,"card":"whole","all_cores":false}},"starter":{starter},"unit":null,"waited_for":[["gpu_busy",false]]}}],"ended":[{{"claim":"e","starter":{starter}}}],"unseen_end_at":7,"card_reserved":"whole","card_shared":4,"unwritten":[{{"v":1,"boot_id":"b","claim":"e","at":1,"lost":0,"event":"released","exit":0,"ended_by":"self"}}]}}"#
+        r#"{{"version":4,"freed":3,"ended_at":6,"windows_ended_at":4,"card_ended_at":5,"granted":[{{"claim":"a","class":"user","granted_at":5,"needs":{{"hold":1,"ceiling":2,"windows":3,"card":{{"memory":4}},"all_cores":true}},"starter":{starter},"unit":"host-a.scope","group":{{"boot_id":"b","path":"jobs.slice/host-a.scope","inode":8}}}}],"waiting":[{{"claim":"c","class":"can_wait","asked_at":1,"repeated_at":2,"needs":{{"hold":1,"ceiling":1,"windows":0,"card":"whole","all_cores":false}},"starter":{starter},"unit":null,"waited_for":[["gpu_busy",false]]}}],"ended":[{{"claim":"e","starter":{starter}}}],"unseen_end_at":7,"card_reserved":"whole","card_shared":4,"unwritten":[{{"v":1,"boot_id":"b","claim":"e","at":1,"lost":0,"event":"released","exit":0,"ended_by":"self"}}]}}"#
     );
     std::fs::write(machine.dir.join("state/ledger.json"), &text).unwrap();
     let read = serde_json::to_value(machine.ledger()).unwrap();

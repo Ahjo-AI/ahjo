@@ -150,6 +150,7 @@ dependencies = [
  "anyhow",
  "axum",
  "flate2",
+ "inotify",
  "jiff",
  "memchr",
  "minisign",

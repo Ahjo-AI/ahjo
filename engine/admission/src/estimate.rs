@@ -4,6 +4,11 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The name and version a record gives of [`Kind::hold`]'s rule: another rule,
+/// or another number in it, is another version.
+pub const ESTIMATOR: &str = "most_and_a_quarter";
+pub const ESTIMATOR_VERSION: u32 = 1;
+
 /// A job shorter than this is judged by the peak the kernel kept, which
 /// counts file cache too: a few samples miss too much of it.
 const SHORT_MS: u64 = 10_000;

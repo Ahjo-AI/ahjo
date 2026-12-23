@@ -2,6 +2,7 @@
 
 mod config_migrate;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use ahjo::{AREAS, TOOL_SETS, install};
@@ -28,6 +29,7 @@ usage:
   ahjo uninstall desk|brain [NAME]                     take one instance's unit away
   ahjo installed [--json]                              what is installed here, and its health
   ahjo connect swarm|desk|brain [NAME] on|off          its connections to the apps installed here
+  ahjo host run [--memory GiB] ... -- command          run a command once this machine has room for it
   ahjo mcp [--area name]... [--node addr:port]         the node's commands as MCP tools on stdio
   ahjo kinds                                           who owns which frame kinds
   ahjo hook <url> [--then command...] [payload]        (run by a program's own hook)
@@ -123,6 +125,20 @@ command to run with the same payload."
     })
 }
 
+/// Whether a noun's arguments name no verb, and at most the node to ask.
+fn is_for_help(args: &[String]) -> bool {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--node" => drop(args.next()),
+            "--help" | "-h" => {}
+            flag if flag.starts_with("--node=") => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 fn usage(why: impl std::fmt::Display, usage: &str) -> anyhow::Error {
     cli::Usage(format!("{why}\n{usage}")).into()
 }
@@ -138,17 +154,72 @@ fn asks_help(args: &[String]) -> bool {
     flagged(args, &["--help", "-h"])
 }
 
-#[tokio::main]
-async fn main() {
-    let mut args = std::env::args().skip(1);
-    let command = args.next().unwrap_or_default();
-    let args: Vec<String> = args.collect();
-    let json = flagged(&args, &["--json"]);
-    let code = match run(&command, &args).await {
-        Ok(code) => code,
-        Err(error) => failed(&error, json),
-    };
-    std::process::exit(code);
+fn main() {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if let Some(code) = host_verb(&args) {
+        std::process::exit(code);
+    }
+    let words: Result<Vec<String>, OsString> =
+        args.into_iter().map(OsString::into_string).collect();
+    let words = words.unwrap_or_else(|word| {
+        eprintln!("ahjo: {} is not UTF-8", word.display());
+        std::process::exit(2);
+    });
+    let mut words = words.into_iter();
+    let command = words.next().unwrap_or_default();
+    let args: Vec<String> = words.collect();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("start the runtime");
+    runtime.block_on(async {
+        let json = flagged(&args, &["--json"]);
+        let code = match run(&command, &args).await {
+            Ok(code) => code,
+            Err(error) => failed(&error, json),
+        };
+        std::process::exit(code);
+    })
+}
+
+/// Runs one of the binary's own verbs below `host` and answers its exit
+/// code, or takes no part. It comes before the runtime, whose threads a job's
+/// signals must not reach, and a job's arguments need not be UTF-8.
+#[cfg(target_os = "linux")]
+fn host_verb(args: &[OsString]) -> Option<i32> {
+    if args.first()? != "host" {
+        return None;
+    }
+    let verb = args.get(1)?.clone();
+    ahjo_host::admission::command::run(&verb, args.get(2..)?.to_vec())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn host_verb(args: &[OsString]) -> Option<i32> {
+    let verb = format!("{} {}", args.first()?.to_str()?, args.get(1)?.to_str()?);
+    ahjo::HOST_VERBS.contains(&verb.as_str()).then(|| {
+        let why = format!("ahjo {verb} is for Linux: it starts a job in a systemd scope");
+        failed(&Error::new("not_here", why).into(), false)
+    })
+}
+
+/// `ahjo host` and its help: the binary's own verbs, which need no node, and
+/// then the node's.
+async fn host_help(args: &[String]) -> Result<i32> {
+    println!(
+        "This machine's own verbs, for Linux, which need no node (--help says more):
+  ahjo host run      wait until there is room for a command, and run it
+  ahjo host create   make the ledger of a new state folder"
+    );
+    println!("\nThe node's:");
+    match cli::run("host", args, &mut std::io::stdout()).await {
+        // Help is still help with no node running.
+        Err(error) if error.is::<Unreachable>() && !flagged(args, &["--node"]) => {
+            println!("  listed here while it runs: {error:#}");
+            Ok(0)
+        }
+        told => told,
+    }
 }
 
 /// Says why a command did not run, on stderr, and answers its exit code: 3
@@ -235,6 +306,7 @@ async fn run(command: &str, args: &[String]) -> Result<i32> {
             format!("unknown flag {flag}"),
             "ahjo --help lists the commands",
         )),
+        "host" if is_for_help(args) => host_help(args).await,
         noun => {
             cli::run_with_files(
                 noun,
@@ -298,6 +370,9 @@ async fn help(args: &[String]) -> Result<i32> {
         let node: Vec<String> = node
             .map(|node| vec!["--node".to_owned(), node.to_owned()])
             .unwrap_or_default();
+        if noun == "host" {
+            return host_help(&node).await;
+        }
         return cli::run(noun, &node, &mut std::io::stdout()).await;
     }
     println!("{USAGE}");

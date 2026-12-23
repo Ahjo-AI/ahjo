@@ -1,14 +1,15 @@
 //! Starts a job once it has room, and stays beside it until it has ended.
 //!
 //! The job waits behind a gate ([`super::gate`]) in its own scope, and the
-//! gate opens only once the ledger says that scope holds the grant. So a
+//! gate says that it is there and opens only once the ledger says that scope holds the grant. So a
 //! starter killed at any moment leaves no job, or a job with its grant. The
 //! starter is outside the scope: it measures the job, passes on what the job
 //! is asked, and ends as the job ended.
 
 use std::ffi::OsString;
-use std::io::{PipeWriter, Write as _};
+use std::io::{Read as _, Write as _};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -16,19 +17,24 @@ use std::time::{Duration, Instant};
 
 use ahjo_admission::CardNeed;
 use ahjo_admission::estimate::Ended;
-use ahjo_host_contract::claims::GpuNeed;
+use ahjo_host_contract::claims::{FigureFrom, GpuNeed, JobMeasured};
 
-use super::scope::{COULD_NOT_START, OPEN, Scope, Scopes, become_it};
+use super::scope::{COULD_NOT_START, OPEN, READY, Scope, Scopes, become_it};
 use super::signals::{Heard, Signals, die_of, sleep};
-use super::{Admission, Ask, Error, Grant, Outcome, Reads, Sccache, Standing, identity, needs};
+use super::{
+    Admission, Ask, Error, Grant, Outcome, Reads, Sccache, Standing, identity, needs, words,
+};
 use crate::meter::cgroup;
 
 /// Tells a job its claim's id, for the record of what it asks in turn. It is
 /// no proof of being in that job: a daemon takes its environment along.
 pub const CLAIM_VARIABLE: &str = "HOST_CLAIM";
 
+/// Tells a job the folder its claim is in, for what it asks in turn.
+pub const STATE_VARIABLE: &str = "HOST_STATE";
+
 const NO_ROOM: i32 = 75;
-const LEDGER_UNREADABLE: i32 = 69;
+pub(super) const LEDGER_UNREADABLE: i32 = 69;
 
 /// Between looks for a group that is about to appear, or to end.
 const SOON: Duration = Duration::from_millis(5);
@@ -137,21 +143,36 @@ impl<S: Scopes> Starter<S> {
             }
         }
 
+        // Before the wait, which can be long.
+        if let Some(why) = self.scopes.fail(signals.as_fd()) {
+            return match signals.next() {
+                Some(heard) => unmeasured(Exit::Signal(heard.number)),
+                None => fails(
+                    COULD_NOT_START,
+                    &format!("No job can be started now: {why}"),
+                ),
+            };
+        }
+
+        let tell = |words: String| (self.admission.tell)(&words);
+        let name = job.ask.asker.program_name().to_owned();
+        let declared = job.ask.asker.declared.clone();
+        let needs = job.ask.needs.clone();
+        let from = job.ask.from.as_ref().map(|from| from.wsl_memory.clone());
+        let from = from.unwrap_or(FigureFrom::Declared);
         let claim = job.ask.claim.clone();
         let unit = format!("host-{claim}.scope");
-        let ceiling = job.ask.needs.ceiling;
+        let ceiling = needs.ceiling;
         let kind = needs::kind_of(&job.ask.asker.project_folder, &job.ask.asker.program);
         job.ask.unit = Some(unit.clone());
         let stop = Some(signals.as_fd());
+        if needs.hold == self.admission.limits.pool {
+            tell(words::takes_the_pool(&name, &from));
+        }
         match signals.stoppable(|| self.admission.wait(job.ask, read, stop)) {
             Ok(Outcome::Granted) => {}
             Ok(Outcome::Refused(short)) => {
-                let available = short.available.map_or("unknown".into(), |a| a.to_string());
-                let why = format!(
-                    "There is no room for this job: {:?} needs {} and has {available}",
-                    short.limit, short.needed
-                );
-                return fails(NO_ROOM, &why);
+                return fails(NO_ROOM, &words::never_fits(&name, &short));
             }
             Ok(Outcome::CardFails(why)) => {
                 let why = format!("The graphics card does not answer: {why}");
@@ -167,6 +188,7 @@ impl<S: Scopes> Starter<S> {
         if let Some(sccache) = &self.sccache {
             self.start_sccache(sccache, signals);
         }
+        tell(words::starts(&name, &needs, &from));
         let slice = &self.admission.job_slice;
         let program = Path::new(&program).file_name().unwrap_or(&program);
         let mut command = self.scopes.for_job(Scope {
@@ -175,7 +197,10 @@ impl<S: Scopes> Starter<S> {
             ceiling,
             program: &program.to_string_lossy(),
         });
-        command.args(&self.gate).env(CLAIM_VARIABLE, &claim);
+        command
+            .args(&self.gate)
+            .env(CLAIM_VARIABLE, &claim)
+            .env(STATE_VARIABLE, &self.admission.folder);
         let path = slice.join(unit);
         match self.start(&claim, &path, command, &job.command, signals) {
             Ok(first) => {
@@ -184,8 +209,10 @@ impl<S: Scopes> Starter<S> {
                 let end = self.follow(first, &path, signals);
                 let lasted_ms = began.elapsed().as_millis() as u64;
                 // How the job ended is known, whatever becomes of the ledger.
-                if let Err(why) = self.admission.release(&claim, Some(end.exit.code())) {
-                    (self.admission.tell)(&format!(
+                let measured = end.peak.measured();
+                let code = Some(end.exit.code());
+                if let Err(why) = self.admission.release(&claim, code, Some(measured)) {
+                    tell(format!(
                         "The end of this job is not in Host's ledger: {why}"
                     ));
                 }
@@ -193,8 +220,9 @@ impl<S: Scopes> Starter<S> {
                 if let Some((kind, ended)) = kind.zip(ended)
                     && let Err(why) = self.admission.has_learned(&kind, &ended)
                 {
-                    (self.admission.tell)(&format!("Host's estimates lack this job: {why}"));
+                    tell(format!("Host's estimates lack this job: {why}"));
                 }
+                tell(words::ended(&name, &declared, &measured));
                 end
             }
             Err(NotStarted::ToldToStop(signal)) => unmeasured(Exit::Signal(signal)),
@@ -214,7 +242,8 @@ impl<S: Scopes> Starter<S> {
         job: &[OsString],
         signals: &Signals,
     ) -> Result<First, NotStarted> {
-        let spawned = std::io::pipe().and_then(|(gates, ours)| {
+        let spawned = UnixStream::pair().and_then(|(gates, ours)| {
+            ours.set_nonblocking(true)?;
             let gates = OwnedFd::from(gates);
             let fd = gates.as_raw_fd();
             command.arg(fd.to_string()).args(job);
@@ -245,14 +274,15 @@ impl<S: Scopes> Starter<S> {
         }
     }
 
-    /// Lets the job begin once its group holds the grant. The gate's pipe
-    /// closes as this returns: after an error no job can begin.
+    /// Lets the job begin once its gate is there and its group holds the
+    /// grant. The gate's socket closes as this returns: after an error no job
+    /// can begin.
     fn open_gate(
         &self,
         claim: &str,
         path: &Path,
         first: &mut First,
-        mut gate: PipeWriter,
+        mut gate: UnixStream,
         signals: &Signals,
     ) -> Result<(), NotStarted> {
         let last = Instant::now() + self.appears_within;
@@ -261,18 +291,24 @@ impl<S: Scopes> Starter<S> {
             Some(heard) => Err(NotStarted::ToldToStop(heard.number)),
             None => Ok(()),
         };
-        while !cgroup::processes(&group).contains(&first.child.id()) {
+        let mut is_there = false;
+        loop {
+            let mut said = [0];
+            is_there |= gate.read(&mut said).is_ok() && said == [READY];
+            if is_there && cgroup::processes(&group).contains(&first.child.id()) {
+                break;
+            }
             let ended = first.ended();
             // First: what ended it can be what this process heard too.
             is_told_to_stop()?;
             if let Some(status) = ended {
                 return Err(NotStarted::Failed(format!(
-                    "its scope was not made ({status})"
+                    "its scope or its gate in it was not made ({status})"
                 )));
             }
             if Instant::now() >= last {
                 return Err(NotStarted::Failed(format!(
-                    "its scope did not appear within {:?}",
+                    "its scope and its gate did not appear within {:?}",
                     self.appears_within
                 )));
             }
@@ -312,7 +348,7 @@ impl<S: Scopes> Starter<S> {
     /// was confirmed: after a failed write that is not known.
     fn give_back(&self, claim: &str) {
         let given = self.admission.give_up(claim);
-        if let Err(why) = given.or_else(|_| self.admission.release(claim, None)) {
+        if let Err(why) = given.or_else(|_| self.admission.release(claim, None, None)) {
             (self.admission.tell)(&format!(
                 "The room of the claim {claim} was not given back, and is once this process \
                  has ended: {why}"
@@ -374,6 +410,7 @@ impl<S: Scopes> Starter<S> {
             .arg(&sccache.program)
             .arg("--start-server")
             .env_remove(CLAIM_VARIABLE)
+            .env_remove(STATE_VARIABLE)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -427,11 +464,10 @@ impl First {
 /// runs it is asked, as it was when the job was started without a starter;
 /// after that, all that is left in the `group` is.
 fn pass_on(heard: Heard, first: Option<&First>, group: &Path) {
-    let from_keys = [libc::SIGINT, libc::SIGQUIT].contains(&heard.number) && heard.is_from_terminal;
     // Each fails only for a process that has just ended.
     match first {
         // The terminal has sent it to the job as well.
-        Some(_) if from_keys => {}
+        Some(_) if is_the_jobs_too(heard) => {}
         // SAFETY: the pidfd is open.
         Some(first) => unsafe {
             let fd = first.process.as_raw_fd();
@@ -444,11 +480,32 @@ fn pass_on(heard: Heard, first: Option<&First>, group: &Path) {
     send_all(group, libc::SIGCONT);
 }
 
+/// The terminal sent it to all of its foreground: a key, or the hangup once
+/// the shell that led the session is gone. The hangup of a terminal whose
+/// session this process leads is sent to this process alone.
+fn is_the_jobs_too(heard: Heard) -> bool {
+    // SAFETY: both only read.
+    let leads = || unsafe { libc::getsid(0) == libc::getpid() };
+    heard.is_from_terminal
+        && match heard.number {
+            libc::SIGINT | libc::SIGQUIT => true,
+            libc::SIGHUP => !leads(),
+            _ => false,
+        }
+}
+
+/// To every process in the group and in those below it.
 fn send_all(group: &Path, signal: i32) {
     // One outside this pid namespace is listed as 0.
     for pid in cgroup::processes(group).into_iter().filter(|pid| *pid != 0) {
         // SAFETY: a signal to one process.
         unsafe { libc::kill(pid as i32, signal) };
+    }
+    // One that goes meanwhile has nothing left in it.
+    for below in std::fs::read_dir(group).into_iter().flatten().flatten() {
+        if below.file_type().is_ok_and(|kind| kind.is_dir()) {
+            send_all(&below.path(), signal);
+        }
     }
 }
 
@@ -506,6 +563,16 @@ impl Peak {
         self.was_killed_for_memory |= has_been("oom_kill");
     }
 
+    /// As the record keeps it.
+    pub fn measured(&self) -> JobMeasured {
+        JobMeasured {
+            held: self.held,
+            touched: self.touched,
+            hit_ceiling: self.hit_ceiling,
+            killed_for_memory: self.was_killed_for_memory,
+        }
+    }
+
     /// The job as an estimate counts it, none where nothing was read of it.
     pub(super) fn ended(&self, lasted_ms: u64, ceiling: u64) -> Option<Ended> {
         let most_held = sum(self.held, self.beside.filter(|_| self.held.is_some()));
@@ -556,7 +623,7 @@ impl Exit {
 
 /// The group this process is in, below the cgroup root.
 pub fn own_group(proc: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(proc.join("self/cgroup")).ok()?;
+    let text = std::fs::read_to_string(proc.join(format!("{}/cgroup", std::process::id()))).ok()?;
     let path = text.lines().find_map(|line| line.strip_prefix("0::/"))?;
     Some(path.into())
 }
@@ -568,8 +635,9 @@ mod tests {
     #[test]
     fn a_process_knows_its_group() {
         let proc = ahjo_testkit::fresh_dir("own-group");
-        std::fs::create_dir(proc.join("self")).unwrap();
-        let file = proc.join("self/cgroup");
+        let own = proc.join(std::process::id().to_string());
+        std::fs::create_dir(&own).unwrap();
+        let file = own.join("cgroup");
         std::fs::write(&file, "1:name=x:/other\n0::/jobs.slice/host-a.scope\n").unwrap();
         assert_eq!(own_group(&proc), Some("jobs.slice/host-a.scope".into()));
         std::fs::remove_dir_all(proc).unwrap();

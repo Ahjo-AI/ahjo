@@ -12,7 +12,7 @@ use super::identity::{Group, Process};
 /// The version of the file's shape. Any change of it is a new version, an
 /// added field too: a build that does not know a field would write the file
 /// back without it, so it refuses the file.
-pub const LEDGER_VERSION: u32 = 3;
+pub const LEDGER_VERSION: u32 = 4;
 
 /// More than any machine has, in bytes (a pebibyte), and more claims than
 /// one could hold: below them no sum the decision makes overflows.

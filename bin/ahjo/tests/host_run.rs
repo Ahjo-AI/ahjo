@@ -1,0 +1,760 @@
+//! `ahjo host run` through the binary, with real processes.
+//!
+//! `systemd-run`, `systemctl` and the programs that tell of Windows and the
+//! graphics card are shell scripts. The cgroup tree and the process table are
+//! plain folders: a process is in a group while it has the group's fifo open,
+//! which what it starts inherits, and a shell at its other end takes the
+//! folder away once nobody has it.
+#![cfg(target_os = "linux")]
+
+use std::ffi::OsStr;
+use std::fs::File;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+use ahjo_host::history;
+use ahjo_host::meter::hours::PrivateList;
+use ahjo_host_contract::claims::{
+    Asked, ClaimClass, ClaimEvent, ClaimLine, EndedBy, FigureFrom, GpuNeed, JobMeasured,
+};
+use ahjo_host_contract::history::{HeavyList, JobOutcome, PastJob};
+use ahjo_host_contract::record::Measured;
+use ahjo_testkit::warden::Warden;
+use inotify::{Inotify, WatchMask};
+use serde_json::Value;
+
+const GIB: u64 = 1 << 30;
+
+/// Starts the binary with a place of its own in the made-up process table,
+/// in the group `$GROUP`.
+const ENTER: &str = r#"P="$D/proc/$$"; mkdir -p "$P"; ln -sf "/proc/$$/stat" "$P/stat"
+printf '0::/%s\n' "${GROUP:-elsewhere.slice}" > "$P/cgroup"; exec "$@""#;
+
+/// Puts its process in the unit's group, and becomes what comes after `--`.
+const SYSTEMD_RUN: &str = r#"#!/bin/sh
+printf '%s\n' "$@" > "$D/systemd-run-was-told"
+while [ "$1" != -- ]; do
+    case $1 in --unit=*) U=${1#--unit=} ;; esac
+    shift
+done
+shift
+[ ! -e "$D/no-scope" ] || exit 1
+G="$D/cgroup/jobs.slice/$U"
+mkfifo "$D/fifo-$U"
+setsid sh -c 'cat "$1"; printf "populated 0\n" > "$2/events"
+    mv "$2/events" "$2/cgroup.events"; mv "$2" "$3" && rm -r "$3"' \
+    keeper "$D/fifo-$U" "$G" "$D/old-$U" < /dev/null > /dev/null 2>&1 &
+exec 9> "$D/fifo-$U"
+N="$D/new-$U"; mkdir "$N"
+printf 'populated 1\n' > "$N/cgroup.events"; echo $$ > "$N/cgroup.procs"
+printf 'anon %s\nshmem 0\nkernel 0\n' 268435456 > "$N/memory.stat"; echo 536870912 > "$N/memory.peak"
+printf 'max 0\noom_kill 0\n' > "$N/memory.events"
+mv "$N" "$G"
+[ ! -e "$D/no-gate" ] || { shift; set -- "$D/no-gate/there" "$@"; }
+export GROUP="jobs.slice/$U"
+exec "$@"
+"#;
+
+const SYSTEMCTL: &str = r#"#!/bin/sh
+state=$(cat "$D/systemd" 2> /dev/null || echo running); echo "$state"; [ "$state" = running ]
+"#;
+
+/// In the job: `begin`, and a wait that never outlives the test's folder.
+const PRELUDE: &str = r#"
+begin() { echo "$HOST_CLAIM" > "$D/began"; }
+wait_for() { while [ ! -e "$D/$1" ] && [ ! -e "$D/over" ] && [ -d "$D/state" ]; do sleep 0.01; done; }
+"#;
+
+struct Machine {
+    dir: PathBuf,
+    /// Ends the scripts, however the test ends.
+    _over: Warden,
+}
+
+impl Machine {
+    /// Its pool is 4 GiB.
+    fn new(label: &str) -> Machine {
+        let dir = ahjo_testkit::fresh_dir(&format!("host-run-{label}"));
+        for folder in ["state", "bin", "home", "cgroup/jobs.slice", "proc"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        let machine = Machine {
+            _over: Warden::new(r#"touch "$1/over""#, &[dir.as_os_str()]),
+            dir,
+        };
+        for own in ["self", "sys"] {
+            symlink(
+                Path::new("/proc").join(own),
+                machine.dir.join("proc").join(own),
+            )
+            .unwrap();
+        }
+        let kib = |gib: u64| gib << 20;
+        machine.put(
+            "proc/meminfo",
+            &format!(
+                "MemTotal: {} kB\nMemAvailable: {} kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n",
+                kib(32),
+                kib(30)
+            ),
+        );
+        machine.put("cgroup/cgroup.procs", "");
+        machine.put("cgroup/jobs.slice/cgroup.events", "populated 0\n");
+        machine.script("systemd-run", SYSTEMD_RUN);
+        machine.script("systemctl", SYSTEMCTL);
+        for file in ["groups.jsonl", "attribution.jsonl"] {
+            machine.put(&format!("state/{file}"), "");
+        }
+        machine.settings("");
+        let made = machine.ends(&["create"]);
+        assert_eq!((made.code(), machine.said()), (Some(0), String::new()));
+        machine
+    }
+
+    fn settings(&self, more: &str) {
+        let dir = self.dir.display();
+        self.put(
+            "state/settings.toml",
+            &format!(
+                "slice = \"jobs.slice\"\npool_gib = 4\ncgroups = \"{dir}/cgroup\"\n\
+                 proc = \"{dir}/proc\"\nlook_every_s = 0.05\nsample_every_s = 0.01\n{more}"
+            ),
+        );
+    }
+
+    fn put(&self, file: &str, text: &str) {
+        std::fs::write(self.dir.join(file), text).unwrap();
+    }
+
+    /// One that another test's fork holds open for writing cannot be started,
+    /// so another process writes it.
+    fn script(&self, name: &str, text: &str) {
+        let file = self.dir.join("bin").join(name);
+        let written = Command::new("sh")
+            .args(["-c", r#"printf %s "$1" > "$2"; chmod +x "$2""#, "sh", text])
+            .arg(&file)
+            .status();
+        assert!(written.unwrap().success());
+    }
+
+    fn text(&self, file: &str) -> String {
+        std::fs::read_to_string(self.dir.join(file)).unwrap_or_default()
+    }
+
+    fn said(&self) -> String {
+        self.text("said")
+    }
+
+    /// `ahjo host <args>` by the program `ahjo`, with no state folder named.
+    fn bare(&self, ahjo: &Path, args: &[&OsStr]) -> Command {
+        let mut command = Command::new("sh");
+        let path = std::env::var("PATH").unwrap();
+        let said = File::options()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("said"));
+        command
+            .args(["-c", ENTER, "sh"])
+            .arg(ahjo)
+            .arg("host")
+            .args(args)
+            .env("D", &self.dir)
+            .env("AHJO", ahjo)
+            .env("ENTER", ENTER)
+            .env("PATH", format!("{}/bin:{path}", self.dir.display()))
+            .env("HOME", self.dir.join("home"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(said.unwrap());
+        // What this test runs in is not to show in it.
+        for name in [
+            "GROUP",
+            "HOST_CLAIM",
+            "HOST_STATE",
+            "CLAUDE_CODE_SESSION_ID",
+            "CODEX_THREAD_ID",
+            "FREEHAND_SESSION",
+            "TMUX_PANE",
+            "CARGO_HOME",
+            "RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+        ] {
+            command.env_remove(name);
+        }
+        command
+    }
+
+    /// With this machine's state folder.
+    fn command(&self, args: &[&str]) -> Command {
+        let state = format!("--state={}", self.dir.join("state").display());
+        let mut all = vec![args[0].as_ref(), OsStr::new(&state)];
+        all.extend(args[1..].iter().map(OsStr::new));
+        self.bare(Path::new(env!("CARGO_BIN_EXE_ahjo")), &all)
+    }
+
+    #[track_caller]
+    fn ends(&self, args: &[&str]) -> ExitStatus {
+        Run(self.command(args).spawn().unwrap()).ends()
+    }
+
+    /// The exit code of what `args` ask, and what it said.
+    #[track_caller]
+    fn told(&self, args: &[&str]) -> (Option<i32>, String) {
+        let before = self.said().len();
+        let status = self.ends(args);
+        (status.code(), self.said()[before..].to_owned())
+    }
+
+    /// Runs a shell script as the job.
+    fn start(&self, options: &[&str], script: &str) -> Run {
+        let script = format!("{PRELUDE}{script}");
+        let mut args = vec!["run"];
+        args.extend(options);
+        args.extend(["--", "sh", "-c", &script]);
+        Run(self.command(&args).spawn().unwrap())
+    }
+
+    fn until_has(&self, file: &str) {
+        until(file, || self.dir.join(file).exists());
+    }
+
+    fn until_said(&self, words: &str) {
+        until(words, || self.said().contains(words));
+    }
+
+    /// Until the starter of the one job there is has read all it reads of it
+    /// once from now on.
+    fn until_measured(&self) {
+        let unit = self.ledger()["granted"][0]["unit"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let last = self
+            .dir
+            .join("cgroup/jobs.slice")
+            .join(unit)
+            .join("memory.events");
+        let mut reads = Inotify::init().unwrap();
+        reads.watches().add(last, WatchMask::CLOSE_NOWRITE).unwrap();
+        reads.read_events_blocking(&mut [0; 4096]).unwrap();
+    }
+
+    fn ledger(&self) -> Value {
+        serde_json::from_str(&self.text("state/ledger.json")).unwrap()
+    }
+
+    fn record(&self) -> Vec<ClaimLine> {
+        let text = self.text("state/claims.jsonl");
+        let lines = text.lines().map(serde_json::from_str);
+        lines.collect::<Result<_, _>>().unwrap()
+    }
+
+    fn asked(&self) -> Vec<Asked> {
+        let lines = self.record().into_iter();
+        lines
+            .filter_map(|line| match line.event {
+                ClaimEvent::Asked(asked) => Some(*asked),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn released(&self) -> Vec<(Option<i32>, Option<EndedBy>, Option<JobMeasured>)> {
+        let lines = self.record().into_iter();
+        lines
+            .filter_map(|line| match line.event {
+                ClaimEvent::Released {
+                    exit,
+                    ended_by,
+                    measured,
+                } => Some((exit, ended_by, measured)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// As a node whose meter saw none of them lists them.
+    fn past_jobs(&self) -> Vec<PastJob> {
+        self.put("private.json", r#"{"roots": []}"#);
+        let private = PrivateList {
+            list: Some(self.dir.join("private.json")),
+            home: None,
+        };
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+        let args = HeavyList::default();
+        let records = self.dir.join("state");
+        let listed = history::show(Some(&records), &private, args, "n".into(), now);
+        listed.unwrap().jobs
+    }
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("said: {}", self.said());
+        } else {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+struct Run(Child);
+
+impl Run {
+    #[track_caller]
+    fn ends(&mut self) -> ExitStatus {
+        let mut status = None;
+        until("ahjo to end", || {
+            status = self.0.try_wait().unwrap();
+            status.is_some()
+        });
+        status.unwrap()
+    }
+
+    fn send(&self, signal: &str) {
+        let pid = self.0.id().to_string();
+        let sent = Command::new("sh")
+            .args(["-c", r#"kill -s "$1" "$2""#, "sh", signal, &pid])
+            .status();
+        assert!(sent.unwrap().success());
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[track_caller]
+fn until(what: &str, mut is_so: impl FnMut() -> bool) {
+    let last = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(60));
+    while !is_so() {
+        assert!(Instant::now() < last, "waited too long for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+const MEASURED: JobMeasured = JobMeasured {
+    held: Some(GIB / 4),
+    touched: Some(GIB / 2),
+    hit_ceiling: false,
+    killed_for_memory: false,
+};
+
+#[test]
+fn a_job_runs_and_is_found_among_past_jobs_with_what_it_held() {
+    let machine = Machine::new("job");
+    let options = ["--memory", "2", "--kind", "build:app", "--all-cores"];
+    let mut run = machine.start(&options, "begin; wait_for end; exit 7 # a-secret");
+    machine.until_has("began");
+    let granted = &machine.ledger()["granted"];
+    let claim = granted[0]["claim"].as_str().unwrap().to_owned();
+    assert_eq!(machine.text("began"), format!("{claim}\n"));
+    let told = machine.text("systemd-run-was-told");
+    for line in [
+        "--slice=jobs.slice".to_owned(),
+        format!("--unit=host-{claim}.scope"),
+        format!("--property=MemoryMax={}", 2 * GIB),
+        format!("--property=MemorySwapMax={}", 2 * GIB),
+    ] {
+        assert!(told.lines().any(|told| told == line), "{line} in {told}");
+    }
+    machine.until_measured();
+    machine.put("end", "");
+    assert_eq!(run.ends().code(), Some(7));
+    assert_eq!(
+        machine.said(),
+        "ahjo host: sh starts: 2 GiB of memory is reserved for it, as asked for, and it may use \
+         2 GiB at most\n\
+         ahjo host: sh ended: declared 2 GiB, held 0.25 GiB, touched 0.5 GiB\n"
+    );
+
+    let asked = &machine.asked()[0];
+    assert_eq!(asked.kind.as_deref(), Some("build:app"));
+    assert_eq!(asked.class, Some(ClaimClass::Agent));
+    let from = asked.applied_from.as_ref().unwrap();
+    assert_eq!(from.wsl_ceiling, FigureFrom::Declared);
+    assert_eq!(from.wsl_memory, FigureFrom::Declared);
+    assert_eq!(from.windows_memory, FigureFrom::Default);
+    let ended = (Some(7), Some(EndedBy::Itself), Some(MEASURED));
+    assert_eq!(machine.released(), [ended]);
+    assert!(!machine.text("state/claims.jsonl").contains("a-secret"));
+
+    let [past] = &machine.past_jobs()[..] else {
+        panic!("not one job");
+    };
+    assert_eq!((past.outcome, past.exit), (JobOutcome::Failed, Some(7)));
+    assert_eq!(past.held_at_least, Measured::Value(GIB / 4));
+    assert_eq!(past.touched, Measured::Value(GIB / 2));
+    assert!(past.started_at.is_some() && past.ended_at.is_some());
+}
+
+/// One that would never end by itself.
+#[test]
+fn a_service_is_told_to_stop_and_is_a_past_job_too() {
+    let machine = Machine::new("service");
+    let script = "trap 'exit 0' TERM; begin; wait_for never; exit 1";
+    let mut run = machine.start(&["--hold=0.5", "--memory=1"], script);
+    machine.until_has("began");
+    machine.until_measured();
+    run.send("TERM");
+    assert_eq!(run.ends().code(), Some(0));
+    assert!(
+        machine
+            .said()
+            .contains("declared 0.5 GiB and at most 1 GiB, held")
+    );
+    let past = machine.past_jobs();
+    assert_eq!(past.len(), 1);
+    assert_eq!(past[0].outcome, JobOutcome::Done);
+    assert_eq!(past[0].held_at_least, Measured::Value(GIB / 4));
+}
+
+#[test]
+fn a_job_ended_by_a_signal_ends_ahjo_the_same_way() {
+    use std::os::unix::process::ExitStatusExt as _;
+    let machine = Machine::new("signal");
+    let mut run = machine.start(&["--memory=1"], "kill -KILL $$");
+    assert_eq!(run.ends().signal(), Some(9));
+}
+
+#[test]
+fn a_job_the_kernel_killed_for_memory_is_said_and_listed_as_that() {
+    let machine = Machine::new("oom");
+    let script = r#"G="$D/cgroup/$GROUP"
+        printf 'max 3\noom_kill 1\n' > "$G/new"; mv "$G/new" "$G/memory.events"
+        begin; wait_for end; exit 137"#;
+    let mut run = machine.start(&["--memory=1"], script);
+    machine.until_has("began");
+    machine.until_measured();
+    machine.put("end", "");
+    assert_eq!(run.ends().code(), Some(137));
+    let said = machine.said();
+    assert!(
+        said.contains("held at least 0.25 GiB, touched at least 0.5 GiB. The kernel"),
+        "{said}"
+    );
+    assert_eq!(machine.past_jobs()[0].outcome, JobOutcome::StoppedForMemory);
+}
+
+#[test]
+fn without_a_state_folder_it_names_heavy() {
+    let machine = Machine::new("none");
+    let ahjo = Path::new(env!("CARGO_BIN_EXE_ahjo"));
+    let args = ["run", "--memory", "1", "--", "touch"].map(OsStr::new);
+    let ran = machine.dir.join("ran");
+    let args = [&args[..], &[ran.as_os_str()]].concat();
+    let status = Run(machine.bare(ahjo, &args).spawn().unwrap()).ends();
+    assert_eq!(status.code(), Some(69));
+    assert_eq!(
+        machine.said(),
+        "ahjo host: Host does not give out room on this machine yet: use heavy run, or \
+         run_gpu_job.sh for the graphics card\n"
+    );
+    assert!(!ran.exists());
+}
+
+#[test]
+fn a_wrong_command_line_is_refused_in_words_and_asks_for_nothing() {
+    let machine = Machine::new("wrong");
+    for (options, words) in [
+        (
+            &["--memory", "much"][..],
+            "--memory much is not a size: write how many GiB",
+        ),
+        (&["--memory", "0"], "--memory 0 is not a size"),
+        (&["--memory", "-1"], "--memory -1 is not a size"),
+        (&["--memory", "NaN"], "--memory NaN is not a size"),
+        (&["--memory", "inf"], "--memory inf is not a size"),
+        (&["--memory", "9999999999"], "is not a size"),
+        (&["--hold", "0"], "--hold 0 is not a size"),
+        (
+            &["--windows-memory", "4G"],
+            "--windows-memory 4G is not a size",
+        ),
+        (&["--card", "half"], "write whole, or the GiB it needs"),
+        (&["--card", "0"], "--card 0 is not a size"),
+        (
+            &["--hold", "2", "--memory", "1"],
+            "--hold is more than --memory",
+        ),
+        (&["--class", "root"], "write user, agent or can-wait"),
+        (&["--kind", "My Build"], "--kind My Build is none"),
+        (&["--all-cores=no"], "--all-cores takes no value"),
+        (&["--memory"], "--memory needs a value"),
+        (&["--cores", "4"], "--cores is no option"),
+        (&["make"], "make is no option: write -- before the command"),
+    ] {
+        let mut args = vec!["run"];
+        args.extend(options);
+        args.extend(["--", "true"]);
+        let (code, said) = machine.told(&args);
+        assert_eq!(code, Some(2), "{options:?}: {said}");
+        assert!(said.contains(words), "{options:?}: {said}");
+        assert!(said.contains("\nusage: ahjo host run"), "{said}");
+    }
+    for args in [&["run", "--memory", "1"][..], &["run", "--"]] {
+        let (code, said) = machine.told(args);
+        assert_eq!(code, Some(2));
+        assert!(
+            said.contains("There is no command: write it after --"),
+            "{said}"
+        );
+    }
+    let mut agents = machine.command(&["run", "--class=user", "--", "true"]);
+    let mut agents = Run(agents.env("CODEX_THREAD_ID", "a").spawn().unwrap());
+    assert_eq!(agents.ends().code(), Some(2));
+    machine.until_said("--class user is for what the user starts");
+    assert_eq!(machine.asked(), []);
+
+    // The user may, and an agent is an agent unless it says otherwise.
+    assert_eq!(
+        machine
+            .ends(&["run", "--class", "user", "--memory", "1", "--", "true"])
+            .code(),
+        Some(0)
+    );
+    assert_eq!(machine.asked()[0].class, Some(ClaimClass::User));
+}
+
+#[test]
+fn what_cannot_be_read_or_is_heavys_is_refused_and_starts_nothing() {
+    let machine = Machine::new("settings");
+    let run = ["run", "--memory", "1", "--", "true"];
+    let set = |from: &str, to: &str| {
+        machine.settings("");
+        let text = machine.text("state/settings.toml").replace(from, to);
+        machine.put("state/settings.toml", &text);
+    };
+    for (from, to, words) in [
+        ("jobs.slice\"", "heavyjobs.slice\"", "slice is heavy's"),
+        (
+            "jobs.slice\"",
+            "a.slice/heavyjobs-host.slice\"",
+            "slice is heavy's",
+        ),
+        (
+            "jobs.slice\"",
+            "/jobs.slice\"",
+            "not a path below the cgroup root",
+        ),
+        ("pool_gib = 4", "", "pool_gib"),
+        ("pool_gib = 4", "pool_gib = -4", "pool_gib is not a size"),
+        ("pool_gib", "pool_gb", "pool_gb"),
+    ] {
+        set(from, to);
+        let (code, said) = machine.told(&run);
+        assert_eq!(code, Some(69), "{to}: {said}");
+        assert!(said.contains(words), "{to}: {said}");
+        assert_eq!(machine.told(&["create"]).0, Some(1));
+    }
+    machine.settings("");
+    let (code, said) = machine.told(&["create"]);
+    assert_eq!(code, Some(1), "{said}");
+    machine.put("state/ledger.json", "{");
+    assert_eq!(machine.told(&run).0, Some(69));
+    assert_eq!(machine.text("state/ledger.json"), "{");
+    std::fs::remove_file(machine.dir.join("state/ledger.json")).unwrap();
+    let (code, said) = machine.told(&run);
+    assert_eq!(code, Some(69));
+    assert!(said.contains("ahjo host create makes a new one"), "{said}");
+    assert!(!machine.dir.join("state/ledger.json").exists());
+}
+
+#[test]
+fn a_job_that_can_never_fit_is_told_its_numbers() {
+    let machine = Machine::new("never");
+    let (code, said) = machine.told(&["run", "--memory", "4.5", "--", "true"]);
+    assert_eq!(code, Some(75));
+    assert_eq!(
+        said,
+        "ahjo host: true can never fit: it may use 4.5 GiB of memory, and all jobs together have \
+         4 GiB. Trying again will not help: ask for less\n"
+    );
+}
+
+#[test]
+fn a_job_that_waits_says_why_and_one_that_takes_the_whole_pool_says_so() {
+    let machine = Machine::new("waits");
+    let mut first = machine.start(&[], "begin; wait_for end");
+    machine.until_has("began");
+    machine.until_said(
+        "ahjo host: sh reserves all of the memory for jobs, so no other job starts beside it. \
+         Give --memory the GiB it needs at most, and others can\n",
+    );
+    machine.until_said("4 GiB of memory is reserved for it, as nothing is known of such jobs");
+    let mut second = machine.start(&["--memory=1.5"], "exit 3");
+    machine.until_said(
+        "ahjo host: sh waits: it needs 1.5 GiB of the memory for jobs, which has 0 GiB free\n",
+    );
+    machine.put("end", "");
+    assert_eq!(first.ends().code(), Some(0));
+    assert_eq!(second.ends().code(), Some(3));
+    assert_eq!(machine.said().matches("waits:").count(), 1);
+    assert!(machine.said().contains("declared nothing, held"));
+}
+
+#[test]
+fn a_job_that_did_not_start_ends_with_125_and_is_recorded_as_that() {
+    let not_started = (None, Some(EndedBy::NotStarted), None);
+    for broken in ["no-scope", "no-gate"] {
+        let machine = Machine::new(broken);
+        machine.put(broken, "");
+        let (code, said) = machine.told(&["run", "--memory=1", "--", "true"]);
+        assert_eq!(code, Some(125), "{said}");
+        assert!(
+            said.contains("The job was not started: its scope or its gate"),
+            "{said}"
+        );
+        assert_eq!(machine.released(), [not_started]);
+        assert_eq!(machine.ledger()["granted"], serde_json::json!([]));
+    }
+}
+
+#[test]
+fn a_systemd_that_starts_nothing_is_found_before_the_wait() {
+    let machine = Machine::new("systemd");
+    machine.put("systemd", "offline");
+    let (code, said) = machine.told(&["run", "--memory=1", "--", "true"]);
+    assert_eq!(code, Some(125));
+    assert_eq!(
+        said,
+        "ahjo host: No job can be started now: the user's systemd says it is offline\n"
+    );
+    assert_eq!(machine.asked(), []);
+    // Some unit of the user's has failed, which is nothing to a job.
+    machine.put("systemd", "degraded");
+    assert_eq!(
+        machine.ends(&["run", "--memory=1", "--", "true"]).code(),
+        Some(0)
+    );
+}
+
+/// The inner one names no state folder: the job was told of it.
+#[test]
+fn a_job_in_a_job_uses_its_room_and_asks_for_none() {
+    let machine = Machine::new("nested");
+    let script = r#"cd /; sh -c "$ENTER" sh "$AHJO" host run --memory "$1" -- sh -c 'echo "$HOST_CLAIM"; exit 5' > "$D/inner""#;
+    let outer = |inner: &str| {
+        let args = ["run", "--memory=2", "--", "sh", "-c", script, "sh", inner];
+        machine.told(&args)
+    };
+    assert_eq!(outer("1").0, Some(5));
+    assert_eq!(machine.asked().len(), 1);
+    let claim = &machine.record()[0].claim;
+    assert_eq!(machine.text("inner"), format!("{claim}\n"));
+    let (code, said) = outer("3");
+    assert_eq!(code, Some(75), "{said}");
+    assert_eq!(machine.asked().len(), 2);
+}
+
+#[test]
+fn a_jobs_arguments_need_not_be_text() {
+    let machine = Machine::new("bytes");
+    let odd = OsStr::from_bytes(b"\xff-odd");
+    let mut run = machine.command(&["run", "--memory=1", "--", "sh", "-c"]);
+    run.args([
+        OsStr::new(r#"printf %s "$1" > "$D/given""#),
+        OsStr::new("sh"),
+        odd,
+    ]);
+    assert_eq!(Run(run.spawn().unwrap()).ends().code(), Some(0));
+    let given = std::fs::read(machine.dir.join("given")).unwrap();
+    assert_eq!(given, odd.as_bytes());
+
+    let mut node = machine.bare(Path::new(env!("CARGO_BIN_EXE_ahjo")), &[odd]);
+    assert_eq!(Run(node.spawn().unwrap()).ends().code(), Some(2));
+    machine.until_said("is not UTF-8");
+}
+
+#[test]
+fn the_programs_host_asks_leave_the_callers_input_to_the_job() {
+    let machine = Machine::new("input");
+    for (name, answer) in [("windows", "33554432 16777216"), ("card", "16384, 14000")] {
+        let script = format!(
+            "#!/bin/sh\nreadlink /proc/$$/fd/0 >> \"$D/inputs\"; cat >> \"$D/inputs\"; echo '{answer}'\n"
+        );
+        machine.script(name, &script);
+    }
+    let dir = machine.dir.display();
+    machine.settings(&format!(
+        "windows = \"{dir}/bin/windows\"\ncard = \"{dir}/bin/card\"\n"
+    ));
+    machine.put("input", "for the job\n");
+    let options = ["--memory=1", "--windows-memory=2", "--card=6"];
+    let mut args = vec!["run"];
+    args.extend(options);
+    args.extend(["--", "sh", "-c", r#"cat > "$D/given""#]);
+    let mut run = machine.command(&args);
+    run.stdin(File::open(machine.dir.join("input")).unwrap());
+    assert_eq!(Run(run.spawn().unwrap()).ends().code(), Some(0));
+    assert_eq!(machine.text("given"), "for the job\n");
+    let inputs = machine.text("inputs");
+    assert!(inputs.lines().count() >= 2, "{inputs}");
+    assert!(inputs.lines().all(|input| input == "/dev/null"), "{inputs}");
+    assert!(
+        machine
+            .said()
+            .contains("2 GiB of Windows' memory, 6 GiB of the graphics card\n")
+    );
+    let asked = &machine.asked()[0];
+    assert_eq!(asked.declared.gpu, Some(GpuNeed::Memory(6 * GIB)));
+}
+
+#[test]
+fn a_new_binary_in_its_place_stops_no_job_that_runs_or_waits() {
+    let machine = Machine::new("upgrade");
+    let ahjo = machine.dir.join("bin/ahjo");
+    // Copied by another process, as the scripts are written.
+    let put = |from: &str, to: &Path| {
+        let copied = Command::new("cp").arg(from).arg(to).status();
+        assert!(copied.unwrap().success());
+        let is_program = std::fs::metadata(to).unwrap().permissions().mode() & 0o100 != 0;
+        assert!(is_program);
+    };
+    put(env!("CARGO_BIN_EXE_ahjo"), &ahjo);
+    let state = format!("--state={}", machine.dir.join("state").display());
+    let start = |script: &str| {
+        let script = format!("{PRELUDE}{script}");
+        let args = ["run", &state, "--memory=3", "--", "sh", "-c", &script].map(OsStr::new);
+        Run(machine.bare(&ahjo, &args).spawn().unwrap())
+    };
+    let mut runs = start("begin; wait_for end; exit 3");
+    machine.until_has("began");
+    let mut waits = start("echo > \"$D/second\"; exit 4");
+    machine.until_said("sh waits:");
+    let new = machine.dir.join("new");
+    put("/bin/false", &new);
+    std::fs::rename(&new, &ahjo).unwrap();
+    machine.put("end", "");
+    assert_eq!(runs.ends().code(), Some(3));
+    assert_eq!(waits.ends().code(), Some(4));
+    assert!(machine.dir.join("second").exists());
+    let exits: Vec<_> = machine.released().into_iter().map(|r| (r.0, r.1)).collect();
+    let itself = Some(EndedBy::Itself);
+    assert_eq!(exits, [(Some(3), itself), (Some(4), itself)]);
+}
+
+#[test]
+fn its_help_needs_no_node() {
+    let help = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ahjo"));
+        command.env("XDG_CONFIG_HOME", "/home/user/.config");
+        let out = command.args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    for verb in ahjo::HOST_VERBS {
+        let mut args: Vec<&str> = verb.split(' ').collect();
+        args.push("--help");
+        assert!(help(&args).starts_with(&format!("usage: ahjo {verb}")));
+    }
+    // A command's own help is the command's to give.
+    let words = help(&["host", "run", "--help", "--", "sh"]);
+    assert!(words.contains("use heavy run") || words.contains("heavy run is the one to use"));
+}

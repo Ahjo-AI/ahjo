@@ -4,6 +4,7 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use ahjo_admission::{CardNeed, Needs, Settings};
@@ -145,7 +146,7 @@ impl Machine {
     }
 
     fn gives(&self, folder: &str, declared: claims::Needs) -> Needs {
-        self.host.needs(&asker(Some(folder), declared))
+        self.host.needs(&asker(Some(folder), declared)).0
     }
 
     /// The memory given to a job of `cargo` in `folder` that says nothing.
@@ -185,6 +186,7 @@ fn asker(folder: Option<&str>, declared: claims::Needs) -> Asker {
             .map_or_else(|| Measured::not("a test"), |f| Measured::Value(f.into())),
         session: Measured::not("a test"),
         within: None,
+        kind: None,
         declared,
     }
 }
@@ -279,7 +281,7 @@ fn a_kind_is_given_the_most_any_of_its_jobs_held_and_a_quarter_more() {
     assert_eq!(machine.holds("/w/few"), 16 * GIB, "too few");
     assert_eq!(machine.holds("/w/node"), 16 * GIB, "another program");
     assert_eq!(machine.holds("/w/new"), 16 * GIB, "no history");
-    let nowhere = machine.host.needs(&asker(None, NOTHING));
+    let (nowhere, _) = machine.host.needs(&asker(None, NOTHING));
     assert_eq!(nowhere.hold, 16 * GIB);
     // Judged by all they touched, and by their ceiling unless only file
     // cache filled it.
@@ -318,7 +320,7 @@ fn lost_or_broken_estimates_are_made_again_and_cost_no_more_than_the_default() {
     std::fs::remove_file(machine.estimates()).unwrap();
     is_made_again();
     let half = &whole[..whole.len() / 2];
-    let newer = whole.replace("\"version\":1", "\"version\":2");
+    let newer = whole.replace("\"version\":2", "\"version\":3");
     let partial = whole.replace("true", "false");
     for broken in ["", half, &newer, &partial] {
         std::fs::write(machine.estimates(), broken).unwrap();
@@ -378,6 +380,31 @@ fn a_record_that_lacks_jobs_makes_no_whole_estimates() {
     }
     machine.host.make_estimates().unwrap();
     assert_eq!(machine.holds("/w/x"), GIB + GIB / 4);
+}
+
+/// A machine whose meter does not run has no such file, at each job anew.
+#[test]
+fn a_part_of_the_record_that_is_not_there_is_told_once() {
+    static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut machine = Machine::new("told");
+    machine.host.tell = |words| TOLD.lock().unwrap().push(words.to_owned());
+    let times = || {
+        let told = TOLD.lock().unwrap();
+        told.iter()
+            .filter(|told| told.contains("groups.jsonl"))
+            .count()
+    };
+    let groups = machine.dir.join("record/groups.jsonl");
+    for told in [1, 1] {
+        machine.host.make_estimates().unwrap();
+        assert_eq!(times(), told);
+    }
+    std::fs::write(&groups, "").unwrap();
+    machine.host.make_estimates().unwrap();
+    std::fs::remove_file(&groups).unwrap();
+    std::fs::remove_file(machine.estimates()).unwrap();
+    machine.host.make_estimates().unwrap();
+    assert_eq!(times(), 2, "gone again");
 }
 
 /// The meter tells an end some time after it.

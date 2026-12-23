@@ -34,6 +34,12 @@ fn the_listed_areas_do_not_conflict() {
                 "{}'s command {command} takes the binary's verb {noun}",
                 area.name
             );
+            let as_said = command.replacen('_', " ", 1);
+            assert!(
+                !ahjo::HOST_VERBS.contains(&as_said.as_str()) && as_said != "host gate",
+                "{}'s command {command} is the binary's own verb",
+                area.name
+            );
         }
     }
 }
@@ -128,8 +134,13 @@ async fn commands(tmux: &Server, node: &Node) -> Commands {
         .unwrap()
         .clone();
     let mut own = BTreeMap::new();
-    for verb in ahjo::VERBS {
-        let out = ahjo(tmux, &[verb, "--help"]);
+    let below_a_noun = match cfg!(target_os = "linux") {
+        true => ahjo::HOST_VERBS,
+        false => &[],
+    };
+    for verb in ahjo::VERBS.iter().chain(below_a_noun) {
+        let words: Vec<&str> = verb.split(' ').chain(["--help"]).collect();
+        let out = ahjo(tmux, &words);
         assert!(out.status.success(), "ahjo {verb} --help: {out:?}");
         let help = String::from_utf8(out.stdout).unwrap();
         let mut flags: Vec<String> = help
@@ -175,7 +186,12 @@ fn check(example: &Example, commands: &Commands) -> Result<bool, String> {
     if placeholder(first) {
         return Ok(false);
     }
-    if let Some(flags) = commands.own.get(first) {
+    let two = words.get(1).map(|verb| format!("{first} {verb}"));
+    let own = [Some(first.clone()), two].into_iter().flatten();
+    if let Some((first, flags)) = own
+        .filter_map(|verb| commands.own.get_key_value(&verb))
+        .next()
+    {
         for word in &words[1..] {
             if word == "--" {
                 break;

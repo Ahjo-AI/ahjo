@@ -309,6 +309,7 @@ fn gpu(
                         ClaimEvent::Released {
                             exit: Some(exit),
                             ended_by: None,
+                            ..
                         },
                     claim,
                     at,
