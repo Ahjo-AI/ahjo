@@ -107,7 +107,12 @@ impl Upstream {
     /// Its tools as it lists them now; while it does not answer, those it
     /// listed last, and an error only when it never has.
     pub(super) async fn tools(&self) -> Result<Vec<Value>, Error> {
-        let listed = match self.rpc("tools/list", json!({}), LIST_TIMEOUT).await {
+        self.tools_within(LIST_TIMEOUT).await
+    }
+
+    /// [`Upstream::tools`], waiting at most `within` for the list of now.
+    pub(super) async fn tools_within(&self, within: Duration) -> Result<Vec<Value>, Error> {
+        let listed = match self.rpc("tools/list", json!({}), within).await {
             Ok(Answer::Result(result)) => match result.get("tools") {
                 Some(Value::Array(tools)) => Ok(tools.clone()),
                 _ => Err(self.unavailable("listed no tools".into())),

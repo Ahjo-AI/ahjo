@@ -10,7 +10,7 @@
 //!   out: copy it again when the brain's tools change.
 //! - Reported, not held yet: descriptions over `LONG` characters and changes
 //!   that take no idempotency key (ahjo-k1dq.6 holds them).
-//! - Discovery: `swarm_search` on everyday intents, in words that are not
+//! - Discovery: `command_search` on everyday intents, in words that are not
 //!   the commands' (`QUERIES`; the held-out half was never tuned on). Its
 //!   recall and precision may not fall below the baseline.
 //! - Both protocol eras on one endpoint, and a retry with an idempotency
@@ -101,9 +101,14 @@ const TUNED: &[Query] = &[
     ("what needs my attention", &["attention_show"]),
     ("what changed since I last looked", &["attention_show"]),
     ("show the overview", &["attention_show"]),
+    ("search the brain", &["search"]),
+    ("ask the company brain a question", &["ask_context"]),
+    ("list the topics in the brain", &["map"]),
+    ("fix a wrong fact on a brain page", &["edit_page"]),
 ];
 
-/// Intents written after the vocabulary was, to see that it generalises.
+/// Intents written after the vocabulary was, to see that it generalises;
+/// the brain's after its tools could be found.
 const HELD_OUT: &[Query] = &[
     ("stop the systemd unit", &["service_stop"]),
     ("show me running agents", &["session_list", "session_show"]),
@@ -144,6 +149,10 @@ const HELD_OUT: &[Query] = &[
     ("turn mouse mode on", &["session_edit_mouse"]),
     ("host facts", &["host_show"]),
     ("mark the report seen", &["session_mark_seen"]),
+    ("create a brain page", &["write_page"]),
+    ("history of a brain page", &["page_history"]),
+    ("read a brain source", &["read_source"]),
+    ("what does the brain know about a person", &["entity"]),
 ];
 
 const BASELINE: &str = include_str!("mcp_quality.json");
@@ -232,6 +241,7 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
         let mut missed = Vec::new();
         for (query, answers) in queries {
             let (found, size) = search(address, query).await;
+            assert!(size <= 1_000, "{query}: the matches take {size} bytes");
             bytes += size;
             let top: Vec<&str> = found.iter().take(3).map(String::as_str).collect();
             if top.first().is_some_and(|n| answers.contains(n)) {
@@ -258,6 +268,15 @@ async fn the_mcp_stays_cheap_to_carry_and_finds_what_agents_ask_for() {
             "mean_answer_bytes": bytes / queries.len(),
             "missed": missed,
         });
+    }
+
+    // Finding nothing costs no more than finding something.
+    for query in ["zzyzx", "xylophone quartet rehearsal"] {
+        let (found, size) = search(address, query).await;
+        assert!(
+            found.is_empty() && size <= 1_000,
+            "{query}: {size} {found:?}"
+        );
     }
 
     let report = serde_json::to_string_pretty(&measured).unwrap();
@@ -399,7 +418,7 @@ async fn both_protocol_eras_are_served_on_one_endpoint() {
 }
 
 /// A change retried with its idempotency key after the answer was lost
-/// happens once (through `swarm_change` too: node-kit's tool set test).
+/// happens once (through `command_change` too: node-kit's tool set test).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retried_change_with_its_key_happens_once() {
     let Some((tmux, node)) = fresh_node("ahjo-mcp-once") else {
@@ -474,26 +493,28 @@ fn names(listed: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// `swarm_search`'s names for `query` on the assistant set, and the size
-/// of its answer.
+/// `command_search`'s names for `query` on the assistant set, and the size
+/// of its answer without a schema.
 async fn search(address: SocketAddr, query: &str) -> (Vec<String>, usize) {
     let (_, answer) = post(
         address,
         "/mcp/assistant",
         request(
             "tools/call",
-            json!({ "name": "swarm_search", "arguments": { "query": query } }),
+            json!({ "name": "command_search", "arguments": { "query": query } }),
         ),
     )
     .await;
-    let result = &answer["result"];
-    let found = result["structuredContent"]["commands"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{query}: {answer}"))
-        .iter()
-        .map(|c| c["name"].as_str().unwrap().to_owned())
-        .collect();
-    (found, result["content"][0]["text"].as_str().unwrap().len())
+    let mut found = answer["result"]["structuredContent"].clone();
+    let commands = found["commands"]
+        .as_array_mut()
+        .unwrap_or_else(|| panic!("{query}: {answer}"));
+    let mut names = Vec::new();
+    for command in commands {
+        command.as_object_mut().unwrap().remove("input_schema");
+        names.push(command["name"].as_str().unwrap().to_owned());
+    }
+    (names, found.to_string().len())
 }
 
 /// One JSON-RPC message to `path`: the HTTP status and the answer.

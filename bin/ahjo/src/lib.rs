@@ -29,8 +29,8 @@ pub const TOOL_SETS: &[ToolSet] = &[MUSE, ASSISTANT];
 
 /// What a connector runs: a coding agent launched with a brief and followed,
 /// the issues and the host, files and the images agents leave, and the rest
-/// of Swarm found with `swarm_search` and run with `swarm_read` or
-/// `swarm_change`. Whether the client asks the user before a change is up to
+/// of Swarm found with `command_search` and run with `command_read` or
+/// `command_change`. Whether the client asks the user before a change is up to
 /// the client. A chat is a copilot the user steers and may change what an
 /// agent on this machine may (Perttu, 2026-12-15, AH135); its words and
 /// actors say it was the chat ([`mark_arrival`]), and every call is recorded.
@@ -60,21 +60,37 @@ const CONNECTOR_TOOLS: &[&str] = &[
     "file_move",
     "file_delete",
     "file_create_folder",
-    "swarm_search",
-    "swarm_read",
-    "swarm_change",
+    "command_search",
+    "command_read",
+    "command_change",
 ];
 
 /// What connector tools were called before. ChatGPT went on calling
 /// `overview_show` for a week after it was renamed, and every call failed
 /// (ahjo-oec0). `bin/ahjo/tests/connector_names.txt` lists every name that
 /// must keep answering.
-const CONNECTOR_RENAMED: &[Renamed] = &[Renamed {
-    was: "overview_show",
-    now: "attention_show",
-    on: "2026-12-07",
-    issue: "ahjo-fviy",
-}];
+const CONNECTOR_RENAMED: &[Renamed] = &[
+    Renamed {
+        was: "overview_show",
+        now: "attention_show",
+        on: "2026-12-07",
+        issue: "ahjo-fviy",
+    },
+    now_command("swarm_search", "command_search"),
+    now_command("swarm_read", "command_read"),
+    now_command("swarm_change", "command_change"),
+];
+
+/// The three tools that reach the rest find and run the brain's tools too,
+/// so they no longer have Swarm's name.
+const fn now_command(was: &'static str, now: &'static str) -> Renamed {
+    Renamed {
+        was,
+        now,
+        on: "2026-12-23",
+        issue: "ahjo-k1dq.5",
+    }
+}
 
 /// The connectors' clients. ChatGPT's tool wrapper reads
 /// `structuredContent` (ahjo-x52), and so does the script that makes
@@ -104,8 +120,8 @@ const fn client(product: &'static str, name: &'static str, reads: Option<Reads>)
 /// reply that answers the agent's menu (`1`, `12`, `y`), and a slash
 /// command, stay as they are.
 pub fn mark_arrival(arrival: &ahjo_node_kit::mcp::Arrival, args: &mut serde_json::Value) {
-    // A change through swarm_change is marked as its command would be.
-    if arrival.tool == "swarm_change" {
+    // A change through command_change is marked as its command would be.
+    if arrival.tool == "command_change" {
         let command = args["command"].as_str().unwrap_or_default().to_owned();
         if let Some(inner) = args.get_mut("arguments") {
             let arrival = ahjo_node_kit::mcp::Arrival {
@@ -214,8 +230,8 @@ fn connector_rules(node: &NodeSection) -> String {
         sessions in the Swarm app and can type into them, and every call here is \
         recorded. {brief}Before you send an agent anything more, check with session_show \
         that it has taken the brief; then put everything in one message and wait for its \
-        answer. Run what swarm_search finds with swarm_read if it only \
-        reads, and a change with its own tool or swarm_change, as swarm_search names it. A change that takes idempotency_key is safe to retry with the same key. An error says its \
+        answer. Run what command_search finds with command_read if it only \
+        reads, and a change with its own tool or command_change, as command_search names it. A change that takes idempotency_key is safe to retry with the same key. An error says its \
         code and what to do next: base_required means file_read first and pass its \
         version as base; guard_paused means a guard stopped the write, so tell the user \
         its reason before repeating it. To see a screenshot or render an agent made, \
@@ -246,7 +262,7 @@ macro_rules! assistant {
                 issues, relays, scheduled prompts, services and the company brain. Start with \
                 attention_show for what needs attention; each item names what to act on. To \
                 hand work to an agent: project_search, then session_launch with a brief that \
-                stands on its own; follow with session_show (wait long-polls). swarm_search \
+                stands on its own; follow with session_show (wait long-polls). command_search \
                 finds any other command from your own words.\n\n"
                     .to_owned()
                     + &connector_rules(node)
@@ -268,7 +284,7 @@ pub const MUSE: ToolSet = assistant!("muse");
 pub const ASSISTANT: ToolSet = assistant!("assistant");
 
 /// The words people use for what Swarm's command names say, so that
-/// `swarm_search` finds `issue_edit` for "close a ticket" (VISION.md: the
+/// `command_search` finds `issue_edit` for "close a ticket" (VISION.md: the
 /// natural name works). Each pair is a word people use and a noun or verb
 /// of the command names; `bin/ahjo/tests/mcp_quality.rs` measures them.
 pub const WORDS: Vocabulary = &[
@@ -522,13 +538,13 @@ mod tests {
     fn a_chat_change_names_the_chat_and_never_the_user() {
         let mut relayed = json!({ "command": "relay_edit", "arguments": {
             "relay": "r", "updated_by": "user", "actor": "user" } });
-        mark_arrival(&arrival("swarm_change"), &mut relayed);
+        mark_arrival(&arrival("command_change"), &mut relayed);
         assert_eq!(relayed["arguments"]["updated_by"], "agent:chatgpt");
         assert_eq!(relayed["arguments"]["actor"], "agent:chatgpt");
 
         let mut agent = json!({ "command": "agent_edit", "arguments": {
             "track_record": [{ "at": "x", "by": "user", "text": "t" }] } });
-        mark_arrival(&arrival("swarm_change"), &mut agent);
+        mark_arrival(&arrival("command_change"), &mut agent);
         assert_eq!(agent["arguments"]["track_record"][0]["by"], "agent:chatgpt");
 
         let mut comment = json!({ "ref": "ahjo-1", "text": "done" });
@@ -537,7 +553,7 @@ mod tests {
 
         let mut send = json!({ "command": "session_send", "arguments": {
             "session": "s", "text": "run the tests" } });
-        mark_arrival(&arrival("swarm_change"), &mut send);
+        mark_arrival(&arrival("command_change"), &mut send);
         assert!(
             send["arguments"]["text"]
                 .as_str()
@@ -574,8 +590,8 @@ mod tests {
         recorded. Before session_launch or session_reply, file_read \
         /home/perttu/skills/swarm-brief/SKILL.md and write the brief as it says. Before you send an agent anything more, check with session_show \
         that it has taken the brief; then put everything in one message and wait for its \
-        answer. Run what swarm_search finds with swarm_read if it only \
-        reads, and a change with its own tool or swarm_change, as swarm_search names it. A change that takes idempotency_key is safe to retry with the same key. An error says its \
+        answer. Run what command_search finds with command_read if it only \
+        reads, and a change with its own tool or command_change, as command_search names it. A change that takes idempotency_key is safe to retry with the same key. An error says its \
         code and what to do next: base_required means file_read first and pass its \
         version as base; guard_paused means a guard stopped the write, so tell the user \
         its reason before repeating it. To see a screenshot or render an agent made, \

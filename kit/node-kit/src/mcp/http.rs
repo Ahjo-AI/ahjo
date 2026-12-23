@@ -205,7 +205,7 @@ async fn run(
     if is_products {
         (command.understands)(&args).map_err(|error| not_taken(status(&error), error))?;
     }
-    mcp.invoke(&caller, None, command, args)
+    mcp.invoke(&caller, None, command.name, command, args)
         .await
         .map_err(|error| {
             let status = (command.error_status)(&error).unwrap_or_else(|| status(&error));

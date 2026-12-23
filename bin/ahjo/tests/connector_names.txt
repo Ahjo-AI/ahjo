@@ -3,6 +3,9 @@
 # any of them, so each is served or named in CONNECTOR_RENAMED
 # (bin/ahjo/src/lib.rs). No chat in that record has called an older name.
 attention_show
+command_change
+command_read
+command_search
 file_create_folder
 file_delete
 file_list

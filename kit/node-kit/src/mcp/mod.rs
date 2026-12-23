@@ -171,6 +171,8 @@ struct Set {
     leaves: Vec<&'static str>,
     /// The server whose tools it lists after its own and calls through.
     forward: Option<std::sync::Arc<Upstream>>,
+    /// What its search and its two relays reach; none for a set without them.
+    relays: Option<sets::Relays>,
     /// What marks a call through the connectors' door ([`ToolSet::mark`]).
     mark: Option<fn(&Arrival, &mut Value)>,
     /// What its tools were called before ([`ToolSet::renamed`]).
@@ -264,6 +266,15 @@ impl Mcp {
                         .find(|g| g.name == area)
                         .and_then(|g| g.upstream.clone())
                 });
+                let relays = sets::Relays {
+                    every: reached.clone(),
+                    node: node.clone(),
+                    vocabulary: set.vocabulary,
+                    runs: sets::Runs::of(set),
+                    renamed: set.renamed,
+                    once: once.clone(),
+                    forward: forward.clone().zip(set.forward),
+                };
                 Set {
                     name: set.name.into(),
                     files: None,
@@ -273,16 +284,8 @@ impl Mcp {
                         .tools
                         .iter()
                         .filter_map(|&tool| {
-                            sets::own(
-                                tool,
-                                &reached,
-                                &node,
-                                set.vocabulary,
-                                sets::Runs::of(set),
-                                set.renamed,
-                                &once,
-                            )
-                            .or_else(|| reached.iter().find(|c| c.name == tool).cloned())
+                            (relays.tool(tool))
+                                .or_else(|| reached.iter().find(|c| c.name == tool).cloned())
                         })
                         .collect(),
                     leaves: groups
@@ -291,6 +294,7 @@ impl Mcp {
                         .filter(|&name| set.leaves(name))
                         .collect(),
                     forward,
+                    relays: Some(relays),
                     mark: set.mark,
                     renamed: set.renamed,
                     clients: set.clients,
@@ -376,10 +380,25 @@ impl Mcp {
                     "connector {name} takes file tools from {}, so it needs file roots",
                     base.name
                 );
+                // Its search finds the tools of the server it forwards, never
+                // the base's.
+                let relays = base.relays.clone().map(|relays| sets::Relays {
+                    forward: forward.clone().map(|server| (server, FORWARDED)),
+                    ..relays
+                });
+                let tools = (base.tools.iter())
+                    .map(|tool| {
+                        (relays.as_ref())
+                            .and_then(|relays| relays.tool(tool.name))
+                            .unwrap_or_else(|| tool.clone())
+                    })
+                    .collect();
                 let set = Set {
                     name: name.clone(),
                     instructions,
                     forward,
+                    relays,
+                    tools,
                     files: Some(std::sync::Arc::new(files)),
                     ..base.clone()
                 };
@@ -411,6 +430,7 @@ impl Mcp {
                 tools,
                 leaves: self.groups.iter().map(|g| g.name).collect(),
                 forward,
+                relays: None,
                 files: Some(std::sync::Arc::new(files)),
                 mark: None,
                 renamed: &[],
@@ -459,6 +479,7 @@ impl Mcp {
             tools,
             leaves: Vec::new(),
             forward: None,
+            relays: None,
             mark: None,
             renamed: &[],
             clients: &[],
@@ -681,6 +702,14 @@ impl Mcp {
         }
     }
 
+    /// What the search and the two relays of the set `reach` reach.
+    fn relays(&self, reach: &Reach) -> Option<&sets::Relays> {
+        match reach {
+            Reach::Set(at) => self.sets[*at].relays.as_ref(),
+            Reach::Groups(_) => None,
+        }
+    }
+
     /// The command `name` runs on `reach`: a set answers a tool's old name
     /// too ([`ToolSet::renamed`]).
     fn command<'a>(&'a self, reach: &'a Reach, name: &str) -> Option<&'a Command> {
@@ -692,12 +721,19 @@ impl Mcp {
     }
 
     /// The command whose answer a call of `tool` with `args` gives: the
-    /// tool's own, or the one `swarm_read` or `swarm_change` relays to.
-    fn answering<'a>(&'a self, tool: &'a Command, args: &Value) -> Option<&'a Command> {
+    /// tool's own, or the one `command_read` or `command_change` relays to.
+    fn answering<'a>(
+        &'a self,
+        reach: &Reach,
+        tool: &'a Command,
+        args: &Value,
+    ) -> Option<&'a Command> {
         if tool.name != sets::READ && tool.name != sets::CHANGE {
             return Some(tool);
         }
         let name = args.get("command")?.as_str()?;
+        let renamed = self.relays(reach).map_or(&[][..], |relays| relays.renamed);
+        let name = (renamed.iter().find(|r| r.was == name)).map_or(name, |r| r.now);
         self.groups
             .iter()
             .flat_map(|g| g.commands.iter())
@@ -716,11 +752,14 @@ impl Mcp {
             .and_then(|said| serde_json::from_value(said.clone()).ok())
     }
 
-    /// Runs `command` for `caller`, with `sender` as who sent its text.
+    /// Runs `command` for `caller`, with `sender` as who sent its text. The
+    /// record keeps `called`, the name the caller gave: an old one there
+    /// says that a client still has it ([`ToolSet::renamed`]).
     async fn invoke(
         &self,
         caller: &rpc::Caller,
         sender: Option<crate::from::Session>,
+        called: &str,
         command: &Command,
         mut args: Value,
     ) -> Result<Value, Error> {
@@ -747,8 +786,8 @@ impl Mcp {
                 // keeps its transport.
                 let connector =
                     caller.connector || (caller.transport == "area" && through_connectors());
-                // A key among swarm_change's arguments is kept by this call,
-                // before the mark, as one given to swarm_change itself.
+                // A key among command_change's arguments is kept by this call,
+                // before the mark, as one given to command_change itself.
                 if command.name == sets::CHANGE {
                     once::hoist(&mut args);
                 }
@@ -804,7 +843,7 @@ impl Mcp {
         );
         self.notice(
             caller,
-            command.name,
+            called,
             sent,
             notice::Call::ended(
                 id,
@@ -829,10 +868,10 @@ impl Mcp {
                 String::new()
             }
             (Reach::Set(at), Some(_)) if self.sets[*at].reaches_every() => {
-                "; run it here with swarm_read or swarm_change".to_owned()
+                "; run it here with command_read or command_change".to_owned()
             }
             // A set that changes only through its own tools reaches the
-            // reads through swarm_read, and no other change.
+            // reads through command_read, and no other change.
             (Reach::Set(at), Some(_)) => {
                 let reads = self
                     .groups
@@ -840,7 +879,7 @@ impl Mcp {
                     .flat_map(|g| &g.commands)
                     .any(|c| c.name == tool && c.effect.reads());
                 if reads && self.sets[*at].tools.iter().any(|t| t.name == sets::READ) {
-                    "; run it here with swarm_read".to_owned()
+                    "; run it here with command_read".to_owned()
                 } else {
                     "; this server does not run it".to_owned()
                 }
@@ -937,6 +976,10 @@ fn tool(command: &Command, outputs: bool) -> Value {
     }
     tool
 }
+
+/// The area `command_search` gives the tools of the server a set of the
+/// config forwards.
+const FORWARDED: &str = "forwarded";
 
 /// What a `tools/list` request's `_meta` sets true to have every tool's
 /// output schema, as a test or a client that reads them does.

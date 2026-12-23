@@ -8,7 +8,8 @@
 
 use serde_json::{Value, json};
 
-use super::{Mcp, Reach, Reads, call_log, upstream};
+use super::{Mcp, Reach, Reads, call_log, sets, upstream};
+use crate::Command;
 use ahjo_core::Error;
 
 /// The revisions an older client negotiates with `initialize`, newest
@@ -351,12 +352,15 @@ async fn call(mcp: &Mcp, reach: &Reach, caller: &Caller, params: &Value) -> Answ
         ));
     };
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    if let Some(answer) = relay(mcp, reach, caller, name, command, &args).await {
+        return answer;
+    }
     let image = mcp
-        .answering(command, &args)
+        .answering(reach, command, &args)
         .and_then(|answering| super::image_field(&answering.output_schema))
         .map(str::to_owned);
     let sender = mcp.sender(caller, params);
-    let outcome = mcp.invoke(caller, sender, command, args).await;
+    let outcome = mcp.invoke(caller, sender, name, command, args).await;
     Ok(content(outcome, image.as_deref()))
 }
 
@@ -372,28 +376,111 @@ async fn forward(
     params: &Value,
 ) -> Option<Answer> {
     let upstream = mcp.forward(reach)?;
-    // Only a name the server listed is logged; any other could be anything.
-    let mut sent = None;
-    let mut changes = true;
     let started = super::notice::Started::now();
-    let (logged, outcome) = match upstream.tools().await {
+    let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
+    let sent = caller.connector.then(|| arguments.clone());
+    // Only a name the server listed is logged; any other could be anything.
+    let (logged, changes, outcome) = match upstream.tools().await {
         Ok(tools) => {
             let tool = tools.iter().find(|t| t["name"] == name)?;
-            let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
-            // The forwarded server says what only reads; anything else changes.
-            changes = tool["annotations"]["readOnlyHint"] != true;
-            if caller.connector {
-                sent = Some(arguments.clone());
-            }
-            (name, upstream.call(name, arguments).await)
+            let changes = !sets::effect(tool).reads();
+            (name, changes, upstream.call(name, arguments).await)
         }
+        Err(error) => ("<unknown>", true, Err(error)),
+    };
+    let call = Forwarded {
+        called: name,
+        logged,
+        sent,
+        started,
+        changes,
+    };
+    Some(ended(mcp, caller, call, outcome))
+}
+
+/// A call of `command_read` or `command_change`, made as `called`, that names
+/// a tool of the server the set `reach` forwards: run there, if its hints say
+/// it does what the relay runs, and answered as a direct call of it is. A
+/// key makes a change through `command_change` happen once, as it does for
+/// Swarm's commands. None when it names no such tool: the relay answers.
+async fn relay(
+    mcp: &Mcp,
+    reach: &Reach,
+    caller: &Caller,
+    called: &str,
+    relay: &Command,
+    args: &Value,
+) -> Option<Answer> {
+    if relay.name != sets::READ && relay.name != sets::CHANGE {
+        return None;
+    }
+    let relays = mcp.relays(reach)?;
+    let (upstream, _) = relays.forward.as_ref()?;
+    let given = relays.given(args)?;
+    let started = super::notice::Started::now();
+    let tools = match upstream.tools().await {
+        Ok(tools) => tools,
+        // The name may be one of its tools, so what stands in the way is said.
         Err(error) => {
-            if caller.connector {
-                sent = Some(params.get("arguments").cloned().unwrap_or(json!({})));
-            }
-            ("<unknown>", Err(error))
+            let call = Forwarded {
+                called,
+                logged: relay.name,
+                sent: caller.connector.then(|| args.clone()),
+                started,
+                changes: relay.name == sets::CHANGE,
+            };
+            return Some(ended(mcp, caller, call, Err(error)));
         }
     };
+    let tool = tools.iter().find(|t| t["name"] == given.command.as_str())?;
+    let effect = sets::effect(tool);
+    let outcome = match relays.admits(relay.name, &given.command, effect) {
+        Err(refused) => Err(refused),
+        // A key is kept apart for each connector, as Mcp::invoke keeps it.
+        Ok(()) => {
+            let set = caller.connector.then(|| caller.set.clone()).flatten();
+            super::CONNECTOR_SET
+                .scope(set, relays.forwarded(relay, given, args))
+                .await
+        }
+    };
+    let ok = matches!(&outcome, Ok(upstream::Answer::Result(r)) if r["isError"] != true);
+    call_log::relayed(
+        relay.name,
+        tool["name"].as_str().unwrap_or_default(),
+        mcp.node.as_str(),
+        if ok { "ok" } else { "failed" },
+    );
+    let call = Forwarded {
+        called,
+        logged: relay.name,
+        sent: caller.connector.then(|| args.clone()),
+        started,
+        changes: relay.name == sets::CHANGE,
+    };
+    Some(ended(mcp, caller, call, outcome))
+}
+
+/// A call that went to the forwarded server, for the log and the record.
+struct Forwarded<'a> {
+    /// The tool the caller named.
+    called: &'a str,
+    /// The name the log says.
+    logged: &'a str,
+    /// Its arguments, if it came through the connectors' door.
+    sent: Option<Value>,
+    started: super::notice::Started,
+    changes: bool,
+}
+
+/// Logs and records `call` as it ended, and gives its answer: the server's
+/// own result or JSON-RPC error, or `outcome`'s as the tool's error.
+fn ended(
+    mcp: &Mcp,
+    caller: &Caller,
+    call: Forwarded,
+    outcome: Result<upstream::Answer, Error>,
+) -> Answer {
     let answered = match &outcome {
         Ok(upstream::Answer::Result(result)) if result["isError"] != true => "ok",
         _ => "failed",
@@ -401,7 +488,7 @@ async fn forward(
     call_log::record(
         mcp.server.name(),
         caller,
-        logged,
+        call.logged,
         mcp.node.as_str(),
         answered,
     );
@@ -415,11 +502,11 @@ async fn forward(
     };
     mcp.notice(
         caller,
-        name,
-        sent,
-        super::notice::Call::ended(super::notice::call_id(), started, changes, ended),
+        call.called,
+        call.sent,
+        super::notice::Call::ended(super::notice::call_id(), call.started, call.changes, ended),
     );
-    Some(match outcome {
+    match outcome {
         Ok(upstream::Answer::Result(result)) => Ok(result),
         Ok(upstream::Answer::Refused {
             code,
@@ -431,7 +518,7 @@ async fn forward(
             data,
         }),
         Err(error) => Ok(content(Err(error), None)),
-    })
+    }
 }
 
 /// A tool's outcome as JSON text, plus the matching structured value when

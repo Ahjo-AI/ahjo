@@ -1,6 +1,6 @@
 //! The node's MCP contract, as a client meets it on the whole binary:
 //! what each command does is a reviewed baseline (`effects.txt`), the tool
-//! sets' `swarm_read` and `swarm_change` run the command they name and
+//! sets' `command_read` and `command_change` run the command they name and
 //! keep its outcome, and the protocol says a command's failure as a tool
 //! result but an unknown tool as a JSON-RPC error. Every answer here is
 //! also checked against its output schema (`check-outputs`).
@@ -209,11 +209,11 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 }
 
 /// Each tool set lists its commands as `/mcp` does (the same annotations,
-/// and output schemas only when asked), and its `swarm_read` runs the command it names and keeps its outcome:
+/// and output schemas only when asked), and its `command_read` runs the command it names and keeps its outcome:
 /// the structured result, an error with its code, and an image as image
-/// content. `swarm_read` refuses a change and names the set's own tool
+/// content. `command_read` refuses a change and names the set's own tool
 /// for it, and that tool runs it; a change with no tool of its own runs
-/// with `swarm_change`.
+/// with `command_change`.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
     let Some((tmux, node)) = fresh_node("ahjo-sets") else {
@@ -236,13 +236,13 @@ async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
         }
         let tools = list(address, &path).await;
         let set_tool = |name: &str| tools.iter().find(|t| t["name"] == name).cloned().unwrap();
-        assert_eq!(effect(&set_tool("swarm_read")), "reads", "{path}");
-        assert_eq!(effect(&set_tool("swarm_change")), "destroys", "{path}");
+        assert_eq!(effect(&set_tool("command_read")), "reads", "{path}");
+        assert_eq!(effect(&set_tool("command_change")), "destroys", "{path}");
 
         // A result is the command's own.
         let listed = call(address, "/mcp", "file_list", json!({ "path": root })).await;
         let read = json!({ "command": "file_list", "arguments": { "path": root } });
-        let relayed = call(address, &path, "swarm_read", read).await;
+        let relayed = call(address, &path, "command_read", read).await;
         assert_eq!(relayed["isError"], false, "{path}: {relayed}");
         assert_eq!(
             relayed["structuredContent"], listed["structuredContent"],
@@ -254,7 +254,7 @@ async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
         let missing = json!({ "path": format!("{root}/not-there") });
         let direct = error_of(&call(address, "/mcp", "file_read", missing.clone()).await);
         let read = json!({ "command": "file_read", "arguments": missing });
-        let relayed = error_of(&call(address, &path, "swarm_read", read).await);
+        let relayed = error_of(&call(address, &path, "command_read", read).await);
         assert_eq!(relayed["code"], direct["code"], "{path}");
         assert_eq!(relayed, direct, "{path}");
 
@@ -262,7 +262,7 @@ async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
         let image = json!({ "folder": format!("{root}/shots"), "path": "home.png" });
         let direct = call(address, "/mcp", "file_read_image", image.clone()).await;
         let read = json!({ "command": "file_read_image", "arguments": image });
-        let relayed = call(address, &path, "swarm_read", read).await;
+        let relayed = call(address, &path, "command_read", read).await;
         assert_eq!(relayed["content"][1]["type"], "image", "{path}: {relayed}");
         assert_eq!(relayed["content"][1]["mimeType"], "image/png", "{path}");
         assert_eq!(relayed["content"], direct["content"], "{path}");
@@ -275,11 +275,11 @@ async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
             "{path}"
         );
 
-        // swarm_read refuses what changes anything, and runs nothing.
+        // command_read refuses what changes anything, and runs nothing.
         let folder = tmux.dir().join(format!("made-by-{}", set.name));
         let create = json!({ "path": folder.to_str().unwrap() });
         let read = json!({ "command": "file_create_folder", "arguments": create });
-        let refused = error_of(&call(address, &path, "swarm_read", read).await);
+        let refused = error_of(&call(address, &path, "command_read", read).await);
         assert_eq!(refused["code"], "not_read_only", "{path}: {refused}");
         assert!(
             refused["message"]
@@ -290,37 +290,37 @@ async fn the_tool_sets_relay_to_the_named_command_and_keep_its_outcome() {
         );
         assert!(
             !folder.exists(),
-            "{path}: swarm_read ran file_create_folder"
+            "{path}: command_read ran file_create_folder"
         );
         let made = call(address, &path, "file_create_folder", create.clone()).await;
         assert_eq!(made["isError"], false, "{path}: {made}");
         assert!(folder.is_dir(), "{path}: file_create_folder did not run");
 
-        // A change the set has no tool of its own for runs with swarm_change.
+        // A change the set has no tool of its own for runs with command_change.
         let found = call(
             address,
             &path,
-            "swarm_search",
+            "command_search",
             json!({ "query": "harness_create_hook" }),
         )
         .await;
         let first = &found["structuredContent"]["commands"][0];
-        assert_eq!(first["run_with"], "swarm_change", "{path}: {found}");
+        assert_eq!(first["run_with"], "command_change", "{path}: {found}");
 
         // A command the node does not have is named as such.
         let unknown = json!({ "command": "file_shred", "arguments": {} });
-        let refused = error_of(&call(address, &path, "swarm_read", unknown).await);
+        let refused = error_of(&call(address, &path, "command_read", unknown).await);
         assert_eq!(refused["code"], "unknown_command", "{path}: {refused}");
     }
 }
 
-/// The commands `swarm_search` leaves out on purpose, being for the app:
+/// The commands `command_search` leaves out on purpose, being for the app:
 /// they run by name like any other.
 const UNSEARCHED: &[&str] = &["scheduled_list_capabilities", "scheduled_show_session"];
 
 /// Every command the node lists can be done through each connector's tool
-/// set: by the tool of its name, or named to swarm_read or swarm_change,
-/// whichever swarm_search says. Only the brain's are left to the brain's
+/// set: by the tool of its name, or named to command_read or command_change,
+/// whichever command_search says. Only the brain's are left to the brain's
 /// own tools, which a set forwards. Nothing runs: each is called with an
 /// argument no command takes, which the command itself refuses first.
 #[tokio::test(flavor = "multi_thread")]
@@ -338,11 +338,11 @@ async fn a_connector_reaches_every_command() {
         for command in &every {
             let name = command["name"].as_str().unwrap();
             let run_with = if effect(command).starts_with("reads") {
-                "swarm_read"
+                "command_read"
             } else if own.iter().any(|t| t["name"] == name) {
                 name
             } else {
-                "swarm_change"
+                "command_change"
             };
             let relayed = json!({ "command": name, "arguments": wrong });
             let forwarded = set
@@ -370,7 +370,7 @@ async fn a_connector_reaches_every_command() {
                 }
             }
             let query = json!({ "query": name });
-            let found = call(node.address, &path, "swarm_search", query).await;
+            let found = call(node.address, &path, "command_search", query).await;
             let first = &found["structuredContent"]["commands"][0];
             if UNSEARCHED.contains(&name) {
                 assert_ne!(
@@ -378,7 +378,7 @@ async fn a_connector_reaches_every_command() {
                     "it is searched now: take it off the list"
                 );
             } else if first["name"] != name || first["run_with"] != run_with {
-                unreached.push(format!("{path} {name}: swarm_search answers {first}"));
+                unreached.push(format!("{path} {name}: command_search answers {first}"));
             }
         }
     }
@@ -405,10 +405,10 @@ async fn a_failed_call_is_a_tool_error_and_an_unknown_tool_a_protocol_error() {
     assert!(message.contains("unknown arguments: depth"), "{message}");
     assert!(message.contains("accepted fields: path"), "{message}");
     let read = json!({ "command": "file_list", "arguments": wrong });
-    let relayed = error_of(&call(address, "/mcp/assistant", "swarm_read", read).await);
+    let relayed = error_of(&call(address, "/mcp/assistant", "command_read", read).await);
     assert_eq!(relayed, refused);
     let stray = json!({ "command": "file_list", "path": root });
-    let refused = error_of(&call(address, "/mcp/assistant", "swarm_read", stray).await);
+    let refused = error_of(&call(address, "/mcp/assistant", "command_read", stray).await);
     assert!(
         refused["message"]
             .as_str()
@@ -440,7 +440,7 @@ async fn a_failed_call_is_a_tool_error_and_an_unknown_tool_a_protocol_error() {
 }
 
 /// ChatGPT keeps the tool list it last loaded, so a renamed tool is called
-/// by its old name: directly or through `swarm_read`, it answers as the new
+/// by its old name: directly or through `command_read`, it answers as the new
 /// one, and only the new one is listed (ahjo-oec0).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_renamed_connector_tool_answers_to_its_old_name() {
@@ -464,8 +464,20 @@ async fn a_renamed_connector_tool_answers_to_its_old_name() {
             "{path}: {old}"
         );
         let relayed = json!({ "command": "overview_show" });
-        let relayed = call(node.address, &path, "swarm_read", relayed).await;
+        let relayed = call(node.address, &path, "command_read", relayed).await;
         assert_ne!(relayed["isError"], true, "{path}: {relayed}");
+
+        // The three that reach the rest, by the names chats still hold.
+        let query = json!({ "query": "host_show" });
+        let found = call(node.address, &path, "swarm_search", query).await;
+        let first = &found["structuredContent"]["commands"][0];
+        assert_eq!(first["name"], "host_show", "{path}: {found}");
+        let read = json!({ "command": "area_list" });
+        let read = call(node.address, &path, "swarm_read", read).await;
+        assert_ne!(read["isError"], true, "{path}: {read}");
+        let change = json!({ "command": "area_list" });
+        let refused = error_of(&call(node.address, &path, "swarm_change", change).await);
+        assert_eq!(refused["code"], "read_only", "{path}: {refused}");
     }
 }
 
@@ -711,6 +723,7 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
     let edit = json!({ "slug": "x", "base": "old" });
     let params = json!({ "name": "edit_page", "arguments": edit });
     let refused = rpc(door, "/mcp/assistant", "tools/call", params).await;
+    let direct = found.clone();
     let record = files_named(node.home(), "connector-calls.jsonl");
     let lines: Vec<Value> = std::fs::read_to_string(&record[0])
         .unwrap()
@@ -731,6 +744,62 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
     assert_eq!(
         sizes,
         [("search", sent(&found)), ("edit_page", sent(&refused))]
+    );
+
+    // Found among Swarm's commands and run through the relays as what the
+    // bridge says each is, with the bridge's own answers; recorded as the
+    // relay that was called, by the name the chat gave it.
+    let found = async |query: &str| {
+        let query = json!({ "query": query });
+        let found = call(door, "/mcp/assistant", "command_search", query).await;
+        found["structuredContent"]["commands"][0].clone()
+    };
+    let read = found("search the brain").await;
+    assert_eq!(read["name"], "search", "{read}");
+    assert_eq!(read["run_with"], "command_read", "{read}");
+    assert_eq!(read["input_schema"]["required"], json!(["query"]), "{read}");
+    let write = found("edit_page").await;
+    assert_eq!(write["does"], "writes", "{write}");
+    assert_eq!(write["run_with"], "command_change", "{write}");
+    let key = &write["input_schema"]["properties"]["idempotency_key"];
+    assert!(key.is_object(), "{write}");
+    let run = async |relay: &str, command: &str, arguments: Value| {
+        let params = json!({ "command": command, "arguments": arguments });
+        let params = json!({ "name": relay, "arguments": params });
+        rpc(door, "/mcp/assistant", "tools/call", params).await
+    };
+    let relayed = run("swarm_read", "search", json!({ "query": "lake ice" })).await;
+    assert_eq!(relayed["result"], direct, "{relayed}");
+    let edit = json!({ "slug": "x", "base": "old" });
+    let not_read = run("command_read", "edit_page", edit.clone()).await;
+    let not_read = error_of(&not_read["result"]);
+    assert_eq!(not_read["code"], "not_read_only", "{not_read}");
+    let not_change = run("command_change", "search", json!({ "query": "x" })).await;
+    let not_change = error_of(&not_change["result"]);
+    assert_eq!(not_change["code"], "read_only", "{not_change}");
+    let through = run("command_change", "edit_page", edit).await;
+    assert_eq!(through["error"], refused["error"], "{through}");
+    let stray = json!({ "command": "search", "query": "x" });
+    let stray = error_of(&call(door, "/mcp/assistant", "command_read", stray).await);
+    assert_eq!(stray["code"], "invalid_argument", "{stray}");
+    let lines: Vec<Value> = std::fs::read_to_string(&record[0])
+        .unwrap()
+        .lines()
+        .skip(2)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let tools: Vec<&str> = lines.iter().map(|l| l["tool"].as_str().unwrap()).collect();
+    assert_eq!(
+        tools,
+        [
+            "command_search",
+            "command_search",
+            "swarm_read",
+            "command_read",
+            "command_change",
+            "command_change",
+            "command_read",
+        ]
     );
 
     // A refusal that is not a JSON-RPC answer says the bridge's status.
@@ -756,7 +825,7 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
 
     for set in ["/mcp/assistant", "/mcp/muse"] {
         let search = json!({ "query": "brain_search" });
-        let found = call(address, set, "swarm_search", search).await;
+        let found = call(address, set, "command_search", search).await;
         let names: Vec<&Value> = found["structuredContent"]["commands"]
             .as_array()
             .unwrap()
@@ -770,7 +839,7 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
             "{set}: {names:?}"
         );
         let read = json!({ "command": "brain_search", "arguments": { "query": "lake" } });
-        let refused = error_of(&call(address, set, "swarm_read", read).await);
+        let refused = error_of(&call(address, set, "command_read", read).await);
         assert_eq!(refused["code"], "unknown_command", "{set}: {refused}");
         let params = json!({ "name": "brain_search", "arguments": { "query": "lake" } });
         let answer = rpc(address, set, "tools/call", params).await;
@@ -781,6 +850,14 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
     let _ = serving.await;
     let kept = rpc(address, "/mcp/assistant", "tools/list", json!({})).await;
     assert_eq!(kept["result"]["tools"], listed["result"]["tools"]);
+    // Its last list is searched still, and a relayed call says it is gone.
+    let query = json!({ "query": "edit_page" });
+    let found = call(address, "/mcp/assistant", "command_search", query).await;
+    let first = &found["structuredContent"]["commands"][0];
+    assert_eq!(first["name"], "edit_page", "{found}");
+    let read = json!({ "command": "search", "arguments": { "query": "x" } });
+    let failed = error_of(&call(address, "/mcp/assistant", "command_read", read).await);
+    assert_eq!(failed["code"], "unreachable", "{failed}");
     let failed =
         error_of(&call(address, "/mcp/assistant", "search", json!({ "query": "x" })).await);
     assert_eq!(failed["code"], "unreachable", "{failed}");
@@ -802,12 +879,19 @@ async fn the_assistant_set_forwards_the_brains_own_tools() {
     assert_eq!(tools.len(), ahjo::ASSISTANT.tools.len());
     let failed = error_of(&call(never.address, "/mcp/assistant", "search", json!({})).await);
     assert_eq!(failed["code"], "unreachable", "{failed}");
+    // A search still finds Swarm's commands, and says what it left out.
+    let query = json!({ "query": "close a ticket" });
+    let found = call(never.address, "/mcp/assistant", "command_search", query).await;
+    let found = &found["structuredContent"];
+    assert_eq!(found["commands"][0]["name"], "issue_edit", "{found}");
+    let hint = found["hint"].as_str().unwrap();
+    assert!(hint.contains("brain tools could not be searched"), "{hint}");
 }
 
-/// `command` as a chat runs it, through `swarm_change` of `set`.
+/// `command` as a chat runs it, through `command_change` of `set`.
 async fn change(door: std::net::SocketAddr, set: &str, command: &str, arguments: Value) -> Value {
     let args = json!({ "command": command, "arguments": arguments });
-    call(door, set, "swarm_change", args).await
+    call(door, set, "command_change", args).await
 }
 
 /// The id of a copy of `file` into `to` that this machine began on the
@@ -1092,7 +1176,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     };
     let relay = |command: &str, arguments: Value| {
         (
-            "swarm_read",
+            "command_read",
             json!({ "command": command, "arguments": arguments }),
         )
     };
@@ -1238,7 +1322,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     let folders = call(
         door,
         "/mcp/assistant",
-        "swarm_read",
+        "command_read",
         json!({ "command": "session_list_folders", "arguments": { "path": path(&dir) } }),
     )
     .await;
@@ -1248,7 +1332,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     let shape = call(
         door,
         "/mcp/assistant",
-        "swarm_read",
+        "command_read",
         json!({ "command": "harness_show_shape", "arguments": { "dir": path(&tavern) } }),
     )
     .await;
@@ -1256,8 +1340,8 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     // What a withheld file gives the agent is left out, its name too, and
     // that something was is said; this machine's agents get it all.
     let asked = json!({ "command": "harness_show_shape", "arguments": { "dir": path(&workshop) } });
-    let all = call(own, "/mcp/assistant", "swarm_read", asked.clone()).await;
-    let some = call(door, "/mcp/assistant", "swarm_read", asked).await;
+    let all = call(own, "/mcp/assistant", "command_read", asked.clone()).await;
+    let some = call(door, "/mcp/assistant", "command_read", asked).await;
     let (all, text) = (all.to_string(), some.to_string());
     for shown in ["say open", "workshop/CLAUDE.md", "rules/quiet.md"] {
         assert!(text.contains(shown), "{shown} in {some}");
@@ -1288,8 +1372,8 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     ] {
         let asked = json!({ "command": "harness_show_shape",
                             "arguments": { "dir": path(&workshop), "harness": harness } });
-        let all = call(own, "/mcp/assistant", "swarm_read", asked.clone()).await;
-        let some = call(door, "/mcp/assistant", "swarm_read", asked).await;
+        let all = call(own, "/mcp/assistant", "command_read", asked.clone()).await;
+        let some = call(door, "/mcp/assistant", "command_read", asked).await;
         let (all, some) = (all.to_string(), some.to_string());
         assert!(all.contains(shown) && all.contains(kept), "{all}");
         assert!(some.contains(shown) && !some.contains(kept), "{some}");
@@ -1308,8 +1392,8 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     ] {
         let asked = json!({ "command": "harness_show_shape",
                             "arguments": { "dir": path(&workshop), "harness": harness } });
-        let all = call(own, "/mcp/assistant", "swarm_read", asked.clone()).await;
-        let some = call(door, "/mcp/assistant", "swarm_read", asked).await;
+        let all = call(own, "/mcp/assistant", "command_read", asked.clone()).await;
+        let some = call(door, "/mcp/assistant", "command_read", asked).await;
         let (all, some) = (all.to_string(), some.to_string());
         assert!(all.contains(shown) && all.contains(kept), "{all}");
         assert!(some.contains(shown) && !some.contains(kept), "{some}");
@@ -1386,7 +1470,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     let read = call(
         door,
         "/mcp/assistant",
-        "swarm_read",
+        "command_read",
         json!({ "command": "skill_read", "arguments": { "dir": path(&workshop), "name": "probe" } }),
     )
     .await;
@@ -1404,7 +1488,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     let refused = call(
         door,
         "/mcp/assistant",
-        "swarm_read",
+        "command_read",
         json!({ "command": "skill_read", "arguments": { "dir": path(&secrets), "name": "probe" } }),
     )
     .await;
@@ -1412,7 +1496,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     let search = call(
         door,
         "/mcp/assistant",
-        "swarm_read",
+        "command_read",
         json!({ "command": "skill_search", "arguments": { "dir": path(&workshop), "query": "fixture" } }),
     )
     .await;
@@ -1424,7 +1508,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     let kept = call(
         door,
         "/mcp/assistant",
-        "swarm_read",
+        "command_read",
         json!({ "command": "skill_read", "arguments": { "dir": path(&workshop), "name": "hidden" } }),
     )
     .await;
@@ -1472,7 +1556,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     let changes = call(
         door,
         "/mcp/assistant",
-        "swarm_read",
+        "command_read",
         json!({ "command": "file_list_changes", "arguments": { "path": path(&tavern) } }),
     )
     .await;
@@ -1486,7 +1570,7 @@ async fn what_is_withheld_from_connectors_is_hidden_from_chats_alone() {
     let stat = call(
         door,
         "/mcp/assistant",
-        "swarm_read",
+        "command_read",
         json!({ "command": "file_stat", "arguments": { "paths": [voice] } }),
     )
     .await;
@@ -1519,20 +1603,20 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
     let found = call(
         door,
         set,
-        "swarm_search",
+        "command_search",
         json!({ "query": "create a scheduled prompt" }),
     )
     .await;
     let first = &found["structuredContent"]["commands"][0];
     assert_eq!(first["name"], "scheduled_create", "{found}");
-    assert_eq!(first["run_with"], "swarm_change", "{found}");
+    assert_eq!(first["run_with"], "command_change", "{found}");
 
     let create = json!({ "name": "mcp-probe", "prompt": "harmless probe", "sessions": ["probe-target"],
                          "every": 60, "paused": true, "by": "user", "idempotency_key": "probe-1" });
     let made = call(
         door,
         set,
-        "swarm_change",
+        "command_change",
         change("scheduled_create", create.clone()),
     )
     .await;
@@ -1540,7 +1624,7 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
     let again = call(
         door,
         set,
-        "swarm_change",
+        "command_change",
         change("scheduled_create", create),
     )
     .await;
@@ -1553,9 +1637,9 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
     let both = json!({ "command": "scheduled_create", "idempotency_key": "probe-2",
         "arguments": { "name": "mcp-probe-2", "prompt": "p", "sessions": ["probe-target"],
                        "every": 60, "paused": true, "idempotency_key": "probe-2" } });
-    let first = call(door, set, "swarm_change", both.clone()).await;
+    let first = call(door, set, "command_change", both.clone()).await;
     assert_eq!(first["isError"], false, "{first}");
-    let retried = call(door, set, "swarm_change", both).await;
+    let retried = call(door, set, "command_change", both).await;
     assert_eq!(
         retried["structuredContent"], first["structuredContent"],
         "{retried}"
@@ -1563,7 +1647,7 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
     let shown = call(
         door,
         set,
-        "swarm_read",
+        "command_read",
         change("scheduled_show", json!({ "id": "mcp-probe" })),
     )
     .await;
@@ -1588,24 +1672,30 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
     let edited = call(
         door,
         set,
-        "swarm_change",
+        "command_change",
         change("scheduled_edit", edit.clone()),
     )
     .await;
     assert_eq!(edited["isError"], false, "{edited}");
-    let stale = call(door, set, "swarm_change", change("scheduled_edit", edit)).await;
+    let stale = call(door, set, "command_change", change("scheduled_edit", edit)).await;
     assert_eq!(
         stale["isError"], true,
         "an edit from an old version is refused: {stale}"
     );
 
-    let back = call(door, set, "swarm_read", change("scheduled_list", json!({}))).await;
+    let back = call(
+        door,
+        set,
+        "command_read",
+        change("scheduled_list", json!({})),
+    )
+    .await;
     let all = back["structuredContent"].to_string();
     assert_eq!(all.matches("\"mcp-probe\"").count(), 1, "one prompt: {all}");
     let shown = call(
         door,
         set,
-        "swarm_read",
+        "command_read",
         change("scheduled_show", json!({ "id": "mcp-probe" })),
     )
     .await;
@@ -1632,20 +1722,20 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
     let bad = call(
         door,
         set,
-        "swarm_change",
+        "command_change",
         change("scheduled_create", json!({ "name": "x" })),
     )
     .await;
     assert_eq!(bad["isError"], true, "{bad}");
-    let found = call(door, set, "swarm_search", json!({ "query": "relay_run" })).await;
+    let found = call(door, set, "command_search", json!({ "query": "relay_run" })).await;
     assert_eq!(
-        found["structuredContent"]["commands"][0]["run_with"], "swarm_change",
+        found["structuredContent"]["commands"][0]["run_with"], "command_change",
         "{found}"
     );
     let paused = call(
         door,
         set,
-        "swarm_change",
+        "command_change",
         change(
             "scheduled_pause",
             json!({ "id": "mcp-probe-2", "by": "user" }),
@@ -1656,7 +1746,7 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
     let shown = call(
         door,
         set,
-        "swarm_read",
+        "command_read",
         change("scheduled_show", json!({ "id": "mcp-probe-2" })),
     )
     .await;
@@ -1667,7 +1757,7 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
     let read_change = call(
         door,
         set,
-        "swarm_read",
+        "command_read",
         change("scheduled_delete", json!({ "id": "mcp-probe" })),
     )
     .await;
@@ -1679,7 +1769,7 @@ async fn a_chat_schedules_a_paused_prompt_and_edits_it_from_what_it_read() {
     let shown = call(
         door,
         set,
-        "swarm_read",
+        "command_read",
         change("scheduled_show", json!({ "id": "mcp-probe" })),
     )
     .await;
@@ -1785,7 +1875,7 @@ files = {{ roots = [{root:?}] }}
     assert!(!based.iter().any(|t| t == "search"), "{based:?}");
     for tool in [
         "session_launch",
-        "swarm_change",
+        "command_change",
         "file_write",
         "media_make",
         "media_show",
@@ -1795,7 +1885,7 @@ files = {{ roots = [{root:?}] }}
     let found = call(
         door,
         "/mcp/based-set",
-        "swarm_search",
+        "command_search",
         json!({ "query": "brain page" }),
     )
     .await;
@@ -1823,7 +1913,7 @@ files = {{ roots = [{root:?}] }}
     let relayed = call(
         door,
         "/mcp/based-set",
-        "swarm_read",
+        "command_read",
         json!({ "command": "file_read", "arguments": { "path": dir.join("outside.txt") } }),
     )
     .await;
@@ -1985,7 +2075,7 @@ async fn a_bead_a_chat_changes_names_the_chat() {
                 json!({ "name": tool, "arguments": arguments })
             } else {
                 let relayed = json!({ "command": tool, "arguments": arguments });
-                json!({ "name": "swarm_change", "arguments": relayed })
+                json!({ "name": "command_change", "arguments": relayed })
             };
             let answer = rpc_as(address, "/mcp/assistant", agent, "tools/call", params).await;
             assert_eq!(

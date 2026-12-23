@@ -189,16 +189,23 @@ impl Once {
 }
 
 /// Whether a command's schema offers a key: one whose repeat would do it
-/// again, and `swarm_change`, which runs any change.
+/// again, and `command_change`, which runs any change.
 pub(crate) fn takes_key(command: &Command) -> bool {
     command.effect == Effect::Writes || command.name == super::sets::CHANGE
 }
 
 /// Adds the key to `schema`, a command's input schema, if it takes one:
-/// in tools/list and in what swarm_search shows.
+/// in tools/list and in what command_search shows.
 pub(crate) fn offer(command: &Command, schema: &mut Value) {
+    if takes_key(command) {
+        offer_key(schema);
+    }
+}
+
+/// Adds the key to `schema`.
+pub(crate) fn offer_key(schema: &mut Value) {
     // A command of no arguments may have no properties yet.
-    if takes_key(command) && schema.is_object() {
+    if schema.is_object() {
         schema["properties"][KEY] = property();
     }
 }

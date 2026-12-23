@@ -1134,7 +1134,12 @@ const CLOCK_LISTED: Listing = listed(
 /// A set for a client that wants the clock and to reach the rest.
 const HOME: ToolSet = ToolSet {
     name: "home",
-    tools: &["clock_read", "swarm_search", "swarm_read", "swarm_change"],
+    tools: &[
+        "clock_read",
+        "command_search",
+        "command_read",
+        "command_change",
+    ],
     instructions: |_| "The home: read the clock, find the rest.".into(),
     vocabulary: &[],
     forward: None,
@@ -1193,7 +1198,7 @@ async fn every_tool_is_annotated_from_its_commands_effect() {
 
 /// A tool set is an MCP server of chosen commands from any area, with
 /// tools of its own that find and run every other command, each only for
-/// what it is: a read through `swarm_read`, a change through `swarm_change`.
+/// what it is: a read through `command_read`, a change through `command_change`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tool_set_serves_its_commands_and_reaches_the_rest_as_they_are() {
     let node = start_with(&[LIGHTS_LISTED, CLOCK_LISTED], &[HOME], "")
@@ -1204,15 +1209,20 @@ async fn a_tool_set_serves_its_commands_and_reaches_the_rest_as_they_are() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(
         tool_names(&body),
-        ["clock_read", "swarm_search", "swarm_read", "swarm_change"]
+        [
+            "clock_read",
+            "command_search",
+            "command_read",
+            "command_change"
+        ]
     );
     let answer: Value = serde_json::from_str(&body).unwrap();
     let annotations = |at: usize| answer["result"]["tools"][at]["annotations"].clone();
-    assert_eq!(annotations(2)["readOnlyHint"], true, "swarm_read");
-    assert_eq!(annotations(3)["destructiveHint"], true, "swarm_change");
+    assert_eq!(annotations(2)["readOnlyHint"], true, "command_read");
+    assert_eq!(annotations(3)["destructiveHint"], true, "command_change");
     let (_, every) = rpc(&node, "/mcp", list.clone()).await;
     assert!(
-        !tool_names(&every).iter().any(|t| t.starts_with("swarm_")),
+        !tool_names(&every).iter().any(|t| t.starts_with("command_")),
         "the set's own tools are only in the set"
     );
     let initialize = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
@@ -1236,7 +1246,7 @@ async fn a_tool_set_serves_its_commands_and_reaches_the_rest_as_they_are() {
     });
     let (_, body) = rpc(&node, "/mcp/home", call).await;
     assert!(
-        body.contains("Unknown tool: clock_reset; run it here with swarm_read or swarm_change"),
+        body.contains("Unknown tool: clock_reset; run it here with command_read or command_change"),
         "{body}"
     );
 
@@ -1244,13 +1254,13 @@ async fn a_tool_set_serves_its_commands_and_reaches_the_rest_as_they_are() {
     let found = called(
         &node,
         "/mcp/home",
-        "swarm_search",
+        "command_search",
         json!({ "query": "reset clock" }),
     )
     .await
     .unwrap();
     assert_eq!(found["commands"][0]["name"], "clock_reset", "{found}");
-    assert_eq!(found["commands"][0]["run_with"], "swarm_change");
+    assert_eq!(found["commands"][0]["run_with"], "command_change");
 
     // A read runs as a read, a change as a change, never the other way.
     let read = async |tool: &str, command: &str, arguments: Value| {
@@ -1263,33 +1273,33 @@ async fn a_tool_set_serves_its_commands_and_reaches_the_rest_as_they_are() {
         .await
     };
     assert_eq!(
-        read("swarm_read", "clock_read", json!({})).await,
+        read("command_read", "clock_read", json!({})).await,
         Ok(json!({"result": "noon"}))
     );
     assert_eq!(
-        read("swarm_read", "clock_reset", json!({})).await,
+        read("command_read", "clock_reset", json!({})).await,
         Err("not_read_only".into())
     );
     assert_eq!(
-        read("swarm_read", "lights_switch", json!({ "level": 2 })).await,
+        read("command_read", "lights_switch", json!({ "level": 2 })).await,
         Err("not_read_only".into())
     );
     assert_eq!(
-        read("swarm_change", "clock_read", json!({})).await,
+        read("command_change", "clock_read", json!({})).await,
         Err("read_only".into())
     );
     assert_eq!(
-        read("swarm_change", "lights_switch", json!({ "level": 2 })).await,
+        read("command_change", "lights_switch", json!({ "level": 2 })).await,
         Ok(json!({ "level": 2 }))
     );
     // The command's own checks and the node's still hold.
     assert_eq!(
-        read("swarm_change", "lights_switch", json!({})).await,
+        read("command_change", "lights_switch", json!({})).await,
         Err("no_level".into())
     );
     assert_eq!(
         read(
-            "swarm_change",
+            "command_change",
             "clock_reset",
             json!({ "node": "elsewhere" })
         )
@@ -1297,18 +1307,18 @@ async fn a_tool_set_serves_its_commands_and_reaches_the_rest_as_they_are() {
         Err("unknown_node".into())
     );
     assert_eq!(
-        read("swarm_change", "config_show", json!({})).await,
+        read("command_change", "config_show", json!({})).await,
         Err("read_only".into()),
         "the node's own commands are reached too"
     );
     assert_eq!(
-        read("swarm_read", "nope", json!({})).await,
+        read("command_read", "nope", json!({})).await,
         Err("unknown_command".into())
     );
     // A key among the relayed command's arguments: a retry runs it once.
     let wound = || {
         read(
-            "swarm_change",
+            "command_change",
             "clock_wind",
             json!({ "idempotency_key": "w1" }),
         )
@@ -1319,7 +1329,7 @@ async fn a_tool_set_serves_its_commands_and_reaches_the_rest_as_they_are() {
     node.stop().await.unwrap();
 }
 
-/// A set whose `swarm_change` runs only the changes it lists: the others
+/// A set whose `command_change` runs only the changes it lists: the others
 /// are found without a tool to run them, and refused however asked.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bounded_change_runs_only_what_its_set_lists() {
@@ -1333,7 +1343,7 @@ async fn a_bounded_change_runs_only_what_its_set_lists() {
         called(
             &node,
             "/mcp/bounded",
-            "swarm_change",
+            "command_change",
             json!({ "command": command, "arguments": arguments }),
         )
         .await
@@ -1354,7 +1364,7 @@ async fn a_bounded_change_runs_only_what_its_set_lists() {
         called(
             &node,
             "/mcp/bounded",
-            "swarm_search",
+            "command_search",
             json!({ "query": query }),
         )
         .await
@@ -1363,7 +1373,7 @@ async fn a_bounded_change_runs_only_what_its_set_lists() {
     let reset = found("clock_reset").await;
     assert_eq!(reset["commands"][0]["run_with"], Value::Null, "{reset}");
     let wind = found("clock_wind").await;
-    assert_eq!(wind["commands"][0]["run_with"], "swarm_change", "{wind}");
+    assert_eq!(wind["commands"][0]["run_with"], "command_change", "{wind}");
     node.stop().await.unwrap();
 }
 
@@ -1422,15 +1432,15 @@ async fn a_tool_set_naming_what_is_not_there_refuses_to_start() {
                 changes: Some(&["clock_stop"]),
                 ..HOME
             },
-            "lets swarm_change run clock_stop, which none of its areas lists",
+            "lets command_change run clock_stop, which none of its areas lists",
         ),
         (
             ToolSet {
-                tools: &["clock_read", "swarm_search"],
+                tools: &["clock_read", "command_search"],
                 changes: Some(&["clock_wind"]),
                 ..HOME
             },
-            "lists changes but has no swarm_change",
+            "lists changes but has no command_change",
         ),
     ] {
         let error = match start_with(&[CLOCK_LISTED], &[set], "").await {
@@ -1450,13 +1460,13 @@ async fn a_tool_set_naming_what_is_not_there_refuses_to_start() {
     let (_, body) = rpc(&node, "/mcp/home", list).await;
     assert_eq!(
         tool_names(&body),
-        ["swarm_search", "swarm_read", "swarm_change"]
+        ["command_search", "command_read", "command_change"]
     );
     assert_eq!(
         called(
             &node,
             "/mcp/home",
-            "swarm_read",
+            "command_read",
             json!({ "command": "clock_read" })
         )
         .await,
@@ -1871,7 +1881,7 @@ impl Area for Camera {
 const CAMERA_LISTED: Listing = listed("camera", &[], &["camera_snap"], &|_| Built::now(Camera));
 
 /// MCP gives a command's image as image content after the text, called
-/// directly or through `swarm_read`, and its structured result keeps it:
+/// directly or through `command_read`, and its structured result keeps it:
 /// ChatGPT reads only the structured result.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_commands_image_is_image_content() {
@@ -1899,8 +1909,24 @@ async fn a_commands_image_is_image_content() {
         ("/mcp/camera", "camera_snap", json!({})),
         (
             "/mcp/home",
+            "command_read",
+            json!({ "command": "camera_snap" }),
+        ),
+        // By the old name of the relay, of the command, and of both.
+        (
+            "/mcp/home",
             "swarm_read",
             json!({ "command": "camera_snap" }),
+        ),
+        (
+            "/mcp/home",
+            "command_read",
+            json!({ "command": "camera_look" }),
+        ),
+        (
+            "/mcp/home",
+            "swarm_read",
+            json!({ "command": "camera_look" }),
         ),
     ] {
         let call = json!({
@@ -1928,18 +1954,31 @@ async fn a_commands_image_is_image_content() {
 
 const HOME_CAMERA: ToolSet = ToolSet {
     name: "home",
-    tools: &["swarm_read"],
+    tools: &["command_read", "camera_snap"],
     instructions: |_| "The home.".into(),
     vocabulary: &[],
     forward: None,
     changes: None,
     mark: None,
-    renamed: &[],
+    renamed: &[
+        Renamed {
+            was: "swarm_read",
+            now: "command_read",
+            on: "2026-12-23",
+            issue: "ahjo-k1dq.5",
+        },
+        Renamed {
+            was: "camera_look",
+            now: "camera_snap",
+            on: "2026-12-23",
+            issue: "ahjo-k1dq.5",
+        },
+    ],
     clients: &[],
 };
 
 /// A command knows which door its call came in by, on a blocking thread
-/// too: MCP, directly or through `swarm_change`, or the app's `/api/call`.
+/// too: MCP, directly or through `command_change`, or the app's `/api/call`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_knows_its_calls_transport() {
     use ahjo_node_kit::mcp::{Transport, blocking, transport};
@@ -1972,7 +2011,7 @@ async fn a_command_knows_its_calls_transport() {
     }
     const SET: ToolSet = ToolSet {
         name: "doors",
-        tools: &["swarm_change"],
+        tools: &["command_change"],
         instructions: |_| "Doors.".into(),
         vocabulary: &[],
         forward: None,
@@ -1992,7 +2031,7 @@ async fn a_command_knows_its_calls_transport() {
         called(
             &node,
             "/mcp/doors",
-            "swarm_change",
+            "command_change",
             json!({"command": "door_mark", "arguments": {}})
         )
         .await,
@@ -2012,8 +2051,8 @@ const DOOR: ToolSet = ToolSet {
         "clock_read",
         "clock_reset",
         "clock_wind",
-        "swarm_search",
-        "swarm_read",
+        "command_search",
+        "command_read",
     ],
     instructions: |_| "The door.".into(),
     vocabulary: &[],
@@ -2186,7 +2225,7 @@ async fn the_connectors_door_records_each_change_and_tells_only_new_clients() {
         door,
         "/mcp/door",
         json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": { "name": "swarm_search", "arguments": { "query": "reset clock" } } }),
+                "params": { "name": "command_search", "arguments": { "query": "reset clock" } } }),
     )
     .await;
     assert!(body.contains("\"run_with\":\"clock_reset\""), "{body}");

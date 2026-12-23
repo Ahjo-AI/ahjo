@@ -6,7 +6,7 @@ pub(super) fn record(server: &str, caller: &Caller, tool: &str, target: &str, ou
     eprintln!("{server}: {}", line(caller, tool, target, outcome));
 }
 
-/// A command a tool set's `swarm_read` or `swarm_change` ran, beside the
+/// A command a tool set's `command_read` or `command_change` ran, beside the
 /// line that tool's own call makes.
 pub(super) fn relayed(through: &str, tool: &str, target: &str, outcome: &str) {
     eprintln!("ahjo: mcp {through} ran {tool} target={target:?} {outcome}");

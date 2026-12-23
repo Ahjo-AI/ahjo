@@ -168,6 +168,6 @@ version_list reads
 connection_list reads
 connection_create writes
 connection_edit sets
-swarm_search reads
-swarm_read reads
-swarm_change destroys
+command_search reads
+command_read reads
+command_change destroys

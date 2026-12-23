@@ -574,7 +574,7 @@ const VERBS: &[&str] = &[
     "apply",
     "approve",
     "arrange",
-    // For swarm_change only (settled 2026-12-01, desk AH24): a command
+    // For command_change only (settled 2026-12-01, desk AH24): a command
     // that changes something says how, with one of the verbs here.
     "change",
     // An issue's holder: issue_claim takes it, issue_release gives it back.

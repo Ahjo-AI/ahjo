@@ -92,16 +92,17 @@ rules and no tokens, as before.
 - **A connector reaches what an agent here reaches.** A chat is a copilot
   the user steers, trusted to configure and build as an agent on this
   machine is (AH135, 2026-12-15): its set names the tools it uses most, and
-  `swarm_change` runs any other change. The tool is marked as one that may
+  `command_change` runs any other change. The tool is marked as one that may
   destroy, but on 2026-12-15 neither ChatGPT nor Grok asked the user before
   calling it (ahjo-kxfr), so a client's confirmation cannot be counted on.
   A chat that reads an injected page could make any change; the mark below
-  and the record are what show it afterwards. A set can still limit `swarm_change` to a list
+  and the record are what show it afterwards. A set can still limit `command_change` to a list
   (`ToolSet::changes`); no connector's does. No set reaches the `brain_*`
   commands: the sets that forward the brain's MCP bridge list the bridge's
-  tools instead, and what they may do is decided by the server that serves
+  tools instead, and `command_read` and `command_change` run those too, by
+  the bridge's own word on what only reads. What they may do is decided by the server that serves
   the brain.
-- **The machine's processes.** Through `swarm_change` a connector
+- **The machine's processes.** Through `command_change` a connector
   reaches the `process_*` and `service_*` commands as an agent here does
   (AH135): it can start, stop and restart the user's own units and run a
   timer's job now. These commands never stop or restart a unit that holds
@@ -146,7 +147,7 @@ rules and no tokens, as before.
   MCP tool carries it; a command marked as a read must only read
   (`bin/ahjo/tests/effects.txt` is the reviewed list). A client may ask
   the user before a tool not marked read-only; ChatGPT and Grok did not for
-  `swarm_change` on 2026-12-15. The node does not enforce it.
+  `command_change` on 2026-12-15. The node does not enforce it.
 - **A chat's words and acts are marked.** A connector's set starts a
   launch's brief, the text it sends a session and a scheduled prompt's text
   with a line naming the connector and the call. An actor a change names

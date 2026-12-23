@@ -184,7 +184,7 @@ pub struct Command {
     /// Refuses arguments it would not take whole, running nothing.
     pub(crate) understands: fn(&Value) -> Result<(), Error>,
     pub(crate) error_status: fn(&Error) -> Option<StatusCode>,
-    /// Left out of what `swarm_search` finds ([`Command::unsearched`]).
+    /// Left out of what `command_search` finds ([`Command::unsearched`]).
     pub(crate) unsearched: bool,
 }
 
@@ -290,7 +290,7 @@ impl Command {
         self
     }
 
-    /// Leaves it out of what `swarm_search` finds: plumbing an app calls,
+    /// Leaves it out of what `command_search` finds: plumbing an app calls,
     /// which an agent does not ask for. It stays a tool and a verb.
     pub fn unsearched(mut self) -> Self {
         self.unsearched = true;
