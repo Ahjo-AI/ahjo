@@ -1,4 +1,4 @@
-//! How `agy` 1.6.2 takes the text of a file: the front matter of skills and
+//! How `agy` 1.6.3 takes the text of a file: the front matter of skills and
 //! rules, as the YAML library of Go reads it into a skill, and JSON, as each
 //! kind of its files allows. Every case in the tests was given to `agy`.
 

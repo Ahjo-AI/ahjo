@@ -1,4 +1,4 @@
-//! What Antigravity's `agy` reads, version 1.6.2. What is `Observed` here
+//! What Antigravity's `agy` reads, version 1.6.3. What is `Observed` here
 //! was seen in runs of it from made-up homes and projects (`agy -p`): its
 //! first request, sent to a server that only wrote it down, and which hooks
 //! and servers it started. What is `Inferred` is in its documentation
@@ -57,7 +57,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use text::{ASKED, commented, front, json, marked, strict};
 
-const SOURCE: &str = "agy 1.6.2";
+const SOURCE: &str = "agy 1.6.3";
 /// The names of a project's folder for `agy`, in the order they are read.
 const FOLDERS: &[&str] = &[".agent", ".agents", "_agent", "_agents"];
 /// Where a plugin's manifest may be.
@@ -862,7 +862,7 @@ impl Reader<'_> {
             "profile",
             Some("antigravity-cli"),
             Basis::Observed,
-            "agy 1.6.2, --app_data_dir",
+            "agy 1.6.3, --app_data_dir",
             "the folder in ~/.gemini that agy's own settings and skills are read from; an account \
              that has a folder of its own gives agy those in it instead",
             vec![],
@@ -879,7 +879,7 @@ impl Reader<'_> {
             "trust",
             Some("not needed"),
             Basis::Observed,
-            "agy 1.6.2, -p",
+            "agy 1.6.3, -p",
             without,
             vec![Mode::Headless],
         );
@@ -917,7 +917,7 @@ impl Reader<'_> {
             "override",
             None,
             Basis::Unknown,
-            "agy 1.6.2, --help",
+            "agy 1.6.3, --help",
             "--model, --effort and --settings go before the file",
             vec![],
         );

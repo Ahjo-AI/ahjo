@@ -1,5 +1,5 @@
 //! What shapes an Antigravity session, read from a scratch home and
-//! projects. The same rules were held against what `agy` 1.6.2 sends in its
+//! projects. The same rules were held against what `agy` 1.6.3 sends in its
 //! first request and starts, which a test cannot.
 use ahjo_testkit::{fresh_dir, node::Node, sessions};
 use serde_json::{Value, json};
