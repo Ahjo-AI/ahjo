@@ -38,8 +38,8 @@ pub trait PanelView: Render {
     /// it shows.
     fn head(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement;
 
-    /// Whether Back takes the content itself a step back now (from a file
-    /// to the list it was opened from).
+    /// Whether Back takes what the tab shows a step back now (from a brain
+    /// page to its list, from an issue to the one that named it).
     fn can_go_back(&self, _: &App) -> bool {
         false
     }

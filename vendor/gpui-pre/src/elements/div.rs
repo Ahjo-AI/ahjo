@@ -2069,6 +2069,9 @@ impl Element for Div {
         };
 
         if let Some(scroll_handle) = self.interactivity.tracked_scroll_handle.as_ref() {
+            // Ahjo: against where the box is now, as its children are; where
+            // it last was is wrong for one that moves or changes size.
+            scroll_handle.0.borrow_mut().bounds = bounds;
             scroll_handle.scroll_to_active_item();
         }
 

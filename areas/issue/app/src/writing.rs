@@ -844,7 +844,7 @@ impl Issue {
         }
     }
 
-    fn change(
+    pub(crate) fn change(
         &mut self,
         key: &RowKey,
         fact: Fact,

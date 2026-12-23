@@ -210,6 +210,10 @@ impl Drafts {
     pub fn is_unsaved(&self, reference: &str) -> bool {
         self.of(reference).any(Draft::is_changed)
     }
+    /// A change of its state, type or priority is on its way.
+    pub fn is_changing(&self, reference: &str) -> bool {
+        self.changing.iter().any(|(r, _)| r == reference)
+    }
     pub fn untold(&self, reference: &str) -> Option<&Untold> {
         self.untold.get(reference)
     }

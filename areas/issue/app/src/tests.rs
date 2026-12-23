@@ -13,7 +13,7 @@ use gpui::{AppContext, Entity, TestAppContext, VisualTestContext};
 use std::sync::Arc;
 
 /// Two stores linked across, a repository, and one that failed.
-fn snapshot() -> Snapshot {
+pub(crate) fn snapshot() -> Snapshot {
     Snapshot {
         refreshed: 0,
         projects: vec![

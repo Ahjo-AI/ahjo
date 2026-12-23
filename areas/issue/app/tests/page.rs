@@ -472,6 +472,22 @@ fn work_column_and_terminal_links_open_cards_and_send(cx: &mut TestAppContext) {
     until(cx, "it kept", |cx| !is_italic(cx));
     open(cx, "fixture-0", "Parent title");
     assert_eq!(titles(cx, &shell).len(), 3);
+    // The list is as it was left once an item was opened from its find.
+    cx.simulate_keystrokes("ctrl-shift-j");
+    click(cx, "issue-panel-search");
+    cx.simulate_input("Child");
+    let is_found = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("issue-panel-row-fixture-2").is_some()
+            && cx.debug_bounds("issue-panel-row-fixture-0").is_none()
+    };
+    until(cx, "what the find matches", is_found);
+    cx.simulate_keystrokes("enter");
+    until(cx, "the child again", |cx| {
+        cx.debug_bounds("issue-card-title-Child title").is_some()
+    });
+    assert_eq!(titles(cx, &shell).len(), 3);
+    cx.simulate_keystrokes("ctrl-shift-j");
+    until(cx, "the find as it was", is_found);
     close_items(cx, &shell);
     // The list shows again; its key hides the panel once it has the
     // keyboard.

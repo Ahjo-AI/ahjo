@@ -50,8 +50,9 @@ opens, and the panel has one part and no name.
 - Hiding the panel loses nothing and asks nothing; closing a tab asks when it
   holds unsaved work. Content there for one act, such as Send, closes when it
   is done.
-- Back in the panel's head is only for steps inside one content, such as from
-  a brain page to the list it was found in.
+- Back in the panel's head is only for steps taken from what a tab shows, such
+  as from a brain page to the list it was found in, or from an issue to the
+  one that named it.
 - Layers over the page (Overview, Peek, a rename in place) are a separate
   thing. Peek stays over the page because it is a glance.
 - The shell's left column, where pages lend side sections

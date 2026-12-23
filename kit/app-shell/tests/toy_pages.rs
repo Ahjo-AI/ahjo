@@ -1401,6 +1401,46 @@ fn what_is_there_for_one_act_stands_under_the_tabs(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 
+/// The list of tabs stands at the row's end from the first tab that does
+/// not fit, not one later, and not while all of them do.
+#[gpui::test]
+fn the_list_of_tabs_comes_with_the_first_that_does_not_fit(cx: &mut TestAppContext) {
+    use ahjo_app_kit::panel::Panel;
+    let node = fake_node(Arc::new(Mutex::new(vec![])));
+    let settings = settings_path("tabs-past-the-row");
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let path = settings.clone();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(PAGES, Some(node), Some(path), window, cx)
+    });
+    cx.run_until_parked();
+    let host = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy-a", &[]));
+    for n in 0..30 {
+        let name: &'static str = format!("many-{n}").leak();
+        let note = cx.new(|cx| Note::new(name, cx));
+        cx.update(|_, cx| host.show_panel(Panel::new(name, note), cx));
+        let tab: &'static str = format!("panel-tab-toy-a/{name}").leak();
+        until(cx, "its tab in sight", |cx| {
+            let row = cx.debug_bounds("panel-tabs").expect("the row");
+            cx.debug_bounds(tab).is_some_and(|t| {
+                t.left() >= row.left() - px(1.) && t.right() <= row.right() + px(1.)
+            })
+        });
+        let row = cx.debug_bounds("panel-tabs").expect("the row");
+        let first = cx.debug_bounds("panel-tab-toy-a/many-0").expect("a tab");
+        let is_past = first.left() < row.left() - px(1.);
+        let is_listed = cx.debug_bounds("panel-open-list").is_some();
+        assert_eq!(is_listed, is_past, "with {} tabs", n + 1);
+        if is_past {
+            assert!(n > 1);
+            let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+            return;
+        }
+    }
+    panic!("thirty tabs fit");
+}
+
 /// Thirty tabs do not fit: the list names every one of them, and the one
 /// chosen is brought into sight.
 #[gpui::test]

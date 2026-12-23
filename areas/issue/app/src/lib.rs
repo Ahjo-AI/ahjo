@@ -1357,7 +1357,8 @@ impl Issue {
     pub fn follow_row(&mut self, row: usize, cx: &mut Context<Self>) {
         if self.is_in_tab {
             if let Some(r) = self.board.rows.get(row) {
-                cx.emit(beside::Reached(r.reference.clone()));
+                let node = self.node_for_project(r.project);
+                cx.emit(beside::Reached(r.reference.clone(), node));
             }
             return;
         }
