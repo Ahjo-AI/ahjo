@@ -72,15 +72,16 @@ guards in `bin/ahjo/tests` (`layout.rs`: dependencies, kit interactions,
 literal sizes; `areas.rs`: command names, the `ahjo` skill, and the
 glossaries' _Avoid_ words in docs, skills, help, tool descriptions and app
 strings; `mcp_quality.rs`: what the MCP costs an agent to carry, and whether
-a search in its own words finds the right tool), which a page or area
-crate's own tests never run:
+a search in its own words finds the right tool; `mcp.rs`: what connected
+apps such as ChatGPT can reach), which a page or area crate's own tests
+never run:
 
 ```sh
 export AHJO_REQUIRE_TMUX=1 AHJO_TMUX=/home/linuxbrew/.linuxbrew/bin/tmux PKG_CONFIG=/usr/bin/pkg-config
 cargo fmt --check
 heavy run --memory <GiB> -- cargo clippy -p <crate> --all-targets -- -D warnings
 heavy run --memory <GiB> -- cargo nextest run -p <crate>
-heavy run --memory 4 -- cargo nextest run -p ahjo --test layout --test areas --test mcp_quality
+heavy run --memory 4 -- cargo nextest run -p ahjo --test layout --test areas --test mcp_quality --test mcp
 ```
 
 Make style edits before the checks: a recheck waits for `heavy` again.
@@ -108,39 +109,26 @@ commit a new hash: `git -C /srv/ahjo push origin --delete <name>`.
 ## See it on screen
 
 Run the app against a node of your own on a private display, then look at the
-screenshot. Keep every file in a scratch folder `$S`, and run the node,
-display and app in a tmux server of their own, so they outlive the command
-that started them, whatever runs your shell:
+screenshot. `skills/change-ahjo/try-linux` starts both, with Swarm on them, on
+a port and display no other agent has, and keeps the user's files, settings
+and sessions out of them:
 
-1. Build both binaries and name where they are:
-   `heavy run --memory 9 -- cargo build -p ahjo -p ahjo-app-swarm`, then
-   `B=${CARGO_TARGET_DIR:-$PWD/target}/debug`.
-2. A tmux server for the app's terminals:
-   `$AHJO_TMUX -S $S/tmux.sock new-session -d -s <name> -c $S`.
-3. Pick a port and display number nobody uses. Write
-   `$S/xdg/ahjo/config.toml` with `[node] listen = "127.0.0.1:<port>"`,
-   `[terminals] socket = "$S/tmux.sock"` and `[files] roots = ["$S"]`, then
-   start the node in a second tmux server that holds what you run:
-   `R="$AHJO_TMUX -S $S/run.sock"`, then
-   `$R new-session -d -s node "env HOME=$S XDG_CONFIG_HOME=$S/xdg $B/ahjo serve 2>$S/node.log"`.
-   With `HOME` and the roots in your scratch folder, nothing of the
-   user's shows in a screenshot. `$B/ahjo version --node
-   127.0.0.1:<port>` answers when it is up.
-4. Start the display and keep its process id:
-   `X=$($R new-window -P -F '#{pane_pid}' -t node "exec Xvfb :<n> -screen 0 1600x1000x24 -nolisten tcp")`.
-   It is up, and yours, once `/tmp/.X<n>-lock` holds `$X`
-   (`test "$(tr -d ' ' </tmp/.X<n>-lock)" = "$X"`); another id there means
-   another lane took the display, so pick a new number. Then
-   `$R new-window -t node "env -u WAYLAND_DISPLAY DISPLAY=:<n> VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json XDG_CONFIG_HOME=$S/xdg AHJO_SWARM_CONFIG=$S/app.json AHJO_SWARM_BOUNDS=0,0,1600,1000 $B/ahjo-swarm --node http://127.0.0.1:<port> 2>$S/app.log"`.
-5. Open the page with `$B/ahjo view open <page> --node http://127.0.0.1:<port>`
-   (every `ahjo` call names your node with `--node`, or it reaches the
-   user's) and take `ffmpeg -f x11grab -i :<n> -frames:v 1 $S/shot.png`.
-   Use it as a person does with `xdotool` on your display: `DISPLAY=:<n>
+1. Build both binaries:
+   `heavy run --memory 9 -- cargo build -p ahjo -p ahjo-app-swarm`.
+2. Start them: `skills/change-ahjo/try-linux`. It prints `S` (the scratch
+   folder, with the logs and the terminals' `tmux.sock`), `NODE` and `D` (the
+   display); set these in your shell. `--config` adds a table to the node's
+   `config.toml`, `--size` sets the display. They run on after your command
+   ends.
+3. Open the page with `$B/ahjo view open <page> --node $NODE`, where
+   `B=${CARGO_TARGET_DIR:-$PWD/target}/debug` (every `ahjo` call names your
+   node with `--node`, or it reaches the user's), and take
+   `ffmpeg -f x11grab -i $D -frames:v 1 $S/shot.png`.
+   Use it as a person does with `xdotool` on your display: `DISPLAY=$D
    xdotool mousemove <x> <y> click 1`, `xdotool key Down Return Escape
    ctrl+p`, `xdotool type --delay 20 'text'`. Coordinates are the
    screenshot's pixels; give the app a moment after each action before the
    next screenshot. Walk a journey this way, not by opening pages alone:
    clicks, keys and typing are what show focus, order and dead ends.
-6. Stop what you started: `$R kill-server` ends the app and the node,
-   `kill $X` the display (Xvfb outlives the tmux server's hangup), and `$AHJO_TMUX -S $S/tmux.sock kill-server` the
-   terminals.
+4. Stop what you started: `skills/change-ahjo/try-linux stop $S`. The
+   folder's files stay.
