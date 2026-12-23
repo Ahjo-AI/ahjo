@@ -442,7 +442,7 @@ fn windows_that_is_late_holds_up_everyone() {
 fn a_windows_need_above_what_it_has_less_its_floor_is_refused() {
     let machine = Machine::new("never");
     assert_eq!(machine.asks_once("most", in_windows(28)), Outcome::Stopped);
-    let Outcome::Refused(short) = machine.asks("over", in_windows(29)) else {
+    let Outcome::Refused(short, _) = machine.asks("over", in_windows(29)) else {
         panic!("it was not refused");
     };
     let numbers = (short.limit, short.needed, short.available);

@@ -6,6 +6,7 @@ use std::io::{self, Read as _};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
 use std::time::Duration;
 
 /// Each would end this process.
@@ -33,6 +34,37 @@ pub(super) struct Heard {
     pub number: i32,
     /// The kernel sent it, to every process in the terminal's foreground.
     pub is_from_terminal: bool,
+}
+
+/// The descriptor of the process's [`Signals`]; below zero before them.
+static HEARD: AtomicI32 = AtomicI32::new(-1);
+static HAS_TAKEN_ONE: AtomicBool = AtomicBool::new(false);
+
+/// Waits until `to` can be written to without waiting, for as long as no
+/// signal has come: a reader that is slow loses nothing, and one that never
+/// reads does not keep this process from what it was asked.
+pub(super) fn can_write(to: BorrowedFd) -> bool {
+    let watched = |fd, events| libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    };
+    let mut fds = [
+        watched(to.as_raw_fd(), libc::POLLOUT),
+        // One below zero is passed over.
+        watched(HEARD.load(Relaxed), libc::POLLIN),
+    ];
+    let most = match HAS_TAKEN_ONE.load(Relaxed) {
+        true => 0,
+        false => -1,
+    };
+    loop {
+        // SAFETY: `fds` is an array of the two, open for the call.
+        let polled = unsafe { libc::poll(fds.as_mut_ptr(), 2, most) };
+        if polled >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return fds[0].revents != 0;
+        }
+    }
 }
 
 impl Signals {
@@ -67,6 +99,7 @@ impl Signals {
             if heard < 0 {
                 return Err(io::Error::last_os_error());
             }
+            HEARD.store(heard, Relaxed);
             Ok(Signals {
                 heard: File::from_raw_fd(heard),
                 before,
@@ -81,6 +114,7 @@ impl Signals {
         if read < bytes.len() {
             return None;
         }
+        HAS_TAKEN_ONE.store(true, Relaxed);
         // SAFETY: the kernel wrote one of these; any bytes are one.
         let info: libc::signalfd_siginfo =
             unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast()) };

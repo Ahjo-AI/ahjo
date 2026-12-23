@@ -1,10 +1,10 @@
 //! Starts a job once it has room, and stays beside it until it has ended.
 //!
 //! The job waits behind a gate ([`super::gate`]) in its own scope, and the
-//! gate says that it is there and opens only once the ledger says that scope holds the grant. So a
-//! starter killed at any moment leaves no job, or a job with its grant. The
-//! starter is outside the scope: it measures the job, passes on what the job
-//! is asked, and ends as the job ended.
+//! gate says that it is there and opens only once the ledger says that scope
+//! holds the grant. So a starter killed at any moment leaves no job, or a job
+//! with its grant. The starter is outside the scope: it measures the job,
+//! passes on what the job is asked, and ends as the job ended.
 
 use std::ffi::OsString;
 use std::io::{Read as _, Write as _};
@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use ahjo_admission::CardNeed;
 use ahjo_admission::estimate::Ended;
-use ahjo_host_contract::claims::{FigureFrom, GpuNeed, JobMeasured};
+use ahjo_host_contract::claims::{FigureFrom, GpuNeed, JobMeasured, Refusal};
 
 use super::scope::{COULD_NOT_START, OPEN, READY, Scope, Scopes, become_it};
 use super::signals::{Heard, Signals, die_of, sleep};
@@ -33,7 +33,7 @@ pub const CLAIM_VARIABLE: &str = "HOST_CLAIM";
 /// Tells a job the folder its claim is in, for what it asks in turn.
 pub const STATE_VARIABLE: &str = "HOST_STATE";
 
-const NO_ROOM: i32 = 75;
+pub(super) const NO_ROOM: i32 = 75;
 pub(super) const LEDGER_UNREADABLE: i32 = 69;
 
 /// Between looks for a group that is about to appear, or to end.
@@ -171,7 +171,12 @@ impl<S: Scopes> Starter<S> {
         }
         match signals.stoppable(|| self.admission.wait(job.ask, read, stop)) {
             Ok(Outcome::Granted) => {}
-            Ok(Outcome::Refused(short)) => {
+            Ok(Outcome::Refused(short, Refusal::DoesNotFitAlone)) => {
+                let limits = &self.admission.limits;
+                let why = words::does_not_fit_alone(&name, &short, &needs, limits);
+                return fails(NO_ROOM, &why);
+            }
+            Ok(Outcome::Refused(short, _)) => {
                 return fails(NO_ROOM, &words::never_fits(&name, &short));
             }
             Ok(Outcome::CardFails(why)) => {
@@ -538,7 +543,7 @@ fn needs_more(ask: &Ask, outer: &Grant) -> Option<String> {
 
 impl Error {
     /// What a starter ends with when it could not ask.
-    fn exit_code(&self) -> i32 {
+    pub(super) fn exit_code(&self) -> i32 {
         match self {
             Error::NoLedger(_) | Error::Unreadable { .. } | Error::OtherVersion { .. } => {
                 LEDGER_UNREADABLE
@@ -568,6 +573,7 @@ impl Peak {
         JobMeasured {
             held: self.held,
             touched: self.touched,
+            swap_and_mapped: self.beside,
             hit_ceiling: self.hit_ceiling,
             killed_for_memory: self.was_killed_for_memory,
         }

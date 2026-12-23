@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use ahjo_admission::{CardNeed, Limit, Needs, Shortfall};
+use ahjo_admission::{CardNeed, Limit, Needs, Settings, Shortfall};
 use ahjo_host_contract::claims::{self, FigureFrom, JobMeasured, WaitReason};
 
 /// At most so often is it told why a job waits.
@@ -96,6 +96,40 @@ pub(super) fn never_fits(program: &str, short: &Shortfall) -> String {
         _ => " there for it",
     };
     format!("{program} can never fit: {why}{there}. Trying again will not help: ask for less")
+}
+
+/// Of a request that waited its time ([`Refusal::DoesNotFitAlone`]): other
+/// programs use what it needs, and may not later.
+///
+/// [`Refusal::DoesNotFitAlone`]: claims::Refusal::DoesNotFitAlone
+pub(super) fn does_not_fit_alone(
+    program: &str,
+    short: &Shortfall,
+    needs: &Needs,
+    limits: &Settings,
+) -> String {
+    let available = gib(short.available.unwrap_or(0));
+    let why = match short.limit {
+        Limit::WslFloor => format!(
+            "it needs {} of WSL's memory beside the {} that always stay free, and only \
+             {available} would be free in all",
+            gib(needs.hold),
+            gib(limits.wsl_floor)
+        ),
+        Limit::Card => format!(
+            "it needs {} of the graphics card, and only {available} would be free for it beside \
+             the {} that always stay free",
+            gib(short.needed),
+            gib(limits.card_headroom)
+        ),
+        // A request waits for Windows' memory however long it takes, and only
+        // Host's jobs take from the others.
+        Limit::WindowsFloor | Limit::Pool | Limit::Cores => return never_fits(program, short),
+    };
+    format!(
+        "{program} does not fit now, even with no other job of Host's running: {why}. It may once \
+         other programs are closed, or if you ask for less"
+    )
 }
 
 pub(super) fn takes_the_pool(program: &str, from: &FigureFrom) -> String {
@@ -210,6 +244,7 @@ mod tests {
         let mut measured = JobMeasured {
             held: Some(GIB),
             touched: Some(4 * GIB),
+            swap_and_mapped: None,
             hit_ceiling: false,
             killed_for_memory: false,
         };

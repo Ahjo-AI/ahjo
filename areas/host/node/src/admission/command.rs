@@ -18,7 +18,8 @@ use ahjo_host_contract::record::{Measured, UserRef};
 use serde::Deserialize;
 
 use super::scope::COULD_NOT_START;
-use super::starter::LEDGER_UNREADABLE;
+use super::signals::can_write;
+use super::starter::{LEDGER_UNREADABLE, NO_ROOM};
 use super::{
     Admission, Ages, Ask, Asker, CLAIM_VARIABLE, Job, Program, Programs, Reader, STATE_VARIABLE,
     Sccache, Signals, Starter, SystemdRun, gate, own_group,
@@ -52,7 +53,7 @@ that job's room. Host does not give out this machine's room yet: without
   --state           folder: the state folder to ask in
 
 Without --memory and --hold a job nobody knows reserves all of the memory
-for jobs. Exit codes: the command's own; 75 there can never be room, 69 the
+for jobs. Exit codes: the command's own; 75 there is no room for it, 69 the
 state cannot be read, 125 the command could not be started, 2 the command
 line was wrong.";
 
@@ -73,6 +74,8 @@ made over one that is there, or while a job runs in the folder's slice.
 
 const NOT_HERE_YET: &str = "Host does not give out room on this machine yet: use heavy run, or \
                             run_gpu_job.sh for the graphics card";
+
+const SETTINGS: &str = "settings.toml";
 
 const GIB: f64 = (1_u64 << 30) as f64;
 /// In GiB; more than any machine has.
@@ -110,9 +113,16 @@ fn print(usage: &str, help: &str) -> i32 {
     0
 }
 
-/// A terminal or a pipe that has gone is no reason to leave a job alone.
+/// A terminal or a pipe that has gone, or that nobody reads, is no reason to
+/// leave a job alone.
 fn tell(words: &str) {
-    let _ = writeln!(std::io::stderr(), "ahjo host: {words}");
+    let mut stderr = std::io::stderr();
+    // A pipe that can be written to takes this much at once.
+    for part in format!("ahjo host: {words}\n").as_bytes().chunks(4096) {
+        if !can_write(stderr.as_fd()) || stderr.write_all(part).is_err() {
+            return;
+        }
+    }
 }
 
 fn ends(code: i32, why: &str) -> i32 {
@@ -154,6 +164,7 @@ fn run_job(args: Vec<OsString>) -> i32 {
         Ok(wants) => wants,
         Err(why) => return ends(2, &format!("{why}\n{RUN_USAGE}")),
     };
+    let is_named = wants.state.is_some();
     let Some(state) = wants.state.or_else(|| var(STATE_VARIABLE)) else {
         return ends(LEDGER_UNREADABLE, NOT_HERE_YET);
     };
@@ -161,6 +172,41 @@ fn run_job(args: Vec<OsString>) -> i32 {
         Ok(settings) => settings,
         Err(why) => return ends(LEDGER_UNREADABLE, &why),
     };
+    let own_group = own_group(&settings.admission.proc);
+    if !is_named {
+        // The variable is for what runs in the job. What it started outside
+        // of that, in heavy's slice say, has it too, and none of the room.
+        let around = own_group
+            .as_deref()
+            .map(|own| settings.admission.around(own));
+        match around.transpose() {
+            Ok(Some(Some(_))) => {}
+            Ok(_) => return ends(LEDGER_UNREADABLE, NOT_HERE_YET),
+            Err(error) => return ends(error.exit_code(), &error.to_string()),
+        }
+    }
+    let (programs, declared) = (&settings.programs, &wants.declared);
+    for (option, setting, lacks) in [
+        (
+            "--windows-memory",
+            "windows",
+            declared.windows_memory.is_some() && programs.windows.is_none(),
+        ),
+        (
+            "--card",
+            "card",
+            declared.gpu.is_some() && programs.card.is_none(),
+        ),
+    ] {
+        if lacks {
+            let why = format!(
+                "{option} cannot be given: {} names no {setting}, the program that tells how much \
+                 there is",
+                Path::new(&state).join(SETTINGS).display()
+            );
+            return ends(NO_ROOM, &why);
+        }
+    }
     let claim = match new_claim() {
         Ok(claim) => claim,
         Err(error) => {
@@ -204,7 +250,7 @@ fn run_job(args: Vec<OsString>) -> i32 {
             asker,
         },
         command: wants.command,
-        own_group: own_group(&admission.proc),
+        own_group,
     };
     // This very program, though another has been put in its place since.
     let own = format!("/proc/{}/exe", std::process::id());
@@ -426,7 +472,7 @@ struct Written {
 
 impl Settings {
     fn read(folder: &Path) -> Result<Settings, String> {
-        let file = folder.join("settings.toml");
+        let file = folder.join(SETTINGS);
         let read = || -> Result<Settings, String> {
             // A job is told of it, and may be in another folder.
             let folder = std::path::absolute(folder).map_err(|error| error.to_string())?;
@@ -511,7 +557,7 @@ impl Settings {
 }
 
 /// Whether Host may start jobs in the slice: a path below the cgroup root,
-/// and never heavy's.
+/// and never one that heavy starts jobs or the user's own apps in.
 fn may_be_ours(slice: &Path) -> Result<(), String> {
     let mut parts = Vec::new();
     for part in slice.components() {
@@ -524,7 +570,12 @@ fn may_be_ours(slice: &Path) -> Result<(), String> {
         return Err("slice does not name a .slice".into());
     }
     let is_heavys = |part: &str| {
-        part == "heavyjobs.slice" || part.starts_with("heavyjobs-") && part.ends_with(".slice")
+        ["heavyjobs", "wisqi"].iter().any(|name| {
+            let below = part.strip_prefix(name);
+            below.is_some_and(|rest| {
+                rest == ".slice" || rest.starts_with('-') && rest.ends_with(".slice")
+            })
+        })
     };
     if parts.iter().any(|part| is_heavys(part)) {
         return Err("slice is heavy's, whose jobs Host does not know: name another".into());

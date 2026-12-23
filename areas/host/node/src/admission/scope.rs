@@ -83,8 +83,9 @@ impl Scopes for SystemdRun {
         };
         let state = systemctl.says(&["--user", "is-system-running"], stop);
         match state.as_deref().map(str::trim) {
+            // Starting: the units enabled for the boot are not all up.
             // Degraded: some unit of the user's has failed.
-            Some("running" | "degraded") => None,
+            Some("running" | "starting" | "degraded") => None,
             Some(state) if !state.is_empty() => {
                 Some(format!("the user's systemd says it is {state}"))
             }

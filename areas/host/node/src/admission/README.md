@@ -179,5 +179,6 @@ tool to another.
 | gpu-lock's idle event | Open, as above |
 | heavy scope's limit of 900 s on a wait | Dropped. A job that fits gets its turn, and one that never can is refused |
 | heavy's check of the slices above the pool | Dropped, as above |
+| A terminal that closes over a job started from bash | Changed. bash sends its jobs a hangup of its own beside the terminal's, and nothing tells that one from a hangup a person sends to the starter alone. So it is passed on, and the job can hear two. One is not passed on where the terminal sent it to all: S `a_hangup_the_terminal_sent_the_job_too_is_not_passed_on` |
 | heavy's limit of 2 GiB on a job's swap | Carried. (u) `systemd_is_told_the_limits_and_the_programs_name` |
 | The sum of the ceilings against the pool | Unchecked, on purpose: in the replay of the record it was above the pool 83 times, 68 minutes in all. What the pool does under that pressure is tried live at the cutover (ahjo-dfmr) |

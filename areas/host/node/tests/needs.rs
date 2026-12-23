@@ -382,6 +382,53 @@ fn a_record_that_lacks_jobs_makes_no_whole_estimates() {
     assert_eq!(machine.holds("/w/x"), GIB + GIB / 4);
 }
 
+/// Host's jobs on a machine whose meter does not run: what their starters saw
+/// is all there is.
+#[test]
+fn jobs_their_starters_measured_make_whole_estimates_without_their_groups() {
+    let hosts = |machine: &Machine, name: &str, end: Option<Value>| {
+        machine.ran(name, PAST);
+        let file = machine.dir.join("record/claims.jsonl");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace(r#""by":"heavy""#, r#""by":"host""#)).unwrap();
+        if let Some(end) = end {
+            let mut line = json!({"v": 1, "boot_id": "b", "claim": name, "at": NOW + 60_000,
+                "lost": 0, "event": "released", "exit": null});
+            let end = end.as_object().unwrap().clone();
+            line.as_object_mut().unwrap().extend(end);
+            machine.add("claims.jsonl", line);
+        }
+    };
+    let measured = json!({"ended_by": "self", "measured": {"held": 2 * GIB, "touched": 8 * GIB,
+        "swap_and_mapped": 2 * GIB, "hit_ceiling": false, "killed_for_memory": false}});
+    for (label, other, holds) in [
+        ("runs", None, 5 * GIB),
+        ("unused", Some(json!({"ended_by": "not_started"})), 5 * GIB),
+        ("unseen", Some(json!({"ended_by": "unknown"})), 16 * GIB),
+    ] {
+        let machine = Machine::new(label);
+        for n in 0..3 {
+            hosts(&machine, &format!("x{n}"), Some(measured.clone()));
+        }
+        hosts(&machine, "other", other);
+        std::fs::remove_file(machine.dir.join("record/groups.jsonl")).unwrap();
+        machine.host.make_estimates().unwrap();
+        assert_eq!(machine.holds("/w/x"), holds, "{label}");
+    }
+
+    // With its group it is one job still, by the most of the two accounts.
+    let machine = Machine::new("both");
+    for n in 0..2 {
+        hosts(&machine, &format!("x{n}"), Some(measured.clone()));
+    }
+    machine.host.make_estimates().unwrap();
+    assert_eq!(machine.holds("/w/x"), 16 * GIB, "two are too few");
+    std::fs::remove_file(machine.estimates()).unwrap();
+    hosts(&machine, "x2", Some(measured));
+    machine.host.make_estimates().unwrap();
+    assert_eq!(machine.holds("/w/x"), 5 * GIB);
+}
+
 /// A machine whose meter does not run has no such file, at each job anew.
 #[test]
 fn a_part_of_the_record_that_is_not_there_is_told_once() {

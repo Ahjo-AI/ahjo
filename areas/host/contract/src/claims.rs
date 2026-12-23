@@ -123,6 +123,9 @@ pub struct JobMeasured {
     pub held: Option<u64>,
     /// All memory, file cache included.
     pub touched: Option<u64>,
+    /// Swap and the files mapped into its processes, together: what it used
+    /// beside `held`. The two may have been highest at different moments.
+    pub swap_and_mapped: Option<u64>,
     /// It reached its ceiling, if only with file cache, so it may have wanted
     /// more than it held and touched.
     pub hit_ceiling: bool,
@@ -453,7 +456,7 @@ mod tests {
             ),
             line(r#""released","exit":0,"ended_by":"self""#),
             line(
-                r#""released","exit":137,"ended_by":"self","measured":{"held":1,"touched":null,"hit_ceiling":true,"killed_for_memory":true}"#,
+                r#""released","exit":137,"ended_by":"self","measured":{"held":1,"touched":null,"swap_and_mapped":2,"hit_ceiling":true,"killed_for_memory":true}"#,
             ),
             line(r#""released","exit":null,"ended_by":"unknown""#),
         ] {

@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-use ahjo_host_contract::claims::{ClaimEvent, ClaimLine};
+use ahjo_host_contract::claims::{AskedOf, ClaimEvent, ClaimLine, EndedBy, JobMeasured};
 use ahjo_host_contract::record::{GroupEvent, GroupSample};
 
 use super::Peak;
@@ -18,10 +18,19 @@ const DAY_MS: u64 = 24 * hours::HOUR_MS;
 struct Asked {
     kind: (String, String),
     ceiling: Option<u64>,
-    unit: Option<String>,
+    is_hosts: bool,
+    granted_at: u64,
+    released: Option<Released>,
+}
+
+struct Released {
+    at: u64,
+    ended_by: Option<EndedBy>,
+    measured: Option<JobMeasured>,
 }
 
 /// A job's group.
+#[derive(Default)]
 struct Ran {
     unit: String,
     at: u64,
@@ -34,8 +43,8 @@ pub(super) struct Past {
     pub kinds: Kinds,
     /// Its files that are not there or could not be read to their end.
     pub not_read: Vec<String>,
-    /// All of the jobs were read. A day without its samples takes only those
-    /// along.
+    /// All of the jobs that ended were read, each from its group or from what
+    /// its starter measured. A day without its samples takes only those along.
     pub has_all_jobs: bool,
 }
 
@@ -51,7 +60,8 @@ pub(super) fn kinds(claims: &Path) -> Result<Past, String> {
     let mut not_read = Vec::new();
 
     let mut asked: HashMap<String, Asked> = HashMap::new();
-    let mut granted: Vec<(String, String)> = Vec::new();
+    let mut granted: Vec<(String, String, u64)> = Vec::new();
+    let mut released: HashMap<String, Released> = HashMap::new();
     not_read.extend(read(claims, &mut |line| {
         let Ok(line) = serde_json::from_str::<ClaimLine>(line) else {
             return;
@@ -65,25 +75,36 @@ pub(super) fn kinds(claims: &Path) -> Result<Past, String> {
                 asked.entry(line.claim).or_insert(Asked {
                     kind,
                     ceiling,
-                    unit: None,
+                    is_hosts: of.by == AskedOf::Host,
+                    granted_at: 0,
+                    released: None,
                 });
             }
             ClaimEvent::Granted {
                 unit: Some(unit), ..
-            } => granted.push((line.claim, unit)),
+            } => granted.push((line.claim, unit, line.at)),
+            ClaimEvent::Released {
+                ended_by, measured, ..
+            } => {
+                released.entry(line.claim).or_insert(Released {
+                    at: line.at,
+                    ended_by,
+                    measured,
+                });
+            }
             _ => {}
         }
     }));
     // Lines written at once can change places.
-    for (claim, unit) in granted {
-        if let Some(asked) = asked.get_mut(&claim) {
-            asked.unit = Some(unit);
+    let mut of_unit: HashMap<String, Asked> = HashMap::new();
+    for (claim, unit, at) in granted {
+        if let Some(mut asked) = asked.remove(&claim) {
+            asked.granted_at = at;
+            asked.released = released.remove(&claim);
+            of_unit.insert(unit, asked);
         }
     }
-    let of_unit: HashMap<String, Asked> = asked
-        .into_values()
-        .filter_map(|asked| Some((asked.unit.clone()?, asked)))
-        .collect();
+    let has_all_claims = not_read.is_empty();
 
     let mut ran: HashMap<String, Ran> = HashMap::new();
     not_read.extend(read(&dir.join("groups.jsonl"), &mut |line| {
@@ -115,7 +136,7 @@ pub(super) fn kinds(claims: &Path) -> Result<Past, String> {
             _ => {}
         }
     }));
-    let has_all_jobs = not_read.is_empty();
+    let has_all_groups = not_read.is_empty();
     ran.retain(|_, ran| ran.ended_at.is_some());
 
     let days: BTreeSet<u64> = ran
@@ -134,25 +155,69 @@ pub(super) fn kinds(claims: &Path) -> Result<Past, String> {
         }));
     }
 
+    let mut ran: HashMap<String, Ran> = ran
+        .into_values()
+        .map(|ran| (ran.unit.clone(), ran))
+        .collect();
+
     let mut kinds = Kinds::new();
-    for ran in ran.into_values() {
-        let Asked { kind, ceiling, .. } = &of_unit[&ran.unit];
+    let mut lacks_one = false;
+    for (unit, asked) in of_unit {
+        let released = asked.released.as_ref();
+        let measured = released.and_then(|released| Some((released.at, released.measured?)));
+        let ran = match (ran.remove(&unit), measured) {
+            (Some(mut ran), measured) => {
+                if let Some((_, measured)) = measured {
+                    ran.peak.add_measured(&measured);
+                }
+                ran
+            }
+            (None, Some((ended_at, measured))) => {
+                let mut ran = Ran {
+                    at: asked.granted_at,
+                    ended_at: Some(ended_at),
+                    ..Ran::default()
+                };
+                ran.peak.add_measured(&measured);
+                ran
+            }
+            (None, None) => {
+                // One of Host's with no end runs still, and its starter adds
+                // it. When one of heavy's ended only its group tells.
+                let never_ended = match released {
+                    Some(released) => released.ended_by == Some(EndedBy::NotStarted),
+                    None => asked.is_hosts,
+                };
+                lacks_one |= !never_ended;
+                continue;
+            }
+        };
         let lasted_ms = ran.ended_at.unwrap_or(ran.at).saturating_sub(ran.at);
         // Without a ceiling the most it touched is the most that is known.
-        let ceiling = ceiling.or(ran.peak.touched).unwrap_or(0);
+        let ceiling = asked.ceiling.or(ran.peak.touched).unwrap_or(0);
         if let Some(ended) = ran.peak.ended(lasted_ms, ceiling) {
-            let programs = kinds.entry(kind.0.clone()).or_default();
-            programs.entry(kind.1.clone()).or_default().add(&ended);
+            let (project, program) = asked.kind;
+            let programs = kinds.entry(project).or_default();
+            programs.entry(program).or_default().add(&ended);
         }
     }
     Ok(Past {
         kinds,
         not_read,
-        has_all_jobs,
+        has_all_jobs: has_all_claims && (has_all_groups || !lacks_one),
     })
 }
 
 impl Peak {
+    /// What the job's starter saw of it.
+    fn add_measured(&mut self, measured: &JobMeasured) {
+        self.held = self.held.max(measured.held);
+        self.beside = self.beside.max(measured.swap_and_mapped);
+        self.touched = self.touched.max(measured.touched);
+        self.hit_ceiling |= measured.hit_ceiling;
+        self.was_killed_for_memory |= measured.killed_for_memory;
+    }
+
     fn add(&mut self, sample: &GroupSample) {
         self.held = self.held.max(sample.held()).max(sample.held_peak);
         let (swap, mapped) = (sample.swap.value(), sample.file_mapped.value());

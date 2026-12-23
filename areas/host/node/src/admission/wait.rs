@@ -8,6 +8,7 @@ use std::os::fd::{AsRawFd, BorrowedFd};
 use std::time::{Duration, Instant};
 
 use ahjo_admission::{Answer, CardNeed, Limit, Shortfall};
+use ahjo_host_contract::claims::Refusal;
 use inotify::{Inotify, WatchMask};
 
 use super::{Admission, Answered, Ask, Done, Error, Ledger, Readings, files, words};
@@ -18,7 +19,9 @@ pub enum Outcome {
     /// It has room, planned: this process holds it until it confirms or
     /// gives up the grant.
     Granted,
-    Refused(Shortfall),
+    /// Either the machine never has as much, or other programs leave too
+    /// little of it now ([`Refusal::DoesNotFitAlone`]).
+    Refused(Shortfall, Refusal),
     /// It needs the graphics card, which has failed again and again: why.
     CardFails(String),
     /// `stop` was heard while it waited, and the request was taken back.
@@ -114,7 +117,13 @@ impl Admission {
         loop {
             match told.told.answer {
                 Answer::Grant { .. } => return Ok(Outcome::Granted),
-                Answer::Refuse(short) => return Ok(Outcome::Refused(short)),
+                Answer::Refuse(short) => {
+                    let why = match told.told.is_above_machine {
+                        true => Refusal::AboveMachineLimit,
+                        false => Refusal::DoesNotFitAlone,
+                    };
+                    return Ok(Outcome::Refused(short, why));
+                }
                 Answer::Wait {
                     short,
                     behind_another,

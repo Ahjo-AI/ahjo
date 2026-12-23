@@ -216,6 +216,8 @@ struct Answered {
     answer: Answer,
     /// Why, where the answer is to wait.
     reason: Option<WaitReason>,
+    /// The machine never has as much, where the answer is to refuse.
+    is_above_machine: bool,
     /// The answer is to wait, by readings of an earlier ledger: other ones
     /// may give another.
     is_to_look_again: bool,
@@ -679,6 +681,7 @@ impl Admission {
         Answered {
             answer,
             reason: waits_for,
+            is_above_machine,
             is_to_look_again,
         }
     }

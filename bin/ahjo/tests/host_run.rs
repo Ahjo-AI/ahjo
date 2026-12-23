@@ -9,8 +9,10 @@
 
 use std::ffi::OsStr;
 use std::fs::File;
+use std::io::{Read as _, Write as _};
+use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -27,6 +29,7 @@ use inotify::{Inotify, WatchMask};
 use serde_json::Value;
 
 const GIB: u64 = 1 << 30;
+const O_NONBLOCK: i32 = 0o4000;
 
 /// Starts the binary with a place of its own in the made-up process table,
 /// in the group `$GROUP`.
@@ -50,7 +53,8 @@ setsid sh -c 'cat "$1"; printf "populated 0\n" > "$2/events"
 exec 9> "$D/fifo-$U"
 N="$D/new-$U"; mkdir "$N"
 printf 'populated 1\n' > "$N/cgroup.events"; echo $$ > "$N/cgroup.procs"
-printf 'anon %s\nshmem 0\nkernel 0\n' 268435456 > "$N/memory.stat"; echo 536870912 > "$N/memory.peak"
+printf 'anon %s\nshmem 0\nkernel 0\nfile_mapped 16777216\n' 268435456 > "$N/memory.stat"
+echo 536870912 > "$N/memory.peak"; echo 16777216 > "$N/memory.swap.current"
 printf 'max 0\noom_kill 0\n' > "$N/memory.events"
 mv "$N" "$G"
 [ ! -e "$D/no-gate" ] || { shift; set -- "$D/no-gate/there" "$@"; }
@@ -342,6 +346,7 @@ fn until(what: &str, mut is_so: impl FnMut() -> bool) {
 const MEASURED: JobMeasured = JobMeasured {
     held: Some(GIB / 4),
     touched: Some(GIB / 2),
+    swap_and_mapped: Some(GIB / 32),
     hit_ceiling: false,
     killed_for_memory: false,
 };
@@ -538,6 +543,7 @@ fn what_cannot_be_read_or_is_heavys_is_refused_and_starts_nothing() {
             "a.slice/heavyjobs-host.slice\"",
             "slice is heavy's",
         ),
+        ("jobs.slice\"", "wisqi.slice\"", "slice is heavy's"),
         (
             "jobs.slice\"",
             "/jobs.slice\"",
@@ -627,12 +633,12 @@ fn a_systemd_that_starts_nothing_is_found_before_the_wait() {
         "ahjo host: No job can be started now: the user's systemd says it is offline\n"
     );
     assert_eq!(machine.asked(), []);
-    // Some unit of the user's has failed, which is nothing to a job.
-    machine.put("systemd", "degraded");
-    assert_eq!(
-        machine.ends(&["run", "--memory=1", "--", "true"]).code(),
-        Some(0)
-    );
+    // Units still start after a boot, or one has failed: nothing to a job.
+    for state in ["starting", "degraded"] {
+        machine.put("systemd", state);
+        let (code, said) = machine.told(&["run", "--memory=1", "--", "true"]);
+        assert_eq!(code, Some(0), "{state}: {said}");
+    }
 }
 
 /// The inner one names no state folder: the job was told of it.
@@ -651,6 +657,130 @@ fn a_job_in_a_job_uses_its_room_and_asks_for_none() {
     let (code, said) = outer("3");
     assert_eq!(code, Some(75), "{said}");
     assert_eq!(machine.asked().len(), 2);
+}
+
+/// As what a job starts through heavy: it has the variables and not the room.
+#[test]
+fn a_state_folder_from_the_environment_counts_only_inside_a_job() {
+    let machine = Machine::new("variable");
+    let mut job = machine.start(&["--memory=1"], "begin; wait_for end");
+    machine.until_has("began");
+    let ahjo = Path::new(env!("CARGO_BIN_EXE_ahjo"));
+    let ran = machine.dir.join("ran");
+    let args = ["run", "--memory", "1", "--", "touch"].map(OsStr::new);
+    let args = [&args[..], &[ran.as_os_str()]].concat();
+    let mut outside = machine.bare(ahjo, &args);
+    outside
+        .env("HOST_STATE", machine.dir.join("state"))
+        .env("HOST_CLAIM", machine.text("began").trim());
+    let before = machine.said().len();
+    let status = Run(outside.spawn().unwrap()).ends();
+    assert_eq!(status.code(), Some(69));
+    let said = machine.said()[before..].to_owned();
+    assert!(said.contains("use heavy run"), "{said}");
+    assert!(!ran.exists());
+    assert_eq!(machine.asked().len(), 1);
+    machine.put("end", "");
+    assert_eq!(job.ends().code(), Some(0));
+}
+
+#[test]
+fn a_need_whose_program_is_not_named_is_refused_at_once() {
+    let machine = Machine::new("unnamed");
+    for (option, setting) in [("--windows-memory=1", "windows"), ("--card=whole", "card")] {
+        let (code, said) = machine.told(&["run", "--memory=1", option, "--", "true"]);
+        assert_eq!(code, Some(75), "{said}");
+        let words = format!("state/settings.toml names no {setting},");
+        assert!(said.contains(&words), "{said}");
+    }
+    assert_eq!(machine.asked(), []);
+}
+
+#[test]
+fn a_job_other_programs_leave_no_room_for_is_told_what_would_help() {
+    let machine = Machine::new("others");
+    // In MiB: 16 GiB, of which 2.5 are free.
+    machine.script("card", "#!/bin/sh\necho '16384, 2560'\n");
+    machine.settings(&format!(
+        "front_after_s = 0.1\nrepeat_every_s = 0.05\ncard = \"{}/bin/card\"\n\
+         card_headroom_gib = 0.5\n",
+        machine.dir.display()
+    ));
+    let (code, said) = machine.told(&["run", "--memory=1", "--card=6", "--", "true"]);
+    assert_eq!(code, Some(75), "{said}");
+    let words = "running: it needs 6 GiB of the graphics card, and only 2 GiB would be free for \
+                 it beside the 0.5 GiB that always stay free. It may once";
+    assert!(said.contains(words), "{said}");
+
+    let kib = |gib: u64| gib << 20;
+    machine.put(
+        "proc/meminfo",
+        &format!(
+            "MemTotal: {} kB\nMemAvailable: {} kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n",
+            kib(32),
+            kib(10)
+        ),
+    );
+    let (code, said) = machine.told(&["run", "--memory=3", "--", "true"]);
+    assert_eq!(code, Some(75), "{said}");
+    let words = "ahjo host: true does not fit now, even with no other job of Host's running: it \
+                 needs 3 GiB of WSL's memory beside the 8 GiB that always stay free, and only \
+                 10 GiB would be free in all. It may once other programs are closed, or if you \
+                 ask for less\n";
+    assert!(said.ends_with(words), "{said}");
+    assert!(!said.contains("Trying again will not help"), "{said}");
+}
+
+/// Its reader keeps the pipe open and takes nothing from it.
+#[test]
+fn a_starter_nobody_reads_ends_when_told_and_gives_its_room_back() {
+    let machine = Machine::new("unread");
+    let (mut unread, full) = std::io::pipe().unwrap();
+    // Opened anew, so that the starter's own end still waits when it is full.
+    let mut filler = File::options()
+        .write(true)
+        .custom_flags(O_NONBLOCK)
+        .open(format!("/proc/self/fd/{}", full.as_raw_fd()))
+        .unwrap();
+    let mut filled = 0;
+    for size in [4096, 1] {
+        while let Ok(more) = filler.write(&vec![b'.'; size]) {
+            filled += more;
+        }
+    }
+    drop(filler);
+    let mut command = machine.command(&["run", "--memory=1", "--", "true"]);
+    command.stderr(full.try_clone().unwrap());
+    let mut run = Run(command.spawn().unwrap());
+    drop(command);
+    // It has its room, and says so.
+    until("room", || {
+        let granted = machine.ledger()["granted"].clone();
+        granted
+            .as_array()
+            .is_some_and(|granted| !granted.is_empty())
+    });
+    assert!(run.0.try_wait().unwrap().is_none());
+    run.send("TERM");
+    run.ends();
+    assert_eq!(machine.ledger()["granted"], serde_json::json!([]));
+
+    // One that is read late loses nothing.
+    let mut command = machine.command(&["run", "--memory=1", "--", "true"]);
+    command.stderr(full.try_clone().unwrap());
+    let mut late = Run(command.spawn().unwrap());
+    drop(command);
+    until("room again", || {
+        let record = machine.text("state/claims.jsonl");
+        record.matches(r#""event":"granted""#).count() == 2
+    });
+    drop(full);
+    let mut said = Vec::new();
+    unread.read_to_end(&mut said).unwrap();
+    assert_eq!(late.ends().code(), Some(0));
+    let said = String::from_utf8(said.split_off(filled)).unwrap();
+    assert!(said.starts_with("ahjo host: true starts:"), "{said}");
+    assert!(said.contains("\nahjo host: true ended:"), "{said}");
 }
 
 #[test]

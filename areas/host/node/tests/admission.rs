@@ -290,7 +290,7 @@ fn child() {
         let reply = match serde_json::from_str(&line).unwrap() {
             Say::Wait(claim, class, needs) => match wait(&claim, class, needs) {
                 Ok(Outcome::Granted) => "granted".into(),
-                Ok(Outcome::Refused(short)) => format!("refused: {}", told(&short)),
+                Ok(Outcome::Refused(short, _)) => format!("refused: {}", told(&short)),
                 Ok(Outcome::Stopped) => "stopped".into(),
                 Ok(Outcome::CardFails(why)) => format!("the card fails: {why}"),
                 Err(error) => format!("error: {error}"),
@@ -1769,7 +1769,7 @@ fn a_request_above_the_machine_is_refused_by_any_readings() {
         read.wsl_available.as_mut().unwrap().at = 0;
         read
     });
-    assert!(matches!(outcome, Ok(Outcome::Refused(_))), "{outcome:?}");
+    assert!(matches!(outcome, Ok(Outcome::Refused(..))), "{outcome:?}");
     assert_eq!(looks, 1);
     let [ClaimEvent::Refused { why, .. }] = machine.events("huge")[..] else {
         panic!("{:?}", machine.events("huge"));
