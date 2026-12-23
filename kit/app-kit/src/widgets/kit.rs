@@ -651,7 +651,9 @@ pub fn tip(
 /// its page shows this while the pointer rests on it. In a window with no
 /// room on the right it is pushed back over the thing.
 pub fn side_tip(t: &Theme, words: impl Into<SharedString>) -> Div {
-    let tip = tip_panel(t, words.into()).debug_selector(|| "side-tip".into());
+    let tip = tip_panel(t, words.into())
+        .max_w(px(420.))
+        .debug_selector(|| "side-tip".into());
     div().absolute().top_0().right_0().child(
         gpui::deferred(
             gpui::anchored()
