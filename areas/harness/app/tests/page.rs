@@ -427,7 +427,10 @@ fn a_hook_keeps_what_its_form_leaves_and_loses_what_was_emptied(cx: &mut TestApp
     };
     let mut last = String::new();
     for row in ["shape-hook-PreToolUse-0-0", "shape-hook-PreToolUse-0-2"] {
-        std::fs::write(&file, &text).unwrap();
+        // Whole at once: the page may still be reading it after the last save.
+        let next = file.with_extension("next");
+        std::fs::write(&next, &text).unwrap();
+        std::fs::rename(next, &file).unwrap();
         click(cx, row);
         let (hooks, now) = saved(cx, &text);
         assert_eq!(hooks, before, "{row}");
