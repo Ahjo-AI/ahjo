@@ -17,7 +17,7 @@ fn changed<T: PartialEq>(
         return false;
     }
     if now != base {
-        problems.push(format!("{name} was changed elsewhere while this window was open. Close it and open the card again to see the change."));
+        problems.push(format!("{name} was changed elsewhere while this window was open. Discard your edit to see the change."));
         false
     } else {
         true

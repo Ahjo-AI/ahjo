@@ -141,7 +141,7 @@ fn saving_merges_untouched_concurrent_fields_and_refuses_a_same_field_change(
     let point = cx.debug_bounds("step-save").unwrap().center();
     cx.simulate_click(point, Modifiers::none());
     until(cx, "same field conflict", |cx| {
-        cx.debug_bounds("step-error-The brief was changed elsewhere while this window was open. Close it and open the card again to see the change.").is_some()
+        cx.debug_bounds("step-error-The brief was changed elsewhere while this window was open. Discard your edit to see the change.").is_some()
     });
     let point = cx.debug_bounds("step-goal").unwrap().center();
     cx.simulate_click(point, Modifiers::none());
@@ -178,7 +178,7 @@ fn saving_merges_untouched_concurrent_fields_and_refuses_a_same_field_change(
     cx.simulate_input("My title");
     cx.simulate_click(beside, Modifiers::none());
     until(cx, "that save refused", |cx| {
-        cx.debug_bounds("step-error-The title was changed elsewhere while this window was open. Close it and open the card again to see the change.; The brief was changed elsewhere while this window was open. Close it and open the card again to see the change.").is_some()
+        cx.debug_bounds("step-error-The title was changed elsewhere while this window was open. Discard your edit to see the change.; The brief was changed elsewhere while this window was open. Discard your edit to see the change.").is_some()
     });
     let point = cx.debug_bounds("step-goal").unwrap().center();
     cx.simulate_click(point, Modifiers::none());

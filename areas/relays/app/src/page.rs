@@ -105,6 +105,8 @@ pub struct RelaysPage {
     flow_places: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, f32>>>,
     /// The step editor shows what few steps need.
     editor_more: bool,
+    /// The window the page is in, for a field's Tab to move the keyboard.
+    window: gpui::AnyWindowHandle,
     comments_ui: comments::CommentsUi,
     run: run::RunUi,
     generation: u64,
@@ -158,10 +160,10 @@ pub struct RelaysPage {
     /// A step or End being added: once it exists, wire it from this port
     /// (if any); a step then opens in the editor.
     new_step: Option<(board::Kind, Option<String>)>,
-    /// The user asked to run this relay while it could not: what it
-    /// still lacks now reads as a problem rather than as a to-do.
     /// The write under way wires a card just added: one Undo takes both.
     wires_new: bool,
+    /// The user asked to run this relay while it could not: what it
+    /// still lacks now reads as a problem rather than as a to-do.
     run_tried: bool,
     /// The card or a run's step whose panel this very click on the page
     /// closed: a step it adds comes after that card, and the way back to a
@@ -256,7 +258,7 @@ struct Leaving {
     next: Option<Next>,
 }
 impl RelaysPage {
-    pub fn new(host: Host, _: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Host, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let run = run::RunUi::new(host.clone(), cx);
         let page = Self {
             host,
@@ -283,6 +285,7 @@ impl RelaysPage {
             activity_marks: vec![],
             todo_open: false,
             editor_more: false,
+            window: window.window_handle(),
             comments_ui: comments::CommentsUi::default(),
             run,
             generation: 0,
@@ -331,10 +334,10 @@ impl RelaysPage {
             flow_scroll: Default::default(),
             flow_places: Default::default(),
             new_step: None,
+            wires_new: false,
             run_tried: false,
             card_left: None,
             leaving: None,
-            wires_new: false,
             history_pressed: false,
             layout_reading: false,
             is_reading_slow: false,
@@ -506,8 +509,112 @@ impl RelaysPage {
             if matches!(event, FieldEvent::Changed) && field != page.comment_draft {
                 page.apply_soon(cx);
             }
+            match event {
+                FieldEvent::Tab => page.focus_beside(&field, 1, cx),
+                FieldEvent::TabBack => page.focus_beside(&field, -1, cx),
+                // Ctrl+Enter is Done; in a comment it keeps the comment.
+                FieldEvent::SubmitAlt if field != page.comment_draft => page.save_step(cx),
+                _ => {}
+            }
         })
         .detach();
+    }
+    /// The open card's fields as its panel shows them, from the top.
+    fn card_order(&self) -> Vec<Entity<TextField>> {
+        let Some(ed) = &self.editor else {
+            return Vec::new();
+        };
+        let relay = self.state.relay.as_ref();
+        let runs_command = relay
+            .and_then(|m| m.step(&ed.id))
+            .is_some_and(|step| step.is_command());
+        let more = self.editor_more;
+        let mut order = vec![&self.title];
+        if !matches!(ed.kind, EditKind::End) && !runs_command {
+            order.push(&self.goal);
+        }
+        for input in &ed.inputs {
+            order.extend([&input.name, &input.description, &input.kind]);
+        }
+        match ed.kind {
+            EditKind::Step if more => {
+                if !runs_command {
+                    order.push(&self.extra);
+                }
+                order.extend([&self.repository, &self.issue, &self.files, &self.links]);
+                order.extend([&self.port_label, &self.port_kind]);
+            }
+            EditKind::Gate
+                if relay
+                    .and_then(|m| m.gates.iter().find(|g| g.id == ed.id))
+                    .is_some_and(|g| g.kinds.contains(&ahjo_relays_contract::GateKind::Code)) =>
+            {
+                order.extend([&self.check, &self.check_value]);
+                if more {
+                    order.extend([&self.check_version, &self.files]);
+                }
+            }
+            _ => {}
+        }
+        if self.limit.is_some()
+            && (matches!(ed.kind, EditKind::Input) || (matches!(ed.kind, EditKind::Step) && more))
+        {
+            order.extend([
+                &self.limit_title,
+                &self.limit_attempts,
+                &self.limit_seconds,
+                &self.limit_warn,
+                &self.limit_tokens,
+                &self.limit_spent,
+            ]);
+        }
+        for output in &ed.outputs {
+            order.extend([
+                &output.name,
+                &output.description,
+                &output.kind,
+                &output.from,
+            ]);
+        }
+        if self.comments.is_some() && (more || !matches!(ed.kind, EditKind::Step)) {
+            order.push(&self.comment_draft);
+        }
+        order.into_iter().cloned().collect()
+    }
+    /// The keyboard goes to the open card's field `by` places from `field`.
+    fn focus_beside(&self, field: &Entity<TextField>, by: isize, cx: &mut Context<Self>) {
+        let order = self.card_order();
+        let Some(at) = order.iter().position(|f| f == field) else {
+            return;
+        };
+        let to = (at as isize + by).rem_euclid(order.len() as isize) as usize;
+        let (to, window) = (order[to].clone(), self.window);
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                ahjo_app_kit::widgets::field::focus(&to, window, cx)
+            });
+        });
+    }
+    /// The open card as the relay has it now: a draft that cannot be saved
+    /// is let go, and the card stays open unless the relay lost it.
+    fn discard_card(&mut self, cx: &mut Context<Self>) {
+        let Some(ed) = self.editor.as_ref().filter(|ed| !ed.busy) else {
+            return;
+        };
+        if self.writing {
+            return;
+        }
+        let id = ed.id.clone();
+        let base = ed.baseline.as_ref().map(|b| b.fields.clone());
+        for (field, text) in self.card_fields().into_iter().zip(base.unwrap_or_default()) {
+            field.update(cx, |field, cx| field.set(&text, false, cx));
+        }
+        self.staff_pending.clear();
+        self.state.error = None;
+        self.editor = None;
+        self.load_card(&id, cx);
+        cx.notify();
+        self.resolve_wanted(cx);
     }
     /// The drawer applies what is typed at once, as staffing does: shortly
     /// after the last keystroke, without closing.
@@ -563,8 +670,9 @@ impl RelaysPage {
         }
         self.run_unsaved(cx)
     }
-    fn editor_snapshot(&self, editor: &Editor, cx: &gpui::App) -> EditorSnapshot {
-        let fields = [
+    /// The fields every card shares, in the order a snapshot keeps them.
+    fn card_fields(&self) -> [Entity<TextField>; 22] {
+        [
             &self.title,
             &self.goal,
             &self.extra,
@@ -588,9 +696,14 @@ impl RelaysPage {
             &self.limit_tokens,
             &self.limit_spent,
         ]
-        .iter()
-        .map(|field| field.read(cx).text.clone())
-        .collect();
+        .map(Entity::clone)
+    }
+    fn editor_snapshot(&self, editor: &Editor, cx: &gpui::App) -> EditorSnapshot {
+        let fields = self
+            .card_fields()
+            .iter()
+            .map(|field| field.read(cx).text.clone())
+            .collect();
         let outputs = editor
             .outputs
             .iter()
@@ -862,15 +975,6 @@ impl RelaysPage {
             self.refresh_if_edited(cx);
         }
     }
-    /// The relay has a step, gate, end or input `id`.
-    fn on_board(&self, id: &str) -> bool {
-        self.state.relay.as_ref().is_some_and(|m| {
-            m.steps.iter().any(|c| c.id == id)
-                || m.input_cards.iter().any(|c| c.id == id)
-                || m.gates.iter().any(|c| c.id == id)
-                || m.ends.iter().any(|c| c.id == id)
-        })
-    }
     fn edit_step(&mut self, id: &str, cx: &mut Context<Self>) {
         // The card being edited stays in view beside the editor, and is
         // the one marked in Flow when the editor closes.
@@ -897,6 +1001,19 @@ impl RelaysPage {
             self.comment_draft
                 .update(cx, |field, cx| field.set("", false, cx));
         }
+        self.load_card(id, cx);
+    }
+    /// The relay has a step, gate, end or input `id`.
+    fn on_board(&self, id: &str) -> bool {
+        self.state.relay.as_ref().is_some_and(|m| {
+            m.steps.iter().any(|c| c.id == id)
+                || m.input_cards.iter().any(|c| c.id == id)
+                || m.gates.iter().any(|c| c.id == id)
+                || m.ends.iter().any(|c| c.id == id)
+        })
+    }
+    /// Opens card `id` with what the relay says of it.
+    fn load_card(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(m) = &self.state.relay else {
             return;
         };
@@ -1032,6 +1149,21 @@ impl RelaysPage {
                     .collect()
             })
             .unwrap_or_default();
+        // A port or limit chosen on the card before is not this card's.
+        self.port = None;
+        self.limit = None;
+        for field in [
+            &self.port_label,
+            &self.port_kind,
+            &self.limit_title,
+            &self.limit_attempts,
+            &self.limit_seconds,
+            &self.limit_warn,
+            &self.limit_tokens,
+            &self.limit_spent,
+        ] {
+            field.update(cx, |field, cx| field.set("", false, cx));
+        }
         self.editor = Some(Editor {
             kind,
             id: id.to_owned(),
@@ -1130,6 +1262,7 @@ impl RelaysPage {
                     return;
                 }
                 page.writing = false;
+                let wires_new = std::mem::take(&mut page.wires_new);
                 match result {
                     Ok(v) => {
                         let steps = if reverse.is_empty() {
@@ -1151,6 +1284,9 @@ impl RelaysPage {
                         match mode {
                             WriteMode::Edit | WriteMode::Queued => page.history.record(entry),
                         }
+                        if wires_new {
+                            page.history.join_last();
+                        }
                         if page
                             .editor
                             .as_ref()
@@ -1171,6 +1307,12 @@ impl RelaysPage {
                         page.state.set_layout(v.layout, v.layout_etag);
                         if matches!(mode, WriteMode::Edit) {
                             page.state.error = None;
+                        }
+                        // What an earlier save lacked is saved now.
+                        if !page.is_editor_dirty(cx)
+                            && let Some(ed) = &mut page.editor
+                        {
+                            ed.error = None;
                         }
                         page.created_step(&relay, cx);
                     }
@@ -1245,7 +1387,6 @@ impl RelaysPage {
         };
         let text = self.comment_draft.read(cx).text.clone();
         if text.trim().is_empty() && !delete {
-                let wires_new = std::mem::take(&mut page.wires_new);
             return;
         }
         let target = self
@@ -1267,9 +1408,6 @@ impl RelaysPage {
         // a new comment otherwise.
         let answering = match &self.reply_id {
             Some(reply) => comments.comment_of(reply),
-                        if wires_new {
-                            page.history.join_last();
-                        }
             None => comments
                 .on_card(target)
                 .last()
@@ -1617,6 +1755,11 @@ impl RelaysPage {
         }
         let t = theme(cx).clone();
         let ed = self.editor.as_ref()?;
+        // Edits save themselves; only what was refused needs a way out.
+        let refused = (ed.error.is_some() || self.state.error.is_some())
+            && !ed.busy
+            && !self.writing
+            && self.is_editor_dirty(cx);
         Some(
             div()
                 .flex_1()
@@ -1634,6 +1777,14 @@ impl RelaysPage {
                         EditKind::End => "End",
                     },
                 ))
+                .when(refused, |d| {
+                    d.child(
+                        kit::button(&t, "step-discard", "Discard", Kind::Quiet)
+                            .debug_selector(|| "step-discard".into())
+                            .tooltip(kit::tip("Go back to what is saved"))
+                            .on_click(cx.listener(|p, _, _, cx| p.discard_card(cx))),
+                    )
+                })
                 .when(!ed.deleting, |d| {
                     d.child(
                         kit::button(&t, "step-delete", "Delete", Kind::Quiet)

@@ -133,6 +133,59 @@ fn opens_a_fixture_relay_on_the_canvas(cx: &mut TestAppContext) {
             .unwrap();
         assert_eq!(step["brief"]["goal"], "Keep this draft");
     });
+
+    // Tab and Shift+Tab go between the card's fields; Ctrl+Enter is Done.
+    let press = |cx: &mut VisualTestContext, selector: &'static str| {
+        until(cx, selector, |cx| cx.debug_bounds(selector).is_some());
+        let at = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_click(at, Modifiers::none());
+    };
+    cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(2400.)));
+    cx.run_until_parked();
+    press(cx, "relay-card-fmn_work");
+    press(cx, "step-title");
+    cx.simulate_keystrokes("tab ctrl-a");
+    cx.simulate_input("By keyboard");
+    cx.simulate_keystrokes("shift-tab ctrl-a");
+    cx.simulate_input("Named by keyboard");
+    cx.simulate_keystrokes("ctrl-enter");
+    until(cx, "Ctrl+Enter to save and close", |cx| {
+        cx.debug_bounds("step-goal").is_none()
+    });
+    let step = || {
+        rt.block_on(async {
+            let client = NodeClient::new(Some(&format!("{}/", running.url))).unwrap();
+            let ask = json!({"relay": "hello", "full": true});
+            let doc = common::call(&client, "relay_show", ask).await.unwrap();
+            let steps = doc["relay"]["step"].as_array().unwrap().clone();
+            steps.into_iter().find(|f| f["id"] == "fmn_work").unwrap()
+        })
+    };
+    let saved = step();
+    assert_eq!(saved["title"], "Named by keyboard");
+    assert_eq!(saved["brief"]["goal"], "By keyboard");
+
+    // A draft that cannot be saved keeps the card open, and Discard lets
+    // it go: the card then shows what is saved and closes.
+    press(cx, "relay-card-fmn_work");
+    press(cx, "step-more");
+    assert!(cx.debug_bounds("step-discard").is_none());
+    press(cx, "port-label");
+    cx.simulate_input("half a port");
+    press(cx, "step-save");
+    press(cx, "step-discard");
+    until(cx, "Discard to go with the draft", |cx| {
+        cx.debug_bounds("step-discard").is_none()
+    });
+    assert!(
+        cx.debug_bounds("step-goal").is_some(),
+        "the card stays open"
+    );
+    press(cx, "step-save");
+    until(cx, "the card to close", |cx| {
+        cx.debug_bounds("step-goal").is_none()
+    });
+    assert_eq!(step(), saved);
     let _ = std::fs::remove_dir_all(settings.parent().unwrap());
 }
 
