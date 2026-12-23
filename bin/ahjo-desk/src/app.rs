@@ -2056,7 +2056,11 @@ impl DeskApp {
             offset.y -= caret.bottom() + clear - column.bottom();
         } else if caret.top() - clear < column.top() {
             offset.y += column.top() - (caret.top() - clear);
-        } else {
+        }
+        // Only as far as the column goes: past its end it would be drawn
+        // again after every letter, to stand where it stood (ahjo-i8y1).
+        offset.y = offset.y.clamp(-self.turns.max_offset().y, gpui::px(0.));
+        if offset == self.turns.offset() {
             return;
         }
         self.turns.set_offset(offset);

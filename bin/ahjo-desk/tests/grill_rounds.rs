@@ -6,6 +6,28 @@ mod support;
 use ahjo_app_desk::app::DeskApp;
 use support::*;
 
+/// Turns the wheel over the conversation until it is at its end.
+fn to_the_end(app: &gpui::Entity<DeskApp>, cx: &mut gpui::VisualTestContext) -> gpui::ScrollHandle {
+    let turns = app.read_with(cx, |a, _| a.turns.clone());
+    let at = centre(cx, "turns");
+    wheel(cx, at, 400.);
+    assert_eq!(
+        turns.offset().y,
+        -turns.max_offset().y,
+        "the conversation is at its end"
+    );
+    turns
+}
+
+/// Some of his words, less than a line of the column.
+const WORDS: &str = "the box must stay where he can see what he writes ";
+
+/// Pastes `words` where he is writing.
+fn paste(cx: &mut gpui::VisualTestContext, words: &str) {
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(words.into()));
+    cx.simulate_keystrokes("ctrl-v");
+}
+
 /// An ask on its fourth round opens at that round, not at the first: the
 /// earlier rounds stand above it, out of sight.
 #[gpui::test]
@@ -38,14 +60,7 @@ fn the_column_follows_his_words_on_the_last_question(cx: &mut gpui::TestAppConte
     let desk = FakeDesk::start(vec![grill_ask("AH1", 4)]);
     let dir = scratch("follow-words");
     let (app, cx) = open(&desk, &dir, cx);
-    let turns = app.read_with(cx, |a, _| a.turns.clone());
-    let at = centre(cx, "turns");
-    for _ in 0..400 {
-        wheel(cx, at, 10.);
-        if turns.offset().y <= -turns.max_offset().y {
-            break;
-        }
-    }
+    let turns = to_the_end(&app, cx);
     click(cx, "words-2");
     let tall = |cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
@@ -54,19 +69,31 @@ fn the_column_follows_his_words_on_the_last_question(cx: &mut gpui::TestAppConte
             .size
             .height
     };
+    let in_the_column = |cx: &mut gpui::VisualTestContext| {
+        let last = app
+            .read_with(cx, |a, cx| a.words.read(cx).caret())
+            .expect("a caret");
+        assert!(
+            last.top() >= turns.bounds().top() && last.bottom() <= turns.bounds().bottom(),
+            "the line he is writing is in the column: {last:?} in {:?}",
+            turns.bounds()
+        );
+    };
     let one_line = tall(cx);
-    for _ in 0..12 {
-        cx.simulate_input("the box must stay where he can see what he writes ");
+    // Every letter draws the whole Desk: most of his words are pasted, and
+    // enough of them typed to run onto lines of their own.
+    paste(cx, &WORDS.repeat(9));
+    let pasted = tall(cx);
+    in_the_column(cx);
+    for _ in 0..3 {
+        cx.simulate_input(WORDS);
+        in_the_column(cx);
     }
-    assert!(tall(cx) > one_line * 3., "his words ran onto more lines");
-    let last = app
-        .read_with(cx, |a, cx| a.words.read(cx).caret())
-        .expect("a caret");
     assert!(
-        last.top() >= turns.bounds().top() && last.bottom() <= turns.bounds().bottom(),
-        "the line he is writing is in the column: {last:?} in {:?}",
-        turns.bounds()
+        tall(cx) >= pasted + one_line,
+        "what he typed ran onto a line more"
     );
+    assert!(tall(cx) > one_line * 3., "his words ran onto more lines");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -78,18 +105,10 @@ fn the_column_follows_the_caret_moved_by_the_keys(cx: &mut gpui::TestAppContext)
     let desk = FakeDesk::start(vec![grill_ask("AH1", 4)]);
     let dir = scratch("follow-keys");
     let (app, cx) = open(&desk, &dir, cx);
-    let turns = app.read_with(cx, |a, _| a.turns.clone());
+    let turns = to_the_end(&app, cx);
     let at = centre(cx, "turns");
-    for _ in 0..400 {
-        wheel(cx, at, 10.);
-        if turns.offset().y <= -turns.max_offset().y {
-            break;
-        }
-    }
     click(cx, "words-2");
-    for _ in 0..12 {
-        cx.simulate_input("the box must stay where he can see what he writes ");
-    }
+    paste(cx, &WORDS.repeat(12));
     cx.run_until_parked();
     // Up the column until the line he is on is below its foot.
     let caret = |cx: &mut gpui::VisualTestContext| {
@@ -151,6 +170,29 @@ fn many_pins_leave_every_way_to_answer_in_reach(cx: &mut gpui::TestAppContext) {
             );
         }
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A letter that fits on its line draws the Desk once: at the column's end,
+/// where there is no more room to follow into, the column asked for a second
+/// drawing after every letter, to stand where it stood (ahjo-i8y1).
+#[gpui::test]
+fn a_letter_at_the_columns_end_is_drawn_once(cx: &mut gpui::TestAppContext) {
+    let desk = FakeDesk::start(vec![grill_ask("AH1", 4)]);
+    let dir = scratch("drawn-once");
+    let (app, cx) = open(&desk, &dir, cx);
+    let turns = to_the_end(&app, cx);
+    click(cx, "words-2");
+    cx.simulate_input("the ");
+    assert_eq!(turns.offset().y, -turns.max_offset().y, "at its end");
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = asked.clone();
+    cx.update(|_, cx| {
+        cx.observe(&app, move |_, _| count.set(count.get() + 1))
+            .detach()
+    });
+    cx.simulate_input("box must stay");
+    assert_eq!(asked.get(), 13, "one drawing for each of 13 letters");
     let _ = std::fs::remove_dir_all(dir);
 }
 
