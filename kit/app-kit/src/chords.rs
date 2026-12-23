@@ -41,6 +41,9 @@ pub struct Chord {
     pub page_takes: bool,
     /// It answers its keys with shortcuts off too: the way back.
     pub keys_off: bool,
+    /// It takes a picture of the window, so the keys panel it is picked in
+    /// must be off the screen before it runs.
+    pub pictures: bool,
 }
 
 impl Chord {
@@ -53,6 +56,7 @@ impl Chord {
             on_page: None,
             page_takes: false,
             keys_off: false,
+            pictures: false,
         }
     }
 
@@ -120,6 +124,13 @@ impl Chord {
     /// It answers with shortcuts off too.
     pub fn with_keys_off(mut self) -> Self {
         self.keys_off = true;
+        self
+    }
+
+    /// It takes a picture of the window: picked in the keys panel, it runs
+    /// once the window shows without that panel.
+    pub fn pictures(mut self) -> Self {
+        self.pictures = true;
         self
     }
 

@@ -325,7 +325,8 @@ impl Page for Issue {
                 let _ = report.update(cx, |work, cx| work.open_report(None, window, cx));
             })
             .ctrl_shift("f12")
-            .everywhere(),
+            .everywhere()
+            .pictures(),
             // J for the journal, as games keep it: Issues beside, or the
             // item beside put away.
             ahjo_app_kit::chords::Chord::new(

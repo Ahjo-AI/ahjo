@@ -672,27 +672,18 @@ impl ProcessesPage {
                 // The report stands on the page, not on the card: it is
                 // asked for once a frame without the card is drawn, so its
                 // picture of the window shows the page. Best effort; a
-                // public card's lines are allowed (ADR 0008). A frame's
-                // callback runs before that frame draws, so this waits for
-                // the second.
+                // public card's lines are allowed (ADR 0008).
                 let _ = me.update(cx, |p, cx| {
                     p.events.back_to_search = true;
                     p.close_event(cx)
                 });
                 let ask = report_ask(reference.clone(), owner.clone(), &node);
                 let host = report_host.clone();
-                window.refresh();
-                window.on_next_frame(move |window, _| {
-                    window.on_next_frame(move |window, _| {
-                        window.on_next_frame(move |_, cx| {
-                            if let Err(e) = host.ask(ask, cx) {
-                                host.report(
-                                    Status::failure(format!("Not reported: {}", e.message)),
-                                    cx,
-                                );
-                            }
-                        });
-                    });
+                ahjo_app_kit::capture::once_shown(window, move |_, cx| {
+                    if let Err(e) = host.ask(ask, cx) {
+                        let said = format!("Not reported: {}", e.message);
+                        host.report(Status::failure(said), cx);
+                    }
                 });
             })
             .key('r'),

@@ -312,7 +312,20 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
         cx.debug_bounds("panel-close").is_some()
     });
 
-    cx.simulate_keystrokes("ctrl-shift-f12");
+    // Picked in the Keys panel, the report waits until the window has been
+    // shown without that panel, so its picture does not show it.
+    cx.simulate_keystrokes("ctrl-shift-k");
+    until(cx, "the Keys panel", |cx| {
+        cx.debug_bounds("keys-row-Report an issue").is_some()
+    });
+    cx.simulate_input("report an issue");
+    cx.simulate_keystrokes("enter");
+    assert!(cx.debug_bounds("keys-row-Report an issue").is_none());
+    for _ in 0..2 {
+        assert_eq!(cx.windows().len(), 1, "no picture is taken yet");
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
     let mut frozen = layer(cx);
     pin(&mut frozen);
     to_project(&mut frozen);

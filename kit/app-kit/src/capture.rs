@@ -6,6 +6,18 @@
 use crate::pin_layer::Shown;
 use ahjo_core::Error;
 use gpui::{App, Bounds, Pixels, Window};
+
+/// Runs `then` once the window shows what it draws next: for a picture that
+/// must not show what was just closed. A frame's callback runs before that
+/// frame is drawn, so the second sees it drawn, and the third gives the
+/// desktop time to show it. A window that is not on screen draws no frame.
+pub fn once_shown(window: &mut Window, then: impl FnOnce(&mut Window, &mut App) + 'static) {
+    window.refresh();
+    window.on_next_frame(move |window, _| {
+        window.on_next_frame(move |window, _| window.on_next_frame(then));
+    });
+}
+
 /// A window's pixels, top row first, four bytes (RGBA) each.
 #[derive(Clone)]
 pub struct Picture {

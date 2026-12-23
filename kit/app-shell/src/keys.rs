@@ -3,6 +3,7 @@
 //! with shortcuts off, as a layer over the window.
 
 use ahjo_app_kit::Host;
+use ahjo_app_kit::capture;
 use ahjo_app_kit::chords::{self, Chord, Row};
 use ahjo_app_kit::frame::{self, Cover};
 use ahjo_app_kit::theme::{size, theme};
@@ -118,11 +119,17 @@ impl KeysPanel {
         self.lit.lit_in(order).or(order.first()).copied()
     }
 
-    /// The panel closes and the chord runs, once this update is over.
+    /// The panel closes and the chord runs, once this update is over, or once
+    /// the window shows without the panel for one that takes its picture.
     fn pick(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
-        let run = self.chords[row.chord].run.clone();
+        let chord = &self.chords[row.chord];
+        let (run, pictures) = (chord.run.clone(), chord.pictures);
         self.host.close_layer(LAYER, cx);
-        window.defer(cx, move |window, cx| run(window, cx));
+        if pictures {
+            capture::once_shown(window, move |window, cx| run(window, cx));
+        } else {
+            window.defer(cx, move |window, cx| run(window, cx));
+        }
     }
 
     fn row(&self, rows: &Rows<usize>, r: &Row, cx: &mut Context<Self>) -> AnyElement {
