@@ -467,12 +467,8 @@ async fn delivered_text(text: &str, enter: bool, bracketed: bool) -> String {
     let server = Server::start().expect("tmux is installed");
     let file = std::env::temp_dir().join(format!("{}-sent", server.name));
     let program = format!(
-        "{}exec cat -v > {}",
-        if bracketed {
-            "printf '\\033[?2004h'; "
-        } else {
-            ""
-        },
+        "printf '{}ready'; exec cat -v > {}",
+        if bracketed { "\\033[?2004h" } else { "" },
         file.display()
     );
     server.run(&[
@@ -489,6 +485,9 @@ async fn delivered_text(text: &str, enter: bool, bracketed: bool) -> String {
     server.run(&["set-option", "-w", "-t", "agent", "remain-on-exit", "on"]);
     let engine = Engine::start(server.socket());
     let pane = seeded_pane(&engine).await;
+    // Until tmux has read the program ask for bracketed paste, it pastes
+    // plain text.
+    read_text(&engine, pane, "ready").await;
     engine
         .deliver(pane, text.to_owned(), enter)
         .await

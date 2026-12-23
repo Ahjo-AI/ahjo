@@ -268,7 +268,8 @@ fn picked(step: &str) -> Vec<(String, i64, bool, bool)> {
 fn you_pick_one_of_two_sibling_drafts_and_only_it_reaches_the_run_branch() {
     let race = Race::start("[\"user\"]", true, "");
     let waiting = race.settle();
-    let gate = &waiting.waiting_gates[0];
+    let gate = (waiting.waiting_gates.first())
+        .unwrap_or_else(|| panic!("no gate waits:\n{}", race.ledger()));
     assert_eq!(gate.gate_id, "gate_pick", "{}", race.ledger());
     let pick = gate.pick.as_ref().unwrap();
     assert_eq!(
