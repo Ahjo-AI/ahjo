@@ -331,12 +331,23 @@ async fn a_paused_pane_is_continued_and_reseeded() {
 /// screen the updates before it draw.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_history_comes_in_step_with_the_output_around_it() {
+    histories_beside("i=0; while :; do i=$((i+1)); echo beside-$i; done").await;
+}
+
+/// The other pane writes so much more that nearly every read of the running
+/// pane has output from after it in front (ahjo-nsmw).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_history_comes_while_another_pane_floods() {
+    histories_beside("yes beside").await;
+}
+
+/// 30 histories of a printing pane, with `beside` running in another.
+async fn histories_beside(beside: &str) {
     let Some(server) = Server::start() else {
         return;
     };
-    let count = |label: &str| {
-        format!("i=0; while [ $i -lt 1000000 ]; do i=$((i+1)); echo {label}-$i; done")
-    };
+    // Both go on until the server is gone, however fast the machine is.
+    let print = "i=0; while :; do i=$((i+1)); echo read-$i; done";
     server.run(&[
         "new-session",
         "-d",
@@ -346,9 +357,9 @@ async fn a_history_comes_in_step_with_the_output_around_it() {
         "80",
         "-y",
         "24",
-        &count("read"),
+        print,
     ]);
-    server.run(&["new-window", "-d", "-t", "alpha", &count("beside")]);
+    server.run(&["new-window", "-d", "-t", "alpha", beside]);
     let engine = Engine::start(server.socket());
     let pane = seeded_pane(&engine).await;
     let reading = async {
@@ -357,6 +368,8 @@ async fn a_history_comes_in_step_with_the_output_around_it() {
             let mut stream = engine.subscribe(pane).unwrap();
             let mut viewer = None;
             let mut next = stream.screen.take();
+            // Output seen since the history, whose lines have to run on.
+            let mut since = None;
             engine.history(pane).await.unwrap();
             loop {
                 let update = match next.take() {
@@ -379,7 +392,15 @@ async fn a_history_comes_in_step_with_the_output_around_it() {
                     }
                     PaneUpdate::Output(bytes) => {
                         wrote += 1;
-                        viewer.as_mut().expect("a screen first").process(&bytes);
+                        let viewer = viewer.as_mut().expect("a screen first");
+                        viewer.process(&bytes);
+                        if let Some(since) = &mut since {
+                            assert_runs_on(&viewer.screen().contents(), read);
+                            *since += 1;
+                            if *since == 20 {
+                                break;
+                            }
+                        }
                     }
                     PaneUpdate::History(text) => {
                         let text = text.expect("the pane's history");
@@ -388,7 +409,7 @@ async fn a_history_comes_in_step_with_the_output_around_it() {
                         let shown = viewer.as_ref().expect("a screen first").screen().contents();
                         assert_eq!(normalise(&last), normalise(&shown), "history {read}");
                         read += 1;
-                        break;
+                        since = Some(0);
                     }
                 }
             }
@@ -399,6 +420,22 @@ async fn a_history_comes_in_step_with_the_output_around_it() {
         .await
         .expect("30 histories read");
     engine.stop().await;
+}
+
+/// Every line of a screen of `read-<i>` is the one after the line above it.
+/// The last may be half written.
+fn assert_runs_on(screen: &str, read: i32) {
+    let lines = screen.lines().filter(|line| !line.is_empty());
+    let mut lines: Vec<&str> = lines.collect();
+    lines.pop();
+    let number = |line: &str| line.strip_prefix("read-")?.parse::<u64>().ok();
+    let numbers: Vec<Option<u64>> = lines.iter().map(|line| number(line)).collect();
+    assert!(
+        numbers
+            .windows(2)
+            .all(|two| two[0].is_some() && two[1] == two[0].map(|n| n + 1)),
+        "after history {read}: {screen}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

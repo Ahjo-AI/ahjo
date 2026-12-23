@@ -19,6 +19,9 @@
 //!
 //! A pane's history is read through the same client ([`Engine::history`]), so
 //! viewers get it in step: at the place among the updates that it was read at.
+//! Where another pane's flood keeps that place in doubt, the engine has tmux
+//! pause the pane for this client, and reads both history and screen as it
+//! continues it. Viewers then get that screen first.
 //!
 //! Claiming the sizing seat makes the session's own client a sizing client
 //! at the app's grid and the client tmux counts as used last, so under
@@ -253,10 +256,27 @@ struct Pane {
     /// When tmux was last seen to give the pane a new size, and when its
     /// program first wrote text after that: its redraw for the size began.
     resized: Option<(tokio::time::Instant, Option<tokio::time::Instant>)>,
-    /// Its history has been asked for and not yet told, and whether the pane
-    /// wrote since it was asked for.
-    reading: Option<bool>,
+    /// How far the read of its history is, once asked for and not yet told.
+    reading: Option<Reading>,
 }
+
+/// A read of a pane's history that viewers have not been told of.
+enum Reading {
+    /// Asked for with the pane running, for the `reads`th time.
+    Running { wrote: bool, reads: u8 },
+    /// tmux was asked to pause the pane for this client.
+    Pausing,
+    /// Asked for together with the pane's screen as it was continued: what
+    /// it wrote since, and the history once it came.
+    Continued {
+        wrote: Vec<Vec<u8>>,
+        text: Option<Arc<str>>,
+    },
+}
+
+/// Reads of a running pane's history before it is paused to read it. A pause
+/// starts every viewer over from a fresh screen; another read disturbs none.
+const RUNNING_READS: u8 = 5;
 
 /// What a viewer of a pane receives.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1101,6 +1121,11 @@ impl Pane {
         }
     }
 
+    /// It is `session`'s, and to be paused to read its history.
+    fn is_pausing(&self, session: &str) -> bool {
+        self.owner == session && matches!(self.reading, Some(Reading::Pausing))
+    }
+
     /// Sends an update to the viewers, and forgets them once they've all gone.
     fn tell_viewers(&mut self, update: impl FnOnce(&Pane) -> PaneUpdate) {
         let Some(viewers) = &self.viewers else {
@@ -1569,7 +1594,11 @@ enum Pending {
     Capture(PaneId),
     Cursor(PaneId),
     History(PaneId),
+    /// A command on one line with the next: if it fails, tmux does not run
+    /// the ones after it on that line, and answers none of them.
+    Chained(Box<Pending>),
     Input,
+    Pause(PaneId),
     Continue,
     Me,
     Clients,
@@ -1937,7 +1966,11 @@ async fn follow_inner(
                 match event {
                     Event::Reply { from_us: false, .. } => {}
                     Event::Reply { from_us: true, ok, lines } => {
-                        let what = pending.pop_front().context("reply to nothing")?;
+                        let mut what = pending.pop_front().context("reply to nothing")?;
+                        if let Pending::Chained(first) = what {
+                            what = *first;
+                            while !ok && matches!(pending.pop_front(), Some(Pending::Chained(_))) {}
+                        }
                         if !ok {
                             eprintln!("ahjo: {session}: tmux error: {}", lines.join(" "));
                         }
@@ -1966,6 +1999,15 @@ async fn follow_inner(
                                 let lines = ok.then_some(lines);
                                 history_read(shared, session, pane, wrote_last, lines, &mut out, &mut pending);
                             }
+                            // tmux says `%pause` within this reply. Unless
+                            // it had paused the pane by itself just before,
+                            // which was heard and answered already.
+                            Pending::Pause(id) => {
+                                let mut state = shared.state.lock().unwrap();
+                                if let Some(pane) = state.panes.get_mut(&id).filter(|p| p.is_pausing(session)) {
+                                    continue_with_history(pane, id, &mut out, &mut pending);
+                                }
+                            }
                             what => on_reply(shared, session, what, ok, lines, &mut out, &mut pending),
                         }
                     }
@@ -1978,7 +2020,7 @@ async fn follow_inner(
                         if pane.owner != session {
                             continue;
                         }
-                        if let Some(wrote) = &mut pane.reading {
+                        if let Some(Reading::Running { wrote, .. }) = &mut pane.reading {
                             *wrote = true;
                         }
                         // What a program writes just after its window
@@ -2011,7 +2053,9 @@ async fn follow_inner(
                                 .entry(id)
                                 .or_insert_with(|| VecDeque::from([pane.screen.screen().contents()]));
                         }
-                        if pane.synced {
+                        if let Some(Reading::Continued { wrote, .. }) = &mut pane.reading {
+                            wrote.push(data);
+                        } else if pane.synced {
                             let data = pane.utf8.pass(data);
                             pane.screen.process(&data);
                             if redraw
@@ -2062,8 +2106,12 @@ async fn follow_inner(
                         // for us. Continue it at once, even a pane another
                         // session feeds, which may become ours later. Ours
                         // starts over from a capture, like first sync.
-                        send(&mut out, &mut pending, format!("refresh-client -A '%{id}:continue'"), Pending::Continue);
                         let mut state = shared.state.lock().unwrap();
+                        if let Some(pane) = state.panes.get_mut(&id).filter(|p| p.is_pausing(session)) {
+                            continue_with_history(pane, id, &mut out, &mut pending);
+                            continue;
+                        }
+                        send(&mut out, &mut pending, format!("refresh-client -A '%{id}:continue'"), Pending::Continue);
                         if let Some(pane) = state.panes.get_mut(&id)
                             && pane.owner == session {
                                 reseed(pane, id, &mut out, &mut pending);
@@ -2177,7 +2225,7 @@ async fn follow_inner(
                     if let Some(pane) = state.panes.get_mut(&id)
                         && pane.reading.is_none()
                     {
-                        read_history(pane, id, &mut out, &mut pending);
+                        read_history(pane, id, 1, &mut out, &mut pending);
                     }
                 }
                 Some(Request::Send(delivery)) => {
@@ -2422,44 +2470,111 @@ fn input_at(shared: &Shared, pane: PaneId) {
 /// layout only later (ahjo-a0l9). A size that changed between the two
 /// reads retries the capture.
 fn reseed(pane: &mut Pane, id: PaneId, out: &mut String, pending: &mut VecDeque<Pending>) {
+    let reading = pane.reading.take();
+    start_over(pane);
+    for (command, what) in seed_commands(id) {
+        send(out, pending, command, what);
+    }
+    pane.reading = match reading {
+        // What it wrote as it was continued is dropped with the rest.
+        Some(Reading::Continued { text: Some(_), .. }) => {
+            return read_history(pane, id, 1, out, pending);
+        }
+        // The reply still to come is judged as any other.
+        Some(Reading::Continued { text: None, .. }) => Some(Reading::Running {
+            wrote: true,
+            reads: 1,
+        }),
+        reading => reading,
+    };
+}
+
+fn start_over(pane: &mut Pane) {
     pane.synced = false;
     pane.utf8.reset();
     pane.seeding = true;
     pane.capture = None;
     pane.capture_size = None;
     pane.late_output = false;
-    send(
-        out,
-        pending,
-        format!("display-message -p -t %{id} '{PANE_SIZE_FORMAT}'"),
-        Pending::CaptureSize(id),
-    );
-    send(
-        out,
-        pending,
-        format!("capture-pane -p -e -J -t %{id}"),
-        Pending::Capture(id),
-    );
-    send(
-        out,
-        pending,
-        format!(
-            "display-message -p -t %{id} '#{{cursor_x}} #{{cursor_y}} #{{alternate_on}} #{{cursor_flag}} #{{mouse_any_flag}} #{{mouse_standard_flag}} #{{mouse_button_flag}} #{{mouse_all_flag}} #{{mouse_sgr_flag}} #{{mouse_utf8_flag}} {PANE_SIZE_FORMAT}'"
-        ),
-        Pending::Cursor(id),
-    );
 }
 
-/// Asks for a pane's history, for [`history_read`].
-fn read_history(pane: &mut Pane, id: PaneId, out: &mut String, pending: &mut VecDeque<Pending>) {
-    pane.reading = Some(false);
-    let command = format!("{} %{id}", crate::search::CAPTURE.join(" "));
-    send(out, pending, command, Pending::History(id));
+/// What a pane is seeded from, in the order [`on_reply`] takes the replies.
+fn seed_commands(id: PaneId) -> [(String, Pending); 3] {
+    [
+        (
+            format!("display-message -p -t %{id} '{PANE_SIZE_FORMAT}'"),
+            Pending::CaptureSize(id),
+        ),
+        (
+            format!("capture-pane -p -e -J -t %{id}"),
+            Pending::Capture(id),
+        ),
+        (
+            format!(
+                "display-message -p -t %{id} '#{{cursor_x}} #{{cursor_y}} #{{alternate_on}} #{{cursor_flag}} #{{mouse_any_flag}} #{{mouse_standard_flag}} #{{mouse_button_flag}} #{{mouse_all_flag}} #{{mouse_sgr_flag}} #{{mouse_utf8_flag}} {PANE_SIZE_FORMAT}'"
+            ),
+            Pending::Cursor(id),
+        ),
+    ]
+}
+
+/// The command that reads a pane's history, for [`history_read`].
+fn history_command(id: PaneId) -> String {
+    format!("{} %{id}", crate::search::CAPTURE.join(" "))
+}
+
+/// Asks for a running pane's history, for the `reads`th time.
+fn read_history(
+    pane: &mut Pane,
+    id: PaneId,
+    reads: u8,
+    out: &mut String,
+    pending: &mut VecDeque<Pending>,
+) {
+    pane.reading = Some(Reading::Running {
+        wrote: false,
+        reads,
+    });
+    send(out, pending, history_command(id), Pending::History(id));
+}
+
+/// Continues a pane that was paused to read its history, and reads that and
+/// its screen as they are then. tmux sends nothing of a paused pane and runs
+/// one line's commands together, so all the pane's output from here on is
+/// from after both reads, wherever tmux puts the replies among it.
+fn continue_with_history(
+    pane: &mut Pane,
+    id: PaneId,
+    out: &mut String,
+    pending: &mut VecDeque<Pending>,
+) {
+    start_over(pane);
+    pane.reading = Some(Reading::Continued {
+        wrote: Vec::new(),
+        text: None,
+    });
+    let [size, screen, cursor] = seed_commands(id);
+    let line = [
+        (
+            format!("refresh-client -A '%{id}:continue'"),
+            Pending::Continue,
+        ),
+        (history_command(id), Pending::History(id)),
+        size,
+        screen,
+    ];
+    for (command, what) in line {
+        out.push_str(&command);
+        out.push_str(" ; ");
+        pending.push_back(Pending::Chained(Box::new(what)));
+    }
+    let (command, what) = cursor;
+    send(out, pending, command, what);
 }
 
 /// A pane's history arrived: viewers get it here, after the output it holds
-/// and before what the pane wrote since. It is read again where that is not
-/// certain:
+/// and before what the pane wrote since. Where that is not certain, it is
+/// read again:
 ///
 /// - the pane is being seeded, so viewers miss output the history holds;
 /// - tmux put output from after the read in front of it. It writes a reply
@@ -2467,6 +2582,10 @@ fn read_history(pane: &mut Pane, id: PaneId, out: &mut String, pending: &mut Vec
 ///   another's holds the reply up. The other's then ends right before the
 ///   reply, so a pane that wrote since it was asked, and not last, may be
 ///   ahead (`control_write_pending` in tmux's `control.c`).
+///
+/// While another pane floods, every read can go like that, so after
+/// [`RUNNING_READS`] the pane is paused for it ([`continue_with_history`]).
+/// The pause is this client's own: no other client of the session sees it.
 fn history_read(
     shared: &Shared,
     session: &str,
@@ -2480,15 +2599,32 @@ fn history_read(
     let Some(pane) = state.panes.get_mut(&id).filter(|p| p.owner == session) else {
         return;
     };
-    let may_be_ahead = pane.reading == Some(true) && wrote_last != Some(id);
-    if lines.is_some() && (!pane.synced || may_be_ahead) {
-        read_history(pane, id, out, pending);
-        return;
-    }
-    pane.reading = None;
     // Every line ends in a newline, as when a command prints them.
-    let text = lines.map(|lines| (lines.join("\n") + "\n").into());
-    pane.tell_viewers(|_| PaneUpdate::History(text));
+    let read = lines.map(|lines| Arc::from(lines.join("\n") + "\n"));
+    match &mut pane.reading {
+        // Told once the screen read with it is seeded.
+        Some(Reading::Continued { text, .. }) => *text = read,
+        Some(Reading::Running { reads, .. }) if read.is_some() && !pane.synced => {
+            let reads = *reads;
+            read_history(pane, id, reads, out, pending);
+        }
+        Some(Reading::Running { wrote: true, reads })
+            if read.is_some() && wrote_last != Some(id) =>
+        {
+            if *reads < RUNNING_READS {
+                let reads = *reads + 1;
+                read_history(pane, id, reads, out, pending);
+            } else {
+                pane.reading = Some(Reading::Pausing);
+                let command = format!("refresh-client -A '%{id}:pause'");
+                send(out, pending, command, Pending::Pause(id));
+            }
+        }
+        _ => {
+            pane.reading = None;
+            pane.tell_viewers(|_| PaneUpdate::History(read));
+        }
+    }
 }
 
 /// A pane's size, as [`pane_size`] reads it.
@@ -2582,6 +2718,8 @@ fn on_reply(
         | Pending::Me
         | Pending::Clients
         | Pending::Delivery(_)
+        | Pending::Chained(_)
+        | Pending::Pause(_)
         | Pending::History(_) => {
             unreachable!("handled in follow_inner")
         }
@@ -2763,6 +2901,17 @@ fn on_reply(
             // A prompt may already be up, with no output to come.
             pane.look();
             pane.tell_viewers(Pane::screen_update);
+            if let Some(Reading::Continued { wrote, text }) = pane
+                .reading
+                .take_if(|r| matches!(r, Reading::Continued { .. }))
+            {
+                pane.tell_viewers(|_| PaneUpdate::History(text));
+                for data in wrote {
+                    let data = pane.utf8.pass(data);
+                    pane.screen.process(&data);
+                    pane.tell_viewers(|_| PaneUpdate::Output(data.into()));
+                }
+            }
             drop(state);
             shared.bump();
         }
