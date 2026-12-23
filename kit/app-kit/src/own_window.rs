@@ -7,8 +7,9 @@ use crate::{
 };
 use ahjo_core::Error;
 use gpui::{
-    AnyView, App, Bounds, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render, Styled,
-    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px,
+    AnyView, App, Bounds, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Pixels, Render,
+    Size, Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
+    prelude::*, px,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -28,15 +29,15 @@ pub fn open(
     let scale = parent.ui_scale();
     // Over its parent and smaller, so where it came from stays in sight
     // until the user moves it.
-    let around = parent.bounds();
-    let size = around.size.map(|d| d * OPENS_AT);
+    let screen = parent.display(cx);
+    let bounds = opens_at(parent.bounds(), screen.as_ref().map(|s| s.bounds()));
     let child = cx
         .open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: around.center() - gpui::point(size.width / 2., size.height / 2.),
-                    size,
-                })),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // Unsaid, Windows takes the main screen, and a size of its
+                // own for a place that is not on it.
+                display_id: screen.map(|s| s.id()),
                 titlebar: Some(TitlebarOptions {
                     title: Some(title.into()),
                     ..Default::default()
@@ -44,6 +45,7 @@ pub fn open(
                 ..Default::default()
             },
             move |window, cx| {
+                hold_size(window, bounds.size);
                 window.set_ui_scale(scale, cx);
                 let frame = cx.new(|_| AppFrame::default());
                 let content = build(frame.clone(), window, cx);
@@ -94,6 +96,26 @@ pub fn open(
     child
         .update(cx, |view, _, _| view.parent_closed = Some(subscription))
         .map_err(failed)
+}
+
+/// Where a window opens from a parent at `parent` on `screen`: over its
+/// middle, or the screen's when the parent's own is off it, since Windows
+/// would then size the window itself.
+fn opens_at(parent: Bounds<Pixels>, screen: Option<Bounds<Pixels>>) -> Bounds<Pixels> {
+    let middle = match screen {
+        Some(screen) if !screen.contains(&parent.center()) => screen.center(),
+        _ => parent.center(),
+    };
+    Bounds::centered_at(middle, parent.size.map(|d| d * OPENS_AT))
+}
+
+/// Gives a window just opened, not yet zoomed, the size it was asked at.
+/// Windows makes it on a screen of its own choice and scales it once more
+/// when it then moves to one of another scale.
+pub(crate) fn hold_size(window: &mut Window, asked: Size<Pixels>) {
+    if cfg!(windows) && window.bounds().size != asked {
+        window.resize(asked);
+    }
 }
 
 fn failed(e: impl std::fmt::Display) -> Error {
@@ -189,6 +211,21 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
         }
+    }
+
+    #[test]
+    fn a_window_opens_over_its_parent_on_the_same_screen() {
+        let at = |x: f32, y: f32, w: f32, h: f32| Bounds {
+            origin: gpui::point(px(x), px(y)),
+            size: gpui::size(px(w), px(h)),
+        };
+        let second = Some(at(2000., 0., 2000., 1000.));
+        let parent = at(2500., 100., 1000., 500.);
+        assert_eq!(opens_at(parent, second), at(2700., 200., 600., 300.));
+        assert_eq!(opens_at(parent, None), at(2700., 200., 600., 300.));
+        // Dragged mostly off the screen: the size holds, on that screen.
+        let off = at(3900., 100., 1000., 500.);
+        assert_eq!(opens_at(off, second), at(2700., 350., 600., 300.));
     }
 
     #[gpui::test]
