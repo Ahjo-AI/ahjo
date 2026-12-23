@@ -961,7 +961,7 @@ fn every_way_into_the_panel_squeezes_the_windows_and_gives_them_back(cx: &mut Te
     );
 
     // Another page's view, shown from elsewhere: the keyboard stays in the
-    // terminal; its Close takes it away.
+    // terminal; the panel's name takes it away.
     assert!(term_focused(cx));
     let note = cx.update(|_, cx| cx.new(|cx| Note(cx.focus_handle())));
     cx.update(|_, cx| toy.show_panel(Panel::new("note", note), cx));
@@ -970,8 +970,8 @@ fn every_way_into_the_panel_squeezes_the_windows_and_gives_them_back(cx: &mut Te
         term_focused(cx),
         "a view from elsewhere leaves the keyboard"
     );
-    click(cx, "panel-close".into());
-    closed(cx, "its Close");
+    click(cx, "panel-name-0".into());
+    closed(cx, "the panel's name");
 
     // Send (Ctrl+Shift+Enter): Escape closes it.
     cx.simulate_keystrokes("ctrl-shift-enter");
@@ -1075,8 +1075,8 @@ fn every_way_into_the_panel_squeezes_the_windows_and_gives_them_back(cx: &mut Te
     let at = item(cx).expect("printed");
     cx.simulate_click(at, Modifiers::none());
     opened(cx, "issue-beside", "a printed work item");
-    click(cx, "panel-close".into());
-    closed(cx, "Close on the item");
+    click(cx, "panel-name-0".into());
+    closed(cx, "the panel's name, over the item");
 
     // A diagram the session printed, clicked: its chip hides it.
     let command = "printf '\\033[2J\\033[Hflowchart LR\\n    A[Build] --> B[Test]\\n\\ndone\\n'";

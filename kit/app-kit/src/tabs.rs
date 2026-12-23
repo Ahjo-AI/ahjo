@@ -99,6 +99,14 @@ impl<K: Clone + PartialEq> Tabs<K> {
         self.shown.first().cloned()
     }
 
+    /// The tab of `key` is `to`'s now, where it stood.
+    pub fn rename(&mut self, key: &K, to: K) {
+        let open = self.open.iter_mut().map(|t| &mut t.key);
+        for k in open.chain(&mut self.shown).filter(|k| *k == key) {
+            *k = to.clone();
+        }
+    }
+
     /// The tab closed last that is not open again, taken off the list.
     pub fn reopen(&mut self) -> Option<K> {
         while let Some(key) = self.closed.pop() {

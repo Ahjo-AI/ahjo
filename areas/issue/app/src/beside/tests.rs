@@ -54,7 +54,7 @@ fn open(work: &Entity<Issue>, id: &str, keep: bool, cx: &mut VisualTestContext) 
 /// The tabs open, by what they are called.
 fn tabs(hub: &Entity<Hub>, cx: &mut VisualTestContext) -> Vec<String> {
     hub.read_with(cx, |h, cx| {
-        let parts = h.panel.parts();
+        let parts = h.panel().parts();
         let tabs = parts.iter().flat_map(|p| p.tabs_on("issue"));
         tabs.map(|p| p.label(cx).to_string()).collect()
     })

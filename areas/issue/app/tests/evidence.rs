@@ -386,7 +386,7 @@ fn a_report_names_the_page_panel_and_session_and_points_to_the_picture(cx: &mut 
     focus(cx, &host, &running.id, "alpha", false);
     show_toy(cx, &host);
     until(cx, "the panel", |cx| {
-        cx.debug_bounds("panel-close").is_some()
+        cx.debug_bounds("panel-right").is_some()
     });
 
     // The number of the last issue a step has accounted for, counted before

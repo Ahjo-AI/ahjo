@@ -1,15 +1,16 @@
-//! The window's one panel: what a page opens beside the page shown (a file,
+//! What stands in the window's one column for panels: what a page opens beside the page shown (a file,
 //! an issue, the brain, Send, a search) stands in it as a tab, at the
 //! window's edge. The shell owns it: it makes room for it, so the page
 //! beside squeezes and nothing is covered; it draws its tabs, the head of
-//! the content that shows and its edge, dragged to size it and kept. Close,
-//! Escape with the keyboard in it and the shown content's own key hide it
-//! with its tabs kept; a click outside it takes the keyboard away and leaves
+//! the content that shows and its edge, dragged to size it and kept. Its
+//! name on the bar, Escape with the keyboard in it and the shown content's
+//! own key hide it with its tabs kept; a click outside it takes the keyboard away and leaves
 //! it open, unless its content is about one thing on the page and closes
 //! itself then ([`PanelView::clicked_outside`]). A tab closes with its ×, a
 //! middle click, its menu, or Ctrl+W, and the one shown before it shows.
 //! The panel splits into parts one above another ([`Parts`]), each with tabs
-//! of its own; what is opened from one part shows in another.
+//! of its own; what is opened from one part shows in another. The user may
+//! have several panels, one shown at a time ([`crate::panels`]).
 //! Content there for one act ([`Panel::passing`]: Send, a relay's card) has
 //! no tab: it stands under the tabs, or alone while they are hidden, and
 //! goes when its act is done, with its × or with Escape.
@@ -24,6 +25,7 @@ use gpui::{
     AnyElement, AnyView, App, Context, Div, Entity, FocusHandle, KeyDownEvent, Render,
     SharedString, Window, div, ease_out_quint, prelude::*, px,
 };
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -291,7 +293,7 @@ pub struct EdgeColumn {
 pub struct Section {
     /// Names its elements: `<id>-back`, `<id>-close`.
     pub id: &'static str,
-    /// Its tabs, over the head: Close then stands at their row's end.
+    /// Its tabs, over the head.
     pub tabs: Option<AnyElement>,
     pub head: AnyElement,
     pub content: AnyElement,
@@ -308,18 +310,12 @@ impl Section {
             kit::close(t, format!("{id}-close"), Some(keys))
                 .on_click(move |_, window, cx| close(window, cx))
         });
-        let (over, beside) = match self.tabs {
-            Some(row) => {
-                let shut = shut.map(|shut| div().flex_none().flex().items_center().child(shut));
-                let row = kit::tab_bar(t)
-                    .flex_none()
-                    .h(px(crate::theme::size::TAB_BAR))
-                    .child(row)
-                    .children(shut);
-                (Some(row), None)
-            }
-            None => (None, shut),
-        };
+        let over = self.tabs.map(|row| {
+            kit::tab_bar(t)
+                .flex_none()
+                .h(px(crate::theme::size::TAB_BAR))
+                .child(row)
+        });
         let head = pane::head(t)
             .when_some(self.back, |d, back| {
                 let selector = format!("{id}-back");
@@ -339,7 +335,7 @@ impl Section {
                     .gap(px(crate::theme::size::HEAD_GAP))
                     .child(self.head),
             )
-            .children(beside);
+            .children(shut);
         div()
             .size_full()
             .flex()
@@ -562,6 +558,11 @@ impl<T: Named> Part<T> {
         self.share
     }
 
+    /// Everything open in it, on whichever page.
+    pub fn contents(&self) -> &[T] {
+        &self.contents
+    }
+
     fn content(&self, name: &str) -> Option<&T> {
         self.contents.iter().find(|c| c.name() == name)
     }
@@ -588,13 +589,7 @@ impl<T: Named> Part<T> {
     }
 
     /// Shows `content` in its own tab, or in a new one after the one shown;
-    /// one merely clicked in the tab of the one clicked before it.
-    fn show(&mut self, content: T) {
-        let keep = !content.is_preview();
-        self.put(content, keep);
-    }
-
-    /// [`Self::show`], its tab kept or not.
+    /// one not to `keep`, merely clicked, in the tab of the one before it.
     fn put(&mut self, content: T, keep: bool) {
         let name = content.name().to_owned();
         let after = self.tabs.recent().first().and_then(|k| self.tabs.at(k));
@@ -619,8 +614,8 @@ impl<T: Named> Part<T> {
 #[derive(Clone)]
 pub struct Parts<T = Panel> {
     parts: Vec<Part<T>>,
-    /// The next part's name.
-    next: PartId,
+    /// The next part's name, given once among all the user's panels.
+    next: Rc<Cell<PartId>>,
     /// The parts in the order last used, the last first.
     used: Vec<PartId>,
     /// The part the user acts in now (pressed or typed in last), if any:
@@ -646,7 +641,7 @@ impl<T> Default for Parts<T> {
     fn default() -> Self {
         Self {
             parts: Vec::new(),
-            next: 0,
+            next: Rc::default(),
             used: Vec::new(),
             acting: None,
             gave_way: Vec::new(),
@@ -659,6 +654,18 @@ impl<T> Default for Parts<T> {
 }
 
 impl<T: Named> Parts<T> {
+    /// An empty panel whose parts have names of their own beside this one's.
+    pub fn beside(&self) -> Self {
+        Self {
+            next: self.next.clone(),
+            ..Self::default()
+        }
+    }
+
+    fn new_id(&self) -> PartId {
+        self.next.replace(self.next.get() + 1)
+    }
+
     pub fn parts(&self) -> &[Part<T>] {
         &self.parts
     }
@@ -788,8 +795,7 @@ impl<T: Named> Parts<T> {
             return;
         };
         self.parts[at].share /= 2.;
-        let new = Part::with(content, true, self.next, self.parts[at].share);
-        self.next += 1;
+        let new = Part::with(content, true, self.new_id(), self.parts[at].share);
         self.uses(new.id);
         let at = match beside {
             Beside::Above => at,
@@ -857,12 +863,25 @@ impl<T: Named> Parts<T> {
         self.parts.iter().any(|p| p.is_preview(name))
     }
 
+    /// Whether part `part` shows beside page `page` for tabs that opened a
+    /// hidden panel for themselves alone.
+    fn is_alone_on(&self, part: &Part<T>, page: &str) -> bool {
+        let mut alone = self.alone.iter().filter_map(|name| part.content(name));
+        alone.any(|c| c.stands_on(page))
+    }
+
+    /// Whether the panel's tabs show beside page `page`, or, while none of
+    /// them stands there, the list of what can be opened.
+    pub fn tabs_stand_open(&self, page: &str) -> bool {
+        let is_alone = |part: &Part<T>| self.is_alone_on(part, page);
+        self.open && (self.alone.is_empty() || self.parts.iter().any(is_alone))
+    }
+
     /// The parts whose tabs show beside page `page`. Tabs that opened a
     /// hidden panel for themselves alone show only the parts they are in.
     fn open_on(&self, page: &str) -> impl Iterator<Item = &Part<T>> {
         self.standing_on(page).filter(move |part| {
-            let mut alone = self.alone.iter().filter_map(|name| part.content(name));
-            self.open && (self.alone.is_empty() || alone.any(|c| c.stands_on(page)))
+            self.open && (self.alone.is_empty() || self.is_alone_on(part, page))
         })
     }
 
@@ -924,12 +943,20 @@ impl<T: Named> Parts<T> {
     /// hidden but for itself. `page` is the page shown.
     pub fn show(&mut self, content: T, alone: bool, page: &str) {
         let name = content.name().to_owned();
-        self.tabs_last = !content.is_passing();
         if content.is_passing() {
+            self.tabs_last = false;
             self.passing.retain(|c| c.name() != name);
             self.passing.push(content);
             return;
         }
+        let keep = !content.is_preview();
+        self.show_tab(content, keep, alone, page);
+    }
+
+    /// [`Self::show`] in a tab, kept or as merely clicked.
+    pub fn show_tab(&mut self, content: T, keep: bool, alone: bool, page: &str) {
+        let name = content.name().to_owned();
+        self.tabs_last = true;
         let was_hidden = !self.open || !self.alone.is_empty();
         if !alone {
             self.alone.clear();
@@ -940,15 +967,13 @@ impl<T: Named> Parts<T> {
         self.select(&name);
         let id = match self.part_of(&name).or_else(|| self.opens_in(page)) {
             Some(at) => {
-                self.parts[at].show(content);
+                self.parts[at].put(content, keep);
                 self.parts[at].id
             }
             None => {
-                self.next += 1;
-                let keep = !content.is_preview();
-                self.parts
-                    .push(Part::with(content, keep, self.next - 1, 1.));
-                self.next - 1
+                let id = self.new_id();
+                self.parts.push(Part::with(content, keep, id, 1.));
+                id
             }
         };
         self.uses(id);
@@ -985,11 +1010,52 @@ impl<T: Named> Parts<T> {
         part.map(|p| p.tabs.keep(&name.to_owned())).is_some()
     }
 
-    /// Shows or hides the tabs; without any they stay hidden. What is there
-    /// for one act stays: the shell closes it first.
+    /// Shows or hides the tabs. What is there for one act stays: the shell
+    /// closes it first.
     pub fn set_open(&mut self, open: bool) {
-        self.open = open && !self.parts.is_empty();
+        self.open = open;
+        self.tabs_last |= open;
         self.alone.clear();
+    }
+
+    /// Takes what is there for one act, for another panel to have.
+    pub(crate) fn take_passing(&mut self) -> Vec<T> {
+        std::mem::take(&mut self.passing)
+    }
+
+    pub(crate) fn put_passing(&mut self, passing: Vec<T>) {
+        self.passing = passing;
+    }
+
+    /// Content `name` is the same thing as `to`: its tab is `to`'s, or goes
+    /// where `to` has one, which then shows where it did.
+    pub fn give_way(&mut self, name: &str, to: T) {
+        let Some(at) = self.part_of(name) else {
+            return;
+        };
+        let (new, was_kept) = (to.name().to_owned(), !self.is_preview(name));
+        let is_front = self.parts[at]
+            .tabs
+            .recent()
+            .first()
+            .is_some_and(|k| k == name);
+        let Some(there) = self.part_of(&new) else {
+            let part = &mut self.parts[at];
+            part.contents.retain(|c| c.name() != name);
+            part.contents.push(to);
+            part.tabs.rename(&name.to_owned(), new.clone());
+            for alone in self.alone.iter_mut().filter(|n| *n == name) {
+                alone.clone_from(&new);
+            }
+            return;
+        };
+        if is_front {
+            self.parts[there].tabs.show(new.clone(), false, None);
+        }
+        if was_kept {
+            self.keep(&new);
+        }
+        self.remove(name);
     }
 
     /// Closes content `name`: of tabs, the one shown before it shows. The
@@ -997,6 +1063,9 @@ impl<T: Named> Parts<T> {
     /// alone closes.
     pub fn remove(&mut self, name: &str) {
         self.passing.retain(|c| c.name() != name);
+        if self.part_of(name).is_none() {
+            return;
+        }
         for part in &mut self.parts {
             part.close(name);
         }
@@ -1057,8 +1126,12 @@ mod tests {
     #[test]
     fn what_is_opened_stays_in_tabs_and_closing_one_shows_the_one_before() {
         let mut parts = Parts::default();
+        // Asked for with nothing in it, it shows, with nothing on it.
         parts.set_open(true);
-        assert!(!parts.open, "nothing to show");
+        assert!(parts.tabs_stand_open("") && shown(&parts, "").is_empty());
+        parts.show(SEND, false, "");
+        parts.remove("sessions/send");
+        assert!(parts.open, "no tab closed");
         parts.show(FILES, false, "");
         parts.show(ISSUES, false, "");
         assert_eq!(shown(&parts, ""), ["issue/list"]);

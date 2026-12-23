@@ -154,7 +154,9 @@ for one act, Send or a relay's card, stands under the tabs without one.
 An issue or a file merely clicked has its name in italics and gives its tab to
 the next one clicked, until it is kept. The panel splits into parts one above
 another, each with its own tabs, and what is clicked in one opens in another.
-Hidden, the panel keeps its tabs. In
+The user may have several, each with a name at the right of the app's bar: a
+press on it shows that panel or hides it, one shows at a time, and each keeps
+its tabs and parts. In
 code, `Host::show_panel` with a `PanelView` (ADR 0011).
 _Avoid_: dock, drawer, side panel, edge panel, beside view, view beside, beside panel
 

@@ -8,6 +8,7 @@ mod connections;
 pub mod global_key;
 mod kept;
 mod keys;
+mod panel_names;
 mod panel_tabs;
 mod settings_page;
 pub mod shell;

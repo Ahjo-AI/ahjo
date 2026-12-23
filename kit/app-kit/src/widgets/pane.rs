@@ -1297,6 +1297,14 @@ pub fn empty(t: &Theme, words: impl Into<SharedString>, action: Option<AnyElemen
         .children(action)
 }
 
+/// The theme's raven, over an empty place.
+pub fn raven(t: &Theme) -> gpui::Img {
+    img(t.art.empty.clone())
+        .flex_none()
+        .size(px(art::EMPTY))
+        .opacity(t.art.empty_show)
+}
+
 /// A whole detail with nothing in it (nothing chosen, nothing yet): the
 /// theme's raven over its words, in the middle of the room, and the action
 /// that fills it. In a room too small for the picture, the words alone.
@@ -1313,12 +1321,7 @@ pub fn vacant(t: &Theme, words: impl Into<SharedString>, action: Option<AnyEleme
         .items_center()
         .justify_center()
         .gap(px(size::SECTION_GAP))
-        .child(
-            img(t.art.empty.clone())
-                .flex_none()
-                .size(px(art::EMPTY))
-                .opacity(t.art.empty_show),
-        )
+        .child(raven(t))
         .child(
             div()
                 .max_w(px(size::NOTICE))

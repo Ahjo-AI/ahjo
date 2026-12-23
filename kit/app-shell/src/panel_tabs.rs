@@ -53,7 +53,7 @@ impl Shell {
     /// shown, in the order of their tabs.
     fn part_contents(&self, part: PartId, cx: &Context<Self>) -> Vec<Panel> {
         let page = self.shown_page().unwrap_or_default();
-        let part = self.hub.read(cx).panel.part(part);
+        let part = self.hub.read(cx).panel().part(part);
         part.map(|p| p.tabs_on(page).cloned().collect())
             .unwrap_or_default()
     }
@@ -69,9 +69,8 @@ impl Shell {
     ) -> AnyElement {
         let open = self.part_contents(part, cx);
         {
-            let parts = self.hub.read(cx).panel.parts();
-            self.panel_parts
-                .retain(|id, _| parts.iter().any(|p| p.id() == *id));
+            let panels = &self.hub.read(cx).panels;
+            self.panel_parts.retain(|id, _| panels.has_part(*id));
         }
         let drawn = self.panel_parts.entry(part).or_insert_with(|| PartDrawn {
             scroll: Default::default(),
@@ -128,7 +127,7 @@ impl Shell {
                     .on_popup(
                         MouseButton::Left,
                         self.host
-                            .menu_from(me.clone(), move |s, _, cx| s.panel_offers(part, cx)),
+                            .menu_from(me.clone(), move |s, _, cx| s.panel_offers(Some(part), cx)),
                     ),
             );
         div()
@@ -151,7 +150,7 @@ impl Shell {
     ) -> AnyElement {
         let name = panel.name.clone();
         let label = panel.label(cx);
-        let preview = self.hub.read(cx).panel.is_preview(&name);
+        let preview = self.hub.read(cx).panel().is_preview(&name);
         let group = SharedString::from(format!("panel-tab-{name}"));
         let selector = group.to_string();
         let dragged = DraggedTab {
@@ -213,7 +212,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.hub.update(cx, |h, cx| h.select_panel(name, cx));
-        if let Some(content) = self.hub.read(cx).panel.get(name).cloned() {
+        if let Some(content) = self.hub.read(cx).panel().get(name).cloned() {
             self.focus_panel(&content, window, cx);
         }
     }
@@ -226,12 +225,15 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(panel) = self.hub.read(cx).panel.get(name).cloned() else {
+        let Some(panel) = self.hub.read(cx).panel().get(name).cloned() else {
             return true;
         };
-        let closes = panel.may_close(window, cx);
+        // In another panel too, it stays open there: nothing is lost.
+        let panels = &self.hub.read(cx).panels;
+        let is_beside = panels.is_beside(panels.current().id(), name);
+        let closes = is_beside || panel.may_close(window, cx);
         if closes {
-            self.hub.update(cx, |h, cx| h.remove_panel(name, cx));
+            self.hub.update(cx, |h, cx| h.close_tab(name, cx));
         } else {
             // What it asks is in its own content.
             self.hub.update(cx, |h, cx| h.select_panel(name, cx));
@@ -253,10 +255,10 @@ impl Shell {
             }
         })];
         let page = self.shown_page().unwrap_or_default();
-        if self.hub.read(cx).panel.shows(name, page) {
+        if self.hub.read(cx).panel().shows(name, page) {
             rows[0] = rows[0].clone().chord("Ctrl+W");
         }
-        if self.hub.read(cx).panel.is_preview(name) {
+        if self.hub.read(cx).panel().is_preview(name) {
             let (me, name) = (me.clone(), name.to_owned());
             rows.push(MenuRow::new("Keep open", move |_, cx| {
                 let _ = me.update(cx, |s, cx| {
@@ -271,6 +273,17 @@ impl Shell {
             let (me, name) = (me.clone(), name.to_owned());
             rows.push(MenuRow::new(words, move |window, cx| {
                 let _ = me.update(cx, |s, cx| s.put_tab(&name, place, window, cx));
+            }));
+        }
+        let panels = &self.hub.read(cx).panels;
+        let current = panels.current().id();
+        for panel in panels.all().iter().filter(|p| p.id() != current) {
+            let (me, id, name) = (me.clone(), panel.id(), name.to_owned());
+            let words = format!("Move to {}", panel.name());
+            rows.push(MenuRow::new(words, move |_, cx| {
+                let _ = me.update(cx, |s, cx| {
+                    s.hub.update(cx, |h, cx| h.move_to_panel(&name, id, cx));
+                });
             }));
         }
         if !others.is_empty() {
@@ -295,7 +308,7 @@ impl Shell {
         open.into_iter()
             .map(|p| {
                 let me = cx.weak_entity();
-                let shows = self.hub.read(cx).panel.shows(&p.name, page);
+                let shows = self.hub.read(cx).panel().shows(&p.name, page);
                 MenuRow::new(p.label(cx), move |window, cx| {
                     let _ = me.update(cx, |s, cx| s.show_panel_tab(&p.name, window, cx));
                 })
@@ -304,9 +317,14 @@ impl Shell {
             .collect()
     }
 
-    /// What can be opened in the panel, with its keys. What is open already
-    /// comes forward as it was left.
-    fn panel_offers(&mut self, part: PartId, cx: &mut Context<Self>) -> Vec<MenuRow> {
+    /// What can be opened in the panel, with its keys: from the plus of
+    /// `part`, or in a panel that shows none. What is open already comes
+    /// forward as it was left.
+    pub(crate) fn panel_offers(
+        &mut self,
+        part: Option<PartId>,
+        cx: &mut Context<Self>,
+    ) -> Vec<MenuRow> {
         let chords = self.chords(cx);
         (chords.into_iter())
             .filter_map(|chord| {
@@ -315,13 +333,13 @@ impl Shell {
                 let id = chord.id.clone();
                 let row = MenuRow::new(label, move |window, cx| {
                     let is_open = me.update(cx, |s, cx| {
-                        let is_open = s.hub.read(cx).panel.get(&name).is_some();
+                        let is_open = s.hub.read(cx).panel().get(&name).is_some();
                         if is_open {
                             s.show_panel_tab(&name, window, cx);
-                        } else {
+                        } else if part.is_some() {
                             // In the part whose plus it is.
                             s.hub.update(cx, |h, _| {
-                                h.act_in_panel(Some(part));
+                                h.act_in_panel(part);
                                 h.act_in_panel(None);
                             });
                         }
@@ -348,7 +366,7 @@ impl Shell {
         beside: Beside,
         cx: &Context<Self>,
     ) -> Option<Place> {
-        let panel = &self.hub.read(cx).panel;
+        let panel = self.hub.read(cx).panel();
         let page = self.shown_page().unwrap_or_default();
         if panel.can_split(name, part, page) {
             let has_room = has_room(panel.count_split(name, page), self.panel_room);
@@ -391,7 +409,7 @@ impl Shell {
             let hub = self.hub.downgrade();
             let takes = move |name: &str, cx: &gpui::App| {
                 hub.upgrade().is_some_and(|hub| {
-                    let panel = &hub.read(cx).panel;
+                    let panel = hub.read(cx).panel();
                     match to {
                         Place::In(part) => panel.holding(name).is_some_and(|p| p != part),
                         Place::Beside(part, _) => {

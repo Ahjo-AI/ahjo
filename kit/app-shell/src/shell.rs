@@ -15,7 +15,9 @@ use ahjo_app_kit::keymap;
 use ahjo_app_kit::keys_file::{self, Trouble};
 use ahjo_app_kit::page::Meta;
 use ahjo_app_kit::panel::{Panel, PartId};
+use ahjo_app_kit::panels::PanelId;
 use ahjo_app_kit::theme::size;
+use ahjo_app_kit::widgets::inline_edit::InlineEdit;
 use ahjo_app_kit::zoom::{self, Zoom};
 use ahjo_app_kit::{Build, Error, Host, Hub, Mounted, declared, mount as mount_page};
 use ahjo_core::frame::{overlap, reserved};
@@ -73,6 +75,12 @@ pub struct Shell {
     pub(crate) is_passing_on_top: bool,
     /// The parts of the panel as the shell draws them.
     pub(crate) panel_parts: HashMap<PartId, PartDrawn>,
+    /// The panel showed the list of what can be opened, and slides out
+    /// with it.
+    pub(crate) panel_drew_offers: bool,
+    /// Where a panel's name is typed, and the panel it is for.
+    pub(crate) name_edit: Entity<InlineEdit>,
+    pub(crate) naming: Option<PanelId>,
     /// The panel's area: the keyboard is in the panel while it is within.
     pub(crate) panel_focus: FocusHandle,
     /// The part of it that holds what is there for one act.
@@ -221,6 +229,8 @@ impl Shell {
         }
         let size = hub.read(cx).settings.size;
         window.set_ui_scale(ahjo_app_kit::zoom::app::scale(size), cx);
+        let name_edit = cx.new(|cx| InlineEdit::new("Name", window, cx));
+        subscriptions.push(cx.subscribe_in(&name_edit, window, Self::named));
         let panel_focus = hub.read(cx).panel_focus.clone();
         let passing_focus = hub.read(cx).passing_focus.clone();
         let mut shell = Self {
@@ -247,6 +257,9 @@ impl Shell {
             is_passing_covered: false,
             is_passing_on_top: false,
             panel_parts: HashMap::new(),
+            panel_drew_offers: false,
+            name_edit,
+            naming: None,
             panel_focus,
             passing_focus,
             page_press: None,
@@ -312,7 +325,7 @@ impl Shell {
     /// The keyboard goes to panel content `content`: where it says, or to
     /// its part of the panel, whose keys then work over it.
     pub(crate) fn focus_panel(&self, content: &Panel, window: &mut Window, cx: &mut Context<Self>) {
-        let part = self.hub.read(cx).panel.holding(&content.name);
+        let part = self.hub.read(cx).panel().holding(&content.name);
         let area = match part.filter(|_| !content.passing) {
             Some(part) => self.hub.update(cx, |h, cx| {
                 h.act_in_panel(Some(part));
@@ -330,33 +343,39 @@ impl Shell {
         let page = self.shown_page().unwrap_or_default();
         let hub = self.hub.read(cx);
         let held = hub.focused_part(window, cx);
-        let held = held.and_then(|id| hub.panel.part(id)?.shown_on(page));
+        let held = held.and_then(|id| hub.panel().part(id)?.shown_on(page));
         let content = match self.is_passing_on_top {
-            true => hub.panel.passing_on(page),
-            false => held.or(hub.panel.last_shown_on(page)),
+            true => hub.panel().passing_on(page),
+            false => held.or(hub.panel().last_shown_on(page)),
         };
         if let Some(name) = content.map(|p| p.name.clone()) {
             self.close_panel_tab(&name, window, cx);
         }
     }
 
-    /// The panel hides with its tabs kept, by its Close or a key. Content
-    /// there for one act (Send, a relay's card) is closed first; one that
-    /// refuses shows, and the panel stays.
-    pub(crate) fn put_panel_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Closes what is there for one act (Send, a relay's card) on the page
+    /// shown. False when one refuses, which then shows.
+    pub(crate) fn close_passing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let page = self.shown_page().unwrap_or_default();
         let hub = self.hub.read(cx);
-        let passing: Vec<String> = (hub.panel.all_passing_on(page))
+        let passing: Vec<String> = (hub.panel().all_passing_on(page))
             .map(|p| p.name.clone())
             .collect();
-        if passing
+        passing
             .iter()
             .all(|name| self.close_panel_tab(name, window, cx))
-        {
+    }
+
+    /// The panel hides with its tabs kept, by a press on its name or a key.
+    /// Content there for one act is closed first; one that refuses shows,
+    /// and the panel stays.
+    pub(crate) fn put_panel_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.shown_page().unwrap_or_default();
+        if self.close_passing(window, cx) {
             self.hub.update(cx, |h, cx| {
                 // Its tabs, where hidden here, may still show beside the
                 // page they were opened on alone.
-                if h.panel_on(page).next().is_some() {
+                if h.panel().tabs_stand_open(page) {
                     h.set_panel_open(false, cx);
                 }
             });
@@ -367,7 +386,7 @@ impl Shell {
     /// (unless the tabs cover it); without it the panel hides.
     pub(crate) fn panel_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.shown_page().unwrap_or_default();
-        let passing = (self.hub.read(cx).panel.passing_on(page))
+        let passing = (self.hub.read(cx).panel().passing_on(page))
             .filter(|_| !self.is_passing_covered)
             .map(|p| p.name.clone());
         match passing {
@@ -543,7 +562,7 @@ impl Shell {
             HubEvent::HidePanel => {
                 let hub = self.hub.read(cx);
                 let page = self.shown_page().unwrap_or_default();
-                let covered = hub.panel.last_shown_on(page);
+                let covered = hub.panel().last_shown_on(page);
                 // A page hides its tab, which the user does not see: they
                 // asked for it.
                 match covered.filter(|_| self.is_passing_on_top) {
@@ -564,11 +583,11 @@ impl Shell {
                 // there now, else back to the page or the layer on top.
                 let hub = self.hub.read(cx);
                 let page = self.shown_page().unwrap_or_default();
-                let parts: Vec<(PartId, String)> = (hub.panel.tabs_shown_on(page))
+                let parts: Vec<(PartId, String)> = (hub.panel().tabs_shown_on(page))
                     .map(|(id, p)| (id, p.name.clone()))
                     .collect();
-                let tab = hub.panel.last_shown_on(page).cloned();
-                let passing = hub.panel.passing_on(page).cloned();
+                let tab = hub.panel().last_shown_on(page).cloned();
+                let passing = hub.panel().passing_on(page).cloned();
                 let now = (parts, passing.as_ref().map(|p| p.name.clone()));
                 let was = std::mem::replace(&mut self.panel_was, now.clone());
                 // What the keyboard is in, and what is there now.
@@ -583,7 +602,7 @@ impl Shell {
                         part.map(|(_, name)| name.clone())
                     };
                     let after = of(&now.0);
-                    let there = after.as_deref().and_then(|name| hub.panel.get(name));
+                    let there = after.as_deref().and_then(|name| hub.panel().get(name));
                     let there = there.cloned().or(tab).or(passing);
                     // Put in another part, it still shows.
                     let is_same = match of(&was.0) {
@@ -716,7 +735,7 @@ impl Shell {
     /// Another page shows, or the panel went with the keyboard in it: the
     /// keyboard goes to the top surface that takes it, else to the shown
     /// page. (A change of the stack settles it itself: [`frame::settle`].)
-    fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let top = self.hub.read(cx).frame.read(cx).top_focus();
         let to = top.unwrap_or_else(|| self.page_focus(cx));
         window.focus(&to, cx);
@@ -782,6 +801,19 @@ impl Shell {
             let ask = move |window: &mut Window, cx: &mut App| zoom::ask(zoom, window, cx);
             all.push(Chord::new(label, ask).ctrl(key).id(id).taken_by_page());
         }
+        let shell = cx.entity().downgrade();
+        let panel = Chord::new("Show or hide the panel", move |window, cx| {
+            let _ = shell.update(cx, |s, cx| {
+                let id = s.hub.read(cx).panels.current().id();
+                s.press_panel(id, window, cx);
+            });
+        });
+        all.push(
+            panel
+                .ctrl_shift("h")
+                .id(crate::panel_names::KEY)
+                .group(keymap::group::PANELS),
+        );
         for &(i, f_key) in &self.page_keys {
             let shell = cx.entity().downgrade();
             let meta = self.pages[i].meta;

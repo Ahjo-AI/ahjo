@@ -1570,7 +1570,7 @@ fn a_steps_panel_leaves_the_run_room_to_read(cx: &mut TestAppContext) {
     });
     let width = cx.debug_bounds(detail).unwrap().size.width;
     assert!(width >= px(350.), "the run keeps {width:?}");
-    ahjo_testkit::app::click(cx, "panel-close");
+    ahjo_testkit::app::click(cx, "panel-name-0");
     until(cx, "the list again", |cx| {
         cx.debug_bounds("relays-rail").is_some()
     });

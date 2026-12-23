@@ -21,6 +21,7 @@ pub mod motion;
 pub mod own_window;
 pub mod page;
 pub mod panel;
+pub mod panels;
 pub mod pin_layer;
 pub mod pointer;
 pub mod popup;

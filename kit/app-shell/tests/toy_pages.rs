@@ -1078,7 +1078,6 @@ fn the_panel_keeps_a_tab_for_each_content_and_never_keeps_the_keys(cx: &mut Test
         cx.debug_bounds("note-1-head").is_some(),
         "its head in the header"
     );
-    assert!(cx.debug_bounds("panel-close").is_some());
     assert!(
         cx.debug_bounds("panel-back").is_none(),
         "nothing to go back to"
@@ -1168,7 +1167,7 @@ fn the_panel_keeps_a_tab_for_each_content_and_never_keeps_the_keys(cx: &mut Test
     // Hiding asks nothing: what it holds unsaved stays in its tab.
     first.update(cx, |n, _| n.unsaved = true);
     let asked = first.read_with(cx, |n, _| n.asked);
-    click(cx, "panel-close");
+    click(cx, "panel-name-0");
     settled(cx, false);
     assert_eq!(first.read_with(cx, |n, _| n.asked), asked);
     cx.update(|_, cx| alpha_host.show_panel(Panel::new("first", first.clone()), cx));
@@ -1493,7 +1492,7 @@ fn a_panel_in_two_parts_keeps_one_in_view_while_the_other_changes(cx: &mut TestA
 
     // The line between them is dragged, and a double click sets it even.
     let line = shell.read_with(cx, |s, cx| {
-        let panel = &s.hub().read(cx).panel;
+        let panel = s.hub().read(cx).panel();
         format!(
             "panel-line-{}",
             panel.holding("toy-a/other").expect("its part")
@@ -1607,6 +1606,169 @@ fn a_panel_in_two_parts_keeps_one_in_view_while_the_other_changes(cx: &mut TestA
     let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
 }
 
+/// Each panel's name is on the bar: a press shows it with its tabs as they
+/// were left, in the one width, or hides it. A new one lists what can be
+/// opened in it and has its name typed in place; a tab is moved to another
+/// from its menu; and one with unsaved work is asked before it is removed.
+#[gpui::test]
+fn each_of_the_users_panels_comes_back_from_its_name(cx: &mut TestAppContext) {
+    use ahjo_app_kit::panel::Panel;
+    let node = fake_node(Arc::new(Mutex::new(vec![])));
+    let settings = settings_path("panel-names");
+    cx.executor().allow_parking();
+    cx.update(ahjo_app_shell::prepare);
+    let path = settings.clone();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        ahjo_app_shell::start(PAGES, Some(node), Some(path), window, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.activate_window());
+    let host = shell.read_with(cx, |s, _| Host::new(s.hub()).for_page("toy-a", &[]));
+    cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+    let [one, two, three] = ["one", "two", "three"].map(|name| cx.new(|cx| Note::new(name, cx)));
+    let show = |cx: &mut VisualTestContext, note: &Entity<Note>| {
+        cx.update(|window, cx| {
+            host.show_panel(Panel::new(note.read(cx).name, note.clone()), cx);
+            let focus = note.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+    };
+    let drawn = |cx: &mut VisualTestContext, name: &'static str| cx.debug_bounds(name).is_some();
+    let names = |cx: &mut VisualTestContext| -> Vec<String> {
+        shell.read_with(cx, |s, cx| {
+            let panels = s.hub().read(cx).panels.all().iter();
+            panels.map(|p| p.name().to_owned()).collect()
+        })
+    };
+    let page_width =
+        |cx: &mut VisualTestContext| cx.debug_bounds("toy-a-page").expect("Alpha").size.width;
+    let hidden = |cx: &mut VisualTestContext| {
+        until(cx, "the panel gone", |cx| {
+            cx.debug_bounds("panel-right").is_none()
+        });
+    };
+
+    show(cx, &one);
+    show(cx, &two);
+    until(cx, "the panel slid in", |cx| {
+        cx.debug_bounds("panel-right")
+            .is_some_and(|b| b.right() <= px(1400.5))
+    });
+    let beside = page_width(cx);
+    // Its name hides it and shows it, the keyboard given back to the page;
+    // so does its shortcut.
+    click(cx, "panel-name-0");
+    hidden(cx);
+    assert!(cx.update(|window, cx| alpha().read(cx).focus.is_focused(window)));
+    click(cx, "panel-name-0");
+    assert!(drawn(cx, "two"));
+    cx.simulate_keystrokes("ctrl-shift-h");
+    hidden(cx);
+    cx.simulate_keystrokes("ctrl-shift-h");
+    cx.run_until_parked();
+    assert!(drawn(cx, "two"));
+
+    // A new one lists what can be opened, and is named in place.
+    click(cx, "panel-add");
+    assert!(drawn(cx, "panel-offers") && drawn(cx, "panel-name-field"));
+    cx.simulate_input("Review");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(names(cx), ["Panel", "Review"]);
+    assert!(!drawn(cx, "panel-name-field"));
+    show(cx, &three);
+    assert!(drawn(cx, "three") && !drawn(cx, "panel-offers"));
+
+    // One shows at a time, each as it was left, and the page keeps its room.
+    click(cx, "panel-name-0");
+    assert!(drawn(cx, "two") && !drawn(cx, "three"));
+    until(cx, "the page as wide as before", |cx| {
+        (page_width(cx) - beside).abs() < px(1.)
+    });
+    click(cx, "panel-name-1");
+    assert!(drawn(cx, "three") && !drawn(cx, "two"));
+    until(cx, "the page as wide as before", |cx| {
+        (page_width(cx) - beside).abs() < px(1.)
+    });
+
+    // An emptied name leaves the one it had.
+    ahjo_testkit::app::right_click(cx, "panel-name-1");
+    ahjo_testkit::app::click(cx, "menu-label-Rename");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("backspace enter");
+    cx.run_until_parked();
+    assert_eq!(names(cx), ["Panel", "Review"]);
+
+    // Moved, a tab is in the other panel alone.
+    click(cx, "panel-name-0");
+    ahjo_testkit::app::right_click(cx, "panel-tab-toy-a/two");
+    ahjo_testkit::app::click(cx, "menu-label-Move to Review");
+    cx.run_until_parked();
+    let panels_with = |cx: &mut VisualTestContext, name: &str| -> Vec<String> {
+        shell.read_with(cx, |s, cx| {
+            let panels = s.hub().read(cx).panels.all().iter();
+            let with = panels.filter(|p| p.parts().get(&format!("toy-a/{name}")).is_some());
+            with.map(|p| p.name().to_owned()).collect()
+        })
+    };
+    assert_eq!(panels_with(cx, "two"), ["Review"]);
+    assert_eq!(panels_with(cx, "one"), ["Panel"]);
+
+    // Removing the one with unsaved work shows it and stays; then it goes,
+    // and the only one left cannot.
+    click(cx, "panel-name-0");
+    until(cx, "the first shown", |cx| cx.debug_bounds("one").is_some());
+    three.update(cx, |n, _| n.unsaved = true);
+    let remove = |cx: &mut VisualTestContext| {
+        ahjo_testkit::app::right_click(cx, "panel-name-1");
+        ahjo_testkit::app::click(cx, "menu-label-Remove");
+        cx.run_until_parked();
+    };
+    remove(cx);
+    assert!(drawn(cx, "three"), "what keeps it is shown");
+    assert_eq!(names(cx), ["Panel", "Review"]);
+    three.update(cx, |n, _| n.unsaved = false);
+    remove(cx);
+    assert_eq!(names(cx), ["Panel"]);
+    assert!(panels_with(cx, "two").is_empty());
+    ahjo_testkit::app::right_click(cx, "panel-name-0");
+    assert!(!drawn(cx, "menu-label-Remove"));
+    cx.simulate_keystrokes("escape");
+
+    // Without room for every name, the shown one's stands for all and lists
+    // them.
+    click(cx, "panel-add");
+    cx.simulate_input("A panel for the plan");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let is_folded = |cx: &mut VisualTestContext| {
+        shell
+            .read_with(cx, |s, cx| {
+                let all = s.hub().read(cx).panels.all();
+                all.iter().map(|p| p.id()).collect::<Vec<_>>()
+            })
+            .into_iter()
+            .filter(|id| {
+                let name: &'static str = Box::leak(format!("panel-name-{id}").into_boxed_str());
+                cx.debug_bounds(name).is_some()
+            })
+            .count()
+            == 1
+    };
+    assert!(!is_folded(cx));
+    cx.simulate_resize(gpui::size(px(560.), px(900.)));
+    cx.run_until_parked();
+    assert!(is_folded(cx));
+    let shown = shell.read_with(cx, |s, cx| s.hub().read(cx).panels.current().id());
+    ahjo_testkit::app::click(cx, &format!("panel-name-{shown}"));
+    ahjo_testkit::app::click(cx, "menu-label-Panel");
+    cx.run_until_parked();
+    let now = shell.read_with(cx, |s, cx| s.hub().read(cx).panels.current().id());
+    assert_eq!(now, 0);
+    let _ = std::fs::remove_dir_all(settings.parent().expect("its folder"));
+}
+
 /// With three parts and Send in a window 950 high, the part Send was opened
 /// from stays in view, the one used longest ago gives way whichever other is
 /// pressed, and it is back when Send goes.
@@ -1664,7 +1826,7 @@ fn send_leaves_the_part_it_was_opened_from_in_view(cx: &mut TestAppContext) {
     };
     let drag = |cx: &mut VisualTestContext, name: &str, by: f32| {
         let line = shell.read_with(cx, |s, cx| {
-            let part = s.hub().read(cx).panel.holding(&format!("toy-a/{name}"));
+            let part = s.hub().read(cx).panel().holding(&format!("toy-a/{name}"));
             format!("panel-line-{}", part.expect("its part"))
         });
         let from = ahjo_testkit::app::held_still(cx, &line).center();

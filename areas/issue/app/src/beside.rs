@@ -439,13 +439,7 @@ impl Issue {
         let has_keys = read.focus_of(cx).contains_focused(window, cx);
         let trail = read.trail.clone();
         let host = self.host.clone();
-        let keep = !host.panel_is_preview(name, cx);
-        if host.panel_shows(name, cx) {
-            host.select_panel(&other, cx);
-        }
-        if keep {
-            host.keep_panel(&other, cx);
-        }
+        host.panel_gives_way(name, &other, cx);
         if has_keys {
             window.focus(&focus, cx);
         }
@@ -459,7 +453,6 @@ impl Issue {
         // no twin for the other to give way to.
         let closed = card.entity_id();
         self.cards.retain(|c| c.entity_id() != closed);
-        host.close_panel(name, cx);
     }
 }
 

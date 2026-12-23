@@ -15,6 +15,7 @@ use crate::link::devices;
 use crate::link::fleet::Fleet;
 use crate::link::socket::{Event, Net};
 use crate::panel::PartId;
+use crate::panels::PanelId;
 use crate::settings::Settings;
 use crate::settings_file::{self, KeepsSettings, SettingsFile};
 use crate::theme::{Direction, Theme};
@@ -125,8 +126,8 @@ pub struct Hub {
     /// The sections of the side panel, by the page that lent each,
     /// with the pages each shows on.
     side: HashMap<&'static str, (AnyView, SideOn)>,
-    /// What is open in the panel at the window's edge.
-    pub panel: crate::panel::Parts,
+    /// The user's panels, one of which shows at the window's edge.
+    pub panels: crate::panels::Panels,
     /// The panel's area: the keyboard is in the panel while it is within.
     pub panel_focus: gpui::FocusHandle,
     /// The part of it that holds what is there for one act (Send).
@@ -209,7 +210,7 @@ impl Hub {
             clicks: HashMap::new(),
             models: HashMap::new(),
             side: HashMap::new(),
-            panel: Default::default(),
+            panels: Default::default(),
             panel_focus: cx.focus_handle(),
             passing_focus: cx.focus_handle(),
             parts_focus: HashMap::new(),
@@ -593,14 +594,19 @@ impl Hub {
     /// section of the open side panel, or its content in the open panel.
     pub fn lends(&self, page: &str) -> bool {
         (self.settings.side_open && self.side.contains_key(page))
-            || self.panel.lends(page, self.shown.unwrap_or_default())
+            || self.panel().lends(page, self.shown.unwrap_or_default())
+    }
+
+    /// What is open in the panel shown, or last shown.
+    pub fn panel(&self) -> &crate::panel::Parts {
+        self.panels.parts()
     }
 
     /// Everything the panel shows beside page `page`: the content of the
     /// tab showing, and under it what is there for one act. Nothing while
     /// it is hidden.
     pub fn panel_on<'a>(&'a self, page: &'a str) -> impl Iterator<Item = &'a crate::panel::Panel> {
-        self.panel.shown_on(page)
+        self.panel().shown_on(page)
     }
 
     /// Changes what the panel shows. Every page whose content came or went
@@ -617,31 +623,67 @@ impl Hub {
         // What a page shows of its own opens nothing beside other pages.
         let alone = panel.on == SideOn::OwnPage;
         self.change_panel(cx, |h| {
-            h.panel.show(panel, alone, h.shown.unwrap_or_default())
+            let page = h.shown.unwrap_or_default();
+            h.panels.parts_mut().show(panel, alone, page)
         });
     }
 
-    /// Whether the panel shows anything beside the page shown.
+    /// Whether the panel stands beside the page shown.
     pub fn panel_is_open(&self) -> bool {
-        let page = self.shown.unwrap_or_default();
-        self.panel_on(page).next().is_some()
+        self.panel_stands_on(self.shown.unwrap_or_default())
+    }
+
+    /// Whether the panel stands beside page `page`: its tabs, the list of
+    /// what can be opened while none of them stands there, or what is there
+    /// for one act.
+    fn panel_stands_on(&self, page: &str) -> bool {
+        self.panel().tabs_stand_open(page) || self.panel().passing_on(page).is_some()
+    }
+
+    /// Shows the user's panel `id` in the place of the one shown.
+    pub fn go_to_panel(&mut self, id: PanelId, cx: &mut Context<Self>) {
+        self.change_panel(cx, |h| h.panels.go_to(id));
+    }
+
+    /// Makes an empty panel and shows it.
+    pub fn add_panel(&mut self, cx: &mut Context<Self>) -> PanelId {
+        let mut id = self.panels.current().id();
+        self.change_panel(cx, |h| id = h.panels.add());
+        id
+    }
+
+    pub fn rename_panel(&mut self, id: PanelId, name: &str, cx: &mut Context<Self>) {
+        self.panels.rename(id, name);
+        cx.notify();
+    }
+
+    /// Takes panel `id` away with its tabs, unasked.
+    pub fn drop_panel(&mut self, id: PanelId, cx: &mut Context<Self>) {
+        self.change_panel(cx, |h| h.panels.remove(id));
+    }
+
+    /// Moves the tab of `name` from the panel shown to panel `id`.
+    pub fn move_to_panel(&mut self, name: &str, id: PanelId, cx: &mut Context<Self>) {
+        self.change_panel(cx, |h| {
+            h.panels.move_to(name, id, h.shown.unwrap_or_default())
+        });
     }
 
     /// Brings content `name` forward, if it is open.
     pub fn select_panel(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.change_panel(cx, |h| h.panel.select(name));
+        self.change_panel(cx, |h| h.panels.select(name, h.shown.unwrap_or_default()));
     }
 
     /// Brings content `name` forward where it is opened anew, if it is open:
     /// in another part than the one it is opened from.
     pub fn bring_panel(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.change_panel(cx, |h| h.panel.bring(name, h.shown.unwrap_or_default()));
+        self.change_panel(cx, |h| h.panels.bring(name, h.shown.unwrap_or_default()));
     }
 
     /// The keyboard's place in part `part` of the panel.
     pub fn part_focus(&mut self, part: PartId, cx: &mut Context<Self>) -> gpui::FocusHandle {
-        let panel = &self.panel;
-        self.parts_focus.retain(|id, _| panel.part(*id).is_some());
+        let panels = &self.panels;
+        self.parts_focus.retain(|id, _| panels.has_part(*id));
         let focus = self.parts_focus.entry(part);
         focus.or_insert_with(|| cx.focus_handle()).clone()
     }
@@ -656,7 +698,7 @@ impl Hub {
 
     /// The user pressed or typed in part `part` of the panel, or elsewhere.
     pub fn act_in_panel(&mut self, part: Option<PartId>) {
-        self.panel.act_in(part);
+        self.panels.parts_mut().act_in(part);
     }
 
     /// Puts the tab of `name` in a part of its own above or below `part`.
@@ -668,39 +710,49 @@ impl Hub {
         cx: &mut Context<Self>,
     ) {
         self.change_panel(cx, |h| {
-            h.panel
-                .split(name, part, beside, h.shown.unwrap_or_default())
+            let page = h.shown.unwrap_or_default();
+            h.panels.parts_mut().split(name, part, beside, page)
         });
     }
 
     /// Moves the tab of `name` to `part`.
     pub fn move_panel(&mut self, name: &str, part: PartId, cx: &mut Context<Self>) {
-        self.change_panel(cx, |h| h.panel.move_to(name, part));
+        self.change_panel(cx, |h| h.panels.parts_mut().move_to(name, part));
     }
 
     /// Shares the height of parts anew, by the height each is given.
     pub fn share_panel(&mut self, heights: &[(PartId, f32)], cx: &mut Context<Self>) {
-        self.panel.share_out(heights);
+        self.panels.parts_mut().share_out(heights);
         cx.notify();
     }
 
     /// Keeps the tab of content `name`, merely clicked until now.
     pub fn keep_panel(&mut self, name: &str, cx: &mut Context<Self>) {
-        if self.panel.keep(name) {
+        if self.panels.keep(name) {
             cx.notify();
         }
     }
 
-    /// Closes content `name`: of tabs, the one shown before it shows, or
-    /// the panel hides when none is left.
+    /// Closes content `name` in every panel, as its page asks: of tabs, the
+    /// one shown before it shows, or the panel hides when none is left.
     pub fn remove_panel(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.change_panel(cx, |h| h.panel.remove(name));
+        self.change_panel(cx, |h| h.panels.remove_content(name));
+    }
+
+    /// Closes content `name` in the panel shown alone, as the user asks.
+    pub fn close_tab(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.change_panel(cx, |h| h.panels.parts_mut().remove(name));
+    }
+
+    /// Content `name` is the same thing as `to`: its tabs are `to`'s.
+    pub fn panel_gives_way(&mut self, name: &str, to: &str, cx: &mut Context<Self>) {
+        self.change_panel(cx, |h| h.panels.give_way(name, to));
     }
 
     /// Shows or hides the panel's tabs, all kept. What is there for one act
     /// stays: the shell closes it first.
     pub fn set_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.change_panel(cx, |h| h.panel.set_open(open));
+        self.change_panel(cx, |h| h.panels.parts_mut().set_open(open));
     }
 
     /// The pages whose content shows in the panel.
@@ -740,12 +792,12 @@ impl Hub {
     /// content that shows stands in columns, else the one as dragged;
     /// `None` while it shows nothing there.
     pub fn panel_room(&self, page: &str) -> Option<f32> {
-        let mut shown = self.panel_on(page).peekable();
-        shown.peek()?;
-        Some(if shown.any(|p| p.wide) {
-            self.settings.wide_panel_width
-        } else {
-            self.settings.panel_width
+        self.panel_stands_on(page).then(|| {
+            if self.panel_on(page).any(|p| p.wide) {
+                self.settings.wide_panel_width
+            } else {
+                self.settings.panel_width
+            }
         })
     }
 
@@ -762,10 +814,12 @@ impl Hub {
     /// Content `name` stands in columns while `wide`, wherever it is in the
     /// panel; it keeps its place.
     pub fn set_panel_wide(&mut self, name: &str, wide: bool, cx: &mut Context<Self>) {
-        if let Some(panel) = self.panel.get_mut(name)
-            && panel.wide != wide
-        {
+        let mut is_changed = false;
+        self.panels.change(name, |panel| {
+            is_changed |= panel.wide != wide;
             panel.wide = wide;
+        });
+        if is_changed {
             cx.notify();
         }
     }

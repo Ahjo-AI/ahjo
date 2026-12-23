@@ -121,7 +121,7 @@ fn shown(cx: &mut VisualTestContext) -> String {
 fn item_tabs(cx: &mut VisualTestContext, shell: &Entity<Shell>) -> Vec<(String, String)> {
     cx.update(|_, cx| {
         let hub = shell.read(cx).hub();
-        let parts = hub.read(cx).panel.parts();
+        let parts = hub.read(cx).panel().parts();
         let tabs = parts.iter().flat_map(|p| p.tabs_on("sessions"));
         tabs.filter(|p| p.name.starts_with("issue/item/"))
             .map(|p| (p.name.clone(), p.label(cx).to_string()))
@@ -521,7 +521,7 @@ fn work_column_and_terminal_links_open_cards_and_send(cx: &mut TestAppContext) {
     // keyboard.
     let hub = shell.read_with(cx, |shell, _| shell.hub().clone());
     for _ in 0..2 {
-        if hub.read_with(cx, |hub, _| hub.panel.shows("issue/issues", "sessions")) {
+        if hub.read_with(cx, |hub, _| hub.panel().shows("issue/issues", "sessions")) {
             cx.simulate_keystrokes("ctrl-shift-j");
         }
     }

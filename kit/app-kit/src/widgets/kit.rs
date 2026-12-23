@@ -161,6 +161,49 @@ pub enum Kind {
     Quiet,
 }
 
+/// A [`joined_part`]'s padding either side.
+pub const JOINED_PAD: f32 = 12.;
+
+/// A few choices that belong together, joined in one outlined row of
+/// [`joined_part`]s: the user's panels on the app's bar.
+pub fn joined(t: &Theme) -> Div {
+    div()
+        .flex_none()
+        .h(px(size::CONTROL))
+        .flex()
+        .items_stretch()
+        .overflow_hidden()
+        .rounded(px(size::RADIUS))
+        .border_1()
+        .border_color(t.divider)
+}
+
+/// One of them: the `chosen` one filled, its words in weight.
+pub fn joined_part(
+    t: &Theme,
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    chosen: bool,
+) -> Stateful<Div> {
+    let lit = t.text;
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .px(px(JOINED_PAD))
+        .flex()
+        .items_center()
+        .border_r_1()
+        .border_color(t.divider)
+        .text_size(px(size::TEXT))
+        .text_color(if chosen { t.text } else { t.text2 })
+        .when(chosen, |d| d.bg(t.raised).font_weight(FontWeight::SEMIBOLD))
+        .hover(move |d| d.text_color(lit))
+        .cursor_pointer()
+        .child(text.into())
+        .child(crate::pointer::watch())
+}
+
 /// How the tab bar draws its tabs: spaced out where the window has room
 /// for every page's tab, close together where it has not. The shell sets
 /// it as it draws the bar; every tab on the bar reads it.

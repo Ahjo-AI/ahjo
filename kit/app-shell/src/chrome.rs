@@ -44,6 +44,8 @@ struct PartPlace<'a> {
 struct Fit {
     compact: bool,
     more: Vec<usize>,
+    /// The panels' names fold into one.
+    fold: bool,
 }
 
 /// How many tabs of these widths stand on a bar with this much room, in
@@ -68,7 +70,7 @@ fn standing(widths: &[f32], more_w: f32, mark_w: f32, room: f32) -> usize {
 
 impl Shell {
     /// The width of words on the bar, at the bar's text size.
-    fn words_w(window: &mut Window, words: &str) -> f32 {
+    pub(crate) fn words_w(window: &mut Window, words: &str) -> f32 {
         let text = window.text_system();
         let font = text.resolve_font(&gpui::font(theme::FAMILY));
         let cell = text
@@ -77,11 +79,18 @@ impl Shell {
         cell * words.chars().count() as f32
     }
 
-    /// Spaced tabs where every page's fits; else close together; else as
-    /// many as fit in order, and the rest under More. Which stand depends
+    /// Spaced tabs where every page's fits; else close together; else with
+    /// the panels' names, `names` wide each and folded, in one; else as many
+    /// as fit in order, and the rest under More. Which stand depends
     /// on the width alone, never on the page shown, so no tab moves when
     /// the page changes.
-    fn fit_tabs(&self, visible: &[(usize, bool)], end_w: f32, window: &mut Window) -> Fit {
+    fn fit_tabs(
+        &self,
+        visible: &[(usize, bool)],
+        end_w: f32,
+        names: [f32; 2],
+        window: &mut Window,
+    ) -> Fit {
         let room = f32::from(window.viewport_size().width) - end_w;
         let own = visible.iter().filter(|(_, own)| *own).count() as f32 * OWN_TABS_LEAST;
         let pages: Vec<usize> = visible
@@ -95,21 +104,30 @@ impl Shell {
                 .map(|&i| Self::words_w(window, self.pages[i].meta.title) + pad * 2.)
                 .collect()
         };
-        for (pad, compact) in [(kit::TAB_PAD, false), (kit::TAB_PAD_COMPACT, true)] {
-            if own + widths(pad, window).iter().sum::<f32>() <= room {
+        let [each, folded] = names;
+        let steps = [
+            (kit::TAB_PAD, false, false),
+            (kit::TAB_PAD_COMPACT, true, false),
+            (kit::TAB_PAD_COMPACT, true, true),
+        ];
+        for (pad, compact, fold) in steps {
+            let names = if fold { folded } else { each };
+            if own + widths(pad, window).iter().sum::<f32>() + names <= room {
                 return Fit {
                     compact,
                     more: vec![],
+                    fold,
                 };
             }
         }
         let pad = kit::TAB_PAD_COMPACT;
         let more_w = Self::words_w(window, MORE) + pad * 2.;
         let mark_w = Self::words_w(window, MORE_MARK);
-        let stand = standing(&widths(pad, window), more_w, mark_w, room - own);
+        let stand = standing(&widths(pad, window), more_w, mark_w, room - own - folded);
         Fit {
             compact: true,
             more: pages[stand..].to_vec(),
+            fold: true,
         }
     }
 
@@ -145,7 +163,10 @@ impl Shell {
             drawn.push((i, page.tabs(self.shown == Some(i), window, cx)));
         }
         let visible: Vec<(usize, bool)> = drawn.iter().map(|(i, e)| (*i, e.is_some())).collect();
-        let fit = self.fit_tabs(&visible, end_w, window);
+        let names = self.names_widths(window, cx);
+        let fit = self.fit_tabs(&visible, end_w, names, window);
+        // One name is itself, folded or not.
+        let fold = fit.fold && self.hub.read(cx).panels.all().len() > 1;
         let style = kit::TabStyle {
             compact: fit.compact,
         };
@@ -229,6 +250,7 @@ impl Shell {
                     .child(words)
             }))
             .children(update.map(|b| self.render_update(&t, b, END_PAD, cx)))
+            .child(self.render_names(fold, &t, cx))
             .child(
                 kit::tab(&t, "keys-toggle", false, cx)
                     .debug_selector(|| "keys-toggle".into())
@@ -472,9 +494,10 @@ impl Shell {
 
 impl Shell {
     /// The panel at the window's edge (the right unless the settings say
-    /// left), while anything in it shows beside the page shown: its tabs,
-    /// the head of the content that shows with Back where that has a step
-    /// to go back, and the content, sized by its inner edge. What is there
+    /// left), while it is shown: its tabs, the head of the content that
+    /// shows with Back where that has a step to go back, and the content,
+    /// sized by its inner edge. With none for the page shown, it lists what
+    /// can be opened. What is there
     /// for one act stands under them, or alone while they are hidden; where
     /// both do not fit, the one asked for last shows. It opens and hides
     /// with a slide, and the page beside takes its room or gives it back.
@@ -497,7 +520,7 @@ impl Shell {
                 m.meta.id == p.page && m.meta.area.is_some_and(|a| off.iter().any(|o| o == a))
             })
         };
-        let model = &hub.panel;
+        let model = hub.panel();
         // Each part's content, from the top: hidden ones too, as they are
         // drawn while the panel slides out.
         let kept: Vec<(PartId, Panel, f32)> = (model.standing_on(page))
@@ -511,14 +534,17 @@ impl Shell {
         };
         let mut parts = of(&showing);
         let mut passing = model.all_passing_on(page).find(is_on).cloned();
-        let tabs_last = hub.panel.tabs_last();
+        let tabs_last = hub.panel().tabs_last();
         let side = hub.side_room();
         let widths = (hub.settings.panel_width, hub.settings.wide_panel_width);
-        let open = !parts.is_empty() || passing.is_some();
+        let mut offers = model.tabs_stand_open(page) && parts.is_empty();
+        let open = offers || !parts.is_empty() || passing.is_some();
         let share = self.panel_slide.share(open, window);
         if open {
+            self.panel_drew_offers = offers;
             self.panel_drew = parts.iter().map(|(id, ..)| *id).collect();
         } else {
+            offers = self.panel_drew_offers;
             parts = of(&self.panel_drew);
         }
         let share = share?;
@@ -532,30 +558,34 @@ impl Shell {
         let height = view.height / px(1.) - size::TAB_BAR;
         let low = (height * size::PASSING_SHARE).max(size::PASSING_MIN);
         self.is_passing_covered = false;
-        if !parts.is_empty() && passing.is_some() && height - low < size::PART_MIN {
+        let has_tabs = offers || !parts.is_empty();
+        if has_tabs && passing.is_some() && height - low < size::PART_MIN {
             self.is_passing_covered = tabs_last;
             if tabs_last {
                 passing = None;
             } else {
+                offers = false;
                 parts.clear();
             }
         }
         let room = height - passing.as_ref().map_or(0., |_| low);
         self.panel_room = room;
         let ids: Vec<PartId> = parts.iter().map(|(id, ..)| *id).collect();
-        let model = &self.hub.read(cx).panel;
+        let model = self.hub.read(cx).panel();
         let fit = model.fitting(&ids, room, size::PART_MIN, passing.is_some());
         parts.retain(|(id, ..)| fit.contains(id));
         let gave_way = ids.into_iter().filter(|id| !fit.contains(id)).collect();
-        self.hub.update(cx, |h, _| h.panel.set_gave_way(gave_way));
-        if parts.is_empty() && passing.is_none() {
+        self.hub
+            .update(cx, |h, _| h.panels.parts_mut().set_gave_way(gave_way));
+        let is_bare = !offers && parts.is_empty();
+        if is_bare && passing.is_none() {
             return None;
         }
-        self.is_passing_on_top = parts.is_empty();
+        self.is_passing_on_top = is_bare;
         let (close, escape, me) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
         // Alone, what is there for one act closes; what it covers or stands
         // over comes back.
-        let alone = passing.as_ref().filter(|_| parts.is_empty());
+        let alone = passing.as_ref().filter(|_| is_bare);
         let alone = alone.map(|p| p.name.clone());
         let close: Act = Rc::new(move |window, cx| {
             let _ = close.update(cx, |s, cx| match &alone {
@@ -579,13 +609,16 @@ impl Shell {
                 at: i,
                 drawn: &drawn,
             };
-            let shut = (i == 0).then(|| close.clone());
-            let part = self.render_part(content, place, shut, t, window, cx);
+            let part = self.render_part(content, place, t, window, cx);
             body.push((part, (i > 0).then_some(heights[i])));
         }
+        if offers {
+            let is_high = room > theme::art::EMPTY_ROOM * 1.5;
+            body.push((self.render_offers(is_high, t, cx), None));
+        }
         if let Some(p) = &passing {
-            let under = self.render_under(p, parts.is_empty(), close.clone(), t, window, cx);
-            body.push((under, (!parts.is_empty()).then_some(low)));
+            let under = self.render_under(p, is_bare, close.clone(), t, window, cx);
+            body.push((under, (!is_bare).then_some(low)));
         }
         let close_shown: Act = Rc::new(move |window, cx| {
             let _ = me.update(cx, |s, cx| s.close_shown_tab(window, cx));
@@ -623,7 +656,6 @@ impl Shell {
         &mut self,
         content: &Panel,
         place: PartPlace,
-        close: Option<Act>,
         t: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -641,7 +673,7 @@ impl Shell {
             head: content.head(window, cx),
             content: content.view.clone().into_any_element(),
             back,
-            close: close.map(|close| (close, "Esc")),
+            close: None,
         };
         // The line above it shares the height with the part there.
         let (at, height) = (place.at, place.drawn[place.at].1);

@@ -677,12 +677,20 @@ impl Host {
     /// which the next one takes the place of.
     pub fn panel_is_preview(&self, name: &str, cx: &App) -> bool {
         let name = self.layer_name(name);
-        self.read(cx, |h| h.panel.is_preview(&name))
+        self.read(cx, |h| h.panel().is_preview(&name))
             .unwrap_or(false)
     }
 
-    /// Closes the tab of this page's content `name`: the one shown before
-    /// it shows, or the panel hides when none is left.
+    /// This page's content `name` turned out to be the same thing as its
+    /// content `to`: each tab of it is `to`'s, or goes where `to` has one.
+    pub fn panel_gives_way(&self, name: &str, to: &str, cx: &mut App) {
+        let (name, to) = (self.layer_name(name), self.layer_name(to));
+        self.update(cx, |h, cx| h.panel_gives_way(&name, &to, cx));
+    }
+
+    /// Closes the tab of this page's content `name`, in each of the user's
+    /// panels that has one: the tab shown before it shows, or the panel
+    /// hides when none is left.
     pub fn close_panel(&self, name: &str, cx: &mut App) {
         let name = self.layer_name(name);
         self.update(cx, |h, cx| h.remove_panel(&name, cx));
@@ -695,8 +703,8 @@ impl Host {
         self.update(cx, |h, cx| h.set_panel_wide(&name, wide, cx));
     }
 
-    /// Hides the panel, its tabs kept, as its Close does: a relay's card
-    /// with unsaved work keeps it shown.
+    /// Hides the panel, its tabs kept, as a press on its name does: a
+    /// relay's card with unsaved work keeps it shown.
     pub fn put_panel_away(&self, cx: &mut App) {
         self.update(cx, |_, cx| cx.emit(crate::hub::HubEvent::HidePanel));
     }
@@ -709,8 +717,10 @@ impl Host {
     /// This page's content `name` shows in the open panel.
     pub fn panel_shows(&self, name: &str, cx: &App) -> bool {
         let name = self.layer_name(name);
-        self.read(cx, |h| h.panel.shows(&name, h.shown().unwrap_or_default()))
-            .unwrap_or(false)
+        self.read(cx, |h| {
+            h.panel().shows(&name, h.shown().unwrap_or_default())
+        })
+        .unwrap_or(false)
     }
 
     /// The tab of this page's content `name` shows in the panel with the
@@ -720,10 +730,10 @@ impl Host {
     pub fn panel_has_keys(&self, name: &str, window: &gpui::Window, cx: &App) -> bool {
         let tab = self.layer_name(name);
         let has_keys = |h: &crate::hub::Hub| match h.focused_part(window, cx) {
-            Some(part) => h.panel.holding(&tab) == Some(part),
+            Some(part) => h.panel().holding(&tab) == Some(part),
             // On the panel itself, it is in the tab last used.
             None => {
-                let last = h.panel.last_shown_on(h.shown().unwrap_or_default());
+                let last = h.panel().last_shown_on(h.shown().unwrap_or_default());
                 h.panel_focus.is_focused(window) && last.is_some_and(|p| p.name == tab)
             }
         };

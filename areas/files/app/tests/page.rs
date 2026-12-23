@@ -253,7 +253,6 @@ fn the_files_panel_browses_sends_and_remembers_on_any_page(cx: &mut TestAppConte
         cx.debug_bounds("panel-right").is_some(),
         "at the window's edge"
     );
-    assert!(cx.debug_bounds("panel-close").is_some(), "Close");
     click(cx, "file-row-folder");
     tree(cx, "file-row-note.txt");
     click(cx, "file-row-note.txt");
@@ -3240,7 +3239,7 @@ fn panel_labels(
 ) -> Vec<String> {
     cx.update(|_, cx| {
         let hub = shell.read(cx).hub().read(cx);
-        let parts = hub.panel.parts().iter();
+        let parts = hub.panel().parts().iter();
         let tabs = parts.flat_map(|p| p.tabs_on("toy").map(|t| t.label(cx).to_string()));
         tabs.collect()
     })
