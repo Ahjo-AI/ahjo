@@ -1,5 +1,5 @@
 //! The Files page draws a node's real listing.
-use ahjo_testkit::app::{Served, Started, click, serve, until};
+use ahjo_testkit::app::{Gesture, Served, Started, click, held_still, in_one_turn, serve, until};
 use ahjo_testkit::node::Node;
 use gpui::{Modifiers, ParentElement, TestAppContext, VisualTestContext};
 use std::time::Duration;
@@ -1273,10 +1273,15 @@ fn an_edit_outlives_its_file_and_saves_it_back(cx: &mut TestAppContext) {
         cx.debug_bounds("conflict-restore").is_some()
     });
     // Made again by another before the press: theirs is never overwritten.
+    // The refused save reads the file again, and the button goes once that
+    // finds theirs: it is pressed in one turn, before the app takes the answer.
+    held_still(cx, "conflict-restore");
     std::fs::write(root.join("note.txt"), "theirs").unwrap();
-    click(cx, "conflict-restore");
+    in_one_turn(cx, &[Gesture::Click("conflict-restore")]);
     until(cx, "asked about theirs instead", |cx| {
-        cx.debug_bounds("conflict-copy").is_some() && cx.debug_bounds("conflict-restore").is_none()
+        let is_saving = page.read_with(cx, |p, _| p.opened.as_ref().unwrap().saving);
+        let (copy, restore) = ("conflict-copy", "conflict-restore");
+        !is_saving && cx.debug_bounds(copy).is_some() && cx.debug_bounds(restore).is_none()
     });
     assert_eq!(std::fs::read(root.join("note.txt")).unwrap(), b"theirs");
     std::fs::remove_file(root.join("note.txt")).unwrap();
