@@ -274,15 +274,21 @@ async fn run(
     (hour, held, windows): (Hour, Held, WindowsNow),
 ) -> Result<(), String> {
     let store = open(&settings.records, events).await?;
-    let sorting =
-        hours::Sorting::read(&settings.records, &settings.private).unwrap_or_else(|error| {
-            events.record(
-                "host",
-                true,
-                format!("Host's meter could not read who its groups belong to: {error}"),
-            );
-            hours::Sorting::default().private(&settings.private)
-        });
+    // The meter sums from the hour it starts in: groups gone before are not
+    // needed.
+    let sorting = hours::Sorting::read(
+        &settings.records,
+        &settings.private,
+        hours::hour_of(now_ms()),
+    )
+    .unwrap_or_else(|error| {
+        events.record(
+            "host",
+            true,
+            format!("Host's meter could not read who its groups belong to: {error}"),
+        );
+        hours::Sorting::default().private(&settings.private)
+    });
     let boot_id = std::fs::read_to_string(settings.proc.join("sys/kernel/random/boot_id"))
         .map(|id| id.trim().to_owned())
         .map_err(|error| format!("the boot id: {error}"))?;

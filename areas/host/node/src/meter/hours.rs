@@ -158,20 +158,33 @@ struct Known {
 }
 
 impl Sorting {
-    /// Everything the groups' and attribution records say, heavy jobs
-    /// named as the private list allows.
-    pub fn read(dir: &Path, list: &PrivateList) -> io::Result<Sorting> {
+    /// What the groups' and attribution records say of the groups alive at
+    /// `from` or after, heavy jobs named as the private list allows. Both
+    /// records only grow, so they are read a line at a time and a group
+    /// that ended before `from` is let go at its end: what is held is the
+    /// groups of the hours to sum, however long the records are.
+    pub fn read(dir: &Path, list: &PrivateList, from: u64) -> io::Result<Sorting> {
         let mut sorting = Sorting::default().private(list);
-        for line in lines(&dir.join("groups.jsonl"))? {
-            if let Ok(event) = serde_json::from_str::<GroupEvent>(&line) {
-                sorting.group(&event);
+        each_line(&dir.join("groups.jsonl"), |line| {
+            let Ok(event) = serde_json::from_str::<GroupEvent>(line) else {
+                return;
+            };
+            sorting.group(&event);
+            match event {
+                GroupEvent::Started(_) => sorting.forget_before(from),
+                GroupEvent::Ended(ended) if ended.noticed_at < from => {
+                    sorting.forget(&ended.group);
+                }
+                _ => {}
             }
-        }
-        for line in lines(&dir.join("attribution.jsonl"))? {
-            if let Ok(attribution) = serde_json::from_str::<GroupAttribution>(&line) {
+        })?;
+        each_line(&dir.join("attribution.jsonl"), |line| {
+            if let Ok(attribution) = serde_json::from_str::<GroupAttribution>(line)
+                && sorting.groups.contains_key(&attribution.group)
+            {
                 sorting.attribution(&attribution);
             }
-        }
+        })?;
         Ok(sorting)
     }
 
@@ -190,7 +203,20 @@ impl Sorting {
 
     pub fn group(&mut self, event: &GroupEvent) {
         match event {
-            GroupEvent::Started(_) => {}
+            // A group the meter did not go on with ended in the gap: a node
+            // that stopped again before writing its end never will.
+            GroupEvent::Started(started) => {
+                let on: HashSet<&str> = started
+                    .continuing
+                    .iter()
+                    .map(|open| open.group.as_str())
+                    .collect();
+                for group in self.groups.keys() {
+                    if !on.contains(group.as_str()) {
+                        self.ended.entry(group.clone()).or_insert(started.at);
+                    }
+                }
+            }
             GroupEvent::Appeared(appeared) => {
                 let known = self.groups.entry(appeared.group.clone()).or_default();
                 known.path = appeared.path.clone();
@@ -220,9 +246,13 @@ impl Sorting {
             .map(|(group, _)| group.clone())
             .collect();
         for group in gone {
-            self.ended.remove(&group);
-            self.groups.remove(&group);
+            self.forget(&group);
         }
+    }
+
+    fn forget(&mut self, group: &str) {
+        self.ended.remove(group);
+        self.groups.remove(group);
     }
 
     fn gone_by(&self, group: &str, t: u64) -> bool {
@@ -749,7 +779,7 @@ fn lines(path: &Path) -> io::Result<Vec<String>> {
 
 /// Gives `take` each line of a file, plain or as its `.gz`, and says
 /// whether it was read to its end: not when it is not there or breaks off.
-pub(crate) fn each_line(path: &Path, mut take: impl FnMut(&str)) -> io::Result<bool> {
+pub(crate) fn each_line(path: &Path, take: impl FnMut(&str)) -> io::Result<bool> {
     let reader: Box<dyn Read> = match std::fs::File::open(path) {
         Ok(file) => Box::new(file),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -762,20 +792,23 @@ pub(crate) fn each_line(path: &Path, mut take: impl FnMut(&str)) -> io::Result<b
         }
         Err(error) => return Err(error),
     };
+    // A file that cannot be read on (a broken packed day) ends.
+    Ok(each_line_of(reader, take).is_ok())
+}
+
+/// Gives `take` each line from where `reader` is to its end, holding one
+/// at a time.
+pub(super) fn each_line_of(reader: impl Read, mut take: impl FnMut(&str)) -> io::Result<()> {
     let mut reader = BufReader::with_capacity(256 * 1024, reader);
     let mut line = vec![];
     loop {
         line.clear();
-        match reader.read_until(b'\n', &mut line) {
-            Ok(0) => return Ok(true),
-            // A line cut within a character is skipped; the rest are read.
-            Ok(_) => {
-                if let Ok(text) = std::str::from_utf8(line.strip_suffix(b"\n").unwrap_or(&line)) {
-                    take(text);
-                }
-            }
-            // A file that cannot be read on (a broken packed day) ends.
-            Err(_) => return Ok(false),
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            return Ok(());
+        }
+        // A line cut within a character is skipped; the rest are read.
+        if let Ok(text) = std::str::from_utf8(line.strip_suffix(b"\n").unwrap_or(&line)) {
+            take(text);
         }
     }
 }
@@ -801,12 +834,12 @@ pub fn work_out(
     until: u64,
     by_minute: bool,
 ) -> io::Result<(Vec<HourLoad>, Vec<MinuteLoad>)> {
-    let mut fold = Fold::new(Sorting::read(dir, private)?);
+    // A few minutes before, for counters to difference from.
+    let lead = from.saturating_sub(GAP_MS);
+    let mut fold = Fold::new(Sorting::read(dir, private, lead)?);
     if by_minute {
         fold = fold.by_minute();
     }
-    // A few minutes before, for counters to difference from.
-    let lead = from.saturating_sub(GAP_MS);
     let mut hours: BTreeMap<u64, HourLoad> = BTreeMap::new();
     let keep = |load: Option<HourLoad>, hours: &mut BTreeMap<u64, HourLoad>| {
         if let Some(load) = load.filter(|l| l.hour >= from && l.hour < until) {
@@ -959,6 +992,66 @@ mod tests {
         }
         assert!(fold.groups.contains_key("long"));
         assert!(!fold.groups.contains_key("short"));
+    }
+
+    /// The groups' records only grow; what a start holds of them does not:
+    /// a group gone before the hours to sum is let go, with its end written
+    /// or, when the node stopped before writing it, by the next start. One
+    /// alive since long before keeps its name and harness.
+    #[test]
+    fn only_the_groups_of_the_hours_to_sum_are_held() {
+        let dir = ahjo_testkit::fresh_dir("meter-hours-sorting");
+        std::fs::create_dir_all(&dir).unwrap();
+        let from = 10 * HOUR_MS;
+        let appeared = |group: &str, at: u64| {
+            serde_json::json!({"event": "appeared", "v": 1, "group": group, "at": at,
+                "path": format!("user.slice/{group}.service"), "unit": format!("{group}.service"),
+                "uid": 1000, "cadence": "minute", "found": "event"})
+        };
+        let ended = |group: &str, at: u64| {
+            serde_json::json!({"event": "ended", "v": 1, "group": group, "at": at,
+                "noticed_at": at, "last_sample_at": at, "ending": {"not_measured": "x"}})
+        };
+        let started = |at: u64, on: &[&str]| {
+            let on: Vec<_> = on
+                .iter()
+                .map(|g| serde_json::json!({"group": g, "path": format!("user.slice/{g}.service")}))
+                .collect();
+            serde_json::json!({"event": "started", "v": 1, "at": at, "node": "n", "build": "b",
+                "boot_id": "b", "gap_from": null, "continuing": on})
+        };
+        let groups = [
+            started(1, &[]),
+            appeared("long", 2),
+            appeared("gone", 2),
+            appeared("end-never-written", 2),
+            ended("gone", 3),
+            started(4, &["long"]),
+            appeared("in-the-hours", 5),
+            ended("in-the-hours", from),
+        ];
+        let who = ["long", "gone", "end-never-written", "in-the-hours"].map(|group| {
+            serde_json::json!({"v": 1, "group": group, "at": 6, "pid": 1, "program": "x",
+                "user": {"uid": 1000, "name": null}, "project_folder": "/srv/x",
+                "session": {"name": "s", "tmux_id": "$1", "harness": "pi", "key": null},
+                "heavy": null, "gpu": null})
+        });
+        let text = |lines: &[serde_json::Value]| -> String {
+            lines.iter().map(|line| format!("{line}\n")).collect()
+        };
+        std::fs::write(dir.join("groups.jsonl"), text(&groups)).unwrap();
+        std::fs::write(dir.join("attribution.jsonl"), text(&who)).unwrap();
+
+        let sorting = Sorting::read(&dir, &PrivateList::default(), from).unwrap();
+        let mut held: Vec<&str> = sorting.groups.keys().map(String::as_str).collect();
+        held.sort();
+        assert_eq!(held, ["in-the-hours", "long"]);
+        assert_eq!(sorting.ended.len(), 1, "only the end within the hours");
+        assert_eq!(
+            sorting.who("long"),
+            (LoadGroup::AgentHarnesses, "Pi".into())
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

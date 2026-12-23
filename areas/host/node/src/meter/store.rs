@@ -81,33 +81,7 @@ impl Store {
     /// and changed after it, and the last moment of the groups' record and
     /// of today's day files.
     pub fn before(&self, today: &str) -> io::Result<Before> {
-        let mut before = Before::default();
-        for line in since_last_start(&self.dir.join(GROUPS))? {
-            match line {
-                GroupEvent::Started(started) => {
-                    before.last_at = before.last_at.max(Some(started.at));
-                    before.open = started
-                        .continuing
-                        .into_iter()
-                        .map(|open| (open.group.clone(), open))
-                        .collect();
-                }
-                GroupEvent::Appeared(appeared) => {
-                    before.last_at = before.last_at.max(Some(appeared.at));
-                    before.open.insert(
-                        appeared.group.clone(),
-                        OpenGroup {
-                            group: appeared.group,
-                            path: appeared.path,
-                        },
-                    );
-                }
-                GroupEvent::Ended(ended) => {
-                    before.last_at = before.last_at.max(Some(ended.noticed_at));
-                    before.open.remove(&ended.group);
-                }
-            }
-        }
+        let mut before = since_last_start(&self.dir.join(GROUPS))?;
         for kind in [SERIES, MACHINE] {
             let file = self.dir.join(kind).join(format!("{today}.jsonl"));
             before.last_at = before.last_at.max(last_t(&file));
@@ -264,32 +238,54 @@ pub fn tail_text(file: &mut File, from: u64) -> io::Result<String> {
     Ok(String::from_utf8_lossy(whole).into_owned())
 }
 
-/// The lines of the groups' record from its last `started` line on, read
-/// back from the end in growing pieces. A line that does not parse (cut
-/// short by a crash) is skipped.
-fn since_last_start(path: &Path) -> io::Result<Vec<GroupEvent>> {
+/// What the groups' record holds from its last `started` line on, read
+/// back from the end in growing pieces. Each piece is taken a line at a
+/// time, so only the groups open are held, however long ago the last start
+/// was. A line that does not parse (cut short by a crash, or by where the
+/// piece begins) is skipped.
+fn since_last_start(path: &Path) -> io::Result<Before> {
     let mut file = match File::open(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Before::default()),
         Err(error) => return Err(error),
     };
     let length = file.metadata()?.len();
     let mut piece = 256 * 1024u64;
     loop {
         let from = length.saturating_sub(piece);
-        let text = tail_text(&mut file, from)?;
-        let parsed: Vec<GroupEvent> = text
-            .lines()
-            .filter_map(|line| serde_json::from_str(line).ok())
-            .collect();
-        if let Some(at) = parsed
-            .iter()
-            .rposition(|line| matches!(line, GroupEvent::Started(_)))
-        {
-            return Ok(parsed[at..].to_vec());
-        }
-        if from == 0 {
-            return Ok(parsed);
+        file.seek(SeekFrom::Start(from))?;
+        let mut before = Before::default();
+        let mut start_found = false;
+        super::hours::each_line_of(&file, |line| match serde_json::from_str(line) {
+            Ok(GroupEvent::Started(started)) => {
+                start_found = true;
+                before = Before {
+                    last_at: Some(started.at),
+                    open: started
+                        .continuing
+                        .into_iter()
+                        .map(|open| (open.group.clone(), open))
+                        .collect(),
+                };
+            }
+            Ok(GroupEvent::Appeared(appeared)) => {
+                before.last_at = before.last_at.max(Some(appeared.at));
+                before.open.insert(
+                    appeared.group.clone(),
+                    OpenGroup {
+                        group: appeared.group,
+                        path: appeared.path,
+                    },
+                );
+            }
+            Ok(GroupEvent::Ended(ended)) => {
+                before.last_at = before.last_at.max(Some(ended.noticed_at));
+                before.open.remove(&ended.group);
+            }
+            Err(_) => {}
+        })?;
+        if start_found || from == 0 {
+            return Ok(before);
         }
         piece *= 4;
     }
@@ -445,6 +441,40 @@ mod tests {
         assert_eq!(before.last_at, Some(12));
         let text = std::fs::read_to_string(dir.join(GROUPS)).unwrap();
         assert!(text.ends_with("\"gr\n"), "the cut line was ended");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The last start further back than the first piece read: what it went
+    /// on with and what appeared since are still open.
+    #[test]
+    fn a_start_long_ago_is_read_back_to() {
+        let dir = ahjo_testkit::fresh_dir("meter-store-long-ago");
+        {
+            let mut store = Store::open(&dir).unwrap();
+            store.group(&started(1, &["before-it"])).unwrap();
+            store.group(&started(2, &["on"])).unwrap();
+            store.group(&appeared("early", 3)).unwrap();
+            for n in 0..4000 {
+                let group = format!("job-{n}");
+                store.group(&appeared(&group, 4 + n)).unwrap();
+                store
+                    .group(&GroupEvent::Ended(GroupEnded {
+                        v: RECORD_VERSION,
+                        group,
+                        at: Some(4 + n),
+                        noticed_at: 4 + n,
+                        last_sample_at: None,
+                        ending: Measured::not("x"),
+                    }))
+                    .unwrap();
+            }
+        }
+        assert!(std::fs::metadata(dir.join(GROUPS)).unwrap().len() > 2 * 256 * 1024);
+        let before = Store::open(&dir).unwrap().before("2026-12-11").unwrap();
+        let mut open: Vec<&str> = before.open.keys().map(String::as_str).collect();
+        open.sort();
+        assert_eq!(open, ["early", "on"]);
+        assert_eq!(before.last_at, Some(4003));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
