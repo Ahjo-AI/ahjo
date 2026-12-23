@@ -3311,6 +3311,20 @@ fn a_files_tab_leaves_folders_and_new_files_to_the_list(cx: &mut TestAppContext)
     cx.run_until_parked();
     assert!(cx.debug_bounds("files-palette").is_none());
     assert!(cx.debug_bounds("file-view-deep.txt").is_some());
+    // A file picked in it opens, and the find is gone.
+    cx.simulate_keystrokes("ctrl-p");
+    cx.simulate_input("read");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(300));
+    until(cx, "it is found", |cx| {
+        cx.debug_bounds("hit-read.md").is_some()
+    });
+    cx.simulate_keystrokes("enter");
+    tree(cx, "file-view-read.md");
+    let finds_open = page.read_with(cx, |p, cx| {
+        p.panel_tabs().iter().filter(|t| t.read(cx).palette).count()
+    });
+    assert_eq!(finds_open, 0);
 
     let deep = page.read_with(cx, |p, _| p.panel_tabs()[1].clone());
     let new_file = deep.read_with(cx, |p, _| {

@@ -744,9 +744,7 @@ impl FilesPage {
                     None => return false,
                 }
             }
-            "left" | "right" if alt && !ctrl && !shift && !is_alone => {
-                self.travel(k.key == "left", window, cx)
-            }
+            "left" | "right" if alt && !ctrl && !shift => self.travel(k.key == "left", window, cx),
             "up" if alt && !ctrl && !shift => self.up(window, cx),
             "p" | "e" if ctrl && !alt && !shift => {
                 self.search_inside = false;

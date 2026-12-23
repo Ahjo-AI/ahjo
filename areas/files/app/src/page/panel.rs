@@ -24,6 +24,9 @@ pub(crate) struct ToOpen {
     pub edit: bool,
 }
 
+/// What a file's tab asks of the list it goes with.
+pub(crate) type InList = Box<dyn FnOnce(&mut FilesPage, &mut Window, &mut Context<FilesPage>)>;
+
 /// A file's tab in the panel.
 pub(crate) struct PanelTab {
     /// Its content's name in the panel.
@@ -50,6 +53,10 @@ impl FilesPage {
         let Some(owner) = self.owner.clone() else {
             return;
         };
+        // The find it was picked in is done with.
+        if std::mem::take(&mut self.palette) {
+            self.clear_find(cx);
+        }
         let to = ToOpen {
             node: self.tree.node.clone(),
             focus: true,
@@ -69,10 +76,11 @@ impl FilesPage {
     /// of its own.
     pub(super) fn open_panel_tab(
         &mut self,
-        to: ToOpen,
+        mut to: ToOpen,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        to.path = self.written_whole(&to.node, to.path, cx);
         self.file_tabs.retain(|t| t.upgrade().is_some());
         let key: Key = (to.node.clone(), to.path.clone());
         let mut open = self.panel_tabs().into_iter();
@@ -108,6 +116,21 @@ impl FilesPage {
             });
         }
         self.tell_panel_tabs_apart(cx);
+    }
+
+    /// A path written `~/…` as the list has it, so that a file has one tab
+    /// however it was named; as it is while home is no root known here.
+    fn written_whole(&self, node: &str, path: String, cx: &App) -> String {
+        let Some(rest) = path.strip_prefix("~/") else {
+            return path;
+        };
+        let list = self.panel.as_ref().map(|p| &p.read(cx).tree);
+        let mut trees = list.into_iter().chain([&self.tree]);
+        let home = trees
+            .by_ref()
+            .filter(|t| t.node == node)
+            .find_map(|t| t.roots.iter().find(|r| r.name == "~"));
+        home.map_or_else(|| path.clone(), |home| paths::join(&home.path, rest))
     }
 
     fn make_panel_tab(
@@ -306,15 +329,31 @@ impl FilesPage {
         false
     }
 
-    /// A file's tab asked for a folder: the list shows it, and the tab,
-    /// which has no file, closes.
-    pub(crate) fn hand_folder_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(folder) = self.folder_due.take() else {
-            return;
-        };
-        self.show_in_list(folder, window, cx);
-        let (host, name) = (self.host.clone(), self.panel_name());
-        window.defer(cx, move |_, cx| host.close_panel(&name, cx));
+    /// What waited until this was drawn.
+    pub(crate) fn do_what_waited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A file's tab was given a folder: the list shows it, and the tab,
+        // which has no file, closes.
+        if let Some(folder) = self.folder_due.take() {
+            let (host, name) = (self.host.clone(), self.panel_name());
+            let has_keys = host.panel_has_keys(&name, window, cx);
+            let show: InList = Box::new(move |p, _, cx| p.show_folder(folder, cx));
+            self.list_does(show, has_keys, window, cx);
+            window.defer(cx, move |_, cx| host.close_panel(&name, cx));
+        }
+        if !self.tree.roots.is_empty()
+            && let Some(act) = self.list_due.take()
+        {
+            cx.defer_in(window, |p, window, cx| act(p, window, cx));
+        }
+        if std::mem::take(&mut self.link_due) {
+            cx.defer_in(window, |p, window, cx| {
+                p.start(cx);
+                let failed = p.opened.as_ref();
+                if let Some(o) = failed.filter(|o| matches!(o.show, Show::Failed(_))) {
+                    p.open_unasked(o.path.clone(), true, window, cx);
+                }
+            });
+        }
     }
 
     /// Shows a folder in the list a file's tab goes with.
@@ -330,6 +369,16 @@ impl FilesPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.list_does(Box::new(act), true, window, cx);
+    }
+
+    fn list_does(
+        &self,
+        act: InList,
+        takes_keys: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (owner, node) = (self.owner.clone(), self.tree.node.clone());
         window.defer(cx, move |window, cx| {
             let Some(owner) = owner.as_ref().and_then(WeakEntity::upgrade) else {
@@ -338,20 +387,36 @@ impl FilesPage {
             owner.update(cx, |page, cx| {
                 let is_page = page.host.shown_page(cx) == Some(<Self as ahjo_app_kit::Page>::ID);
                 if is_page {
-                    page.on_node(&node, cx);
-                    window.focus(&page.focus, cx);
-                    act(page, window, cx);
+                    page.list_act(&node, act, takes_keys, window, cx);
                 } else if let Some(list) = page.panel.clone() {
                     page.show_panel(cx);
                     list.update(cx, |p, cx| {
-                        p.on_node(&node, cx);
-                        window.focus(&p.focus, cx);
-                        act(p, window, cx);
+                        p.list_act(&node, act, takes_keys, window, cx);
                         p.watch(window, cx);
                     });
                 }
             });
         });
+    }
+
+    /// The list's: does `act` on `node`, once its roots are known.
+    fn list_act(
+        &mut self,
+        node: &str,
+        act: InList,
+        takes_keys: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_node(node, cx);
+        if takes_keys {
+            window.focus(&self.focus, cx);
+        }
+        if self.tree.roots.is_empty() {
+            self.list_due = Some(act);
+        } else {
+            act(self, window, cx);
+        }
     }
 }
 

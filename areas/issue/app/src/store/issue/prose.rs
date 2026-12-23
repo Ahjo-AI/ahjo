@@ -57,8 +57,10 @@ pub fn file(word: &str) -> Option<(paths::Found, usize)> {
     let is_end = (1..=10).contains(&end.len())
         && end.chars().all(|c| c.is_ascii_alphanumeric())
         && end.chars().any(|c| c.is_ascii_alphabetic());
+    // `CONFIG=/srv/a.toml` sets something to a path.
+    let is_whole_word = is_whole || !found.path.contains('=');
     let is_climbing = folders.split('/').any(|f| f == "..");
-    let is_file = is_end && !stem.is_empty() && !is_climbing;
+    let is_file = is_end && is_whole_word && !stem.is_empty() && !is_climbing;
     (is_file && (is_whole || !folders.is_empty())).then_some((found, len))
 }
 
@@ -66,7 +68,7 @@ pub fn file(word: &str) -> Option<(paths::Found, usize)> {
 /// a mark of emphasis that does. `areas/*/a.rs` and `$HOME/a.rs` name none.
 fn may_start_path(before: &str) -> bool {
     let last = before.trim_end_matches(['*', '_']).chars().next_back();
-    last.is_none_or(|c| c.is_whitespace() || "([\"'“”‘’–—|,;".contains(c))
+    last.is_none_or(|c| c.is_whitespace() || "([\"'“”‘’–—|,;=".contains(c))
 }
 
 fn first_word(rest: &str) -> &str {
@@ -83,6 +85,11 @@ pub fn linked_file(link: &str) -> Option<paths::Found> {
         return None;
     }
     if let Some((file, _)) = file(path) {
+        return Some(file);
+    }
+    // One in the project's own folder, with its line.
+    if let Some((mut file, _)) = file(&format!("./{path}")) {
+        file.path = file.path.split_off(2);
         return Some(file);
     }
     // Named with no folder or no end, which only a link may be.
@@ -130,6 +137,10 @@ fn link_line(line: &str, is_id: &dyn Fn(&str) -> bool, out: &mut String) {
             .is_some_and(|p| word_char(p) || p == '/' || p == '#');
         if may_start_path(&line[..i])
             && let Some((_, len)) = file(first_word(rest))
+            // `**/a/b.rs` is a pattern, unless the marks close after it.
+            && !(rest.starts_with('/')
+                && line[..i].ends_with('*')
+                && !rest[len..].starts_with('*'))
         {
             let path = &rest[..len];
             out.push_str(&format!("[{path}]({FILE_LINK}{path})"));
@@ -191,7 +202,7 @@ mod tests {
         for text in [
             "and/or, 24/7.5, GPL-2.0/3.0 and `/srv/ahjo`",
             "`cat a/b.rs c.rs`, panel.rs, ../up/x.rs, https://x.y/a/b.html",
-            "areas/*/app/lib.rs, <tree>/src/x.rs, $HOME/notes/a.md, {a}/src/x.rs",
+            "CONFIG=/srv, **/src/x.rs, areas/*/app/lib.rs, <tree>/src/x.rs, $HOME/notes/a.md, {a}/src/x.rs",
             "[the glossary](docs/GLOSSARY.md)",
         ] {
             assert_eq!(link_ids(text, &none), text);
@@ -199,6 +210,7 @@ mod tests {
         let leads_to = |link: &str| linked_file(link).map(|f| (f.path, f.line));
         assert_eq!(leads_to("docs/a.md#part"), Some(("docs/a.md".into(), None)));
         assert_eq!(leads_to("kit/a.rs:12"), Some(("kit/a.rs".into(), Some(12))));
+        assert_eq!(leads_to("README.md:3"), Some(("README.md".into(), Some(3))));
         assert_eq!(leads_to("LICENSE"), Some(("LICENSE".into(), None)));
         for elsewhere in ["https://x.y/a/b.html", "mailto:a@b.c", "#part"] {
             assert_eq!(leads_to(elsewhere), None, "{elsewhere}");

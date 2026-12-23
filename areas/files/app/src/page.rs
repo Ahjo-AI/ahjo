@@ -246,6 +246,10 @@ pub struct FilesPage {
     /// A file's tab in the panel was given a folder: the list shows it once
     /// this is drawn.
     pub(crate) folder_due: Option<String>,
+    /// The device of a file's tab came back: it reads again once drawn.
+    pub(crate) link_due: bool,
+    /// What a file's tab asked of the list, whose roots are on their way.
+    pub(crate) list_due: Option<panel::InList>,
     /// Where the reader was before and after now, to go back and forth.
     back: Vec<Spot>,
     forward: Vec<Spot>,
@@ -556,17 +560,17 @@ impl Page for FilesPage {
             cx.notify();
             return;
         }
-        for view in self.panel.iter().cloned().chain(self.panel_tabs()) {
-            view.update(cx, |page, cx| {
-                page.start(cx);
-                page.refresh_recent(cx);
-                if let Some(path) = page
-                    .opened
-                    .as_ref()
-                    .filter(|o| o.node == node.as_str() && matches!(o.show, Show::Failed(_)))
-                    .map(|o| o.path.clone())
-                {
-                    page.open_unasked(path, true, window, cx);
+        if let Some(list) = &self.panel {
+            list.update(cx, |list, cx| {
+                list.start(cx);
+                list.refresh_recent(cx);
+            });
+        }
+        for tab in self.panel_tabs() {
+            tab.update(cx, |tab, cx| {
+                if tab.tree.node == node.as_str() {
+                    tab.link_due = true;
+                    cx.notify();
                 }
             });
         }
@@ -859,6 +863,8 @@ impl FilesPage {
             },
             palette: false,
             folder_due: None,
+            link_due: false,
+            list_due: None,
             back: vec![],
             forward: vec![],
             travelling: false,

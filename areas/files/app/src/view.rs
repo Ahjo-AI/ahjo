@@ -955,7 +955,7 @@ impl FilesPage {
                 )
                 .child(self.query.clone()),
         };
-        let mut head = if self.is_panel {
+        let mut head = if self.is_panel && !self.palette {
             panel_row().child(div().flex_1().min_w_0().child(field))
         } else {
             pane::list_head(t, Some(field.into_any_element()))
@@ -1750,7 +1750,7 @@ impl Render for FilesPage {
         if self.is_panel {
             self.watch(window, cx);
         }
-        self.hand_folder_over(window, cx);
+        self.do_what_waited(window, cx);
         self.release_pictures(window);
         self.no_node = self.tree.node.is_empty() && self.host.offline(cx);
         if self.newest_due {
