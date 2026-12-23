@@ -17,7 +17,7 @@ use tokio::time::{Instant, timeout};
 pub const WAIT: Duration = Duration::from_secs(25);
 /// How long a question goes on with nobody waiting for it.
 const ALONE: Duration = Duration::from_secs(2 * 60);
-/// How long an answer is kept.
+/// How long an answer is kept, unless [`MOST`] others need its room.
 const KEPT: Duration = Duration::from_secs(60 * 60);
 /// The most questions kept at once, running ones included.
 const MOST: usize = 256;
@@ -103,7 +103,7 @@ impl<T: Clone + Send + Sync + 'static> Keyed<T> {
             Ok(Err(_)) => Err(Error::new("cancelled", "the question was cancelled")),
         };
         if answered.is_err() {
-            // Told once: asking again tries again.
+            // Told to those who wait now: asking again tries again.
             let mut runs = self.runs.lock().unwrap();
             if (runs.get(&key)).is_some_and(|run| Arc::ptr_eq(&run.waiting, &waiter.0)) {
                 runs.remove(&key);
@@ -126,9 +126,15 @@ impl<T: Clone + Send + Sync + 'static> Keyed<T> {
         let waiting = Arc::new(watch::Sender::new(0));
         let waiter = Waiter::of(&waiting);
         let left = left_alone(self.runs.clone(), key.clone(), waiting.subscribe());
+        let all = self.runs.clone();
         let task = tokio::spawn(async move {
             tokio::select! {
-                answer = work => drop(tell.send_replace(Some((Instant::now(), answer)))),
+                answer = work => {
+                    // Under the lock, so a cancel sees the answer or ends the
+                    // run, and never forgets an answer that came.
+                    let _runs = all.lock().unwrap();
+                    tell.send_replace(Some((Instant::now(), answer)));
+                }
                 () = left => {}
             }
         });
@@ -143,7 +149,8 @@ impl<T: Clone + Send + Sync + 'static> Keyed<T> {
     }
 
     /// Ends the run of `question` under `key`, for everybody who waits. One
-    /// that has its answer keeps it.
+    /// that has its answer keeps it. A cancel that overtakes its own call
+    /// finds no run: that one ends as any that nobody waits for.
     pub fn cancel(&self, key: &Key, question: &str) {
         let mut runs = self.runs.lock().unwrap();
         let runs_now = |run: &Run<T>| run.question == question && run.outcome.borrow().is_none();
