@@ -3,6 +3,7 @@
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -149,24 +150,26 @@ fn a_brain_that_does_not_hold_it_says_so_and_a_failure_is_told_apart() {
     );
 }
 
-/// Whoever asked may be gone; an agent then works for nobody.
-#[test]
-fn an_agent_ends_when_nobody_waits_for_it_any_more() {
-    let home = Home::new();
-    corpus::write(&home.pages(), GOOD);
+/// An agent that never answers, and the file it writes the process id of a
+/// program it started to.
+fn never_answers(home: &Home) -> (Serving, PathBuf) {
     let at = home.dir.path().join("child");
     let script = format!(
         "sleep 600 &\necho $! > '{0}.new'; mv '{0}.new' '{0}'\nwait",
         at.display()
     );
-    let _serving = serve_with(&home, &script, "");
-    let mut asking = home.command(&["ask", "how is it steered"]).spawn().unwrap();
+    (serve_with(home, &script, ""), at)
+}
+
+/// Waits until the agent began, runs `then`, and waits until what the agent
+/// started has ended.
+fn ends_after(at: &Path, then: impl FnOnce()) {
     let started = Instant::now();
     while !at.exists() {
         assert!(started.elapsed() < PATIENCE, "the agent never began");
         std::thread::sleep(Duration::from_millis(10));
     }
-    let child = std::fs::read_to_string(&at).unwrap();
+    let child = std::fs::read_to_string(at).unwrap();
     let is_there = || {
         let mut look = std::process::Command::new("kill");
         look.args(["-0", child.trim()])
@@ -174,10 +177,44 @@ fn an_agent_ends_when_nobody_waits_for_it_any_more() {
         look.status().unwrap().success()
     };
     assert!(is_there());
-    asking.kill().unwrap();
-    asking.wait().unwrap();
+    then();
     while is_there() {
         assert!(started.elapsed() < PATIENCE, "it still works");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Whoever asked may be gone; an agent then works for nobody.
+#[test]
+fn an_agent_ends_when_nobody_waits_for_it_any_more() {
+    let home = Home::new();
+    corpus::write(&home.pages(), GOOD);
+    let (_serving, at) = never_answers(&home);
+    let mut asking = home.command(&["ask", "how is it steered"]).spawn().unwrap();
+    ends_after(&at, || {
+        asking.kill().unwrap();
+        asking.wait().unwrap();
+    });
+}
+
+/// Over `brain mcp`, a question being answered holds up no other call, and
+/// cancelling it ends its agent (ahjo-pwjo).
+#[test]
+fn a_question_over_mcp_holds_up_no_call_and_can_be_cancelled() {
+    let home = Home::new();
+    corpus::write(&home.pages(), GOOD);
+    let (_serving, at) = never_answers(&home);
+    let mut agent = Agent::at(&home);
+    // `brain mcp` learns from the list which tools only read.
+    agent.lists();
+    let question = agent.begins("ask_context", json!({"question": "how is it steered"}));
+    ends_after(&at, || {
+        agent.calls("search", json!({"query": "oak"}));
+        agent.says(
+            &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": question}}),
+        );
+    });
+    // The cancelled call is never answered: the next answer is the next call's.
+    agent.calls("search", json!({"query": "oak"}));
 }

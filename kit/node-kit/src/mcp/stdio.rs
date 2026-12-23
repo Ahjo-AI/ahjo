@@ -1,15 +1,25 @@
 //! `ahjo mcp`: MCP over stdio for agents that start their servers as
 //! processes. It relays each line to the local node's `/mcp`, or with areas
 //! named to `/mcp/<area>,...`, and prints the answer, so the node serves and
-//! logs every call either way. Run by an agent in one of the node's
-//! sessions, each tool call names that session ([`crate::from`]).
+//! logs every call it finishes either way. Calls of tools the server lists
+//! as read-only run beside everything else, so a long one holds up nothing,
+//! and one its client cancels is hung up on, which ends it at the server.
+//! All other messages go one after another as sent, and a change once begun
+//! runs to its end: cancelling it halfway could leave it half made. A read
+//! sent before a change is answered may not see that change.
+//! Run by an agent in one of the node's sessions, each tool call names that
+//! session ([`crate::from`]).
 //! [`relay`] does it for any server, a product's on another machine too.
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use futures_util::StreamExt;
+use futures_util::future::{AbortHandle, abortable};
+use futures_util::stream::FuturesUnordered;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
 use super::http::PATH;
@@ -53,26 +63,110 @@ pub async fn stdio(node: &str, areas: &[String]) -> Result<()> {
     .await
 }
 
-/// Relays stdin to the server until stdin ends.
+/// Relays stdin to the server until stdin ends and what it asked is
+/// answered.
 pub(crate) async fn relay(server: &Relay<'_>) -> Result<()> {
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut stdout = tokio::io::stdout();
-    while let Some(line) = lines.next_line().await? {
-        if line.trim().is_empty() {
-            continue;
+    relay_between(server, tokio::io::stdin(), tokio::io::stdout()).await
+}
+
+async fn relay_between(
+    server: &Relay<'_>,
+    stdin: impl AsyncRead + Unpin,
+    mut stdout: impl AsyncWrite + Unpin,
+) -> Result<()> {
+    let mut lines = BufReader::new(stdin).lines();
+    let mut reading = true;
+    // The tools a tools/list answer said only read.
+    let mut readers: HashSet<String> = HashSet::new();
+    // Every message at the server: any number of reads, and one other.
+    let mut answers = FuturesUnordered::new();
+    let mut reads: HashMap<String, AbortHandle> = HashMap::new();
+    let mut in_turn = false;
+    // What waits for that other one, as sent.
+    let mut waiting: VecDeque<(Value, String)> = VecDeque::new();
+    let begin = |read: Option<String>, line: String| {
+        let (answer, handle) = abortable(answer(server, line));
+        (handle, async move { (read, answer.await) })
+    };
+    loop {
+        if !in_turn && let Some((_, line)) = waiting.pop_front() {
+            answers.push(begin(None, line).1);
+            in_turn = true;
         }
-        let line = from_here(line).await;
-        let answer = match post(server, &line).await {
-            Ok(answer) => answer,
-            Err(error) => failed(&line, &format!("{}: {error:#}", server.who)),
-        };
-        if let Some(answer) = answer {
-            stdout.write_all(answer.trim_end().as_bytes()).await?;
-            stdout.write_all(b"\n").await?;
-            stdout.flush().await?;
+        if !reading && answers.is_empty() {
+            return Ok(());
+        }
+        tokio::select! {
+            line = lines.next_line(), if reading => {
+                let Some(line) = line? else {
+                    reading = false;
+                    continue;
+                };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let message: Value = serde_json::from_str(&line).unwrap_or_default();
+                let id = message["id"].clone();
+                if message["method"] == "notifications/cancelled" {
+                    let id = &message["params"]["requestId"];
+                    if let Some(read) = reads.remove(&id.to_string()) {
+                        read.abort();
+                    } else if !id.is_null() {
+                        waiting.retain(|(of, _)| of != id);
+                    }
+                } else if !id.is_null()
+                    && message["method"] == "tools/call"
+                    && (message["params"]["name"].as_str()).is_some_and(|t| readers.contains(t))
+                {
+                    let (handle, read) = begin(Some(id.to_string()), line);
+                    reads.insert(id.to_string(), handle);
+                    answers.push(read);
+                } else {
+                    waiting.push_back((id, line));
+                }
+            }
+            Some((read, answer)) = answers.next(), if !answers.is_empty() => {
+                // A cancelled read gets no answer.
+                let Ok(answer) = answer else { continue };
+                match read {
+                    Some(id) => drop(reads.remove(&id)),
+                    None => {
+                        in_turn = false;
+                        learn(&mut readers, answer.as_deref());
+                    }
+                }
+                if let Some(answer) = answer {
+                    stdout.write_all(answer.trim_end().as_bytes()).await?;
+                    stdout.write_all(b"\n").await?;
+                    stdout.flush().await?;
+                }
+            }
         }
     }
-    Ok(())
+}
+
+/// Notes which tools only read, when `answer` is one to `tools/list`.
+fn learn(readers: &mut HashSet<String>, answer: Option<&str>) {
+    let answer: Value = (answer.and_then(|a| serde_json::from_str(a).ok())).unwrap_or_default();
+    for tool in answer["result"]["tools"].as_array().into_iter().flatten() {
+        let Some(name) = tool["name"].as_str() else {
+            continue;
+        };
+        if tool["annotations"]["readOnlyHint"] == true {
+            readers.insert(name.to_owned());
+        } else {
+            readers.remove(name);
+        }
+    }
+}
+
+/// What to print for one line of stdin, if anything.
+async fn answer(server: &Relay<'_>, line: String) -> Option<String> {
+    let line = from_here(line).await;
+    match post(server, &line).await {
+        Ok(answer) => answer,
+        Err(error) => failed(&line, &format!("{}: {error:#}", server.who)),
+    }
 }
 
 /// The server's answer to one message: `None` for a notification's 202. A
@@ -211,5 +305,110 @@ mod tests {
             error.to_string().contains("did not answer within"),
             "{error}"
         );
+    }
+
+    /// The next message to reach the server, and the connection it waits on.
+    async fn arrives(listener: &tokio::net::TcpListener) -> (Value, BufReader<TcpStream>) {
+        let mut from = BufReader::new(listener.accept().await.unwrap().0);
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            from.read_line(&mut line).await.unwrap();
+            if let Some(told) = line.strip_prefix("Content-Length: ") {
+                length = told.trim().parse().unwrap();
+            }
+            if line.trim().is_empty() {
+                break;
+            }
+        }
+        let mut body = vec![0; length];
+        from.read_exact(&mut body).await.unwrap();
+        (serde_json::from_slice(&body).unwrap(), from)
+    }
+
+    async fn answers(mut to: BufReader<TcpStream>, id: u64, result: Value) {
+        let body = json!({"jsonrpc": "2.0", "id": id, "result": result});
+        let answer = format!("HTTP/1.1 200 OK\r\n\r\n{body}");
+        to.write_all(answer.as_bytes()).await.unwrap();
+    }
+
+    /// Cancelling cuts off a read, takes back a change that has not begun,
+    /// and leaves one that has to finish and be answered (ahjo-pwjo).
+    #[tokio::test]
+    async fn a_cancelled_change_finishes_once_begun() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap().to_string();
+        let here = || Some(at.clone());
+        let server = Relay {
+            who: "lamps".into(),
+            at: &here,
+            path: PATH.into(),
+            meant: None,
+            agent: "test".into(),
+            within: None,
+        };
+        let (mut client, stdin) = tokio::io::duplex(4096);
+        let (stdout, printed) = tokio::io::duplex(4096);
+        let client = async move {
+            let mut printed = BufReader::new(printed).lines();
+            let call = |id: u64, tool: &str| {
+                json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": {"name": tool, "arguments": {}}})
+            };
+            let cancel = |id: u64| {
+                json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                    "params": {"requestId": id}})
+            };
+            let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+            client
+                .write_all(format!("{list}\n").as_bytes())
+                .await
+                .unwrap();
+            let tools = json!({"tools": [
+                {"name": "look", "annotations": {"readOnlyHint": true}},
+                {"name": "light", "annotations": {"readOnlyHint": false}},
+            ]});
+            answers(arrives(&listener).await.1, 1, tools).await;
+            printed.next_line().await.unwrap().unwrap();
+
+            for call in [call(2, "light"), call(3, "light"), call(4, "look")] {
+                client
+                    .write_all(format!("{call}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            let (one, two) = (arrives(&listener).await, arrives(&listener).await);
+            let (change, mut read) = if one.0["id"] == 2 {
+                (one, two)
+            } else {
+                (two, one)
+            };
+            assert_eq!((&change.0["id"], &read.0["id"]), (&json!(2), &json!(4)));
+
+            for id in [2, 3, 4] {
+                client
+                    .write_all(format!("{}\n", cancel(id)).as_bytes())
+                    .await
+                    .unwrap();
+            }
+            // The read is hung up on, so the cancels before its own were read.
+            assert_eq!(read.1.read(&mut [0]).await.unwrap(), 0);
+            answers(change.1, 2, json!({})).await;
+            drop(client);
+            let mut left = Vec::new();
+            while let Some(line) = printed.next_line().await.unwrap() {
+                left.push(serde_json::from_str::<Value>(&line).unwrap()["id"].clone());
+            }
+            assert_eq!(
+                left,
+                [json!(2)],
+                "the read and the change not begun are gone"
+            );
+        };
+        let both = async { tokio::join!(relay_between(&server, stdin, stdout), client) };
+        let (relayed, ()) = tokio::time::timeout(Duration::from_secs(30), both)
+            .await
+            .unwrap();
+        relayed.unwrap();
     }
 }

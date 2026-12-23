@@ -66,7 +66,7 @@ impl Agent {
         agent
     }
 
-    fn says(&mut self, message: &Value) {
+    pub(super) fn says(&mut self, message: &Value) {
         writeln!(self.to.as_mut().unwrap(), "{message}").unwrap();
     }
 
@@ -81,9 +81,17 @@ impl Agent {
         answer
     }
 
-    fn lists(&mut self) -> Vec<Value> {
+    pub(super) fn lists(&mut self) -> Vec<Value> {
         let listed = self.asks("tools/list", json!({}));
         listed["result"]["tools"].as_array().unwrap().clone()
+    }
+
+    /// Calls a tool without waiting for its answer, and answers its id.
+    pub(super) fn begins(&mut self, tool: &str, arguments: Value) -> u64 {
+        self.asked += 1;
+        let (id, params) = (self.asked, json!({"name": tool, "arguments": arguments}));
+        self.says(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params}));
+        id
     }
 
     /// What a call that must succeed answers.
