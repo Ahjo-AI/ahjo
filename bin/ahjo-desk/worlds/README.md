@@ -27,7 +27,7 @@ minute, and pictures are made side by side.
    what you chose is not what shows. A face shows only where it is installed
    or carried by the app (`kit/app-kit/assets/fonts`); without it the theme's
    own face stands there, and nothing says so.
-2. **Paint the stage** with image generation (skill `codex-image-edits`), two
+2. **Paint the stage** with image generation (skill `grok-imagine`), two
    takes of each idea, square. Give it a picture of the project as reference
    for the place, and another world's stage for the oil-paint hand. Rules
    below. Put the takes beside the stages of the worlds there are, in one
@@ -35,7 +35,8 @@ minute, and pictures are made side by side.
    the bar for everything after it: change it now, not after the split.
    For a project's first world, ask Perttu here, with two or three large
    pictures alone. Split and paint the rest only for the one he picks: a full
-   set costs many pictures of a weekly allowance that Codex reviews share.
+   set is seven pictures more, which `paint` makes with Codex, from the weekly
+   allowance its reviews share.
 3. **Split it**: `./paint split <dir> "<what stands in front>" "<what is seen
    behind it>"` makes `back.png`, opaque, and `fore.png`, transparent around
    the subject. Lay one over the other and look: they line up by themselves
