@@ -52,14 +52,16 @@ fn request() -> RunStart {
         ..Default::default()
     }
 }
+/// Only a run that hangs should reach the limit: one takes under a second,
+/// but a stalled runner has needed over 20 for it.
 fn wait(c: &Coordinator, id: &str) -> ahjo_relay_model::RunProjection {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + ahjo_testkit::timeout(Duration::from_secs(60));
     loop {
         let p = c.run(id).unwrap();
         if p.r#final || p.status == "blocked" {
             return p;
         }
-        assert!(Instant::now() < deadline);
+        assert!(Instant::now() < deadline, "the run never ended: {p:?}");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
