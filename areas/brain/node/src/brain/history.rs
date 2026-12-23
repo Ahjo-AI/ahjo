@@ -92,6 +92,20 @@ pub async fn page(root: &Path, path: &str) -> (Vec<Commit>, Option<String>) {
     }
 }
 
+/// The commit `hash`, or its hash alone when git does not say more of it.
+pub async fn made(root: &Path, hash: &str) -> Commit {
+    let args = ["log", "-n", "1", LOG_FORMAT, hash, "--"];
+    let said = git(root, &args).await.unwrap_or_default();
+    let known = parse_log(&said).into_iter().next();
+    known.map_or_else(
+        || Commit {
+            hash: hash.to_owned(),
+            ..Commit::default()
+        },
+        |known| known.commit,
+    )
+}
+
 /// The commit that last touched each file under `folder`.
 pub async fn last_changes(root: &Path, folder: &str) -> (HashMap<String, Commit>, Option<String>) {
     let folder = format!(":(literal){folder}");

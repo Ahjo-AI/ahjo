@@ -1,0 +1,131 @@
+//! Ahjo Brain's own server.
+
+use ahjo_app_kit::Error;
+use ahjo_app_kit::link::server::Product;
+use ahjo_app_kit::release::Greeting;
+use ahjo_brain_contract::TypedCommand;
+use ahjo_brain_contract::pages::{
+    DayList, DaysListed, FiledList, FiledListed, Finding, PAGE_CHANGED, PAGE_EXISTS, PageMark,
+    PageSearch, PageShow, PageSync, PageWrite, PagesSynced, StatusShow, UNKNOWN_PAGE,
+};
+
+use super::{Hit, NotWritten, Over, Pushes, Shown, Written};
+
+pub const BRAIN: Product = Product {
+    name: "brain",
+    title: "Ahjo Brain",
+    who: "the brain",
+    unsure: "look at the page before saving it again",
+};
+
+/// How many pages a search shows.
+const RESULTS: usize = 50;
+
+/// The server at an address, and what it said it is.
+pub struct At<'a>(pub &'a str, pub &'a Greeting);
+
+impl At<'_> {
+    async fn call<C: TypedCommand>(&self, request: &C) -> Result<C::Output, Error> {
+        BRAIN.call(self.0, self.1, request).await
+    }
+
+    pub async fn synced(&self, after: PageMark) -> Result<PagesSynced, Error> {
+        self.call(&PageSync { after }).await
+    }
+
+    pub async fn pushes(&self) -> Result<Pushes, Error> {
+        let status = self.call(&StatusShow {}).await?;
+        Ok(match status.unpushed {
+            Some(unpushed) => Pushes::Failed(unpushed.text),
+            None => Pushes::Fine,
+        })
+    }
+
+    pub async fn search(&self, words: &str) -> Result<Vec<Hit>, Error> {
+        let asked = PageSearch {
+            words: words.to_owned(),
+            limit: Some(RESULTS),
+            ..PageSearch::default()
+        };
+        let found = self.call(&asked).await?.found.into_iter();
+        Ok(found
+            .map(|it| Hit {
+                path: it.page.path,
+                snippet: it.excerpt,
+            })
+            .collect())
+    }
+
+    pub async fn show(&self, path: &str) -> Result<Shown, Error> {
+        let page = path.to_owned();
+        let shown = self.call(&PageShow { page }).await?;
+        // A page that was moved also goes by the name it had.
+        if shown.page.path != path {
+            return Err(Error::new(UNKNOWN_PAGE, format!("{path} is gone")));
+        }
+        let mut links = Vec::new();
+        for link in shown.links {
+            let Some(to) = link.page else { continue };
+            links.extend((link.written.into_iter()).map(|written| (written, to.path.clone())));
+        }
+        Ok(Shown {
+            path: shown.page.path,
+            file: shown.file,
+            text: shown.text,
+            front_lines: shown.front_lines,
+            version: shown.version,
+            links: links.into_iter().collect(),
+        })
+    }
+
+    pub async fn write(
+        &self,
+        path: &str,
+        text: &str,
+        message: &str,
+        over: Over,
+    ) -> Result<Written, NotWritten> {
+        let was_there = over != Over::Nothing;
+        let (new, base) = match over {
+            Over::Nothing => (true, None),
+            Over::Version(version) => (false, Some(version)),
+        };
+        let asked = PageWrite {
+            path: path.to_owned(),
+            text: text.to_owned(),
+            message: message.to_owned(),
+            base,
+            new,
+            ..PageWrite::default()
+        };
+        let written = self.call(&asked).await.map_err(|e| match e.code.as_str() {
+            PAGE_CHANGED | PAGE_EXISTS => NotWritten::Changed,
+            // Taken out since it was read.
+            UNKNOWN_PAGE if was_there => NotWritten::Changed,
+            _ => NotWritten::Refused(e),
+        })?;
+        match written.version {
+            Some(version) if written.problems.is_empty() => Ok(Written {
+                path: written.path,
+                version,
+                commit: written.commit,
+            }),
+            _ => Err(NotWritten::Refused(found(&written.problems))),
+        }
+    }
+
+    pub async fn days(&self) -> Result<DaysListed, Error> {
+        self.call(&DayList {}).await
+    }
+
+    pub async fn filed(&self) -> Result<FiledListed, Error> {
+        self.call(&FiledList {}).await
+    }
+}
+
+/// What the brain's check found wrong, which refused a page.
+fn found(problems: &[Finding]) -> Error {
+    let lines: Vec<&str> = problems.iter().map(|it| it.text.as_str()).collect();
+    let why = format!("The brain's check found: {}", lines.join("\n"));
+    Error::new("check_refused", why)
+}

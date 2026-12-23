@@ -1,19 +1,17 @@
 //! Ahjo Brain: the company brain as a night sky, a search that moves you
 //! through it and a reader beside it, in its own window.
 //!
-//! The pages and links come straight from the brain's Markdown files (they
-//! are the brain); ranked search comes from Context Citadel.
+//! The pages are the brain's, which one server holds ([`brain`]).
 
 mod app;
 mod arrange;
+mod brain;
 mod camera;
-mod citadel;
 mod corpus;
 mod editor;
 mod front;
 mod history;
 mod inbox;
-mod mirror;
 mod paint;
 mod reader;
 mod sky;
@@ -21,13 +19,14 @@ mod source;
 mod swarm;
 mod tokens;
 
+use ahjo_app_kit::link::server;
 use ahjo_app_kit::settings_file::{self, SettingsFile};
 use ahjo_app_kit::theme::{Direction, FONT_FILES, Theme};
 use app::{Bench, Start};
 use gpui::App;
 use std::borrow::Cow;
 
-const USAGE: &str = "ahjo-brain [--brain <folder>] [--citadel <url>] [--from <another machine's node url>] [--theme <theme, as app.json names it>] [--search <words>] [--open <page>] [--bench <seconds>] [--where]";
+const USAGE: &str = "ahjo-brain [--from <the url of another machine's Ahjo Brain or node>] [--theme <theme, as app.json names it>] [--search <words>] [--open <page>] [--bench <seconds>] [--where]";
 
 fn value(args: &[String], name: &str) -> Option<String> {
     args.iter()
@@ -50,12 +49,7 @@ pub fn run() {
             .and_then(|p| settings_file::read::<source::Settings>(p).ok().flatten())
             .map(|(s, _)| s)
             .unwrap_or_default();
-        let here = source::find(&args, &settings);
-        let place = match source::asked_from(&args, &settings) {
-            Some(remote) => here.reading(remote),
-            None => here,
-        };
-        std::process::exit(tell_where(&place));
+        std::process::exit(tell_where(source::asked_from(&args, &settings)));
     }
     let bench = value(&args, "--bench").map(|s| match s.parse::<f32>() {
         Ok(s) => Bench::new(s, launched),
@@ -82,9 +76,16 @@ pub fn run() {
     let notice = moved.or(notice);
     // The theme: as asked, else as chosen here, else as chosen in Ahjo Swarm.
     let direction = flag.or_else(|| Direction::from_key(&settings.theme));
+    let (cache, node) = (source::cache(), swarm::node());
+    // Named as Swarm names it, when Swarm knows it.
+    let from = source::asked_from(&args, &settings).map(|asked| {
+        let mut known = swarm::nodes().into_iter();
+        known.find(|it| it.url == asked.url).unwrap_or(asked)
+    });
     let start = Start {
-        place: source::find(&args, &settings),
-        from: source::asked_from(&args, &settings),
+        brain: brain::Brain::new(from, &node, cache.as_deref()),
+        cache,
+        node,
         settings: (settings, notice),
         query: value(&args, "--search"),
         open: value(&args, "--open"),
@@ -112,56 +113,27 @@ pub fn run() {
     });
 }
 
-/// `--where`: where this launch finds the brain, its search and its cache,
-/// and how long reading the brain takes from here, without a window.
-fn tell_where(place: &source::Where) -> i32 {
-    println!("search: {}", place.citadel);
-    match &place.cache {
-        Some(c) => println!("cache:  {}", c.display()),
+/// `--where`: where this launch finds the brain and keeps what it read, and
+/// how long reading it all takes from here, without a window.
+fn tell_where(from: Option<brain::Remote>) -> i32 {
+    let cache = source::cache();
+    let brain = brain::Brain::new(from, &swarm::node(), cache.as_deref());
+    match brain.folder() {
+        Some(folder) => println!("cache:  {}", folder.display()),
         None => println!("cache:  none"),
     }
-    let Some(root) = &place.brain else {
-        println!("brain:  not found; give --brain <folder>, BRAIN_ROOT, or brain in brain.json");
-        return 1;
-    };
-    println!("brain:  {}", root.display());
-    if let Some(remote) = &place.from {
-        println!("from:   {} ({})", remote.name, remote.url);
-        match mirror::sync(&remote.url, place.cache.as_deref().unwrap_or(root)) {
-            Ok(s) => println!("copied: {} pages, {} gone", s.fetched, s.removed),
-            Err(e) => {
-                println!("copied: failed: {e}");
-                return 1;
-            }
-        }
-    }
-    let kept = place
-        .cache
-        .as_ref()
-        .map(|c| source::load(c, root))
-        .unwrap_or_default();
     let started = std::time::Instant::now();
-    match corpus::scan(root, &kept.entries) {
-        Ok(entries) => {
-            println!(
-                "read:   {} pages in {:.1} s ({} cached before)",
-                entries.len(),
-                started.elapsed().as_secs_f32(),
-                kept.entries.len()
-            );
-            let started = std::time::Instant::now();
-            match history::read(root) {
-                Ok(h) => println!(
-                    "history: {} days worked on, read in {:.1} s",
-                    h.days.len(),
-                    started.elapsed().as_secs_f32()
-                ),
-                Err(e) => println!("history: {e}"),
-            }
+    let read = server::runtime().block_on(brain.refresh(None));
+    println!("brain:  {}", brain.served());
+    match read {
+        Ok((pages, _)) => {
+            let pages = pages.map_or(0, |pages| pages.all.len());
+            let took = started.elapsed().as_secs_f32();
+            println!("read:   {pages} pages in {took:.1} s");
             0
         }
         Err(e) => {
-            println!("read:   failed: {e}");
+            println!("read:   failed: {}", e.message);
             1
         }
     }

@@ -13,6 +13,8 @@ use crate::watch::{Changed, Listener, Watch};
 
 pub struct Folder {
     pub root: PathBuf,
+    /// The policy while the folder has no file of one.
+    without: String,
     held: Mutex<Held>,
 }
 
@@ -45,7 +47,7 @@ pub struct Known {
 }
 
 impl Folder {
-    pub fn new(root: &Path, known: Known) -> Folder {
+    pub fn new(root: &Path, without: &str, known: Known) -> Folder {
         let moment = match Policy::read(&known.policy_text) {
             Ok(policy) => Moment {
                 policy_text: known.policy_text,
@@ -57,6 +59,7 @@ impl Folder {
         };
         Folder {
             root: root.to_owned(),
+            without: without.to_owned(),
             held: Mutex::new(Held {
                 moment: Arc::new(moment),
                 watch: Watch::new(root),
@@ -84,8 +87,9 @@ impl Folder {
                 (text, Some(read))
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let is_gone = !before.policy_text.is_empty() || before.policy_fault.is_some();
-                (String::new(), is_gone.then(|| Ok(Policy::default())))
+                let is_other = before.policy_text != self.without || before.policy_fault.is_some();
+                let read = is_other.then(|| Policy::read(&self.without));
+                (self.without.clone(), read)
             }
             Err(error) => (String::new(), Some(Err(error.to_string()))),
         };
@@ -211,7 +215,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("notes")).unwrap();
         std::fs::write(file("keel.md"), "# Keel\n").unwrap();
         std::fs::write(file("mast.md"), "# Mast\n").unwrap();
-        let folder = Folder::new(dir.path(), Known::default());
+        let folder = Folder::new(dir.path(), "", Known::default());
         assert_eq!(folder.now().unwrap().pages.count(), 2);
         if !folder.held().watch.is_heard() {
             // Every answer looks through the folder here.

@@ -2,6 +2,7 @@
 //! but `brain` and, for what is staged, Git.
 
 mod agent;
+mod apps;
 mod ask;
 mod connector;
 mod corpus;

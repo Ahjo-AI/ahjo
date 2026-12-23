@@ -33,6 +33,10 @@ pub struct Page {
     pub(crate) links: Vec<String>,
     /// The name of its file among the brain's stored sources.
     pub(crate) stored: Option<String>,
+    /// The day it says it was last gone over.
+    pub updated: Option<String>,
+    /// How many words its text has.
+    pub words: u32,
     /// The last day it holds.
     pub expires: Option<String>,
     pub expired_on: Option<String>,
@@ -41,7 +45,8 @@ pub struct Page {
     /// Parts of it that hold until a day, by the marker's line in the file,
     /// from 0.
     pub parts: Vec<Part>,
-    pub(crate) front_lines: usize,
+    /// How many lines its frontmatter is, which its file begins with.
+    pub front_lines: usize,
     pub(crate) errors: Vec<String>,
     pub(crate) expiry_errors: Vec<String>,
     /// Why its file could not be read. Nothing else is known of it then.
@@ -140,6 +145,8 @@ impl Page {
             relations,
             links,
             stored: stored(&fields),
+            updated: date(&fields, "updated"),
+            words: split.body.split_whitespace().count() as u32,
             expires,
             expired_on: date(&fields, "expired_on"),
             expired_from,
@@ -149,6 +156,12 @@ impl Page {
             expiry_errors,
             fault: None,
         }
+    }
+
+    /// Whether its text links to `other` by one of its names.
+    pub fn links_to(&self, other: &Page) -> bool {
+        let names = other.names();
+        (self.links.iter()).any(|link| names.contains(&link.to_lowercase()))
     }
 
     /// What it may be called: its slug, title and aliases, in lowercase.

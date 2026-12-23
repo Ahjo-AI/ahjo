@@ -5,15 +5,16 @@
 //! which the reader shows live as it is written. What a writer of notes
 //! expects is here: `[[` offers the brain's pages by name, Enter goes on
 //! with a list, Ctrl+B and Ctrl+I mark words, Ctrl+1 to 3 make a heading,
-//! Ctrl+F finds. Ctrl+S writes the page through Citadel, the brain's one
-//! writer, which runs `brain check` and commits it, so what is saved is a
-//! page the brain accepts or a refusal that says why. A draft is kept
+//! Ctrl+F finds. Ctrl+S hands the page to the brain's home, which checks and
+//! commits it, so what is saved is a page the brain accepts or a refusal that
+//! says why. A draft is kept
 //! beside the app's cache while it is unsaved, so leaving loses nothing.
 
-use crate::citadel;
+use crate::brain::{Brain, NotWritten, Over, Shown, Written, is_gone};
 use crate::front::{self, Head};
 use crate::tokens::editor as e;
 use ahjo_app_kit::Error;
+use ahjo_app_kit::link::server::off;
 use ahjo_app_kit::theme::{FAMILY, alpha, size, theme};
 use ahjo_app_kit::widgets::code::{Code, CodeEvent};
 use ahjo_app_kit::widgets::field::{self, FieldEvent, TextField};
@@ -44,7 +45,7 @@ pub struct Name {
 pub enum EditorEvent {
     /// The text settled after a change: the page shown beside it follows.
     Changed,
-    /// Citadel wrote and committed the page.
+    /// The brain has the page.
     Saved,
     /// Done (Esc): back to reading.
     Leave,
@@ -73,12 +74,14 @@ pub struct Fresh {
 
 /// The page as it is written, and where it came from.
 pub struct Opened {
-    /// The page's file, under the brain's root, with `/`; a note not yet
-    /// named is kept under a draft's name until it is.
+    /// The page's path in the brain; a note not yet named is kept under a
+    /// draft's name until it is.
     pub path: String,
     pub title: String,
-    /// Its file as read when editing began.
+    /// Its text as read when editing began.
     pub base: String,
+    /// The version that text is. None: no such page is in the brain yet.
+    pub version: Option<String>,
     /// The draft kept from before, when there is one.
     pub draft: Option<Draft>,
     pub mode: Mode,
@@ -89,8 +92,12 @@ pub struct Opened {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Draft {
     pub path: String,
-    /// The file the draft was begun from.
+    /// The text the draft was begun from.
     pub base: String,
+    /// The version that text was. None: the draft was begun as a new page, or
+    /// kept by an app that did not keep versions.
+    #[serde(default)]
+    pub version: Option<String>,
     pub text: String,
 }
 
@@ -151,6 +158,16 @@ pub fn caught_draft(cache: &Path, except: &[String]) -> Option<Draft> {
         .collect();
     found.sort_by(|a, b| a.path.len().cmp(&b.path.len()).then(a.path.cmp(&b.path)));
     found.pop()
+}
+
+/// A draft of a page that the brain no longer has, but those named in
+/// `except`: no page read offers it any more.
+pub fn gone_draft(cache: &Path, has: impl Fn(&str) -> bool, except: &[String]) -> Option<Draft> {
+    (std::fs::read_dir(cache.join("drafts")).ok()?.flatten())
+        .filter(|file| file.path().extension().is_some_and(|it| it == "json"))
+        .filter_map(|file| serde_json::from_slice::<Draft>(&std::fs::read(file.path()).ok()?).ok())
+        .filter(|d| !d.path.starts_with(CAUGHT) && !has(&d.path) && !except.contains(&d.path))
+        .min_by(|a, b| a.path.cmp(&b.path))
 }
 
 /// Where `[[` was opened before the caret and not yet closed on its line:
@@ -291,18 +308,6 @@ pub fn heading(line: &str, level: usize) -> String {
     }
 }
 
-/// Citadel's refusal in the words of someone writing a page: what the
-/// brain's check found, without the advice meant for an agent's commit.
-pub fn plain_refusal(said: &str) -> String {
-    match said.split_once("brain check refuses this commit") {
-        Some((_, rest)) => {
-            let found = rest.split_once(":\n").map_or(rest, |(_, f)| f).trim();
-            format!("The brain's check found: {found}")
-        }
-        None => said.trim().to_string(),
-    }
-}
-
 /// Where `needle` is in `text`, ignoring the case of Latin letters.
 pub fn find_all(text: &str, needle: &str) -> Vec<Range<usize>> {
     let n = needle.len();
@@ -334,15 +339,6 @@ enum Said {
     Refused(String),
 }
 
-/// Why a save did not write the page.
-enum NotSaved {
-    /// Someone else changed it meanwhile: the page as it is now.
-    Changed(String),
-    /// Citadel's words: a check that refused, a writer mid-change, or no
-    /// Citadel.
-    Refused(Error),
-}
-
 /// The open `[[`: where its typed words start, and the pages offered.
 struct Picking {
     start: usize,
@@ -351,8 +347,9 @@ struct Picking {
 }
 
 pub struct Editor {
-    /// The brain's folder, where the page's file is.
-    root: PathBuf,
+    brain: Brain,
+    /// The folder of the brain a new note is filed in.
+    inbox: String,
     /// The page's words, without its header.
     pub code: Entity<Code>,
     /// The header's fields, shown only when asked for.
@@ -365,13 +362,18 @@ pub struct Editor {
     found: Vec<Range<usize>>,
     path: String,
     title: String,
-    /// The file as it was when this began (or last saved): a save finds
-    /// out by it whether someone else changed the page meanwhile.
+    /// The text as it was when this began (or last saved).
     base: String,
+    /// What a save writes over, so that it finds out whether someone else
+    /// changed the page meanwhile. None: what this was begun from is no
+    /// longer known, so the save has to look first.
+    over: Option<Over>,
+    /// The page as it was when the text was begun, once a save was refused
+    /// because it has changed. A draft is kept as begun from that, so that
+    /// one opened again later says so before it writes over the change.
+    begun: Option<(String, Option<String>)>,
     /// What the brain holds of this page, as far as this editor knows.
     saved: String,
-    citadel: String,
-    cache: Option<PathBuf>,
     names: Rc<Vec<Name>>,
     picking: Option<Picking>,
     said: Option<Said>,
@@ -392,13 +394,11 @@ pub struct Editor {
 impl EventEmitter<EditorEvent> for Editor {}
 
 impl Editor {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
-        root: PathBuf,
+        brain: Brain,
+        inbox: String,
         opened: Opened,
         names: Rc<Vec<Name>>,
-        citadel: String,
-        cache: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Editor {
@@ -429,11 +429,14 @@ impl Editor {
         });
         // A draft begun from an older page saves against that page, so the
         // save says the page changed instead of writing over it unseen.
-        let base = opened
-            .draft
-            .as_ref()
-            .filter(|d| d.text != opened.base)
-            .map_or(opened.base.clone(), |d| d.base.clone());
+        let older = opened.draft.as_ref().filter(|d| d.base != opened.base);
+        let (base, over) = match older.filter(|d| d.text != opened.base) {
+            Some(d) => (d.base.clone(), d.version.clone().map(Over::Version)),
+            None => (
+                opened.base.clone(),
+                Some(opened.version.map_or(Over::Nothing, Over::Version)),
+            ),
+        };
         let (fence, body) = front::split(&text);
         let prose = |text: &str, cx: &mut Context<Code>| {
             let mut c = Code::new(cx);
@@ -506,7 +509,8 @@ impl Editor {
             (None, Mode::Page) => None,
         };
         Editor {
-            root,
+            brain,
+            inbox,
             begun_as: opened.path.clone(),
             code,
             head,
@@ -518,9 +522,9 @@ impl Editor {
             path: opened.path,
             title: opened.title,
             base,
+            over,
+            begun: None,
             saved: opened.base,
-            citadel,
-            cache,
             names,
             picking: None,
             said,
@@ -557,6 +561,46 @@ impl Editor {
             }
             None => self.unsaved(cx),
         }
+    }
+
+    /// Whether leaving it saves it: a note is filed so, but never over what
+    /// somebody else wrote there.
+    pub fn files_when_left(&self, cx: &gpui::App) -> bool {
+        self.mode == Mode::Note && !self.is_refused() && self.written(cx)
+    }
+
+    /// Why the last save was refused, while that is said.
+    #[cfg(test)]
+    pub fn refused(&self) -> Option<&str> {
+        match &self.said {
+            Some(Said::Refused(why)) => Some(why),
+            _ => None,
+        }
+    }
+
+    /// Whether it writes in `brain`, and not in another read before it.
+    pub fn is_of(&self, brain: &Brain) -> bool {
+        self.brain.from() == brain.from()
+    }
+
+    /// The machine whose brain it writes in: none for this one's.
+    pub fn of(&self) -> Option<&str> {
+        self.brain.from().map(|from| from.name.as_str())
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// A save was refused because the page had changed, and none has written
+    /// it since: only the user's own Ctrl+S writes over that.
+    pub fn is_refused(&self) -> bool {
+        self.begun.is_some()
+    }
+
+    /// It was refused because the brain no longer has the page.
+    pub fn is_gone(&self) -> bool {
+        self.is_refused() && self.over == Some(Over::Nothing)
     }
 
     /// A save is on its way to the brain.
@@ -632,11 +676,19 @@ impl Editor {
     /// draft once it is not; a note begun keeps none until something is
     /// written in it.
     pub fn keep(&mut self, cx: &mut Context<Self>) {
-        // A save on its way keeps the text itself, and is kept after.
-        if self.saving {
-            return;
-        }
-        let Some(cache) = self.cache.clone() else {
+        // One kept while a save is on its way is there before the save ends.
+        self.keep_draft(self.saving, cx);
+    }
+
+    /// As [`keep`](Self::keep), before anything else is done: an editor that
+    /// is left may be opened again from the draft at once.
+    pub fn keep_now(&mut self, cx: &mut Context<Self>) {
+        self.keep_draft(true, cx);
+    }
+
+    /// Keeps it `now`, or in the background.
+    fn keep_draft(&mut self, now: bool, cx: &mut Context<Self>) {
+        let Some(cache) = self.brain.folder().map(Path::to_owned) else {
             return;
         };
         let text = self.text(cx);
@@ -651,22 +703,34 @@ impl Editor {
                     .trim()
                     .is_empty()
         });
+        let (base, version) = self.begun.clone().unwrap_or_else(|| self.writes_over());
         let draft = (text != self.saved && !begun).then(|| Draft {
             path: path.clone(),
-            base: self.base.clone(),
+            base,
+            version,
             text,
         });
-        cx.background_spawn(async move {
-            match draft {
-                Some(d) => {
-                    if let Err(err) = keep_draft(&cache, &d) {
-                        eprintln!("the draft of {path} was not kept: {err}");
-                    }
+        let kept = move || match draft {
+            Some(d) => {
+                if let Err(err) = keep_draft(&cache, &d) {
+                    log::warn!("the draft of {path} was not kept: {err}");
                 }
-                None => drop_draft(&cache, &path),
             }
-        })
-        .detach();
+            None => drop_draft(&cache, &path),
+        };
+        match now {
+            true => kept(),
+            false => cx.background_spawn(async move { kept() }).detach(),
+        }
+    }
+
+    /// The text a save writes over, and its version.
+    fn writes_over(&self) -> (String, Option<String>) {
+        let version = match &self.over {
+            Some(Over::Version(version)) => Some(version.clone()),
+            _ => None,
+        };
+        (self.base.clone(), version)
     }
 
     /// Opens or closes the pages offered for the `[[` before the caret.
@@ -883,8 +947,8 @@ impl Editor {
         }
     }
 
-    /// Writes the page through Citadel, unless someone else changed it
-    /// since this began: then it says so, and a second Ctrl+S writes over
+    /// Writes the page in the brain, unless someone else changed it since
+    /// this began: then it says so, and a second Ctrl+S writes over
     /// theirs knowingly. A note's header is filled in for it first, and a
     /// note not yet in the brain is named by its first line.
     pub fn save(&mut self, cx: &mut Context<Self>) {
@@ -933,76 +997,73 @@ impl Editor {
                 c.select(sel.start.min(end)..sel.end.min(end), cx);
             });
         }
-        // A note not yet in the brain is named by its first line, under a
-        // name no page has.
-        let named = self.fresh.as_ref().is_some_and(|f| f.named);
-        let draft_path = self.path.clone();
-        if named {
-            let stem = front::note_stem(&day, &front::title(&body));
-            let free = (1..)
-                .map(|n| match n {
-                    1 => format!("{stem}.md"),
-                    n => format!("{stem}-{n}.md"),
-                })
-                .take(1000)
-                .find(|p| !self.root.join(p).exists());
-            let Some(path) = free else { return };
-            self.path = path;
-        }
         if self.mode == Mode::Note {
             self.title = front::title(&body);
         }
-        let file = self.root.join(&self.path);
+        // A note not yet in the brain is named by its first line.
+        let named = self.fresh.as_ref().is_some_and(|f| f.named);
+        let name = match named {
+            true => Place::First(front::note_stem(&self.inbox, &day, &self.title)),
+            false => Place::Of(self.path.clone()),
+        };
+        let draft_path = self.path.clone();
         let text = self.text(cx);
         self.saving = true;
         self.said = Some(Said::Note("Saving…".into()));
         cx.notify();
-        let (url, path, base) = (self.citadel.clone(), self.path.clone(), self.base.clone());
         let message = match (self.mode, self.fresh.is_some()) {
             (Mode::Note, true) => format!("Catch a note in Ahjo Brain: {}", self.title),
             (Mode::Note, false) => format!("Write on a note in Ahjo Brain: {}", self.title),
             (Mode::Page, _) => format!("Edit {} in Ahjo Brain", self.title),
         };
-        let written = text.clone();
-        let job = cx.background_spawn(async move {
-            let now = std::fs::read(&file)
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
-                .unwrap_or_default();
-            if now != base && now != written {
-                return Err(NotSaved::Changed(now));
-            }
-            citadel::write(&url, &path, &written, &message).map_err(NotSaved::Refused)
-        });
-        cx.spawn(async move |me, cx| {
+        let job = off(write(
+            self.brain.clone(),
+            name,
+            text.clone(),
+            message,
+            self.over.clone(),
+        ));
+        // Held until it ends, also when the editor is closed meanwhile.
+        let me = cx.entity();
+        cx.spawn(async move |_, cx| {
             let result = job.await;
-            let _ = me.update(cx, |me, cx| {
+            me.update(cx, |me, cx| {
                 me.saving = false;
                 match result {
-                    Ok(w) => {
+                    Ok(Saved::Written(written)) => {
                         me.saved = text.clone();
+                        me.path = written.path;
                         me.begun_as = me.path.clone();
                         me.base = text;
+                        me.begun = None;
+                        me.over = Some(Over::Version(written.version));
                         me.saved_at = Some(Instant::now());
-                        me.said = Some(Said::Note(match (me.mode, w.committed) {
+                        me.said = Some(Said::Note(match (me.mode, written.commit) {
                             (Mode::Note, _) => "Filed in the inbox.".into(),
-                            (Mode::Page, true) => format!(
-                                "Saved to the brain as {}.",
-                                &w.revision[..w.revision.len().min(7)]
-                            ),
-                            (Mode::Page, false) => "The brain already reads this way.".into(),
+                            (Mode::Page, Some(commit)) if commit.is_empty() => {
+                                "Saved to the brain.".into()
+                            }
+                            (Mode::Page, Some(commit)) => {
+                                format!("Saved to the brain as {}.", &commit[..commit.len().min(7)])
+                            }
+                            (Mode::Page, None) => "The brain already reads this way.".into(),
                         }));
-                        if let Some(cache) = me.cache.clone() {
-                            drop_draft(&cache, &me.path);
-                            drop_draft(&cache, &draft_path);
-                        }
                         me.fresh = None;
-                        // Written on while it saved: kept as a draft again.
-                        me.keep(cx);
+                        // What was written since is kept under the page's
+                        // name before the draft under the old one goes.
+                        me.keep_draft(true, cx);
+                        if let Some(folder) = me.brain.folder()
+                            && draft_path != me.path
+                        {
+                            drop_draft(folder, &draft_path);
+                        }
                         cx.emit(EditorEvent::Saved);
                     }
-                    Err(NotSaved::Changed(theirs)) => {
+                    Ok(Saved::Changed(Some(theirs))) => {
                         // Changed meanwhile: the next save writes over it.
-                        me.base = theirs;
+                        me.begun.get_or_insert(me.writes_over());
+                        me.base = theirs.text;
+                        me.over = Some(Over::Version(theirs.version));
                         me.said = Some(Said::Refused(
                             "This page changed in the brain since you began. Ctrl+S again \
                              writes yours over theirs, and theirs is lost; Done keeps yours \
@@ -1011,19 +1072,86 @@ impl Editor {
                         ));
                         cx.emit(EditorEvent::NotSaved);
                     }
-                    Err(NotSaved::Refused(why)) => {
-                        // A note not filed keeps its draft's name until it is.
-                        if named {
-                            me.path = draft_path.clone();
-                        }
-                        me.said = Some(Said::Refused(plain_refusal(&why.message)));
+                    Ok(Saved::Changed(None)) => {
+                        me.begun.get_or_insert(me.writes_over());
+                        me.base = String::new();
+                        me.over = Some(Over::Nothing);
+                        me.said = Some(Said::Refused(
+                            "This page was taken out of the brain since you began. Ctrl+S \
+                             again writes yours as a new page; Done keeps it as a draft."
+                                .into(),
+                        ));
+                        cx.emit(EditorEvent::NotSaved);
+                    }
+                    Err(why) => {
+                        me.said = Some(Said::Refused(why.message));
                         cx.emit(EditorEvent::NotSaved);
                     }
                 }
+                // Written on while it saved, or not saved: kept as a draft.
+                me.keep_draft(true, cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+}
+
+/// What a save writes.
+enum Place {
+    /// The page at this path.
+    Of(String),
+    /// A new page, at the first path from this stem that no page has.
+    First(String),
+}
+
+/// How a save ended.
+enum Saved {
+    Written(Written),
+    /// Not written: someone else changed the page meanwhile, and this is how
+    /// it is now. None: it is gone.
+    Changed(Option<Shown>),
+}
+
+/// How many names a new note is tried under.
+const NAMES: usize = 1000;
+
+async fn write(
+    brain: Brain,
+    name: Place,
+    text: String,
+    message: String,
+    over: Option<Over>,
+) -> Result<Saved, Error> {
+    let path = match name {
+        Place::Of(path) => path,
+        Place::First(stem) => {
+            for n in 1..=NAMES {
+                let path = match n {
+                    1 => format!("{stem}.md"),
+                    n => format!("{stem}-{n}.md"),
+                };
+                match brain.write(&path, &text, &message, Over::Nothing).await {
+                    Ok(written) => return Ok(Saved::Written(written)),
+                    Err(NotWritten::Changed) => {}
+                    Err(NotWritten::Refused(why)) => return Err(why),
+                }
+            }
+            let why = format!("{NAMES} notes are called {stem} already");
+            return Err(Error::new("no_name_left", why));
+        }
+    };
+    if let Some(over) = over {
+        match brain.write(&path, &text, &message, over).await {
+            Ok(written) => return Ok(Saved::Written(written)),
+            Err(NotWritten::Changed) => {}
+            Err(NotWritten::Refused(why)) => return Err(why),
+        }
+    }
+    match brain.show(&path).await {
+        Ok(theirs) => Ok(Saved::Changed(Some(theirs))),
+        Err(error) if is_gone(&error) => Ok(Saved::Changed(None)),
+        Err(error) => Err(error),
     }
 }
 
@@ -1365,20 +1493,6 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_says_what_the_check_found() {
-        let said = "brain: brain check refuses this commit; fix and commit again (nothing was \
-                    committed):\nbroken link [[nope]] in a.md";
-        assert_eq!(
-            plain_refusal(said),
-            "The brain's check found: broken link [[nope]] in a.md"
-        );
-        assert_eq!(
-            plain_refusal(" x has an uncommitted change "),
-            "x has an uncommitted change"
-        );
-    }
-
-    #[test]
     fn find_ignores_case_and_keeps_to_letters() {
         assert_eq!(find_all("Sky and sky", "sky"), [0..3, 8..11]);
         assert_eq!(find_all("äsky", "sky"), [2..5]);
@@ -1391,6 +1505,7 @@ mod tests {
         let d = Draft {
             path: "knowledge/a/b.md".into(),
             base: "old".into(),
+            version: Some("v1".into()),
             text: "new".into(),
         };
         keep_draft(&dir, &d).unwrap();
@@ -1409,6 +1524,7 @@ mod tests {
         let note = |path: &str| Draft {
             path: path.into(),
             base: String::new(),
+            version: None,
             text: format!("# {path}"),
         };
         for p in ["caught/note-900", "caught/note-1000", "knowledge/a.md"] {

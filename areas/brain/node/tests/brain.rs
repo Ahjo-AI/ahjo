@@ -188,25 +188,25 @@ async fn reads_a_page_with_its_links_and_backlinks() {
             .unwrap()
             .starts_with("# Tiled upscaling")
     );
-    let links: Vec<(&str, Option<&str>)> = page["links"]
+    let mut links: Vec<(&str, Option<&str>)> = page["links"]
         .as_array()
         .unwrap()
         .iter()
         .map(|l| (l["target"].as_str().unwrap(), l["page"]["path"].as_str()))
         .collect();
+    links.sort();
     assert_eq!(
         links,
         [
-            ("seams", Some("knowledge/upscaling/seams.md")),
-            ("Bench results", Some("evidence/bench.md")),
             (
                 "../../evidence/study/README.md",
                 Some("evidence/study/README.md")
             ),
+            ("Bench results", Some("evidence/bench.md")),
+            ("seams", Some("knowledge/upscaling/seams.md")),
             ("vram-budget", None),
         ]
     );
-    assert_eq!(page["links"][1]["page"]["title"], "Bench results");
     // By title, each once; code and dot-folders do not link.
     assert_eq!(
         paths(&page["backlinks"]),
@@ -251,30 +251,178 @@ async fn save_route_rejects_a_stale_page_revision() {
     );
 }
 
+/// The caller writes its next text over the commit a write is answered with,
+/// so one that somebody else made right after it is never that commit.
 #[tokio::test]
-async fn related_pages_include_links_and_selective_shared_tags() {
+async fn a_write_is_never_answered_with_somebody_elses_later_commit() {
+    let corpus = shelved("overtaken");
+    let writes = citadel_writes(&corpus.0, Asked::default()).await;
+    let addr = serve_brain(Some(&corpus.0), Some(&writes)).await;
+    let tiles = "knowledge/tiles.md";
+    let write = |over: Value| {
+        let mut asked = json!({"path": tiles, "text": "# Mine\n", "summary": OVERTAKEN});
+        asked
+            .as_object_mut()
+            .unwrap()
+            .extend(over.as_object().unwrap().clone());
+        asked
+    };
+    let log = || git(&corpus.0, &["log", "--format=%H", "--", tiles]);
+
+    let (status, made) = request(addr, "brain_write", write(json!({"new": true}))).await;
+    assert_eq!(status, 200, "{made}");
+    let hash = made["commit"]["hash"].as_str().unwrap().to_owned();
+    assert_eq!(log().lines().nth(1), Some(hash.as_str()), "its own commit");
+    let mut next = write(json!({"base": hash}));
+    next["text"] = "# Mine again\n".into();
+    let (status, _) = request(addr, "brain_write", next).await;
+    assert_eq!(status, 409, "theirs is not written over unseen");
+
+    // Citadel itself may read the commit only after somebody else's.
+    let mut late = write(json!({"replace": true}));
+    late["text"] = "# Mine at last\n".into();
+    late["summary"] = OVERTAKEN_EARLY.into();
+    let (status, late) = request(addr, "brain_write", late).await;
+    assert_eq!((status, &late["committed"]), (200, &json!(true)), "{late}");
+    assert_eq!(late["commit"]["hash"], "", "theirs is not named");
+
+    // One that changed nothing has no commit of its own to name.
+    corpus.write(tiles, "# Mine\n");
+    git(&corpus.0, &["commit", "-qam", "Mine"]);
+    let (status, same) = request(addr, "brain_write", write(json!({"replace": true}))).await;
+    assert_eq!(status, 200, "{same}");
+    assert_eq!(
+        (&same["committed"], &same["commit"]["hash"]),
+        (&json!(false), &json!(""))
+    );
+
+    // Nor is the page made again by somebody the removal.
+    let head = git(&corpus.0, &["rev-parse", "HEAD"]);
+    let gone = json!({"path": tiles, "summary": OVERTAKEN, "base": head.trim()});
+    let (status, gone) = request(addr, "brain_delete", gone).await;
+    assert_eq!(status, 200, "{gone}");
+    let own = log().lines().nth(1).unwrap().to_owned();
+    assert_eq!(gone["commit"]["hash"], own.as_str(), "{gone}");
+}
+
+/// The pages may be a folder of a larger repository.
+#[tokio::test]
+async fn a_write_names_its_commit_also_in_a_folder_of_a_repository() {
+    let corpus = shelved("inner");
+    let inner = corpus.0.join("knowledge");
+    let writes = citadel_writes(&inner, Asked::default()).await;
+    let addr = serve_brain(Some(&inner), Some(&writes)).await;
+    let asked = json!({"path": "tiles.md", "text": "# Mine\n", "summary": "Add", "new": true});
+    let (status, made) = request(addr, "brain_write", asked).await;
+    assert_eq!(status, 200, "{made}");
+    let head = git(&corpus.0, &["rev-parse", "HEAD"]);
+    assert_eq!(made["commit"]["hash"], head.trim());
+}
+
+#[tokio::test]
+async fn related_pages_are_those_it_links_to_and_those_that_link_to_it() {
     let corpus = Corpus::new("related");
-    corpus.write(
-        "notes/a.md",
-        "---\ntags: [Shared, common]\n---\n# A\n\n[[b]]\n",
-    );
-    corpus.write("notes/b.md", "---\ntags: [common]\n---\n# B\n");
-    corpus.write(
-        "notes/c.md",
-        "---\ntags:\n  - shared\n  - common\n---\n# C\n",
-    );
+    corpus.write("notes/a.md", "# A\n\n[[b]] and [[a]] itself\n");
+    corpus.write("notes/b.md", "# B\n\n[[a]]\n");
+    corpus.write("notes/c.md", "# C\n");
     corpus.write("notes/d.md", "# D\n\n[[a]]\n");
-    for i in 0..4 {
-        corpus.write(&format!("notes/filler{i}.md"), "# Filler\n");
-    }
     let addr = serve_brain(Some(&corpus.0), None).await;
     let (_, page) = get(addr, "brain_read?path=notes/a.md").await;
+    assert_eq!(paths(&page["related"]), ["notes/b.md", "notes/d.md"]);
+    let (_, page) = get(addr, "brain_read?path=notes/b.md").await;
+    assert_eq!(paths(&page["related"]), ["notes/a.md"]);
+}
+
+/// The brain from before Ahjo Brain has no policy file, so the node says which
+/// of its pages an app shows, which are records and which wait in the inbox.
+#[tokio::test]
+async fn an_app_keeps_the_pages_of_a_brain_from_before_by_its_old_rules() {
+    let corpus = Corpus::new("sync");
+    for (path, text) in [
+        (
+            "knowledge/tea/tea.md",
+            "# Tea\n\nOf [[water]] and [[study]].\n",
+        ),
+        ("knowledge/tea/water.md", "# Water\n"),
+        (
+            "knowledge/_inbox/fog.md",
+            "---\norigin: ahjo-brain\n---\n# Fog\n",
+        ),
+        ("knowledge/MAP.md", "# Map\n"),
+        ("knowledge/maps/tea.md", "# Tea map\n"),
+        ("evidence/study.md", "# Loose\n"),
+        ("evidence/trials/study.md", "# Study\n"),
+        ("projects/kite/project-kite.md", "# Kite\n"),
+        ("projects/kite/README.md", "# Beside it\n"),
+        ("self/pace.md", "# Pace\n"),
+        ("drafts/x.md", "# Elsewhere\n"),
+    ] {
+        corpus.write(path, text);
+    }
+    git(&corpus.0, &["init", "-q"]);
+    git(&corpus.0, &["add", "-A"]);
+    git(&corpus.0, &["commit", "-q", "-m", "First"]);
+    let addr = serve_brain(Some(&corpus.0), None).await;
+
+    let first = synced(addr, json!({}), |said| said["partial"].is_null()).await;
+    assert_eq!(first["is_whole"], true);
+    let mut pages: Vec<(&str, bool, bool)> = (first["pages"].as_array().unwrap().iter())
+        .map(|page| {
+            let is = |name: &str| page[name].as_bool().unwrap();
+            let path = page["page"]["path"].as_str().unwrap();
+            (path, is("is_record"), is("is_inbox"))
+        })
+        .collect();
+    pages.sort();
     assert_eq!(
-        paths(&page["related"]),
-        ["notes/b.md", "notes/c.md", "notes/d.md"]
+        pages,
+        [
+            ("evidence/study.md", true, false),
+            ("evidence/trials/study.md", true, false),
+            ("knowledge/_inbox/fog.md", false, true),
+            ("knowledge/tea/tea.md", false, false),
+            ("knowledge/tea/water.md", false, false),
+            ("projects/kite/project-kite.md", false, false),
+            ("self/pace.md", false, false),
+        ]
     );
-    let (_, unrelated) = get(addr, "brain_read?path=notes/b.md").await;
-    assert_eq!(paths(&unrelated["related"]), ["notes/a.md"]);
+
+    // Only what changed is told after that, and the inbox's page is told of
+    // when it has a place.
+    corpus.write(
+        "knowledge/tea/fog.md",
+        "---\norigin: ahjo-brain\n---\n# Fog\n",
+    );
+    std::fs::remove_file(corpus.0.join("knowledge/_inbox/fog.md")).unwrap();
+    git(&corpus.0, &["add", "-A"]);
+    git(&corpus.0, &["commit", "-q", "-m", "File the fog"]);
+    let asked = json!({ "after": first["mark"] });
+    let next = synced(addr, asked, |said| said["gone"] != json!([])).await;
+    assert_eq!(next["is_whole"], false);
+    assert_eq!(next["gone"], json!(["knowledge/_inbox/fog.md"]));
+    assert_eq!(next["pages"][0]["page"]["path"], "knowledge/tea/fog.md");
+    let (_, filed) = get(addr, "brain_list_filed").await;
+    assert_eq!(filed["filed"][0]["path"], "knowledge/_inbox/fog.md");
+    assert_eq!(filed["filed"][0]["to"], json!(["knowledge/tea/fog.md"]));
+    let (_, days) = get(addr, "brain_list_days").await;
+    assert_eq!(days["days"].as_array().unwrap().len(), 1);
+
+    // Reading left nothing of its own with the pages.
+    assert_eq!(git(&corpus.0, &["status", "--porcelain", "--ignored"]), "");
+}
+
+/// What `brain_sync` answers to `asked`, once `is_there` finds it told.
+async fn synced(addr: SocketAddr, asked: Value, is_there: impl Fn(&Value) -> bool) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let (status, said) = request(addr, "brain_sync", asked.clone()).await;
+        assert_eq!(status, 200, "{said}");
+        if is_there(&said) {
+            return said;
+        }
+        assert!(std::time::Instant::now() < deadline, "{said}");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
 }
 
 #[tokio::test]
@@ -336,6 +484,14 @@ async fn citadel(asked: Asked) -> SocketAddr {
     serve(router).await
 }
 
+/// The message of a write that somebody else's commit follows before its
+/// answer is read.
+const OVERTAKEN: &str = "Overtaken";
+
+/// The message of one that it follows before Citadel reads which commit it
+/// made.
+const OVERTAKEN_EARLY: &str = "Overtaken early";
+
 /// A stand-in for Citadel's writes over the corpus at `root`, as Citadel
 /// makes them: each page written or removed is a commit of its own, as
 /// Citadel, its message followed by the caller's origin; refused when the
@@ -363,10 +519,22 @@ async fn citadel_writes(root: &Path, asked: Asked) -> String {
         kept["root"] = json!(claimed);
         w.asked.lock().unwrap().push(kept);
         let removing = route == "delete";
-        let (status, answer) =
-            tokio::task::spawn_blocking(move || apply(&w.root, claimed, &body, removing))
-                .await
-                .unwrap();
+        let (status, answer) = tokio::task::spawn_blocking(move || {
+            let mut answer = apply(&w.root, claimed, &body, removing);
+            let is_early = body["message"] == OVERTAKEN_EARLY;
+            if is_early || body["message"] == OVERTAKEN {
+                let page = body["path"].as_str().unwrap();
+                std::fs::write(w.root.join(page), "# Theirs\n").unwrap();
+                git(&w.root, &["add", "--", page]);
+                git(&w.root, &["commit", "-qam", "Theirs", "--allow-empty"]);
+            }
+            if is_early {
+                answer.1["revision"] = git(&w.root, &["rev-parse", "HEAD"]).trim().into();
+            }
+            answer
+        })
+        .await
+        .unwrap();
         (status, Json(answer))
     }
     async fn write(
@@ -633,7 +801,8 @@ async fn says_what_is_missing() {
             .contains("Citadel")
     );
 
-    assert!(Brain::new(Some(Path::new("/nonexistent/ahjo-80")), None).is_err());
+    let nowhere = Path::new("/nonexistent/ahjo-80");
+    assert!(Brain::new(nowhere, Some(nowhere), None).is_err());
 }
 
 /// Runs git in `dir` as the Librarian, who writes the corpus between edits.

@@ -2,7 +2,9 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
+use crate::pages::{DaysListed, FiledListed, PageMark, PagesSynced};
 use crate::{Collection, Commit, File, Found, Listed, Page, PageRef, Text};
 
 /// Search the brain for pages.
@@ -195,6 +197,29 @@ pub struct BrainCollectionResult {
     pub next_cursor: Option<String>,
 }
 
+/// What changed in the brain's pages, for an app that keeps them. Without
+/// `after`, all of them.
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrainSync {
+    /// The mark of the answer before this one.
+    #[serde(default)]
+    pub after: PageMark,
+}
+
+/// Which pages were worked on, day by day.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrainListDays {}
+
+/// What became of the pages that were in the brain's inbox.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrainListFiled {}
+
+/// The first answer reads every page, and the others what Git holds.
+const READING: Duration = Duration::from_secs(60);
+
 ahjo_core::typed_commands! {
     names NAMES;
     BrainSearch => "brain_search", BrainSearchResults;
@@ -207,4 +232,7 @@ ahjo_core::typed_commands! {
     BrainReadTexts => "brain_read_texts", BrainTextsResult;
     BrainListCollection => "brain_list_collection", BrainCollectionResult;
     BrainSend => "brain_send", BrainSent;
+    BrainSync => "brain_sync", PagesSynced, timeout READING;
+    BrainListDays => "brain_list_days", DaysListed, timeout READING;
+    BrainListFiled => "brain_list_filed", FiledListed, timeout READING;
 }

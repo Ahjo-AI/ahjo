@@ -59,7 +59,7 @@ pub fn orbit(corpus: &Corpus, sky: &Sky, sun: usize, view: Rect, evidence: bool)
     let here = sky.stars[sun];
     let mut groups: Vec<(usize, Vec<usize>, f32)> = vec![];
     for p in corpus.neighbours(sun) {
-        if !evidence && corpus.pages[p].is_evidence() {
+        if !evidence && corpus.pages[p].is_record {
             continue;
         }
         let s = sky.stars[p].system;
@@ -189,16 +189,24 @@ pub fn orbit(corpus: &Corpus, sky: &Sky, sun: usize, view: Rect, evidence: bool)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::corpus::parse;
+    use crate::corpus::{Corpus, made::page};
     use crate::sky::{Placement, layout};
 
     #[test]
     fn evidence_folds_out_of_the_ring() {
-        let corpus = crate::corpus::Corpus::new(vec![
-            parse("knowledge/hub/hub.md", "# Hub\n[[a1]] [[s1]] [[s2]]"),
-            parse("knowledge/hub/a1.md", "# A1"),
-            parse("evidence/sources/hub/s1.md", "---\nkind: source\n---\n# S1"),
-            parse("evidence/sources/hub/s2.md", "---\nkind: source\n---\n# S2"),
+        let corpus = Corpus::new(&[
+            page(
+                "knowledge/hub/hub.md",
+                "Hub",
+                &[
+                    "knowledge/hub/a1.md",
+                    "evidence/sources/hub/s1.md",
+                    "evidence/sources/hub/s2.md",
+                ],
+            ),
+            page("knowledge/hub/a1.md", "A1", &[]),
+            page("evidence/sources/hub/s1.md", "S1", &[]),
+            page("evidence/sources/hub/s2.md", "S2", &[]),
         ]);
         let sky = layout(&corpus, &Placement::new());
         let hub = corpus.by_path("knowledge/hub/hub.md").unwrap();
@@ -226,9 +234,9 @@ mod tests {
     fn a_long_name_gets_room_beside_the_ring() {
         let long = "Time sync without a network";
         assert!(long.len() > orbit::NAME_LINE);
-        let corpus = crate::corpus::Corpus::new(vec![
-            parse("knowledge/hub/hub.md", "# Hub\n[[a1]]"),
-            parse("knowledge/hub/a1.md", &format!("# {long}")),
+        let corpus = Corpus::new(&[
+            page("knowledge/hub/hub.md", "Hub", &["knowledge/hub/a1.md"]),
+            page("knowledge/hub/a1.md", long, &[]),
         ]);
         let sky = layout(&corpus, &Placement::new());
         let hub = corpus.by_path("knowledge/hub/hub.md").unwrap();
@@ -250,11 +258,18 @@ mod tests {
 
     #[test]
     fn every_neighbour_is_one_planet_and_arcs_point_at_their_subjects() {
-        let mut pages = vec![parse("knowledge/hub/hub.md", "# Hub\n[[a1]] [[a2]] [[b1]]")];
-        pages.push(parse("knowledge/a/a1.md", "# A1\n[[a2]]"));
-        pages.push(parse("knowledge/a/a2.md", "# A2\n[[a1]]"));
-        pages.push(parse("knowledge/b/b1.md", "# B1\n[[hub]]"));
-        let corpus = crate::corpus::Corpus::new(pages);
+        let (hub, a1, a2, b1) = (
+            "knowledge/hub/hub.md",
+            "knowledge/a/a1.md",
+            "knowledge/a/a2.md",
+            "knowledge/b/b1.md",
+        );
+        let corpus = Corpus::new(&[
+            page(hub, "Hub", &[a1, a2, b1]),
+            page(a1, "A1", &[a2]),
+            page(a2, "A2", &[a1]),
+            page(b1, "B1", &[hub]),
+        ]);
         let sky = layout(&corpus, &Placement::new());
         let hub = corpus.by_path("knowledge/hub/hub.md").unwrap();
         let view = Rect {

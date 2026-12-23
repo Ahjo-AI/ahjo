@@ -135,6 +135,28 @@ impl Streamed {
     }
 }
 
+/// How long this machine may take to connect to itself. The system connects,
+/// not the server, so a busy one is as quick. Where no one serves a port, WSL
+/// says nothing at all, and Windows takes two seconds to refuse.
+const LOCAL: Duration = Duration::from_secs(1);
+
+async fn connect(addr: &str) -> Result<tokio::net::TcpStream, String> {
+    use tokio::net::{TcpStream, lookup_host};
+    if !(addr.starts_with("127.") || addr.starts_with("localhost:")) {
+        return TcpStream::connect(addr).await.map_err(|e| e.to_string());
+    }
+    // `localhost` may be two places, and be served at the second alone.
+    let mut why = "nothing is served there".to_owned();
+    for at in lookup_host(addr).await.map_err(|e| e.to_string())? {
+        match tokio::time::timeout(LOCAL, TcpStream::connect(at)).await {
+            Ok(Ok(made)) => return Ok(made),
+            Ok(Err(e)) => why = e.to_string(),
+            Err(_) => {}
+        }
+    }
+    Err(why)
+}
+
 async fn exchange(
     base: &str,
     method: &str,
@@ -144,9 +166,7 @@ async fn exchange(
     sent: &AtomicBool,
 ) -> Result<Streamed, String> {
     let (addr, host) = address(base);
-    let mut s = tokio::net::TcpStream::connect(&addr)
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut s = connect(&addr).await?;
     sent.store(method != "GET", Ordering::Relaxed);
     let length = match body {
         Some((kind, b)) => format!("Content-Type: {kind}\r\nContent-Length: {}\r\n", b.len()),

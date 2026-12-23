@@ -4,8 +4,9 @@ use ahjo_brain_contract::{
     commands::{
         BrainChange, BrainChangesResult, BrainCollectionResult, BrainCollectionsResult,
         BrainDelete, BrainDeleted, BrainFilesResult, BrainListChanges, BrainListCollection,
-        BrainListCollections, BrainListFiles, BrainPage, BrainRead, BrainReadTexts, BrainSaved,
-        BrainSearch, BrainSearchResults, BrainSend, BrainSent, BrainTextsResult, BrainWrite,
+        BrainListCollections, BrainListDays, BrainListFiled, BrainListFiles, BrainPage, BrainRead,
+        BrainReadTexts, BrainSaved, BrainSearch, BrainSearchResults, BrainSend, BrainSent,
+        BrainSync, BrainTextsResult, BrainWrite,
     },
 };
 use ahjo_core::{Error, TypedCommand};
@@ -96,6 +97,15 @@ pub fn commands(
         ),
         command(&ctx, Effect::Reads, collection),
         command(&ctx, Effect::Writes, send),
+        command(&ctx, Effect::Reads, |ctx, args: BrainSync| async move {
+            ctx.brain.synced(args.after).await.map_err(refused)
+        }),
+        command(&ctx, Effect::Reads, |ctx, _: BrainListDays| async move {
+            ctx.brain.worked().await.map_err(refused)
+        }),
+        command(&ctx, Effect::Reads, |ctx, _: BrainListFiled| async move {
+            ctx.brain.filed().await.map_err(refused)
+        }),
     ]
 }
 

@@ -168,6 +168,10 @@ impl Drop for Unfinished {
         #[cfg(windows)]
         if let Ok(found) = fs::metadata(&self.0) {
             let mut rights = found.permissions();
+            #[expect(
+                clippy::permissions_set_readonly_false,
+                reason = "it opens a file to everyone on Unix, and this is Windows"
+            )]
             rights.set_readonly(false);
             let _ = fs::set_permissions(&self.0, rights);
         }

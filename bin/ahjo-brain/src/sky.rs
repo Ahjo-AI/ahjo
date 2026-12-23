@@ -143,7 +143,7 @@ pub fn layout(corpus: &Corpus, previous: &Placement) -> Sky {
         .map(|(s, subject)| {
             let name = subject.id.rsplit('/').next().unwrap_or(&subject.id);
             let pages = &subject.pages;
-            let ev = |p: usize| corpus.pages[p].is_evidence();
+            let ev = |p: usize| corpus.pages[p].is_record;
             let topic = |p: usize| corpus.pages[p].kind == "topic";
             let named = |p: usize| corpus.pages[p].slug == name;
             let candidates: Vec<usize> = pages
@@ -188,7 +188,7 @@ pub fn layout(corpus: &Corpus, previous: &Placement) -> Sky {
     for (s, sys) in systems.iter().enumerate() {
         let pages = &corpus.subjects[sys.subject].pages;
         let turn = hash(ids[s]) * std::f32::consts::TAU;
-        let ev = |p: usize| corpus.pages[p].is_evidence();
+        let ev = |p: usize| corpus.pages[p].is_record;
         let mut placed = 0;
         if let Some(core) = sys.core {
             stars[core] = Star {
@@ -443,36 +443,35 @@ fn settle_into(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::corpus::{Corpus, parse};
+    use crate::corpus::Corpus;
+    use crate::corpus::made::{of_kind, page};
 
     /// A made-up brain: three subjects that cite each other, evidence, and a
     /// stray. Nothing from the real brain.
     pub fn sample() -> Corpus {
-        let mut pages = vec![];
-        let mut page = |path: &str, text: &str| pages.push(parse(path, text));
-        page(
+        let (sky, moon, sun) = (
             "knowledge/sky/sky.md",
-            "---\nkind: topic\n---\n# Sky\n[[moon]] [[sun]] [[tide]]",
+            "knowledge/sky/moon.md",
+            "knowledge/sky/sun.md",
         );
-        page("knowledge/sky/moon.md", "# Moon\n[[sky]]");
-        page("knowledge/sky/sun.md", "# Sun\n[[sky]] [[tide]]");
-        page("knowledge/sky/lost.md", "# Lost\nno links");
-        page(
-            "knowledge/sea/sea.md",
-            "---\nkind: topic\n---\n# Sea\n[[tide]] [[sky]]",
-        );
-        page("knowledge/sea/tide.md", "# Tide\n[[sea]]");
-        for i in 0..30 {
-            page(
-                &format!("evidence/sources/sea/s{i}.md"),
-                "---\nkind: source\n---\n# S\n[[sea]]",
-            );
-        }
-        page(
-            "projects/boat/project-boat.md",
-            "---\nkind: topic\n---\n# Boat\n[[sea]]",
-        );
-        Corpus::new(pages)
+        let (sea, tide) = ("knowledge/sea/sea.md", "knowledge/sea/tide.md");
+        let mut pages = vec![
+            of_kind("topic", page(sky, "Sky", &[moon, sun, tide])),
+            page(moon, "Moon", &[sky]),
+            page(sun, "Sun", &[sky, tide]),
+            page("knowledge/sky/lost.md", "Lost", &[]),
+            of_kind("topic", page(sea, "Sea", &[tide, sky])),
+            page(tide, "Tide", &[sea]),
+            of_kind(
+                "topic",
+                page("projects/boat/project-boat.md", "Boat", &[sea]),
+            ),
+        ];
+        pages.extend((0..30).map(|i| {
+            let path = format!("evidence/sources/sea/s{i}.md");
+            of_kind("source", page(&path, "S", &[sea]))
+        }));
+        Corpus::new(&pages)
     }
 
     #[test]

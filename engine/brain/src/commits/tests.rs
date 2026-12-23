@@ -102,6 +102,7 @@ impl Repository {
             sources: self.dir.path().join("sources"),
             index: self.dir.path().join("index"),
             model: None,
+            policy: String::new(),
         }
     }
 
@@ -244,6 +245,7 @@ fn a_process_that_dies() {
         index: std::env::var_os("BRAIN_INDEX").unwrap().into(),
         pages,
         model: None,
+        policy: String::new(),
     });
     if let Some(does) = does.strip_prefix("write ") {
         let _ = writes::run(&brain.unwrap(), does);

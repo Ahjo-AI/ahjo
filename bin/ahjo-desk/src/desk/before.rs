@@ -11,9 +11,7 @@ use ahjo_app_kit::Error;
 use ahjo_app_kit::link::http;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use super::{
-    DESK, Listed, Unread, WorldGiven, behind_a_proxy, json, no_answer, request, unreadable,
-};
+use super::{DESK, Listed, Unread, WorldGiven, json, request};
 use crate::model::Ask;
 
 /// Every ask of the desk at `base`; none when what answers has no such
@@ -28,8 +26,8 @@ pub async fn asks(base: String) -> Result<Option<Vec<Ask>>, Unread> {
         Duration::from_secs(10),
     )
     .await
-    .map_err(|e| Unread::Away(no_answer(DESK, &e)))?;
-    if let Some(away) = behind_a_proxy(status) {
+    .map_err(|e| Unread::Away(DESK.no_answer(&e)))?;
+    if let Some(away) = DESK.behind_a_proxy(status, &bytes) {
         return Err(Unread::Away(away));
     }
     if status == 404 {
@@ -41,7 +39,7 @@ pub async fn asks(base: String) -> Result<Option<Vec<Ask>>, Unread> {
     }
     serde_json::from_slice(&bytes)
         .map(Some)
-        .map_err(|e| Unread::Wrong(unreadable(DESK, "asks", e)))
+        .map_err(|e| Unread::Wrong(DESK.unreadable("asks", e)))
 }
 
 pub async fn desks(base: String) -> Result<Vec<Listed>, Error> {
@@ -54,7 +52,7 @@ pub async fn desks(base: String) -> Result<Vec<Listed>, Error> {
         Duration::from_secs(10),
     )
     .await?;
-    serde_json::from_slice(&bytes).map_err(|e| unreadable(DESK, "list of desks", e))
+    serde_json::from_slice(&bytes).map_err(|e| DESK.unreadable("list of desks", e))
 }
 
 /// The desk's world. A desk older than worlds answers 404: it has none.
@@ -68,10 +66,10 @@ pub async fn world(base: String) -> Result<WorldGiven, Error> {
         Duration::from_secs(10),
     )
     .await
-    .map_err(|e| no_answer(DESK, &e))?;
+    .map_err(|e| DESK.no_answer(&e))?;
     match status {
         404 => Ok(WorldGiven::default()),
-        200..300 => serde_json::from_slice(&bytes).map_err(|e| unreadable(DESK, "world", e)),
+        200..300 => serde_json::from_slice(&bytes).map_err(|e| DESK.unreadable("world", e)),
         _ => Err(Error::new("refused", http::error_text(status, &bytes))),
     }
 }
@@ -121,9 +119,9 @@ pub async fn attach(
         Duration::from_secs(60),
     )
     .await
-    .map_err(|e| no_answer(DESK, &e))?;
+    .map_err(|e| DESK.no_answer(&e))?;
     match status {
-        200..=299 => serde_json::from_slice(&body).map_err(|e| unreadable(DESK, "answer", e)),
+        200..=299 => serde_json::from_slice(&body).map_err(|e| DESK.unreadable("answer", e)),
         // A desk server from before pictures: it says so in its own way.
         404 => Err(Error::new(
             "no_pictures",
@@ -146,7 +144,7 @@ pub async fn tie(base: String, id: String, session: String) -> Result<Ask, Error
         Duration::from_secs(15),
     )
     .await?;
-    serde_json::from_slice(&bytes).map_err(|e| unreadable(DESK, "answer", e))
+    serde_json::from_slice(&bytes).map_err(|e| DESK.unreadable("answer", e))
 }
 
 /// Puts his marks on an ask (the whole list), refused when the ask moved
@@ -167,7 +165,7 @@ pub async fn save_marks(
         Duration::from_secs(15),
     )
     .await?;
-    serde_json::from_slice(&bytes).map_err(|e| unreadable(DESK, "answer", e))
+    serde_json::from_slice(&bytes).map_err(|e| DESK.unreadable("answer", e))
 }
 
 pub fn media_url(base: &str, ask: &str, round: u32, media: &str, small: bool) -> String {
@@ -187,7 +185,7 @@ pub async fn answer(base: String, id: String, payload: serde_json::Value) -> Res
         Duration::from_secs(15),
     )
     .await?;
-    serde_json::from_slice(&bytes).map_err(|e| unreadable(DESK, "answer", e))
+    serde_json::from_slice(&bytes).map_err(|e| DESK.unreadable("answer", e))
 }
 
 /// Drops an open ask: it leaves his list, with `comment` when he wrote
@@ -207,7 +205,7 @@ pub async fn drop_ask(base: String, id: String, comment: String) -> Result<Ask, 
         Duration::from_secs(15),
     )
     .await?;
-    serde_json::from_slice(&bytes).map_err(|e| unreadable(DESK, "drop", e))
+    serde_json::from_slice(&bytes).map_err(|e| DESK.unreadable("drop", e))
 }
 
 /// Follows a desk's `/events` while `live` holds `generation`: each change

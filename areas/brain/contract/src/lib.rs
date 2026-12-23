@@ -12,6 +12,8 @@ pub const NOT_FOUND: &str = "not_found";
 pub const CONFLICT: &str = "conflict";
 pub const TOO_LARGE: &str = "too_large";
 pub const UNAVAILABLE: &str = "unavailable";
+/// The node is connected to an Ahjo Brain whose server does not answer.
+pub const NO_SERVER: &str = "no_server";
 pub const BRAIN_ERROR: &str = "brain_error";
 /// Citadel's brain check refused the change (a broken link, missing front
 /// matter); the message says what to fix.

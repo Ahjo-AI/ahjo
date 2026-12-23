@@ -73,18 +73,10 @@ impl BrainApp {
                             .rounded_full()
                             .bg(t.error),
                     )
-                    .child(
-                        div().flex_1().min_w_0().child(match &self.place.from {
-                            Some(r) => format!(
-                                "{}'s search is not answering, so only titles and aliases \
-                             are matched here.",
-                                r.name
-                            ),
-                            None => "Citadel is not answering, so only titles and aliases are \
-                                 matched here."
-                                .to_string(),
-                        }),
-                    ),
+                    .child(div().flex_1().min_w_0().child(
+                        "The brain is not answering, so only titles and aliases are \
+                             matched here.",
+                    )),
             );
         }
         if self.results.is_empty() && self.answered == self.asked {
@@ -544,12 +536,20 @@ impl BrainApp {
             .corpus
             .neighbours(page)
             .into_iter()
-            .filter(|&p| data.corpus.pages[p].is_evidence())
+            .filter(|&p| data.corpus.pages[p].is_record)
             .count();
         if n == 0 {
             return None;
         }
         let free = self.free();
+        // Without a list beside the sky, what the search says under its
+        // field is in this corner: while one is typed, what it found.
+        let is_under = !self.query.is_empty() && free.x == 0.;
+        if is_under && (self.typing || self.results.is_empty()) {
+            return None;
+        }
+        let is_told = is_under && self.away.is_some();
+        let below = if is_told { search::AWAY } else { 0. };
         let (words, act) = if self.fold_evidence {
             (format!("{n} evidence folded away"), "Show")
         } else {
@@ -560,7 +560,7 @@ impl BrainApp {
                 .id("evidence")
                 .absolute()
                 .left(px(free.x + chrome::INSET))
-                .top(px(free.y))
+                .top(px(free.y + below))
                 .h(px(chrome::SWITCH_HEIGHT))
                 .flex()
                 .items_center()
@@ -580,15 +580,60 @@ impl BrainApp {
 
     /// Whose brain is read, as the switch says it.
     pub(super) fn source_label(&self) -> String {
-        match (&self.place.from, &self.away_from) {
-            (Some(r), Some(_)) => format!("{}'s brain, as last copied", r.name),
-            (Some(r), None) => format!("{}'s brain", r.name),
-            (None, _) => "This machine's brain".to_string(),
+        let whose = match self.brain.from() {
+            Some(r) => format!("{}'s brain", r.name),
+            None => "The brain".to_string(),
+        };
+        match self.away_from {
+            Some(_) => format!("{whose}, as last read"),
+            None => whose,
         }
     }
 
-    /// Whose brain is read, at the foot of the search column: this
-    /// machine's, or one of the others Ahjo Swarm knows, in a list it opens.
+    /// What the foot says of the brain's commits, and whether some are not
+    /// pushed; none when all is well.
+    pub(super) fn push_words(&self) -> Option<(&'static str, bool)> {
+        self.data.as_ref()?;
+        match &self.news.pushes {
+            Pushes::Fine => None,
+            Pushes::Failed(_) => Some(("Not pushed", true)),
+            Pushes::Untold => Some(("Pushes not reported", false)),
+        }
+    }
+
+    /// The brain's commits that are not pushed, or that nobody can tell, at
+    /// the foot; why, and what to do, in its tip.
+    pub(super) fn push_pill(&self, t: &Theme) -> Option<AnyElement> {
+        let (words, is_failed) = self.push_words()?;
+        let tip = match &self.news.pushes {
+            Pushes::Failed(text) => text.clone(),
+            _ => "This brain is read through Ahjo Swarm's node, which does not say \
+                  whether its commits were pushed."
+                .to_string(),
+        };
+        Some(
+            div()
+                .id("pushes")
+                .debug_selector(|| "pushes".into())
+                .occlude()
+                .h(px(chrome::SWITCH_HEIGHT))
+                .px(px(chrome::SWITCH_PAD_X))
+                .flex()
+                .items_center()
+                .rounded(px(chrome::RADIUS))
+                .bg(veil(t, chrome::PANEL_ALPHA))
+                .text_color(if is_failed { t.text2 } else { t.dim })
+                .tooltip(kit::tip(tip))
+                .when(is_failed, |d| {
+                    d.child(div().mr(px(8.)).size(px(7.)).rounded_full().bg(t.error))
+                })
+                .child(words)
+                .into_any_element(),
+        )
+    }
+
+    /// Whose brain is read, at the foot of the search column: the one used
+    /// here, or one of the others Ahjo Swarm knows, in a list it opens.
     pub(super) fn source_switch(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let label = self.source_label();
         let tip = match &self.away_from {
@@ -734,7 +779,7 @@ impl BrainApp {
         let Some(data) = self.data.clone() else {
             return list;
         };
-        let pending = self.place.from.is_none() && self.filed.is_none();
+        let pending = self.filed.is_none();
         if rows.is_empty() && !pending {
             return list.child(
                 div()
@@ -857,7 +902,9 @@ impl BrainApp {
                         )
                         .child(age(caught(
                             &f.origin,
-                            reader::since(f.when.max(0) as u64 * 1_000_000_000, now),
+                            f.when.map_or_else(String::new, |when| {
+                                reader::since(when.max(0) as u64 * 1_000_000_000, now)
+                            }),
                         )))
                 }
             };
@@ -868,34 +915,18 @@ impl BrainApp {
                 cx.listener(move |me, _, window, cx| me.pick_inbox(pick.clone(), window, cx)),
             ));
         }
-        match (&self.place.from, &self.filed) {
-            (Some(r), _) => {
-                list = list.child(
-                    div()
-                        .px(px(search::ROW_PAD_X))
-                        .py(px(search::ROW_PAD_Y))
-                        .text_size(px(search::SNIPPET))
-                        .text_color(t.dim)
-                        .child(format!(
-                            "Which notes agents filed shows on {}'s own machine.",
-                            r.name
-                        )),
-                )
-            }
-            (None, Some(Err(e))) => {
-                list = list.child(
-                    div()
-                        .px(px(search::ROW_PAD_X))
-                        .py(px(search::ROW_PAD_Y))
-                        .text_size(px(search::SNIPPET))
-                        .text_color(t.dim)
-                        .child(format!(
-                            "Which notes agents filed did not read: {}",
-                            e.message
-                        )),
-                )
-            }
-            _ => {}
+        if let Some(Err(e)) = &self.filed {
+            list = list.child(
+                div()
+                    .px(px(search::ROW_PAD_X))
+                    .py(px(search::ROW_PAD_Y))
+                    .text_size(px(search::SNIPPET))
+                    .text_color(t.dim)
+                    .child(format!(
+                        "Which notes agents filed did not read: {}",
+                        e.message
+                    )),
+            );
         }
         list
     }
@@ -1075,7 +1106,7 @@ impl BrainApp {
                     .tooltip(kit::tip("Send it to a session, in Ahjo Swarm"))
                     .on_click(cx.listener(|me, _, _, cx| me.send_page(cx))),
             )
-            .when(self.editing.is_none() && self.place.from.is_none(), |d| {
+            .when(self.editing.is_none() && self.away_from.is_none(), |d| {
                 d.child(
                     kit::button(t, "edit", "Edit", kit::Kind::Quiet)
                         .tooltip(kit::tip("Write this page (E)"))

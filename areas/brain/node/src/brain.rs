@@ -1,23 +1,26 @@
-//! Brain: the context corpus. Search goes through Context Citadel; pages are
+//! Brain: the user's pages. A node connected to an Ahjo Brain asks its server
+//! for everything ([`server`]).
+//!
+//! Until the pages are in one, search goes through Context Citadel; pages are
 //! read from the corpus checkout, with the links they make, the pages that
 //! link to them and their history in git. The user's own edits and
-//! removals are written by Citadel, the brain's one writer, each a commit
+//! removals are written by Citadel, that brain's one writer, each a commit
 //! that `brain check` passed. Either half may be left unconfigured, and
 //! then says so; without Citadel the corpus is only read.
-//!
-//! Commands expose search, page reads and writes, and remote corpus copies.
 
 mod citadel;
 mod corpus;
 mod history;
-mod links;
-mod page;
 mod refusal;
+mod server;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ahjo_brain_contract::pages::{DaysListed, FiledListed, PageMark, PagesSynced};
 use ahjo_core::commands::Unset;
+use ahjo_node_kit::{connection, product};
+
 use anyhow::Result;
 use axum::http::StatusCode;
 
@@ -56,6 +59,8 @@ const CHANGES_LIMIT: usize = 200;
 
 /// Where this node's corpus and search are.
 pub struct Brain {
+    /// The node's folder, which keeps its connections.
+    dir: PathBuf,
     corpus: Option<Arc<corpus::Corpus>>,
     citadel: Option<citadel::Citadel>,
     /// One write at a time, held until Citadel answers, so the commit read
@@ -73,20 +78,34 @@ pub struct Read<T> {
 
 impl Brain {
     /// The Brain over the corpus checkout at `corpus`, searched through the
-    /// Citadel at `citadel` (`http://host:port`). A root that is not a
-    /// directory or a URL Ahjo cannot reach is an error now rather than at
-    /// the first search.
-    pub fn new(corpus: Option<&Path>, citadel: Option<&str>) -> Result<Brain> {
+    /// Citadel at `citadel` (`http://host:port`), for the node that keeps its
+    /// files in `dir`. A root that is not a directory or a URL Ahjo cannot
+    /// reach is an error now rather than at the first search.
+    pub fn new(dir: &Path, corpus: Option<&Path>, citadel: Option<&str>) -> Result<Brain> {
+        let index = dir.join("brain-index");
+        let corpus = corpus.map(|root| corpus::Corpus::open(root, &index));
         Ok(Brain {
-            corpus: corpus.map(corpus::Corpus::open).transpose()?.map(Arc::new),
+            dir: dir.to_owned(),
+            corpus: corpus.transpose()?.map(Arc::new),
             citadel: citadel.map(citadel::Citadel::new).transpose()?,
             saving: Arc::default(),
         })
     }
 
-    /// Searches through Citadel, as the Brain tab's search does.
-    /// The pages matching `query`, best first, and whether Citadel had more.
+    /// The server of the Ahjo Brain this node is connected to.
+    fn server(&self) -> Result<Option<server::Server>, Refusal> {
+        let peer = connection::peer(&self.dir, product::BRAIN)?;
+        Ok(peer.map(server::Server))
+    }
+
+    /// The pages matching `query`, best first, and whether there were more.
     pub async fn search(&self, query: &str) -> Result<(Vec<Found>, bool), Refusal> {
+        if let Some(server) = self.server()? {
+            return match query.trim() {
+                "" => Ok((Vec::new(), false)),
+                query => server.search(query).await,
+            };
+        }
         let Some(citadel) = &self.citadel else {
             return Err(unconfigured(
                 "No Citadel is configured for search ([brain].citadel)",
@@ -101,10 +120,16 @@ impl Brain {
     /// One page of the corpus, as the Brain tab's reader shows it, with its
     /// history.
     pub async fn page(&self, path: &str) -> Result<Page, Refusal> {
+        if let Some(server) = self.server()? {
+            return server.page(path).await;
+        }
         let corpus = self.corpus()?;
-        let owned = path.to_owned();
-        let mut page = blocking(corpus.clone(), move |c| c.page(&owned)).await?;
-        let (history, error) = history::page(corpus.root(), &page.path).await;
+        let read = |path: String| blocking(corpus.clone(), move |c| c.page(&path));
+        let found = read(path.to_owned()).await?.path;
+        // The text is read last: with a commit that came in between it would
+        // be old, and an editor would write it over that commit unawares.
+        let (history, error) = history::page(corpus.root(), &found).await;
+        let mut page = read(found).await?;
         if let Some(last) = history.first() {
             page.updated = last.time.clone();
             page.author = last.author.clone();
@@ -128,16 +153,19 @@ impl Brain {
         summary: &str,
         precondition: Precondition,
     ) -> Result<Saved, Refusal> {
+        let message = match summary.trim() {
+            "" => format!("Edit {path}"),
+            given => given.to_owned(),
+        };
+        if let Some(server) = self.server()? {
+            return server.save(path, text, message, precondition).await;
+        }
         let corpus = self.corpus()?;
         let citadel = self.writer()?;
         if text.len() as u64 > corpus::PAGE_LIMIT {
             let why = "A page is at most 1 MiB, which the reader reads";
             return Err(Refusal::new(StatusCode::PAYLOAD_TOO_LARGE, why));
         }
-        let message = match summary.trim() {
-            "" => format!("Edit {path}"),
-            given => given.to_owned(),
-        };
         let owned = path.to_owned();
         // A page in the corpus, whether or not it is there yet.
         blocking(corpus.clone(), move |c| c.exists(&owned)).await?;
@@ -149,7 +177,28 @@ impl Brain {
             let changed = citadel
                 .write(&root, &path, &text, &message, &precondition)
                 .await?;
-            let commit = latest(&root, &path).await?.unwrap_or_default();
+            let commit = match changed.revision {
+                // Citadel reads it after the commit, when it may already be
+                // somebody else's: this one's has the text written.
+                Some(made) => {
+                    // From this folder, which may be one of a larger repository.
+                    let at = format!("{made}:./{path}");
+                    match history::git(&root, &["show", &at]).await {
+                        Ok(there) if there == text => history::made(&root, &made).await,
+                        _ => Commit::default(),
+                    }
+                }
+                None => {
+                    let newest = latest(&root, &path).await?.unwrap_or_default();
+                    let now = blocking(corpus.clone(), move |c| c.page(&path)).await;
+                    // The caller saves its next text over the commit named,
+                    // so it is named only while it reads as this text does.
+                    match now.is_ok_and(|now| now.front + &now.body == text) {
+                        true => newest,
+                        false => Commit::default(),
+                    }
+                }
+            };
             Ok(Saved {
                 path: changed.path,
                 committed: changed.committed,
@@ -170,12 +219,15 @@ impl Brain {
         summary: &str,
         base: Option<&str>,
     ) -> Result<(String, Commit), Refusal> {
-        let corpus = self.corpus()?;
-        let citadel = self.writer()?;
         if summary.trim().is_empty() {
             let why = "Say why the page goes (superseded by, abandoned, merged into)";
             return Err(Refusal::new(StatusCode::BAD_REQUEST, why));
         }
+        if let Some(server) = self.server()? {
+            return server.delete(path, summary.trim(), base).await;
+        }
+        let corpus = self.corpus()?;
+        let citadel = self.writer()?;
         let owned = path.to_owned();
         blocking(corpus.clone(), move |c| c.existing(&owned)).await?;
         let one = self.saving.clone().lock_owned().await;
@@ -190,10 +242,15 @@ impl Brain {
             let changed = citadel
                 .delete(&root, &path, &message, base.as_deref())
                 .await?;
-            let commit = latest(&root, &path).await?.ok_or_else(|| {
-                let why = format!("git has no commit removing {path}");
-                Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, why)
-            })?;
+            // The newest that took it out: somebody may have made the page
+            // again since.
+            let page = format!(":(literal){path}");
+            let args = ["log", "-1", "--diff-filter=D", "--format=%H", "--", &page];
+            let removed = history::git(&root, &args).await.unwrap_or_default();
+            let commit = match removed.trim() {
+                "" => Commit::default(),
+                hash => history::made(&root, hash).await,
+            };
             Ok((changed.path, commit))
         })
         .await
@@ -210,11 +267,18 @@ impl Brain {
 
     /// The corpus's collections with their page counts.
     pub async fn collections(&self) -> Result<Vec<Collection>, Refusal> {
-        blocking(self.corpus()?, |c| Ok(c.collections())).await
+        if let Some(server) = self.server()? {
+            return server.collections().await;
+        }
+        blocking(self.corpus()?, |c| c.collections()).await
     }
 
     /// One collection's pages, each with when it last changed and by whom.
     pub async fn collection(&self, name: &str) -> Result<Read<Vec<Listed>>, Refusal> {
+        if let Some(server) = self.server()? {
+            let found = server.collection(name).await?;
+            return Ok(Read { found, error: None });
+        }
         let corpus = self.corpus()?;
         let owned = name.to_owned();
         let pages = blocking(corpus.clone(), move |c| c.collection(&owned)).await?;
@@ -236,14 +300,21 @@ impl Brain {
     /// The newest `limit` commits, each with the pages it touched that are
     /// still in the corpus, by title.
     pub async fn changes(&self, limit: Option<usize>) -> Result<Read<Vec<Change>>, Refusal> {
-        let corpus = self.corpus()?;
         let limit = limit.unwrap_or(CHANGES_DEFAULT).min(CHANGES_LIMIT);
+        if let Some(server) = self.server()? {
+            let found = server.changes(limit).await?;
+            return Ok(Read { found, error: None });
+        }
+        let corpus = self.corpus()?;
         let (log, error) = history::changes(corpus.root(), limit).await;
         let found = blocking(corpus, move |c| {
+            let pages = c.references()?;
             Ok(log
                 .into_iter()
                 .map(|change| Change {
-                    pages: change.files.iter().filter_map(|f| c.page_ref(f)).collect(),
+                    pages: (change.files.iter())
+                        .filter_map(|file| pages.get(file).cloned())
+                        .collect(),
                     commit: change.commit,
                 })
                 .collect())
@@ -254,17 +325,23 @@ impl Brain {
 
     /// Every page file with its size and when it last changed.
     pub async fn files(&self) -> Result<Vec<File>, Refusal> {
-        blocking(self.corpus()?, |c| Ok(c.listing())).await
+        self.only_before()?;
+        blocking(self.corpus()?, |c| c.listing()).await
     }
 
     /// The whole texts of the pages at `paths`, at most
     /// [`corpus::TEXTS_LIMIT`] at a time; one not there is left out.
     pub async fn texts(&self, paths: Vec<String>) -> Result<Vec<Text>, Refusal> {
+        self.only_before()?;
         blocking(self.corpus()?, move |c| c.texts(&paths)).await
     }
 
-    /// The settings left out that something here refuses without.
+    /// The settings left out that something here refuses without: none when
+    /// the brain's own server does it all.
     pub fn unset(&self) -> Vec<Unset> {
+        if !matches!(self.server(), Ok(None)) {
+            return Vec::new();
+        }
         let corpus = Unset::new(
             "[brain] corpus",
             "reading the brain's pages; the folder of its checkout",
@@ -280,6 +357,41 @@ impl Brain {
         .into_iter()
         .filter_map(|(is_unset, unset)| is_unset.then_some(unset))
         .collect()
+    }
+
+    /// An app from before Ahjo Brain copies every file; its server has none
+    /// to hand out.
+    fn only_before(&self) -> Result<(), Refusal> {
+        match self.server()? {
+            None => Ok(()),
+            Some(_) => Err(unconfigured(
+                "The brain is in Ahjo Brain now, and this app is from before that: update the app",
+            )),
+        }
+    }
+
+    /// What changed since `after`, for an app that keeps the pages.
+    pub async fn synced(&self, after: PageMark) -> Result<PagesSynced, Refusal> {
+        match self.server()? {
+            Some(server) => server.synced(after).await,
+            None => blocking(self.corpus()?, |c| c.synced(after)).await,
+        }
+    }
+
+    /// Which pages were worked on, day by day.
+    pub async fn worked(&self) -> Result<DaysListed, Refusal> {
+        match self.server()? {
+            Some(server) => server.worked().await,
+            None => blocking(self.corpus()?, |c| c.worked()).await,
+        }
+    }
+
+    /// What became of the pages that were in the inbox.
+    pub async fn filed(&self) -> Result<FiledListed, Refusal> {
+        match self.server()? {
+            Some(server) => server.filed().await,
+            None => blocking(self.corpus()?, |c| c.filed()).await,
+        }
     }
 
     fn corpus(&self) -> Result<Arc<corpus::Corpus>, Refusal> {

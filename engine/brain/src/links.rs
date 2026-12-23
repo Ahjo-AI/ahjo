@@ -19,19 +19,31 @@ fn is_elsewhere(target: &str) -> bool {
 
 /// The slugs `body`, the page at `path`, links to as written, each once.
 pub fn links(body: &str, path: &str) -> Vec<String> {
-    let text = without_code(body);
-    let wiki = (WIKI.captures_iter(&text)).map(|link| slug_of_name(&link[1]).to_owned());
-    let files = FILE.captures_iter(&text).filter_map(|link| {
-        let target = link.get(1)?.as_str();
-        (!is_elsewhere(target)).then(|| slug_of_path(&beside(path, &decoded(target))).to_owned())
-    });
     let mut found: Vec<String> = Vec::new();
-    for slug in wiki.chain(files) {
-        if !slug.is_empty() && !found.contains(&slug) {
+    for (slug, _) in targets(body, path) {
+        if !found.contains(&slug) {
             found.push(slug);
         }
     }
     found
+}
+
+/// The slug each link in `body`, the page at `path`, is to, and its target as
+/// the text has it, without its part and its label.
+pub fn targets(body: &str, path: &str) -> Vec<(String, String)> {
+    let text = without_code(body);
+    let wiki = (WIKI.captures_iter(&text)).map(|link| {
+        let target = link[1].trim();
+        (slug_of_name(target).to_owned(), target.to_owned())
+    });
+    let files = FILE.captures_iter(&text).filter_map(|link| {
+        let target = link.get(1)?.as_str();
+        let slug = || slug_of_path(&beside(path, &decoded(target))).to_owned();
+        (!is_elsewhere(target)).then(|| (slug(), target.to_owned()))
+    });
+    (wiki.chain(files))
+        .filter(|(slug, _)| !slug.is_empty())
+        .collect()
 }
 
 /// A page that is moved, by its paths before and after.

@@ -15,11 +15,13 @@ use crate::model::Ask;
 use ahjo_app_kit::Error;
 use ahjo_app_kit::connection::{ConnectionEdit, ConnectionListed};
 use ahjo_app_kit::link::http;
+use ahjo_app_kit::link::server::{Product, is_away};
+pub use ahjo_app_kit::link::server::{off, runtime};
 use ahjo_app_kit::settings_file::SettingsFile;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// One desk: a name to show and where its server listens.
@@ -516,59 +518,15 @@ pub fn load_in(launch: &Launch, desks: Option<String>) -> Loaded {
     }
 }
 
-/// The runtime the requests run on, off the UI thread.
-pub fn runtime() -> &'static tokio::runtime::Runtime {
-    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-    RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("desk-net")
-            .enable_all()
-            .build()
-            .expect("the network runtime starts")
-    })
-}
-
-/// Runs `work` on the network runtime, off the UI thread.
-pub async fn off<T: Send + 'static>(
-    work: impl std::future::Future<Output = Result<T, Error>> + Send + 'static,
-) -> Result<T, Error> {
-    runtime()
-        .spawn(work)
-        .await
-        .unwrap_or_else(|e| Err(Error::new("task_failed", e.to_string())))
-}
-
 /// `value` as the JSON a request carries: plain data always writes.
 fn json(value: &impl Serialize) -> String {
     serde_json::to_string(value).expect("plain data writes as JSON")
 }
 
-/// What `who` answered did not read as `what`.
-fn unreadable(who: &str, what: &str, e: impl std::fmt::Display) -> Error {
-    Error::new(
-        "answer_unreadable",
-        format!("{who}'s {what} does not read: {e}"),
-    )
-}
-
-/// Nothing answered from `who` ("the desk", "the node"): it may have
-/// heard, when the request had gone out.
-fn no_answer(who: &str, e: &http::NoAnswer) -> Error {
-    if e.maybe_done {
-        Error::new(
-            "maybe_sent",
-            format!("{e}; it may have reached {who}, so look before answering again"),
-        )
-    } else {
-        Error::new("no_answer", format!("{who} did not answer: {e}"))
-    }
-}
-
 /// A request to `who` at `base`: its body, or the server's words for why
 /// not.
 async fn request(
-    who: &str,
+    who: Product,
     base: &str,
     method: &str,
     path: &str,
@@ -578,7 +536,7 @@ async fn request(
     let body_ref = body.as_ref().map(|b| ("application/json", b.as_bytes()));
     let (status, bytes) = http::send(base, method, path, &[], body_ref, within)
         .await
-        .map_err(|e| no_answer(who, &e))?;
+        .map_err(|e| who.no_answer(&e))?;
     if (200..300).contains(&status) {
         Ok(bytes)
     } else {
@@ -586,7 +544,20 @@ async fn request(
     }
 }
 
-const DESK: &str = "the desk";
+const DESK: Product = Product {
+    name: "desk",
+    title: "Ahjo Desk",
+    who: "the desk",
+    unsure: "look before answering again",
+};
+
+/// Ahjo Swarm's node, which starts sessions and knows them.
+const NODE: Product = Product {
+    name: "swarm",
+    title: "Ahjo Swarm",
+    who: "Ahjo Swarm's node",
+    unsure: "look before doing it again",
+};
 
 /// Why a desk's asks were not read.
 #[derive(Clone, Debug, PartialEq)]
@@ -601,22 +572,12 @@ pub enum Unread {
 
 impl From<Error> for Unread {
     fn from(error: Error) -> Self {
-        match error.code.as_str() {
-            "no_answer" | "maybe_sent" | "not_running" => Unread::Away(error),
-            _ => Unread::Wrong(error),
+        if is_away(&error) {
+            Unread::Away(error)
+        } else {
+            Unread::Wrong(error)
         }
     }
-}
-
-/// A proxy in front of a desk (Tailscale serve, a tunnel) answers for it
-/// when nothing listens behind it.
-fn behind_a_proxy(status: u16) -> Option<Error> {
-    matches!(status, 502..=504).then(|| {
-        Error::new(
-            "not_running",
-            format!("the desk is not running (its address answered {status})"),
-        )
-    })
 }
 
 /// A desk on another project, as `/api/desks` names it: `port` is where
@@ -725,14 +686,13 @@ async fn call(
     arguments: serde_json::Value,
     within: Duration,
 ) -> Result<serde_json::Value, Error> {
-    const NODE: &str = "Ahjo Swarm's node";
     let body = serde_json::json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": tool, "arguments": arguments},
     });
     let bytes = request(NODE, node, "POST", "/mcp", Some(json(&body)), within).await?;
     let v: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|e| unreadable(NODE, "answer", e))?;
+        serde_json::from_slice(&bytes).map_err(|e| NODE.unreadable("answer", e))?;
     if let Some(e) = v.get("error") {
         let words = e["message"].as_str().unwrap_or("the node refused");
         return Err(Error::new("refused", words));
@@ -752,7 +712,7 @@ async fn call(
     }
     match v["result"].get("structuredContent") {
         Some(value) => Ok(value.clone()),
-        None => serde_json::from_str(text).map_err(|e| unreadable(NODE, tool, e)),
+        None => serde_json::from_str(text).map_err(|e| NODE.unreadable(tool, e)),
     }
 }
 
@@ -975,7 +935,7 @@ pub async fn launch(
     launched["name"]
         .as_str()
         .map(str::to_owned)
-        .ok_or_else(|| unreadable("Ahjo Swarm's node", "launch", "it named no session"))
+        .ok_or_else(|| NODE.unreadable("launch", "it named no session"))
 }
 
 /// A session started for an issue, or for one under it, as Close work
@@ -1001,7 +961,6 @@ pub enum End {
 /// Ends the sessions started for `issue` on the node (its
 /// `issue_end_work`), or only says which would end.
 pub async fn end_work(node: String, issue: String, end: End) -> Result<Vec<WorkSession>, Error> {
-    const NODE: &str = "Ahjo Swarm's node";
     let arguments = match end {
         End::Check => serde_json::json!({"ref": issue, "check": true}),
         End::Only(these) => serde_json::json!({"ref": issue, "only": these}),
@@ -1009,7 +968,7 @@ pub async fn end_work(node: String, issue: String, end: End) -> Result<Vec<WorkS
     // The node gives itself 95 s to read the store and end them.
     let within = Duration::from_secs(100);
     let got = call(&node, "issue_end_work", arguments, within).await?;
-    let odd = |what: &str| unreadable(NODE, "list of sessions", what);
+    let odd = |what: &str| NODE.unreadable("list of sessions", what);
     got["sessions"]
         .as_array()
         .ok_or_else(|| odd("it named none"))?
@@ -1032,7 +991,6 @@ pub async fn end_work(node: String, issue: String, end: End) -> Result<Vec<WorkS
 
 /// Whether the node at `node` is there: the device it runs on.
 pub async fn node_health(node: String) -> Result<String, Error> {
-    const NODE: &str = "the node";
     let bytes = request(
         NODE,
         &node,
@@ -1043,7 +1001,7 @@ pub async fn node_health(node: String) -> Result<String, Error> {
     )
     .await?;
     let v: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|e| unreadable(NODE, "answer", e))?;
+        serde_json::from_slice(&bytes).map_err(|e| NODE.unreadable("answer", e))?;
     match v["status"].as_str() {
         Some("ok") => Ok(v["device"].as_str().unwrap_or("").to_string()),
         _ => Err(Error::new("not_a_node", "that is not an Ahjo node")),
@@ -1307,13 +1265,17 @@ pub async fn media(url: String) -> Result<Vec<u8>, Error> {
     for _ in 0..2 {
         let mut answer = http::open(&server, &path, &[], WITHIN)
             .await
-            .map_err(|e| no_answer(DESK, &e))?;
+            .map_err(|e| DESK.no_answer(&e))?;
         if let (302, Some(to)) = (answer.status, answer.header("location")) {
             path = to.to_owned();
             continue;
         }
-        let bytes = (answer.up_to(usize::MAX).await)
-            .map_err(|e| Error::new("no_answer", format!("{DESK} did not send it whole: {e}")))?;
+        let bytes = (answer.up_to(usize::MAX).await).map_err(|e| {
+            Error::new(
+                "no_answer",
+                format!("{} did not send it whole: {e}", DESK.who),
+            )
+        })?;
         return match answer.status {
             200..300 => Ok(bytes),
             status => Err(Error::new("refused", http::error_text(status, &bytes))),
@@ -1321,7 +1283,7 @@ pub async fn media(url: String) -> Result<Vec<u8>, Error> {
     }
     Err(Error::new(
         "refused",
-        format!("{DESK} sends {url} in circles"),
+        format!("{} sends {url} in circles", DESK.who),
     ))
 }
 

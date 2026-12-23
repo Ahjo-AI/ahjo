@@ -6,6 +6,9 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Where an Ahjo Brain's server listens unless its file says otherwise.
+pub const PORT: u16 = 7330;
+
 /// No page goes by that name.
 pub const UNKNOWN_PAGE: &str = "unknown_page";
 /// The page is there and its file does not read.
@@ -286,6 +289,25 @@ pub struct PageHistory {
     pub limit: Option<usize>,
 }
 
+/// List the days on which pages were worked on, the oldest first, as Git
+/// remembers them.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct DayList {}
+
+/// The last commits that touched the brain, the newest first.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct ChangeList {
+    /// How many, 30 when not said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 200))]
+    pub limit: Option<usize>,
+}
+
+/// List the pages that were in the inbox and were given their place, the
+/// last one first.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct FiledList {}
+
 /// Show a page as one commit made it.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
 pub struct PageVersionShow {
@@ -308,6 +330,23 @@ pub struct KeptClear {
     /// The id of the edit to remove, and nothing else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit: Option<String>,
+}
+
+/// What changed in the pages since an app last read them, for an app that
+/// keeps them and asks on until there is no more.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct PageSync {
+    /// `mark` of the answer before; nothing the first time.
+    #[serde(default)]
+    pub after: PageMark,
+}
+
+/// How far an app has read.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct PageMark {
+    /// Which index of the brain it read.
+    pub index: String,
+    pub change: i64,
 }
 
 /// What needs a person: commits that are not pushed, writes that wait to be
@@ -422,6 +461,48 @@ pub struct PagesFound {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct PagesSynced {
+    /// These are from the beginning: what the app kept counts no more.
+    pub is_whole: bool,
+    /// The pages that came or changed, as they are now.
+    pub pages: Vec<SyncedPage>,
+    /// The paths of those that are gone.
+    pub gone: Vec<String>,
+    /// The folder of the pages that wait for a place. None when the brain has
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox: Option<String>,
+    /// What to ask from next.
+    pub mark: PageMark,
+    /// There are more after these.
+    pub has_more: bool,
+    /// The index does not hold every page yet, so others will come.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<PartialIndex>,
+}
+
+/// What an app draws a page from.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct SyncedPage {
+    pub page: PageLine,
+    pub aliases: Vec<String>,
+    /// Who or what wrote it, where it says.
+    pub origin: String,
+    /// The day it says it was last gone over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated: Option<String>,
+    /// When its file was last written, in nanoseconds since 1970.
+    pub modified: u64,
+    pub words: u32,
+    /// Whether it is kept as it was received, and not written anew.
+    pub is_record: bool,
+    /// Whether it waits for somebody to give it a place.
+    pub is_inbox: bool,
+    /// The paths of the pages it links to, each once.
+    pub links: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct FoundPage {
     pub page: PageLine,
     /// The section that matched best, where it did better than the page.
@@ -473,6 +554,9 @@ pub struct PageShown {
     pub file: String,
     /// The whole file as it is.
     pub text: String,
+    /// How many lines its frontmatter is, which the text begins with.
+    #[serde(default)]
+    pub front_lines: usize,
     /// What names this version of it, to write the page from. Empty from a
     /// server that does not write pages.
     #[serde(default)]
@@ -522,6 +606,9 @@ pub struct LinkedPage {
     /// None when no page goes by that name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<PageLine>,
+    /// The ways the text writes it, such as `../rig/knots.md`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub written: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -665,6 +752,59 @@ pub struct PageVersion {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct DaysListed {
+    pub days: Vec<DayWorked>,
+    /// How many commits changed so many pages at once that they say nothing
+    /// of any one of them. They are left out.
+    pub reordered: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct DayWorked {
+    /// Such as 2031-02-03, in UTC.
+    pub day: String,
+    /// The paths the pages have now. Some may be gone since.
+    pub pages: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct ChangesListed {
+    pub changes: Vec<CommitListed>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct CommitListed {
+    pub commit: String,
+    /// When, such as 2031-02-03T04:05:06Z.
+    pub time: String,
+    pub author: String,
+    pub message: String,
+    /// The pages it made or changed that are there now, by path.
+    pub pages: Vec<PageLine>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct FiledListed {
+    pub filed: Vec<FiledPage>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct FiledPage {
+    /// Where it was in the inbox.
+    pub path: String,
+    pub title: String,
+    /// Who or what wrote it, where it said.
+    pub origin: String,
+    /// When it was given its place, such as 2031-02-03T04:05:06Z.
+    pub time: String,
+    /// The page it became, or those that changed as it was taken out. None
+    /// when it was only taken out.
+    pub to: Vec<String>,
+    /// Whether it became the one page in `to`.
+    pub is_moved: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct PageVersionShown {
     pub made: PageVersion,
     /// The whole file as it was.
@@ -767,6 +907,7 @@ ahjo_core::typed_commands! {
     PageShow => "page_show", PageShown;
     PageSearch => "page_search", PagesFound;
     QuestionAsk => "question_ask", QuestionAnswered, timeout ASKING;
+    PageSync => "page_sync", PagesSynced, timeout CHECKING;
     RelationList => "relation_list", RelationsListed;
     EntityList => "entity_list", EntitiesListed;
     EntityShow => "entity_show", EntitiesShown;
@@ -781,6 +922,9 @@ ahjo_core::typed_commands! {
     SourceAdd => "source_add", PageMade, timeout COMMITTING;
     PageHistory => "page_history", PageVersions, timeout CHECKING;
     PageVersionShow => "page_version_show", PageVersionShown, timeout CHECKING;
+    DayList => "day_list", DaysListed, timeout CHECKING;
+    ChangeList => "change_list", ChangesListed, timeout CHECKING;
+    FiledList => "filed_list", FiledListed, timeout CHECKING;
     KeptList => "kept_list", KeptFiles, timeout CHECKING;
     StatusShow => "status_show", BrainStatus, timeout CHECKING;
     PagePull => "page_pull", PagesPulled, timeout PULLING;

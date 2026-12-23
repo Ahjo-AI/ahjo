@@ -114,6 +114,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn apps_look_for_the_server_where_it_listens() {
+        assert_eq!(
+            ahjo_brain_contract::pages::PORT,
+            ahjo_node_kit::product::BRAIN.port
+        );
+    }
+
+    #[test]
     fn a_folder_the_file_names_must_be_there_and_its_own_is_made() {
         let dir = tempfile::tempdir().unwrap();
         let read = |text: &str| {

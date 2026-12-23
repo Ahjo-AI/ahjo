@@ -12,21 +12,21 @@
 //! at all while nothing does.
 
 use crate::arrange::{self, Orbit};
+use crate::brain::{Brain, Hit, News, Pages, Pushes, Remote, Shown, is_away, is_gone};
 use crate::camera::{Camera, Flight, ease_in_out, ease_out};
-use crate::citadel::{self, Hit};
-use crate::corpus::{self, Corpus, Entry};
+use crate::corpus::{self, Corpus};
 use crate::editor::{self, Editor, EditorEvent, Mode};
 use crate::front;
-use crate::history::{self, History};
+use crate::history::History;
 use crate::inbox;
-use crate::mirror::{self, Remote};
 use crate::paint::{self, Align, Dot, Face, Label, Light, Line, Picture, Ring, Shape};
 use crate::reader::{self, Reader};
 use crate::sky::{self, Rect, Role, Sky};
-use crate::source::{self, Where};
+use crate::source;
 use crate::tokens::{self, chrome, lift, motion, search, sky as k, veil};
 use ahjo_app_kit::Error;
 use ahjo_app_kit::frame::{self, AppFrame, Cover, FrameEvent, Layer, Status};
+use ahjo_app_kit::link::server::off;
 use ahjo_app_kit::menu::MenuRow;
 use ahjo_app_kit::pointer;
 use ahjo_app_kit::popup::{self, OpensPopupOnClick, Popup, PopupId, Spot};
@@ -45,6 +45,7 @@ use gpui::{
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 mod scene;
@@ -53,7 +54,9 @@ mod views;
 /// The brain as one launch holds it.
 #[derive(Clone)]
 pub struct Data {
-    pub root: PathBuf,
+    pub brain: Brain,
+    /// The folder of the notes that wait for a place, if the brain has one.
+    pub inbox: Option<String>,
     pub corpus: Corpus,
     pub sky: Sky,
     /// One per subject.
@@ -294,9 +297,12 @@ impl Render for Over {
 
 /// What the app is told at launch.
 pub struct Start {
-    pub place: Where,
-    /// Another machine's brain to read instead of this one's.
-    pub from: Option<Remote>,
+    /// The brain shown first.
+    pub brain: Brain,
+    /// Where what is read is kept.
+    pub cache: Option<PathBuf>,
+    /// The node Ahjo Swarm on this machine is set to.
+    pub node: String,
     /// The app's settings, and why their file did not read.
     pub settings: (SettingsFile<source::Settings>, Option<Error>),
     pub query: Option<String>,
@@ -307,27 +313,30 @@ pub struct Start {
 pub struct BrainApp {
     /// Its updates from the node it was installed from, if it was.
     updates: Entity<ahjo_app_kit::update::Updates>,
-    /// Where the brain read is: this machine's, or another's copy.
-    place: Where,
-    /// This machine's brain, as the launch found it.
-    here: Where,
+    /// The brain shown.
+    brain: Brain,
+    cache: Option<PathBuf>,
+    node: String,
     /// The other machines a brain can be read from, as Swarm last saw them.
     others: Vec<Remote>,
-    /// Another machine's copy is being brought up to date.
-    syncing: bool,
-    /// Why the copy read is as last copied: the other machine did not
-    /// answer.
+    /// The brain is being asked what changed.
+    refreshing: bool,
+    /// It was to be asked again meanwhile.
+    again: bool,
+    /// Why what is shown is as last read, and cannot be written: the brain
+    /// did not answer.
     away_from: Option<Error>,
+    news: News,
     data: Option<Rc<Data>>,
-    entries: Vec<Entry>,
-    marker: Option<SystemTime>,
+    /// What [`Self::data`] was made of.
+    pages: Option<Arc<Pages>>,
     status: Option<String>,
     field: Entity<TextField>,
     query: String,
     asked: u64,
     answered: u64,
     results: Vec<Found>,
-    /// Why Citadel did not answer the last search, which was then matched
+    /// Why the brain did not answer the last search, which was then matched
     /// here against titles and aliases.
     away: Option<Error>,
     pick: Option<usize>,
@@ -387,10 +396,19 @@ pub struct BrainApp {
     editing: Option<Entity<Editor>>,
     /// A note over the sky: one caught, the day's, or one from the inbox.
     note: Option<Entity<Editor>>,
+    /// Counts the notes asked for, so that one that comes late stays away.
+    note_asked: u64,
+    /// Pages closed while their save runs: told how it went, and written on
+    /// in the same editor when opened again before it ends.
+    leaving: Vec<Entity<Editor>>,
     /// Notes closed while their save runs, to tell how it went.
     filing: Vec<Entity<Editor>>,
     /// A note closed that its save did not file: Ctrl+N brings it back.
-    held: Option<Entity<Editor>>,
+    held: Vec<Entity<Editor>>,
+    /// Those that Ctrl+N was pressed on again, to have another.
+    passed: Vec<Entity<Editor>>,
+    /// Pages that a save found taken out, until the brain is read again.
+    taken_out: Vec<String>,
     /// The inbox's list is open, and the row stood on; its popup, and what
     /// has the keyboard in it.
     inbox: Option<usize>,
@@ -497,6 +515,19 @@ impl BrainApp {
             frame.update(cx, |f, cx| f.report(Status::failure(e.message), cx));
         }
         cx.observe(&frame, |_, _, cx| cx.notify()).detach();
+        let me = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            if let Some(me) = me.upgrade() {
+                me.update(cx, |me, cx| me.keep_all(cx));
+            }
+            true
+        });
+        // An update ends it without closing its window.
+        cx.on_app_quit(|me, cx| {
+            me.keep_all(cx);
+            async {}
+        })
+        .detach();
         // The frame's keys come first, before a field's or the page's own:
         // Escape closes the top popup or layer, and an open menu takes its
         // arrows and Enter.
@@ -544,24 +575,16 @@ impl BrainApp {
             frame,
             _keys: keys,
             styled: theme(cx).direction,
-            here: start.place.clone(),
-            place: match start.from {
-                // Named as Swarm names it, when Swarm knows it.
-                Some(remote) => start.place.reading(
-                    others
-                        .iter()
-                        .find(|r| r.url == remote.url)
-                        .cloned()
-                        .unwrap_or(remote),
-                ),
-                None => start.place,
-            },
+            brain: start.brain,
+            cache: start.cache,
+            node: start.node,
             others,
-            syncing: false,
+            refreshing: false,
+            again: false,
             away_from: None,
+            news: News::default(),
             data: None,
-            entries: vec![],
-            marker: None,
+            pages: None,
             status: Some("Looking for the brain…".into()),
             field,
             query: String::new(),
@@ -604,8 +627,12 @@ impl BrainApp {
             typing: true,
             editing: None,
             note: None,
+            note_asked: 0,
+            leaving: vec![],
             filing: vec![],
-            held: None,
+            held: vec![],
+            passed: vec![],
+            taken_out: vec![],
             inbox: None,
             inbox_popup: None,
             actions_at: popup::Opener::default(),
@@ -620,162 +647,151 @@ impl BrainApp {
 
     // ---- The brain arriving.
 
+    /// Shows the brain as it was last read here, then as it is.
     fn load(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.place.brain.clone() else {
-            self.status =
-                Some("No brain found here. Start with --brain <folder>, set BRAIN_ROOT, or name it as brain in brain.json.".into());
-            return;
-        };
-        let cache = self.place.cache.clone();
-        let from = self.place.from.clone();
-        self.syncing = from.is_some();
-        self.marker = source::marker(&root);
+        let brain = self.brain.clone();
+        self.refreshing = true;
         cx.spawn(async move |me, cx| {
-            let kept = cx
-                .background_spawn({
-                    let (root, cache) = (root.clone(), cache.clone());
-                    async move { cache.map(|c| source::load(&c, &root)).unwrap_or_default() }
-                })
-                .await;
-            let mut placement = kept.placement.clone();
-            if !kept.entries.is_empty() {
-                let entries = kept.entries.clone();
-                let built = cx
-                    .background_spawn(async move { build(entries, &placement) })
-                    .await;
-                placement = built.1.placement(&built.0);
-                let entries = kept.entries.clone();
-                let _ = me.update(cx, |me, cx| {
-                    if me.place.brain.as_ref() == Some(&root) {
-                        me.arrive(built, entries, cx)
-                    }
-                });
-            } else {
-                let _ = me.update(cx, |me, cx| {
-                    me.status = Some(match &from {
-                        Some(r) => format!("Copying {}'s brain to this machine…", r.name),
-                        None => "Reading the brain for the first time…".into(),
-                    });
-                    cx.notify();
-                });
-            }
-            if let (Some(remote), Some(home)) = (from.clone(), cache.clone()) {
-                let synced = cx
-                    .background_spawn(async move { mirror::sync(&remote.url, &home) })
-                    .await;
-                let stop = me
-                    .update(cx, |me, cx| {
-                        if me.place.brain.as_ref() != Some(&root) {
-                            return true;
-                        }
-                        me.syncing = false;
-                        me.away_from = synced.as_ref().err().cloned();
-                        let Err(e) = synced else { return false };
-                        if kept.entries.is_empty() {
-                            me.status = Some(format!("{}'s brain did not come: {e}", remote.name));
-                            cx.notify();
-                            return true;
-                        }
-                        cx.notify();
-                        false
-                    })
-                    .unwrap_or(true);
-                if stop {
-                    return;
-                }
-            }
-            let scanned = cx
-                .background_spawn({
-                    let root = root.clone();
-                    let known = kept.entries.clone();
-                    async move { corpus::scan(&root, &known) }
-                })
-                .await;
-            let entries = match scanned {
-                Ok(e) => e,
-                Err(e) => {
-                    let _ = me.update(cx, |me, cx| {
-                        if me.place.brain.as_ref() != Some(&root) {
-                            return;
-                        }
-                        me.status = Some(format!("The brain did not read: {e}"));
-                        cx.notify();
-                    });
-                    return;
-                }
-            };
-            if entries.is_empty() && kept.entries.is_empty() {
-                // Read, and nothing in it: say so instead of reading on.
-                let _ = me.update(cx, |me, cx| {
-                    if me.place.brain.as_ref() != Some(&root) {
-                        return;
-                    }
-                    me.status = Some(no_pages(&root));
-                    cx.notify();
-                });
-                return;
-            }
-            if same(&entries, &kept.entries) {
-                return;
-            }
-            let built = cx
-                .background_spawn({
-                    let entries = entries.clone();
-                    async move { build(entries, &placement) }
-                })
-                .await;
-            let placement = built.1.placement(&built.0);
-            let saved = entries.clone();
-            let _ = me.update(cx, |me, cx| {
-                if me.place.brain.as_ref() == Some(&root) {
-                    me.arrive(built, entries, cx)
+            let kept = cx.background_spawn({
+                let brain = brain.clone();
+                async move {
+                    let (pages, placement) = brain.kept()?;
+                    Some((build(&pages, &placement), Arc::new(pages)))
                 }
             });
-            if let Some(cache) = cache {
-                let root_name = root.display().to_string();
-                cx.background_spawn(async move {
-                    if let Err(e) = source::save(
-                        &cache,
-                        source::Kept {
-                            root: root_name,
-                            entries: saved,
-                            placement,
-                        },
-                    ) {
-                        eprintln!("the brain's cache was not kept: {e}");
+            let kept = kept.await;
+            let _ = me.update(cx, |me, cx| {
+                if me.brain != brain {
+                    return;
+                }
+                match kept {
+                    Some((built, pages)) => me.arrive(built, pages, cx),
+                    None => {
+                        me.status = Some("Reading the brain for the first time…".into());
+                        cx.notify();
                     }
-                })
-                .await;
-            }
+                }
+                me.refreshing = false;
+                me.look_again(cx);
+            });
         })
         .detach();
     }
 
-    /// The window came forward, or a note was filed: if the brain's Git
-    /// index moved, read it again.
-    fn look_again(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.place.brain.clone() else {
+    /// Asks the brain what changed, and shows it: the window came forward, a
+    /// page was written here, or the brain answers again.
+    pub fn look_again(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing {
+            self.again = true;
             return;
+        }
+        self.refreshing = true;
+        self.again = false;
+        let (brain, known) = (self.brain.clone(), self.pages.clone());
+        let placement = (self.data.as_ref())
+            .map(|d| d.sky.placement(&d.corpus))
+            .unwrap_or_default();
+        cx.spawn(async move |me, cx| {
+            let asked = brain.clone();
+            let read = off(async move { asked.refresh(known).await }).await;
+            let read = match read {
+                Ok((Some(pages), news)) => {
+                    let built = cx.background_spawn(async move {
+                        let built = build(&pages, &placement);
+                        (built, Arc::new(pages))
+                    });
+                    Ok((Some(built.await), news))
+                }
+                Ok((None, news)) => Ok((None, news)),
+                Err(error) => Err(error),
+            };
+            let kept = me.update(cx, |me, cx| me.refreshed(&brain, read, cx));
+            let Ok(Some(kept)) = kept else { return };
+            kept.await;
+            let is_partial = me.update(cx, |me, cx| {
+                if me.brain != brain {
+                    return false;
+                }
+                me.refreshing = false;
+                if me.again {
+                    me.look_again(cx);
+                    return false;
+                }
+                me.news.partial.is_some()
+            });
+            if !is_partial.unwrap_or(false) {
+                return;
+            }
+            // The rest of it comes as the brain reads it.
+            cx.background_executor().timer(STILL_READING).await;
+            let _ = me.update(cx, |me, cx| {
+                if me.brain == brain {
+                    me.look_again(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Shows what `brain` said, unless another was chosen meanwhile; the work
+    /// of keeping it for the next start is for the caller to wait for.
+    fn refreshed(
+        &mut self,
+        brain: &Brain,
+        read: Result<(Option<Built>, News), Error>,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Task<()>> {
+        if self.brain != *brain {
+            return None;
+        }
+        cx.notify();
+        let (built, news) = match read {
+            Ok(read) => read,
+            Err(error) => {
+                if self.data.is_none() {
+                    self.status = Some(format!("The brain did not come: {}", error.message));
+                }
+                self.away_from = Some(error);
+                return Some(gpui::Task::ready(()));
+            }
         };
-        if self.data.is_none() {
-            return;
+        self.away_from = None;
+        self.news = news;
+        let Some((built, pages)) = built else {
+            self.open_what_waited(cx);
+            return Some(gpui::Task::ready(()));
+        };
+        if pages.all.is_empty() && self.data.is_none() {
+            // Read, and nothing in it: say so instead of reading on. While
+            // its home still reads the first of them, that is not known.
+            if self.news.partial.is_none() {
+                self.status = Some(no_pages(&brain.served()));
+            }
+            self.pages = Some(pages);
+            return Some(gpui::Task::ready(()));
         }
-        if let Some(remote) = self.place.from.clone() {
-            self.sync_again(remote, cx);
-            return;
+        let placement = built.1.placement(&built.0);
+        self.arrive(built, pages.clone(), cx);
+        let brain = brain.clone();
+        Some(cx.background_spawn(async move {
+            if let Err(e) = brain.keep(&pages, &placement) {
+                log::warn!("what was read of the brain is not kept: {}", e.message);
+            }
+        }))
+    }
+
+    /// The brain answered something, or is away: what changed while it was
+    /// away is asked for once it is back.
+    pub fn heard(&mut self, is_away: bool, cx: &mut Context<Self>) {
+        if is_away != self.away_from.is_some() {
+            self.look_again(cx);
         }
-        let now = source::marker(&root);
-        if now == self.marker {
-            return;
-        }
-        self.marker = now;
-        self.rescan(root, cx);
     }
 
     /// Reads the brain of `remote`, or this machine's: the sky, the lists and
     /// the search start again from it.
     fn read_from(&mut self, remote: Option<Remote>, cx: &mut Context<Self>) {
-        if self.place.from == remote {
+        if self.brain.from() == remote.as_ref() {
             cx.notify();
             return;
         }
@@ -791,14 +807,16 @@ impl BrainApp {
         self.flight = None;
         self.open_on_arrival = None;
         self.data = None;
-        self.entries.clear();
+        self.pages = None;
         self.framed = false;
-        self.syncing = false;
+        self.again = false;
         self.away_from = None;
-        self.place = match remote {
-            Some(r) => self.here.reading(r),
-            None => self.here.clone(),
-        };
+        // A note still being read is the other brain's.
+        self.note_asked += 1;
+        self.taken_out.clear();
+        self.news = News::default();
+        self.filed = None;
+        self.brain = Brain::new(remote, &self.node, self.cache.as_deref());
         self.status = Some("Looking for the brain…".into());
         self.load(cx);
         cx.notify();
@@ -815,10 +833,11 @@ impl BrainApp {
                 let _ = me.update(cx, |me, cx| me.read_from(remote.clone(), cx));
             }
         };
-        let mut rows =
-            vec![MenuRow::new("This machine", pick(None)).checked(self.place.from.is_none())];
+        let mut rows = vec![
+            MenuRow::new("The one used here", pick(None)).checked(self.brain.from().is_none()),
+        ];
         for r in &self.others {
-            let here = self.place.from.as_ref() == Some(r);
+            let here = self.brain.from() == Some(r);
             rows.push(MenuRow::new(r.name.clone(), pick(Some(r.clone()))).checked(here));
         }
         if self.others.is_empty() {
@@ -849,94 +868,7 @@ impl BrainApp {
         cx.notify();
     }
 
-    /// Brings another machine's copy up to date, and reads it again when
-    /// anything came.
-    fn sync_again(&mut self, remote: Remote, cx: &mut Context<Self>) {
-        let (Some(home), Some(root)) = (self.place.cache.clone(), self.place.brain.clone()) else {
-            return;
-        };
-        if self.syncing {
-            return;
-        }
-        self.syncing = true;
-        cx.spawn(async move |me, cx| {
-            let url = remote.url.clone();
-            let synced = cx
-                .background_spawn(async move { mirror::sync(&url, &home) })
-                .await;
-            let _ = me.update(cx, |me, cx| {
-                me.syncing = false;
-                // Another brain was chosen meanwhile.
-                if me.place.from.as_ref() != Some(&remote) {
-                    return;
-                }
-                me.away_from = synced.as_ref().err().cloned();
-                match synced {
-                    Ok(s) if s.changed() => me.rescan(root, cx),
-                    _ => cx.notify(),
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Reads the brain at `root` again and shows what changed.
-    fn rescan(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        let known = self.entries.clone();
-        let placement = self
-            .data
-            .as_ref()
-            .map(|d| d.sky.placement(&d.corpus))
-            .unwrap_or_default();
-        let cache = self.place.cache.clone();
-        cx.spawn(async move |me, cx| {
-            let scanned = cx
-                .background_spawn({
-                    let (root, known) = (root.clone(), known.clone());
-                    async move { corpus::scan(&root, &known) }
-                })
-                .await;
-            let Ok(entries) = scanned else { return };
-            if same(&entries, &known) {
-                return;
-            }
-            let built = cx
-                .background_spawn({
-                    let entries = entries.clone();
-                    async move { build(entries, &placement) }
-                })
-                .await;
-            let placement = built.1.placement(&built.0);
-            let saved = entries.clone();
-            let _ = me.update(cx, |me, cx| {
-                if me.place.brain.as_ref() == Some(&root) {
-                    me.arrive(built, entries, cx)
-                }
-            });
-            if let Some(cache) = cache {
-                let root = root.display().to_string();
-                cx.background_spawn(async move {
-                    let kept = source::Kept {
-                        root,
-                        entries: saved,
-                        placement,
-                    };
-                    if let Err(e) = source::save(&cache, kept) {
-                        eprintln!("the brain's cache was not kept: {e}");
-                    }
-                })
-                .await;
-            }
-        })
-        .detach();
-    }
-
-    fn arrive(
-        &mut self,
-        (corpus, sky): (Corpus, Sky),
-        entries: Vec<Entry>,
-        cx: &mut Context<Self>,
-    ) {
+    fn arrive(&mut self, (corpus, sky): (Corpus, Sky), pages: Arc<Pages>, cx: &mut Context<Self>) {
         let t = theme(cx).clone();
         let today = time::OffsetDateTime::now_utc().date().to_julian_day();
         let mut fresh: Vec<usize> = (0..corpus.pages.len())
@@ -949,7 +881,8 @@ impl BrainApp {
             .collect();
         fresh.sort_by_key(|&p| std::cmp::Reverse(corpus.pages[p].updated));
         let data = Rc::new(Data {
-            root: self.place.brain.clone().unwrap_or_default(),
+            brain: self.brain.clone(),
+            inbox: pages.inbox.clone(),
             hues: Data::hues(&corpus, &t),
             recent: {
                 let mut r: Vec<usize> = (0..corpus.pages.len())
@@ -992,7 +925,7 @@ impl BrainApp {
                 .max(1),
             waiting: {
                 let mut w: Vec<usize> = (0..corpus.pages.len())
-                    .filter(|&p| front::waiting(&corpus.pages[p].path))
+                    .filter(|&p| corpus.pages[p].is_waiting)
                     .collect();
                 // Newest first, by the day the note gives, then its file:
                 // a brain fetched anew has every file new.
@@ -1059,9 +992,20 @@ impl BrainApp {
         self.bridge_light = vec![0.; data.sky.bridges.len()];
         self.anchor = vec![None; n];
         self.shown = vec![(0., 0.); n];
-        self.entries = entries;
+        self.pages = Some(pages);
         self.status = None;
         self.data = Some(data.clone());
+        self.taken_out.clear();
+        // Its page was taken out, and it has nowhere to be drawn; or it has
+        // not been read yet, and comes back.
+        if self.reading.is_none() {
+            if let Some(ed) = &self.editing
+                && self.news.partial.is_some()
+            {
+                self.open_on_arrival = Some(ed.read(cx).path().to_owned());
+            }
+            self.stop_editing(cx);
+        }
         if let Some(b) = &mut self.bench
             && b.lit.is_none()
         {
@@ -1079,19 +1023,27 @@ impl BrainApp {
                 self.reader.update(cx, |r, cx| r.preview(text, cx));
             }
         }
-        if let Some(path) = self.open_on_arrival.take()
-            && let Some(p) = data
-                .corpus
-                .by_path(&path)
-                .or_else(|| data.corpus.resolve(&path))
-        {
-            self.open(p, cx);
-        }
+        self.open_what_waited(cx);
         if !self.query.is_empty() || !self.field.read(cx).text.is_empty() {
             self.query.clear();
             self.typed(cx);
         }
         cx.notify();
+    }
+
+    /// Opens the page that was asked for before it was read. In a part of the
+    /// brain another page may go by its name.
+    fn open_what_waited(&mut self, cx: &mut Context<Self>) {
+        let (Some(data), Some(path)) = (self.data.clone(), self.open_on_arrival.take()) else {
+            return;
+        };
+        let is_partial = self.news.partial.is_some();
+        let named = || data.corpus.resolve(&path).filter(|_| !is_partial);
+        match data.corpus.by_path(&path).or_else(named) {
+            Some(p) => self.open(p, cx),
+            None if is_partial => self.open_on_arrival = Some(path),
+            None => {}
+        }
     }
 
     // ---- The theme.
@@ -1255,7 +1207,7 @@ impl BrainApp {
             cx.notify();
             return;
         }
-        // The titles and aliases answer at once, on every key; Citadel's
+        // The titles and aliases answer at once, on every key; the brain's
         // ranking and its passages take their place when they come.
         if let Some(data) = self.data.clone() {
             self.results = self.local(&data);
@@ -1263,8 +1215,7 @@ impl BrainApp {
             self.replanned = true;
             cx.notify();
         }
-        let url = self.place.citadel.clone();
-        let from = self.place.from.as_ref().map(|r| r.url.clone());
+        let brain = self.brain.clone();
         cx.spawn(async move |me, cx| {
             // Typing on: only the words it rests on are asked.
             cx.background_executor()
@@ -1273,14 +1224,7 @@ impl BrainApp {
             if me.read_with(cx, |me, _| me.asked != asked).unwrap_or(true) {
                 return;
             }
-            let hits = cx
-                .background_spawn(async move {
-                    match from {
-                        Some(node) => mirror::search(&node, &q),
-                        None => citadel::search(&url, &q),
-                    }
-                })
-                .await;
+            let hits = off(async move { brain.search(&q).await }).await;
             let _ = me.update(cx, |me, cx| {
                 if me.asked == asked {
                     me.answered = asked;
@@ -1327,9 +1271,11 @@ impl BrainApp {
                     })
                     .collect();
                 self.away = None;
+                self.heard(false, cx);
             }
             Err(e) => {
-                // Citadel away: the titles and aliases still answer.
+                self.heard(is_away(&e), cx);
+                // The brain away: the titles and aliases still answer.
                 self.results = self.local(&data);
                 self.away = Some(e);
             }
@@ -1388,6 +1334,7 @@ impl BrainApp {
             self.stop_editing(cx);
         }
         self.reading = Some(page);
+        self.open_on_arrival = None;
         self.link = None;
         self.hover = None;
         self.trace = Some((page, Instant::now()));
@@ -1403,19 +1350,16 @@ impl BrainApp {
         let (Some(data), Some(p)) = (self.data.clone(), self.reading) else {
             return;
         };
-        let path = &data.corpus.pages[p].path;
-        // Another machine's page is named where it lives; its file there
-        // is not known here.
-        let text = match &self.place.from {
-            Some(r) => format!("brain page {path} on {}", r.name),
-            None => crate::swarm::reference(&crate::swarm::file_on_node(
-                &data.root.to_string_lossy(),
-                path,
-            )),
-        };
-        let sent = cx.background_spawn(async move {
-            let node = crate::swarm::node();
-            crate::swarm::send(&node, &text)
+        let path = data.corpus.pages[p].path.clone();
+        let (brain, node) = (self.brain.clone(), self.node.clone());
+        let sent = off(async move {
+            // Another machine's page is named where it lives: an agent on
+            // Swarm's node has no file of it.
+            let text = match brain.from() {
+                Some(r) => format!("brain page {path} on {}", r.name),
+                None => crate::swarm::reference(&brain.read(&path).await?.shown.file),
+            };
+            crate::swarm::send(&node, &text).await
         });
         cx.spawn(async move |me, cx| {
             let words = match sent.await {
@@ -1433,13 +1377,8 @@ impl BrainApp {
 
     // ---- Editing the page read in place.
 
-    /// The file of the page at `path` in the brain.
-    pub fn file_of(&self, path: &str) -> Option<PathBuf> {
-        self.data.as_ref().map(|d| d.root.join(path))
-    }
-
-    /// Writes the page read in place: its file (and a draft kept from
-    /// before) read off the UI thread, then the source beside the page.
+    /// Writes the page read in place: its text (and a draft kept from
+    /// before) read first, then the source beside the page.
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(data), Some(p)) = (self.data.clone(), self.reading) else {
             return;
@@ -1447,134 +1386,292 @@ impl BrainApp {
         if self.editing.is_some() {
             return;
         }
-        if let Some(remote) = &self.place.from {
-            let words = format!(
-                "This is {}'s brain, read only: write it there.",
-                remote.name
-            );
-            self.say(words, cx);
+        if !self.may_write(cx) {
             return;
         }
         let page = data.corpus.pages[p].clone();
-        let file = data.root.join(&page.path);
-        let cache = self.place.cache.clone();
+        if self.goes_on(&page.path, window, cx) {
+            return;
+        }
         let names = link_names(&data, Some(p));
-        let path = page.path.clone();
-        let read = cx.background_spawn(async move {
-            let base = std::fs::read(&file)
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
-                .map_err(|e| format!("{}: {e}", file.display()))?;
-            let draft = cache.as_ref().and_then(|c| editor::read_draft(c, &path));
-            Ok::<_, String>((base, draft))
+        let (brain, path) = (self.brain.clone(), page.path.clone());
+        let from = brain.from().cloned();
+        let read = off(async move {
+            let shown = brain.show(&path).await?;
+            let draft = (brain.folder()).and_then(|folder| editor::read_draft(folder, &path));
+            Ok((shown, draft))
         });
-        let citadel = self.place.citadel.clone();
-        let cache = self.place.cache.clone();
         let window_handle = window.window_handle();
         cx.spawn(async move |me, cx| {
             let read = read.await;
             let _ = cx.update_window(window_handle, |_, window, cx| {
                 let _ = me.update(cx, |me, cx| {
-                    let (base, draft) = match read {
+                    if me.brain.from() != from.as_ref() {
+                        return;
+                    }
+                    let (shown, draft) = match read {
                         Ok(r) => r,
+                        Err(e) if is_gone(&e) => {
+                            let words = "This page was taken out of the brain. What you wrote in \
+                                         it and did not save, if anything, opens with Ctrl+N.";
+                            me.fail(words.into(), cx);
+                            me.look_again(cx);
+                            return;
+                        }
                         Err(e) => {
-                            me.fail(format!("This page did not read: {e}"), cx);
+                            me.heard(is_away(&e), cx);
+                            me.fail(format!("This page did not read: {}", e.message), cx);
                             return;
                         }
                     };
-                    if me.reading != Some(p) || me.editing.is_some() {
+                    if me.reading != Some(p)
+                        || me.editing.is_some()
+                        || me.note.is_some()
+                        || me.goes_on(&page.path, window, cx)
+                    {
                         return;
                     }
                     let opened = editor::Opened {
                         path: page.path.clone(),
                         title: page.title.clone(),
-                        base,
+                        base: shown.text,
+                        version: Some(shown.version),
                         draft,
                         mode: Mode::Page,
                         fresh: None,
                     };
-                    let root = data.root.clone();
-                    let ed =
-                        cx.new(|cx| Editor::new(root, opened, names, citadel, cache, window, cx));
+                    let brain = me.brain.clone();
+                    let inbox = data.inbox.clone().unwrap_or_default();
+                    let ed = cx.new(|cx| Editor::new(brain, inbox, opened, names, window, cx));
                     cx.subscribe_in(&ed, window, |me, ed, ev, window, cx| match ev {
+                        // Left, it says nothing of the page read now.
+                        EditorEvent::Changed if me.editing.as_ref() != Some(ed) => {}
                         EditorEvent::Changed => {
                             let text = ed.read(cx).text(cx).to_string();
                             me.reader.update(cx, |r, cx| r.preview(text, cx));
                         }
-                        EditorEvent::Saved => me.look_again(cx),
-                        EditorEvent::NotSaved => {}
+                        EditorEvent::Saved => {
+                            if let Some(i) = me.leaving.iter().position(|l| l == ed) {
+                                me.leaving.remove(i);
+                                let title = ed.read(cx).title(cx);
+                                let words = match ed.read(cx).unsaved(cx) {
+                                    true => format!(
+                                        "Saved: {title}. What you wrote after that is kept \
+                                         as a draft."
+                                    ),
+                                    false => format!("Saved: {title}"),
+                                };
+                                me.say(words, cx);
+                            }
+                            me.look_again(cx);
+                        }
+                        EditorEvent::NotSaved => {
+                            if let Some(i) = me.leaving.iter().position(|l| l == ed) {
+                                me.leaving.remove(i);
+                                let title = ed.read(cx).title(cx);
+                                let words = match ed.read(cx).is_gone() {
+                                    true => {
+                                        me.took_out(ed, cx);
+                                        let kept = me.kept(ed, cx);
+                                        format!(
+                                            "{title} was taken out of the brain, so it was not \
+                                             saved. {kept}"
+                                        )
+                                    }
+                                    false => format!(
+                                        "{title} was not saved. Your text is kept as a draft: \
+                                         open the page and press E."
+                                    ),
+                                };
+                                me.fail(words, cx);
+                                me.look_again(cx);
+                            }
+                        }
                         EditorEvent::Leave => {
                             me.stop_editing(cx);
                             window.focus(&me.focus, cx);
                         }
                     })
                     .detach();
-                    let text = ed.read(cx).text(cx).to_string();
-                    if text != ed.read(cx).saved_text() {
-                        me.reader.update(cx, |r, cx| r.preview(text, cx));
-                    }
-                    let code = ed.read(cx).code.clone();
-                    ahjo_app_kit::widgets::code::Code::focus(&code, window, cx);
-                    me.editing = Some(ed);
-                    cx.notify();
+                    me.write_in(ed, window, cx);
                 });
             });
         })
         .detach();
     }
 
+    /// Goes on in the editor that the page at `path` has, if it has one:
+    /// open, or closed while it saves, or kept since. Two of one page would
+    /// write over each other's draft.
+    fn goes_on(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let open = (self.note.iter().chain(&self.editing)).find(|ed| ed.read(cx).path() == path);
+        if let Some(ed) = open {
+            let code = ed.read(cx).code.clone();
+            ahjo_app_kit::widgets::code::Code::focus(&code, window, cx);
+            return true;
+        }
+        if let Some(ed) = self.take_note(path, cx) {
+            self.show_note(ed, window, cx);
+            return true;
+        }
+        let page = (self.data.as_ref()).and_then(|data| data.corpus.by_path(path));
+        if let Some(p) = page
+            && let Some(ed) = self.take_left(path, cx)
+        {
+            if self.reading != Some(p) {
+                self.open(p, cx);
+            }
+            self.write_in(ed, window, cx);
+            return true;
+        }
+        false
+    }
+
+    /// Keeps what is written now, as the window closes.
+    fn keep_all(&self, cx: &mut App) {
+        for ed in self.note.iter().chain(&self.editing) {
+            ed.update(cx, |ed, cx| ed.keep_now(cx));
+        }
+    }
+
+    /// The editor of the page at `path`, closed while it saves.
+    fn take_left(&mut self, path: &str, cx: &App) -> Option<Entity<Editor>> {
+        let i = self.leaving.iter().position(|ed| {
+            let ed = ed.read(cx);
+            ed.path() == path && ed.is_of(&self.brain)
+        })?;
+        Some(self.leaving.remove(i))
+    }
+
+    /// The note at `path`, closed while it is filed or kept since.
+    fn take_note(&mut self, path: &str, cx: &App) -> Option<Entity<Editor>> {
+        let same = |ed: &Entity<Editor>| {
+            let ed = ed.read(cx);
+            ed.is_of(&self.brain) && (ed.path() == path || ed.begun_as() == path)
+        };
+        if let Some(i) = self.filing.iter().position(same) {
+            return Some(self.filing.remove(i));
+        }
+        let i = self.held.iter().position(same)?;
+        Some(self.held.remove(i))
+    }
+
+    /// Remembers that the page of `ed` is not in the brain, which the pages
+    /// as read may not say yet.
+    fn took_out(&mut self, ed: &Entity<Editor>, cx: &App) {
+        let ed = ed.read(cx);
+        if ed.is_of(&self.brain) {
+            self.taken_out.push(ed.path().to_owned());
+        }
+    }
+
+    /// How to come back to what `ed` has, which has no page to open.
+    fn kept(&self, ed: &Entity<Editor>, cx: &App) -> String {
+        let ed = ed.read(cx);
+        match (ed.is_of(&self.brain), ed.of()) {
+            (true, _) => "Your text is kept: Ctrl+N opens it.".into(),
+            (false, Some(name)) => {
+                format!("Your text is kept: Ctrl+N opens it when you read {name}'s brain again.")
+            }
+            (false, None) => {
+                "Your text is kept: Ctrl+N opens it when you read this machine's brain again."
+                    .into()
+            }
+        }
+    }
+
+    /// The page read is written in `ed`, the keys its.
+    fn write_in(&mut self, ed: Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        let text = ed.read(cx).text(cx).to_string();
+        if text != ed.read(cx).saved_text() {
+            self.reader.update(cx, |r, cx| r.preview(text, cx));
+        }
+        let code = ed.read(cx).code.clone();
+        ahjo_app_kit::widgets::code::Code::focus(&code, window, cx);
+        // Opening its page asked for the keys to go to that.
+        self.leave_field = false;
+        self.editing = Some(ed);
+        cx.notify();
+    }
+
     // ---- Notes over the sky.
 
-    /// Whether notes can be written here: another machine's brain is read
-    /// only, and says so.
+    /// Whether the brain can be written now; says why not.
     fn may_write(&mut self, cx: &mut Context<Self>) -> bool {
         if self.data.is_none() {
             return false;
         }
-        if let Some(remote) = &self.place.from {
-            let words = format!(
-                "Notes are caught in a brain on its own machine; {}'s is read only from here.",
-                remote.name
-            );
+        if let Some(away) = &self.away_from {
+            let why = &away.message;
+            let words = format!("Read only until the brain can be reached: {why}");
             self.say(words, cx);
             return false;
         }
         true
     }
 
+    /// The folder a note is filed in, when one can be written now; says why
+    /// not.
+    fn notes_in(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        if !self.may_write(cx) {
+            return None;
+        }
+        let inbox = self.data.as_ref().and_then(|data| data.inbox.clone());
+        if inbox.is_none() {
+            let words = "This brain has no inbox for notes: its brain.toml names one as inbox.";
+            self.say(words.into(), cx);
+        }
+        inbox
+    }
+
     /// Catches a note: an empty page over the sky, its first line its
     /// title, filed in the inbox when it is closed, where agents file it
     /// into the brain. A note open is filed first. One left unfiled, or
-    /// not filed before the app closed, comes back.
+    /// not filed before the app closed, comes back; so does what was written
+    /// in a page that the brain has no more.
     fn catch_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.may_write(cx) {
             return;
         }
         self.close_inbox(cx);
-        if self.note.is_some() {
-            self.leave_note(window, cx);
+        match self.note.clone() {
+            Some(left) => {
+                let mut passed = std::mem::take(&mut self.passed);
+                passed.push(left);
+                self.leave_note(window, cx);
+                self.passed = passed;
+            }
+            None => self.passed.clear(),
         }
-        if let Some(ed) = self.held.take() {
+        // The newest first, each once and then a new one, while Ctrl+N is
+        // pressed on them.
+        let back =
+            |ed: &Entity<Editor>| !self.passed.contains(ed) && ed.read(cx).is_of(&self.brain);
+        if let Some(i) = self.held.iter().rposition(back) {
+            let ed = self.held.remove(i);
             self.show_note(ed, window, cx);
+            return;
+        }
+        if let Some(gone) = self.gone_draft(cx) {
+            self.open_note(gone, window, cx);
+            return;
+        }
+        if self.notes_in(cx).is_none() {
             return;
         }
         let day = today().to_string();
         let start = front::join(&front::note_head(&day), front::NOTE_START);
-        let filing: Vec<String> = self
-            .filing
-            .iter()
+        let filing: Vec<String> = (self.filing.iter().chain(&self.held))
             .map(|ed| ed.read(cx).begun_as().to_string())
             .collect();
-        let kept = self
-            .place
-            .cache
-            .as_ref()
-            .and_then(|c| editor::caught_draft(c, &filing));
+        let kept = (self.brain.folder()).and_then(|c| editor::caught_draft(c, &filing));
         let path = kept
             .as_ref()
             .map_or_else(editor::caught_key, |d| d.path.clone());
         let draft = kept.unwrap_or(editor::Draft {
             path: path.clone(),
             base: String::new(),
+            version: None,
             text: start.clone(),
         });
         self.open_note(
@@ -1582,6 +1679,7 @@ impl BrainApp {
                 path,
                 title: String::new(),
                 base: String::new(),
+                version: None,
                 draft: Some(draft),
                 mode: Mode::Note,
                 fresh: Some(editor::Fresh { named: true, start }),
@@ -1591,14 +1689,47 @@ impl BrainApp {
         );
     }
 
+    /// What was written in a page that the brain has no more. It is known
+    /// only once the whole brain is read. Its draft says what it was written
+    /// over, so that a save is refused first, and the next makes a new page.
+    fn gone_draft(&self, cx: &App) -> Option<editor::Opened> {
+        let data = self.data.as_ref().filter(|_| self.news.partial.is_none())?;
+        let busy: Vec<String> = (self.leaving.iter().chain(&self.filing))
+            .chain(&self.editing)
+            .chain(&self.held)
+            .map(|ed| ed.read(cx).path().to_owned())
+            .collect();
+        let has = |path: &str| {
+            data.corpus.by_path(path).is_some() && !self.taken_out.iter().any(|it| it == path)
+        };
+        let draft = editor::gone_draft(self.brain.folder()?, has, &busy)?;
+        let is_note = (data.inbox.as_ref())
+            .and_then(|inbox| draft.path.strip_prefix(inbox.as_str()))
+            .is_some_and(|rest| rest.starts_with('/'));
+        Some(editor::Opened {
+            path: draft.path.clone(),
+            title: front::title(front::split(&draft.text).1),
+            // What it was written over is gone, and a save says so first.
+            base: String::new(),
+            version: draft.version.clone(),
+            mode: if is_note { Mode::Note } else { Mode::Page },
+            // One that never was in the brain is still a note begun.
+            fresh: (draft.version.is_none() && draft.base.is_empty()).then(|| editor::Fresh {
+                named: false,
+                start: String::new(),
+            }),
+            draft: Some(draft),
+        })
+    }
+
     /// The day's note: one page a day in the inbox, its heading the day,
     /// begun when it is not there yet.
     fn day_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.may_write(cx) {
+        let Some(inbox) = self.notes_in(cx) else {
             return;
-        }
+        };
         let now = today();
-        let path = front::daily_path(&now.to_string());
+        let path = front::daily_path(&inbox, &now.to_string());
         if let Some(ed) = &self.note
             && ed.read(cx).path() == path
         {
@@ -1629,43 +1760,68 @@ impl BrainApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(file) = self.file_of(&path) else {
-            return;
-        };
         self.close_inbox(cx);
         if self.note.is_some() {
             self.leave_note(window, cx);
         }
-        // The note still being filed, or kept when filing failed, is the
-        // one to go on writing: its file may not say all of it yet.
-        let same = |ed: &Entity<Editor>, cx: &App| {
-            let ed = ed.read(cx);
-            ed.path() == path || ed.begun_as() == path
-        };
-        if let Some(i) = self.filing.iter().position(|ed| same(ed, cx)) {
-            let ed = self.filing.remove(i);
-            self.show_note(ed, window, cx);
+        if self.goes_on(&path, window, cx) {
             return;
         }
-        if let Some(ed) = self.held.take_if(|ed| same(ed, cx)) {
-            self.show_note(ed, window, cx);
-            return;
-        }
-        let base = match std::fs::read(&file) {
-            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && start.is_some() => String::new(),
-            Err(e) => {
-                self.fail(format!("This note did not read: {e}"), cx);
-                return;
-            }
+        let (brain, at) = (self.brain.clone(), path.clone());
+        let read = off(async move {
+            let shown = match brain.show(&at).await {
+                Ok(shown) => Some(shown),
+                Err(e) if is_gone(&e) => None,
+                Err(e) => return Err(e),
+            };
+            let kept = (brain.folder()).and_then(|folder| editor::read_draft(folder, &at));
+            Ok((shown, kept))
+        });
+        self.note_asked += 1;
+        let asked = self.note_asked;
+        let window_handle = window.window_handle();
+        cx.spawn(async move |me, cx| {
+            let read = read.await;
+            let _ = cx.update_window(window_handle, |_, window, cx| {
+                let _ = me.update(cx, |me, cx| {
+                    // Another note was opened meanwhile, or this one.
+                    if me.note_asked != asked || me.note.is_some() || me.goes_on(&path, window, cx)
+                    {
+                        return;
+                    }
+                    match read {
+                        Ok((None, _)) if start.is_none() => {
+                            me.fail("This note is no longer in the inbox.".into(), cx);
+                            me.look_again(cx);
+                        }
+                        Ok((shown, kept)) => me.open_read(path, shown, kept, start, window, cx),
+                        Err(e) => {
+                            me.heard(is_away(&e), cx);
+                            me.fail(format!("This note did not read: {}", e.message), cx);
+                        }
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Opens the note at `path` as it was read, or begins it as `start`.
+    fn open_read(
+        &mut self,
+        path: String,
+        shown: Option<Shown>,
+        kept: Option<editor::Draft>,
+        start: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (base, version) = match shown {
+            Some(shown) => (shown.text, Some(shown.version)),
+            None => (String::new(), None),
         };
-        let kept = self
-            .place
-            .cache
-            .as_ref()
-            .and_then(|c| editor::read_draft(c, &path));
-        let fresh = match (base.is_empty(), start) {
-            (true, Some(start)) => Some(editor::Fresh {
+        let fresh = match (&version, start) {
+            (None, Some(start)) => Some(editor::Fresh {
                 named: false,
                 start,
             }),
@@ -1675,6 +1831,7 @@ impl BrainApp {
             Some(f) => Some(kept.unwrap_or(editor::Draft {
                 path: path.clone(),
                 base: String::new(),
+                version: None,
                 text: f.start.clone(),
             })),
             None => kept,
@@ -1685,6 +1842,7 @@ impl BrainApp {
                 path,
                 title,
                 base,
+                version,
                 draft,
                 mode: Mode::Note,
                 fresh,
@@ -1700,28 +1858,45 @@ impl BrainApp {
             return;
         };
         let names = link_names(&data, data.corpus.by_path(&opened.path));
-        let (citadel, cache) = (self.place.citadel.clone(), self.place.cache.clone());
-        let root = data.root.clone();
-        let ed = cx.new(|cx| Editor::new(root, opened, names, citadel, cache, window, cx));
+        let brain = self.brain.clone();
+        let inbox = data.inbox.clone().unwrap_or_default();
+        let ed = cx.new(|cx| Editor::new(brain, inbox, opened, names, window, cx));
         cx.subscribe_in(&ed, window, |me, ed, ev, window, cx| match ev {
             EditorEvent::Changed => {}
             EditorEvent::Saved => {
                 // Closed while it saved: said here, as the pane is gone.
                 if let Some(i) = me.filing.iter().position(|f| f == ed) {
-                    me.filing.remove(i);
-                    let title = ed.read(cx).title(cx);
-                    me.say(format!("Filed in the inbox: {title}"), cx);
+                    // What was written while it saved is filed too.
+                    if ed.read(cx).files_when_left(cx) {
+                        ed.update(cx, |ed, cx| ed.save(cx));
+                    }
+                    if !ed.read(cx).is_saving() {
+                        me.filing.remove(i);
+                        let title = ed.read(cx).title(cx);
+                        let words = match ed.read(cx).mode() {
+                            Mode::Note => format!("Filed in the inbox: {title}"),
+                            Mode::Page if ed.read(cx).unsaved(cx) => {
+                                me.held.push(ed.clone());
+                                let kept = me.kept(ed, cx);
+                                format!("Saved: {title}, but not what you wrote after. {kept}")
+                            }
+                            Mode::Page => format!("Saved: {title}"),
+                        };
+                        me.say(words, cx);
+                    }
                 }
                 me.look_again(cx);
             }
             EditorEvent::NotSaved => {
                 if let Some(i) = me.filing.iter().position(|f| f == ed) {
                     me.filing.remove(i);
-                    me.held = Some(ed.clone());
-                    me.fail(
-                        "Your note was not filed, and is kept: Ctrl+N opens it again.".into(),
-                        cx,
-                    );
+                    me.held.push(ed.clone());
+                    let (title, kept) = (ed.read(cx).title(cx), me.kept(ed, cx));
+                    me.fail(format!("Not saved: {title}. {kept}"), cx);
+                    if ed.read(cx).is_gone() {
+                        me.took_out(ed, cx);
+                        me.look_again(cx);
+                    }
                 }
             }
             EditorEvent::Leave => me.leave_note(window, cx),
@@ -1733,6 +1908,10 @@ impl BrainApp {
     fn show_note(&mut self, ed: Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let code = ed.read(cx).code.clone();
         ahjo_app_kit::widgets::code::Code::focus(&code, window, cx);
+        self.note_asked += 1;
+        // The user has gone on to this.
+        self.open_on_arrival = None;
+        let shown = ed.entity_id();
         self.note = Some(ed);
         // Over the whole window, on the stack: a popup opened from it
         // stands over it. The kit draws its card and close, and a press
@@ -1749,7 +1928,12 @@ impl BrainApp {
             .closes_outside()
             .keeps_escape()
             .on_dismiss(move |window, cx| {
-                let _ = weak.update(cx, |me, cx| me.leave_note(window, cx));
+                let _ = weak.update(cx, |me, cx| {
+                    // It is told late, when another note may be open.
+                    if me.note.as_ref().is_some_and(|ed| ed.entity_id() == shown) {
+                        me.leave_note(window, cx);
+                    }
+                });
             });
         self.frame
             .update(cx, |f, cx| f.open(frame::Surface::Layer(layer), cx));
@@ -1763,15 +1947,19 @@ impl BrainApp {
         let Some(ed) = self.note.take() else {
             return;
         };
+        self.passed.clear();
         self.frame.update(cx, |f, cx| f.close(NOTE, cx));
         ed.update(cx, |ed, cx| {
-            ed.keep(cx);
-            if ed.written(cx) {
+            ed.keep_now(cx);
+            if ed.files_when_left(cx) {
                 ed.save(cx);
             }
         });
         if ed.read(cx).is_saving() {
             self.filing.push(ed);
+        } else if ed.read(cx).written(cx) {
+            self.say(format!("Not saved. {}", self.kept(&ed, cx)), cx);
+            self.held.push(ed);
         }
         match &self.editing {
             Some(page) => {
@@ -1792,9 +1980,9 @@ impl BrainApp {
             self.close_inbox(cx);
             return;
         }
-        let Some(data) = self.data.clone() else {
+        if self.data.is_none() {
             return;
-        };
+        }
         self.inbox = Some(0);
         let me = cx.entity();
         let list = popup::drawn(&me, |me, _, cx| Some(me.inbox_list(cx)), cx);
@@ -1812,18 +2000,21 @@ impl BrainApp {
             self.frame
                 .update(cx, |f, cx| f.open_popup(OWNER, popup, cx)),
         );
-        if self.place.from.is_none() {
-            let root = data.root.clone();
-            let read = cx.background_spawn(async move { inbox::read(&root) });
-            cx.spawn(async move |me, cx| {
-                let filed = read.await;
-                let _ = me.update(cx, |me, cx| {
+        let brain = self.brain.clone();
+        let read = off({
+            let brain = brain.clone();
+            async move { brain.filed().await }
+        });
+        cx.spawn(async move |me, cx| {
+            let filed = read.await.map(inbox::filed);
+            let _ = me.update(cx, |me, cx| {
+                if me.brain == brain {
                     me.filed = Some(filed);
                     cx.notify();
-                });
-            })
-            .detach();
-        }
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1871,7 +2062,7 @@ impl BrainApp {
             return;
         };
         match row {
-            InboxRow::Waiting(p) if self.place.from.is_none() => {
+            InboxRow::Waiting(p) if self.away_from.is_none() => {
                 let path = data.corpus.pages[p].path.clone();
                 self.open_note_at(path, None, window, cx);
             }
@@ -1890,8 +2081,20 @@ impl BrainApp {
         let Some(ed) = self.editing.take() else {
             return;
         };
-        ed.update(cx, |ed, cx| ed.keep(cx));
-        if ed.read(cx).unsaved(cx) {
+        ed.update(cx, |ed, cx| ed.keep_now(cx));
+        let is_out = ed.read(cx).is_gone()
+            || self.news.partial.is_none()
+                && (self.data.as_ref())
+                    .is_some_and(|data| data.corpus.by_path(ed.read(cx).path()).is_none());
+        if ed.read(cx).is_saving() {
+            // Told once it ends.
+            self.leaving.push(ed);
+        } else if is_out && ed.read(cx).unsaved(cx) {
+            self.took_out(&ed, cx);
+            let (title, kept) = (ed.read(cx).title(cx), self.kept(&ed, cx));
+            self.say(format!("{title} was taken out of the brain. {kept}"), cx);
+            self.look_again(cx);
+        } else if ed.read(cx).unsaved(cx) {
             self.say("Your draft is kept. E writes on.".into(), cx);
         }
         self.reader.update(cx, |r, cx| r.reread(cx));
@@ -1911,6 +2114,7 @@ impl BrainApp {
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.stop_editing(cx);
         self.reading = None;
+        self.open_on_arrival = None;
         self.back.clear();
         self.trace = None;
         self.link = None;
@@ -1960,24 +2164,23 @@ impl BrainApp {
             cx.notify();
             return;
         }
-        let Some(data) = self.data.clone() else {
+        if self.data.is_none() {
             return;
-        };
+        }
         self.replay = Some(Replaying::Reading);
         self.frame_everything();
-        let root = data.root.clone();
+        let brain = self.brain.clone();
         cx.spawn(async move |me, cx| {
-            let read = cx
-                .background_spawn(async move { history::read(&root) })
-                .await;
+            let asked = brain.clone();
+            let read = off(async move { asked.days().await }).await;
             let _ = me.update(cx, |me, cx| {
                 // Ended while it was read, or the brain changed under it.
-                if !matches!(me.replay, Some(Replaying::Reading)) {
+                if me.brain != brain || !matches!(me.replay, Some(Replaying::Reading)) {
                     return;
                 }
                 let Some(data) = me.data.clone() else { return };
                 me.replay = Some(match read {
-                    Ok(h) => Replaying::Ready(Replay::new(h, &data.corpus)),
+                    Ok(h) => Replaying::Ready(Replay::new(History::from(h), &data.corpus)),
                     Err(e) => Replaying::Failed(e),
                 });
                 // The whole sky again, above the bar now there.
@@ -2017,12 +2220,12 @@ impl BrainApp {
     /// it shows its count.
     fn actions(&self) -> Vec<Action> {
         let mut shown = vec![];
-        if self.data.is_some() {
+        if self.data.as_ref().is_some_and(|data| data.inbox.is_some()) {
             shown.push(Action::Inbox);
-        }
-        if self.place.from.is_none() && self.data.is_some() {
-            shown.push(Action::Note);
-            shown.push(Action::Today);
+            if self.away_from.is_none() {
+                shown.push(Action::Note);
+                shown.push(Action::Today);
+            }
         }
         shown.push(Action::Theme);
         shown
@@ -2572,27 +2775,23 @@ fn rail_beside_orbit(w: f32, k: f32) -> Option<f32> {
         .then(|| (room - search::ORBIT_WANTS).clamp(search::ASIDE, search::WIDTH))
 }
 
-fn build(entries: Vec<Entry>, placement: &sky::Placement) -> (Corpus, Sky) {
-    let corpus = Corpus::new(entries);
+/// What the app draws, and the pages it was made of.
+type Built = ((Corpus, Sky), Arc<Pages>);
+
+/// How long until a brain that is still reading its pages is asked for more.
+const STILL_READING: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn build(pages: &Pages, placement: &sky::Placement) -> (Corpus, Sky) {
+    let corpus = Corpus::new(&pages.all);
     let sky = sky::layout(&corpus, placement);
     (corpus, sky)
 }
 
-fn same(a: &[Entry], b: &[Entry]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let index: HashMap<&str, &Entry> = b.iter().map(|e| (e.path.as_str(), e)).collect();
-    a.iter()
-        .all(|e| index.get(e.path.as_str()).is_some_and(|o| *o == e))
-}
-
-/// What an empty brain says: where it looked and where pages go.
-fn no_pages(root: &std::path::Path) -> String {
+/// What an empty brain says: where it was read, and what would light it.
+fn no_pages(served: &str) -> String {
     format!(
-        "No pages in {} yet. A page is a Markdown file under knowledge/, evidence/, \
-         projects/ or self/; the sky lights as soon as one is there.",
-        root.display()
+        "No pages in the brain at {served} yet. A page is a Markdown file in its folder; \
+         the sky lights as soon as one is there."
     )
 }
 
@@ -2657,7 +2856,7 @@ impl Render for BrainApp {
                 );
             }
         }
-        if std::mem::take(&mut self.leave_field) {
+        if std::mem::take(&mut self.leave_field) && self.note.is_none() {
             window.focus(&self.focus, cx);
         }
         let typing = self.field.read(cx).is_focused(window);
@@ -2769,16 +2968,20 @@ impl Render for BrainApp {
                     count(d.corpus.links.len(), "link", "links")
                 )
             });
-        let switch = self.place.from.is_some() || !self.others.is_empty();
+        let is_chosen = self.brain.from().is_some() || !self.others.is_empty();
+        let switch = is_chosen || self.away_from.is_some();
+        let pushes = self.push_pill(&t);
         let update = self.update_pill(&t, cx);
-        // Another machine's copy has no history of its own to replay.
-        let replay = self.status.is_none() && self.data.is_some() && self.place.from.is_none();
+        let replay = self.status.is_none() && self.data.is_some() && self.away_from.is_none();
         let pill = |words: &str| words_width(words) + chrome::SWITCH_PAD_X * 2.;
         let mut pills = vec![];
         if switch {
             // The warning dot beside the words, when that machine is away.
             let dot = if self.away_from.is_some() { 15. } else { 0. };
             pills.push(pill(&self.source_label()) + dot);
+        }
+        if let Some((words, is_failed)) = self.push_words() {
+            pills.push(pill(words) + if is_failed { 15. } else { 0. });
         }
         if let Some(b) = self.updates.read(cx).badge() {
             pills.push(pill(b.words));
@@ -2790,7 +2993,7 @@ impl Render for BrainApp {
             replay && self.replay.is_none(),
         );
         let counts = counts.filter(|_| fitted.counts);
-        if counts.is_some() || switch || update.is_some() {
+        if counts.is_some() || switch || pushes.is_some() || update.is_some() {
             root = root.child(
                 div()
                     .absolute()
@@ -2806,6 +3009,7 @@ impl Render for BrainApp {
                     .text_color(t.dim)
                     .children(counts)
                     .when(switch, |d| d.child(self.source_switch(&t, cx)))
+                    .children(pushes)
                     .children(update),
             );
         }
@@ -2888,7 +3092,7 @@ fn link_names(data: &Data, except: Option<usize>) -> Rc<Vec<editor::Name>> {
             .filter(|&i| Some(i) != except)
             // A note in the inbox takes a new name when an agent files it,
             // so a link to it would break.
-            .filter(|&i| !front::waiting(&data.corpus.pages[i].path))
+            .filter(|&i| !data.corpus.pages[i].is_waiting)
             .map(|i| {
                 let q = &data.corpus.pages[i];
                 editor::Name {
@@ -2990,7 +3194,7 @@ fn window_bounds(cx: &App) -> gpui::Bounds<gpui::Pixels> {
 /// page's glow): understanding, and the user's own notes, which are records
 /// everywhere else but are what he just wrote.
 fn lists_as_written(page: &corpus::Page) -> bool {
-    !page.is_evidence() || page.kind == front::KIND
+    !page.is_record || page.kind == front::KIND
 }
 
 #[cfg(test)]
@@ -3001,24 +3205,23 @@ mod tests {
     use super::scene::name_lines;
     use super::{Foot, REPLAY, foot, lists_as_written, rail_beside_orbit, words_width};
     use crate::arrange;
-    use crate::corpus::parse;
+    use crate::corpus::Corpus;
+    use crate::corpus::made::{of_kind, page};
+    use crate::front;
     use crate::sky::{Placement, Rect, layout};
     use crate::tokens::{chrome, search};
 
     #[test]
     fn the_users_notes_are_listed_as_written_and_other_records_are_not() {
-        let corpus = crate::corpus::Corpus::new(vec![
-            parse(
-                "knowledge/_inbox/said.md",
-                "---\nkind: user-note\n---\n# Said\n",
-            ),
-            parse(
-                "evidence/user-notes/kept.md",
-                "---\nkind: user-note\n---\n# Kept\n",
-            ),
-            parse("knowledge/sky/found.md", "---\nkind: note\n---\n# Found\n"),
-            parse("evidence/desk/a1.md", "---\nkind: note\n---\n# A1\n"),
-            parse("evidence/sources/sky/s.md", "---\nkind: source\n---\n# S\n"),
+        let mut said = of_kind(front::KIND, page("knowledge/_inbox/said.md", "Said", &[]));
+        said.is_record = true;
+        let kept = page("evidence/user-notes/kept.md", "Kept", &[]);
+        let corpus = Corpus::new(&[
+            said,
+            of_kind(front::KIND, kept),
+            page("knowledge/sky/found.md", "Found", &[]),
+            page("evidence/desk/a1.md", "A1", &[]),
+            of_kind("source", page("evidence/sources/sky/s.md", "S", &[])),
         ]);
         let listed: Vec<&str> = corpus
             .pages
@@ -3032,26 +3235,23 @@ mod tests {
             corpus
                 .pages
                 .iter()
-                .all(|p| p.slug == "found" || p.is_evidence())
+                .all(|p| p.slug == "found" || p.is_record)
         );
     }
 
     /// The orbit of a page read, with its results beside it, in a window
     /// `w` by `h`: its ring's radius.
     fn ring_in(w: f32, h: f32) -> f32 {
-        let mut pages = vec![parse(
-            "knowledge/hub/hub.md",
-            "# Packing a tide clock for freight\n[[a1]] [[a2]] [[b1]] [[b2]]",
-        )];
-        for (path, title) in [
+        let around = [
             ("knowledge/a/a1.md", "Supplier list for small parts"),
             ("knowledge/a/a2.md", "Calibrating against a port table"),
             ("knowledge/b/b1.md", "Mixed tides in the inner fjords"),
             ("knowledge/b/b2.md", "Assembly order"),
-        ] {
-            pages.push(parse(path, &format!("# {title}")));
-        }
-        let corpus = crate::corpus::Corpus::new(pages);
+        ];
+        let title = "Packing a tide clock for freight";
+        let mut pages = vec![page("knowledge/hub/hub.md", title, &around.map(|it| it.0))];
+        pages.extend(around.map(|(path, title)| page(path, title, &[])));
+        let corpus = Corpus::new(&pages);
         let sky = layout(&corpus, &Placement::new());
         let hub = corpus.by_path("knowledge/hub/hub.md").unwrap();
         let sheet = crate::reader::sheet_width(w, 1.);

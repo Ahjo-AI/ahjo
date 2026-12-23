@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ahjo_core::Error;
 use imbl::HashMap as Shared;
@@ -21,7 +21,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, ffi, params}
 use crate::folder::{Known, Moment};
 use crate::front::split;
 use crate::page::Page;
-use crate::pages::{self, Files, Stamp};
+use crate::pages::{self, Files, Pages, Stamp};
 use crate::search::Partial;
 use crate::{Places, sources};
 
@@ -29,7 +29,7 @@ const FILE: &str = "words.sqlite";
 /// What `PRAGMA user_version` says of a file this code made. Raise it with
 /// any change to what is in the index, [`Page`] and how one is read included:
 /// the old one is then made again.
-const FORMAT: i64 = 3;
+const FORMAT: i64 = 4;
 /// How many pages are written before searches see them.
 const BATCH: usize = 500;
 /// A section's row is its page's number, then its place in the page.
@@ -88,6 +88,8 @@ pub fn row_of(page: i64, section: Option<usize>) -> i64 {
 
 /// The file, and connections that only read it.
 pub struct Db {
+    /// Names this index, however often it is opened.
+    pub id: String,
     file: PathBuf,
     free: Mutex<Vec<Connection>>,
     /// Set once the file is to be made again: its pages get other numbers,
@@ -329,6 +331,8 @@ pub struct View {
     pub moment: Arc<Moment>,
     /// By its number in the index.
     pub pages: Shared<i64, Arc<Page>>,
+    /// The number of the last change that this holds.
+    pub change: i64,
     pub partial: Option<Partial>,
 }
 
@@ -397,11 +401,18 @@ struct Open {
     followed: Files,
     /// Pages whose text is still to be written, or looked at.
     unread: HashSet<String>,
+    /// The pages that are there and do not read.
+    faulty: HashSet<String>,
+    /// What links called the pages that a start found kept without a stamp.
+    /// `followed` lacks those, so nothing else tells that a name was left.
+    old_names: Vec<String>,
     /// The policy that what is kept of the pages was read with, when all of
     /// it was.
     policy_text: Option<String>,
     /// The pages whose text is written, by their numbers.
     shown: Shared<i64, Arc<Page>>,
+    /// The number of the last change.
+    change: i64,
 }
 
 /// The one writer of the index.
@@ -424,6 +435,10 @@ struct Work {
     /// The pages that say something else though their files are the same.
     front: Vec<Arc<Page>>,
     forget: Vec<String>,
+    /// The pages that do not read.
+    faulty: Vec<String>,
+    /// The pages with a link that may mean another page than it did.
+    relinked: HashSet<String>,
 }
 
 impl Writer {
@@ -541,6 +556,7 @@ impl Writer {
         let is_all = unread.is_empty();
         if let Some(open) = &mut self.open {
             open.unread = unread;
+            open.old_names = Vec::new();
             open.followed = now.files.clone();
             open.keep_policy(now)?;
         }
@@ -557,6 +573,7 @@ impl Writer {
             db: open.readers.clone(),
             moment: now.clone(),
             pages: open.shown.clone(),
+            change: open.change,
             partial: (left > 0).then_some(Partial {
                 done: of - left,
                 of,
@@ -585,10 +602,10 @@ impl Open {
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
         let file = folder.join(FILE);
         let mut db = Connection::open(&file)?;
-        // A crash may lose the last pages written, which are written again.
+        // FULL: a reader is told only of changes that a crash does not lose.
         // Whoever leaves the words may hold the file for long on a slow disk.
         db.execute_batch(
-            "PRAGMA busy_timeout = 60000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;",
+            "PRAGMA busy_timeout = 60000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;",
         )?;
         let format: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if format != FORMAT {
@@ -599,7 +616,7 @@ impl Open {
         }
         let policy_text: Option<String> =
             (db.query_row("SELECT policy FROM made", [], |row| row.get(0))).optional()?;
-        let (held, pages) = kept(&db)?;
+        let (held, pages, old_names) = kept(&db)?;
         let known = match &policy_text {
             Some(policy_text) => Known {
                 policy_text: policy_text.clone(),
@@ -609,7 +626,17 @@ impl Open {
         };
         let words = Words::left(&db)?;
         let is_waited_for = words.is_none() && !held.is_empty();
+        let change = db.query_row(
+            "SELECT max(coalesce((SELECT max(change) FROM item), 0), \
+             coalesce((SELECT max(change) FROM absent), 0))",
+            [],
+            |row| row.get(0),
+        )?;
+        let faulty = (db.prepare("SELECT place FROM absent WHERE is_there")?)
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         let readers = Arc::new(Db {
+            id: db.query_row("SELECT id FROM identity", [], |row| row.get(0))?,
             file,
             free: Mutex::default(),
             is_over: RwLock::default(),
@@ -640,10 +667,13 @@ impl Open {
                 .filter(|path| known.files.read(path).is_none())
                 .cloned()
                 .collect(),
+            old_names,
+            faulty,
             followed: known.files.clone(),
             held,
             policy_text,
             shown: Shared::new(),
+            change,
         };
         Ok((open, known))
     }
@@ -655,6 +685,7 @@ impl Open {
         let mut look = |read: &pages::Read| {
             let (page, stamp) = (&read.page, read.stamp());
             if page.fault.is_some() {
+                work.faulty.push(page.path.clone());
                 if self.held.contains_key(&page.path) {
                     work.forget.push(page.path.clone());
                 }
@@ -669,7 +700,19 @@ impl Open {
             }
         };
         let mut gone = HashSet::new();
+        // A name that a page takes or leaves is one that links may mean.
+        let mut names: HashSet<String> = self.old_names.iter().cloned().collect();
         for change in self.followed.changes(&now.files) {
+            let [old, new] = [change.old, change.new]
+                .map(|read| read.map(|read| (&read.page.path, Pages::link_names(&read.page))));
+            if old != new {
+                names.extend(
+                    [old, new]
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|(_, names)| names),
+                );
+            }
             match change.new {
                 Some(new) => look(new),
                 None => drop(gone.insert(change.path().to_owned())),
@@ -683,7 +726,23 @@ impl Open {
                 None => drop(gone.insert(path.clone())),
             }
         }
-        (work.forget).extend((gone.into_iter()).filter(|path| self.held.contains_key(path)));
+        gone.extend(
+            (self.faulty.iter())
+                .filter(|path| now.files.read(path).is_none())
+                .cloned(),
+        );
+        (work.forget).extend(
+            (gone.into_iter())
+                .filter(|path| self.held.contains_key(path) || self.faulty.contains(path)),
+        );
+        // A policy read anew numbers every page, as does an index not yet
+        // written.
+        if self.policy_text.as_ref() == Some(&now.policy_text) {
+            work.relinked = (names.iter())
+                .flat_map(|name| now.pages.naming(name))
+                .map(|page| page.path.clone())
+                .collect();
+        }
         work
     }
 
@@ -691,25 +750,46 @@ impl Open {
     /// policy.
     fn forget(&mut self, work: &Work, now: &Moment) -> rusqlite::Result<()> {
         let is_other = self.policy_text.as_ref() != Some(&now.policy_text);
-        if work.forget.is_empty() && !is_other {
+        let is_idle = work.forget.is_empty() && work.faulty.is_empty() && work.relinked.is_empty();
+        if is_idle && !is_other {
             return Ok(());
         }
         let tx = self.db.transaction()?;
+        let change = &mut self.change;
         for path in &work.forget {
             if let Some(held) = self.held.remove(path) {
                 erase(&tx, &held)?;
                 tx.execute("DELETE FROM item WHERE id = ?", [held.id])?;
                 self.shown.remove(&held.id);
             }
+            self.faulty.remove(path);
+        }
+        self.faulty.extend(work.faulty.iter().cloned());
+        let faulty: HashSet<&String> = work.faulty.iter().collect();
+        let gone = (work.forget.iter()).filter(|path| !faulty.contains(path));
+        for (path, is_there) in
+            (gone.map(|path| (path, false))).chain(work.faulty.iter().map(|path| (path, true)))
+        {
+            tx.prepare_cached(
+                "INSERT OR REPLACE INTO absent (place, is_there, change) VALUES (?, ?, ?)",
+            )?
+            .execute(params![path, is_there, next(change)])?;
         }
         if is_other {
             // Kept again when all the pages are of one policy.
             tx.execute("DELETE FROM made", [])?;
-            let mut keep = tx.prepare_cached("UPDATE item SET front = ? WHERE id = ?")?;
+            let mut keep =
+                tx.prepare_cached("UPDATE item SET front = ?, change = ? WHERE id = ?")?;
             for page in &work.front {
                 if let Some(held) = self.held.get(&page.path) {
-                    keep.execute(params![front(page), held.id])?;
+                    keep.execute(params![front(page), next(change), held.id])?;
                 }
+            }
+        }
+        for path in &work.relinked {
+            if let Some(held) = self.held.get(path) {
+                tx.prepare_cached("UPDATE item SET change = ? WHERE id = ?")?
+                    .execute([next(change), held.id])?;
             }
         }
         tx.commit()?;
@@ -779,28 +859,35 @@ impl Open {
             let id = match before {
                 Some(before) => {
                     tx.prepare_cached(
-                        "UPDATE item SET stamp = ?, is_archived = ?, front = ? WHERE id = ?",
+                        "UPDATE item SET stamp = ?, is_archived = ?, front = ?, change = ? \
+                         WHERE id = ?",
                     )?
                     .execute(params![
                         shown,
                         page.is_archived,
                         front(&page),
+                        next(&mut self.change),
                         before.id
                     ])?;
                     before.id
                 }
                 None => {
                     tx.prepare_cached(
-                        "INSERT INTO item (kind, place, stamp, is_archived, front) \
-                         VALUES ('page', ?, ?, ?, ?)",
+                        "INSERT INTO item (kind, place, stamp, is_archived, front, change) \
+                         VALUES ('page', ?, ?, ?, ?, ?)",
                     )?
                     .execute(params![
                         page.path,
                         shown,
                         page.is_archived,
-                        front(&page)
+                        front(&page),
+                        next(&mut self.change)
                     ])?;
-                    tx.last_insert_rowid()
+                    let id = tx.last_insert_rowid();
+                    tx.prepare_cached("DELETE FROM absent WHERE place = ?")?
+                        .execute([&page.path])?;
+                    self.faulty.remove(&page.path);
+                    id
                 }
             };
             let Tables {
@@ -843,14 +930,25 @@ impl Open {
     }
 }
 
+/// The number of a change after `last`, which it then is: the time, unless
+/// that has gone back. So an index put back from a copy does not give a number
+/// again that somebody has read.
+fn next(last: &mut i64) -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_or(0, |now| i64::try_from(now.as_micros()).unwrap_or(0));
+    *last = now.max(*last + 1);
+    *last
+}
+
 /// What a page says of itself, as the index keeps it.
 fn front(page: &Page) -> String {
     serde_json::to_string(page).unwrap_or_default()
 }
 
 /// What the index holds, by path, and the pages it keeps. One whose front does
-/// not read, or whose file may have changed unseen, is read from its file.
-type Kept = (HashMap<String, Held>, Vec<(Stamp, Arc<Page>)>);
+/// not read, or whose file may have changed unseen, is read from its file: of
+/// those, the names that links had for them.
+type Kept = (HashMap<String, Held>, Vec<(Stamp, Arc<Page>)>, Vec<String>);
 
 fn kept(db: &Connection) -> rusqlite::Result<Kept> {
     /// How many rows are read at once by several threads: all of a large
@@ -860,18 +958,20 @@ fn kept(db: &Connection) -> rusqlite::Result<Kept> {
     let (send, receive) = mpsc::sync_channel::<Vec<(String, Held, String)>>(threads);
     let receive = Mutex::new(receive);
     let parse = || {
-        let (mut held, mut pages) = (Vec::new(), Vec::new());
+        let (mut held, mut pages, mut names) = (Vec::new(), Vec::new(), Vec::new());
         loop {
             let next = (receive.lock().unwrap_or_else(PoisonError::into_inner)).recv();
             let Ok(rows) = next else {
-                return (held, pages);
+                return (held, pages, names);
             };
             for (path, row, front) in rows {
                 let page = serde_json::from_str::<Page>(&front).ok();
-                if let (Some(stamp), Some(page)) = (row.stamp, page)
-                    && page.path == path
-                {
-                    pages.push((stamp, Arc::new(page)));
+                match (row.stamp, page) {
+                    (Some(stamp), Some(page)) if page.path == path => {
+                        pages.push((stamp, Arc::new(page)));
+                    }
+                    (_, Some(page)) => names.extend(Pages::link_names(&page)),
+                    (_, None) => {}
                 }
                 held.push((path, row));
             }
@@ -898,13 +998,14 @@ fn kept(db: &Connection) -> rusqlite::Result<Kept> {
             rusqlite::Result::Ok(())
         })();
         drop(send);
-        let (mut held, mut pages) = Kept::default();
+        let (mut held, mut pages, mut names) = Kept::default();
         for one in running {
-            let (more, kept) = one.join().unwrap_or_else(|panic| resume_unwind(panic));
+            let (more, kept, named) = one.join().unwrap_or_else(|panic| resume_unwind(panic));
             held.extend(more);
             pages.extend(kept);
+            names.extend(named);
         }
-        sent.map(|()| (held, pages))
+        sent.map(|()| (held, pages, names))
     })
 }
 
@@ -930,7 +1031,7 @@ mod tests {
 
     /// What an index of `FORMAT` keeps of this page. A build that reads it
     /// otherwise would go on from what the one before it kept.
-    const KEPT: &str = r#"{"slug":"keel","path":"notes/keel.md","collection":"notes","is_archived":false,"kind":"note","title":"Keel","summary":"A keel","facets":[],"aliases":["Backbone"],"origin":"","entity":"part","relations":[["SameAs","spine"]],"links":["mast"],"stored":null,"expires":"2031-02-03","expired_on":null,"expired_from":null,"parts":[],"front_lines":8,"errors":[],"expiry_errors":[],"fault":null}"#;
+    const KEPT: &str = r#"{"slug":"keel","path":"notes/keel.md","collection":"notes","is_archived":false,"kind":"note","title":"Keel","summary":"A keel","facets":[],"aliases":["Backbone"],"origin":"","entity":"part","relations":[["SameAs","spine"]],"links":["mast"],"stored":null,"updated":null,"words":5,"expires":"2031-02-03","expired_on":null,"expired_from":null,"parts":[],"front_lines":8,"errors":[],"expiry_errors":[],"fault":null}"#;
 
     #[test]
     fn a_page_kept_otherwise_has_the_index_made_again() {
@@ -940,7 +1041,7 @@ mod tests {
         let page = Page::read("notes/keel.md", text, &policy);
         assert_eq!(
             (FORMAT, front(&page).as_str()),
-            (3, KEPT),
+            (4, KEPT),
             "raise FORMAT, then set both here"
         );
     }

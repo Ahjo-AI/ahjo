@@ -3,16 +3,13 @@
 //!
 //! Writing, the header is out of the way: the writer sees the words, and
 //! the header is put back on save exactly as it was read, but for the
-//! fields filled in for him. The user's note caught in the app is filed in the
-//! brain's inbox (`knowledge/_inbox/`, Context Citadel's place for what
-//! has no place yet), named by its first line, its header written for it:
+//! fields filled in for them. The user's note caught in the app is filed in the
+//! brain's inbox, the folder it names for what has no place yet, named by its
+//! first line, its header written for it:
 //! `kind: user-note` (the user's own words, as `/srv/GLOSSARY.md` says,
 //! where a `note` is an agent's finding), a one-line `summary` from its first
 //! words, `origin: ahjo-brain` and the day it was `updated`.
 
-/// Where notes are caught: the brain's inbox, which agents file into the
-/// brain.
-pub const INBOX: &str = "knowledge/_inbox";
 /// Who wrote a note caught here, as its header says: the person at the app.
 pub const ORIGIN: &str = "ahjo-brain";
 /// What a note caught here is, as its header says: the user's own words.
@@ -111,7 +108,7 @@ pub fn set_field(fields: &str, key: &str, value: &str) -> String {
     out.join("\n")
 }
 
-/// A value as the brain writes one (Citadel's `frontmatter`): a date or a
+/// A value as the brain writes one: a date or a
 /// plain word bare, anything else quoted.
 fn yaml_value(value: &str) -> String {
     let date = value.len() == 10
@@ -134,6 +131,13 @@ fn yaml_value(value: &str) -> String {
     }
 }
 
+/// A page's title: its first heading, as the brain reads it.
+pub fn heading(body: &str) -> Option<&str> {
+    let mut lines = body.lines();
+    let title = lines.find_map(|l| l.strip_prefix("# ").or_else(|| l.strip_prefix("#\t")))?;
+    Some(title.trim()).filter(|title| !title.is_empty())
+}
+
 /// A note's title: its first line with words, without a heading's marks.
 pub fn title(body: &str) -> String {
     body.lines()
@@ -144,7 +148,7 @@ pub fn title(body: &str) -> String {
 }
 
 /// A note's summary: the first sentence after its title, else its title,
-/// on one line and at most 200 letters, as Citadel keeps one. A list's
+/// on one line and at most 200 letters. A list's
 /// items read as one sentence, `a; b; c`.
 pub fn summary(body: &str) -> String {
     let mut lines = body.lines().filter(|l| !l.trim().is_empty());
@@ -197,8 +201,8 @@ pub fn summary(body: &str) -> String {
     }
 }
 
-/// A title as a file name: lower case words joined by hyphens, as
-/// Citadel's `slugify` makes them, at most sixty letters.
+/// A title as a file name: lower case words joined by hyphens, at most sixty
+/// letters.
 pub fn slug(title: &str) -> String {
     let mut out = String::new();
     for c in title.chars().flat_map(char::to_lowercase) {
@@ -215,18 +219,18 @@ pub fn slug(title: &str) -> String {
     out
 }
 
-/// Where a note of `title` caught on `day` is filed, before a number is
-/// added for a name taken: `knowledge/_inbox/<day>-<title>`, without `.md`.
-pub fn note_stem(day: &str, title: &str) -> String {
+/// Where in `inbox` a note of `title` caught on `day` is filed, before a
+/// number is added for a name taken: `<day>-<title>`, without `.md`.
+pub fn note_stem(inbox: &str, day: &str, title: &str) -> String {
     match slug(title) {
-        s if s.is_empty() => format!("{INBOX}/{day}-note"),
-        s => format!("{INBOX}/{day}-{s}"),
+        s if s.is_empty() => format!("{inbox}/{day}-note"),
+        s => format!("{inbox}/{day}-{s}"),
     }
 }
 
 /// The day's note: one page a day in the inbox.
-pub fn daily_path(day: &str) -> String {
-    format!("{INBOX}/{day}-daily.md")
+pub fn daily_path(inbox: &str, day: &str) -> String {
+    format!("{inbox}/{day}-daily.md")
 }
 
 /// The day's note as it begins: its heading the day, then a list to jot in.
@@ -241,12 +245,6 @@ pub fn note_head(day: &str) -> Head {
         fields: format!("kind: {KIND}\nsummary:\norigin: {ORIGIN}\nupdated: {day}"),
         close: "---\n".into(),
     }
-}
-
-/// Whether a page is a note waiting in the inbox for an agent to file it,
-/// caught here or anywhere else.
-pub fn waiting(path: &str) -> bool {
-    path.starts_with(INBOX) && path[INBOX.len()..].starts_with('/')
 }
 
 /// A note's header made right to save on `day`: a kind and an origin when
@@ -352,16 +350,16 @@ mod tests {
         );
         assert_eq!(title("Plain first line\nmore"), "Plain first line");
         assert_eq!(
-            note_stem("2026-11-20", "Tide wheel: gearing, again!"),
-            "knowledge/_inbox/2026-11-20-tide-wheel-gearing-again"
+            note_stem("notes/_inbox", "2026-11-20", "Tide wheel: gearing, again!"),
+            "notes/_inbox/2026-11-20-tide-wheel-gearing-again"
         );
         assert_eq!(
-            note_stem("2026-11-20", "  "),
-            "knowledge/_inbox/2026-11-20-note"
+            note_stem("notes/_inbox", "2026-11-20", "  "),
+            "notes/_inbox/2026-11-20-note"
         );
         assert_eq!(
-            daily_path("2026-11-20"),
-            "knowledge/_inbox/2026-11-20-daily.md"
+            daily_path("notes/_inbox", "2026-11-20"),
+            "notes/_inbox/2026-11-20-daily.md"
         );
     }
 
@@ -406,8 +404,5 @@ mod tests {
         // A long one is cut at a word.
         let long = format!("# T\n\n{}", "word ".repeat(60));
         assert_eq!(summary(&long), format!("{}…", ["word"; 40].join(" ")));
-        assert!(waiting("knowledge/_inbox/2026-11-20-fog.md"));
-        assert!(!waiting("knowledge/_inboxed/x.md"));
-        assert!(!waiting("knowledge/garden/fog.md"));
     }
 }

@@ -14,6 +14,7 @@
 //! save is kept in it and shown until the user takes or discards it. What a brain asks of its pages is its
 //! own ([`policy`]), never this program's.
 
+mod changes;
 mod check;
 mod commits;
 mod expiry;
@@ -27,6 +28,7 @@ mod meaning;
 mod model;
 mod page;
 mod pages;
+mod past;
 mod policy;
 mod quote;
 mod relation;
@@ -44,6 +46,7 @@ use std::time::{Duration, Instant};
 
 use ahjo_core::Error;
 
+pub use changes::{Changed, Changes, Mark};
 pub use check::{Checked, Finding};
 pub use commits::{Cleared, Kept, Settle, Stopped};
 use commits::{Made, Turn};
@@ -57,6 +60,7 @@ pub use meaning::NotReady;
 use model::Model;
 pub use page::Page;
 use pages::Edge;
+pub use past::{Day, Filed, Recent, Worked};
 pub use quote::NotSaid;
 pub use relation::Relation;
 use remote::Remote;
@@ -106,6 +110,8 @@ pub struct Places {
     /// The files that searching by meaning needs (`scripts/brain-model`);
     /// none to search by word alone.
     pub model: Option<PathBuf>,
+    /// The policy of a brain that has no policy file; empty for none.
+    pub policy: String,
 }
 
 /// A page with what it names and what names it.
@@ -129,10 +135,13 @@ pub struct Shown {
     pub linked_from: Vec<Arc<Page>>,
 }
 
-/// A link's target as written, and the page it means.
+/// The slug a link is to, and the page that means.
 pub struct Link {
     pub target: String,
     pub page: Option<Arc<Page>>,
+    /// The ways the page's text writes it, such as `../rig/knots.md`. None
+    /// for a relationship.
+    pub written: Vec<String>,
 }
 
 /// What the brain sorts its pages by.
@@ -231,7 +240,7 @@ impl Brain {
             Err(error) => eprintln!("ahjo: {}", error.message),
         }
         let (index, mut writer, known) = Index::open(places);
-        let folder = Arc::new(Folder::new(&places.pages, known));
+        let folder = Arc::new(Folder::new(&places.pages, &places.policy, known));
         writer.begin(&folder.now()?);
         let meaning = model.map(|open| Meaning::start(&places.pages, &places.index, open));
         let tell = meaning.as_ref().map(Meaning::teller);
@@ -406,6 +415,14 @@ impl Brain {
         found.map_err(|failed| self.follower.told(&view.db, failed))
     }
 
+    /// What changed in the pages after `mark`, for an app that keeps them:
+    /// everything when the mark is of another index. A change is told once
+    /// searches find it.
+    pub fn since(&self, mark: &Mark) -> Result<Changes, Error> {
+        let view = self.index.view()?;
+        (view.since(mark)).map_err(|failed| self.follower.told(&view.db, failed))
+    }
+
     /// Why questions are answered by word alone, when something is wrong.
     pub fn meaning_fault(&self) -> Option<String> {
         self.meaning.as_ref().and_then(Meaning::fault)
@@ -484,6 +501,7 @@ impl Brain {
         let link = |target: &String| Link {
             target: target.clone(),
             page: pages.linked(target).cloned(),
+            written: Vec::new(),
         };
         let held = pages.edges_from(&page.slug);
         let held = (held.iter()).map(|edge| (edge.relation.name(), link(&edge.target)));
@@ -492,8 +510,17 @@ impl Brain {
         let from = |page: &Arc<Page>| Link {
             target: page.slug.clone(),
             page: Some(page.clone()),
+            written: Vec::new(),
         };
-        let links: Vec<Link> = page.links.iter().map(link).collect();
+        let mut links: Vec<Link> = page.links.iter().map(link).collect();
+        let home = page.expired_from.as_deref().unwrap_or(&page.path);
+        for (slug, target) in links::targets(front::split(&text).body, home) {
+            if let Some(link) = links.iter_mut().find(|link| link.target == slug)
+                && !link.written.contains(&target)
+            {
+                link.written.push(target);
+            }
+        }
         let linked: HashSet<&str> = (links.iter())
             .filter_map(|link| Some(link.page.as_ref()?.slug.as_str()))
             .collect();
@@ -518,6 +545,16 @@ impl Brain {
             file,
             version: writes::version(text.as_bytes()),
             text,
+        })
+    }
+
+    /// The pages in `folder`, however deep, by path: all of them for an
+    /// empty one.
+    pub fn inside(&self, folder: &str) -> Result<Vec<Arc<Page>>, Error> {
+        let now = self.folder.now()?;
+        Ok(match folder {
+            "" => now.pages.iter().cloned().collect(),
+            folder => now.pages.inside(folder).cloned().collect(),
         })
     }
 

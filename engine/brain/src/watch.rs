@@ -10,6 +10,10 @@ use std::collections::BTreeSet;
 #[derive(Debug, PartialEq)]
 pub enum Changed {
     /// The files and folders at these paths.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "only Linux tells which ones in time")
+    )]
     Only(BTreeSet<String>),
     /// Anything.
     All,

@@ -214,6 +214,8 @@ pub fn is_page(path: &str, policy: &Policy) -> bool {
 #[derive(Clone, Debug)]
 pub struct Read {
     stamp: Option<Stamp>,
+    /// When its file was last written.
+    modified: Option<SystemTime>,
     pub page: Arc<Page>,
 }
 
@@ -232,8 +234,7 @@ impl Read {
     /// When its file was last written; the latest of all where that may be
     /// now.
     pub fn modified(&self) -> (bool, Option<SystemTime>) {
-        let modified = self.stamp.and_then(|stamp| stamp.modified);
-        (self.stamp.is_none(), modified)
+        (self.stamp.is_none(), self.modified)
     }
 }
 
@@ -397,6 +398,7 @@ impl Look<'_> {
         };
         Some(Read {
             stamp: (page.fault.is_none() && stamp.is_settled(now)).then_some(stamp),
+            modified: stamp.modified,
             page: Arc::new(page),
         })
     }
@@ -431,8 +433,16 @@ impl Files {
     pub fn kept(mut pages: Vec<(Stamp, Arc<Page>)>) -> Files {
         pages.sort_unstable_by(|(_, a), (_, b)| a.path.cmp(&b.path));
         let read = (pages.into_iter()).map(|(stamp, page)| {
-            let stamp = Some(stamp);
-            (page.path.clone(), Read { stamp, page })
+            let path = page.path.clone();
+            let (stamp, modified) = (Some(stamp), stamp.modified);
+            (
+                path,
+                Read {
+                    stamp,
+                    modified,
+                    page,
+                },
+            )
         });
         Files {
             read: read.collect(),
@@ -596,7 +606,14 @@ impl Files {
             let copied = parsed(path, &bytes, policy);
             if known.is_none_or(|known| copied != *known) {
                 let page = Arc::new(copied);
-                files.read.insert(path.clone(), Read { stamp: None, page });
+                files.read.insert(
+                    path.clone(),
+                    Read {
+                        stamp: None,
+                        modified: None,
+                        page,
+                    },
+                );
             }
         }
         Some(files)
@@ -715,6 +732,12 @@ pub struct Pages {
     names: [OrdSet<Named>; 5],
 }
 
+fn aliases_of(page: &Page) -> impl Iterator<Item = String> {
+    (page.aliases.iter())
+        .map(|alias| alias.trim().to_lowercase())
+        .filter(|alias| !alias.is_empty())
+}
+
 impl Pages {
     pub fn of(files: &Files, policy: &Arc<Policy>) -> Pages {
         let mut pages = Pages {
@@ -774,10 +797,7 @@ impl Pages {
         match by {
             By::Slug => vec![page.slug.to_lowercase()],
             By::Alias if page.is_archived => Vec::new(),
-            By::Alias => (page.aliases.iter())
-                .map(|alias| alias.trim().to_lowercase())
-                .filter(|alias| !alias.is_empty())
-                .collect(),
+            By::Alias => aliases_of(page).collect(),
             By::Link => page.links.iter().map(|link| link.to_lowercase()).collect(),
             By::Target if is_placed => (page.relations.iter())
                 .map(|(_, target)| target.to_lowercase())
@@ -787,6 +807,16 @@ impl Pages {
                 .collect(),
             By::Target | By::Entity => Vec::new(),
         }
+    }
+
+    /// The names a link may call `page` by, in lowercase: they decide which
+    /// page a link means.
+    pub fn link_names(page: &Page) -> Vec<String> {
+        let mut names = vec![page.slug.to_lowercase()];
+        if !page.is_archived {
+            names.extend(aliases_of(page));
+        }
+        names
     }
 
     /// The pages under `name`, which is in lowercase.

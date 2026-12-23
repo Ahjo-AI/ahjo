@@ -14,18 +14,13 @@ use std::time::Duration;
 use ahjo_app_kit::Error;
 use ahjo_app_kit::connection::{ConnectionEdit, ConnectionList, ConnectionListed};
 use ahjo_app_kit::link::http;
-use ahjo_app_kit::release::{Greeting, SERVER, SERVES, TooOld};
+use ahjo_app_kit::link::server::{NOT_ONE, refused};
 use ahjo_desk_contract as wire;
 use ahjo_desk_contract::TypedCommand;
 use serde::{Deserialize, Serialize};
 
-use super::{DESK, Listed, Place, Unread, WorldGiven, json, no_answer, same_place, unreadable};
+use super::{DESK, Listed, Place, Unread, WorldGiven, json, same_place};
 use crate::model::{self, Ask};
-
-/// How long a server may take to say what it is.
-const GREETING: Duration = Duration::from_secs(5);
-/// How long a command may take whose contract does not say.
-const WAIT: Duration = Duration::from_secs(15);
 
 /// A desk of a server: the server's address, and the desk's key.
 #[derive(Clone, Copy)]
@@ -91,7 +86,7 @@ impl<'a> At<'a> {
         let asked = wire::DeskList { desk: self.desk() };
         let listed = self.call(&asked).await?;
         let desk = (listed.desks.into_iter().next())
-            .ok_or_else(|| unreadable(DESK, "list of desks", "it is empty"))?;
+            .ok_or_else(|| DESK.unreadable("list of desks", "it is empty"))?;
         let world = desk.world.unwrap_or_default();
         Ok(WorldGiven {
             name: desk.name,
@@ -135,19 +130,19 @@ impl<'a> At<'a> {
         bytes: Vec<u8>,
         name: Option<String>,
     ) -> Result<model::Attached, Error> {
-        greet(self.server).await?;
+        DESK.greet(self.server).await?;
         let called = name.clone().unwrap_or_else(|| pasted_name(&bytes).into());
         let path = format!("{}?name={}", wire::ATTACHED_PATH, in_address(&called));
         let body = Some(("application/octet-stream", bytes.as_slice()));
         let within = Duration::from_secs(60);
         let (status, answer) = http::send(self.server, "POST", &path, &[], body, within)
             .await
-            .map_err(|e| no_answer(DESK, &e))?;
+            .map_err(|e| DESK.no_answer(&e))?;
         if !(200..300).contains(&status) {
             return Err(refused(status, &answer));
         }
         let copied: wire::Copied =
-            serde_json::from_slice(&answer).map_err(|e| unreadable(DESK, "answer", e))?;
+            serde_json::from_slice(&answer).map_err(|e| DESK.unreadable("answer", e))?;
         Ok(model::Attached {
             name,
             id: attached_id(&copied),
@@ -273,7 +268,7 @@ impl<'a> At<'a> {
 
 /// The desks of the server at `server`; none when no such server is there.
 pub async fn desks(server: &str) -> Result<Option<Vec<Listed>>, Error> {
-    if greet(server).await.is_err_and(|e| e.code == NOT_ONE) {
+    if (DESK.greet(server).await).is_err_and(|e| e.code == NOT_ONE) {
         return Ok(None);
     }
     let listed = call(server, &wire::DeskList { desk: None }).await?;
@@ -311,86 +306,11 @@ struct Said {
 
 // ---- Reaching it ----
 
-/// The refusal of what answers and is no desk server.
-const NOT_ONE: &str = "not_a_desk";
-
-/// What the server at `server` says it is, if this app works with it.
-async fn greet(server: &str) -> Result<Greeting, Error> {
-    let (status, bytes) = http::send(server, "GET", "/api/health", &[], None, GREETING)
-        .await
-        // Nothing was asked of it yet, so nothing may have been done.
-        .map_err(|e| Error::new("no_answer", format!("{DESK} did not answer: {e}")))?;
-    if let Some(away) = super::behind_a_proxy(status) {
-        return Err(away);
-    }
-    let said: Option<Greeting> = serde_json::from_slice(&bytes).ok();
-    let said = said.filter(|it| it.product == "desk").ok_or_else(|| {
-        let what = format!("what answers at {server} is no Ahjo Desk server");
-        Error::new(NOT_ONE, what)
-    })?;
-    let ours = env!("CARGO_PKG_VERSION");
-    let upgrade = match said.too_old(ours, SERVES) {
-        None => return Ok(said),
-        Some(TooOld::Server) => format!("ahjo upgrade on {}", host(server)),
-        Some(TooOld::This) => "ahjo upgrade on this machine".to_owned(),
-    };
-    let theirs = &said.version;
-    Err(Error::new(
-        "too_far_apart",
-        format!("the desk's server runs {theirs}, too far from this app's {ours}; run {upgrade}"),
-    ))
-}
-
-fn host(server: &str) -> &str {
-    let host = server.split_once("://").map_or(server, |(_, host)| host);
-    host.rsplit_once(':').map_or(host, |(host, _)| host)
-}
-
 /// Runs the command `C` names on the server at `server`, once it has said
 /// it is one this app works with.
 async fn call<C: TypedCommand>(server: &str, request: &C) -> Result<C::Output, Error> {
-    let said = greet(server).await?;
-    let named = format!("{}/{}", said.product, said.instance);
-    let (path, body) = (format!("/api/call/{}", C::NAME), json(request));
-    let (status, bytes) = http::send(
-        server,
-        "POST",
-        &path,
-        &[(SERVER, &named)],
-        Some(("application/json", body.as_bytes())),
-        C::TIMEOUT.unwrap_or(WAIT),
-    )
-    .await
-    .map_err(|e| no_answer(DESK, &e))?;
-    if let Some(away) = super::behind_a_proxy(status) {
-        return Err(away);
-    }
-    if (200..300).contains(&status) {
-        return serde_json::from_slice(&bytes).map_err(|e| unreadable(DESK, "answer", e));
-    }
-    let error = refused(status, &bytes);
-    Err(match error.code.as_str() {
-        "unknown_command" => {
-            let (version, host) = (&said.version, host(server));
-            let why = format!(
-                "the desk's server runs {version} and cannot do this yet; run ahjo upgrade on {host}"
-            );
-            Error::new("older_server", why)
-        }
-        _ => error,
-    })
-}
-
-/// A refusal in the server's own words and code.
-fn refused(status: u16, body: &[u8]) -> Error {
-    #[derive(Deserialize)]
-    struct Body {
-        error: Error,
-    }
-    match serde_json::from_slice::<Body>(body) {
-        Ok(body) => body.error,
-        Err(_) => Error::new("refused", http::error_text(status, body)),
-    }
+    let said = DESK.greet(server).await?;
+    DESK.call(server, &said, request).await
 }
 
 // ---- Attached files ----

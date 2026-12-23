@@ -173,7 +173,10 @@ async fn node_serves_brain_routes_commands_and_coded_errors() {
             "brain_list_files",
             "brain_read_texts",
             "brain_list_collection",
-            "brain_send"
+            "brain_send",
+            "brain_sync",
+            "brain_list_days",
+            "brain_list_filed",
         ]
     );
     let read = node

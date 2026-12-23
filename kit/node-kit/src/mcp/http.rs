@@ -234,7 +234,7 @@ pub(crate) fn status(error: &Error) -> StatusCode {
         "conflict" | "already_exists" => StatusCode::CONFLICT,
         "unknown_node" => StatusCode::MISDIRECTED_REQUEST,
         "too_large" => StatusCode::PAYLOAD_TOO_LARGE,
-        "unavailable" | "no_app" => StatusCode::SERVICE_UNAVAILABLE,
+        "unavailable" | "no_app" | "no_server" => StatusCode::SERVICE_UNAVAILABLE,
         "timeout" => StatusCode::GATEWAY_TIMEOUT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }

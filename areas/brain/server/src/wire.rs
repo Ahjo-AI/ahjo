@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use ahjo_brain_contract::pages as wire;
 use ahjo_brain_engine::{
-    Brain, Direction, Entity, Finding, Kept, Link, New, NotReady, Page, Results, Search, Shown,
-    Step, Stopped, Unpushed, Version, Written,
+    Brain, Changed, Changes, Direction, Entity, Filed, Finding, Kept, Link, Mark, New, NotReady,
+    Page, Partial, Recent, Results, Search, Shown, Step, Stopped, Unpushed, Version, Worked,
+    Written,
 };
 
 pub fn line(page: &Page) -> wire::PageLine {
@@ -33,6 +34,7 @@ pub fn shown(shown: Shown) -> wire::PageShown {
         page: line(&shown.page),
         file: shown.file.display().to_string(),
         text: shown.text,
+        front_lines: shown.page.front_lines,
         version: shown.version,
         dated: (shown.page.parts.iter())
             .map(|part| wire::DatedPart {
@@ -54,6 +56,7 @@ pub fn shown(shown: Shown) -> wire::PageShown {
             .map(|link| wire::LinkedPage {
                 page: page(link),
                 target: link.target.clone(),
+                written: link.written.clone(),
             })
             .collect(),
         linked_from: lines(&shown.linked_from),
@@ -157,11 +160,7 @@ pub fn found(results: Results) -> wire::PagesFound {
         renamed: (results.renamed.into_iter())
             .map(|(word, term)| wire::RenamedWord { word, term })
             .collect(),
-        partial: results.partial.map(|partial| wire::PartialIndex {
-            done: partial.done,
-            of: partial.of,
-            was_damaged: partial.was_damaged,
-        }),
+        partial: results.partial.map(partial),
         not_by_meaning: results.not_by_meaning.map(|why| {
             let text = why.told();
             let (done, of, fault) = match why {
@@ -175,6 +174,82 @@ pub fn found(results: Results) -> wire::PagesFound {
                 text,
             }
         }),
+    }
+}
+
+pub fn worked(worked: Worked) -> wire::DaysListed {
+    let days = worked.days.into_iter().map(|day| wire::DayWorked {
+        day: day.day,
+        pages: day.pages,
+    });
+    wire::DaysListed {
+        days: days.collect(),
+        reordered: worked.reordered,
+    }
+}
+
+pub fn recent(recent: Recent) -> wire::CommitListed {
+    wire::CommitListed {
+        commit: recent.commit,
+        time: recent.time,
+        author: recent.author,
+        message: recent.message,
+        pages: lines(&recent.pages),
+    }
+}
+
+pub fn filed(filed: Filed) -> wire::FiledPage {
+    wire::FiledPage {
+        path: filed.path,
+        title: filed.title,
+        origin: filed.origin,
+        time: filed.time,
+        to: filed.to,
+        is_moved: filed.is_moved,
+    }
+}
+
+fn partial(partial: Partial) -> wire::PartialIndex {
+    wire::PartialIndex {
+        done: partial.done,
+        of: partial.of,
+        was_damaged: partial.was_damaged,
+    }
+}
+
+pub fn mark(asked: wire::PageMark) -> Mark {
+    Mark {
+        index: asked.index,
+        change: asked.change,
+    }
+}
+
+pub fn synced(changes: Changes) -> wire::PagesSynced {
+    wire::PagesSynced {
+        is_whole: changes.is_whole,
+        pages: changes.pages.into_iter().map(changed).collect(),
+        gone: changes.gone,
+        inbox: changes.inbox,
+        mark: wire::PageMark {
+            index: changes.mark.index,
+            change: changes.mark.change,
+        },
+        has_more: changes.has_more,
+        partial: changes.partial.map(partial),
+    }
+}
+
+fn changed(changed: Changed) -> wire::SyncedPage {
+    wire::SyncedPage {
+        page: line(&changed.page),
+        aliases: changed.page.aliases.clone(),
+        origin: changed.page.origin.clone(),
+        updated: changed.page.updated.clone(),
+        modified: changed.modified,
+        words: changed.page.words,
+        is_record: changed.is_record,
+        is_inbox: changed.is_inbox,
+        links: changed.links,
     }
 }
 

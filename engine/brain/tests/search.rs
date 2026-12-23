@@ -24,6 +24,7 @@ impl Home {
             sources: at("sources"),
             index: at("index"),
             model: None,
+            policy: String::new(),
         }
     }
 
@@ -536,6 +537,7 @@ fn questions_find_the_page_that_means_what_they_ask() {
     drop(by_word);
     let places = Places {
         model: Some(model.into()),
+        policy: String::new(),
         ..home.places()
     };
     let brain = Brain::open(&places).unwrap();

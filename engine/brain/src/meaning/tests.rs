@@ -76,6 +76,7 @@ impl Home {
             sources: at("sources"),
             index: at("index"),
             model: None,
+            policy: String::new(),
         }
     }
 

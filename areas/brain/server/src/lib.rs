@@ -24,14 +24,15 @@ use std::sync::Arc;
 
 use ahjo_brain_contract::CHECK_REFUSED;
 use ahjo_brain_contract::pages::{
-    AGENT_FAILED, BASE_REQUIRED, BrainStatus, COMMIT_UNCLEAR, EDIT_UNCLEAR, EntitiesListed,
-    EntitiesShown, EntityList, EntityShow, GIT_BUSY, KeptClear, KeptCleared, KeptList, MapShow,
-    MapShown, NAMES, NO_AGENT, PAGE_CHANGED, PAGE_EDITED, PAGE_EXISTS, PageCheck, PageCommit,
-    PageDelete, PageEdit, PageHistory, PageMade, PageMove, PageNew, PagePull, PageSearch, PageShow,
-    PageVersionShow, PageVersionShown, PageVersions, PageWrite, PageWritten, PagesChecked,
-    PagesCommitted, PagesPulled, QuestionAnswered, QuestionAsk, RelationList, RelationsListed,
-    STAGED_OTHERWISE, Settling, SourceAdd, StatusShow, UNKNOWN_EDIT, UNKNOWN_PAGE, UNKNOWN_VERSION,
-    UNKNOWN_WRITE, UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
+    AGENT_FAILED, BASE_REQUIRED, BrainStatus, COMMIT_UNCLEAR, ChangeList, ChangesListed, DayList,
+    EDIT_UNCLEAR, EntitiesListed, EntitiesShown, EntityList, EntityShow, FiledList, FiledListed,
+    GIT_BUSY, KeptClear, KeptCleared, KeptList, MapShow, MapShown, NAMES, NO_AGENT, PAGE_CHANGED,
+    PAGE_EDITED, PAGE_EXISTS, PageCheck, PageCommit, PageDelete, PageEdit, PageHistory, PageMade,
+    PageMove, PageNew, PagePull, PageSearch, PageShow, PageSync, PageVersionShow, PageVersionShown,
+    PageVersions, PageWrite, PageWritten, PagesChecked, PagesCommitted, PagesPulled,
+    QuestionAnswered, QuestionAsk, RelationList, RelationsListed, STAGED_OTHERWISE, Settling,
+    SourceAdd, StatusShow, UNKNOWN_EDIT, UNKNOWN_PAGE, UNKNOWN_VERSION, UNKNOWN_WRITE,
+    UNREADABLE_PAGE, WRITE_STOPPED, WriteSettle,
 };
 use ahjo_brain_engine::{Brain, From, Message, Settle};
 use ahjo_core::{Error, TypedCommand};
@@ -76,6 +77,7 @@ fn build(setup: &Setup) -> anyhow::Result<Built> {
             sources: places.sources,
             index: places.index,
             model: Some(places.model),
+            policy: String::new(),
         })?),
     })
 }
@@ -107,6 +109,9 @@ impl Area for Server {
                 Ok(wire::found(brain.search(&wire::search(asked))?))
             }),
             self.asks(|asked: QuestionAsk| asked.question),
+            self.reads(|brain, asked: PageSync| {
+                Ok(wire::synced(brain.since(&wire::mark(asked.after))?))
+            }),
             self.reads(|brain, asked: RelationList| {
                 let hops = asked.hops.unwrap_or(1);
                 if ![1, 2].contains(&hops) {
@@ -199,6 +204,22 @@ impl Area for Server {
                 Ok(PageVersionShown {
                     made: wire::version(version),
                     text,
+                })
+            }),
+            self.reads(|brain, _: DayList| Ok(wire::worked(brain.worked()?))),
+            self.reads(|brain, asked: ChangeList| {
+                let limit = asked.limit.unwrap_or(30);
+                if !(1..=200).contains(&limit) {
+                    return Err(Error::new("bad_request", "limit is from 1 to 200"));
+                }
+                let changes = brain.recent(limit)?.into_iter().map(wire::recent);
+                Ok(ChangesListed {
+                    changes: changes.collect(),
+                })
+            }),
+            self.reads(|brain, _: FiledList| {
+                Ok(FiledListed {
+                    filed: brain.filed()?.into_iter().map(wire::filed).collect(),
                 })
             }),
             self.reads(|brain, _: KeptList| {

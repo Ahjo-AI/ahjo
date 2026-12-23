@@ -314,9 +314,9 @@ pub mod search {
     pub const FIELD_HEIGHT: f32 = 40.;
     pub const FIELD_TEXT: f32 = 15.;
     /// The gap between the field and the list under it; the room the
-    /// notice that Citadel is away takes over the list.
+    /// notice that the brain is away takes over the list, its gap too.
     pub const LIST_GAP: f32 = 6.;
-    pub const AWAY: f32 = 52.;
+    pub const AWAY: f32 = 68.;
     /// What changed lately, before anything is asked.
     pub const RECENT: usize = 8;
     /// The inbox's list at its widest.
@@ -327,7 +327,7 @@ pub mod search {
     /// theme's title size, the title a step over it.
     pub const TITLE: f32 = super::ty::EMPTY;
     pub const SNIPPET: f32 = super::ty::TITLE;
-    /// The most a search matched here, without Citadel, shows.
+    /// The most a search matched here, while the brain is away, shows.
     pub const LOCAL_MOST: usize = 50;
     /// The best results a search flies the camera to.
     pub const FLY_TO: usize = 8;

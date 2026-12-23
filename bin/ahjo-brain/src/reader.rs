@@ -8,9 +8,12 @@
 //! its star.
 
 use crate::app::{BrainApp, Data};
+use crate::brain::{Shown, is_away};
 use crate::corpus;
+use crate::front;
 use crate::tokens::reader as r;
 use ahjo_app_kit::Error;
+use ahjo_app_kit::link::server::off;
 use ahjo_app_kit::theme::{FAMILY, Theme, alpha, theme};
 use ahjo_app_kit::widgets::markdown::{Block, Span, inline, merge, parse};
 use ahjo_app_kit::widgets::{kit, pane};
@@ -28,6 +31,8 @@ pub struct Reader {
     data: Option<Rc<Data>>,
     page: Option<usize>,
     body: Option<Result<Vec<Block>, Error>>,
+    /// The page as it was read, which says where its links lead.
+    shown: Option<Rc<Shown>>,
     scroll: ScrollHandle,
     asked: u64,
     /// The body's size as zoomed (`ahjo_app_kit::zoom`); the rest of the
@@ -50,6 +55,7 @@ impl Reader {
             data: None,
             page: None,
             body: None,
+            shown: None,
             scroll: ScrollHandle::new(),
             asked: 0,
             text: r::BODY,
@@ -104,54 +110,58 @@ impl Reader {
         cx.notify();
     }
 
-    /// Shows `page`, reading its file off the UI thread.
+    /// Shows `page`, reading it from the brain.
     pub fn show(&mut self, data: Rc<Data>, page: usize, cx: &mut Context<Self>) {
         if self.page == Some(page) && self.data.as_ref().is_some_and(|d| Rc::ptr_eq(d, &data)) {
             return;
         }
         self.asked += 1;
         let asked = self.asked;
-        let file = data.root.join(&data.corpus.pages[page].path);
+        let path = data.corpus.pages[page].path.clone();
         let title = data.corpus.pages[page].title.clone();
         self.data = Some(data.clone());
         self.page = Some(page);
         self.body = None;
+        self.shown = None;
         self.live = None;
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         cx.notify();
-        let read = cx.background_spawn(async move {
-            std::fs::read(&file)
-                .map(|bytes| {
-                    let text = String::from_utf8_lossy(&bytes);
-                    without_title(corpus::body(&text), &title)
-                })
-                .map_err(|e| Error::new("page_unreadable", format!("{}: {e}", file.display())))
-        });
+        let brain = data.brain.clone();
+        let read = off(async move { brain.read(&path).await });
         cx.spawn(async move |me, cx| {
+            let read = read.await;
+            let is_home_away = match &read {
+                Ok(read) => read.is_kept,
+                Err(error) => is_away(error),
+            };
             // The links take their pages' titles here, where the brain is;
-            // the reading and the parsing are off the UI thread.
-            let body = match read.await {
-                Ok(body) => {
+            // the parsing is off the UI thread.
+            let (shown, body) = match read {
+                Ok(read) => {
+                    let shown = Rc::new(read.shown);
+                    let body = without_title(shown.body(), &title);
                     let linked = wiki_links_named(&body, |target| {
-                        data.corpus
-                            .resolve(target)
-                            .map(|p| data.corpus.pages[p].title.clone())
+                        let page = led(&data, &shown, target)?;
+                        Some(data.corpus.pages[page].title.clone())
                     });
-                    Ok(cx.background_spawn(async move { parse(&linked) }).await)
+                    let body = cx.background_spawn(async move { parse(&linked) }).await;
+                    (Some(shown), Ok(body))
                 }
-                Err(e) => Err(e),
+                Err(e) => (None, Err(e)),
             };
             let _ = me.update(cx, |me, cx| {
                 if me.asked == asked {
                     me.body = Some(body);
+                    me.shown = shown;
                     cx.notify();
                 }
+                let _ = me.app.update(cx, |app, cx| app.heard(is_home_away, cx));
             });
         })
         .detach();
     }
 
-    /// Reads the page shown from its file again, as the brain holds it.
+    /// Reads the page shown again, as the brain holds it.
     pub fn reread(&mut self, cx: &mut Context<Self>) {
         if let (Some(data), Some(page)) = (self.data.clone(), self.page) {
             let at = self.scroll.offset();
@@ -169,13 +179,18 @@ impl Reader {
         };
         self.asked += 1;
         let asked = self.asked;
-        let path = data.corpus.pages[page].path.clone();
+        let slug = data.corpus.pages[page].slug.clone();
         cx.spawn(async move |me, cx| {
-            let (entry, body) = cx
+            let (title, summary, body) = cx
                 .background_spawn(async move {
-                    let entry = corpus::parse(&path, &text);
-                    let body = without_title(corpus::body(&text), &entry.title);
-                    (entry, body)
+                    let (head, body) = front::split(&text);
+                    let title = front::heading(body).unwrap_or(&slug).to_owned();
+                    let summary = front::field(&head.fields, "summary").unwrap_or_default();
+                    (
+                        title.clone(),
+                        summary.to_owned(),
+                        without_title(body, &title),
+                    )
                 })
                 .await;
             let linked = wiki_links_named(&body, |target| {
@@ -186,7 +201,7 @@ impl Reader {
             let blocks = cx.background_spawn(async move { parse(&linked) }).await;
             let _ = me.update(cx, |me, cx| {
                 if me.asked == asked {
-                    me.live = Some((entry.title, entry.summary));
+                    me.live = Some((title, summary));
                     me.body = Some(Ok(blocks));
                     cx.notify();
                 }
@@ -202,6 +217,13 @@ impl Reader {
         };
         if written.contains("://") {
             return Target::Web(written.to_string());
+        }
+        // As it is being written, only the names the app knows can tell; as it
+        // was read, its home said where each leads.
+        if self.live.is_none()
+            && let Some(shown) = &self.shown
+        {
+            return led(data, shown, written).map_or(Target::Nowhere, Target::Page);
         }
         let path = written.split('#').next().unwrap_or(written);
         if path.ends_with(".md") {
@@ -233,6 +255,14 @@ impl Reader {
             .resolve(path)
             .map_or(Target::Nowhere, Target::Page)
     }
+}
+
+/// The page that the link `written` in the page `shown` leads to.
+fn led(data: &Data, shown: &Shown, written: &str) -> Option<usize> {
+    let target = written.split('#').next().unwrap_or(written).trim();
+    // A `[[name]]` with spaces was made a Markdown link, which has none.
+    let path = (shown.linked(target)).or_else(|| shown.linked(&target.replace("%20", " ")))?;
+    data.corpus.by_path(path)
 }
 
 #[derive(Clone, Debug, PartialEq)]

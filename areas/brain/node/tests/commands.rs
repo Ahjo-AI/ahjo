@@ -41,7 +41,10 @@ async fn brain_commands_save_and_read_changes() {
             "brain_list_files",
             "brain_read_texts",
             "brain_list_collection",
-            "brain_send"
+            "brain_send",
+            "brain_sync",
+            "brain_list_days",
+            "brain_list_filed",
         ]
     );
     let root = fresh_dir("brain-commands-corpus");
@@ -108,7 +111,7 @@ async fn brain_commands_save_and_read_changes() {
         .await
         .unwrap();
     let tools = answer["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 10);
+    assert_eq!(tools.len(), 13);
     for (name, output_field) in [
         ("brain_search", "results"),
         ("brain_read", "body"),
@@ -120,6 +123,9 @@ async fn brain_commands_save_and_read_changes() {
         ("brain_list_files", "files"),
         ("brain_read_texts", "texts"),
         ("brain_list_collection", "pages"),
+        ("brain_sync", "pages"),
+        ("brain_list_days", "days"),
+        ("brain_list_filed", "filed"),
     ] {
         let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
         assert_eq!(tool["inputSchema"]["additionalProperties"], false, "{name}");

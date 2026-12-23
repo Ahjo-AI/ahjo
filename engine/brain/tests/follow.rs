@@ -5,7 +5,7 @@ use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ahjo_brain_engine::{Brain, Checked, Direction, Places, Search};
+use ahjo_brain_engine::{Brain, Checked, Direction, Mark, Places, Search};
 
 /// Numbers that are the same in every run.
 struct Dice(u64);
@@ -154,6 +154,13 @@ fn change(root: &Path, dice: &mut Dice) -> String {
             std::os::unix::fs::symlink(&any, &to).unwrap();
             format!("link {} to {}", to.display(), any.display())
         }
+        (5, _) => {
+            let to = place(dice);
+            fs::create_dir_all(&folder).unwrap();
+            let _ = fs::remove_file(&to);
+            fs::write(&to, b"# Rope\n\xff\n").unwrap();
+            format!("write what does not read to {}", to.display())
+        }
         _ => {
             let to = place(dice);
             fs::create_dir_all(&folder).unwrap();
@@ -273,12 +280,47 @@ fn answers(brain: &Brain, root: &Path) -> BTreeMap<String, String> {
     all
 }
 
+/// The pages as an app keeps them, from no more than what changed.
+#[derive(Default)]
+struct Reader {
+    mark: Mark,
+    pages: BTreeMap<String, String>,
+}
+
+impl Reader {
+    /// Reads on, and gives how many changes that were.
+    fn read(&mut self, brain: &Brain) -> usize {
+        brain.caught_up();
+        let mut many = 0;
+        loop {
+            let changes = brain.since(&self.mark).unwrap();
+            assert!(changes.partial.is_none());
+            if changes.is_whole {
+                self.pages.clear();
+            }
+            many += changes.pages.len() + changes.gone.len();
+            for path in &changes.gone {
+                self.pages.remove(path);
+            }
+            for one in changes.pages {
+                let path = one.page.path.clone();
+                self.pages.insert(path, format!("{one:#?}"));
+            }
+            self.mark = changes.mark;
+            if !changes.has_more {
+                return many;
+            }
+        }
+    }
+}
+
 fn places(home: &Path, index: &str) -> Places {
     Places {
         pages: home.join("pages"),
         sources: home.join("sources"),
         index: home.join(index),
         model: None,
+        policy: String::new(),
     }
 }
 
@@ -289,6 +331,7 @@ fn follow(seed: u64) {
     let mut dice = Dice(seed);
     let mut brain = Brain::open(&places(home.path(), "index")).unwrap();
     let mut made = Vec::new();
+    let mut reader = Reader::default();
     for turn in 0..40 {
         for _ in 0..=dice.below(4) {
             made.push(change(&root, &mut dice));
@@ -313,6 +356,15 @@ fn follow(seed: u64) {
             let last = &made[made.len().saturating_sub(8)..];
             assert_eq!(&is[asked], should, "{asked}; seed {seed}, after {last:#?}");
         }
+        let mut whole = Reader::default();
+        whole.read(&anew);
+        reader.read(&brain);
+        let last = &made[made.len().saturating_sub(8)..];
+        for path in reader.pages.keys().chain(whole.pages.keys()) {
+            let (is, should) = (reader.pages.get(path), whole.pages.get(path));
+            assert_eq!(is, should, "{path}; seed {seed}, after {last:#?}");
+        }
+        assert_eq!(reader.read(&brain), 0, "nothing changed since");
     }
 }
 
@@ -323,4 +375,105 @@ fn every_answer_after_many_changes_is_that_of_a_brain_opened_from_nothing() {
             all.spawn(move || follow(seed * 7919));
         }
     });
+}
+
+#[test]
+fn an_app_reads_no_more_than_what_changed_also_after_a_start() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("pages/notes");
+    fs::create_dir_all(&root).unwrap();
+    // Long enough ago that a start need not read the file again.
+    let before = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    let write = |name: &str, text: &str| {
+        fs::write(root.join(name), text).unwrap();
+        let file = fs::File::options().write(true).open(root.join(name));
+        file.unwrap().set_modified(before).unwrap();
+    };
+    for number in 0..40 {
+        write(&format!("rope-{number}.md"), "# Rope\n");
+    }
+    write("boat.md", "# Boat\nIt has a [[spine]].\n");
+    write("keel.md", "# Keel\n");
+    let open = |index: &str| Brain::open(&places(home.path(), index)).unwrap();
+    let brain = open("index");
+    let mut reader = Reader::default();
+    assert_eq!(reader.read(&brain), 42);
+    assert!(!reader.pages["notes/boat.md"].contains("notes/keel.md"));
+
+    // A page that takes a name changes what the links by that name mean.
+    write("keel.md", "---\naliases: [Spine]\n---\n# Keel\n");
+    assert_eq!(reader.read(&brain), 2);
+    assert!(reader.pages["notes/boat.md"].contains("notes/keel.md"));
+
+    drop(brain);
+    fs::remove_file(root.join("rope-1.md")).unwrap();
+    let brain = open("index");
+    assert_eq!(reader.read(&brain), 1);
+    assert_eq!(reader.pages.len(), 41);
+
+    // Another index knows nothing of what was read from this one.
+    drop(brain);
+    fs::remove_file(root.join("rope-2.md")).unwrap();
+    assert_eq!(reader.read(&open("other")), 40);
+    assert_eq!(reader.pages.len(), 40);
+}
+
+#[test]
+fn a_page_written_just_before_a_stop_and_moved_after_it_takes_its_links_along() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("pages");
+    fs::create_dir_all(root.join("notes")).unwrap();
+    fs::create_dir_all(root.join("inbox")).unwrap();
+    fs::write(root.join("notes/boat.md"), "# Boat\nIt has a [[raft]].\n").unwrap();
+    fs::write(root.join("notes/raft.md"), "# Raft\n").unwrap();
+    let open = || Brain::open(&places(home.path(), "index")).unwrap();
+    let mut reader = Reader::default();
+    let brain = open();
+    reader.read(&brain);
+    assert!(reader.pages["notes/boat.md"].contains("notes/raft.md"));
+
+    // Long ago, so that only the page with the link is kept with its stamp.
+    let file = fs::File::options()
+        .write(true)
+        .open(root.join("notes/boat.md"));
+    let before = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    file.unwrap().set_modified(before).unwrap();
+    reader.read(&brain);
+    drop(brain);
+    fs::rename(root.join("notes/raft.md"), root.join("notes/crew.md")).unwrap();
+    reader.read(&open());
+    assert!(!reader.pages["notes/boat.md"].contains("notes/raft.md"));
+}
+
+#[test]
+fn a_page_that_does_not_read_is_no_page_that_is_gone() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("pages/notes/keel.md");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "# Keel\n").unwrap();
+    let open = || Brain::open(&places(home.path(), "index")).unwrap();
+    let mut reader = Reader::default();
+    let brain = open();
+    reader.read(&brain);
+
+    fs::write(&file, b"# Keel\n\xff\n").unwrap();
+    reader.read(&brain);
+    assert!(reader.pages["notes/keel.md"].contains("is not UTF-8 text"));
+    fs::write(&file, "# Keel again\n").unwrap();
+    reader.read(&brain);
+    assert!(reader.pages["notes/keel.md"].contains("Keel again"));
+
+    // One that is gone after a stop is told, though it was no item.
+    fs::write(&file, b"\xff").unwrap();
+    reader.read(&brain);
+    drop(brain);
+    fs::remove_file(&file).unwrap();
+    let brain = open();
+    reader.read(&brain);
+    assert!(reader.pages.is_empty());
+
+    // A mark of changes that the index lost is worth nothing.
+    fs::write(&file, "# Keel\n").unwrap();
+    reader.mark.change += 3_600_000_000;
+    assert_eq!(reader.read(&brain), 1);
 }

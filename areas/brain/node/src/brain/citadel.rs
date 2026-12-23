@@ -54,6 +54,9 @@ pub struct Changed {
     pub path: String,
     /// False when the page already read that way.
     pub committed: bool,
+    /// The commit it made.
+    #[serde(default)]
+    pub revision: Option<String>,
 }
 
 impl Citadel {

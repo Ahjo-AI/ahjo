@@ -96,6 +96,9 @@ brain_list_files reads
 brain_read_texts reads
 brain_list_collection reads
 brain_send writes
+brain_sync reads
+brain_list_days reads
+brain_list_filed reads
 file_list reads
 file_read reads
 file_diff reads

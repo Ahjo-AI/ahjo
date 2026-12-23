@@ -1,22 +1,24 @@
-//! The corpus checkout: pages read off disk, with the links they make and the
-//! pages that link to them.
+//! The corpus checkout, read by the brain's own engine ([`ahjo_brain_engine`]).
 //!
 //! Every page is named by its corpus-relative path with `/` separators. A path
 //! that is absolute, climbs out, passes through a dot-folder, or resolves
-//! through a symlink to somewhere outside the corpus is refused. Links and
-//! backlinks come from one walk of the corpus on each read: nothing is
-//! indexed or cached, so the reader always sees the checkout as it is.
+//! through a symlink to somewhere outside the corpus is refused. What is
+//! worked out from the pages is kept in the node's own folder, so the corpus
+//! is only read.
 
+use ahjo_brain_contract::pages::{DayWorked, DaysListed, FiledListed, FiledPage, SyncedPage};
+use ahjo_brain_contract::pages::{PageLine, PageMark, PagesSynced, PartialIndex};
 use ahjo_brain_contract::{Collection, File, Link, Page, PageRef, Text};
+use ahjo_brain_engine::{self as engine, Brain, Mark, Places, Shown};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result, bail};
 use axum::http::StatusCode;
 
-use super::links::{Index, Reference, references};
-use super::page;
 use super::refusal::Refusal;
 
 /// The most bytes read from one page: the Brain shows prose, not archives.
@@ -25,107 +27,95 @@ pub const PAGE_LIMIT: u64 = 1 << 20;
 /// The most pages one read of texts takes: an app asks in batches.
 pub const TEXTS_LIMIT: usize = 500;
 
+/// What a brain from before Ahjo Brain goes by, as it has no policy file.
+const POLICY: &str = r#"
+inbox = "knowledge/_inbox"
+
+[kinds.source]
+record = true
+
+[kinds.user-note]
+record = true
+"#;
+
 pub struct Corpus {
     root: PathBuf,
-}
-
-/// A page as the walk saw it.
-struct Entry {
-    page: PageRef,
-    references: Vec<Reference>,
-    tags: Vec<String>,
-    aliases: Vec<String>,
+    /// Where what is worked out from the pages is kept.
+    index: PathBuf,
+    /// Opened when it is first asked, as many nodes are never asked.
+    brain: Mutex<Option<Arc<Brain>>>,
 }
 
 impl Corpus {
     /// The corpus at `root`, which must be a directory.
-    pub fn open(root: &Path) -> Result<Corpus> {
+    pub fn open(root: &Path, index: &Path) -> Result<Corpus> {
         let root = root
             .canonicalize()
             .with_context(|| format!("brain corpus {}", root.display()))?;
         if !root.is_dir() {
             bail!("brain corpus {} is not a directory", root.display());
         }
-        Ok(Corpus { root })
+        Ok(Corpus {
+            root,
+            index: index.to_owned(),
+            brain: Mutex::default(),
+        })
+    }
+
+    fn brain(&self) -> Result<Arc<Brain>, Refusal> {
+        let mut opened = self.brain.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(brain) = &*opened {
+            return Ok(brain.clone());
+        }
+        let brain = Brain::open(&Places {
+            pages: self.root.clone(),
+            sources: self.root.join("sources"),
+            index: self.index.clone(),
+            model: None,
+            policy: POLICY.to_owned(),
+        })?;
+        Ok(opened.insert(Arc::new(brain)).clone())
     }
 
     /// Reads the page at `path`, with its links and backlinks.
     pub fn page(&self, path: &str) -> Result<Page, Refusal> {
-        let file = self.resolve(path)?;
-        let text = read_page(&file).map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => Refusal::new(StatusCode::NOT_FOUND, "No such page"),
-            _ => Refusal::new(StatusCode::FORBIDDEN, error.to_string()),
-        })?;
-        let parsed = page::parse(path, &text);
-        let entries = self.walk();
-        let index = Index::new(entries.iter().map(|e| {
-            (
-                e.page.path.as_str(),
-                e.page.title.as_str(),
-                e.aliases.as_slice(),
-            )
-        }));
-        let named = |reference: &Reference| {
-            index
-                .resolve(&reference.to)
-                .map(|at| entries[at].page.clone())
-        };
-        let mut links: Vec<Link> = Vec::new();
-        for reference in references(path, parsed.body) {
-            if links.iter().all(|l| l.target != reference.written) {
-                links.push(Link {
-                    page: named(&reference),
-                    target: reference.written,
-                });
-            }
+        self.existing(path)?;
+        let brain = self.brain()?;
+        let shown = brain.show(path)?;
+        if shown.page.path != path {
+            return Err(Refusal::new(StatusCode::NOT_FOUND, "No such page"));
         }
-        let mut backlinks: Vec<PageRef> = entries
-            .iter()
-            .filter(|e| e.page.path != path)
-            .filter(|e| {
-                e.references
-                    .iter()
-                    .any(|r| named(r).is_some_and(|p| p.path == path))
-            })
-            .map(|e| e.page.clone())
-            .collect();
-        backlinks.sort_by_key(|p| p.title.to_lowercase());
-        let selective_tags: Vec<&String> = parsed
-            .tags
-            .iter()
-            .filter(|tag| {
-                entries
-                    .iter()
-                    .filter(|entry| entry.tags.contains(tag))
-                    .count()
-                    * 4
-                    <= entries.len()
+        let links: Vec<Link> = (shown.links.iter())
+            .flat_map(|link| {
+                // A page may be linked by its title here.
+                let titled = |written: &str| brain.show(written).ok().map(|shown| shown.page);
+                (link.written.iter()).map(move |written| Link {
+                    page: (link.page.clone().or_else(|| titled(written))).map(|to| reference(&to)),
+                    target: written.clone(),
+                })
             })
             .collect();
-        let mut related: Vec<PageRef> = entries
-            .iter()
-            .filter(|entry| {
-                if entry.page.path == path {
-                    return false;
-                }
-                let linked = links.iter().any(|link| {
-                    link.page
-                        .as_ref()
-                        .is_some_and(|p| p.path == entry.page.path)
-                }) || backlinks.iter().any(|p| p.path == entry.page.path);
-                linked || selective_tags.iter().any(|tag| entry.tags.contains(tag))
-            })
-            .map(|entry| entry.page.clone())
+        let backlinks = backlinks(&shown);
+        let mut related: Vec<PageRef> = (links.iter())
+            .filter_map(|link| link.page.clone())
+            .chain(backlinks.iter().cloned())
+            .filter(|page| page.path != path)
             .collect();
-        related.sort_by_key(|p| p.title.to_lowercase());
+        by_title(&mut related);
+        let front: usize = (shown.text.split_inclusive('\n'))
+            .take(shown.page.front_lines)
+            .map(str::len)
+            .sum();
+        let (front, body) = shown.text.split_at(front);
+        let about = reference(&shown.page);
         Ok(Page {
-            path: path.to_owned(),
-            file: self.root.join(path).display().to_string(),
-            title: parsed.title,
-            kind: parsed.kind,
-            summary: parsed.summary,
-            front: text[..text.len() - parsed.body.len()].to_owned(),
-            body: parsed.body.to_owned(),
+            path: about.path,
+            file: shown.file.display().to_string(),
+            title: about.title,
+            kind: about.kind,
+            summary: shown.page.summary.clone(),
+            front: front.to_owned(),
+            body: body.to_owned(),
             links,
             related,
             backlinks,
@@ -141,25 +131,22 @@ impl Corpus {
     }
 
     /// The corpus's top-level folders with their page counts, by name.
-    pub fn collections(&self) -> Vec<Collection> {
-        let mut counts: Vec<Collection> = Vec::new();
-        let Ok(listing) = fs::read_dir(&self.root) else {
-            return counts;
-        };
-        for item in listing.flatten() {
+    pub fn collections(&self) -> Result<Vec<Collection>, Refusal> {
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for item in fs::read_dir(&self.root).into_iter().flatten().flatten() {
             let name = item.file_name().to_string_lossy().into_owned();
-            if !name.starts_with('.') && item.file_type().is_ok_and(|k| k.is_dir()) {
-                counts.push(Collection { name, pages: 0 });
+            if !name.starts_with('.') && item.file_type().is_ok_and(|kind| kind.is_dir()) {
+                counts.insert(name, 0);
             }
         }
-        for (_, path) in self.files() {
-            let top = path.split_once('/').map(|(top, _)| top);
-            if let Some(c) = counts.iter_mut().find(|c| Some(c.name.as_str()) == top) {
-                c.pages += 1;
+        for page in self.brain()?.inside("")? {
+            if let Some(count) = counts.get_mut(&page.collection) {
+                *count += 1;
             }
         }
-        counts.sort_by(|a, b| a.name.cmp(&b.name));
-        counts
+        Ok((counts.into_iter())
+            .map(|(name, pages)| Collection { name, pages })
+            .collect())
     }
 
     /// The pages of one collection, by path.
@@ -170,18 +157,91 @@ impl Corpus {
         if !self.root.join(name).is_dir() {
             return Err(Refusal::new(StatusCode::NOT_FOUND, "No such collection"));
         }
-        let prefix = format!("{name}/");
-        Ok(self
-            .files()
-            .into_iter()
-            .filter(|(_, path)| path.starts_with(&prefix))
-            .filter_map(|(file, path)| reference(&file, path))
+        let pages = self.brain()?.inside(name)?;
+        Ok(pages.iter().map(|page| reference(page)).collect())
+    }
+
+    /// Every page there is, by its path.
+    pub fn references(&self) -> Result<BTreeMap<String, PageRef>, Refusal> {
+        let pages = self.brain()?.inside("")?;
+        Ok((pages.iter())
+            .map(|page| (page.path.clone(), reference(page)))
             .collect())
     }
 
-    /// What the page at `path` is called, if it is there.
-    pub fn page_ref(&self, path: &str) -> Option<PageRef> {
-        reference(&self.resolve(path).ok()?, path.to_owned())
+    /// What changed since `after`, for an app that keeps the pages.
+    pub fn synced(&self, after: PageMark) -> Result<PagesSynced, Refusal> {
+        let changes = self.brain()?.since(&Mark {
+            index: after.index,
+            change: after.change,
+        })?;
+        let is_before = self.is_before();
+        let pages = (changes.pages.into_iter())
+            .filter(|changed| !is_before || is_listed(&changed.page.path))
+            .map(|changed| SyncedPage {
+                is_record: changed.is_record
+                    || (is_before && changed.page.path.starts_with("evidence/")),
+                page: line(&changed.page),
+                aliases: changed.page.aliases.clone(),
+                origin: changed.page.origin.clone(),
+                updated: changed.page.updated.clone(),
+                modified: changed.modified,
+                words: changed.page.words,
+                is_inbox: changed.is_inbox,
+                links: changed.links,
+            });
+        Ok(PagesSynced {
+            is_whole: changes.is_whole,
+            pages: pages.collect(),
+            gone: changes.gone,
+            inbox: changes.inbox,
+            mark: PageMark {
+                index: changes.mark.index,
+                change: changes.mark.change,
+            },
+            has_more: changes.has_more,
+            partial: changes.partial.map(|partial| PartialIndex {
+                done: partial.done,
+                of: partial.of,
+                was_damaged: partial.was_damaged,
+            }),
+        })
+    }
+
+    /// Which pages were worked on, day by day.
+    pub fn worked(&self) -> Result<DaysListed, Refusal> {
+        let worked = self.brain()?.worked()?;
+        Ok(DaysListed {
+            days: (worked.days.into_iter())
+                .map(|day| DayWorked {
+                    day: day.day,
+                    pages: day.pages,
+                })
+                .collect(),
+            reordered: worked.reordered,
+        })
+    }
+
+    /// What became of the pages that were in the inbox.
+    pub fn filed(&self) -> Result<FiledListed, Refusal> {
+        let filed = self.brain()?.filed()?;
+        Ok(FiledListed {
+            filed: (filed.into_iter())
+                .map(|filed| FiledPage {
+                    path: filed.path,
+                    title: filed.title,
+                    origin: filed.origin,
+                    time: filed.time,
+                    to: filed.to,
+                    is_moved: filed.is_moved,
+                })
+                .collect(),
+        })
+    }
+
+    /// Whether the brain is from before Ahjo Brain, and so has no policy file.
+    fn is_before(&self) -> bool {
+        !self.root.join("brain.toml").exists()
     }
 
     /// The file a page names, which must be there.
@@ -233,7 +293,7 @@ impl Corpus {
         if path.is_empty() || path.contains('\\') || !plain {
             return Err(outside());
         }
-        if page::strip_md(path) == path {
+        if !path.ends_with(".md") {
             return Err(Refusal::new(
                 StatusCode::BAD_REQUEST,
                 "A page is a .md file",
@@ -243,11 +303,11 @@ impl Corpus {
     }
 
     /// Every page file, with its size and when it last changed.
-    pub fn listing(&self) -> Vec<File> {
-        self.files()
-            .into_iter()
-            .filter_map(|(file, path)| {
-                let meta = fs::metadata(&file).ok()?;
+    pub fn listing(&self) -> Result<Vec<File>, Refusal> {
+        let pages = self.brain()?.inside("")?;
+        Ok((pages.iter())
+            .filter_map(|page| {
+                let meta = fs::metadata(self.root.join(&page.path)).ok()?;
                 let modified = meta
                     .modified()
                     .ok()?
@@ -255,12 +315,12 @@ impl Corpus {
                     .ok()?
                     .as_nanos() as u64;
                 Some(File {
-                    path,
+                    path: page.path.clone(),
                     size: meta.len(),
                     modified,
                 })
             })
-            .collect()
+            .collect())
     }
 
     /// The whole texts of the pages at `paths`; one not there is left out.
@@ -287,65 +347,62 @@ impl Corpus {
         }
         Ok(texts)
     }
+}
 
-    /// Every page in the corpus, by path. Dot-folders and symlinks are left
-    /// out, as Citadel leaves them out of its index.
-    fn walk(&self) -> Vec<Entry> {
-        self.files()
-            .into_iter()
-            .filter_map(|(file, path)| {
-                let text = read_page(&file).ok()?;
-                let parsed = page::parse(&path, &text);
-                Some(Entry {
-                    references: references(&path, parsed.body),
-                    tags: parsed.tags,
-                    aliases: parsed.aliases,
-                    page: PageRef {
-                        title: parsed.title,
-                        kind: parsed.kind,
-                        path,
-                    },
-                })
-            })
-            .collect()
-    }
-
-    /// Every page file and its corpus-relative path, by path.
-    fn files(&self) -> Vec<(PathBuf, String)> {
-        let mut files = Vec::new();
-        let mut folders = vec![(self.root.clone(), String::new())];
-        while let Some((folder, prefix)) = folders.pop() {
-            let Ok(listing) = fs::read_dir(&folder) else {
-                continue;
-            };
-            for item in listing.flatten() {
-                let name = item.file_name().to_string_lossy().into_owned();
-                let Ok(kind) = item.file_type() else { continue };
-                if name.starts_with('.') {
-                    continue;
-                }
-                let path = format!("{prefix}{name}");
-                if kind.is_dir() {
-                    folders.push((item.path(), format!("{path}/")));
-                } else if kind.is_file() && page::strip_md(&name) != name {
-                    files.push((item.path(), path));
-                }
-            }
-        }
-        files.sort_by(|a, b| a.1.cmp(&b.1));
-        files
+/// Whether a brain from before Ahjo Brain lists the page at `path`: one of
+/// its four collections, but for the maps made of it and what a project's
+/// folder holds beside its one page.
+fn is_listed(path: &str) -> bool {
+    match path.split('/').collect::<Vec<_>>().as_slice() {
+        ["projects", folder, name] => *name == format!("project-{folder}.md"),
+        ["knowledge", "maps", ..] | ["knowledge", _] | ["projects", ..] => false,
+        [top, _, ..] => ["knowledge", "evidence", "self"].contains(top),
+        _ => false,
     }
 }
 
-/// The page in `file`, at `path`, by its title and kind.
-fn reference(file: &Path, path: String) -> Option<PageRef> {
-    let text = read_page(file).ok()?;
-    let parsed = page::parse(&path, &text);
-    Some(PageRef {
-        title: parsed.title,
-        kind: parsed.kind,
-        path,
-    })
+/// The pages that link to the one `shown`, those it links to included.
+fn backlinks(shown: &Shown) -> Vec<PageRef> {
+    let linked = (shown.links.iter()).filter_map(|link| link.page.as_ref());
+    let mut found: Vec<PageRef> = linked
+        .filter(|page| page.path != shown.page.path && page.links_to(&shown.page))
+        .chain(&shown.linked_from)
+        .map(|page| reference(page))
+        .collect();
+    by_title(&mut found);
+    found
+}
+
+fn by_title(pages: &mut Vec<PageRef>) {
+    pages.sort_by_key(|page| (page.title.to_lowercase(), page.path.clone()));
+    pages.dedup_by(|a, b| a.path == b.path);
+}
+
+/// A page by its title and kind.
+fn reference(page: &engine::Page) -> PageRef {
+    PageRef {
+        path: page.path.clone(),
+        title: page.title.clone(),
+        kind: match page.kind.as_str() {
+            "" if page.collection == "self" => "self".into(),
+            kind => kind.into(),
+        },
+    }
+}
+
+fn line(page: &engine::Page) -> PageLine {
+    PageLine {
+        slug: page.slug.clone(),
+        path: page.path.clone(),
+        collection: page.collection.clone(),
+        kind: reference(page).kind,
+        title: page.title.clone(),
+        summary: page.summary.clone(),
+        entity: page.entity.clone(),
+        expires: page.expires.clone(),
+        is_expired: page.is_archived,
+        expired_on: page.expired_on.clone(),
+    }
 }
 
 fn read_page(file: &Path) -> std::io::Result<String> {
