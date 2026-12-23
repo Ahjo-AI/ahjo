@@ -161,8 +161,9 @@ pub struct Asked {
     /// As in [`crate::record::GroupAttribution`].
     pub project_folder: Measured<String>,
     pub session: Measured<AskingSession>,
-    /// The claim of the job the asker runs in: a GPU job's payload asks
-    /// heavy for memory inside its claim on the graphics card.
+    /// The claim the asker's environment names: the job it runs in or came
+    /// from. A GPU job's payload names its claim on the graphics card when it
+    /// asks heavy for memory; a daemon that left a job names that job still.
     pub within: Option<String>,
     /// gpu-lock's priority when asked: 1 when the user waits for it.
     pub priority: Option<i64>,

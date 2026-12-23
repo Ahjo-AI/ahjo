@@ -82,8 +82,8 @@ pub struct PastJob {
     /// The harness's own id for the conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness_session: Option<String>,
-    /// The claim of the job it ran inside: a gpu-lock job runs through a
-    /// heavy job, so one piece of work is two jobs here.
+    /// The claim of the job it ran in or came from: a gpu-lock job runs
+    /// through a heavy job, so one piece of work is two jobs here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub within: Option<String>,
     /// Unix ms.

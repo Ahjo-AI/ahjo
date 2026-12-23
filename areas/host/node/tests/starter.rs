@@ -20,14 +20,18 @@ use std::time::Duration;
 
 use ahjo_admission::{CardNeed, Class, Needs, Settings};
 use ahjo_host::admission::{
-    Admission, Ages, Ask, Asker, CLAIM_VARIABLE, Card, Exit, Job, JobEnd, Ledger, Pool, Readings,
-    Sccache, Scope, Scopes, Signals, Starter, Taken, clock_ms,
+    Admission, Ages, Ask, Asker, CLAIM_VARIABLE, Card, Exit, Job, JobEnd, Ledger, Programs, Reader,
+    Readings, Reads, Sccache, Scope, Scopes, Signals, Starter, Taken, clock_ms,
 };
+use ahjo_host::history;
+use ahjo_host::meter::hours::{self, PrivateList};
 use ahjo_host_contract::claims::{self, Asked, ClaimEvent, ClaimLine, EndedBy, GpuNeed, Refusal};
+use ahjo_host_contract::history::{HeavyList, JobOutcome};
 use ahjo_host_contract::record::{Measured, UserRef};
 use ahjo_testkit::warden::Warden;
 use inotify::{Inotify, WatchMask};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 mod processes;
 use processes::{TRACED, follow, may_be_followed, until, write_whole};
@@ -62,6 +66,10 @@ struct Asks {
     card: Option<CardNeed>,
     appears_ms: u64,
     sccache: Option<(PathBuf, u16)>,
+    project: Option<String>,
+    /// What it holds and what it may touch, in bytes, where it said so. Then
+    /// Host works out its needs, and `memory` is not used.
+    declares: Option<(Option<u64>, Option<u64>)>,
 }
 
 fn asks(claim: &str, memory: u64) -> Asks {
@@ -72,6 +80,8 @@ fn asks(claim: &str, memory: u64) -> Asks {
         card: None,
         appears_ms: ahjo_testkit::timeout(Duration::from_secs(60)).as_millis() as u64,
         sccache: None,
+        project: None,
+        declares: None,
     }
 }
 
@@ -108,61 +118,74 @@ fn admission(dir: &Path) -> Admission {
     }
 }
 
-fn readings(ledger: &Ledger) -> Readings {
+/// What the groups hold is read from them; the rest is made up.
+fn readings(reader: &mut Reader, ledger: &Ledger) -> Readings {
     fn taken<T>(value: T) -> Option<Taken<T>> {
         let at = clock_ms();
         Some(Taken { at, value })
     }
-    let grants = ledger.granted.iter().filter(|grant| grant.group.is_some());
     Readings {
-        windows_available: taken(12 * GIB),
         card: taken(Card {
             total: 16 * GIB,
             free: 14 * GIB,
         }),
-        pool: taken(Pool {
-            held: grants.map(|g| (g.claim.clone(), Some(0))).collect(),
-            other: 0,
-        }),
+        card_fails: None,
         wsl_available: taken(26 * GIB),
+        ..reader.read(ledger)
     }
 }
 
-fn needs(asks: &Asks) -> Needs {
-    Needs {
-        hold: asks.memory * GIB,
-        ceiling: asks.memory * GIB,
-        windows: 0,
-        card: asks.card,
-        all_cores: false,
-    }
-}
+const NO_PROGRAMS: Programs = Programs {
+    windows: None,
+    card: None,
+    card_fails_after: Duration::ZERO,
+    hand_back: Vec::new(),
+};
 
-fn ask(asks: &Asks) -> Ask {
+fn ask(host: &Admission, asks: &Asks) -> Ask {
+    let asker = asker(asks);
+    let needs = match asks.declares {
+        Some(_) => host.needs(&asker),
+        None => Needs {
+            hold: asks.memory * GIB,
+            ceiling: asks.memory * GIB,
+            windows: 0,
+            card: asks.card,
+            all_cores: false,
+        },
+    };
     Ask {
         claim: asks.claim.clone(),
         class: Class::Agent,
-        needs: needs(asks),
+        needs,
         unit: None,
-        asker: Asker {
-            program: Measured::Value("sh".into()),
-            user: UserRef {
-                uid: 1000,
-                name: None,
-            },
-            project_folder: Measured::not("a test"),
-            session: Measured::not("a test"),
-            within: std::env::var(CLAIM_VARIABLE).ok(),
-            declared: claims::Needs {
-                wsl_memory: asks.declared.map(|gib| gib * GIB),
-                wsl_ceiling: None,
-                windows_memory: None,
-                gpu: asks.card.map(|card| match card {
-                    CardNeed::Whole => GpuNeed::Whole,
-                    CardNeed::Memory(memory) => GpuNeed::Memory(memory),
-                }),
-                all_cores: false,
-            },
+        asker,
+    }
+}
+
+fn asker(asks: &Asks) -> Asker {
+    let (hold, ceiling) = asks.declares.unwrap_or((None, None));
+    Asker {
+        program: Measured::Value("sh".into()),
+        user: UserRef {
+            uid: 1000,
+            name: None,
+        },
+        project_folder: match &asks.project {
+            Some(folder) => Measured::Value(folder.clone()),
+            None => Measured::not("a test"),
+        },
+        session: Measured::not("a test"),
+        within: std::env::var(CLAIM_VARIABLE).ok(),
+        declared: claims::Needs {
+            wsl_memory: hold.or(asks.declared.map(|gib| gib * GIB)),
+            wsl_ceiling: ceiling,
+            windows_memory: None,
+            gpu: asks.card.map(|card| match card {
+                CardNeed::Whole => GpuNeed::Whole,
+                CardNeed::Memory(memory) => GpuNeed::Memory(memory),
+            }),
+            all_cores: false,
         },
     }
 }
@@ -255,11 +278,13 @@ fn starter(job: impl Iterator<Item = OsString>) {
         }),
     };
     let job = Job {
-        ask: ask(&asks),
+        ask: ask(&starter.admission, &asks),
         command: job.collect(),
         own_group: std::env::var_os(GROUP).map(PathBuf::from),
     };
-    let JobEnd { exit, peak } = starter.run(job, readings, &signals);
+    let mut reader = Reader::new(&starter.admission, NO_PROGRAMS, None);
+    let read = |ledger: &Ledger| readings(&mut reader, ledger);
+    let JobEnd { exit, peak } = starter.run(job, read, &signals);
     let peak = format!("{:?} {:?}", peak.held, peak.touched);
     std::fs::write(dir.join(format!("peak-{}", asks.claim)), peak).unwrap();
     exit.leave()
@@ -451,6 +476,58 @@ impl Machine {
         self.dir.join("cgroup").join(SLICE).join(unit)
     }
 
+    /// Writes what the meter would of the job's group, with a sample where
+    /// something was `touched`.
+    fn meters(&self, claim: &str, at: u64, touched: Option<u64>) {
+        let group = format!("g-{claim}");
+        let add = |file: &str, line: serde_json::Value| {
+            let path = self.dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut options = File::options();
+            let mut file = options.create(true).append(true).open(path).unwrap();
+            writeln!(file, "{line}").unwrap();
+        };
+        let unit = format!("host-{claim}.scope");
+        add(
+            "groups.jsonl",
+            json!({"event": "appeared", "v": 1, "group": group, "at": at, "unit": unit,
+                   "path": format!("{SLICE}/{unit}"), "uid": 1000, "cadence": "job",
+                   "found": "event"}),
+        );
+        add(
+            "groups.jsonl",
+            json!({"event": "ended", "v": 1, "group": group, "at": at + 1000,
+                   "noticed_at": at + 1000, "last_sample_at": at, "ending": {"not_measured": "a test"}}),
+        );
+        add(
+            "attribution.jsonl",
+            json!({"v": 1, "group": group, "at": at, "pid": 7, "program": "sh",
+                   "user": {"uid": 1000, "name": null}, "project_folder": PROJECT,
+                   "session": {"name": "s", "tmux_id": "$1", "harness": null, "key": null},
+                   "heavy": null, "gpu": null}),
+        );
+        let day = File::options()
+            .create(true)
+            .append(true)
+            .open(self.series(at));
+        let Some(touched) = touched else {
+            day.unwrap();
+            return;
+        };
+        let line = json!({"v": 1, "group": group, "t": at, "current": GIB,
+            "memory_peak": touched, "anon": GIB, "shmem": 0, "kernel": 0, "file": 0,
+            "file_mapped": 0, "swap": 0, "swap_peak": 0, "ceiling": null, "ceiling_hits": 0,
+            "oom_kills": 0, "refaults_file": 0, "major_faults": 0, "mem_pressure_some_us": 0,
+            "mem_pressure_full_us": 0, "io_pressure_some_us": 0, "cpu_usec": 1, "pids": 1});
+        writeln!(day.unwrap(), "{line}").unwrap();
+    }
+
+    fn series(&self, at: u64) -> PathBuf {
+        let folder = self.dir.join("series");
+        std::fs::create_dir_all(&folder).unwrap();
+        folder.join(format!("{}.jsonl", hours::day(at)))
+    }
+
     /// Any transaction: whoever comes next clears away what is over.
     fn passes(&self) {
         self.host.reserve_card(None).unwrap();
@@ -547,6 +624,11 @@ impl Drop for Run {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+fn now_ms() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.unwrap().as_millis() as u64
 }
 
 fn send(pid: i32, signal: i32) {
@@ -1100,6 +1182,167 @@ fn the_most_a_job_held_is_seen_though_it_let_go_of_it() {
     machine.put("end", "");
     run.ends_with(0);
     assert_eq!(machine.text("peak-job"), "Some(7003) Some(4096)");
+}
+
+/// What a job's script says of its own group, as the kernel would.
+const HOLDS: &str = r#"
+G="$D/cgroup/$AHJO_STARTER_GROUP"
+holds() {
+    printf 'anon %s\nshmem 0\nkernel 0\nfile_mapped %s\n' "$1" "$2" > "$G/stat.new"
+    echo "$3" > "$G/peak.new"
+    mv "$G/peak.new" "$G/memory.peak"; mv "$G/stat.new" "$G/memory.stat"
+}
+"#;
+
+const PROJECT: &str = "/w/x";
+const MIB: u64 = 1 << 20;
+
+/// A job of the project `/w/x` that says so much of what it needs.
+fn declares(claim: &str, hold: Option<u64>, ceiling: Option<u64>) -> Asks {
+    Asks {
+        project: Some(PROJECT.into()),
+        declares: Some((hold, ceiling)),
+        ..asks(claim, 0)
+    }
+}
+
+/// Scenario 7.
+#[test]
+fn a_model_that_touches_far_more_than_it_holds_delays_no_build() {
+    let machine = Machine::new("model");
+    let model = declares("model", Some(400 * MIB), Some(16 * GIB));
+    let script = format!(
+        "{HOLDS} holds {} {} {}; begin; wait_for end",
+        390 * MIB,
+        15 * GIB,
+        15 * GIB
+    );
+    let mut model = machine.start(&model, &script);
+    machine.until_has("began");
+    let grant = machine.ledger().granted.remove(0);
+    let needs = (grant.needs.hold, grant.needs.ceiling);
+    assert_eq!(needs, (400 * MIB, 16 * GIB));
+    assert_eq!(
+        machine.text("described"),
+        format!("host-model.scope sh {}", 16 * GIB)
+    );
+
+    let builds = ["one", "two"].map(|claim| {
+        let script = format!("touch \"$D/{claim}\"; wait_for end");
+        machine.start(&asks(claim, 7), &script)
+    });
+    machine.until_has("one");
+    machine.until_has("two");
+    for claim in ["one", "two"] {
+        let waited = |event: &ClaimEvent| matches!(event, ClaimEvent::Waited { .. });
+        assert!(!machine.events(claim).iter().any(waited), "{claim}");
+    }
+    machine.put("end", "");
+    model.ends_with(0);
+    for mut build in builds {
+        build.ends_with(0);
+    }
+}
+
+fn hold_of(machine: &Machine, asks: &Asks) -> u64 {
+    machine.host.needs(&asker(asks)).hold
+}
+
+/// Scenario 13, without the installed command. The test is the meter.
+#[test]
+fn a_second_job_of_a_measured_kind_is_given_what_its_kind_held() {
+    let machine = Machine::new("measured");
+    machine.host.make_estimates().unwrap();
+    let kind = declares("next", None, None);
+    assert_eq!(hold_of(&machine, &kind), 16 * GIB, "nothing is known yet");
+    let began = now_ms();
+    let holds = |gib| format!("{HOLDS} holds {} 0 {}; begin; wait_for end", GIB, gib * GIB);
+    for claim in ["a", "b", "c", "killed"] {
+        let gib = if claim == "killed" { 3 } else { 2 };
+        let mut run = machine.start(&declares(claim, None, None), &holds(gib));
+        machine.until_has("began");
+        if claim == "killed" {
+            run.child.kill().unwrap();
+            run.ends();
+        }
+        machine.put("end", "");
+        run.until_nothing_is_left();
+        run.ends();
+        machine.passes();
+        for file in ["began", "end"] {
+            std::fs::remove_file(machine.dir.join(file)).unwrap();
+        }
+        // The meter saw no sample of the first.
+        machine.meters(claim, began, (claim != "a").then_some(gib * GIB));
+    }
+
+    let private = PrivateList {
+        list: Some(machine.dir.join("private.json")),
+        home: None,
+    };
+    machine.put("private.json", r#"{"roots": []}"#);
+    let args = HeavyList {
+        project: Some("x".into()),
+        ..HeavyList::default()
+    };
+    let listed = history::show(Some(&machine.dir), &private, args, "n".into(), now_ms()).unwrap();
+    let past = |claim: &str| listed.jobs.iter().find(|job| job.claim == claim).unwrap();
+    for claim in ["a", "b", "c", "killed"] {
+        let job = past(claim);
+        assert_eq!(job.program.as_deref(), Some("sh"));
+        assert!(job.waited_ms.is_some() && job.started_at.is_some() && job.ended_at.is_some());
+    }
+    assert!(past("a").held_at_least.value().is_none());
+    assert!(past("a").touched.value().is_none());
+    assert_eq!(past("b").held_at_least, Measured::Value(GIB));
+    assert_eq!(past("b").touched, Measured::Value(2 * GIB));
+    assert_eq!(past("b").outcome, JobOutcome::Done);
+    assert_eq!(past("killed").outcome, JobOutcome::NoEnd);
+    assert_eq!(past("killed").held_at_least, Measured::Value(GIB));
+
+    // Three were seen to their end by their starters.
+    let quarter_more = |gib| gib * GIB + gib * GIB / 4;
+    let mut next = machine.start(&kind, "begin; wait_for end");
+    machine.until_has("began");
+    let needs = machine.ledger().granted.remove(0).needs;
+    assert_eq!((needs.hold, needs.ceiling), (quarter_more(2), 16 * GIB));
+
+    // Lost, and made again beside a job: now the killed one counts too.
+    std::fs::remove_file(machine.dir.join("state/estimates.json")).unwrap();
+    assert_eq!(hold_of(&machine, &kind), 16 * GIB);
+    let mut other = machine.start(&asks("other", 1), "wait_for end");
+    until("the estimates", || {
+        hold_of(&machine, &kind) == quarter_more(3)
+    });
+    machine.put("end", "");
+    next.ends_with(0);
+    other.ends_with(0);
+    assert_eq!(hold_of(&machine, &kind), quarter_more(3));
+}
+
+#[test]
+fn starters_that_end_at_once_each_add_their_job() {
+    let machine = Machine::new("at-once");
+    machine.host.make_estimates().unwrap();
+    let claims = ["a", "b", "c", "d", "e", "f"];
+    let runs = claims.map(|claim| {
+        let asks = declares(claim, Some(GIB), None);
+        let peak = if claim == "d" { 4 } else { 1 };
+        let holds = format!("{HOLDS} holds {} 0 {}", GIB, peak * GIB);
+        machine.start(
+            &asks,
+            &format!("{holds}; touch \"$D/{claim}\"; wait_for end"),
+        )
+    });
+    claims.iter().for_each(|claim| machine.until_has(claim));
+    machine.put("end", "");
+    for mut run in runs {
+        run.ends_with(0);
+    }
+    let estimates: serde_json::Value =
+        serde_json::from_str(&machine.text("state/estimates.json")).unwrap();
+    let kind = &estimates["kinds"][PROJECT]["sh"];
+    assert_eq!(*kind, serde_json::json!({"jobs": 6, "most": 4 * GIB}));
 }
 
 #[test]

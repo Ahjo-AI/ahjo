@@ -39,7 +39,7 @@ mod attribution;
 pub(crate) mod cgroup;
 pub mod hours;
 mod journal;
-mod machine;
+pub(crate) mod machine;
 mod order;
 pub(crate) mod store;
 mod tree;

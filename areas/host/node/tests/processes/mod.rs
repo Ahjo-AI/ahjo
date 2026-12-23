@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 /// Set for a process that is to be [`follow`]ed.
 pub const TRACED: &str = "AHJO_ADMISSION_TRACED";
 
+/// Several processes may write the same file at once.
 pub fn write_whole(file: &Path, text: &str) {
-    let beside = file.with_extension("new");
+    let beside = file.with_extension(format!("new-{}", std::process::id()));
     std::fs::write(&beside, text).unwrap();
     std::fs::rename(beside, file).unwrap();
 }

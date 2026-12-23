@@ -12,7 +12,7 @@ use super::identity::{Group, Process};
 /// The version of the file's shape. Any change of it is a new version, an
 /// added field too: a build that does not know a field would write the file
 /// back without it, so it refuses the file.
-pub const LEDGER_VERSION: u32 = 1;
+pub const LEDGER_VERSION: u32 = 2;
 
 /// More than any machine has, in bytes (a pebibyte), and more claims than
 /// one could hold: below them no sum the decision makes overflows.
@@ -30,10 +30,12 @@ pub struct Ledger {
     /// Raised by each change that may let a waiting request start: what the
     /// waiting processes watch, so that nobody wakes for a repeat.
     pub freed: u64,
-    /// When a grant last ended, and one that used the graphics card. What
+    /// When a grant last ended, one that was given Windows memory, and one
+    /// that used the graphics card. What
     /// was read of the machine before then still counts that job's memory as
     /// used, while nothing here says whose it is.
     pub ended_at: u64,
+    pub windows_ended_at: u64,
     pub card_ended_at: u64,
     pub granted: Vec<Grant>,
     /// In the order they asked.
@@ -96,6 +98,7 @@ impl Ledger {
             version: LEDGER_VERSION,
             freed: 0,
             ended_at: 0,
+            windows_ended_at: 0,
             card_ended_at: 0,
             granted: Vec::new(),
             waiting: Vec::new(),
@@ -121,6 +124,9 @@ impl Ledger {
     pub(super) fn has_ended(&mut self, grant: &Grant, now: u64) {
         self.freed += 1;
         self.ended_at = now;
+        if grant.needs.windows > 0 {
+            self.windows_ended_at = now;
+        }
         if grant.needs.card.is_some() {
             self.card_ended_at = now;
         }

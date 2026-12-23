@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use ahjo_admission::CardNeed;
+use ahjo_host::admission::project_of;
 use ahjo_host_contract::claims::{Asked, AskedHow, AskedOf, ClaimEvent, ClaimLine, GpuNeed};
 use ahjo_host_contract::record::{GroupEvent, GroupSample, MachineSample, Measured};
 use anyhow::{Context, Result};
@@ -177,18 +178,6 @@ fn read(value: &Measured<u64>) -> u64 {
     value.value().copied().unwrap_or(0)
 }
 
-/// `/srv/ahjo-worktrees/x` and `/srv/ahjo/.claude/worktrees/x` are
-/// `/srv/ahjo`.
-fn project(folder: &str) -> String {
-    if let Some((project, _)) = folder.split_once("/.claude/worktrees/") {
-        return project.to_owned();
-    }
-    match folder.split_once("-worktrees/") {
-        Some((project, _)) => project.to_owned(),
-        None => folder.to_owned(),
-    }
-}
-
 #[derive(Default)]
 struct Claim {
     asked: Option<(u64, Asked)>,
@@ -291,7 +280,7 @@ fn job(
     let of_memory = memory.map(|m| m.asked.as_ref().unwrap());
     let mut job = Job {
         claim: id.to_owned(),
-        kind: format!("{} {program}", project(folder)),
+        kind: format!("{} {program}", project_of(folder)),
         asked_at: *asked_at,
         ran_ms: 0,
         declared: of_memory.map_or(0, |(_, asked)| asked.applied.wsl_memory.unwrap_or(0)),

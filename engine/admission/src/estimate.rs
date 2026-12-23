@@ -2,21 +2,22 @@
 //! held. The numbers are lower bounds where the meter's are: it samples a
 //! job every two seconds, so it misses the height between two samples.
 
+use serde::{Deserialize, Serialize};
+
 /// A job shorter than this is judged by the peak the kernel kept, which
 /// counts file cache too: a few samples miss too much of it.
 const SHORT_MS: u64 = 10_000;
 /// A kind has an estimate from this many ended jobs on.
-const FEWEST: usize = 3;
-/// The estimate looks back over this many.
-const LATEST: usize = 10;
+const FEWEST: u32 = 3;
 const LEAST: u64 = 256 << 20;
 
 /// One ended job, as its samples told it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ended {
     pub lasted_ms: u64,
-    /// The largest sample of what could not be dropped and the files
-    /// mapped into its processes together.
+    /// The most it held that could not be dropped, swap and the files mapped
+    /// into its processes with it. Where these were not read at one moment,
+    /// the sum of the most of each.
     pub most_held: u64,
     /// `memory.peak`: file cache included.
     pub memory_peak: u64,
@@ -38,16 +39,40 @@ impl Ended {
     }
 }
 
-/// What to reserve for a job that declared `declared`, from its kind's
-/// ended jobs, oldest first. `None` while there are too few: then what it
-/// declared is reserved.
-pub fn hold(ended: &[Ended], declared: u64) -> Option<u64> {
-    if ended.len() < FEWEST {
-        return None;
+/// What is known of a kind: all that an estimate needs of its ended jobs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kind {
+    pub jobs: u32,
+    /// The most any of them held.
+    pub most: u64,
+}
+
+impl Kind {
+    pub fn add(&mut self, ended: &Ended) {
+        self.jobs = self.jobs.saturating_add(1);
+        self.most = self.most.max(ended.held());
     }
-    let latest = &ended[ended.len().saturating_sub(LATEST)..];
-    let most = latest.iter().map(Ended::held).max()?;
-    Some((most + most / 4).max(LEAST).min(declared))
+
+    /// Two accounts of the same jobs, each of which may lack some.
+    pub fn merge(&mut self, other: Kind) {
+        self.jobs = self.jobs.max(other.jobs);
+        self.most = self.most.max(other.most);
+    }
+
+    /// What to reserve for a job of this kind that may touch `ceiling`: the
+    /// largest and a quarter more. `None` while too few have ended.
+    pub fn hold(&self, ceiling: u64) -> Option<u64> {
+        let with_more = self.most.saturating_add(self.most / 4);
+        (self.jobs >= FEWEST).then(|| with_more.max(LEAST).min(ceiling))
+    }
+}
+
+/// [`Kind::hold`] for a job whose kind's ended jobs are these.
+pub fn hold(ended: &[Ended], ceiling: u64) -> Option<u64> {
+    let mut kind = Kind::default();
+    ended.iter().for_each(|ended| kind.add(ended));
+    kind.hold(ceiling)
 }
 
 #[cfg(test)]
@@ -80,10 +105,22 @@ mod tests {
     }
 
     #[test]
-    fn only_the_latest_count() {
+    fn every_earlier_job_counts_however_long_ago() {
         let mut ended = vec![held(4 * GIB)];
-        ended.extend([held(GIB); LATEST]);
-        assert_eq!(hold(&ended, 8 * GIB), Some(GIB + GIB / 4));
+        ended.extend([held(GIB); 100]);
+        assert_eq!(hold(&ended, 8 * GIB), Some(5 * GIB));
+    }
+
+    #[test]
+    fn two_accounts_of_the_same_jobs_count_none_twice() {
+        let mut kind = Kind { jobs: 2, most: GIB };
+        kind.merge(Kind {
+            jobs: 1,
+            most: 2 * GIB,
+        });
+        assert_eq!((kind.jobs, kind.most), (2, 2 * GIB));
+        kind.merge(kind);
+        assert_eq!(kind.hold(8 * GIB), None);
     }
 
     #[test]

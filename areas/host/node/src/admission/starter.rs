@@ -15,11 +15,12 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use ahjo_admission::CardNeed;
+use ahjo_admission::estimate::Ended;
 use ahjo_host_contract::claims::GpuNeed;
 
 use super::scope::{COULD_NOT_START, OPEN, Scope, Scopes, become_it};
 use super::signals::{Heard, Signals, die_of, sleep};
-use super::{Admission, Ask, Error, Grant, Ledger, Outcome, Readings, Sccache, Standing, identity};
+use super::{Admission, Ask, Error, Grant, Outcome, Reads, Sccache, Standing, identity, needs};
 use crate::meter::cgroup;
 
 /// Tells a job its claim's id, for the record of what it asks in turn. It is
@@ -70,8 +71,12 @@ pub enum Exit {
 pub struct Peak {
     /// Memory that cannot be dropped.
     pub held: Option<u64>,
+    /// Swap and the files mapped into its processes, together.
+    pub beside: Option<u64>,
     /// All memory, as the kernel counts it.
     pub touched: Option<u64>,
+    /// It reached its ceiling, or a process of it was killed for memory.
+    pub was_held_down: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,11 +92,11 @@ enum NotStarted {
 }
 
 /// The job's first process: `systemd-run`, then the gate, then the job.
-struct First {
-    child: Child,
+pub(super) struct First {
+    pub child: Child,
     /// A pidfd: it can be read once the process has ended, and never means a
     /// later process with the same pid.
-    process: OwnedFd,
+    pub process: OwnedFd,
 }
 
 impl<S: Scopes> Starter<S> {
@@ -101,12 +106,7 @@ impl<S: Scopes> Starter<S> {
     ///
     /// A job asked for inside a job that has room uses that room: this
     /// process becomes it, and returns only if it cannot.
-    pub fn run(
-        &self,
-        mut job: Job,
-        read: impl FnMut(&Ledger) -> Readings,
-        signals: &Signals,
-    ) -> JobEnd {
+    pub fn run(&self, mut job: Job, read: impl Reads, signals: &Signals) -> JobEnd {
         let unmeasured = |exit| JobEnd {
             exit,
             peak: Peak::default(),
@@ -139,6 +139,7 @@ impl<S: Scopes> Starter<S> {
         let claim = job.ask.claim.clone();
         let unit = format!("host-{claim}.scope");
         let ceiling = job.ask.needs.ceiling;
+        let kind = needs::kind_of(&job.ask.asker.project_folder, &job.ask.asker.program);
         job.ask.unit = Some(unit.clone());
         let stop = Some(signals.as_fd());
         match signals.stoppable(|| self.admission.wait(job.ask, read, stop)) {
@@ -149,6 +150,10 @@ impl<S: Scopes> Starter<S> {
                     "There is no room for this job: {:?} needs {} and has {available}",
                     short.limit, short.needed
                 );
+                return fails(NO_ROOM, &why);
+            }
+            Ok(Outcome::CardFails(why)) => {
+                let why = format!("The graphics card does not answer: {why}");
                 return fails(NO_ROOM, &why);
             }
             Ok(Outcome::Stopped) => {
@@ -173,12 +178,21 @@ impl<S: Scopes> Starter<S> {
         let path = slice.join(unit);
         match self.start(&claim, &path, command, &job.command, signals) {
             Ok(first) => {
+                let began = Instant::now();
+                self.admission.make_estimates_beside();
                 let end = self.follow(first, &path, signals);
+                let lasted_ms = began.elapsed().as_millis() as u64;
                 // How the job ended is known, whatever becomes of the ledger.
                 if let Err(why) = self.admission.release(&claim, Some(end.exit.code())) {
                     (self.admission.tell)(&format!(
                         "The end of this job is not in Host's ledger: {why}"
                     ));
+                }
+                let ended = end.peak.ended(lasted_ms, ceiling);
+                if let Some((kind, ended)) = kind.zip(ended)
+                    && let Err(why) = self.admission.has_learned(&kind, &ended)
+                {
+                    (self.admission.tell)(&format!("Host's estimates lack this job: {why}"));
                 }
                 end
             }
@@ -388,7 +402,7 @@ impl<S: Scopes> Starter<S> {
 }
 
 impl First {
-    fn of(mut child: Child) -> std::io::Result<First> {
+    pub fn of(mut child: Child) -> std::io::Result<First> {
         // SAFETY: the pid is of a child that has not been waited for.
         let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id(), 0) };
         if fd < 0 {
@@ -402,7 +416,7 @@ impl First {
         Ok(First { child, process })
     }
 
-    fn ended(&mut self) -> Option<ExitStatus> {
+    pub fn ended(&mut self) -> Option<ExitStatus> {
         let ended = self.child.try_wait();
         ended.expect("only this process waits for its child")
     }
@@ -478,10 +492,36 @@ impl Error {
 
 impl Peak {
     fn look(&mut self, group: &Path) {
-        self.held = self.held.max(cgroup::held(group));
-        let touched = std::fs::read_to_string(group.join("memory.peak")).ok();
-        let touched = touched.and_then(|text| text.trim().parse().ok());
-        self.touched = self.touched.max(touched);
+        let text = |file: &str| std::fs::read_to_string(group.join(file)).unwrap_or_default();
+        let number = |file: &str| text(file).trim().parse::<u64>().ok();
+        let stat = text("memory.stat");
+        self.held = self.held.max(cgroup::held_in(&stat));
+        let mapped = cgroup::keyed(&stat, "file_mapped");
+        self.beside = self.beside.max(sum(number("memory.swap.current"), mapped));
+        self.touched = self.touched.max(number("memory.peak"));
+        let events = text("memory.events");
+        let has_been = |key| cgroup::keyed(&events, key).is_some_and(|times| times > 0);
+        self.was_held_down |= has_been("max") || has_been("oom_kill");
+    }
+
+    /// The job as an estimate counts it, none where nothing was read of it.
+    pub(super) fn ended(&self, lasted_ms: u64, ceiling: u64) -> Option<Ended> {
+        let most_held = sum(self.held, self.beside.filter(|_| self.held.is_some()));
+        Some(Ended {
+            lasted_ms,
+            most_held: most_held.or(self.touched)?,
+            memory_peak: self.touched.or(most_held)?,
+            ceiling,
+            was_held_down: self.was_held_down,
+        })
+    }
+}
+
+/// Of what was read; none where neither was.
+pub(super) fn sum(one: Option<u64>, other: Option<u64>) -> Option<u64> {
+    match (one, other) {
+        (None, None) => None,
+        _ => Some(one.unwrap_or(0) + other.unwrap_or(0)),
     }
 }
 

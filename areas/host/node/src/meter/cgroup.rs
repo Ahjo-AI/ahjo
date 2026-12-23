@@ -149,8 +149,12 @@ pub fn sample(dir: &Path, group: &str, t: u64) -> Result<GroupSample, Gone> {
 /// What the group at `dir` holds now that cannot be dropped (anonymous,
 /// shared and kernel memory), or `None` when it cannot be read whole.
 pub fn held(dir: &Path) -> Option<u64> {
-    let text = std::fs::read_to_string(dir.join("memory.stat")).ok()?;
-    Some(keyed(&text, "anon")? + keyed(&text, "shmem")? + keyed(&text, "kernel")?)
+    held_in(&std::fs::read_to_string(dir.join("memory.stat")).ok()?)
+}
+
+/// [`held`] in the text of a `memory.stat`.
+pub fn held_in(stat: &str) -> Option<u64> {
+    Some(keyed(stat, "anon")? + keyed(stat, "shmem")? + keyed(stat, "kernel")?)
 }
 
 /// A slice's totals, or [`Gone`] if it was removed meanwhile.

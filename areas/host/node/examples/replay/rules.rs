@@ -328,11 +328,11 @@ impl<'a> Replay<'a> {
         let ended = ended.map_or(&[][..], |ended| ended);
         let estimated = match estimate {
             Estimate::Declared => None,
-            Estimate::LastTen => estimate::hold(ended, job.declared),
-            Estimate::All => ended
-                .windows(10.min(ended.len().max(1)))
-                .filter_map(|ten| estimate::hold(ten, job.declared))
-                .max(),
+            Estimate::LastTen => {
+                let ten = &ended[ended.len().saturating_sub(10)..];
+                estimate::hold(ten, job.declared)
+            }
+            Estimate::All => estimate::hold(ended, job.declared),
         };
         let (hold, ceiling) = job
             .stated
@@ -431,6 +431,7 @@ impl<'a> Replay<'a> {
             windows_available: self.machine.windows_available(self.now),
             card_total: Some(self.machine.card_total),
             card_free: card_free.map(|free| free.saturating_sub(card_used)),
+            ..Readings::default()
         }
     }
 }

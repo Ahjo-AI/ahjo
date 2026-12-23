@@ -321,6 +321,38 @@ fn a_windows_job_counts_until_its_ramp_ends() {
 }
 
 #[test]
+fn a_windows_need_that_can_never_fit_is_refused_as_it_asks() {
+    let mut read = readings();
+    read.windows_total = Some(64 * GIB);
+    let needs = |gib| Needs {
+        windows: gib * GIB,
+        ..memory(1)
+    };
+    let empty = ledger(&[], &[]);
+    let most = asks("most", 0, needs(60));
+    waits(&empty, &read, &most, Limit::WindowsFloor, false);
+    let over = asks("over", 0, needs(61));
+    refuses(&empty, &read, &over, Limit::WindowsFloor);
+}
+
+#[test]
+fn without_windows_only_the_jobs_that_need_it_wait() {
+    let read = Readings {
+        windows_available: None,
+        has_no_windows: true,
+        ..readings()
+    };
+    let empty = ledger(&[], &[]);
+    grants(&empty, &read, &asks("build", 0, memory(8)));
+    let windows = Needs {
+        windows: GIB,
+        ..memory(1)
+    };
+    let editor = asks("editor", 0, windows);
+    waits(&empty, &read, &editor, Limit::WindowsFloor, false);
+}
+
+#[test]
 fn a_reserved_card_takes_no_new_job_and_leaves_memory_work_alone() {
     let mut now = ledger(&[], &[]);
     now.card_reserved = Some(CardNeed::Whole);

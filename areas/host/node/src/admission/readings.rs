@@ -24,10 +24,23 @@ pub struct Taken<T> {
 /// ([`Readings::is_of_now`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Readings {
-    pub windows_available: Option<Taken<u64>>,
+    pub windows: Option<Taken<Windows>>,
     pub card: Option<Taken<Card>>,
+    /// Why the card is not to be waited for: it has failed again and again.
+    pub card_fails: Option<String>,
     pub pool: Option<Taken<Pool>>,
     pub wsl_available: Option<Taken<u64>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Windows {
+    Memory {
+        total: u64,
+        available: u64,
+    },
+    /// It cannot be asked at all, which a job that needs none of its memory
+    /// does not wait for.
+    Absent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,12 +94,13 @@ fn fresh<T>(taken: &Option<Taken<T>>, most: u64, now: u64) -> Result<&T, String>
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct IsOfNow {
     pub memory: bool,
+    pub windows: bool,
     pub card: bool,
 }
 
 impl IsOfNow {
     pub fn covers(self, needs: &Needs) -> bool {
-        self.memory && (self.card || needs.card.is_none())
+        self.memory && self.windows && (self.card || needs.card.is_none())
     }
 }
 
@@ -110,6 +124,7 @@ impl Readings {
         });
         IsOfNow {
             memory: is_held_read && is_after(&self.wsl_available, ages.wsl, ledger.ended_at, now),
+            windows: is_after(&self.windows, ages.windows, ledger.windows_ended_at, now),
             card: is_after(&self.card, ages.card, ledger.card_ended_at, now),
         }
     }
@@ -122,7 +137,12 @@ impl Readings {
         ages: &Ages,
         ledger: &Ledger,
     ) -> (engine::Readings, claims::Readings) {
-        let windows = fresh(&self.windows_available, ages.windows, now).copied();
+        let windows = fresh(&self.windows, ages.windows, now).copied();
+        let has_no_windows = windows == Ok(Windows::Absent);
+        let windows = windows.and_then(|windows| match windows {
+            Windows::Memory { total, available } => Ok((total, available)),
+            Windows::Absent => Err("there is no Windows to ask".into()),
+        });
         let card = fresh(&self.card, ages.card, now);
         let pool = fresh(&self.pool, ages.pool, now);
         let wsl = fresh(&self.wsl_available, ages.wsl, now).copied();
@@ -148,7 +168,7 @@ impl Readings {
                 .into(),
             pool_other: pool.clone().map(|pool| pool.other).into(),
             wsl_available: wsl.clone().into(),
-            windows_available: windows.clone().into(),
+            windows_available: windows.clone().map(|(_, available)| available).into(),
             gpu_total: card.clone().map(|card| card.total).into(),
             gpu_free: Measured::from(card.clone().map(|card| card.free)),
             granted: ledger.granted.len() as u32,
@@ -157,7 +177,9 @@ impl Readings {
             held,
             pool_other: pool.ok().map(|pool| pool.other),
             wsl_available: wsl.ok(),
-            windows_available: windows.ok(),
+            windows_available: windows.as_ref().ok().map(|(_, available)| *available),
+            windows_total: windows.ok().map(|(total, _)| total),
+            has_no_windows,
             card_total: card.clone().ok().map(|card| card.total),
             card_free: card.ok().map(|card| card.free),
         };

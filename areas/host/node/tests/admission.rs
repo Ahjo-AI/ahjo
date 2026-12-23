@@ -17,7 +17,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ahjo_admission::{CardNeed, Class, Needs, Settings, Shortfall};
 use ahjo_host::admission::{
-    Admission, Ages, Ask, Asker, Card, Error, Ledger, Outcome, Pool, Readings, Taken, clock_ms,
+    Admission, Ages, Ask, Asker, Card, Error, Ledger, Outcome, Pool, Readings, Taken, Windows,
+    clock_ms,
 };
 use ahjo_host_contract::claims::{self, ClaimEvent, ClaimLine, EndedBy, Refusal, WaitReason};
 use ahjo_host_contract::record::{Measured, UserRef};
@@ -128,13 +129,17 @@ fn readings(dir: &Path, ledger: &Ledger) -> Readings {
         .map(|grant| (grant.claim.clone(), Some(0)))
         .collect();
     Readings {
-        windows_available: taken(says.windows),
+        windows: taken(Windows::Memory {
+            total: 64 * GIB,
+            available: says.windows,
+        }),
         card: taken(Card {
             total: 16 * GIB,
             free: says.card_free,
         }),
         pool: taken(Pool { held, other: 0 }),
         wsl_available: taken(says.wsl),
+        card_fails: None,
     }
 }
 
@@ -284,6 +289,7 @@ fn child() {
                 Ok(Outcome::Granted) => "granted".into(),
                 Ok(Outcome::Refused(short)) => format!("refused: {}", told(&short)),
                 Ok(Outcome::Stopped) => "stopped".into(),
+                Ok(Outcome::CardFails(why)) => format!("the card fails: {why}"),
                 Err(error) => format!("error: {error}"),
             },
             Say::Confirm(claim, path) => done(host.confirm(&claim, &path)),
@@ -779,7 +785,7 @@ fn a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is() {
         change(&mut other);
         other.to_string().into_bytes()
     };
-    let newer = changed(&|ledger| ledger["version"] = 2.into());
+    let newer = changed(&|ledger| ledger["version"] = 3.into());
     let twice = changed(&|ledger| {
         let grant = ledger["granted"][0].clone();
         ledger["granted"].as_array_mut().unwrap().push(grant);
@@ -816,7 +822,7 @@ fn a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is() {
     }
     let error = refuses(&newer, "newer");
     assert!(
-        matches!(error, Error::OtherVersion { version: 2, .. }),
+        matches!(error, Error::OtherVersion { version: 3, .. }),
         "{error}"
     );
     std::fs::write(&file, &whole).unwrap();
@@ -830,7 +836,7 @@ fn a_ledger_that_cannot_be_read_refuses_everyone_and_is_left_as_it_is() {
     assert!(
         waits
             .reply()
-            .starts_with("error: Host's ledger is of version 2")
+            .starts_with("error: Host's ledger is of version 3")
     );
     std::fs::remove_file(&file).unwrap();
     let mut job = machine.job();
@@ -1227,14 +1233,14 @@ fn a_ledger_is_made_only_where_there_is_none_and_no_job_runs() {
     }
 }
 
-/// A file of version 1 is read for as long as that is the version: a change
+/// A file of version 2 is read for as long as that is the version: a change
 /// of its words, in the decision's types too, is a new one.
 #[test]
 fn the_ledgers_words_are_those_of_its_version() {
     let machine = Machine::new("words", RULE);
     let starter = r#"{"boot_id":"b","pid":7,"started":9}"#;
     let text = format!(
-        r#"{{"version":1,"freed":3,"ended_at":6,"card_ended_at":5,"granted":[{{"claim":"a","class":"user","granted_at":5,"needs":{{"hold":1,"ceiling":2,"windows":3,"card":{{"memory":4}},"all_cores":true}},"starter":{starter},"unit":"host-a.scope","group":{{"boot_id":"b","path":"jobs.slice/host-a.scope","inode":8}}}}],"waiting":[{{"claim":"c","class":"can_wait","asked_at":1,"repeated_at":2,"needs":{{"hold":1,"ceiling":1,"windows":0,"card":"whole","all_cores":false}},"starter":{starter},"unit":null,"waited_for":[["gpu_busy",false]]}}],"ended":[{{"claim":"e","starter":{starter}}}],"card_reserved":"whole","card_shared":4,"unwritten":[{{"v":1,"boot_id":"b","claim":"e","at":1,"lost":0,"event":"released","exit":0,"ended_by":"self"}}]}}"#
+        r#"{{"version":2,"freed":3,"ended_at":6,"windows_ended_at":4,"card_ended_at":5,"granted":[{{"claim":"a","class":"user","granted_at":5,"needs":{{"hold":1,"ceiling":2,"windows":3,"card":{{"memory":4}},"all_cores":true}},"starter":{starter},"unit":"host-a.scope","group":{{"boot_id":"b","path":"jobs.slice/host-a.scope","inode":8}}}}],"waiting":[{{"claim":"c","class":"can_wait","asked_at":1,"repeated_at":2,"needs":{{"hold":1,"ceiling":1,"windows":0,"card":"whole","all_cores":false}},"starter":{starter},"unit":null,"waited_for":[["gpu_busy",false]]}}],"ended":[{{"claim":"e","starter":{starter}}}],"card_reserved":"whole","card_shared":4,"unwritten":[{{"v":1,"boot_id":"b","claim":"e","at":1,"lost":0,"event":"released","exit":0,"ended_by":"self"}}]}}"#
     );
     std::fs::write(machine.dir.join("state/ledger.json"), &text).unwrap();
     let read = serde_json::to_value(machine.ledger()).unwrap();
@@ -1304,7 +1310,7 @@ fn old_readings_and_silent_ones_wait_in_their_place() {
     waits(
         &windows,
         "windows",
-        &|r| r.windows_available.as_mut().unwrap().at = 0,
+        &|r| r.windows.as_mut().unwrap().at = 0,
         WaitReason::WindowsSilent,
     );
     waits(
@@ -1656,6 +1662,30 @@ fn a_card_job_that_ends_after_the_reading_does_not_lower_what_others_share() {
     });
     assert_eq!(outcome, Ok(Outcome::Granted));
     assert_eq!(machine.ledger().card_shared, 14 * GIB - GIB / 2);
+}
+
+/// What Windows had free was read while a job there still had its memory.
+#[test]
+fn a_windows_job_that_ends_after_the_reading_is_no_reason_to_tell() {
+    let machine = Machine::new("windows-ends", RULE);
+    let windows = Needs {
+        windows: 8 * GIB,
+        ..memory(1)
+    };
+    runs(&machine, "ends", windows.clone());
+    let outcome = asks_reading(&machine, "next", windows, |n, _, mut read| {
+        if n == 1 {
+            read.windows.as_mut().unwrap().value = Windows::Memory {
+                total: 64 * GIB,
+                available: 5 * GIB,
+            };
+            remove_group(&machine.dir, "ends");
+        }
+        read
+    });
+    assert_eq!(outcome, Ok(Outcome::Granted));
+    assert_eq!(machine.waited_for("next"), []);
+    assert!(machine.ledger().windows_ended_at > 0);
 }
 
 /// By the first reading the one at the front would not fit alone, and then

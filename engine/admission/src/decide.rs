@@ -104,6 +104,10 @@ pub struct Readings {
     pub pool_other: Option<u64>,
     pub wsl_available: Option<u64>,
     pub windows_available: Option<u64>,
+    pub windows_total: Option<u64>,
+    /// There is no Windows to ask: a job that needs none of it does not wait
+    /// for its answer.
+    pub has_no_windows: bool,
     pub card_total: Option<u64>,
     pub card_free: Option<u64>,
 }
@@ -246,6 +250,11 @@ fn above_machine(settings: &Settings, readings: &Readings, needs: &Needs) -> Opt
             let room = settings.wsl_total.saturating_sub(settings.wsl_floor);
             over(Limit::WslFloor, needs.hold, room)
         })
+        .or_else(|| {
+            let total = readings.windows_total.filter(|_| needs.windows > 0)?;
+            let room = total.saturating_sub(settings.windows_floor);
+            over(Limit::WindowsFloor, needs.windows, room)
+        })
         .or_else(|| match (needs.card, readings.card_total) {
             (Some(CardNeed::Memory(need)), Some(total)) => over(
                 Limit::Card,
@@ -344,12 +353,10 @@ impl Machine<'_> {
             windows_floor.saturating_add(needs.windows),
             u64::saturating_add,
         );
-        if self
-            .readings
-            .windows_available
-            .is_none_or(|free| free < needed)
-        {
-            return short(Limit::WindowsFloor, needed, self.readings.windows_available);
+        let free = self.readings.windows_available;
+        let needs_none = needs.windows == 0 && self.readings.has_no_windows;
+        if !needs_none && free.is_none_or(|free| free < needed) {
+            return short(Limit::WindowsFloor, needed, free);
         }
         self.card_shortfall(kept, needs.card?)
     }

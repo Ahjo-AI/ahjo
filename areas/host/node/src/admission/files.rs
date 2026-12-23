@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use ahjo_host_contract::claims::ClaimLine;
 use ahjo_node_kit::whole_file;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::Error;
 use super::ledger::{LEDGER_VERSION, Ledger};
@@ -153,13 +153,19 @@ fn unreadable(file: &Path, why: impl std::fmt::Display) -> Error {
 /// Puts `ledger` in place, on the disk when this returns. The caller holds
 /// the lock. After an error it may be there or not.
 pub(super) fn write(folder: &Path, ledger: &Ledger) -> Result<(), Error> {
-    let file = folder.join(LEDGER);
     if let Some(why) = ledger.impossible() {
         return Err(Error::Failed(format!("not written, since {why}")));
     }
+    write_beside(folder, LEDGER, ledger)
+}
+
+/// Puts `value` in place as the ledger's `file` or one beside it, on the disk
+/// when this returns. The caller holds the lock.
+pub(super) fn write_beside(folder: &Path, file: &str, value: &impl Serialize) -> Result<(), Error> {
+    let file = folder.join(file);
     let write = || -> io::Result<()> {
         remove_leftovers(folder)?;
-        let bytes = serde_json::to_vec(ledger).map_err(io::Error::other)?;
+        let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
         whole_file::replace(&file, Some(Permissions::from_mode(0o600)), |out| {
             out.write_all(&bytes)
         })?;

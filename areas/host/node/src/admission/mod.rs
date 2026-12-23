@@ -29,12 +29,22 @@
 //! - **The starter** ([`Starter`]) does all of this for one job: it asks,
 //!   starts the job in a scope of its own once there is room, and stays
 //!   beside it until its whole group has ended.
+//! - **The readings** ([`Reader`]) are of the pool, WSL, Windows and the
+//!   graphics card. The programs it asks are given to it, each with a time.
+//! - **What a job needs** ([`Admission::needs`]) is what its asker declared,
+//!   else what its kind held before, else a cautious default.
+//!
+//! `README.md` beside this says which of heavy's and gpu-lock's tests have
+//! one here.
 //!
 //! A process and those that judge it must share a pid namespace and `/proc`.
 
 mod files;
 mod identity;
 mod ledger;
+mod machine;
+mod needs;
+mod past;
 mod readings;
 mod sccache;
 mod scope;
@@ -59,12 +69,14 @@ use crate::host::units::{monotonic_us, now_ms};
 
 pub use identity::{Group, Process, Standing};
 pub use ledger::{Ended, Grant, LEDGER_VERSION, Ledger, Waiting};
-pub use readings::{Ages, Card, Pool, Readings, Taken};
+pub use machine::{Program, Programs, Reader};
+pub use needs::project_of;
+pub use readings::{Ages, Card, Pool, Readings, Taken, Windows};
 pub use sccache::Sccache;
 pub use scope::{Scope, Scopes, SystemdRun, gate};
 pub use signals::Signals;
 pub use starter::{CLAIM_VARIABLE, Exit, Job, JobEnd, Peak, Starter, own_group};
-pub use wait::Outcome;
+pub use wait::{Outcome, Reads};
 
 /// Milliseconds on the clock the ledger's times and the readings' are on:
 /// `CLOCK_MONOTONIC`, the same for every process until the machine starts
@@ -347,6 +359,21 @@ impl Admission {
     /// in. An error once the grant is confirmed.
     pub fn give_up(&self, claim: &str) -> Result<(), Error> {
         self.change(|ledger, here| give_back(ledger, here, claim))
+    }
+
+    /// Ends a request that waits for a graphics card that fails.
+    fn refuse_card(&self, claim: &str) -> Result<(), Error> {
+        self.change(|ledger, here| {
+            ledger.waiting.retain(|waiting| waiting.claim != claim);
+            ledger.freed += 1;
+            let refused = ClaimEvent::Refused {
+                why: Refusal::Failed,
+                limit: Some(WaitReason::GpuSilent),
+                numbers: None,
+            };
+            ledger.unwritten.push(here.line(claim, refused));
+            Ok(())
+        })
     }
 
     /// [`Admission::give_up`] for a claim this process may have made: never

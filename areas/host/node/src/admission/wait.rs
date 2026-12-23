@@ -7,20 +7,39 @@ use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::time::{Duration, Instant};
 
-use ahjo_admission::{Answer, Shortfall};
+use ahjo_admission::{Answer, Limit, Shortfall};
 use inotify::{Inotify, WatchMask};
 
 use super::{Admission, Answered, Ask, Done, Error, Ledger, Readings, files};
 
 /// How a request ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// It has room, planned: this process holds it until it confirms or
     /// gives up the grant.
     Granted,
     Refused(Shortfall),
+    /// It needs the graphics card, which has failed again and again: why.
+    CardFails(String),
     /// `stop` was heard while it waited, and the request was taken back.
     Stopped,
+}
+
+/// Reads the machine for a request that waits. A closure does, and
+/// [`super::Reader`] is the one that asks the machine.
+pub trait Reads {
+    /// Called before each look, with no lock held; for the claims in the
+    /// ledger that have room.
+    fn read(&mut self, ledger: &Ledger) -> Readings;
+
+    /// The request is to wait for Windows' memory. Told once.
+    fn windows_is_short(&mut self) {}
+}
+
+impl<F: FnMut(&Ledger) -> Readings> Reads for F {
+    fn read(&mut self, ledger: &Ledger) -> Readings {
+        self(ledger)
+    }
 }
 
 enum Woken {
@@ -34,9 +53,8 @@ const FIRST_PAUSE: Duration = Duration::from_millis(10);
 
 impl Admission {
     /// Asks for room and waits until there is an answer, for as long as it
-    /// takes. `read` reads the machine for the claims that have room; it is
-    /// called before each look, with no lock held. Something to read on
-    /// `stop`, or its other end closed, ends the waiting.
+    /// takes. Something to read on `stop`, or its other end closed, ends the
+    /// waiting.
     ///
     /// When grants end or begin between the reading and the look, the request
     /// may have to look again, at once and then after longer and longer
@@ -51,17 +69,20 @@ impl Admission {
     pub fn wait(
         &self,
         ask: Ask,
-        mut read: impl FnMut(&Ledger) -> Readings,
+        mut read: impl Reads,
         stop: Option<BorrowedFd>,
     ) -> Result<Outcome, Error> {
         // Watched before the first look, so no change after it is missed.
         let changes = Changes::of(self)?;
         let claim = ask.claim.clone();
-        let readings = read(&files::read(&self.folder)?);
+        let needs_card = ask.needs.card.is_some();
+        let readings = read.read(&files::read(&self.folder)?);
         let outcome = match self.ask(ask, &readings) {
             // Nothing was asked: a claim of this id is another request's.
             Err(error @ Error::Claim(_)) => return Err(error),
-            asked => asked.and_then(|told| self.answered(&claim, told, read, stop, changes)),
+            asked => {
+                asked.and_then(|told| self.answered(&claim, needs_card, told, read, stop, changes))
+            }
         };
         if outcome.is_err()
             && let Err(why) = self.take_back(&claim)
@@ -76,18 +97,26 @@ impl Admission {
     fn answered(
         &self,
         claim: &str,
+        needs_card: bool,
         mut told: Done<Answered>,
-        mut read: impl FnMut(&Ledger) -> Readings,
+        mut read: impl Reads,
         stop: Option<BorrowedFd>,
         mut changes: Changes,
     ) -> Result<Outcome, Error> {
         let most = self.look_every.min(self.repeat_every);
         let mut pause = Duration::ZERO;
+        let mut has_told = false;
         loop {
             match told.told.answer {
                 Answer::Grant { .. } => return Ok(Outcome::Granted),
                 Answer::Refuse(short) => return Ok(Outcome::Refused(short)),
-                Answer::Wait { .. } => {}
+                Answer::Wait { short, .. } => {
+                    let is_short = short.limit == Limit::WindowsFloor && short.available.is_some();
+                    if is_short && !told.told.is_to_look_again && !has_told {
+                        has_told = true;
+                        read.windows_is_short();
+                    }
+                }
             }
             let woken = if told.told.is_to_look_again {
                 let this = pause.min(most);
@@ -101,7 +130,11 @@ impl Admission {
                 self.give_up(claim)?;
                 return Ok(Outcome::Stopped);
             }
-            let readings = read(&files::read(&self.folder)?);
+            let readings = read.read(&files::read(&self.folder)?);
+            if let Some(why) = readings.card_fails.as_ref().filter(|_| needs_card) {
+                self.refuse_card(claim)?;
+                return Ok(Outcome::CardFails(why.clone()));
+            }
             told = self.look(claim, &readings)?;
         }
     }
