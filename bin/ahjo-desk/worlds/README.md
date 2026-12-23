@@ -13,6 +13,8 @@ minute, and pictures are made side by side.
 
 1. **Say what the place is**, in one line from the project's own words and
    work: Korpi is the woods with Ahti, Totem the shaman with magical stones.
+   Give it a hero and a moment of its story: every world Perttu has kept has
+   both, and three neutral places (a shed, a bridge, a house) all came back.
    Name its one light (the low sun, an ember, a sign waking in a stone): it
    lights the painting and becomes the colour of action and focus. Look at the
    worlds there are, and choose a light and a ground none of them has.
@@ -28,8 +30,12 @@ minute, and pictures are made side by side.
 2. **Paint the stage** with image generation (skill `codex-image-edits`), two
    takes of each idea, square. Give it a picture of the project as reference
    for the place, and another world's stage for the oil-paint hand. Rules
-   below. Look at the takes and keep one as `<dir>/stage.png`. This picture is
+   below. Put the takes beside the stages of the worlds there are, in one
+   picture, and keep one only if it holds up there, as `<dir>/stage.png`. This picture is
    the bar for everything after it: change it now, not after the split.
+   For a project's first world, ask Perttu here, with two or three large
+   pictures alone. Split and paint the rest only for the one he picks: a full
+   set costs many pictures of a weekly allowance that Codex reviews share.
 3. **Split it**: `./paint split <dir> "<what stands in front>" "<what is seen
    behind it>"` makes `back.png`, opaque, and `fore.png`, transparent around
    the subject. Lay one over the other and look: they line up by themselves
@@ -57,8 +63,7 @@ minute, and pictures are made side by side.
    `desk.html` of the whole Desk, drawn live from `scenes/`. Change its asks
    (`ASKS`, `TQ11`), its `looks` (colours, faces, sizes) and the names
    `totem`, `lights` and `hand`. Keep private work out of the page. Have another agent look at it cold. Then put it on the
-   desk. A project's first world comes as two looks, side by side with the
-   same asks, and the loops as clips.
+   desk, the loop as a clip.
 9. **After the pick**, put the pictures in the project's work folder under
    `desk-world/` and name them, with the colours and faces, in its
    `[world]` (`/srv/desk/README.md`). Keep the `.png` originals there too.

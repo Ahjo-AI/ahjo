@@ -246,7 +246,7 @@ pub const FAMILY_FILES: [&[u8]; 2] = [
 
 /// Every face the app registers: the family, and each direction's display
 /// and reading faces (all under the SIL Open Font License, beside them).
-pub const FONT_FILES: [&[u8]; 16] = [
+pub const FONT_FILES: [&[u8]; 17] = [
     FAMILY_FILES[0],
     FAMILY_FILES[1],
     include_bytes!("../assets/fonts/JetBrainsMono-Italic.ttf"),
