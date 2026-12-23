@@ -10,9 +10,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ShowQuota {
-    /// Read only this configured provider. The others are measured anew;
-    /// agy-account asks at most one agy account an hour, and says how old
-    /// each reading is.
+    /// Read only this configured provider. For agy this skips an account's
+    /// three hours of rest, but not the limit of one check an hour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh: Option<String>,
 }

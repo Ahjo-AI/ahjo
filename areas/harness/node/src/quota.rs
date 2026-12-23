@@ -444,7 +444,10 @@ fn agy_accounts(json: &str) -> Result<Quota, String> {
             if let Some(at) = w.resets_at {
                 first_reset = Some(first_reset.map_or(at, |r| r.min(at)));
             }
-            if let Some(at) = listed.at {
+            // A spent account is not asked again before it fills, and says
+            // nothing of how old the others' readings are.
+            let spent = w.left <= 0. && w.resets_at.is_some_and(|at| at > now());
+            if let (Some(at), false) = (listed.at, spent) {
                 let at = at as i64;
                 oldest = Some(oldest.map_or(at, |o| o.min(at)));
             }
@@ -599,17 +602,18 @@ mod tests {
               {"name":"main","left":51,"reset":"2026-12-08T11:36:24Z","at":100.5},
               {"name":"tavern","left":50,"reset":"2026-12-08T12:42:51Z","at":90,"for":"tavern"},
               {"name":"three","left":3,"reset":"2026-12-08T11:54:43Z","at":120},
+              {"name":"spent","left":0,"reset":"2099-12-08T11:54:43Z","at":10},
               {"name":"two","left":null,"error":"timed out","at":120}]}"#,
         )
         .unwrap();
         let week = quota.week.unwrap();
-        assert_eq!(week.left, 27.0);
+        assert_eq!(week.left, 18.0);
         assert_eq!(week.resets_at, rfc3339("2026-12-08T11:36:24Z"));
         assert_eq!(quota.read_at, Some(100));
-        assert_eq!(quota.accounts.len(), 4);
+        assert_eq!(quota.accounts.len(), 5);
         assert_eq!(quota.accounts[1].kept_for.as_deref(), Some("tavern"));
         assert_eq!(quota.accounts[2].read_at, Some(120));
-        assert_eq!(quota.accounts[3].error.as_deref(), Some("timed out"));
+        assert_eq!(quota.accounts[4].error.as_deref(), Some("timed out"));
     }
 
     #[test]
