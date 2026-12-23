@@ -187,7 +187,8 @@ impl Processes {
         let own = units::own_user().unwrap_or_default();
         let none = BTreeMap::new();
         let read = |m: Manager, p: ProcessManager| async move {
-            if wants(&p) {
+            // Only Linux has systemd: elsewhere no units are missing.
+            if cfg!(target_os = "linux") && wants(&p) {
                 Some(units::list(&m, listing).await)
             } else {
                 None

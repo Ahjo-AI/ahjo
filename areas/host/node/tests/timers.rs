@@ -1,6 +1,6 @@
 //! `timer_list` through a testkit node, against fake `systemctl`,
 //! `journalctl` and `systemd-analyze` the test writes: no real systemd.
-#![cfg(unix)]
+#![cfg(target_os = "linux")]
 
 use std::path::Path;
 

@@ -19,7 +19,7 @@ async fn start() -> Node {
         .unwrap()
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// A fake `systemctl` and `journalctl`: each answers from the files beside
 /// it, by manager, and notes how it was called. No real systemd is touched.
 const SYSTEMCTL: &str = r#"#!/bin/sh
@@ -45,7 +45,7 @@ start|stop|restart)
 esac
 "#;
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 const JOURNALCTL: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$*" >>"$here/journalctl.calls"
@@ -56,7 +56,7 @@ root="$(dirname "$here")/broken"
 echo "{\"__REALTIME_TIMESTAMP\":\"1700000001000000\",\"MESSAGE\":\"session broken-grok: working on $root/My Notes/x.md\",\"PRIORITY\":\"6\"}"
 "#;
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// The name of the user the tests run as.
 fn me() -> String {
     let out = std::process::Command::new("id")
@@ -66,7 +66,7 @@ fn me() -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// Fakes on the PATH, a setup folder with a boot record and a Windows
 /// task, a cgroup tree, a private workspaces' list and the config naming
 /// them: the user's web service (running), its broken one, a keeper in
@@ -185,7 +185,7 @@ fn fake_machine(dir: &std::path::Path) -> (String, std::path::PathBuf) {
     (config, fakes)
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn processes_and_services_read_one_machine_with_coded_errors() {
     let dir = ahjo_testkit::fresh_dir("host-processes");
@@ -461,17 +461,22 @@ async fn services_of_one_manager_come_with_what_the_other_failed_to_say() {
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_setup_the_processes_are_systemds_word() {
     // No systemctl at all here: each manager's failure is said, not thrown.
+    // Only Linux has systemd, so elsewhere nothing failed.
     let dir = ahjo_testkit::fresh_dir("host-no-systemd");
     // SAFETY: nextest runs each test in a process of its own.
     unsafe { std::env::set_var("PATH", &dir) };
     let node = start().await;
     let listed = node.call("process_list", json!({})).await.unwrap();
     assert_eq!(listed["processes"], json!([]));
-    assert_eq!(listed["errors"].as_array().unwrap().len(), 2, "{listed}");
-    assert_eq!(
-        node.call("service_list", json!({})).await.unwrap_err().code,
-        contract::UNAVAILABLE
-    );
+    let errors = listed["errors"].as_array().unwrap();
+    let services = node.call("service_list", json!({})).await;
+    if cfg!(target_os = "linux") {
+        assert_eq!(errors.len(), 2, "{listed}");
+        assert_eq!(services.unwrap_err().code, contract::UNAVAILABLE);
+    } else {
+        assert!(errors.is_empty(), "{listed}");
+        assert_eq!(services.unwrap()["services"], json!([]));
+    }
     node.stop().await;
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -498,7 +503,7 @@ const QUICK: Listing = Listing {
     ..ahjo_host::LISTING
 };
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn socket_subscription_starts_with_state_streams_readings_and_stops() {
     let dir = ahjo_testkit::fresh_dir("host-socket");
@@ -598,17 +603,17 @@ async fn socket_subscription_starts_with_state_streams_readings_and_stops() {
 }
 
 /// Where [`fake_machine`]'s sessions service lists its processes.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 const SESSIONS_PROCS: &str = "cgroup/user.slice/sessions.service/cgroup.procs";
 
 /// A fake tmux server, killed when dropped. A script, not a copy of
 /// `sleep`: uutils' coreutils is one program that answers to its name,
 /// and a copy named tmux exits at once. It waits on its open stdin, so no
 /// child of it outlives it.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 struct FakeTmux(std::process::Child);
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 impl FakeTmux {
     fn start(dir: &std::path::Path) -> FakeTmux {
         let bin = dir.join("tmux");
@@ -623,7 +628,7 @@ impl FakeTmux {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 impl Drop for FakeTmux {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -685,7 +690,7 @@ async fn a_unit_holding_sessions_or_the_node_never_reaches_systemctl_stop() {
 /// transient one, whose description is the command `systemd-run` was
 /// given, says none; others say theirs. Without the private list every
 /// unit asked of is taken as private.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_private_workspaces_description_names_no_path_and_a_transient_ones_nothing() {
     let dir = ahjo_testkit::fresh_dir("host-private-description");
@@ -836,7 +841,7 @@ async fn a_private_workspaces_description_names_no_path_and_a_transient_ones_not
 /// Without the private workspaces' list no unit can be told not to be
 /// private: every log is refused, no heavy process says its folder, and
 /// the node says why once.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn without_the_private_list_no_log_is_read() {
     let dir = ahjo_testkit::fresh_dir("host-no-private-list");
@@ -888,7 +893,7 @@ async fn without_the_private_list_no_log_is_read() {
 /// list of private workspaces named no unit is private: the processes are
 /// listed as they are and a unit's log is read, and nothing is said of an
 /// unknown list.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn with_no_list_named_no_unit_is_private() {
     let dir = ahjo_testkit::fresh_dir("host-no-list-named");
@@ -950,7 +955,7 @@ async fn with_no_list_named_no_unit_is_private() {
 
 /// A list that is named but does not read hides as a missing one does:
 /// no unit's log is read.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_named_list_that_does_not_read_hides_every_log() {
     let dir = ahjo_testkit::fresh_dir("host-broken-private-list");
