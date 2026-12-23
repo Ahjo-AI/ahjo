@@ -427,30 +427,26 @@ impl Issue {
             return None;
         }
         let (discard, keep) = (reference.to_owned(), reference.to_owned());
-        Some(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(size::HEAD_GAP))
-                .child(div().flex_1().child("Discard your changes?"))
-                .child(
-                    kit::button(t, "issue-confirm-discard", "Discard", Kind::Primary)
-                        .debug_selector(|| "issue-confirm-discard".into())
-                        .on_click(cx.listener(move |w, _, _, cx| {
-                            w.drafts.update(cx, |d, cx| d.discard(&discard, field, cx))
-                        })),
-                )
-                .child(
-                    pane::act(t, "issue-keep-editing", "Keep editing")
-                        .debug_selector(|| "issue-keep-editing".into())
-                        .on_click(cx.listener(move |w, _, window, cx| {
-                            w.drafts
-                                .update(cx, |d, cx| d.keep_editing(&keep, field, cx));
-                            w.focus_field(field, place, window, cx);
-                        })),
-                ),
-        )
+        Some(pane::asks(
+            t,
+            "Discard your changes?",
+            [
+                kit::button(t, "issue-confirm-discard", "Discard", Kind::Primary)
+                    .debug_selector(|| "issue-confirm-discard".into())
+                    .on_click(cx.listener(move |w, _, _, cx| {
+                        w.drafts.update(cx, |d, cx| d.discard(&discard, field, cx))
+                    }))
+                    .into_any_element(),
+                pane::act(t, "issue-keep-editing", "Keep editing")
+                    .debug_selector(|| "issue-keep-editing".into())
+                    .on_click(cx.listener(move |w, _, window, cx| {
+                        w.drafts
+                            .update(cx, |d, cx| d.keep_editing(&keep, field, cx));
+                        w.focus_field(field, place, window, cx);
+                    }))
+                    .into_any_element(),
+            ],
+        ))
     }
 
     /// Discard and Save for an edited text, or that it is being saved.
@@ -756,21 +752,11 @@ impl Issue {
         };
         let on = self.on_both(reference, part, place, cx);
         let keys = on.clone();
-        let line = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(size::HEAD_GAP))
-            // In a narrow panel the choices stand under the words.
-            .child(div().flex_auto().max_w_full().child(merge.says("")))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .max_w_full()
-                    .gap(px(size::HEAD_GAP))
-                    .children(merge::choices(t, merge.is_settled(), None, true, &on)),
-            );
+        let line = pane::asks(
+            t,
+            merge.says(""),
+            merge::choices(t, merge.is_settled(), None, true, &on),
+        );
         Some(
             div()
                 .debug_selector(|| "issue-both".into())

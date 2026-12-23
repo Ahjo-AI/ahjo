@@ -1302,18 +1302,13 @@ impl FilesPage {
 
     /// A decision the page waits on, on a line under the viewer's head.
     fn decision(&self, t: &Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let line = |words: String| {
-            div()
+        let line = |words: String, acts: Vec<AnyElement>| {
+            pane::asks(t, words, acts)
                 .flex_none()
                 .min_h(px(size::TAB_BAR))
                 .px(px(size::HEAD_PAD))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(size::HEAD_GAP))
                 .border_b_1()
                 .border_color(t.divider)
-                .child(div().flex_1().min_w_0().text_color(t.text).child(words))
         };
         let deleted = self
             .opened
@@ -1321,20 +1316,20 @@ impl FilesPage {
             .is_some_and(|o| o.on_disk == OnDisk::Deleted);
         let asks = self.opened.as_ref().and_then(|o| o.asks);
         if asks == Some(Question::Conflict) && deleted {
-            return Some(
-                line("It was deleted on disk since you began. Your edit is kept.".into())
-                    .child(
-                        kit::button(t, "conflict-restore", "Save it back", Kind::Primary)
-                            .debug_selector(|| "conflict-restore".into())
-                            .on_click(cx.listener(|p, _, w, cx| {
-                                p.settle_conflict(crate::open::Write::Restore, w, cx)
-                            })),
-                    )
-                    .child(
-                        pane::act(t, "conflict-cancel", "Keep editing")
-                            .on_click(cx.listener(|p, _, w, cx| p.cancel_conflict(w, cx))),
-                    ),
-            );
+            return Some(line(
+                "It was deleted on disk since you began. Your edit is kept.".into(),
+                vec![
+                    kit::button(t, "conflict-restore", "Save it back", Kind::Primary)
+                        .debug_selector(|| "conflict-restore".into())
+                        .on_click(cx.listener(|p, _, w, cx| {
+                            p.settle_conflict(crate::open::Write::Restore, w, cx)
+                        }))
+                        .into_any_element(),
+                    pane::act(t, "conflict-cancel", "Keep editing")
+                        .on_click(cx.listener(|p, _, w, cx| p.cancel_conflict(w, cx)))
+                        .into_any_element(),
+                ],
+            ));
         }
         if asks == Some(Question::Conflict) {
             let o = self.opened.as_ref()?;
@@ -1352,50 +1347,54 @@ impl FilesPage {
                 cx.listener(|p, _, w, cx| p.settle_conflict(crate::open::Write::Copy, w, cx)),
             );
             let steps = seeing.and_then(|s| self.theirs_steps(t, s, cx));
-            return Some(line(words).children(steps).children(merge::choices(
+            let mut acts: Vec<AnyElement> = steps
+                .into_iter()
+                .map(IntoElement::into_any_element)
+                .collect();
+            acts.extend(merge::choices(
                 t,
                 ready,
                 Some(copy.into_any_element()),
                 o.theirs.is_some(),
                 &self.on_theirs(cx),
-            )));
+            ));
+            return Some(line(words, acts));
         }
         if asks == Some(Question::Discard) {
-            return Some(
-                line(match &self.opened {
+            return Some(line(
+                match &self.opened {
                     Some(o) => format!("Discard your changes to {}?", o.name),
                     None => "Discard your changes?".into(),
-                })
-                .child(
+                },
+                vec![
                     kit::button(t, "files-confirm-discard", "Discard", Kind::Primary)
                         .debug_selector(|| "files-confirm-discard".into())
-                        .on_click(cx.listener(|p, _, w, cx| p.discard(w, cx))),
-                )
-                .child(
+                        .on_click(cx.listener(|p, _, w, cx| p.discard(w, cx)))
+                        .into_any_element(),
                     pane::act(t, "files-keep-editing", "Keep editing")
                         .debug_selector(|| "files-keep-editing".into())
-                        .on_click(cx.listener(|p, _, w, cx| p.keep_editing(w, cx))),
-                ),
-            );
+                        .on_click(cx.listener(|p, _, w, cx| p.keep_editing(w, cx)))
+                        .into_any_element(),
+                ],
+            ));
         }
         if let Some(name) = self.upload_conflict_name() {
-            return Some(
-                line(format!("{name} is already there."))
-                    .child(
-                        kit::button(t, "upload-replace", "Replace", Kind::Primary)
-                            .debug_selector(|| "upload-replace".into())
-                            .on_click(cx.listener(|p, _, _, cx| p.resolve_upload(Some(true), cx))),
-                    )
-                    .child(
-                        pane::act(t, "upload-keep", "Keep both")
-                            .debug_selector(|| "upload-keep".into())
-                            .on_click(cx.listener(|p, _, _, cx| p.resolve_upload(Some(false), cx))),
-                    )
-                    .child(
-                        pane::act(t, "upload-cancel", "Skip")
-                            .on_click(cx.listener(|p, _, _, cx| p.resolve_upload(None, cx))),
-                    ),
-            );
+            return Some(line(
+                format!("{name} is already there."),
+                vec![
+                    kit::button(t, "upload-replace", "Replace", Kind::Primary)
+                        .debug_selector(|| "upload-replace".into())
+                        .on_click(cx.listener(|p, _, _, cx| p.resolve_upload(Some(true), cx)))
+                        .into_any_element(),
+                    pane::act(t, "upload-keep", "Keep both")
+                        .debug_selector(|| "upload-keep".into())
+                        .on_click(cx.listener(|p, _, _, cx| p.resolve_upload(Some(false), cx)))
+                        .into_any_element(),
+                    pane::act(t, "upload-cancel", "Skip")
+                        .on_click(cx.listener(|p, _, _, cx| p.resolve_upload(None, cx)))
+                        .into_any_element(),
+                ],
+            ));
         }
         None
     }

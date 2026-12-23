@@ -820,6 +820,36 @@ pub fn title(t: &Theme, text: impl Into<SharedString>) -> Div {
         .child(crate::widgets::select::words(text))
 }
 
+/// A decision asked where it is made: `words` with its `acts` at their end,
+/// or under them, all together, where the two do not fit on one line.
+pub fn asks(
+    t: &Theme,
+    words: impl Into<SharedString>,
+    acts: impl IntoIterator<Item = AnyElement>,
+) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(size::HEAD_GAP))
+        .child(
+            div()
+                .flex_auto()
+                .max_w_full()
+                .text_color(t.text)
+                .child(words.into()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .max_w_full()
+                .gap(px(size::HEAD_GAP))
+                .children(acts),
+        )
+}
+
 /// An action in a head or on a row: words, quiet until hovered. The one
 /// primary action of a page uses `kit::button` with `Kind::Primary`.
 pub fn act(t: &Theme, id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
